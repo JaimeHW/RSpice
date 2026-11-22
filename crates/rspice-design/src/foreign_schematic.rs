@@ -14,6 +14,7 @@ mod directives;
 mod functional;
 mod import;
 mod installed;
+pub mod kicad;
 mod ltspice;
 mod mapping;
 mod qspice;
