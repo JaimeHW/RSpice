@@ -7,8 +7,8 @@
 use super::{
     ForeignAttribute, ForeignDataFlag, ForeignFlag, ForeignLettering, ForeignOrientation,
     ForeignParseError, ForeignPin, ForeignPoint, ForeignPortDirection, ForeignSchematic,
-    ForeignShape, ForeignSymbol, ForeignSymbolDefinition, ForeignText, ForeignTextKind,
-    ForeignTool, ForeignWindow,
+    ForeignShape, ForeignStyle, ForeignSymbol, ForeignSymbolDefinition, ForeignText,
+    ForeignTextKind, ForeignTool, ForeignWindow,
 };
 use crate::schematic::label_layout::TextEdge;
 
@@ -43,6 +43,7 @@ pub fn parse_asc(source: &str) -> Result<ForeignSchematic, ForeignParseError> {
                     name,
                     port: None,
                     facing: None,
+                    ..ForeignFlag::default()
                 });
             }
             "IOPIN" => {
@@ -209,6 +210,7 @@ pub fn parse_asy(source: &str) -> Result<ForeignSymbolDefinition, ForeignParseEr
                     name_upward: words
                         .get(3)
                         .is_some_and(|word| word.to_ascii_uppercase().starts_with('V')),
+                    ..ForeignPin::default()
                 });
             }
             "PINATTR" => {
@@ -328,14 +330,14 @@ fn shape(keyword: &str, words: &[&str], line: usize) -> Result<ForeignShape, For
         "ARC" => {
             let [a, b] = two_points(words, 2, line)?;
             let [c, d] = two_points(words, 6, line)?;
-            Ok(ForeignShape::Arc([a, b, c, d]))
+            Ok(ForeignShape::Arc([a, b, c, d], ForeignStyle::default()))
         }
         _ => {
             let [a, b] = two_points(words, 2, line)?;
             Ok(match keyword {
                 "LINE" => ForeignShape::Line(a, b),
-                "RECTANGLE" => ForeignShape::Rectangle(a, b),
-                _ => ForeignShape::Ellipse(a, b),
+                "RECTANGLE" => ForeignShape::Rectangle(a, b, ForeignStyle::default()),
+                _ => ForeignShape::Ellipse(a, b, ForeignStyle::default()),
             })
         }
     }

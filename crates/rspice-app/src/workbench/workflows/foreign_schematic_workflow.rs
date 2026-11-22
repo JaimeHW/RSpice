@@ -1,5 +1,6 @@
-//! Importing an LTspice (`.asc`) or QSPICE (`.qsch`) schematic into the open
-//! project, or into a new one named after the file when none is open.
+//! Importing an LTspice (`.asc`), QSPICE (`.qsch`) or KiCad (`.kicad_sch`)
+//! schematic into the open project, or into a new one named after the file
+//! when none is open.
 //!
 //! The drawing becomes a cell of the active library with a schematic view.
 //! A symbol RSpice draws no part for becomes a cell of its own, and a block's
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use rspice_design::foreign_schematic::{
     ForeignCard, ForeignCardRole, ForeignLibrary, ForeignNoticeSeverity, ForeignSymbolCell,
     ForeignTool, InstalledForeignLibrary, bind_instances_to_sources, decode_foreign_text,
-    foreign_directive_cards, import_foreign_schematic, parse_asc, parse_qsch,
+    foreign_directive_cards, import_foreign_schematic, parse_asc, parse_kicad_sch, parse_qsch,
 };
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_simulation_contract::design_variable::DesignVariable;
@@ -48,6 +49,7 @@ const fn picker(tool: ForeignTool) -> (&'static str, &'static str, &'static str)
     match tool {
         ForeignTool::Ltspice => ("LTspice Schematic", "asc", "Import LTspice Schematic"),
         ForeignTool::Qspice => ("QSPICE Schematic", "qsch", "Import QSPICE Schematic"),
+        ForeignTool::Kicad => ("KiCad Schematic", "kicad_sch", "Import KiCad Schematic"),
     }
 }
 
@@ -208,7 +210,13 @@ pub(crate) fn import_foreign_schematic_file(
     plan.options.source_simulator = match tool {
         ForeignTool::Ltspice => rspice_simulation_contract::options::SourceSimulator::Ltspice,
         ForeignTool::Qspice => rspice_simulation_contract::options::SourceSimulator::Qspice,
+        ForeignTool::Kicad => rspice_simulation_contract::options::SourceSimulator::Native,
     };
+    // KiCad simulates with ngspice; its drawing runs as ngspice runs it.
+    if tool == ForeignTool::Kicad {
+        plan.options.compatibility =
+            rspice_simulation_contract::options::SimulationCompatibility::Ngspice;
+    }
     let mut notices = std::mem::take(&mut tree.notices);
     notices.extend(
         plan.notices
@@ -358,6 +366,7 @@ fn read_drawing(
     match tool {
         ForeignTool::Ltspice => parse_asc(&decode_foreign_text(&bytes)),
         ForeignTool::Qspice => parse_qsch(&bytes),
+        ForeignTool::Kicad => parse_kicad_sch(&decode_foreign_text(&bytes)),
     }
     .map_err(|error| {
         format!(

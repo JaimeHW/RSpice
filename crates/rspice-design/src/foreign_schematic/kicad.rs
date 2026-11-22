@@ -11,10 +11,18 @@
 
 use std::collections::BTreeSet;
 
-use super::{ForeignParseError, ForeignPoint};
+use super::{ForeignParseError, ForeignPoint, ForeignSchematic};
 
+mod drawing;
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod tests;
+
+/// Reads a `.kicad_sch` file as a foreign drawing.
+pub fn parse_kicad_sch(text: &str) -> Result<ForeignSchematic, ForeignParseError> {
+    Ok(read_kicad_schematic(text)?.into_foreign())
+}
 
 /// KiCad's internal units in a millimetre: one unit is 100 nm.
 pub const UNITS_PER_MM: f64 = 10_000.0;

@@ -1,0 +1,630 @@
+//! A KiCad schematic's records as one [`ForeignSchematic`].
+//!
+//! Each placed symbol carries its own definition, as a QSPICE component
+//! does: the embedded library symbol's artwork and pins for the unit and body
+//! style it places, under the fields the placed symbol states. KiCad's
+//! orientation is a counter-clockwise turn followed by a mirror; it is
+//! restated as the clockwise turn and left-right mirror the importer reads.
+
+use std::collections::BTreeSet;
+
+use rspice_design_model::port::PortDirection;
+use rspice_design_model::symbol_geometry::{SymbolDash, SymbolFill};
+use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
+
+use super::{
+    Across, Dash, Down, Effects, Fill, Graphic, KicadSchematic, Label, LabelKind, LabelShape,
+    LibSymbol, Mirror, Pin, PinShape, PinType, Stroke, Symbol,
+};
+use crate::foreign_schematic::{
+    ForeignAttribute, ForeignFlag, ForeignFlagKind, ForeignImage, ForeignLabelShape,
+    ForeignLettering, ForeignOrientation, ForeignPaper, ForeignPin, ForeignPoint, ForeignSchematic,
+    ForeignShape, ForeignSheet, ForeignSheetPin, ForeignStyle, ForeignSymbol,
+    ForeignSymbolDefinition, ForeignTable, ForeignText, ForeignTextKind, ForeignTitleBlock,
+    ForeignTool,
+};
+use crate::schematic::label_layout::{CAP_HEIGHT_EM, IMPORTED_TEXT_WORLD, TextEdge};
+
+/// The longest straight piece a Bézier is flattened into: 0.25 mm.
+const BEZIER_STEP: f64 = 2_500.0;
+/// How many pieces a Bézier is flattened into at least, and at most.
+const BEZIER_PIECES: (usize, usize) = (8, 64);
+/// How deep `extends` is followed before the chain is taken as a loop.
+const DEEPEST_INHERITANCE: usize = 16;
+
+/// The net names KiCad's SPICE netlist writes as node 0.
+const GROUND_NETS: [&str; 2] = ["GND", "0"];
+
+impl KicadSchematic {
+    /// The drawing in the shared record set every importer reads.
+    pub fn into_foreign(self) -> ForeignSchematic {
+        let mut drawing = ForeignSchematic::new(ForeignTool::Kicad);
+        let mut notices = self.notices.clone();
+        drawing.wires.clone_from(&self.wires);
+        drawing.buses.clone_from(&self.buses);
+        drawing.bus_taps = self
+            .bus_entries
+            .iter()
+            .map(|entry| (entry.at, entry.at.offset(entry.size)))
+            .collect();
+        drawing.junctions = self.junctions.iter().map(|(at, _)| *at).collect();
+        drawing.no_connects.clone_from(&self.no_connects);
+        let mut flags_dropped = 0;
+        for label in &self.labels {
+            match foreign_flag(label) {
+                Some(flag) => drawing.flags.push(flag),
+                None => flags_dropped += 1,
+            }
+        }
+        if flags_dropped > 0 {
+            notices.push(format!(
+                "{flags_dropped} net-class flag(s) were left out; RSpice does not assign net classes from a drawing."
+            ));
+        }
+        if self.rule_areas > 0 {
+            notices.push(format!(
+                "{} rule area(s) were left out; RSpice has no rule areas.",
+                self.rule_areas
+            ));
+        }
+        let mut missing = BTreeSet::new();
+        for symbol in &self.symbols {
+            let Some(library) = self.lib_symbol(symbol.library_symbol()) else {
+                missing.insert(symbol.library_symbol().to_owned());
+                continue;
+            };
+            let resolved = self.inherited(library);
+            let placed = foreign_symbol(symbol, &resolved);
+            if resolved.power.is_some()
+                && let Some(pin) = placed
+                    .embedded
+                    .as_ref()
+                    .and_then(|definition| definition.pins.first())
+            {
+                let value = attribute(&placed.attributes, "Value").unwrap_or_default();
+                let name = if GROUND_NETS
+                    .iter()
+                    .any(|ground| value.eq_ignore_ascii_case(ground))
+                {
+                    "0".to_owned()
+                } else {
+                    value.to_owned()
+                };
+                drawing.flags.push(ForeignFlag {
+                    position: placed
+                        .position
+                        .offset(placed.orientation.apply(pin.position)),
+                    name,
+                    kind: ForeignFlagKind::Power {
+                        symbol: drawing.symbols.len(),
+                    },
+                    ..ForeignFlag::default()
+                });
+            }
+            drawing.symbols.push(placed);
+        }
+        if !missing.is_empty() {
+            notices.push(format!(
+                "The schematic places symbols it does not embed, so they were left out: {}.",
+                missing.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        for text in &self.texts {
+            let directive = text.text.trim_start().starts_with('.') && !text.exclude_from_sim;
+            drawing.texts.push(ForeignText {
+                position: text.at,
+                kind: if directive {
+                    ForeignTextKind::Directive
+                } else {
+                    ForeignTextKind::Comment
+                },
+                text: text.text.clone(),
+                line: text.line,
+                lettering: lettering(&text.effects, text.angle),
+            });
+        }
+        for boxed in &self.text_boxes {
+            drawing.texts.push(ForeignText {
+                position: boxed.at,
+                kind: ForeignTextKind::Comment,
+                text: boxed.text.clone(),
+                line: boxed.line,
+                lettering: ForeignLettering {
+                    justification: (TextEdge::Start, TextEdge::Start),
+                    ..lettering(&boxed.effects, boxed.angle)
+                },
+            });
+        }
+        drawing
+            .shapes
+            .extend(self.graphics.iter().filter_map(foreign_shape));
+        drawing.sheets = self
+            .sheets
+            .iter()
+            .map(|sheet| ForeignSheet {
+                name: sheet.name.clone(),
+                file: sheet.file.clone(),
+                position: sheet.at,
+                size: sheet.size,
+                pins: sheet
+                    .pins
+                    .iter()
+                    .map(|pin| ForeignSheetPin {
+                        name: pin.name.clone(),
+                        position: pin.at,
+                        shape: label_shape(pin.shape),
+                    })
+                    .collect(),
+                line: sheet.line,
+            })
+            .collect();
+        drawing.images = self
+            .images
+            .iter()
+            .map(|image| ForeignImage {
+                position: image.at,
+                scale: image.scale,
+                data: image.data.clone(),
+            })
+            .collect();
+        drawing.tables = self
+            .tables
+            .iter()
+            .map(|table| ForeignTable {
+                columns: table.column_count,
+                cells: table
+                    .cells
+                    .iter()
+                    .map(|cell| (cell.at, cell.size, cell.text.clone()))
+                    .collect(),
+            })
+            .collect();
+        drawing.title_block = self.title_block.as_ref().map(|block| ForeignTitleBlock {
+            title: block.title.clone(),
+            date: block.date.clone(),
+            revision: block.revision.clone(),
+            company: block.company.clone(),
+            comments: block.comments.clone(),
+        });
+        drawing.paper = self.paper.as_ref().map(|paper| ForeignPaper {
+            name: paper.name.clone(),
+            size: paper.size,
+            portrait: paper.portrait,
+        });
+        drawing.notices = notices;
+        drawing
+    }
+
+    /// A library symbol with what it inherits through `extends` folded in:
+    /// the parent's artwork and pins, under the child's own fields.
+    fn inherited(&self, symbol: &LibSymbol) -> LibSymbol {
+        let mut resolved = symbol.clone();
+        let mut parent = symbol.extends.clone();
+        let mut depth = 0;
+        while let Some(name) = parent.take()
+            && depth < DEEPEST_INHERITANCE
+        {
+            depth += 1;
+            // The parent is named without the child's library nickname.
+            let library = symbol.name.split_once(':').map(|(library, _)| library);
+            let found = library
+                .and_then(|library| self.lib_symbol(&format!("{library}:{name}")))
+                .or_else(|| self.lib_symbol(&name));
+            let Some(found) = found else {
+                break;
+            };
+            if resolved.units.iter().all(|unit| unit.pins.is_empty()) {
+                resolved.units.extend(found.units.iter().cloned());
+            }
+            for property in &found.properties {
+                if resolved.property(&property.name).is_none() {
+                    resolved.properties.push(property.clone());
+                }
+            }
+            resolved.power = resolved.power.or(found.power);
+            parent.clone_from(&found.extends);
+        }
+        resolved
+    }
+}
+
+/// A label as a flag; `None` for a net-class flag, which names no net.
+fn foreign_flag(label: &Label) -> Option<ForeignFlag> {
+    let (kind, port) = match label.kind {
+        LabelKind::Local => (ForeignFlagKind::Local, None),
+        LabelKind::Global(shape) => (
+            ForeignFlagKind::Global {
+                shape: label_shape(shape),
+            },
+            None,
+        ),
+        LabelKind::Hierarchical(shape) => {
+            let shape = label_shape(shape);
+            (
+                ForeignFlagKind::Hierarchical { shape },
+                Some(shape.direction()),
+            )
+        }
+        LabelKind::Directive => return None,
+    };
+    Some(ForeignFlag {
+        position: label.at,
+        name: label.text.clone(),
+        port,
+        facing: None,
+        kind,
+        lettering: Some(lettering(&label.effects, label.angle)),
+    })
+}
+
+fn label_shape(shape: LabelShape) -> ForeignLabelShape {
+    match shape {
+        LabelShape::Input => ForeignLabelShape::Input,
+        LabelShape::Output => ForeignLabelShape::Output,
+        LabelShape::Bidirectional => ForeignLabelShape::Bidirectional,
+        LabelShape::TriState => ForeignLabelShape::TriState,
+        LabelShape::Passive => ForeignLabelShape::Passive,
+    }
+}
+
+/// A KiCad text height as a percent of the size imported lettering takes at
+/// 100: KiCad's height is a capital's, RSpice's size an em.
+pub(super) fn size_percent(height: i32) -> u16 {
+    let units_per_world = f64::from(ForeignTool::Kicad.units_per_grid()) / 10.0;
+    let em = f64::from(height) / units_per_world / f64::from(CAP_HEIGHT_EM);
+    (em / f64::from(IMPORTED_TEXT_WORLD) * 100.0)
+        .round()
+        .clamp(1.0, f64::from(u16::MAX)) as u16
+}
+
+/// How a text stands on its point: KiCad states the edge across and down
+/// of an upright text, and of a turned one along and across its run.
+pub(super) fn lettering(effects: &Effects, angle: i32) -> ForeignLettering {
+    let across = match effects.across {
+        Across::Left => TextEdge::Start,
+        Across::Center => TextEdge::Center,
+        Across::Right => TextEdge::End,
+    };
+    let down = match effects.down {
+        Down::Top => TextEdge::Start,
+        Down::Center => TextEdge::Center,
+        Down::Bottom => TextEdge::End,
+    };
+    // A text turned half round reads upright with its edges swapped, as
+    // KiCad letters it.
+    let (across, down, upward) = match angle {
+        180 => (flip(across), flip(down), false),
+        90 => (across, down, true),
+        270 => (flip(across), flip(down), true),
+        _ => (across, down, false),
+    };
+    ForeignLettering {
+        size_percent: size_percent(effects.size.0),
+        justification: (across, down),
+        by_first_line: false,
+        upward,
+    }
+}
+
+fn flip(edge: TextEdge) -> TextEdge {
+    match edge {
+        TextEdge::Start => TextEdge::End,
+        TextEdge::Center => TextEdge::Center,
+        TextEdge::End => TextEdge::Start,
+    }
+}
+
+/// KiCad's counter-clockwise turn and mirror as a clockwise turn followed
+/// by a left-right mirror: mirroring about the y axis is that mirror, and
+/// about the x axis is that mirror after a further half turn.
+pub(super) fn orientation(angle: i32, mirror: Option<Mirror>) -> ForeignOrientation {
+    let clockwise = ((360 - angle.rem_euclid(360)) / 90 % 4) as u8;
+    match mirror {
+        None => ForeignOrientation::new(clockwise, false),
+        Some(Mirror::Y) => ForeignOrientation::new(clockwise, true),
+        Some(Mirror::X) => ForeignOrientation::new(clockwise + 2, true),
+    }
+}
+
+fn foreign_symbol(symbol: &Symbol, library: &LibSymbol) -> ForeignSymbol {
+    let in_unit = |unit: u32, style: u32| {
+        (unit == 0 || unit == symbol.unit) && (style == 0 || style == symbol.body_style)
+    };
+    let units = library
+        .units
+        .iter()
+        .filter(|unit| in_unit(unit.unit, unit.body_style))
+        .collect::<Vec<_>>();
+    let mut pins = units
+        .iter()
+        .flat_map(|unit| unit.pins.iter())
+        .map(|pin| foreign_pin(pin, library))
+        .collect::<Vec<_>>();
+    // Until the part's simulation fields say otherwise, its pins take their
+    // numbers' order.
+    let mut order = (0..pins.len()).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| pin_number_order(&pins[a].number, &pins[b].number));
+    for (place, index) in order.into_iter().enumerate() {
+        pins[index].spice_order = place + 1;
+    }
+    let shapes = units
+        .iter()
+        .flat_map(|unit| unit.graphics.iter())
+        .filter_map(foreign_shape)
+        .collect();
+    // The placed symbol's fields over the library's defaults, every
+    // `${FIELD}` resolved as KiCad letters it.
+    let mut fields = library
+        .properties
+        .iter()
+        .map(|property| (property.name.clone(), property.value.clone()))
+        .collect::<Vec<_>>();
+    for property in &symbol.properties {
+        match fields
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&property.name))
+        {
+            Some((_, value)) => value.clone_from(&property.value),
+            None => fields.push((property.name.clone(), property.value.clone())),
+        }
+    }
+    // The designator a path states wins over the field's own, which KiCad
+    // keeps only as the last one shown.
+    if let Some(instance) = symbol.instances.first()
+        && !instance.reference.is_empty()
+        && let Some((_, value)) = fields
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Reference"))
+    {
+        value.clone_from(&instance.reference);
+    }
+    let resolved = fields
+        .iter()
+        .map(|(name, value)| (name.clone(), expand_fields(value, &fields)))
+        .collect::<Vec<_>>();
+    let mut attributes = Vec::new();
+    for (name, value) in &resolved {
+        let name = if name.eq_ignore_ascii_case("Reference") {
+            "InstName".to_owned()
+        } else {
+            name.clone()
+        };
+        attributes.push(ForeignAttribute {
+            name,
+            value: value.clone(),
+        });
+    }
+    let definition = ForeignSymbolDefinition {
+        symbol_type: String::new(),
+        pins,
+        shapes,
+        attributes: Vec::new(),
+        windows: Vec::new(),
+    };
+    ForeignSymbol {
+        symbol: symbol
+            .lib_id
+            .split_once(':')
+            .map_or(symbol.lib_id.as_str(), |(_, name)| name)
+            .to_owned(),
+        position: symbol.at,
+        orientation: orientation(symbol.angle, symbol.mirror),
+        attributes,
+        windows: Vec::new(),
+        value_pieces: Vec::new(),
+        embedded: Some(definition),
+        line: symbol.line,
+    }
+}
+
+/// Pin numbers in KiCad's netlist order: numbers by value, names after.
+fn pin_number_order(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(a), Ok(b)) => a.cmp(&b),
+        (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+        (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
+    let radians = f64::from(pin.angle).to_radians();
+    // KiCad's angle reads counter-clockwise in its y-up frame; down the
+    // page, up is negative.
+    let lead = ForeignPoint::new(
+        (radians.cos() * f64::from(pin.length)).round() as i32,
+        (-radians.sin() * f64::from(pin.length)).round() as i32,
+    );
+    let (direction, electrical) = match pin.electrical {
+        PinType::Input => (PortDirection::In, None),
+        PinType::Output => (PortDirection::Out, None),
+        PinType::PowerIn | PinType::PowerOut => {
+            (PortDirection::Supply, Some(SymbolElectricalType::Power))
+        }
+        PinType::Passive => (PortDirection::InOut, Some(SymbolElectricalType::Passive)),
+        _ => (PortDirection::InOut, None),
+    };
+    let name = if pin.name.trim().is_empty() {
+        pin.number.clone()
+    } else {
+        pin.name.clone()
+    };
+    ForeignPin {
+        name,
+        spice_order: 0,
+        position: pin.at,
+        default_net: None,
+        name_hidden: pin.hidden || library.pin_names_hidden || pin.name.trim().is_empty(),
+        name_offset: None,
+        name_at: None,
+        name_upward: false,
+        lead: Some(lead),
+        decoration: match pin.shape {
+            PinShape::Inverted | PinShape::InputLow | PinShape::OutputLow => {
+                SymbolPinStyle::Inverted
+            }
+            PinShape::Clock | PinShape::EdgeClockHigh => SymbolPinStyle::Clock,
+            PinShape::InvertedClock | PinShape::ClockLow => SymbolPinStyle::InvertedClock,
+            PinShape::Line | PinShape::NonLogic => SymbolPinStyle::Plain,
+        },
+        number: pin.number.clone(),
+        number_hidden: pin.hidden || library.pin_numbers_hidden,
+        direction: Some(direction),
+        electrical,
+    }
+}
+
+/// Resolves `${FIELD}` in a field's text from the symbol's fields, as KiCad
+/// letters `${SIM.PARAMS}` or `${REFERENCE}`; an unknown name stays as
+/// written.
+pub(super) fn expand_fields(text: &str, fields: &[(String, String)]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    // Each field is expanded once, so a field naming itself ends.
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        match fields
+            .iter()
+            .find(|(field, _)| field.eq_ignore_ascii_case(name))
+        {
+            Some((_, value)) if !value.contains("${") => out.push_str(value),
+            _ => out.push_str(&rest[start..start + 3 + end]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn attribute<'a>(attributes: &'a [ForeignAttribute], name: &str) -> Option<&'a str> {
+    attributes
+        .iter()
+        .find(|attribute| attribute.name.eq_ignore_ascii_case(name))
+        .map(|attribute| attribute.value.as_str())
+}
+
+fn style(stroke: Stroke, fill: Fill) -> ForeignStyle {
+    ForeignStyle {
+        width: stroke.width,
+        dash: match stroke.dash {
+            Dash::Default | Dash::Solid => SymbolDash::Solid,
+            Dash::Dash | Dash::DashDot | Dash::DashDotDot => SymbolDash::Dashed,
+            Dash::Dot => SymbolDash::Dotted,
+        },
+        fill: match fill {
+            Fill::None => SymbolFill::None,
+            Fill::Outline => SymbolFill::Solid,
+            Fill::Background | Fill::Color | Fill::Hatch => SymbolFill::Background,
+        },
+    }
+}
+
+/// A drawn shape in the shared record set; texts are not shapes.
+pub(super) fn foreign_shape(graphic: &Graphic) -> Option<ForeignShape> {
+    Some(match graphic {
+        Graphic::Polyline {
+            points,
+            stroke,
+            fill,
+        } => ForeignShape::Polyline(points.clone(), style(*stroke, *fill)),
+        Graphic::Rectangle {
+            start,
+            end,
+            stroke,
+            fill,
+        } => ForeignShape::Rectangle(*start, *end, style(*stroke, *fill)),
+        Graphic::Circle {
+            center,
+            radius,
+            stroke,
+            fill,
+        } => ForeignShape::Ellipse(
+            ForeignPoint::new(center.x - radius, center.y - radius),
+            ForeignPoint::new(center.x + radius, center.y + radius),
+            style(*stroke, *fill),
+        ),
+        Graphic::Arc {
+            start,
+            mid,
+            end,
+            stroke,
+            fill,
+        } => arc(*start, *mid, *end, style(*stroke, *fill)),
+        Graphic::Bezier {
+            points,
+            stroke,
+            fill,
+        } => ForeignShape::Polyline(flattened(points), style(*stroke, *fill)),
+        Graphic::Text(_) | Graphic::TextBox(_) => return None,
+    })
+}
+
+/// The arc from `start` through `mid` to `end`, as the part of its circle
+/// that runs counter-clockwise on the page between two rays; three points
+/// in a line are the line between the ends.
+fn arc(
+    start: ForeignPoint,
+    mid: ForeignPoint,
+    end: ForeignPoint,
+    style: ForeignStyle,
+) -> ForeignShape {
+    let [ax, ay, bx, by, cx, cy] = [start.x, start.y, mid.x, mid.y, end.x, end.y].map(f64::from);
+    let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if d.abs() < 1.0 {
+        return ForeignShape::Polyline(vec![start, end], style);
+    }
+    let square = |x: f64, y: f64| x * x + y * y;
+    let ux =
+        (square(ax, ay) * (by - cy) + square(bx, by) * (cy - ay) + square(cx, cy) * (ay - by)) / d;
+    let uy =
+        (square(ax, ay) * (cx - bx) + square(bx, by) * (ax - cx) + square(cx, cy) * (bx - ax)) / d;
+    let radius = square(ax - ux, ay - uy).sqrt();
+    // Angles as the page shows them: y runs down, so counter-clockwise on
+    // the page is the angle of the y-negated point.
+    let angle = |x: f64, y: f64| (-(y - uy)).atan2(x - ux);
+    let turn = |from: f64, to: f64| (to - from).rem_euclid(std::f64::consts::TAU);
+    let (from, through, to) = (angle(ax, ay), angle(bx, by), angle(cx, cy));
+    let counter_clockwise = turn(from, through) <= turn(from, to);
+    let corner = |sign: f64| {
+        ForeignPoint::new(
+            (ux + sign * radius).round() as i32,
+            (uy + sign * radius).round() as i32,
+        )
+    };
+    let (first, second) = if counter_clockwise {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    ForeignShape::Arc([corner(-1.0), corner(1.0), first, second], style)
+}
+
+/// A cubic Bézier as the polyline that follows it.
+fn flattened(points: &[ForeignPoint; 4]) -> Vec<ForeignPoint> {
+    let [p0, p1, p2, p3] = points.map(|point| [f64::from(point.x), f64::from(point.y)]);
+    let length = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let span = length(p0, p1) + length(p1, p2) + length(p2, p3);
+    let pieces = ((span / BEZIER_STEP).ceil() as usize).clamp(BEZIER_PIECES.0, BEZIER_PIECES.1);
+    let mut line = (0..=pieces)
+        .map(|index| {
+            let t = index as f64 / pieces as f64;
+            let u = 1.0 - t;
+            let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            let at = |axis: usize| {
+                weights[0] * p0[axis]
+                    + weights[1] * p1[axis]
+                    + weights[2] * p2[axis]
+                    + weights[3] * p3[axis]
+            };
+            ForeignPoint::new(at(0).round() as i32, at(1).round() as i32)
+        })
+        .collect::<Vec<_>>();
+    line.dedup();
+    line
+}

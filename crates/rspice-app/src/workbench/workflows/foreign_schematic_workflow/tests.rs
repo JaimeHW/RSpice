@@ -1798,3 +1798,61 @@ fn an_imported_qspice_schematic_is_the_project_s_cell_and_plan() {
     };
     assert_eq!(tran.stop.as_str(), "3m");
 }
+
+/// A KiCad schematic imports through the same route as the others: a cell
+/// named after the file, its parts on the sheet, its `.tran` the plan, run
+/// as ngspice runs it.
+#[test]
+fn a_kicad_schematic_imports_as_a_cell_and_a_plan_run_as_ngspice_runs_it() {
+    let folder = drawing_folder();
+    let file = folder.join("divider.kicad_sch");
+    std::fs::write(
+        &file,
+        r##"(kicad_sch (version 20250114) (generator "eeschema") (paper "A4")
+	(lib_symbols
+		(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))
+			(property "Reference" "R" (at 2.032 0 90) (effects (font (size 1.27 1.27))))
+			(symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "R_1_1"
+				(pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+				(pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+		(symbol "power:GND" (power)
+			(property "Value" "GND" (at 0 -3.81 0) (effects (font (size 1.27 1.27))))
+			(symbol "GND_1_1" (pin power_in line (at 0 0 270) (length 0) (hide yes) (name "GND") (number "1")))))
+	(symbol (lib_id "Device:R") (at 101.6 50.8 0) (unit 1)
+		(property "Reference" "R1" (at 104 50 0) (effects (font (size 1.27 1.27))))
+		(property "Value" "1k" (at 104 52 0) (effects (font (size 1.27 1.27)))))
+	(symbol (lib_id "power:GND") (at 101.6 54.61 0) (unit 1)
+		(property "Reference" "#PWR01" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Value" "GND" (at 0 0 0) (effects (font (size 1.27 1.27)))))
+	(label "top" (at 101.6 46.99 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+	(text ".tran 1u 1m" (at 20.32 20.32 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+)"##,
+    )
+    .expect("schematic");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let summary = import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
+        .expect("the schematic imports");
+    std::fs::remove_dir_all(&folder).ok();
+    assert!(
+        summary.contains("KiCad schematic divider.kicad_sch"),
+        "{summary}"
+    );
+    // The resistor and the ground the power symbol stands for.
+    assert!(summary.contains("2 parts"), "{summary}");
+    let model = &app.state.model;
+    assert_eq!(model.workspace.content.active_view.cell, "divider");
+    let plan = model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the imported plan");
+    let [instance] = plan.instances() else {
+        panic!("one analysis, not {}", plan.instances().len());
+    };
+    assert!(matches!(instance.draft(), AnalysisDraft::Transient(_)));
+    assert_eq!(
+        model.sim_setup.options.compatibility,
+        rspice_simulation_contract::options::SimulationCompatibility::Ngspice
+    );
+}

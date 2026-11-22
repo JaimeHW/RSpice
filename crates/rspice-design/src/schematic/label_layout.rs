@@ -57,7 +57,7 @@ const LETTERED_NAME_ACROSS_WORLD: f32 = 1.0;
 /// Air between a wire's end and a name lettered over or under it.
 const LETTERED_NAME_ABOVE_WORLD: f32 = 3.0;
 /// Plex's cap height and descent, in em.
-const CAP_HEIGHT_EM: f32 = 0.698;
+pub(crate) const CAP_HEIGHT_EM: f32 = 0.698;
 const DESCENT_EM: f32 = 0.275;
 /// How far a supply symbol's stem runs from its pin: one grid pitch.
 pub const SUPPLY_STEM_WORLD: f32 = 10.0;

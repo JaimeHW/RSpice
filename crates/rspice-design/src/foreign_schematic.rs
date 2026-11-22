@@ -1,11 +1,17 @@
-//! Schematics drawn in LTspice (`.asc`) and QSPICE (`.qsch`).
+//! Schematics drawn in LTspice (`.asc`), QSPICE (`.qsch`) and KiCad
+//! (`.kicad_sch`).
 //!
-//! Both readers produce one [`ForeignSchematic`]: the records of the source
+//! Every reader produces one [`ForeignSchematic`]: the records of the source
 //! drawing in its own units, with the y axis pointing down and every symbol
 //! orientation stated the way LTspice states it. Nothing here decides what a
-//! record becomes in RSpice; that is the importer's job.
+//! record becomes in RSpice; that is the importer's job. A record or field
+//! only one program draws is empty for the others.
 
 use std::fmt;
+
+use rspice_design_model::port::PortDirection;
+use rspice_design_model::symbol_geometry::{SymbolDash, SymbolFill};
+use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
 use crate::schematic::label_layout::TextEdge;
 
@@ -27,6 +33,7 @@ pub use import::{
     bind_instances_to_sources, import_foreign_schematic,
 };
 pub use installed::{InstalledForeignLibrary, is_encrypted};
+pub use kicad::parse_kicad_sch;
 pub use ltspice::{parse_asc, parse_asy};
 pub use qspice::parse_qsch;
 
@@ -40,6 +47,7 @@ mod tests;
 pub enum ForeignTool {
     Ltspice,
     Qspice,
+    Kicad,
 }
 
 impl ForeignTool {
@@ -47,14 +55,17 @@ impl ForeignTool {
         match self {
             Self::Ltspice => "LTspice",
             Self::Qspice => "QSPICE",
+            Self::Kicad => "KiCad",
         }
     }
 
-    /// Drawing units between two adjacent grid points.
+    /// Drawing units between two adjacent grid points: KiCad's are 100 nm,
+    /// and its pins stand 100 mil apart.
     pub const fn units_per_grid(self) -> i32 {
         match self {
             Self::Ltspice => 16,
             Self::Qspice => 100,
+            Self::Kicad => 25_400,
         }
     }
 }
@@ -185,7 +196,7 @@ pub struct ForeignValuePiece {
 }
 
 /// One electrical pin of a symbol, relative to its origin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ForeignPin {
     pub name: String,
     /// Position of the pin on the instance line, from 1.
@@ -205,19 +216,48 @@ pub struct ForeignPin {
     pub name_at: Option<(ForeignPoint, ForeignPoint)>,
     /// The source tool letters the name on its side, reading upward.
     pub name_upward: bool,
+    /// The lead the source tool draws from the pin's tip to where it meets
+    /// the body, when it draws pins itself (KiCad); `None` where the
+    /// symbol's artwork draws them.
+    pub lead: Option<ForeignPoint>,
+    /// The mark the pin draws where its lead meets the body.
+    pub decoration: SymbolPinStyle,
+    /// The pin's number, where the source tool numbers pins (KiCad).
+    pub number: String,
+    /// The source tool letters no number at this pin.
+    pub number_hidden: bool,
+    /// The way signals cross the pin, where the source tool says.
+    pub direction: Option<PortDirection>,
+    /// What the pin carries, where the source tool says.
+    pub electrical: Option<SymbolElectricalType>,
+}
+
+/// How a drawn shape is inked, where the drawing says (KiCad); LTspice and
+/// QSPICE draw every shape in the one plain style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ForeignStyle {
+    /// The outline's width in the drawing's units; 0 draws the source tool's
+    /// standard width.
+    pub width: i32,
+    pub dash: SymbolDash,
+    pub fill: SymbolFill,
 }
 
 /// Drawing primitives, in the units of the drawing that holds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForeignShape {
     Line(ForeignPoint, ForeignPoint),
-    Rectangle(ForeignPoint, ForeignPoint),
+    /// Lines through each point in turn; closed when the last point is the
+    /// first. A curve the source draws (KiCad's Bézier) comes as the
+    /// polyline that follows it.
+    Polyline(Vec<ForeignPoint>, ForeignStyle),
+    Rectangle(ForeignPoint, ForeignPoint, ForeignStyle),
     /// An ellipse inscribed in the box between two corners.
-    Ellipse(ForeignPoint, ForeignPoint),
+    Ellipse(ForeignPoint, ForeignPoint, ForeignStyle),
     /// The part of the ellipse inscribed in the box between the first two
     /// points, counter-clockwise from the ray through the third point to the
     /// ray through the fourth.
-    Arc([ForeignPoint; 4]),
+    Arc([ForeignPoint; 4], ForeignStyle),
 }
 
 /// A symbol's definition: what its `.asy` file says, or what a QSPICE
@@ -294,8 +334,49 @@ pub enum ForeignPortDirection {
     Bidirectional,
 }
 
+/// The outline a KiCad global or hierarchical label, or sheet pin, draws:
+/// the way its signal runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForeignLabelShape {
+    Input,
+    Output,
+    Bidirectional,
+    TriState,
+    #[default]
+    Passive,
+}
+
+impl ForeignLabelShape {
+    /// The direction a port of this shape declares.
+    pub const fn direction(self) -> ForeignPortDirection {
+        match self {
+            Self::Input => ForeignPortDirection::Input,
+            Self::Output => ForeignPortDirection::Output,
+            Self::Bidirectional | Self::TriState | Self::Passive => {
+                ForeignPortDirection::Bidirectional
+            }
+        }
+    }
+}
+
+/// How far a flag's name reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForeignFlagKind {
+    /// This sheet only.
+    #[default]
+    Local,
+    /// Every sheet of the design (KiCad's global label).
+    Global { shape: ForeignLabelShape },
+    /// Out of this sheet to the sheet symbol that places it (KiCad's
+    /// hierarchical label).
+    Hierarchical { shape: ForeignLabelShape },
+    /// A power symbol's net, named by the placed symbol at this index of
+    /// [`ForeignSchematic::symbols`], which draws it.
+    Power { symbol: usize },
+}
+
 /// A net name placed on a point (`FLAG`); `0` names ground.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ForeignFlag {
     pub position: ForeignPoint,
     pub name: String,
@@ -305,6 +386,9 @@ pub struct ForeignFlag {
     /// (QSPICE); a ground with none turns away from the one side a wire
     /// reaches it from, as LTspice turns it, else hangs below its point.
     pub facing: Option<ForeignPoint>,
+    pub kind: ForeignFlagKind,
+    /// How the drawing letters the name, where it says (KiCad).
+    pub lettering: Option<ForeignLettering>,
 }
 
 impl ForeignFlag {
@@ -367,6 +451,69 @@ pub struct ForeignDataFlag {
     pub expression: String,
 }
 
+/// A pin on a sheet symbol's edge (KiCad), joining the child schematic's
+/// hierarchical label of the same name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignSheetPin {
+    pub name: String,
+    pub position: ForeignPoint,
+    pub shape: ForeignLabelShape,
+}
+
+/// A box standing for a child schematic (KiCad's sheet symbol).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignSheet {
+    /// The name lettered over the box.
+    pub name: String,
+    /// The child schematic's file, relative to this drawing's folder.
+    pub file: String,
+    /// The box's top-left corner and its width and height.
+    pub position: ForeignPoint,
+    pub size: ForeignPoint,
+    pub pins: Vec<ForeignSheetPin>,
+    pub line: usize,
+}
+
+/// A bitmap placed on the drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeignImage {
+    /// The image's centre.
+    pub position: ForeignPoint,
+    pub scale: f64,
+    /// The PNG, base64-encoded.
+    pub data: String,
+}
+
+// The scale is a finite number the reader checked.
+impl Eq for ForeignImage {}
+
+/// A table of text cells, each with its top-left corner and size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignTable {
+    pub columns: u32,
+    pub cells: Vec<(ForeignPoint, ForeignPoint, String)>,
+}
+
+/// The fields a drawing's title block letters.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForeignTitleBlock {
+    pub title: String,
+    pub date: String,
+    pub revision: String,
+    pub company: String,
+    /// Comments by their number, from 1.
+    pub comments: Vec<(u32, String)>,
+}
+
+/// The paper a drawing is laid out on: a named size (`A4`, `USLetter`), or
+/// a width and height in the drawing's units.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignPaper {
+    pub name: String,
+    pub size: Option<ForeignPoint>,
+    pub portrait: bool,
+}
+
 /// A whole foreign drawing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignSchematic {
@@ -381,7 +528,18 @@ pub struct ForeignSchematic {
     /// Junction dots the drawing states (QSPICE); LTspice derives them.
     pub junctions: Vec<ForeignPoint>,
     pub data_flags: Vec<ForeignDataFlag>,
+    /// Bus taps and KiCad's bus entries: the stub from the bus to a wire.
     pub bus_taps: Vec<(ForeignPoint, ForeignPoint)>,
+    pub buses: Vec<(ForeignPoint, ForeignPoint)>,
+    /// Points the drawing marks as meant to join nothing.
+    pub no_connects: Vec<ForeignPoint>,
+    pub sheets: Vec<ForeignSheet>,
+    pub images: Vec<ForeignImage>,
+    pub tables: Vec<ForeignTable>,
+    pub title_block: Option<ForeignTitleBlock>,
+    pub paper: Option<ForeignPaper>,
+    /// What the reader passed over, for the import report.
+    pub notices: Vec<String>,
 }
 
 impl ForeignSchematic {
@@ -397,6 +555,14 @@ impl ForeignSchematic {
             junctions: Vec::new(),
             data_flags: Vec::new(),
             bus_taps: Vec::new(),
+            buses: Vec::new(),
+            no_connects: Vec::new(),
+            sheets: Vec::new(),
+            images: Vec::new(),
+            tables: Vec::new(),
+            title_block: None,
+            paper: None,
+            notices: Vec::new(),
         }
     }
 }

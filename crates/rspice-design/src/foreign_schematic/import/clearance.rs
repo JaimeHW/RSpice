@@ -95,11 +95,12 @@ impl Builder<'_> {
             .flat_map(|definition| {
                 let shapes = definition.shapes.iter().flat_map(|shape| match shape {
                     ForeignShape::Line(a, b)
-                    | ForeignShape::Rectangle(a, b)
-                    | ForeignShape::Ellipse(a, b) => vec![*a, *b],
+                    | ForeignShape::Rectangle(a, b, _)
+                    | ForeignShape::Ellipse(a, b, _) => vec![*a, *b],
+                    ForeignShape::Polyline(points, _) => points.clone(),
                     // An arc's box is its whole ellipse's, often wider than
                     // the body.
-                    ForeignShape::Arc(_) => Vec::new(),
+                    ForeignShape::Arc(..) => Vec::new(),
                 });
                 shapes.chain(definition.pins.iter().map(|pin| pin.position))
             })

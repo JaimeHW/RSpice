@@ -39,6 +39,9 @@ impl InstalledForeignLibrary {
         let install = match tool {
             ForeignTool::Ltspice => ltspice_library_root(),
             ForeignTool::Qspice => qspice_install_root(),
+            // A KiCad schematic embeds its symbols, and its models sit
+            // beside it.
+            ForeignTool::Kicad => None,
         };
         Self::new(tool, folder_of(drawing), install.as_deref())
     }
@@ -58,6 +61,7 @@ impl InstalledForeignLibrary {
                     name.to_ascii_lowercase().starts_with("standard.")
                 });
             }
+            (ForeignTool::Kicad, Some(_)) => {}
             (ForeignTool::Qspice, Some(install)) => {
                 installation.model_roots.push(install.to_path_buf());
                 installation.card_files =

@@ -8,9 +8,9 @@
 
 use super::{
     ForeignAttribute, ForeignLettering, ForeignOrientation, ForeignParseError, ForeignPin,
-    ForeignPoint, ForeignSchematic, ForeignShape, ForeignSymbol, ForeignSymbolDefinition,
-    ForeignText, ForeignTextKind, ForeignTool, ForeignValuePiece, ForeignWindow,
-    decode_foreign_text,
+    ForeignPoint, ForeignSchematic, ForeignShape, ForeignStyle, ForeignSymbol,
+    ForeignSymbolDefinition, ForeignText, ForeignTextKind, ForeignTool, ForeignValuePiece,
+    ForeignWindow, decode_foreign_text,
 };
 use crate::schematic::label_layout::TextEdge;
 
@@ -73,6 +73,7 @@ pub fn parse_qsch(bytes: &[u8]) -> Result<ForeignSchematic, ForeignParseError> {
                     facing: Some(text_run(
                         numbers_after_points(fields).get(1).map(String::as_str),
                     )),
+                    ..super::ForeignFlag::default()
                 });
             }
             "junction" => {
@@ -263,6 +264,7 @@ fn component(node: &Node) -> Result<ForeignSymbol, ForeignParseError> {
                         .first()
                         .copied()
                         .ok_or_else(|| ForeignParseError::new(child.line, "pin has no point"))?,
+                    ..ForeignPin::default()
                 });
             }
             "text" => {
@@ -467,20 +469,23 @@ fn shape(keyword: &str, fields: &str, line: usize) -> Result<Vec<ForeignShape>, 
     let points = points(fields, line)?;
     Ok(match (keyword, points.as_slice()) {
         ("line", [a, b, ..]) => vec![ForeignShape::Line(*a, *b)],
-        ("rect", [a, b, ..]) => vec![ForeignShape::Rectangle(*a, *b)],
+        ("rect", [a, b, ..]) => vec![ForeignShape::Rectangle(*a, *b, ForeignStyle::default())],
         ("zigzag", [a, b, ..]) => zigzag(*a, *b),
         ("coil", [a, b, ..]) => coil(*a, *b),
-        ("ellipse", [a, b, ..]) => vec![ForeignShape::Ellipse(*a, *b)],
+        ("ellipse", [a, b, ..]) => vec![ForeignShape::Ellipse(*a, *b, ForeignStyle::default())],
         ("triangle", [a, b, c, ..]) => vec![
             ForeignShape::Line(*a, *b),
             ForeignShape::Line(*b, *c),
             ForeignShape::Line(*c, *a),
         ],
         // Turned over, a counter-clockwise sweep runs the other way.
-        ("arc" | "arc3p", [a, b, c, d, ..]) => vec![ForeignShape::Arc([*a, *b, *d, *c])],
-        ("arc3p", [start, end, center]) => {
-            vec![ForeignShape::Arc(arc_around(*start, *end, *center))]
+        ("arc" | "arc3p", [a, b, c, d, ..]) => {
+            vec![ForeignShape::Arc([*a, *b, *d, *c], ForeignStyle::default())]
         }
+        ("arc3p", [start, end, center]) => vec![ForeignShape::Arc(
+            arc_around(*start, *end, *center),
+            ForeignStyle::default(),
+        )],
         _ => Vec::new(),
     })
 }
@@ -534,12 +539,15 @@ fn coil(a: ForeignPoint, b: ForeignPoint) -> Vec<ForeignShape> {
     let first = along_box(a, b, radius * 7 / 4, waist);
     let second = along_box(a, b, length - radius * 7 / 4, waist);
     let loop_around = |centre: i32, start: ForeignPoint, end: ForeignPoint| {
-        ForeignShape::Arc([
-            along_box(a, b, centre - radius, -reach),
-            along_box(a, b, centre + radius, reach),
-            start,
-            end,
-        ])
+        ForeignShape::Arc(
+            [
+                along_box(a, b, centre - radius, -reach),
+                along_box(a, b, centre + radius, reach),
+                start,
+                end,
+            ],
+            ForeignStyle::default(),
+        )
     };
     vec![
         loop_around(radius, first, along_box(a, b, 0, 0)),

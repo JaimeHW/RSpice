@@ -79,7 +79,7 @@ fn an_asc_drawing_keeps_every_record_it_holds() {
     assert_eq!(drawing.texts[1].text, "a note to the reader");
 
     assert_eq!(drawing.shapes.len(), 4);
-    assert!(matches!(drawing.shapes[3], ForeignShape::Arc(_)));
+    assert!(matches!(drawing.shapes[3], ForeignShape::Arc(..)));
     assert_eq!(drawing.data_flags[0].expression, "$");
     assert_eq!(drawing.bus_taps.len(), 1);
 }
@@ -283,18 +283,24 @@ fn a_qsch_drawing_reads_its_components_nets_and_texts() {
     assert_eq!(
         gate_definition.shapes,
         [
-            ForeignShape::Arc([
-                point(-300, -300),
-                point(300, 300),
-                point(0, 300),
-                point(0, -300)
-            ]),
-            ForeignShape::Arc([
-                point(-534, -714),
-                point(334, 314),
-                point(-200, 300),
-                point(300, 0)
-            ]),
+            ForeignShape::Arc(
+                [
+                    point(-300, -300),
+                    point(300, 300),
+                    point(0, 300),
+                    point(0, -300)
+                ],
+                ForeignStyle::default()
+            ),
+            ForeignShape::Arc(
+                [
+                    point(-534, -714),
+                    point(334, 314),
+                    point(-200, 300),
+                    point(300, 0)
+                ],
+                ForeignStyle::default()
+            ),
         ]
     );
 
@@ -357,7 +363,7 @@ fn a_qsch_zigzag_and_coil_are_drawn_from_their_boxes() {
     let arcs = shapes
         .iter()
         .filter_map(|shape| match shape {
-            ForeignShape::Arc([_, _, start, end]) => Some((*start, *end)),
+            ForeignShape::Arc([_, _, start, end], _) => Some((*start, *end)),
             _ => None,
         })
         .collect::<Vec<_>>();

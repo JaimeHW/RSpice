@@ -328,6 +328,7 @@ fn imported_nets(
     let scale = |value: i32| match drawing.tool {
         ForeignTool::Ltspice => value * 5 / 8,
         ForeignTool::Qspice => value / 10,
+        ForeignTool::Kicad => value / 2_540,
     };
     for flag in &drawing.flags {
         let point = Point::new(scale(flag.position.x), scale(flag.position.y));

@@ -1,0 +1,255 @@
+//! A KiCad schematic imports with every pin where the scaled source puts
+//! it, and joins exactly what KiCad joins.
+
+use std::collections::{BTreeMap, HashMap};
+
+use rspice_design_model::Point;
+
+use crate::connectivity::extract;
+use crate::foreign_schematic::{
+    ForeignImport, ForeignLibrary, ForeignModelFile, ForeignSymbolSource, import_foreign_schematic,
+    parse_kicad_sch,
+};
+use crate::resolved_symbol::ResolvedCellSymbol;
+
+/// KiCad schematics embed their symbols; nothing is looked up.
+struct Embedded;
+
+impl ForeignLibrary for Embedded {
+    fn symbol(&self, _name: &str) -> Option<ForeignSymbolSource> {
+        None
+    }
+    fn model_file(&self, _name: &str) -> Option<ForeignModelFile> {
+        None
+    }
+    fn model_card(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+/// KiCad's resistor, a VCC and a ground power symbol.
+pub(super) const LIBRARY: &str = r##"(lib_symbols
+		(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))
+			(property "Reference" "R" (at 2.032 0 90) (effects (font (size 1.27 1.27))))
+			(property "Value" "R" (at 0 0 90) (effects (font (size 1.27 1.27))))
+			(symbol "R_0_1"
+				(rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "R_1_1"
+				(pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+				(pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))))
+		(symbol "power:VCC" (power) (pin_names (offset 0) (hide yes))
+			(property "Reference" "#PWR" (at 0 -3.81 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Value" "VCC" (at 0 3.81 0) (effects (font (size 1.27 1.27))))
+			(symbol "VCC_0_1"
+				(polyline (pts (xy -0.762 1.27) (xy 0 2.54) (xy 0.762 1.27)) (stroke (width 0) (type default)) (fill (type none)))
+				(polyline (pts (xy 0 0) (xy 0 2.54)) (stroke (width 0) (type default)) (fill (type none))))
+			(symbol "VCC_1_1"
+				(pin power_in line (at 0 0 90) (length 0) (hide yes) (name "VCC" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))))
+		(symbol "power:GND" (power) (pin_names (offset 0) (hide yes))
+			(property "Reference" "#PWR" (at 0 -6.35 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Value" "GND" (at 0 -3.81 0) (effects (font (size 1.27 1.27))))
+			(symbol "GND_0_1"
+				(polyline (pts (xy 0 0) (xy 0 -1.27) (xy 1.27 -1.27) (xy 0 -2.54) (xy -1.27 -1.27) (xy 0 -1.27)) (stroke (width 0) (type default)) (fill (type none))))
+			(symbol "GND_1_1"
+				(pin power_in line (at 0 0 270) (length 0) (hide yes) (name "GND" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))))
+	)"##;
+
+/// A placed symbol of `lib_id` named `reference` at `x y angle`.
+pub(super) fn placed(lib_id: &str, reference: &str, value: &str, at: &str) -> String {
+    format!(
+        r#"(symbol (lib_id "{lib_id}") (at {at}) (unit 1)
+			(property "Reference" "{reference}" (at 0 0 0) (effects (font (size 1.27 1.27))))
+			(property "Value" "{value}" (at 0 0 0) (effects (font (size 1.27 1.27)))))"#
+    )
+}
+
+pub(super) fn schematic(items: &[String]) -> String {
+    format!(
+        "(kicad_sch (version 20250114) (generator \"eeschema\") (paper \"A4\")\n{LIBRARY}\n{}\n)",
+        items.join("\n")
+    )
+}
+
+pub(super) fn wire(from: (f64, f64), to: (f64, f64)) -> String {
+    format!(
+        "(wire (pts (xy {} {}) (xy {} {})))",
+        from.0, from.1, to.0, to.1
+    )
+}
+
+/// Where a KiCad point in millimetres lands on RSpice's sheet.
+pub(super) fn sheet_point(x: f64, y: f64) -> Point {
+    let scaled = |mm: f64| (mm * 10_000.0 / 2_540.0).round() as i32;
+    Point::new(scaled(x), scaled(y))
+}
+
+pub(super) fn import(text: &str) -> ForeignImport {
+    let drawing = parse_kicad_sch(text).expect("the schematic reads");
+    import_foreign_schematic(&drawing, "imported", &Embedded)
+}
+
+/// Each terminal's net and place, by part name and pin.
+pub(super) fn terminals(imported: &ForeignImport) -> BTreeMap<(String, String), (String, Point)> {
+    let cells = imported
+        .cells
+        .iter()
+        .map(|cell| (cell.cell.clone(), cell))
+        .collect::<HashMap<_, _>>();
+    let connectivity = extract(
+        &imported.document,
+        |binding| {
+            cells.get(&binding.cell).map(|cell| {
+                ResolvedCellSymbol::from_authored_document(cell.symbol.clone(), &cell.ports)
+            })
+        },
+        |_| None,
+    );
+    connectivity
+        .terminals
+        .iter()
+        .filter_map(|terminal| {
+            let component = imported
+                .document
+                .components
+                .iter()
+                .find(|component| component.id == terminal.component_id)?;
+            Some((
+                (component.name.clone(), terminal.pin.clone()),
+                (terminal.net_name.clone(), terminal.point),
+            ))
+        })
+        .collect()
+}
+
+/// A divider: VCC, R1, a labelled middle, R2, ground.
+fn divider() -> String {
+    schematic(&[
+        placed("Device:R", "R1", "10k", "101.6 50.8 0"),
+        placed("Device:R", "R2", "4k7", "101.6 63.5 0"),
+        placed("power:VCC", "#PWR01", "VCC", "101.6 46.99 0"),
+        placed("power:GND", "#PWR02", "GND", "101.6 67.31 0"),
+        wire((101.6, 54.61), (101.6, 59.69)),
+        r#"(label "mid" (at 101.6 57.15 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#
+            .to_owned(),
+    ])
+}
+
+#[test]
+fn a_divider_joins_what_kicad_joins_with_every_pin_on_its_scaled_point() {
+    let imported = import(&divider());
+    let terminals = terminals(&imported);
+    let net = |part: &str, pin: &str| {
+        terminals
+            .get(&(part.to_owned(), pin.to_owned()))
+            .unwrap_or_else(|| panic!("{part}.{pin} has no terminal: {terminals:?}"))
+            .clone()
+    };
+    assert_eq!(
+        net("R1", "1"),
+        ("VCC".to_owned(), sheet_point(101.6, 46.99))
+    );
+    assert_eq!(
+        net("R1", "2"),
+        ("mid".to_owned(), sheet_point(101.6, 54.61))
+    );
+    assert_eq!(
+        net("R2", "1"),
+        ("mid".to_owned(), sheet_point(101.6, 59.69))
+    );
+    assert_eq!(net("R2", "2"), ("0".to_owned(), sheet_point(101.6, 67.31)));
+    // A power symbol is its net's name, not a part.
+    let parts = imported
+        .document
+        .components
+        .iter()
+        .filter(|component| !component.name.starts_with("GND"))
+        .map(|component| component.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(parts, vec!["R1", "R2"]);
+    // 100 mil is one RSpice step, so the pins' 50 mil offsets land on half
+    // steps; the wire is cut where the label stands on it.
+    let wires = imported
+        .document
+        .wires
+        .iter()
+        .map(|wire| wire.points.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        wires,
+        vec![
+            vec![sheet_point(101.6, 54.61), sheet_point(101.6, 57.15)],
+            vec![sheet_point(101.6, 57.15), sheet_point(101.6, 59.69)],
+        ]
+    );
+    assert_eq!(sheet_point(101.6, 54.61), Point::new(400, 215));
+}
+
+#[test]
+fn every_turn_and_mirror_lands_the_pins_where_kicad_puts_them() {
+    // KiCad turns counter-clockwise, then mirrors: about x top to bottom,
+    // about y left to right. The resistor's pin 1 stands 3.81 mm above its
+    // origin before it is turned.
+    let cases = [
+        ("0", (0.0, -3.81)),
+        ("90", (-3.81, 0.0)),
+        ("180", (0.0, 3.81)),
+        ("270", (3.81, 0.0)),
+        ("0) (mirror x", (0.0, 3.81)),
+        ("90) (mirror x", (-3.81, 0.0)),
+        ("90) (mirror y", (3.81, 0.0)),
+        ("270) (mirror y", (-3.81, 0.0)),
+    ];
+    for (turn, (dx, dy)) in cases {
+        let text = schematic(&[placed("Device:R", "R1", "1k", &format!("50.8 50.8 {turn}"))]);
+        let imported = import(&text);
+        let (_, at) = terminals(&imported)[&("R1".to_owned(), "1".to_owned())].clone();
+        assert_eq!(at, sheet_point(50.8 + dx, 50.8 + dy), "turn {turn}");
+    }
+}
+
+#[test]
+fn a_kicad_text_starting_with_a_dot_is_a_directive_and_others_are_notes() {
+    let text = schematic(&[
+        r#"(text ".tran 1u 10m" (at 20.32 20.32 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#.to_owned(),
+        r#"(text "a note" (at 20.32 30.48 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#.to_owned(),
+        r#"(text ".param r=1" (exclude_from_sim yes) (at 20.32 40.64 0) (effects (font (size 1.27 1.27))))"#.to_owned(),
+    ]);
+    let imported = import(&text);
+    let directives = imported
+        .directives
+        .iter()
+        .map(|directive| directive.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(directives, vec![".tran 1u 10m"]);
+    let notes = imported
+        .document
+        .design_notes
+        .iter()
+        .map(|note| note.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(notes, vec![".tran 1u 10m", "a note", ".param r=1"]);
+}
+
+#[test]
+fn what_the_reader_passed_over_reaches_the_import_report() {
+    let text = schematic(&[
+        "(frobnicate)".to_owned(),
+        r#"(netclass_flag "" (length 2.54) (shape round) (at 10 10 0) (effects (font (size 1.27 1.27))))"#.to_owned(),
+    ]);
+    let imported = import(&text);
+    let notices = imported
+        .notices
+        .iter()
+        .map(|notice| notice.message.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        notices.iter().any(|notice| notice.contains("`frobnicate`")),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("net-class flag")),
+        "{notices:?}"
+    );
+}

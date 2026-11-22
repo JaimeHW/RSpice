@@ -25,9 +25,9 @@ use super::mapping::{
 };
 use super::qspice::DEVICE_TYPE;
 use super::{
-    ForeignAttribute, ForeignLettering, ForeignPin, ForeignPoint, ForeignPortDirection,
-    ForeignSchematic, ForeignShape, ForeignSymbol, ForeignSymbolDefinition, ForeignTextKind,
-    ForeignTool, ForeignWindow,
+    ForeignAttribute, ForeignFlagKind, ForeignLettering, ForeignPin, ForeignPoint,
+    ForeignPortDirection, ForeignSchematic, ForeignShape, ForeignStyle, ForeignSymbol,
+    ForeignSymbolDefinition, ForeignTextKind, ForeignTool, ForeignWindow,
 };
 use crate::schematic::component::{Component, LibraryCellInstance};
 use crate::schematic::component_display::ComponentDisplayMode;
@@ -320,6 +320,9 @@ pub fn import_foreign_schematic(
         device_ties: Vec::new(),
         behaviours: Vec::new(),
     };
+    for notice in &drawing.notices {
+        builder.notice(notice.clone());
+    }
     let resolved = drawing
         .symbols
         .iter()
@@ -349,10 +352,19 @@ pub fn import_foreign_schematic(
         })
         .collect::<Vec<_>>();
     builder.collect_source_geometry(&jumpers);
+    // A KiCad power symbol is its net's flag, which draws it; it is no part.
+    let power = drawing
+        .flags
+        .iter()
+        .filter_map(|flag| match flag.kind {
+            ForeignFlagKind::Power { symbol } => Some(symbol),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
     // Every pin is known before any lead is routed, so no lead runs through
     // a pin of a part placed after it.
-    for (symbol, (definition, ..)) in drawing.symbols.iter().zip(&resolved) {
-        let Some(definition) = definition else {
+    for (index, (symbol, (definition, ..))) in drawing.symbols.iter().zip(&resolved).enumerate() {
+        let Some(definition) = definition.as_ref().filter(|_| !power.contains(&index)) else {
             continue;
         };
         let centre = body_centre(definition);
@@ -374,8 +386,10 @@ pub fn import_foreign_schematic(
                 .push(Point::new(inward.x, inward.y));
         }
     }
-    for (symbol, resolved) in drawing.symbols.iter().zip(resolved) {
-        builder.place_symbol(symbol, resolved);
+    for (index, (symbol, resolved)) in drawing.symbols.iter().zip(resolved).enumerate() {
+        if !power.contains(&index) {
+            builder.place_symbol(symbol, resolved);
+        }
     }
     builder.tie_device_pins();
     builder.place_flags();
@@ -482,6 +496,8 @@ impl Builder<'_> {
         match self.drawing.tool {
             ForeignTool::Ltspice => (5, 8),
             ForeignTool::Qspice => (1, 10),
+            // 100 mil, 25 400 units of 100 nm, onto one 2.5 mm step.
+            ForeignTool::Kicad => (1, 2_540),
         }
     }
 
@@ -1864,7 +1880,12 @@ impl Builder<'_> {
                 closed: false,
                 style: Default::default(),
             },
-            ForeignShape::Rectangle(a, b) => {
+            ForeignShape::Polyline(points, _) => SymbolShape::Polyline {
+                points: points.iter().map(|point| self.scale(*point)).collect(),
+                closed: points.len() > 2 && points.first() == points.last(),
+                style: Default::default(),
+            },
+            ForeignShape::Rectangle(a, b, _) => {
                 let (a, b) = (self.scale(*a), self.scale(*b));
                 SymbolShape::Polyline {
                     points: vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)],
@@ -1872,10 +1893,10 @@ impl Builder<'_> {
                     style: Default::default(),
                 }
             }
-            ForeignShape::Ellipse(a, b) => {
+            ForeignShape::Ellipse(a, b, _) => {
                 SymbolShape::curve(ellipse_in_box(self.exact(*a), self.exact(*b)))
             }
-            ForeignShape::Arc([a, b, start, end]) => SymbolShape::curve(arc_in_box(
+            ForeignShape::Arc([a, b, start, end], _) => SymbolShape::curve(arc_in_box(
                 self.exact(*a),
                 self.exact(*b),
                 self.exact(*start),
@@ -1895,6 +1916,7 @@ impl Builder<'_> {
                     self.drawing.tool.units_per_grid() * 4,
                     self.drawing.tool.units_per_grid() * 4,
                 ),
+                ForeignStyle::default(),
             )],
             attributes: Vec::new(),
             windows: Vec::new(),
@@ -2105,6 +2127,7 @@ impl Builder<'_> {
                 ground.ground_glyph = match self.drawing.tool {
                     ForeignTool::Ltspice => GroundGlyph::Ltspice,
                     ForeignTool::Qspice => GroundGlyph::Qspice,
+                    ForeignTool::Kicad => GroundGlyph::Native,
                 };
                 let run = flag.facing.or_else(|| self.away_from_attachment(at));
                 ground.rotation = match run.map(|run| (run.x.signum(), run.y.signum())) {
@@ -2390,14 +2413,47 @@ impl Builder<'_> {
                     start: self.scale(*a),
                     end: self.scale(*b),
                 },
-                ForeignShape::Rectangle(a, b) => DocumentationShapeGeometry::Rectangle {
+                ForeignShape::Polyline(points, _) => {
+                    let points = points
+                        .iter()
+                        .map(|point| self.scale(*point))
+                        .collect::<Vec<_>>();
+                    if points.len() > 3 && points.first() == points.last() {
+                        DocumentationShapeGeometry::Polygon {
+                            points: points[..points.len() - 1].to_vec(),
+                        }
+                    } else {
+                        // An open polyline is a run of lines; all but its
+                        // last go in here.
+                        for pair in points.windows(2).take(points.len().saturating_sub(2)) {
+                            let id = self.id();
+                            let line = DocumentationShapeGeometry::Line {
+                                start: pair[0],
+                                end: pair[1],
+                            };
+                            match DocumentationShape::new(id, line) {
+                                Ok(shape) => self.document.documentation_shapes.push(shape),
+                                Err(_) => skipped += 1,
+                            }
+                        }
+                        let [.., start, end] = points.as_slice() else {
+                            skipped += 1;
+                            continue;
+                        };
+                        DocumentationShapeGeometry::Line {
+                            start: *start,
+                            end: *end,
+                        }
+                    }
+                }
+                ForeignShape::Rectangle(a, b, _) => DocumentationShapeGeometry::Rectangle {
                     first: self.scale(*a),
                     opposite: self.scale(*b),
                 },
-                ForeignShape::Ellipse(a, b) => DocumentationShapeGeometry::Polygon {
+                ForeignShape::Ellipse(a, b, _) => DocumentationShapeGeometry::Polygon {
                     points: ellipse_outline(ellipse_in_box(self.exact(*a), self.exact(*b))),
                 },
-                ForeignShape::Arc([a, b, start, end]) => {
+                ForeignShape::Arc([a, b, start, end], _) => {
                     let arc = arc_in_box(
                         self.exact(*a),
                         self.exact(*b),
@@ -2551,10 +2607,11 @@ impl Builder<'_> {
 /// it draws nothing.
 fn body_centre(definition: &ForeignSymbolDefinition) -> ForeignPoint {
     let drawn = definition.shapes.iter().flat_map(|shape| match shape {
-        ForeignShape::Line(a, b) | ForeignShape::Rectangle(a, b) | ForeignShape::Ellipse(a, b) => {
-            vec![*a, *b]
-        }
-        ForeignShape::Arc([a, b, ..]) => vec![*a, *b],
+        ForeignShape::Line(a, b)
+        | ForeignShape::Rectangle(a, b, _)
+        | ForeignShape::Ellipse(a, b, _)
+        | ForeignShape::Arc([a, b, ..], _) => vec![*a, *b],
+        ForeignShape::Polyline(points, _) => points.clone(),
     });
     let points = drawn.collect::<Vec<_>>();
     let points = if points.is_empty() {

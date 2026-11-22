@@ -308,6 +308,7 @@ pub(super) fn ltspice_builtin_definition(base_name: &str) -> Option<ForeignSymbo
                 name_offset: None,
                 name_at: None,
                 name_upward: false,
+                ..ForeignPin::default()
             })
             .collect(),
         shapes: Vec::new(),
@@ -327,7 +328,9 @@ pub(super) fn native_mapping(
 ) -> Option<NativeMapping> {
     let mapping = match tool {
         ForeignTool::Ltspice => ltspice_native(base_name)?,
-        ForeignTool::Qspice => {
+        // A KiCad part's device is decided from its simulation fields and
+        // stated in QSPICE's device letters.
+        ForeignTool::Qspice | ForeignTool::Kicad => {
             let definition = definition?;
             qspice_native(definition.symbol_type.trim(), definition.pins.len())?
         }
