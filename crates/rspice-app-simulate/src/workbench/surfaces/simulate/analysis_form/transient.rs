@@ -12,8 +12,7 @@ use crate::quantity::QuantityInputKind;
 use crate::workbench::app_state::TranSetup;
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, hinted_input_row, hinted_quantity_input_row,
-    input_row, quantity_input_row, switch_row,
+    QuantityPresentationPolicy, UiNumberLocale, input_row, quantity_input_row, switch_row,
 };
 
 /// Render the transient fields.
@@ -60,7 +59,6 @@ pub(super) fn fields(
         input_row(ui, "Max step", &mut setup.max_step);
     }
     switch_row(ui, "Use initial conditions", &mut setup.uic);
-    noise_rows(ui, setup, policy, locale);
     let mut capture = setup
         .checkpoint
         .as_ref()
@@ -93,40 +91,47 @@ pub(super) fn fields(
             "Keep the latest accepted state at this interval and at the stop time. Stopping a run preserves its last completed checkpoint. Capture may occur just after a requested time.",
         );
     }
+    noise_block(ui, setup, policy, locale);
 }
 
-/// The noise block: off, or the band, seed and scale of the device noise the
-/// run injects on this transient's own card.
-fn noise_rows(
+/// The Noise block, under its own header: off, or the band, seed and scale of
+/// the device noise the run injects on this transient's own card.
+///
+/// Last of the transient's own rows, so the rows after its header are its
+/// own. What an empty or zero field means is each field's hover, not a line
+/// on the form.
+fn noise_block(
     ui: &mut Ui,
     setup: &mut TranSetup,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
+    super::sub_header(ui, "Noise");
     switch_row(ui, "Transient noise", &mut setup.noise.enabled);
-    if !setup.noise.enabled {
-        return;
+    if setup.noise.enabled {
+        let noise = &mut setup.noise;
+        quantity_input_row(
+            ui,
+            "Max frequency",
+            &mut noise.fmax,
+            QuantityInputKind::Frequency,
+            policy,
+            locale,
+        );
+        quantity_input_row(
+            ui,
+            "Min frequency",
+            &mut noise.fmin,
+            QuantityInputKind::Frequency,
+            policy,
+            locale,
+        )
+        .on_hover_text("Empty: one over the stop time");
+        input_row(ui, "Seed", &mut noise.seed)
+            .on_hover_text("Empty: the run's own seed. 0 is a seed like any other.");
+        input_row(ui, "Scale", &mut noise.scale).on_hover_text("0 injects no noise");
     }
-    let noise = &mut setup.noise;
-    quantity_input_row(
-        ui,
-        "Max frequency",
-        &mut noise.fmax,
-        QuantityInputKind::Frequency,
-        policy,
-        locale,
-    );
-    hinted_quantity_input_row(
-        ui,
-        "Min frequency",
-        "empty = 1/stop",
-        &mut noise.fmin,
-        QuantityInputKind::Frequency,
-        policy,
-        locale,
-    );
-    hinted_input_row(ui, "Seed", &mut noise.seed, "empty = inherit; 0 is a seed");
-    hinted_input_row(ui, "Scale", &mut noise.scale, "0 = no noise");
+    super::clear_pending_cell(ui);
 }
 
 /// Immutable image buffers are shared while rendering; compatibility is checked

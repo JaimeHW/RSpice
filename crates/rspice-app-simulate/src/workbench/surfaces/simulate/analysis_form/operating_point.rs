@@ -13,8 +13,9 @@ use crate::ui::tokens::Tokens;
 
 use super::{
     OpContextAvailability, choice_row, choice_row_with_disabled, field_cell, full_width_field,
-    mono_input, select, uses_two_column_fields,
+    mono_input, uses_two_column_fields,
 };
+use crate::ui::widgets::{SegmentedWidth, segmented};
 
 pub(super) const OP_FIELD_LABELS: [&str; 8] = [
     "Temperature",
@@ -27,11 +28,14 @@ pub(super) const OP_FIELD_LABELS: [&str; 8] = [
     "Accuracy preset",
 ];
 
-pub(super) const OP_TEMPERATURE_CHOICES: [&str; 3] = [
-    "Follow run set",
-    "Nominal \u{00b7} 27 \u{00b0}C",
-    "Fixed temperature",
-];
+/// Where the point's temperature comes from: the run set's temperature axis
+/// (27 °C when it has none), the nominal 27 °C whatever the run set says, or
+/// the value the next field states.
+pub(super) const OP_TEMPERATURE_CHOICES: [&str; 3] =
+    ["Follow run set", "Nominal 27 \u{00b0}C", "Fixed"];
+
+/// The caption over the value the "Fixed" choice states.
+const OP_FIXED_TEMPERATURE: &str = "Fixed temperature";
 
 pub(super) const OP_INITIAL_GUESS_CHOICES: [&str; 5] = [
     "Automatic",
@@ -119,76 +123,60 @@ pub(super) const fn op_startup_indices_compatible(
     }
 }
 
-/// The temperature row: the mode that decides where the value comes from,
-/// and the explicit value the one mode that states its own is edited in.
+/// The temperature row: the three choices side by side, and beside them the
+/// value the one choice that states its own is edited in, drawn only while
+/// that choice is made.
 pub(super) fn op_temperature_row(
     ui: &mut Ui,
     setup: &mut crate::simulation::dialog::OpDialogState,
 ) {
-    if !uses_two_column_fields(ui) {
-        let control_height = Tokens::get(ui.ctx()).metrics.ctl_h * 2.0 + 6.0;
-        full_width_field(
+    let mut mode = setup
+        .temperature_mode_idx
+        .min(OP_TEMPERATURE_CHOICES.len() - 1);
+    let choose = |ui: &mut Ui, mode: &mut usize| {
+        segmented(
             ui,
-            OP_FIELD_LABELS[0],
-            Some("Celsius"),
-            control_height,
-            |ui| {
-                let current = OP_TEMPERATURE_CHOICES
-                    .get(setup.temperature_mode_idx)
-                    .copied()
-                    .unwrap_or("Schema unavailable");
-                if let Some(index) = select(
-                    ui,
-                    "op-temperature-mode-stacked",
-                    OP_FIELD_LABELS[0],
-                    current,
-                    &OP_TEMPERATURE_CHOICES.map(|value| value.to_owned()),
-                    ui.available_width(),
-                ) {
-                    setup.temperature_mode_idx = index;
-                    if index == 1 {
-                        setup.temperature = "27".to_owned();
-                    }
-                }
-                ui.add_enabled_ui(setup.temperature_mode_idx == 2, |ui| {
-                    mono_input(
-                        ui,
-                        OP_FIELD_LABELS[0],
-                        &mut setup.temperature,
-                        ui.available_width(),
-                    )
-                });
-            },
-        );
+            "op-temperature-mode",
+            &OP_TEMPERATURE_CHOICES,
+            mode,
+            SegmentedWidth::Equal,
+        )
+    };
+    let two_columns = uses_two_column_fields(ui);
+    let changed = if two_columns {
+        field_cell(ui, OP_FIELD_LABELS[0], None, |ui| choose(ui, &mut mode))
+    } else {
+        let control_height = Tokens::get(ui.ctx()).metrics.ctl_h;
+        full_width_field(ui, OP_FIELD_LABELS[0], None, control_height, |ui| {
+            choose(ui, &mut mode)
+        })
+    };
+    if changed {
+        setup.temperature_mode_idx = mode;
+        if mode == 1 {
+            setup.temperature = "27".to_owned();
+        }
+    }
+    if setup.temperature_mode_idx != 2 {
         return;
     }
-    field_cell(ui, OP_FIELD_LABELS[0], Some("Celsius"), |ui| {
-        let input_width = 92.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let select_width = (ui.available_width() - input_width - 6.0).max(1.0);
-            let current = OP_TEMPERATURE_CHOICES
-                .get(setup.temperature_mode_idx)
-                .copied()
-                .unwrap_or("Schema unavailable");
-            if let Some(index) = select(
-                ui,
-                "op-temperature-mode",
-                OP_FIELD_LABELS[0],
-                current,
-                &OP_TEMPERATURE_CHOICES.map(|value| value.to_owned()),
-                select_width,
-            ) {
-                setup.temperature_mode_idx = index;
-                if index == 1 {
-                    setup.temperature = "27".to_owned();
-                }
-            }
-            ui.add_enabled_ui(setup.temperature_mode_idx == 2, |ui| {
-                mono_input(ui, OP_FIELD_LABELS[0], &mut setup.temperature, input_width)
-            });
+    let value = |ui: &mut Ui, temperature: &mut String| {
+        mono_input(ui, OP_FIXED_TEMPERATURE, temperature, ui.available_width())
+    };
+    if two_columns {
+        field_cell(ui, OP_FIXED_TEMPERATURE, Some("\u{00b0}C"), |ui| {
+            value(ui, &mut setup.temperature)
         });
-    });
+    } else {
+        let control_height = Tokens::get(ui.ctx()).metrics.ctl_h;
+        full_width_field(
+            ui,
+            OP_FIXED_TEMPERATURE,
+            Some("\u{00b0}C"),
+            control_height,
+            |ui| value(ui, &mut setup.temperature),
+        );
+    }
 }
 
 /// Render the operating-point fields.
