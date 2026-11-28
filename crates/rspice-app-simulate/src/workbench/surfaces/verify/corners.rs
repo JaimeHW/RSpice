@@ -662,6 +662,24 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         title: point_name(point),
         rows: conditions,
     }];
+    if selected.row.is_none() && !sheet.rows.is_empty() {
+        // The whole point: what it gave every specification.
+        sections.push(FactSection {
+            title: "Values".to_owned(),
+            rows: sheet
+                .rows
+                .iter()
+                .map(|row| {
+                    let cell = &row.cells[selected.point];
+                    let value = cell.value.map_or_else(
+                        || status_word(cell.status).to_owned(),
+                        |value| format_value(value, &row.unit),
+                    );
+                    (row.name.clone(), value)
+                })
+                .collect(),
+        });
+    }
     if let Some(row_index) = selected.row {
         let row = &sheet.rows[row_index];
         let cell = &row.cells[selected.point];

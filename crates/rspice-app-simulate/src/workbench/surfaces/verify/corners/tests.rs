@@ -747,3 +747,36 @@ fn a_transposed_row_holds_values_alone_and_the_nominal_mark_under_corner() {
         "no coordinate carries the nominal mark: {painted:?}"
     );
 }
+
+/// A whole point selected in the turned table states its coordinates and
+/// what it gave every specification, one fact row each.
+#[test]
+fn a_selected_point_states_its_coordinates_and_every_value() {
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    harness.state.verification.corners_transposed = true;
+    let point = sheet(&harness)
+        .points
+        .iter()
+        .position(|point| point.label == "SS 1.62 V 125 \u{00b0}C")
+        .expect("the slow corner");
+    harness.state.verification.corners_table.selection = Some(Selection {
+        row: 0,
+        key: Some(RowKey::Number(point as u64)),
+        column: Some(0),
+    });
+    let facts = point_facts(&harness.model, &harness.state.verification);
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    assert_eq!(facts[0].title, "SS 1.62 V 125 \u{00b0}C");
+    assert_eq!(facts[1].title, "Values");
+    let sheet = sheet(&harness);
+    let expected = sheet
+        .rows
+        .iter()
+        .map(|row| {
+            let value = row.cells[point].value.expect("each specification measured");
+            (row.name.clone(), format_value(value, &row.unit))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(facts[1].rows, expected);
+    assert_eq!(facts[1].rows[0], ("gain".to_owned(), "39.4 dB".to_owned()));
+}

@@ -5,7 +5,7 @@ use egui::Ui;
 use rspice_ui_kit::panels::{Problem, section_header};
 
 use crate::workbench::app_state::Model;
-use crate::workbench::design_system::property_row;
+use crate::workbench::design_system::{WorkbenchIcon, empty_state, property_row};
 use crate::workbench::state::VerificationSessionState;
 use crate::workbench::surfaces::verify::{FactSection, point_facts};
 
@@ -32,5 +32,10 @@ pub(super) fn show(ui: &mut Ui, model: &Model, session: &VerificationSessionStat
         );
         crate::ui::widgets::problem_line(ui, Problem::Failure, &message);
     }
-    facts(ui, &point_facts(model, session));
+    let sections = point_facts(model, session);
+    if sections.is_empty() {
+        empty_state(ui, WorkbenchIcon::Select, "Select a point", "");
+    } else {
+        facts(ui, &sections);
+    }
 }
