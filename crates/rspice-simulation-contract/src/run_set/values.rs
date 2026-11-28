@@ -9,7 +9,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{PROCESS_SECTIONS, RunSetDimensionKind, process_section_index};
-use crate::design_variable_quantity::{DesignVariableQuantity, NumberRefusal, read_number};
+use crate::design_variable_quantity::{
+    DesignVariableQuantity, NumberRefusal, quantity_written, read_number,
+};
 
 /// How the values field is written, stated wherever its text does not read.
 pub const VALUES_SYNTAX: &str = "Write the values separated by commas or new lines, or one \
@@ -128,6 +130,33 @@ impl WrittenValues {
                 format!("{start}:{stop}:{spacing}")
             }
         }
+    }
+
+    /// Why a unit written on these values disagrees with `quantity`, the one
+    /// the axis's target carries, saying what the target `takes` ("the
+    /// variable RLOAD takes a resistance"); `None` when every unit written
+    /// agrees. A value written without a unit always agrees.
+    #[must_use]
+    pub fn disagreement(&self, quantity: DesignVariableQuantity, takes: &str) -> Option<String> {
+        let texts: Vec<&str> = match self {
+            Self::List { values } => values.iter().map(String::as_str).collect(),
+            Self::Range {
+                start,
+                stop,
+                spacing,
+            } => {
+                let mut texts = vec![start.as_str(), stop.as_str()];
+                if let RangeSpacing::Step { step } = spacing {
+                    texts.push(step.as_str());
+                }
+                texts
+            }
+        };
+        texts.into_iter().find_map(|text| {
+            quantity_written(text)
+                .filter(|written| *written != quantity)
+                .map(|written| format!("{} is {}; {takes}.", text.trim(), written.noun()))
+        })
     }
 
     /// How many points these values make, reckoned from the values as
@@ -292,10 +321,15 @@ pub fn read_value(text: &str, kind: RunSetDimensionKind) -> Result<f64, String> 
                 Err(format!("{text} is not a positive supply voltage."))
             }
         }
-        RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {
-            read_number(text, DesignVariableQuantity::Dimensionless)
-                .map_err(|refusal| refused(text, &refusal))
-        }
+        // Units are optional here; one that is written is read as its own
+        // quantity reads it, so the prefix before it is SI's (`1 MΩ` is a
+        // million), and [`WrittenValues::disagreement`] holds it to the
+        // quantity the axis's target carries.
+        RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => read_number(
+            text,
+            quantity_written(text).unwrap_or(DesignVariableQuantity::Dimensionless),
+        )
+        .map_err(|refusal| refused(text, &refusal)),
     }
 }
 

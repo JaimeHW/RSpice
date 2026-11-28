@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::RunSetDimensionKind;
+use crate::design_variable_quantity::DesignVariableQuantity;
 
 /// What one axis varies.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -184,12 +185,16 @@ fn one_name(text: &str, noun: &str) -> Result<String, String> {
 
 /// What an axis may name: the test's variables and the design's
 /// independent sources. A list the caller cannot say is `None`, and a name
-/// is then taken as written. Beside them, the machine the run set's points
-/// are held on, which bounds how many it may make.
+/// is then taken as written. Beside them, the quantity each variable is
+/// labelled with, which a unit written on its axis must agree with, and the
+/// machine the run set's points are held on, which bounds how many it may
+/// make.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunSetTargets {
     pub variables: Option<Vec<String>>,
     pub sources: Option<Vec<String>>,
+    /// The quantity each of the test's variables is labelled with, by name.
+    pub quantities: Vec<(String, DesignVariableQuantity)>,
     pub machine: super::RunSetMachine,
 }
 
@@ -201,6 +206,7 @@ impl RunSetTargets {
         Self {
             variables: None,
             sources: None,
+            quantities: Vec::new(),
             machine: super::RunSetMachine::unknown(),
         }
     }
@@ -223,8 +229,50 @@ impl RunSetTargets {
                     .collect(),
             ),
             sources: None,
+            quantities: quantities_of(variables),
             machine: super::RunSetMachine::unknown(),
         }
+    }
+
+    /// What an axis bound to `target` takes, when a unit written on its
+    /// values must agree with one: the quantity, and the words that say so
+    /// ("the variable RLOAD takes a resistance"). `None` where nothing
+    /// says: a variable with no label, or one these targets do not know.
+    #[must_use]
+    pub fn takes(&self, target: &AxisTarget) -> Option<(DesignVariableQuantity, String)> {
+        let (quantity, owner) = match target {
+            AxisTarget::Temperature => {
+                return Some((
+                    DesignVariableQuantity::Temperature,
+                    "a temperature axis takes degrees Celsius".to_owned(),
+                ));
+            }
+            AxisTarget::Supply { .. } => {
+                (DesignVariableQuantity::Voltage, "a supply axis".to_owned())
+            }
+            AxisTarget::Source { name: Some(name) } => {
+                // An independent source's deck name says its kind.
+                let quantity = match name.chars().next()?.to_ascii_uppercase() {
+                    'V' => DesignVariableQuantity::Voltage,
+                    'I' => DesignVariableQuantity::Current,
+                    _ => return None,
+                };
+                (quantity, format!("the source {name}"))
+            }
+            AxisTarget::Variable { name: Some(name) } => {
+                let quantity = self
+                    .quantities
+                    .iter()
+                    .find(|(held, _)| held.eq_ignore_ascii_case(name))
+                    .map(|(_, quantity)| *quantity)
+                    .filter(|quantity| *quantity != DesignVariableQuantity::Dimensionless)?;
+                (quantity, format!("the variable {name}"))
+            }
+            AxisTarget::ProcessSection
+            | AxisTarget::Source { name: None }
+            | AxisTarget::Variable { name: None } => return None,
+        };
+        Some((quantity, format!("{owner} takes {}", quantity.noun())))
     }
 
     /// The test's variable `name`, spelled as the test spells it.
@@ -236,6 +284,17 @@ impl RunSetTargets {
     pub fn source_named(&self, name: &str) -> Result<String, String> {
         named(self.sources.as_deref(), name, "source", "design")
     }
+}
+
+/// The quantity each of `variables` is labelled with, by name.
+#[must_use]
+pub fn quantities_of(
+    variables: &[crate::design_variable::DesignVariable],
+) -> Vec<(String, DesignVariableQuantity)> {
+    variables
+        .iter()
+        .map(|variable| (variable.name.clone(), variable.quantity))
+        .collect()
 }
 
 fn named(held: Option<&[String]>, name: &str, noun: &str, owner: &str) -> Result<String, String> {

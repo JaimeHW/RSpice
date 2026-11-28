@@ -21,7 +21,7 @@ pub use machine::RunSetMachine;
 pub use model::{RunSetSnapshot, RunSetState};
 pub use participation::{nominal_point_key, participating_point_keys};
 pub use points::{RunSetPoint, compose, point_key_label, resolve, retained};
-pub use target::{AxisTarget, RunSetTargets};
+pub use target::{AxisTarget, RunSetTargets, quantities_of};
 pub use transaction::{RunSetAction, RunSetTransaction, dispatch, dispatch_for_plan};
 pub use validate::{
     RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, space_refusal, validate,
@@ -319,11 +319,17 @@ impl RunSetDimension {
     }
 
     /// [`Self::set_values`] for a run set whose axes may name `targets`, on
-    /// the machine they state: values that make more points than that
-    /// machine holds are refused with the count they make, before a single
-    /// point is held.
+    /// the machine they state: a unit written on a value must be the
+    /// quantity the axis's target carries, and values that make more points
+    /// than that machine holds are refused with the count they make, before
+    /// a single point is held.
     pub fn set_values_for(&mut self, text: &str, targets: &RunSetTargets) -> Result<(), String> {
         let written = WrittenValues::parse(text, self.kind())?;
+        if let Some((quantity, takes)) = targets.takes(&self.target)
+            && let Some(refusal) = written.disagreement(quantity, &takes)
+        {
+            return Err(refusal);
+        }
         let count = written.count(self.kind())?;
         if let Some(refusal) = targets
             .machine

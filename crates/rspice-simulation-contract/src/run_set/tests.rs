@@ -317,6 +317,95 @@ fn a_mistyped_step_is_refused_by_the_machine_with_the_count_it_would_make() {
     );
 }
 
+/// Units on a variable axis are optional, and one that is written must be
+/// the variable's quantity: 1kohm reads on a resistance variable, and 1V is
+/// refused saying what the variable takes. Bound afterwards to a variable of
+/// another quantity, the axis is named in the run set's check.
+#[test]
+fn a_unit_written_on_a_variable_axis_must_be_the_variables_quantity() {
+    use crate::design_variable_quantity::DesignVariableQuantity;
+
+    let targets = RunSetTargets {
+        variables: Some(vec!["RLOAD".to_owned(), "CLOAD".to_owned()]),
+        quantities: vec![
+            ("RLOAD".to_owned(), DesignVariableQuantity::Resistance),
+            ("CLOAD".to_owned(), DesignVariableQuantity::Capacitance),
+        ],
+        ..RunSetTargets::unchecked()
+    };
+    let mut dimension =
+        RunSetDimension::new("dimension-r", RunSetDimensionKind::Parameter, &["1k"]);
+    dimension.name = "Load".to_owned();
+    dimension.target = AxisTarget::Variable {
+        name: Some("RLOAD".to_owned()),
+    };
+
+    dimension
+        .set_values_for("1kohm\n2k", &targets)
+        .expect("a resistance and a number without a unit both read");
+    assert_eq!(dimension.canonical_values(), [1e3, 2e3]);
+
+    let refusal = dimension
+        .set_values_for("1V", &targets)
+        .expect_err("a voltage is not a resistance");
+    assert_eq!(
+        refusal,
+        "1V is a voltage; the variable RLOAD takes a resistance."
+    );
+    assert_eq!(dimension.values_text(), "1kohm\n2k", "the held values stay");
+
+    dimension.target = AxisTarget::Variable {
+        name: Some("CLOAD".to_owned()),
+    };
+    let mut state = RunSetState::default();
+    state.dimensions.push(dimension);
+    let validation = validate_for_plan(&state, &[AnalysisKind::OperatingPoint], None, &targets);
+    assert!(
+        validation
+            .errors
+            .iter()
+            .any(|error| error.id == "RUNSET-VALUE-UNIT"
+                && error.message
+                    == "Load: 1kohm is a resistance; the variable CLOAD takes a capacitance."),
+        "{:?}",
+        validation.errors
+    );
+}
+
+/// Units on a source axis are optional, and one that is written must be the
+/// source's quantity, which its deck name says: 1A is refused on a voltage
+/// source and 1V on a current source, and each source's own unit reads.
+#[test]
+fn a_unit_written_on_a_source_axis_must_be_the_sources_quantity() {
+    let mut voltage = RunSetDimension::new("dimension-v", RunSetDimensionKind::Source, &["1"]);
+    voltage.target = AxisTarget::Source {
+        name: Some("V1".to_owned()),
+    };
+    assert_eq!(
+        voltage
+            .set_values("1A")
+            .expect_err("a current is not a voltage"),
+        "1A is a current; the source V1 takes a voltage."
+    );
+    voltage
+        .set_values("1.5V\n2")
+        .expect("a voltage and a number without a unit both read");
+    assert_eq!(voltage.canonical_values(), [1.5, 2.0]);
+
+    let mut current = RunSetDimension::new("dimension-i", RunSetDimensionKind::Source, &["1"]);
+    current.target = AxisTarget::Source {
+        name: Some("I1".to_owned()),
+    };
+    current.set_values("2mA").expect("a current reads");
+    assert!((current.canonical_values()[0] - 2e-3).abs() < 1e-18);
+    assert_eq!(
+        current
+            .set_values("1V")
+            .expect_err("a voltage is not a current"),
+        "1V is a voltage; the source I1 takes a current."
+    );
+}
+
 /// A range the machine holds is expanded as before: no fixed count stops a
 /// range of 20,000 points on a machine with room.
 #[test]

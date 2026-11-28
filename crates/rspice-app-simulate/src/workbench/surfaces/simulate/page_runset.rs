@@ -1730,18 +1730,21 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
 /// What an axis of this plan may name: the test's variables and the
 /// independent sources the design places.
 pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
-    let variables = model
+    let payload = model
         .sim_setup
         .stable_analysis_plan()
         .ok()
-        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
-        .map(|payload| {
-            payload
-                .design_variables
-                .iter()
-                .map(|variable| variable.name.clone())
-                .collect()
-        });
+        .and_then(|plan| model.workspace.content.plan_data(plan.id()));
+    let variables = payload.map(|payload| {
+        payload
+            .design_variables
+            .iter()
+            .map(|variable| variable.name.clone())
+            .collect()
+    });
+    let quantities = payload
+        .map(|payload| run_set::quantities_of(&payload.design_variables))
+        .unwrap_or_default();
     let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
         &model.library_manager,
         &model.workspace,
@@ -1751,6 +1754,7 @@ pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
     run_set::RunSetTargets {
         variables,
         sources: Some(sources.into_iter().map(|source| source.reference).collect()),
+        quantities,
         machine: machine_here(),
     }
 }

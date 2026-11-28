@@ -206,6 +206,18 @@ pub fn validate_with_task_count(
                 supply_authorities.push((id, dimension.target.supply_sources().to_vec()));
             }
         }
+        // A unit written on the values agrees with what the target carries:
+        // checked again here because the axis can be bound to another
+        // target, or the variable labelled again, after the values were.
+        if let Some((quantity, takes)) = targets.takes(&dimension.target)
+            && let Some(reason) = dimension.written().disagreement(quantity, &takes)
+        {
+            errors.push(RunSetError::about(
+                "RUNSET-VALUE-UNIT",
+                &dimension.id,
+                format!("{}: {reason}", dimension.name),
+            ));
+        }
         if dimension.values.is_empty() {
             errors.push(RunSetError::about(
                 "RUNSET-EMPTY-DIMENSION",

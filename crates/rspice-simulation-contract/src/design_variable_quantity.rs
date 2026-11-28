@@ -84,6 +84,38 @@ pub fn number_written_with_unit(text: &str, quantity: DesignVariableQuantity) ->
         .then(|| format!("{number}{word}"))
 }
 
+/// The quantity whose unit `text` is written in, when it is one number
+/// written with a unit (`1kohm`, `1.8 V`, `100nF`), or `None` for a number
+/// written without one. Units are read as [`number_written_with_unit`] reads
+/// them: a one-letter unit only as SI spells it, so `1a` is SPICE's atto and
+/// not an ampere.
+#[must_use]
+pub fn quantity_written(text: &str) -> Option<DesignVariableQuantity> {
+    let text = text.trim();
+    DesignVariableQuantity::ALL.into_iter().find(|quantity| {
+        quantity.units().iter().any(|unit| {
+            strip_unit(text, unit)
+                .and_then(|scaled| split_number(scaled.trim_end()))
+                .is_some()
+        })
+    })
+}
+
+impl DesignVariableQuantity {
+    /// The quantity as a sentence names it: "a resistance".
+    #[must_use]
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Resistance => "a resistance",
+            Self::Capacitance => "a capacitance",
+            Self::Voltage => "a voltage",
+            Self::Current => "a current",
+            Self::Temperature => "a temperature",
+            Self::Dimensionless => "a number",
+        }
+    }
+}
+
 /// Why `text` cannot be the value of a variable labelled `quantity`, or
 /// `None` when it can.
 ///
