@@ -34,6 +34,7 @@ mod filter_clear;
 mod form;
 mod measurement_table;
 mod menu_button;
+mod menu_row;
 pub mod notice;
 mod ordered_chips;
 mod page_bar;
@@ -75,6 +76,7 @@ pub use form::{
 };
 pub use measurement_table::measurement_table;
 pub use menu_button::menu_button;
+pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};
 pub use ordered_chips::{
     OrderedChipsEdit, ordered_chips, ordered_chips_width, required_ordered_chips,
 };

@@ -1,0 +1,332 @@
+//! A popup menu's row that shows a mark: a check box that turns one thing on
+//! or off, or a radio mark that picks one of a group.
+//!
+//! The row is laid out on the title bar menus' columns, the mark where their
+//! check stands and the words where theirs start, so a context menu that
+//! mixes these rows with its commands keeps one column of words. The marks
+//! are the kit's own box and ring, the ones a form and a table draw.
+//!
+//! A row closes its menu when pressed unless it stays open: a menu of
+//! settings the reader may change several of in one visit keeps its rows
+//! open. Such a menu's popup closes on a click outside only
+//! ([`egui::PopupCloseBehavior::CloseOnClickOutside`]); the rows that do not
+//! stay open close it themselves. Every row takes the keyboard's focus, so
+//! the arrows walk the menu and Space or Enter presses the row they reach.
+
+use egui::{Rect, Response, Sense, Ui, Vec2, pos2};
+
+use super::{CHECK_BOX_SIDE, CheckState, paint_check_box, paint_radio_mark};
+use crate::theme::{self, FontWeight};
+use crate::tokens::{self, Tokens};
+
+/// The least height of a row under a fine pointer: the title bar menus'.
+const ROW_HEIGHT: f32 = 27.0;
+/// From the row's left edge to its mark's slot, and the slot's side.
+const MARK_LEFT: f32 = 7.0;
+const MARK_SLOT: f32 = 17.0;
+/// From the row's left edge to its words.
+const WORDS_LEFT: f32 = 31.0;
+/// From the row's right edge to its shortcut.
+const TRAILING_INSET: f32 = 7.0;
+
+/// What a row's mark is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuMark {
+    /// A check box, ticked while true: one thing on or off.
+    Check(bool),
+    /// A radio mark, filled while true: the chosen one of a group.
+    Radio(bool),
+}
+
+/// One marked row of a popup menu.
+#[derive(Debug, Clone, Copy)]
+pub struct MenuRow<'a> {
+    label: &'a str,
+    mark: MenuMark,
+    shortcut: &'a str,
+    enabled: bool,
+    stays_open: bool,
+}
+
+impl<'a> MenuRow<'a> {
+    /// A row with a check box, ticked while `on`.
+    #[must_use]
+    pub const fn check(label: &'a str, on: bool) -> Self {
+        Self::with(label, MenuMark::Check(on))
+    }
+
+    /// A row with a radio mark, filled while it is the group's `chosen` one.
+    #[must_use]
+    pub const fn radio(label: &'a str, chosen: bool) -> Self {
+        Self::with(label, MenuMark::Radio(chosen))
+    }
+
+    const fn with(label: &'a str, mark: MenuMark) -> Self {
+        Self {
+            label,
+            mark,
+            shortcut: "",
+            enabled: true,
+            stays_open: false,
+        }
+    }
+
+    /// The keys that do the same, faint at the row's right end.
+    #[must_use]
+    pub const fn shortcut(mut self, keys: &'a str) -> Self {
+        self.shortcut = keys;
+        self
+    }
+
+    /// Whether the row can be pressed; a disabled row still takes the
+    /// focus, so the keys walk every row the reader sees.
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// The menu stays open when this row is pressed.
+    #[must_use]
+    pub const fn stays_open(mut self) -> Self {
+        self.stays_open = true;
+        self
+    }
+
+    /// Lay the row across the menu. Its response is clicked when the reader
+    /// pressed it; a check row's new state is the opposite of the one it
+    /// was given.
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let t = Tokens::get(ui.ctx());
+        let height = ui.spacing().interact_size.y.max(ROW_HEIGHT);
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+        let (kind, role, on) = match self.mark {
+            MenuMark::Check(on) => (
+                egui::WidgetType::Checkbox,
+                egui::accesskit::Role::MenuItemCheckBox,
+                on,
+            ),
+            MenuMark::Radio(on) => (
+                egui::WidgetType::RadioButton,
+                egui::accesskit::Role::MenuItemRadio,
+                on,
+            ),
+        };
+        response.widget_info(|| egui::WidgetInfo::selected(kind, self.enabled, on, self.label));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(role);
+            node.set_toggled(on.into());
+            if self.enabled && !self.shortcut.is_empty() {
+                node.set_keyboard_shortcut(self.shortcut);
+            }
+        });
+        if ui.is_rect_visible(rect) {
+            // The pointer lights only a row it can press; the keyboard's
+            // focus lights any row, so the reader sees where it is.
+            let highlighted = response.has_focus() || (self.enabled && response.hovered());
+            if highlighted {
+                ui.painter().rect_filled(rect, t.radius, t.color.bg_hover);
+            }
+            let slot = Rect::from_min_size(
+                pos2(rect.left() + MARK_LEFT, rect.center().y - MARK_SLOT * 0.5),
+                Vec2::splat(MARK_SLOT),
+            );
+            let mark = Rect::from_center_size(slot.center(), Vec2::splat(CHECK_BOX_SIDE));
+            match self.mark {
+                MenuMark::Check(on) => paint_check_box(
+                    ui.painter(),
+                    mark,
+                    CheckState::from(on),
+                    self.enabled,
+                    highlighted,
+                ),
+                MenuMark::Radio(on) => {
+                    paint_radio_mark(ui.painter(), mark, on, self.enabled, highlighted);
+                }
+            }
+            let ink = if !self.enabled {
+                t.color.text_dim.gamma_multiply(0.4)
+            } else if highlighted {
+                t.color.text
+            } else {
+                t.color.text_dim
+            };
+            let shortcut_font = theme::mono(tokens::FS_0, FontWeight::Regular);
+            let shortcut_width = if self.shortcut.is_empty() {
+                0.0
+            } else {
+                let galley = ui.painter().layout_no_wrap(
+                    self.shortcut.to_owned(),
+                    shortcut_font.clone(),
+                    t.color.text_faint,
+                );
+                let width = galley.size().x;
+                ui.painter().galley(
+                    pos2(
+                        rect.right() - TRAILING_INSET - width,
+                        rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    t.color.text_faint,
+                );
+                width + TRAILING_INSET
+            };
+            let words_left = rect.left() + WORDS_LEFT;
+            let words_right = (rect.right() - TRAILING_INSET - shortcut_width).max(words_left);
+            let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+            let shown = crate::panels::elide_text(ui, self.label, &font, words_right - words_left);
+            ui.painter().text(
+                pos2(words_left, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                shown,
+                font,
+                ink,
+            );
+        }
+        theme::paint_focus_ring_outset(ui, &response, rect);
+        if self.enabled && response.clicked() && !self.stays_open {
+            ui.close();
+        }
+        if self.enabled {
+            response
+        } else {
+            let mut response = response;
+            super::mark_response_disabled(&mut response);
+            response
+        }
+    }
+}
+
+/// A group of radio rows, `options` in order with `chosen` filled. Returns
+/// the option the reader pressed.
+pub fn menu_radio_rows(
+    ui: &mut Ui,
+    options: &[&str],
+    chosen: usize,
+    stays_open: bool,
+) -> Option<usize> {
+    let mut pressed = None;
+    for (index, option) in options.iter().enumerate() {
+        let mut row = MenuRow::radio(option, index == chosen);
+        if stays_open {
+            row = row.stays_open();
+        }
+        if row.show(ui).clicked() {
+            pressed = Some(index);
+        }
+    }
+    pressed
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use egui::{
+        CentralPanel, Context, Event, Id, Modifiers, PointerButton, Popup, PopupCloseBehavior,
+        Pos2, RawInput,
+    };
+
+    use super::*;
+
+    const POPUP: &str = "menu-row-test";
+
+    /// A frame of a menu, open on its first frame and kept by egui after
+    /// that, laid out by `rows`; returns what `rows` returned while the menu
+    /// showed.
+    fn frame<R>(
+        ctx: &Context,
+        events: Vec<Event>,
+        behavior: PopupCloseBehavior,
+        mut rows: impl FnMut(&mut Ui) -> R,
+    ) -> Option<R> {
+        let mut out = None;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            CentralPanel::default().show(ui, |ui| {
+                let anchor = ui.button("Menu");
+                out = Popup::menu(&anchor)
+                    .id(Id::new(POPUP))
+                    .close_behavior(behavior)
+                    .show(|ui| rows(ui))
+                    .map(|shown| shown.inner);
+            });
+        });
+        out
+    }
+
+    fn click(at: Pos2) -> Vec<Event> {
+        let edge = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        vec![Event::PointerMoved(at), edge(true), edge(false)]
+    }
+
+    fn context() -> Context {
+        let ctx = Context::default();
+        crate::Theme::default().apply(&ctx);
+        Popup::open_id(&ctx, Id::new(POPUP));
+        ctx
+    }
+
+    #[test]
+    fn a_radio_row_reports_its_choice_in_the_group() {
+        let ctx = context();
+        let options = ["All node voltages", "Selected only"];
+        // The same rows the group lays out, one by one, to find the second
+        // once the menu has settled where it opens.
+        let mut second = None;
+        for _ in 0..3 {
+            second = frame(&ctx, Vec::new(), PopupCloseBehavior::CloseOnClick, |ui| {
+                let _ = MenuRow::radio(options[0], true).show(ui);
+                MenuRow::radio(options[1], false).show(ui).rect
+            });
+        }
+        let second = second.expect("the menu is open");
+        let pressed = frame(
+            &ctx,
+            click(second.center()),
+            PopupCloseBehavior::CloseOnClick,
+            |ui| menu_radio_rows(ui, &options, 0, false),
+        );
+        assert_eq!(pressed.flatten(), Some(1), "the second option was chosen");
+        let _ = frame(&ctx, Vec::new(), PopupCloseBehavior::CloseOnClick, |ui| {
+            menu_radio_rows(ui, &options, 1, false)
+        });
+        assert!(
+            !Popup::is_id_open(&ctx, Id::new(POPUP)),
+            "a row that does not stay open closes its menu"
+        );
+    }
+
+    #[test]
+    fn a_check_row_that_stays_open_keeps_its_menu_open() {
+        let ctx = context();
+        let mut plot = true;
+        let behavior = PopupCloseBehavior::CloseOnClickOutside;
+        let row = |ui: &mut Ui, plot: bool| {
+            MenuRow::check("Plot while running", plot)
+                .stays_open()
+                .show(ui)
+        };
+        let mut at = None;
+        for _ in 0..3 {
+            at = frame(&ctx, Vec::new(), behavior, |ui| row(ui, plot).rect);
+        }
+        let at = at.expect("the menu is open").center();
+        let pressed = frame(&ctx, click(at), behavior, |ui| row(ui, plot).clicked());
+        if pressed == Some(true) {
+            plot = !plot;
+        }
+        assert!(!plot, "the press clears the tick");
+        let shown = frame(&ctx, Vec::new(), behavior, |ui| row(ui, plot).clicked());
+        assert!(shown.is_some(), "the menu is still open");
+        assert!(Popup::is_id_open(&ctx, Id::new(POPUP)));
+    }
+}
