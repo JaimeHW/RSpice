@@ -96,7 +96,7 @@ pub use select::{
 pub use select::{SelectOutput, select};
 pub use status_mark::{
     PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark, busy_mark,
-    paint_problem_mark, paint_status_mark, problem_line,
+    paint_busy_mark, paint_problem_mark, paint_status_mark, problem_line,
 };
 pub use switch::{SWITCH_WIDTH, paint_switch};
 pub use toast::{

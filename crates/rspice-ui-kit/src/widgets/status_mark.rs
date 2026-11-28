@@ -168,6 +168,40 @@ pub fn busy_mark(ui: &mut Ui, size: f32) -> Response {
     response
 }
 
+/// Work under way in a row or on a control, painted in `rect`: an arc a
+/// quarter short of a ring at the workbench icons' stroke, in the secondary
+/// text tone, turning once a second.
+///
+/// A row or a bar paints it where a mark or an icon would stand, so it is a
+/// painter call rather than a widget. It asks for the next frame only while
+/// `rect` is on screen, so a run going on in a scrolled-away row or a closed
+/// dock costs nothing, and it stands still when reduced motion has stopped
+/// animation.
+pub fn paint_busy_mark(painter: &egui::Painter, rect: Rect) {
+    let ctx = painter.ctx();
+    if !painter.clip_rect().intersects(rect) {
+        return;
+    }
+    let t = Tokens::get(ctx);
+    let moving = ctx.global_style().animation_time > 0.0;
+    let turn = if moving {
+        ctx.request_repaint();
+        (ctx.input(|input| input.time) % 1.0) as f32 * std::f32::consts::TAU
+    } else {
+        0.0
+    };
+    let side = rect.width().min(rect.height());
+    let radius = (side * 0.5 - 2.0).max(1.0);
+    let start = turn - 1.2;
+    let points = (0..=18)
+        .map(|step| {
+            let angle = start + step as f32 * (4.7 / 18.0);
+            rect.center() + radius * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(Shape::line(points, Stroke::new(1.6, t.color.text_dim)));
+}
+
 /// Paint a problem's mark, in the problem's own colour from the active theme.
 pub fn paint_problem_mark(painter: &egui::Painter, rect: Rect, problem: Problem) {
     let palette = Tokens::get(painter.ctx()).color;
