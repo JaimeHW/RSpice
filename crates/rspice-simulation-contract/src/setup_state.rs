@@ -51,7 +51,6 @@ impl<'de> serde::Deserialize<'de> for SimulationSetup {
             )?;
         Ok(Self {
             document: document.into(),
-            ..Self::default()
         })
     }
 }

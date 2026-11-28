@@ -36,8 +36,7 @@ fn the_displayed_statement_is_the_directive_the_controller_emits() {
         AnalysisKind::DcSweep,
     ] {
         let draft = AnalysisDraft::for_kind(kind);
-        let displayed =
-            plan_statement_for(&mut app.state.model, &app.simulation_controller, &draft);
+        let displayed = plan_statement_for(&app.state.model, &app.simulation_controller, &draft);
 
         // The same call the page makes, against the same model, reached
         // independently here. If the page ever starts spelling its own
@@ -75,7 +74,7 @@ fn a_displayed_statement_is_a_directive_the_engine_accepts() {
         // directive at all, and the page shows the refusal instead. That is
         // the editor's contract, not a claim about the parser.
         let Ok(statement) =
-            plan_statement_for(&mut app.state.model, &app.simulation_controller, &draft)
+            plan_statement_for(&app.state.model, &app.simulation_controller, &draft)
         else {
             continue;
         };
@@ -133,7 +132,7 @@ fn a_displayed_statement_is_spelled_in_engineering_notation_the_engine_accepts()
     for kind in AnalysisKind::ALL {
         let draft = AnalysisDraft::for_kind(kind);
         let Ok(statement) =
-            plan_statement_for(&mut app.state.model, &app.simulation_controller, &draft)
+            plan_statement_for(&app.state.model, &app.simulation_controller, &draft)
         else {
             continue;
         };
@@ -146,42 +145,6 @@ fn a_displayed_statement_is_spelled_in_engineering_notation_the_engine_accepts()
         );
     }
     assert!(checked > 0, "the sweep must reach some statements");
-}
-
-#[test]
-fn reading_a_statement_leaves_the_plan_exactly_as_it_found_it() {
-    let mut app = RSpiceApp::test_instance();
-    rspice_app_state::workbench::examples::load_example(
-        "Voltage Divider",
-        &mut app.state.model.schematic,
-    );
-    app.state.sync_active_schematic_to_workspace();
-
-    // The helper projects the draft into the live setup view and restores it,
-    // because cloning a whole application once a frame to read one line would
-    // be the most expensive thing on the route. Restoring it *exactly* is what
-    // makes that safe, and an inexact restore would silently rewrite the
-    // operator's configuration as a side effect of looking at it.
-    // Compared as serialized state rather than by adding a `PartialEq` derive
-    // to a struct this large: the question is whether any field moved, and the
-    // serialization already answers exactly that over every field.
-    let before = serde_json::to_vec(&app.state.model.sim_setup).expect("the setup view serializes");
-    let _ = plan_statement_for(
-        &mut app.state.model,
-        &app.simulation_controller,
-        &AnalysisDraft::for_kind(AnalysisKind::Transient),
-    );
-    let _ = plan_statement_for(
-        &mut app.state.model,
-        &app.simulation_controller,
-        &AnalysisDraft::for_kind(AnalysisKind::Ac),
-    );
-    let after = serde_json::to_vec(&app.state.model.sim_setup).expect("the setup view serializes");
-
-    assert!(
-        before == after,
-        "reading a plan statement must not change the setup it read"
-    );
 }
 
 /// A NOISE instance's frequency axis, beside an AC sibling that disagrees.

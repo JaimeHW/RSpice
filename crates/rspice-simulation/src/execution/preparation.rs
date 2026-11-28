@@ -1446,6 +1446,24 @@ fn append_model_execution_plan_identity(
     ));
 }
 
+/// The S-parameter settings a run's Touchstone export follows: the plan's
+/// first enabled S-parameter analysis, or the defaults when it has none.
+fn plan_sparameter_draft(
+    setup: &rspice_simulation_contract::setup_state::SimulationSetup,
+) -> rspice_simulation_contract::sp_draft::SpDialogState {
+    match setup
+        .first_enabled_instance_of(
+            rspice_simulation_contract::analysis_kind::AnalysisKind::SParameter,
+        )
+        .map(|instance| instance.draft())
+    {
+        Some(rspice_simulation_contract::analysis_draft::AnalysisDraft::SParameter(draft)) => {
+            draft.clone()
+        }
+        _ => rspice_simulation_contract::sp_draft::SpDialogState::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1751,23 +1769,5 @@ mod tests {
         let refused = build_prepared_manual_deck(&fixture.inputs(), manual(&deck, &path))
             .expect_err("the shipped count does not hold the design");
         assert!(refused.resource_limit().is_some(), "{refused}");
-    }
-}
-
-/// The S-parameter settings a run's Touchstone export follows: the plan's
-/// first enabled S-parameter analysis, or the defaults when it has none.
-fn plan_sparameter_draft(
-    setup: &rspice_simulation_contract::setup_state::SimulationSetup,
-) -> rspice_simulation_contract::sp_draft::SpDialogState {
-    match setup
-        .first_enabled_instance_of(
-            rspice_simulation_contract::analysis_kind::AnalysisKind::SParameter,
-        )
-        .map(|instance| instance.draft())
-    {
-        Some(rspice_simulation_contract::analysis_draft::AnalysisDraft::SParameter(draft)) => {
-            draft.clone()
-        }
-        _ => rspice_simulation_contract::sp_draft::SpDialogState::default(),
     }
 }

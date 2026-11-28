@@ -2350,34 +2350,27 @@ fn derive_pvt_points(
             continue;
         }
         let task = prepared.queued_analysis();
-        match &task.spec {
-            AnalysisSpec::Parametric => {
-                if let Some(temp) = task.spec_options.temp.as_ref() {
-                    found_explicit_axis = true;
-                    if temp.temperatures_c.is_empty()
-                        || temp
-                            .temperatures_c
-                            .iter()
-                            .any(|temperature| !temperature.is_finite())
-                    {
-                        return Err(PreparationError::new(
-                            PreparationStage::AnalysisPlan,
-                            "Temperature PVT expansion requires at least one finite temperature",
-                        ));
-                    }
-                    ensure_pvt_point_capacity(
-                        expanded.len(),
-                        temp.temperatures_c.len(),
-                        max_pvt_points,
-                    )?;
-                    expanded.extend(
-                        temp.temperatures_c
-                            .iter()
-                            .map(|temperature| temperature_point(reference_process, *temperature)),
-                    );
-                }
+        if matches!(task.spec, AnalysisSpec::Parametric)
+            && let Some(temp) = task.spec_options.temp.as_ref()
+        {
+            found_explicit_axis = true;
+            if temp.temperatures_c.is_empty()
+                || temp
+                    .temperatures_c
+                    .iter()
+                    .any(|temperature| !temperature.is_finite())
+            {
+                return Err(PreparationError::new(
+                    PreparationStage::AnalysisPlan,
+                    "Temperature PVT expansion requires at least one finite temperature",
+                ));
             }
-            _ => {}
+            ensure_pvt_point_capacity(expanded.len(), temp.temperatures_c.len(), max_pvt_points)?;
+            expanded.extend(
+                temp.temperatures_c
+                    .iter()
+                    .map(|temperature| temperature_point(reference_process, *temperature)),
+            );
         }
     }
 

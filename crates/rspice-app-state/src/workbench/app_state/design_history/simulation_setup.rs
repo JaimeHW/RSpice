@@ -506,11 +506,10 @@ fn restore(
             setup
                 .validate_plan_catalog()
                 .map_err(|error| error.to_string())?;
-            let receipt = setup
+            setup
                 .stable_analysis_plan_mut()?
                 .restore_analyses(analyses, detail)
-                .map_err(|error| error.to_string())?;
-            receipt
+                .map_err(|error| error.to_string())?
         }
         None => setup
             .commit_active_plan_configuration_change(detail)

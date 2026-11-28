@@ -120,10 +120,7 @@ pub(crate) fn prepare_process_run_set(
         .iter()
         .map(|corner| corner.short_name())
         .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
+        .join("\n");
     let mut state = RunSetState::reference_only();
     for dimension in &mut state.dimensions {
         if dimension.kind == RunSetDimensionKind::ProcessSection {
@@ -204,6 +201,7 @@ pub(crate) fn run_declaration(
     run_prepared_declaration(snapshot, save_policy)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_declaration(
     deck: &str,
     label: &str,
