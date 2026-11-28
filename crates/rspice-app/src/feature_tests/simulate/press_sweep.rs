@@ -531,7 +531,7 @@ fn announced(node: &Node) -> String {
 /// The saved output and capture group dialogs each lost their stored precision
 /// picker, which changed nothing a run kept: one control apiece.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
-    ("Analyses/Transient", 48),
+    ("Analyses/Transient", 47),
     ("Analyses/Ac", 5),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
@@ -655,7 +655,13 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// task and storage per task fields, and so did the Invalid-value policy
 /// select and the toolbar's Validate and preview, since the run set is
 /// checked as it is edited (337).
-const PRESSED_FLOOR: usize = 336;
+///
+/// The toolbar's plan check went into the one Check command on the menu and
+/// its key (336).
+///
+/// Every page then opened with one bar naming the test: the Analyses page's
+/// Plans and Clone plan left it and its Add analysis came onto it (335).
+const PRESSED_FLOOR: usize = 335;
 
 /// Controls that are wired to nothing.
 ///
@@ -718,11 +724,14 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 
 /// How many sweep presses open a modal.
 ///
-/// Six, down from seven: "Validate plan" runs the preflight pass, and the
-/// pass no longer draws a report over the design. It states its outcome on
-/// the status line and files its findings on the Problems page, so pressing
-/// it opens nothing.
-const MODAL_OPENERS_FLOOR: usize = 6;
+/// Six, down from seven: the check no longer draws a report over the design.
+/// It states a finding on the status line and files its findings on the
+/// Problems page, so starting it opens nothing.
+///
+/// Five, down from six: the Analyses page's Plans, which opened the test
+/// manager, left the page's bar; Tests… on the menu and the run chip open
+/// it.
+const MODAL_OPENERS_FLOOR: usize = 5;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -736,7 +745,7 @@ const MODAL_OPENERS_FLOOR: usize = 6;
 /// summing to [`HELD_SELECTION_CEILING`] and [`MODAL_OPENERS_FLOOR`], so
 /// neither total can be quietly re-cut.
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
-    ("Analyses/Transient", 1, 3),
+    ("Analyses/Transient", 1, 2),
     ("Analyses/Stb", 0, 1),
     ("Solver", 1, 0),
     ("Variables", 0, 1),

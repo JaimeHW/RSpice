@@ -1,4 +1,4 @@
-//! Setup-page routing and the shared page heading.
+//! Setup-page routing, and the two dialogs the page bar opens.
 //!
 //! The analyses page owns the ordered plan; every other route owns exactly one
 //! plan-scoped concern. Routing lives here so the surface entry point stays a
@@ -7,18 +7,16 @@
 use egui::Ui;
 
 use crate::state::SimulationPage;
-use crate::ui::widgets::Button;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::run_preflight::PreflightCurrency;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 
-use super::super::super::design_system::{heading, workspace_title_row};
 use super::page_kit::setup_page;
 
 /// Whether the surface reads the dispatcher's answers this frame on `page`:
-/// the Analyses route's heading states why the split stage will not open.
+/// the Analyses page's bar states why the plot will not open.
 pub fn reads_foreign_answers(page: SimulationPage) -> bool {
     page == SimulationPage::Analyses
 }
@@ -33,19 +31,23 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
     } else {
         (Vec::new(), Vec::new())
     };
-    workspace_title_row(ui, |ui| page_heading(ui, cx, page));
-    setup_page(ui, |ui| match page {
-        SimulationPage::Analyses => {}
-        SimulationPage::Excitations => {
-            super::page_excitations::show(ui, cx, &excitations, &rf_ports);
-        }
-        SimulationPage::Variables => super::page_variables::show(ui, cx),
-        SimulationPage::Outputs => super::page_outputs::show(ui, cx),
-        SimulationPage::RunSet => super::page_runset::show(ui, cx),
-        SimulationPage::Models => super::page_models::show(ui, cx),
-        SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
-        SimulationPage::Solver => super::page_solver::show(ui, cx),
-        SimulationPage::Save => super::page_save::show(ui, cx),
+    // Each page's controls are its own: under the page's name, a row on one
+    // page is never the widget a row on another page or the Analyses list
+    // was, whatever was drawn above it.
+    ui.push_id(page.label(), |ui| {
+        setup_page(ui, |ui| match page {
+            SimulationPage::Analyses => {}
+            SimulationPage::Excitations => {
+                super::page_excitations::show(ui, cx, &excitations, &rf_ports);
+            }
+            SimulationPage::Variables => super::page_variables::show(ui, cx),
+            SimulationPage::Outputs => super::page_outputs::show(ui, cx),
+            SimulationPage::RunSet => super::page_runset::show(ui, cx),
+            SimulationPage::Models => super::page_models::show(ui, cx),
+            SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
+            SimulationPage::Solver => super::page_solver::show(ui, cx),
+            SimulationPage::Save => super::page_save::show(ui, cx),
+        });
     });
 }
 
@@ -82,30 +84,6 @@ fn design_excitations(
     )
 }
 
-/// The page's title and its own action.
-fn page_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
-    ui.horizontal(|ui| {
-        let available = ui.available_width();
-        let action = primary_action(page);
-        let action_width = if action.is_some() { 190.0 } else { 0.0 };
-        ui.allocate_ui_with_layout(
-            egui::vec2((available - action_width).max(1.0), 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                heading(ui, page.label(), None);
-            },
-        );
-        let Some((label, command)) = action else {
-            return;
-        };
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if Button::new(label).accent().show(ui).clicked() {
-                command(cx);
-            }
-        });
-    });
-}
-
 /// Where this session's check report stands.
 ///
 /// A session with no report short-circuits before the topology closure is
@@ -126,26 +104,8 @@ pub fn preflight_currency(model: &Model, runs: &RunsState) -> PreflightCurrency 
     )
 }
 
-type PageCommand = fn(&mut Cx<'_, SimulateFeature>);
-
-fn primary_action(page: SimulationPage) -> Option<(&'static str, PageCommand)> {
-    match page {
-        SimulationPage::Variables => Some(("Add variable…", open_variable_dialog)),
-        SimulationPage::Outputs => Some(("Add output…", open_output_dialog)),
-        // Excitations has no primary action: a source is placed on the
-        // schematic, and offering "Add source…" here would open a drawing tool
-        // from a page that cannot show the drawing.
-        SimulationPage::Analyses
-        | SimulationPage::Excitations
-        | SimulationPage::RunSet
-        | SimulationPage::Models
-        | SimulationPage::ConnectRules
-        | SimulationPage::Solver
-        | SimulationPage::Save => None,
-    }
-}
-
-fn open_variable_dialog(cx: &mut Cx<'_, SimulateFeature>) {
+/// Open the dialog that adds a design variable.
+pub(super) fn open_variable_dialog(cx: &mut Cx<'_, SimulateFeature>) {
     cx.state.simulation_workflow = Some(
         crate::workbench::state::SimulationWorkflowDialog::DesignVariable(
             crate::workbench::state::DesignVariableDraft::default(),
@@ -153,7 +113,8 @@ fn open_variable_dialog(cx: &mut Cx<'_, SimulateFeature>) {
     );
 }
 
-fn open_output_dialog(cx: &mut Cx<'_, SimulateFeature>) {
+/// Open the dialog that adds a saved output.
+pub(super) fn open_output_dialog(cx: &mut Cx<'_, SimulateFeature>) {
     cx.state.simulation_workflow = Some(
         crate::workbench::state::SimulationWorkflowDialog::SavedOutput(
             crate::workbench::state::SavedOutputDraft::default(),

@@ -76,8 +76,8 @@ use rspice_simulation::output_contract::SavedOutputStorageEstimate;
 use rspice_simulation::runner::{TfRunConfig, infer_tf_run_config};
 
 use super::super::design_system::{
-    StatusMark, WorkbenchIcon, elide_text, heading, property_row, property_row_control_columns,
-    property_row_problem, property_row_wrapped, workspace_title_row,
+    StatusMark, WorkbenchIcon, elide_text, property_row, property_row_control_columns,
+    property_row_problem, property_row_wrapped,
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 
@@ -153,6 +153,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         // every page of it: Run anyway, or Stop, which Stop's command
         // carries out as it stops any run.
         memory_band(ui, cx);
+        // One bar over every page, outside the page's scroll: the test, the
+        // design it runs, the page's own action and the newest run.
+        let page = cx.state.simulation_page;
+        page_bar(ui, cx, page);
         // The track this surface is laid out in, with the scrollbar's gutter
         // withheld from it whether or not a bar is showing.
         //
@@ -169,7 +173,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let track = ui.available_width();
         let gutter = ui.spacing().scroll.allocated_width();
         let surface_width = (track - gutter).max(1.0);
-        let page = cx.state.simulation_page;
         let window_width = ui.ctx().content_rect().width();
         let responsive_width = window_width.min(surface_width);
         if page == SimulationPage::Analyses && analysis_workspace_is_split(window_width) {
@@ -188,7 +191,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     // A narrow surface: the stack above the editor, both in
                     // this one scroll, on one resolution of the plan's
                     // participation as on the split route.
-                    workspace_title_row(ui, |ui| plan_heading(ui, cx, surface_width));
                     let participation = participation::PlanParticipation::resolve(cx.model);
                     ordered_instance_stack(ui, cx, &participation);
                     ui.add_space(STACKED_WORKSPACE_GAP);
@@ -250,7 +252,7 @@ impl SimulateFeature {
 
 /// The Analyses route with the stack and the editor side by side.
 ///
-/// The title row stays put, and each column scrolls its own content, and
+/// The bar stays put over it, and each column scrolls its own content, and
 /// only when that content runs past the bottom of the window. The two used to
 /// share the surface's one scroll: reading down a long form carried the stack
 /// off the screen with it, and both columns were held to the window's height
@@ -262,7 +264,6 @@ fn split_analysis_route(
     surface_width: f32,
     responsive_width: f32,
 ) {
-    workspace_title_row(ui, |ui| plan_heading(ui, cx, surface_width));
     // Resolved once for the route and lent to both columns. Resolving it
     // expands the declared space, and the two columns each did it: the rail
     // through the workload it prices its rows from, the editor through the
