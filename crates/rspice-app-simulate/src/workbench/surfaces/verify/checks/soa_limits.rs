@@ -60,6 +60,9 @@ const LIMIT: usize = 2;
 const DEVICES: usize = 3;
 const MODELS: usize = 4;
 
+/// The On column's width: its head's inset, box, gap and word, and the
+/// inset before the next column.
+const ON_WIDTH: f32 = 56.0;
 /// Between a check box and its words; the band's groups are a bar's.
 const CHECK_GAP: f32 = 6.0;
 const BAND_GROUP_GAP: f32 = 16.0;
@@ -364,7 +367,9 @@ fn rules(ui: &mut Ui, limits: &mut Option<SoaDialogState>, request: Option<BarRe
         CheckState::Off
     };
     let columns = [
-        Column::name("On", 56.0)
+        // Fixed at its head's width, the box and "On", so the rule names
+        // start beside the boxes rather than across a share of spare width.
+        Column::words("On", ON_WIDTH)
             .checks(head_state)
             .unsortable()
             .tooltip(HOVER_ON),
