@@ -454,13 +454,16 @@ fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<
     let mut seen_ids: HashSet<&str> = HashSet::new();
     for (index, corner) in state.corners.iter().enumerate() {
         let refuse = |id, message: String| RunSetError::on_corner(id, &corner.id, message);
+        let name = corner.name.trim();
         if corner.id.trim().is_empty() || !seen_ids.insert(corner.id.as_str()) {
             errors.push(refuse(
                 "RUNSET-CORNER-ID",
-                "Corner identities must be present and unique.".to_owned(),
+                format!(
+                    "{} is held twice in the run set; remove it and add it again.",
+                    if name.is_empty() { "A corner" } else { name }
+                ),
             ));
         }
-        let name = corner.name.trim();
         if name.is_empty() {
             errors.push(refuse(
                 "RUNSET-CORNER-NAME",
