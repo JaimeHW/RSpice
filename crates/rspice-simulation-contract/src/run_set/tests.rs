@@ -420,6 +420,39 @@ fn a_range_the_machine_holds_is_expanded_however_long() {
     assert_eq!(dimension.values()[19_999].canonical, Some(20_000.0));
 }
 
+/// The run set's check passes over an axis's values once: a range as long
+/// as the machine holds validates at once rather than holding every value
+/// against every other.
+#[test]
+fn a_range_as_long_as_the_machine_holds_validates_at_once() {
+    let targets = RunSetTargets::unchecked().on(RunSetMachine::with_memory(60_000 * 1024, 1024));
+    let mut dimension = RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &[]);
+    dimension.name = "A".to_owned();
+    dimension.target = AxisTarget::Variable {
+        name: Some("A".to_owned()),
+    };
+    dimension
+        .set_values_for("1:60001:1", &targets)
+        .expect_err("one point more than the machine holds");
+    dimension
+        .set_values_for("1:60000:1", &targets)
+        .expect("the machine holds every point");
+    dimension.enabled = true;
+    let mut state = RunSetState::default();
+    state.dimensions.push(dimension);
+
+    let started = std::time::Instant::now();
+    let validation = validate_with_task_count(&state, 1, None, &targets);
+    let took = started.elapsed();
+
+    assert!(validation.errors.is_empty(), "{:?}", validation.errors);
+    assert_eq!(validation.forecast.point_count, 60_000);
+    assert!(
+        took < std::time::Duration::from_millis(500),
+        "60,000 values took {took:?} to validate"
+    );
+}
+
 #[test]
 fn a_refused_command_changes_nothing_and_still_leaves_a_receipt() {
     let mut state = RunSetState::pvt_fixture();
