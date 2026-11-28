@@ -830,13 +830,13 @@ impl<'a> StripHeader<'a> {
 }
 
 /// The face a strip header writes its words in.
-pub(crate) fn header_font() -> egui::FontId {
+pub fn header_font() -> egui::FontId {
     theme::sans(tokens::FS_0, FontWeight::Regular)
 }
 
 /// Words of a strip header, its subtitle and the name of the quantity beside
 /// a field, in one face, size and ink.
-pub(crate) fn header_words(text: &str, tokens: &Tokens) -> egui::RichText {
+pub fn header_words(text: &str, tokens: &Tokens) -> egui::RichText {
     egui::RichText::new(text)
         .font(header_font())
         .color(tokens.color.text_faint)

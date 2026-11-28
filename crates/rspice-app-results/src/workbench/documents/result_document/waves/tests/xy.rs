@@ -562,13 +562,13 @@ fn making_or_closing_a_strip_against_a_signal_leaves_the_time_strip_as_it_was() 
     );
 }
 
-/// What the bar's box for the span's end is published as.
-const SPAN_END: &str = "End of the span drawn";
+/// What the bar's span box is published as.
+const SPAN: &str = super::super::SPAN_BOX_NAME;
 
 /// The bar's span field narrows the curve to the time it names: typed
-/// "250u" for its end, the strip draws the first quarter period alone, where
-/// V(a) never goes negative. The field stands on the bar while the reader
-/// works in the strip, and no row of the strip carries it.
+/// "0 … 250u", the strip draws the first quarter period alone, where V(a)
+/// never goes negative. The field stands on the bar while the reader works
+/// in the strip, and no row of the strip carries it.
 #[test]
 fn the_span_field_clips_the_curve_to_the_time_it_names() {
     let mut state = lissajous_host();
@@ -581,7 +581,7 @@ fn the_span_field_clips_the_curve_to_the_time_it_names() {
             .count()
     };
     assert!(
-        sheet_control(&ctx, &mut state, SPAN_END).is_none(),
+        sheet_control(&ctx, &mut state, SPAN).is_none(),
         "the bar has no span field before the reader works in the strip"
     );
     work_in(&ctx, &mut state, "vs V(a)");
@@ -591,23 +591,24 @@ fn the_span_field_clips_the_curve_to_the_time_it_names() {
         negative_ticks(&painted, top) > 0,
         "a whole period spans ±1 V"
     );
-    let end = sheet_control(&ctx, &mut state, SPAN_END)
+    let end = sheet_control(&ctx, &mut state, SPAN)
         .unwrap_or_else(|| panic!("the bar carries the span field: {painted:?}"));
     assert!(
         end.rect.bottom() < top,
         "the field stands on the bar, over the strips: {end:?}"
     );
     assert!(
-        reading(&painted, end.rect).is_some_and(|text| text.starts_with('1')),
-        "the field reads the record's end: {painted:?}"
+        reading(&painted, end.rect) == Some("0 \u{2026} 1 ms"),
+        "the field reads the whole record as the details panel's range fields write it: \
+         {painted:?}"
     );
 
-    type_into(&ctx, &mut state, end.rect.center(), "250u");
+    type_into(&ctx, &mut state, end.rect.center(), "0 \u{2026} 250u");
     assert_eq!(strips(&state)[0].sweep_range, Some((0.0, 250.0e-6)));
     let painted = sheet_texts(&ctx, &mut state);
     assert_eq!(negative_ticks(&painted, top), 0, "{painted:?}");
     assert!(
-        reading(&painted, end.rect).is_some_and(|text| text.starts_with("250")),
+        reading(&painted, end.rect) == Some("0 \u{2026} 250 \u{b5}s"),
         "the field reads the span it draws: {painted:?}"
     );
 
@@ -625,7 +626,30 @@ fn the_span_field_clips_the_curve_to_the_time_it_names() {
         egui::PointerButton::Primary,
     );
     assert_eq!(state.results.results.session.active_xy_strip(), None);
-    assert!(sheet_control(&ctx, &mut state, SPAN_END).is_none());
+    assert!(sheet_control(&ctx, &mut state, SPAN).is_none());
+}
+
+/// The span box reads an interval as the details panel's range fields do,
+/// holds it inside the record, takes empty text and the whole record for no
+/// span, and refuses text that does not read or a span that runs backwards.
+#[test]
+fn a_typed_span_reads_as_an_interval_inside_the_record() {
+    use super::super::typed_span;
+    let record = (0.0, 1.0e-3);
+    assert_eq!(
+        typed_span("250u \u{2026} 750 \u{b5}s", "s", record),
+        Some(Some((250.0e-6, 750.0e-6)))
+    );
+    assert_eq!(
+        typed_span("0 .. 0.5ms", "s", record),
+        Some(Some((0.0, 0.5e-3)))
+    );
+    // Past the record's ends is the record's end; the whole record is none.
+    assert_eq!(typed_span("-1 \u{2026} 2", "s", record), Some(None));
+    assert_eq!(typed_span("0 \u{2026} 1 ms", "s", record), Some(None));
+    assert_eq!(typed_span("  ", "s", record), Some(None));
+    assert_eq!(typed_span("600u \u{2026} 400u", "s", record), None);
+    assert_eq!(typed_span("later", "s", record), None);
 }
 
 /// The text painted inside `rect`: what a box on the bar reads.
@@ -698,9 +722,9 @@ fn a_following_strip_draws_the_window_the_time_strip_shows() {
     );
     let painted = sheet_texts(&ctx, &mut state);
     assert_eq!(negative_ticks(&painted, top), 0, "{painted:?}");
-    let end = sheet_control(&ctx, &mut state, SPAN_END).expect("the bar carries the span field");
+    let end = sheet_control(&ctx, &mut state, SPAN).expect("the bar carries the span field");
     assert!(
-        reading(&painted, end.rect).is_some_and(|text| text.starts_with("250")),
+        reading(&painted, end.rect) == Some("0 \u{2026} 250 \u{b5}s"),
         "the field reads the window it follows: {painted:?}"
     );
     assert_eq!(
@@ -710,7 +734,7 @@ fn a_following_strip_draws_the_window_the_time_strip_shows() {
     );
 
     // Typed, the span is the strip's own again and it follows no longer.
-    type_into(&ctx, &mut state, end.rect.center(), "500u");
+    type_into(&ctx, &mut state, end.rect.center(), "0 \u{2026} 500u");
     assert!(
         !strips(&state)[0].follow_view,
         "typing a span stops following"

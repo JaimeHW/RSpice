@@ -541,19 +541,12 @@ fn crowded_member_alpha(members: usize) -> f32 {
 /// The side of the square a cursor point can be taken hold of in.
 const CURSOR_GRIP_SIDE: f32 = 14.0;
 
-/// Width of each end's text box in the sweep span field: nine characters
-/// at the field size, `1.2346 ms`, inside the box's margins.
-const SWEEP_RANGE_END_WIDTH: f32 = 80.0;
-
-/// Space between the parts of the sweep span field: the bar's gap between
-/// two controls.
-const SWEEP_RANGE_GAP: f32 = 4.0;
-
-/// The toggle after the span field that has it follow the analysis' strip.
-const FOLLOW: &str = "Follow";
+/// What the toggle after the bar's span field reads, which has the span
+/// follow the window the analysis' strip shows.
+pub const FOLLOW: &str = "Follow";
 
 /// The sweep the span field names: its axis' label, else "sweep".
-fn sweep_name(model: &StripModel) -> &str {
+pub fn sweep_name(model: &StripModel) -> &str {
     if model.x_label().is_empty() {
         "sweep"
     } else {
@@ -561,69 +554,10 @@ fn sweep_name(model: &StripModel) -> &str {
     }
 }
 
-/// The width the sheet's bar gives the active strip's "t <from> – <to>"
-/// field and the "Follow" toggle after it: the sweep's name and the dash in
-/// the bar's words, both ends' boxes, and the toggle as the bar's button.
-pub fn sweep_span_field_width(ui: &Ui, model: &StripModel) -> f32 {
-    let measure = |text: &str| {
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(
-                    text.to_owned(),
-                    crate::strip::header_font(),
-                    egui::Color32::WHITE,
-                )
-                .size()
-                .x
-        })
-    };
-    let words = measure(sweep_name(model)) + measure("\u{2013}");
-    let toggle = rspice_ui_kit::widgets::Button::new(FOLLOW).measured_width(ui);
-    words + 2.0 * SWEEP_RANGE_END_WIDTH + toggle + 4.0 * SWEEP_RANGE_GAP
-}
-
-/// `text` read as a sweep value: a number with an optional SPICE scale and
-/// unit, as a deck writes it (`250u`, `1.5ms`), spaces and a micro sign
-/// allowed. Empty text is no value.
-fn parse_sweep_value(text: &str) -> Option<Result<f64, String>> {
-    let compact: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| {
-            if matches!(c, '\u{b5}' | '\u{3bc}') {
-                'u'
-            } else {
-                c
-            }
-        })
-        .collect();
-    (!compact.is_empty()).then(|| rspice_results::spice_value::parse_spice_value_checked(&compact))
-}
-
-/// The span `(from, to)` typed into the field, held within the record
-/// `domain`: an empty end is the record's end, and a span that is the whole
-/// record is none. Refused, with the reason, when an end does not read as a
-/// number or the span is empty or backwards.
-pub(crate) fn typed_sweep_range(
-    (from, to): (&str, &str),
-    domain: (f64, f64),
-) -> Result<Option<(f64, f64)>, String> {
-    let read = |text: &str, end: f64| {
-        parse_sweep_value(text).map_or(Ok(end), |value| {
-            value.map(|value| value.clamp(domain.0, domain.1))
-        })
-    };
-    let (start, stop) = (read(from, domain.0)?, read(to, domain.1)?);
-    if start >= stop {
-        return Err("the span must start before it ends".to_owned());
-    }
-    Ok((start > domain.0 || stop < domain.1).then_some((start, stop)))
-}
-
 /// The span of the sweep `strip` draws, inside the record `domain`: while it
 /// follows, the window its analysis' strip shows; otherwise the span the
 /// reader typed; the whole record when neither narrows it.
-pub(crate) fn drawn_span(
+pub fn drawn_span(
     results: &crate::session::ResultViewerState,
     strip: &crate::session::XyStrip,
     domain: (f64, f64),
@@ -638,111 +572,24 @@ pub(crate) fn drawn_span(
         .unwrap_or(domain)
 }
 
-/// What the reader did in the span field.
+/// What the reader did in the bar's span field.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum SpanEdit {
+pub enum SpanEdit {
     /// Typed a span (`None` for the whole record), which stops following.
     Typed(Option<(f64, f64)>),
     /// Turned following the analysis' strip on or off.
     Follow(bool),
 }
 
-/// The sheet's bar's "t <from> – <to>" field and its "Follow" toggle, for
-/// the strip drawn against a signal at `index`, which the reader works in:
-/// the span of the sweep the strip draws, the whole record by default, or
-/// while following, the window its analysis' strip shows. An end applies
-/// when the reader presses Enter or leaves it; one that does not read
-/// reverts. Drawn left to right at the bar's control height, `height`.
-pub fn sweep_span_field(
-    ui: &mut Ui,
+/// Carry out `edit` on the strip drawn against a signal at `index`, which
+/// draws `span` of the record `domain` now.
+pub fn apply_span_edit(
     session: &mut crate::session::ResultViewerState,
-    model: &StripModel,
     index: usize,
-    (height, significant_digits, quantity): (
-        f32,
-        usize,
-        rspice_vocabulary::quantity::QuantityPresentationPolicy,
-    ),
+    (span, domain): ((f64, f64), (f64, f64)),
+    edit: SpanEdit,
 ) {
-    let (Some(strip), Some(domain)) = (session.xy_strips.get(index).cloned(), model.x_range) else {
-        return;
-    };
-    let span = drawn_span(session, &strip, domain);
-    let (start, stop) = span;
-    let identity = stable_hash(&(strip.analysis, &strip.unit, &strip.abscissa));
-    let sweep = sweep_name(model);
-    let t = Tokens::get(ui.ctx());
-    let mut changed = None;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = SWEEP_RANGE_GAP;
-        // The quantity's name and the dash are words, in the strip's words'
-        // face; the ends are inputs, at the field size.
-        ui.label(crate::strip::header_words(sweep, &t));
-        let mut ends = [String::new(), String::new()];
-        let mut typed = false;
-        let mut committed = false;
-        for (end, value) in [(0usize, start), (1, stop)] {
-            if end == 1 {
-                ui.label(crate::strip::header_words("\u{2013}", &t));
-            }
-            let id = egui::Id::new(("xy-sweep-range", identity, end));
-            let shown = model.format_x(value, significant_digits, quantity);
-            let mut text = ui
-                .data_mut(|data| data.get_temp::<String>(id))
-                .unwrap_or_else(|| shown.clone());
-            let response = ui
-                .add_sized(
-                    egui::vec2(SWEEP_RANGE_END_WIDTH, height),
-                    egui::TextEdit::singleline(&mut text)
-                        .id(id.with("edit"))
-                        .font(rspice_ui_kit::theme::field_mono())
-                        .vertical_align(egui::Align::Center),
-                )
-                .on_hover_text(format!(
-                    "The span of {sweep} the curves are drawn over. Enter applies; an \
-                     empty end is the record's end. Typing a span stops following."
-                ));
-            rspice_ui_kit::widgets::name_control(
-                ui,
-                &response,
-                if end == 0 {
-                    "Start of the span drawn"
-                } else {
-                    "End of the span drawn"
-                },
-            );
-            if response.lost_focus() {
-                committed = true;
-                ui.data_mut(|data| data.remove::<String>(id));
-            } else if response.has_focus() {
-                ui.data_mut(|data| data.insert_temp(id, text.clone()));
-            } else {
-                ui.data_mut(|data| data.remove::<String>(id));
-                text = shown.clone();
-            }
-            typed |= text != shown;
-            ends[end] = text;
-        }
-        if committed
-            && typed
-            && let Ok(range) = typed_sweep_range((&ends[0], &ends[1]), domain)
-            && (strip.follow_view || range != strip.sweep_range)
-        {
-            changed = Some(SpanEdit::Typed(range));
-        }
-        if rspice_ui_kit::widgets::Button::new(FOLLOW)
-            .selected(strip.follow_view)
-            .show(ui)
-            .on_hover_text(format!(
-                "Follow the {sweep} window the analysis' strip shows: zooming that strip \
-                 chooses the span drawn here."
-            ))
-            .clicked()
-        {
-            changed = Some(SpanEdit::Follow(!strip.follow_view));
-        }
-    });
-    let (Some(edit), Some(held)) = (changed, session.xy_strips.get_mut(index)) else {
+    let Some(held) = session.xy_strips.get_mut(index) else {
         return;
     };
     match edit {
@@ -754,7 +601,7 @@ pub fn sweep_span_field(
         // Let go, the strip keeps the span it was following.
         SpanEdit::Follow(false) => {
             held.follow_view = false;
-            held.sweep_range = (Some(span) != model.x_range).then_some(span);
+            held.sweep_range = (span != domain).then_some(span);
         }
     }
     // A range read on one span is no view of another.

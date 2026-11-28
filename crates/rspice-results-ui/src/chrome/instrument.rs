@@ -152,10 +152,15 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
                 // The active strip's own field comes last, after the
                 // window controls, so nothing moves when it comes. Where
                 // the bar has no room for it, it waits behind "More" with
-                // the controls that fold.
+                // the controls that fold. It keeps a rule's width of air
+                // before the bar's right-hand actions, so it never reads as
+                // one of them.
                 let field = host.strip_field_width();
                 let field_on_bar = field.is_some_and(|width| {
-                    needed_widths(ui, &controls).iter().sum::<f32>() + SEPARATOR_WIDTH + width
+                    needed_widths(ui, &controls).iter().sum::<f32>()
+                        + SEPARATOR_WIDTH
+                        + width
+                        + SEPARATOR_WIDTH
                         <= room
                 });
                 let field_folded = field.is_some() && !field_on_bar;

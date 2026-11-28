@@ -104,8 +104,22 @@ pub(crate) fn active_strip_name(state: &mut ResultsParts<'_>, t: &Tokens) -> Opt
     pane_name(model, &pane)
 }
 
+/// The width of the bar's span box: an interval as the details panel's
+/// range fields write it, `0 … 1 ms` or `250 … 750 µs`, whole at the field
+/// size; a longer one shows to fewer digits at rest.
+const SPAN_BOX_WIDTH: f32 = 112.0;
+
+/// What the bar's span box is published as.
+pub(crate) const SPAN_BOX_NAME: &str = "Span drawn";
+
+/// The gap between the parts of the bar's span field: the bar's gap
+/// between two controls.
+const SPAN_FIELD_GAP: f32 = 4.0;
+
 /// The width the bar gives the active strip's own field, when it has one:
-/// a strip drawn against a signal carries the span of the sweep it draws.
+/// a strip drawn against a signal carries the span of the sweep it draws,
+/// named by its quantity, and the toggle that has it follow its analysis'
+/// strip.
 pub(crate) fn active_strip_field_width(
     state: &mut ResultsParts<'_>,
     ui: &Ui,
@@ -119,18 +133,44 @@ pub(crate) fn active_strip_field_width(
         t,
     );
     let (_, model, _) = active_xy(&models, &state.results.session)?;
-    model
-        .x_range
-        .map(|_| rspice_results_ui::waves::xy::sweep_span_field_width(ui, model))
+    model.x_range?;
+    let words = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                rspice_results_ui::waves::xy::sweep_name(model).to_owned(),
+                rspice_results_ui::strip::header_font(),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+    });
+    let follow = rspice_ui_kit::widgets::Button::new(rspice_results_ui::waves::xy::FOLLOW)
+        .measured_width(ui);
+    Some(words + SPAN_BOX_WIDTH + follow + 2.0 * SPAN_FIELD_GAP)
+}
+
+/// The span typed into the bar's span box, held within the record `domain`:
+/// empty text and the whole record are no span. `None` when the text does
+/// not read as an interval, `min … max`, as the details panel's range fields
+/// read one.
+pub(crate) fn typed_span(text: &str, unit: &str, domain: (f64, f64)) -> Option<Option<(f64, f64)>> {
+    if text.trim().is_empty() {
+        return Some(None);
+    }
+    let (start, stop) = super::super::axis_range::parse_axis_range(text, unit)?;
+    let (start, stop) = (start.max(domain.0), stop.min(domain.1));
+    (start < stop).then_some(((start, stop) != domain).then_some((start, stop)))
 }
 
 /// Draw the active strip's own field on the bar: the span of the sweep the
-/// strip drawn against a signal draws, and the toggle that has it follow its
-/// analysis' strip.
+/// strip drawn against a signal draws, in one box that writes and reads an
+/// interval as the details panel's range fields do, and the toggle that has
+/// it follow its analysis' strip. The box applies what was typed when the
+/// reader presses Enter or leaves it; text that does not read reverts.
 pub(crate) fn active_strip_field(ui: &mut Ui, state: &mut ResultsParts<'_>, t: &Tokens) {
+    use super::super::axis_range::{format_axis_range, shorter_axis_ranges};
+    use rspice_results_ui::waves::xy::{self, SpanEdit};
     let presentation = state.results_reads().presentation_policy();
-    let quantity = state.model.preferences.quantity_presentation_policy();
-    let significant_digits = usize::from(presentation.displayed_significant_digits().get());
     let models = cached_models(
         &state.model.simulation,
         state.results,
@@ -140,14 +180,85 @@ pub(crate) fn active_strip_field(ui: &mut Ui, state: &mut ResultsParts<'_>, t: &
     let Some((index, model, _)) = active_xy(&models, &state.results.session) else {
         return;
     };
+    let Some(domain) = model.x_range else {
+        return;
+    };
+    let session = &mut state.results.session;
+    let strip = session.xy_strips[index].clone();
+    let span = xy::drawn_span(session, &strip, domain);
+    let unit = model.x_unit.as_str();
+    let sweep = xy::sweep_name(model);
     let height = rspice_results_ui::chrome::ResultBarMetrics::of(ui).instrument_control;
-    rspice_results_ui::waves::xy::sweep_span_field(
-        ui,
-        &mut state.results.session,
-        model,
-        index,
-        (height, significant_digits, quantity),
-    );
+    let id = egui::Id::new(("xy-span-draft", strip.key()));
+    let committed = format_axis_range(span, unit);
+    let draft = ui.data_mut(|data| data.get_temp::<String>(id));
+    // At rest a box too narrow for the interval shows it to fewer digits,
+    // never cut through its own ellipsis.
+    let font = rspice_ui_kit::theme::field_mono();
+    let inset = rspice_ui_kit::tokens::FIELD_TEXT_INSET;
+    let room = SPAN_BOX_WIDTH - 2.0 * inset;
+    let fits = |text: &str| {
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        }) <= room
+    };
+    let resting = std::iter::once(committed.clone())
+        .chain(shorter_axis_ranges(span, unit))
+        .find(|text| fits(text))
+        .unwrap_or_else(|| committed.clone());
+    let mut text = draft.clone().unwrap_or_else(|| resting.clone());
+    ui.spacing_mut().item_spacing.x = SPAN_FIELD_GAP;
+    ui.label(rspice_results_ui::strip::header_words(sweep, t));
+    let response = ui
+        .add_sized(
+            egui::vec2(SPAN_BOX_WIDTH, height),
+            egui::TextEdit::singleline(&mut text)
+                .id(id.with("edit"))
+                .font(font)
+                .margin(egui::Margin::symmetric(inset as i8, 2))
+                .vertical_align(egui::Align::Center),
+        )
+        .on_hover_text(format!(
+            "The span of {sweep} the curves are drawn over: {committed}. Enter applies; \
+             empty is the whole record. Typing a span stops following."
+        ));
+    rspice_ui_kit::widgets::name_control(ui, &response, SPAN_BOX_NAME);
+    let mut edit = None;
+    if response.has_focus() {
+        // Editing starts from the interval in full, not the shorter
+        // spelling shown at rest.
+        if draft.is_none() && text == resting {
+            text.clone_from(&committed);
+        }
+        ui.data_mut(|data| data.insert_temp(id, text.clone()));
+    } else if response.lost_focus() {
+        ui.data_mut(|data| data.remove::<String>(id));
+        if text != committed
+            && let Some(range) = typed_span(&text, unit, domain)
+            && (strip.follow_view || range != strip.sweep_range)
+        {
+            edit = Some(SpanEdit::Typed(range));
+        }
+    } else if draft.is_some() {
+        ui.data_mut(|data| data.remove::<String>(id));
+    }
+    if rspice_ui_kit::widgets::Button::new(xy::FOLLOW)
+        .selected(strip.follow_view)
+        .show(ui)
+        .on_hover_text(format!(
+            "Follow the {sweep} window the analysis' strip shows: zooming that strip \
+             chooses the span drawn here."
+        ))
+        .clicked()
+    {
+        edit = Some(SpanEdit::Follow(!strip.follow_view));
+    }
+    if let Some(edit) = edit {
+        xy::apply_span_edit(session, index, (span, domain), edit);
+    }
 }
 
 /// What the bar's strip tools read: whether a strip is active for them, its
