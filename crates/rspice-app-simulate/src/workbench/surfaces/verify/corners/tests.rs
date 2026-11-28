@@ -680,3 +680,70 @@ fn one_point_is_one_line_and_the_run_set() {
     assert!(geometry.one("empty").is_some());
     assert!(geometry.one("table.head").is_none());
 }
+
+/// Turned, a point's row holds each coordinate as a value alone under the
+/// axis's head, its unit muted where the axis has one, and the nominal
+/// point says so in the Corner column rather than in front of a value.
+#[test]
+fn a_transposed_row_holds_values_alone_and_the_nominal_mark_under_corner() {
+    use rspice_results::provenance::{AnalysisResultSweptAxis, AnalysisResultSweptValue};
+
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    let sheet = sheet(&harness);
+    let axes = transposed_axes(sheet);
+    assert_eq!(axes.first(), Some(&PointAxis::Corner));
+    assert_eq!(transposed_leading(sheet), axes.len() + 1);
+    let nominal = sheet
+        .points
+        .iter()
+        .find(|point| point.nominal)
+        .expect("the run's nominal point");
+    let words = |point: &Point| {
+        axes.iter()
+            .map(|axis| coordinate_cell(point, axis).text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        words(nominal),
+        ["Nominal", "TT", "1.8 V", "27 \u{00b0}C"],
+        "{axes:?}"
+    );
+    let slow = sheet
+        .points
+        .iter()
+        .find(|point| point.label == "SS 1.62 V 125 \u{00b0}C")
+        .expect("the slow corner");
+    assert_eq!(words(slow), ["", "SS", "1.62 V", "125 \u{00b0}C"]);
+
+    let mut swept = slow.clone();
+    swept.corner = Some("hot_heavy".to_owned());
+    swept.swept_values = vec![AnalysisResultSweptValue {
+        axis: AnalysisResultSweptAxis::Parameter,
+        name: "rload".to_owned(),
+        value: "1k".to_owned(),
+    }];
+    let rload = PointAxis::Swept {
+        axis: AnalysisResultSweptAxis::Parameter,
+        name: "rload".to_owned(),
+    };
+    assert_eq!(coordinate_cell(&swept, &rload).text, "1k");
+    assert_eq!(
+        coordinate_cell(&swept, &PointAxis::Corner).text,
+        "hot_heavy"
+    );
+
+    harness.state.verification.corners_transposed = true;
+    let ctx = context();
+    let (output, _) = settled(&ctx, &mut harness);
+    let painted = painted(&output);
+    assert!(
+        painted.iter().any(|(words, _)| words == "Nominal"),
+        "the nominal mark is painted on its own"
+    );
+    assert!(
+        !painted
+            .iter()
+            .any(|(words, _)| words.starts_with("Nominal ")),
+        "no coordinate carries the nominal mark: {painted:?}"
+    );
+}

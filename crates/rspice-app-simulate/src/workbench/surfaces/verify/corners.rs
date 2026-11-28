@@ -24,7 +24,7 @@ use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::state::FamilyMemberId;
 use crate::ui::widgets::table::{
-    Align, Cell, Column, DataTable, RowKey, Selection, SortKey, Span, TableState,
+    Align, Cell, Column, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
 };
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::SetFamilyFilter;
@@ -349,10 +349,66 @@ pub(super) fn corners_summary(sheet: &Sheet) -> Summary {
     }
 }
 
-/// The transposed arrangement's leading columns: one per varying axis, or
+/// The axes the transposed arrangement heads a column with: every varying
+/// axis, and Corner first wherever a point has a corner's name or is the
+/// nominal point, so the nominal mark stands in a column of names and the
+/// coordinate columns hold values only.
+pub(super) fn transposed_axes(sheet: &Sheet) -> Vec<PointAxis> {
+    let mut axes = sheet.axes.clone();
+    if !axes.is_empty()
+        && !axes.contains(&PointAxis::Corner)
+        && sheet.points.iter().any(|point| point.nominal)
+    {
+        axes.insert(0, PointAxis::Corner);
+    }
+    axes
+}
+
+/// The transposed arrangement's leading columns: one per axis it heads, or
 /// the point's name when nothing varies, then its status.
 pub(super) fn transposed_leading(sheet: &Sheet) -> usize {
-    sheet.axes.len().max(1) + 1
+    transposed_axes(sheet).len().max(1) + 1
+}
+
+/// What a point holds on one axis, as a transposed row's cell under that
+/// axis's head: the value alone, its unit muted where the axis has one
+/// (`125 °C`, `1.62 V`, `1k`); under Corner, the corner's name or the
+/// nominal mark.
+pub(super) fn coordinate_cell(point: &Point, axis: &PointAxis) -> Cell {
+    let reading = |value: f64, unit: &str| {
+        Cell::runs(vec![
+            TextRun::Value(coordinate(value)),
+            TextRun::Muted(format!(" {unit}")),
+        ])
+    };
+    let cell = match axis {
+        PointAxis::Corner => match (&point.corner, point.nominal) {
+            (Some(name), _) => Cell::text(name),
+            (None, true) => Cell::text(NOMINAL),
+            (None, false) => Cell::empty(),
+        },
+        PointAxis::Process => point
+            .process
+            .as_deref()
+            .map_or_else(Cell::empty, Cell::text),
+        PointAxis::Supply => point
+            .supply_voltage
+            .map_or_else(Cell::empty, |volts| reading(volts, "V")),
+        PointAxis::Temperature => point
+            .temperature_celsius
+            .map_or_else(Cell::empty, |celsius| reading(celsius, "\u{00b0}C")),
+        PointAxis::Swept { axis, name } => point
+            .swept_values
+            .iter()
+            .find(|value| value.axis == *axis && value.name == *name)
+            .map_or_else(Cell::empty, |value| {
+                Cell::runs(vec![TextRun::Value(value.value.clone())])
+            }),
+    };
+    match axis_number(point, axis) {
+        Some(value) => cell.sort_by(SortKey::Number(value)),
+        None => cell,
+    }
 }
 
 /// The cell the reader selected in Corners: its point, and its
@@ -949,44 +1005,34 @@ fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableStat
 /// Points down, specifications across.
 fn transposed_table(ui: &mut Ui, sheet: &Sheet, points: &[usize], state: &mut TableState) -> Asked {
     let leading = transposed_leading(sheet);
-    let last_axis = sheet.axes.len().saturating_sub(1);
-    // The last axis's column carries the nominal mark, so it is as wide as
-    // the marked value.
-    let nominal_words = sheet
-        .points
-        .iter()
-        .find(|point| point.nominal)
-        .and_then(|point| {
-            let axis = sheet.axes.get(last_axis)?;
-            Some(marked(point, axis_value(point, axis)?))
-        });
-    let mut columns = if sheet.axes.is_empty() {
+    let axes = transposed_axes(sheet);
+    let mut columns = if axes.is_empty() {
         vec![Column::name("Point", 160.0)]
     } else {
-        sheet
-            .axes
-            .iter()
-            .enumerate()
-            .map(|(position, axis)| {
+        axes.iter()
+            .map(|axis| {
                 let head = axis_name(axis);
-                let marked_w = nominal_words
-                    .as_deref()
-                    .filter(|_| position == last_axis)
-                    .map_or(0.0, |words| cell_text_width(ui, words));
                 match axis {
-                    PointAxis::Process => Column::words(head, marked_w.max(96.0)),
-                    // As wide as the longest name, so no corner is cut.
+                    PointAxis::Process => Column::words(head, 96.0),
+                    // As wide as the longest name, the nominal mark among
+                    // them, so no corner is cut.
                     PointAxis::Corner => {
                         let named_w = sheet
                             .points
                             .iter()
-                            .filter_map(|point| point.corner.as_deref())
+                            .filter_map(|point| {
+                                point.corner.as_deref().or(point.nominal.then_some(NOMINAL))
+                            })
                             .map(|name| cell_text_width(ui, name))
                             .fold(0.0, f32::max);
-                        Column::words(head, named_w.max(marked_w).max(96.0))
+                        Column::words(head, named_w.max(96.0))
                     }
                     _ => {
-                        let width = value_column_width(ui, &head).max(marked_w);
+                        let width = sheet
+                            .points
+                            .iter()
+                            .map(|point| cell_text_width(ui, &coordinate_cell(point, axis).text))
+                            .fold(value_column_width(ui, &head), f32::max);
                         Column::number(head, width)
                     }
                 }
@@ -1016,29 +1062,11 @@ fn transposed_table(ui: &mut Ui, sheet: &Sheet, points: &[usize], state: &mut Ta
         .show(ui, |index| {
             let point_index = points[index];
             let point = &sheet.points[point_index];
-            let mut cells = if sheet.axes.is_empty() {
+            let mut cells = if axes.is_empty() {
                 vec![Cell::text(point_name(point)).hint(point_detail(point))]
             } else {
-                sheet
-                    .axes
-                    .iter()
-                    .enumerate()
-                    .map(|(position, axis)| {
-                        let words = axis_value(point, axis).unwrap_or_default();
-                        let words = if position == last_axis {
-                            marked(point, words)
-                        } else {
-                            words
-                        };
-                        let cell = match axis {
-                            PointAxis::Corner | PointAxis::Process => Cell::text(words),
-                            _ => Cell::number(words),
-                        };
-                        match axis_number(point, axis) {
-                            Some(value) => cell.sort_by(SortKey::Number(value)),
-                            None => cell,
-                        }
-                    })
+                axes.iter()
+                    .map(|axis| coordinate_cell(point, axis))
                     .collect()
             };
             cells.push(status_cell(point_status(sheet, point_index)));
