@@ -426,6 +426,9 @@ pub struct Cell {
     icon: Option<Icon>,
     /// A mark at the cell's right end, after the words.
     trailing: Option<Icon>,
+    /// A workbench glyph before the words, after any icon: what kind of
+    /// thing the row names.
+    glyph: Option<crate::panels::WorkbenchIcon>,
     /// Faint words after the cell's own: what the row is besides its name.
     suffix: Option<String>,
     /// Words at the cell's right end: a state the row is in, behind a
@@ -479,6 +482,7 @@ impl Cell {
             sort: None,
             icon: None,
             trailing: None,
+            glyph: None,
             suffix: None,
             state: None,
             says_hint: false,
@@ -635,6 +639,13 @@ impl Cell {
     /// The same words behind `icon`.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The same words behind a workbench glyph, such as an analysis
+    /// family's: what kind of thing the row names, where a lead icon stands.
+    pub fn glyph(mut self, glyph: crate::panels::WorkbenchIcon) -> Self {
+        self.glyph = Some(glyph);
         self
     }
 

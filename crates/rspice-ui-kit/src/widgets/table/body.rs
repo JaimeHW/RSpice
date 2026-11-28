@@ -87,6 +87,9 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
     if cell.icon.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
     }
+    if cell.glyph.is_some() {
+        words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+    }
     if cell.check.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
     }
@@ -760,7 +763,7 @@ impl DataTable<'_> {
         }
         let mut checked = None;
         if let Some(on) = cell.check {
-            let alone = cell.text.is_empty() && cell.icon.is_none();
+            let alone = cell.text.is_empty() && cell.icon.is_none() && cell.glyph.is_none();
             let left = if alone && align == Align::Right {
                 (span.max - LEAD_ICON_SIDE).max(span.min)
             } else {
@@ -816,14 +819,31 @@ impl DataTable<'_> {
             }
             span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
         }
+        // A dimmed row's lead is as faint as its words.
+        let lead_ink = if cell.dimmed {
+            t.color.text_faint
+        } else {
+            t.color.text_dim
+        };
+        let lead_rect = |left: f32| {
+            Rect::from_center_size(
+                pos2(left + LEAD_ICON_SIDE * 0.5, rect.center().y),
+                egui::Vec2::splat(LEAD_ICON_SIDE),
+            )
+        };
         if let Some(icon) = cell.icon {
             icon.paint(
                 &ui.painter().with_clip_rect(clip),
-                Rect::from_center_size(
-                    pos2(span.min + LEAD_ICON_SIDE * 0.5, rect.center().y),
-                    egui::Vec2::splat(LEAD_ICON_SIDE),
-                ),
-                t.color.text_dim,
+                lead_rect(span.min),
+                lead_ink,
+            );
+            span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+        }
+        if let Some(glyph) = cell.glyph {
+            glyph.paint(
+                &ui.painter().with_clip_rect(clip),
+                lead_rect(span.min),
+                lead_ink,
             );
             span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
         }
