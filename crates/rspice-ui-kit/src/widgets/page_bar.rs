@@ -17,8 +17,8 @@ use crate::panels::{PANEL_INSET, elide_text};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{
-    FILTER_CLEAR_INSET, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, filter_field_clear,
-    paint_problem_mark, select, select_width,
+    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark, search_field, select,
+    select_width,
 };
 
 /// The gap between two controls, and between the last control and the report.
@@ -195,8 +195,8 @@ fn paint_report(ui: &mut Ui, line: Rect, text: &str, problem: Option<Problem>) {
     ui.painter().galley(last_at, last, t.color.text_dim);
 }
 
-/// A page bar's filter: the field that keeps only the rows whose words hold
-/// what it holds. Its mark, or Escape, empties it.
+/// A page bar's filter: the kit's [`search_field`], keeping only the rows
+/// whose words hold what it holds. Its mark, or Escape, empties it.
 #[derive(Debug, Clone, Copy)]
 pub struct PageBarFilter<'a> {
     id: Id,
@@ -223,34 +223,11 @@ impl<'a> PageBarFilter<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, query: &mut String) -> Response {
-        let t = Tokens::get(ui.ctx());
-        // egui fades the body tone for a hint; the palette's tertiary text
-        // keeps its contrast on the field.
-        let restored = ui.visuals_mut().weak_text_color.replace(t.color.text_faint);
         let width = FILTER_WIDTH
             .min(ui.available_width() * 0.4)
             .max(FILTER_MIN_WIDTH.min(ui.available_width()))
             .max(1.0);
-        let field = ui.add_sized(
-            [width, t.metrics.ctl_h],
-            egui::TextEdit::singleline(query)
-                .id(self.id)
-                .hint_text(self.hint)
-                .font(theme::field_sans())
-                .vertical_align(Align::Center)
-                .margin(egui::Margin {
-                    left: 6,
-                    right: FILTER_CLEAR_INSET,
-                    top: 2,
-                    bottom: 2,
-                }),
-        );
-        ui.visuals_mut().weak_text_color = restored;
-        let name = self.name.to_owned();
-        ui.ctx()
-            .accesskit_node_builder(field.id, |node| node.set_label(name));
-        filter_field_clear(ui, &field, query);
-        field
+        search_field(ui, self.id, self.name, self.hint, width, query)
     }
 }
 
