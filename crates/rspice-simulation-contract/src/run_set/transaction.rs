@@ -8,8 +8,8 @@
 
 use super::validate::RunSetError;
 use super::{
-    RunSetComposition, RunSetCompositionMode, RunSetDimension, RunSetDimensionKind, RunSetState,
-    RunSetTargets,
+    RunSetComposition, RunSetCompositionMode, RunSetCorner, RunSetDimension, RunSetDimensionKind,
+    RunSetState, RunSetTargets,
 };
 
 /// A command against a run set.
@@ -37,6 +37,21 @@ pub enum RunSetAction {
     ExcludePoint { key: String },
     /// Restore one excluded point.
     IncludePoint { key: String },
+    /// Add a switched-on corner named `name` that fixes no axis yet.
+    AddCorner { name: String },
+    /// Rename a corner.
+    RenameCorner { id: String, name: String },
+    /// Switch a corner on or off.
+    SetCornerEnabled { id: String, enabled: bool },
+    /// Give a corner the value `text` writes for the axis `dimension_id`, or
+    /// clear its value there when `text` is blank.
+    SetCornerValue {
+        id: String,
+        dimension_id: String,
+        text: String,
+    },
+    /// Remove a corner.
+    RemoveCorner { id: String },
 }
 
 impl RunSetAction {
@@ -54,6 +69,11 @@ impl RunSetAction {
             Self::SetComposition(_) => "set-composition",
             Self::ExcludePoint { .. } => "exclude-point",
             Self::IncludePoint { .. } => "include-point",
+            Self::AddCorner { .. } => "add-corner",
+            Self::RenameCorner { .. } => "rename-corner",
+            Self::SetCornerEnabled { .. } => "set-corner-enabled",
+            Self::SetCornerValue { .. } => "set-corner-value",
+            Self::RemoveCorner { .. } => "remove-corner",
         }
     }
 
@@ -82,6 +102,11 @@ impl RunSetAction {
                 .iter()
                 .find(|dimension| dimension.id == id)
                 .map_or_else(|| id.to_owned(), |dimension| dimension.name.clone())
+        };
+        let corner = |state: &RunSetState, id: &str| {
+            state
+                .corner(id)
+                .map_or_else(|| id.to_owned(), |corner| corner.name.clone())
         };
         match self {
             Self::AddDimension(_) => {
@@ -132,6 +157,29 @@ impl RunSetAction {
             Self::IncludePoint { key } => {
                 format!("Point {} switched on", super::point_key_label(after, key))
             }
+            Self::AddCorner { name } => format!("Added corner {}", name.trim()),
+            Self::RenameCorner { id, name } => {
+                format!("Renamed corner {} to {}", corner(before, id), name.trim())
+            }
+            Self::SetCornerEnabled { id, enabled } => format!(
+                "Corner {} switched {}",
+                corner(after, id),
+                if *enabled { "on" } else { "off" }
+            ),
+            Self::SetCornerValue {
+                id, dimension_id, ..
+            } => {
+                let value = after
+                    .corner(id)
+                    .and_then(|corner| corner.value_for(dimension_id))
+                    .map_or_else(|| "cleared".to_owned(), |value| value.lexical.clone());
+                format!(
+                    "{}: {} {value}",
+                    corner(after, id),
+                    named(after, dimension_id)
+                )
+            }
+            Self::RemoveCorner { id } => format!("Removed corner {}", corner(before, id)),
         }
     }
 
@@ -155,6 +203,13 @@ impl RunSetAction {
             },
             Self::ExcludePoint { .. } => "Switched a point off".to_owned(),
             Self::IncludePoint { .. } => "Switched a point on".to_owned(),
+            Self::AddCorner { .. } => "Added a corner".to_owned(),
+            Self::RenameCorner { .. } => "Renamed a corner".to_owned(),
+            Self::SetCornerEnabled { enabled, .. } => {
+                format!("Switched a corner {}", switched(*enabled))
+            }
+            Self::SetCornerValue { .. } => "Set a corner's value".to_owned(),
+            Self::RemoveCorner { .. } => "Removed a corner".to_owned(),
         }
     }
 
@@ -167,7 +222,12 @@ impl RunSetAction {
             | Self::SetTarget { id, .. }
             | Self::SetEnabled { id, .. }
             | Self::RemoveDimension { id }
-            | Self::MoveDimension { id, .. } => id.clone(),
+            | Self::MoveDimension { id, .. }
+            | Self::RenameCorner { id, .. }
+            | Self::SetCornerEnabled { id, .. }
+            | Self::SetCornerValue { id, .. }
+            | Self::RemoveCorner { id } => id.clone(),
+            Self::AddCorner { name } => name.trim().to_owned(),
             Self::ExcludePoint { key } | Self::IncludePoint { key } => key.clone(),
             Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
         }
@@ -271,14 +331,13 @@ pub fn dispatch_for_plan(
         }
         RunSetAction::SetValues { id, text } => {
             refusal = with_dimension(&mut next, id, |dimension| {
-                dimension
-                    .set_values_for(text, targets)
-                    .err()
-                    .map(|reason| RunSetError {
-                        id: "RUNSET-VALUE-SOURCE",
-                        dimension_id: Some(dimension.id.clone()),
-                        message: format!("{}: {reason}", dimension.name),
-                    })
+                dimension.set_values_for(text, targets).err().map(|reason| {
+                    RunSetError::about(
+                        "RUNSET-VALUE-SOURCE",
+                        &dimension.id,
+                        format!("{}: {reason}", dimension.name),
+                    )
+                })
             });
         }
         RunSetAction::SetTarget { id, text } => {
@@ -288,11 +347,11 @@ pub fn dispatch_for_plan(
                         dimension.target = target;
                         None
                     }
-                    Err(reason) => Some(RunSetError {
-                        id: "RUNSET-TARGET",
-                        dimension_id: Some(dimension.id.clone()),
-                        message: format!("{}: {reason}", dimension.name),
-                    }),
+                    Err(reason) => Some(RunSetError::about(
+                        "RUNSET-TARGET",
+                        &dimension.id,
+                        format!("{}: {reason}", dimension.name),
+                    )),
                 }
             });
         }
@@ -305,6 +364,12 @@ pub fn dispatch_for_plan(
         RunSetAction::RemoveDimension { id } => match next.index_of(id) {
             Some(index) => {
                 next.dimensions.remove(index);
+                // A corner fixes only the axes the run set has: its value on
+                // the axis goes with it, so the corner is not left giving a
+                // value to nothing.
+                for corner in &mut next.corners {
+                    corner.forget_axis(id);
+                }
             }
             None => refusal = Some(dimension_missing(id)),
         },
@@ -340,6 +405,70 @@ pub fn dispatch_for_plan(
         RunSetAction::IncludePoint { key } => {
             if !next.composition.excluded_points.remove(key) {
                 refusal = Some(exclusion_unknown(key, "is not excluded"));
+            }
+        }
+        RunSetAction::AddCorner { name } => {
+            if let Some(reason) = super::corners::name_refusal(&next, name, None) {
+                refusal = Some(missing("RUNSET-CORNER-NAME", reason));
+            } else {
+                let id = format!("corner-{:03}", next.sequence);
+                next.sequence += 1;
+                next.corners.push(RunSetCorner::new(id, name.trim()));
+            }
+        }
+        RunSetAction::RenameCorner { id, name } => {
+            match super::corners::name_refusal(&next, name, Some(id)) {
+                Some(reason) => {
+                    refusal = Some(RunSetError::on_corner("RUNSET-CORNER-NAME", id, reason));
+                }
+                None => {
+                    refusal = with_corner(&mut next, id, |corner| {
+                        name.trim().clone_into(&mut corner.name);
+                        None
+                    });
+                }
+            }
+        }
+        RunSetAction::SetCornerEnabled { id, enabled } => {
+            refusal = with_corner(&mut next, id, |corner| {
+                corner.enabled = *enabled;
+                None
+            });
+        }
+        RunSetAction::SetCornerValue {
+            id,
+            dimension_id,
+            text,
+        } => {
+            let dimension = next.dimension(dimension_id).cloned();
+            refusal = with_corner(&mut next, id, |corner| match dimension {
+                Some(dimension) => {
+                    corner
+                        .set_value(&dimension, text, targets)
+                        .err()
+                        .map(|reason| {
+                            RunSetError::on_corner(
+                                "RUNSET-CORNER-VALUE",
+                                &corner.id,
+                                format!("{}: {}: {reason}", corner.name, dimension.name),
+                            )
+                        })
+                }
+                // A value on an axis the run set no longer has can still be
+                // cleared, and nothing else.
+                None if text.trim().is_empty() => {
+                    corner.forget_axis(dimension_id);
+                    None
+                }
+                None => Some(dimension_missing(dimension_id)),
+            });
+        }
+        RunSetAction::RemoveCorner { id } => {
+            match next.corners.iter().position(|corner| corner.id == *id) {
+                Some(index) => {
+                    next.corners.remove(index);
+                }
+                None => refusal = Some(corner_missing(id)),
             }
         }
     }
@@ -392,27 +521,40 @@ fn with_dimension(
 }
 
 fn dimension_missing(id: &str) -> RunSetError {
-    RunSetError {
-        id: "RUNSET-DIMENSION-MISSING",
-        dimension_id: Some(id.to_owned()),
-        message: format!("Dimension {id} does not exist."),
-    }
+    RunSetError::about(
+        "RUNSET-DIMENSION-MISSING",
+        id,
+        format!("Dimension {id} does not exist."),
+    )
 }
 
 /// A refusal about one exclusion, naming it by the identity it was given.
 fn exclusion_unknown(key: &str, reason: &str) -> RunSetError {
-    RunSetError {
-        id: "RUNSET-EXCLUSION-UNKNOWN",
-        dimension_id: None,
-        message: format!("Point {key} {reason}."),
-    }
+    RunSetError::global("RUNSET-EXCLUSION-UNKNOWN", format!("Point {key} {reason}."))
 }
 
 fn missing(id: &'static str, message: impl Into<String>) -> RunSetError {
-    RunSetError {
+    RunSetError::global(id, message)
+}
+
+/// The refusal an edit of a corner the run set no longer has earns.
+fn corner_missing(id: &str) -> RunSetError {
+    RunSetError::on_corner(
+        "RUNSET-CORNER-MISSING",
         id,
-        dimension_id: None,
-        message: message.into(),
+        "That corner is no longer in the run set.",
+    )
+}
+
+/// Apply `edit` to the corner `id`, or refuse because it is gone.
+fn with_corner(
+    state: &mut RunSetState,
+    id: &str,
+    edit: impl FnOnce(&mut RunSetCorner) -> Option<RunSetError>,
+) -> Option<RunSetError> {
+    match state.corners.iter_mut().find(|corner| corner.id == id) {
+        Some(corner) => edit(corner),
+        None => Some(corner_missing(id)),
     }
 }
 

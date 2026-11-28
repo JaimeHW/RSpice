@@ -16,24 +16,34 @@ pub struct RunSetError {
     pub id: &'static str,
     /// The dimension the refusal is about, when it is about one.
     pub dimension_id: Option<String>,
+    /// The named corner the refusal is about, when it is about one.
+    pub corner_id: Option<String>,
     /// What is wrong, in the words the user needs to fix it.
     pub message: String,
 }
 
 impl RunSetError {
-    fn global(id: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn global(id: &'static str, message: impl Into<String>) -> Self {
         Self {
             id,
             dimension_id: None,
+            corner_id: None,
             message: message.into(),
         }
     }
 
-    fn about(id: &'static str, dimension_id: &str, message: impl Into<String>) -> Self {
+    pub(super) fn about(id: &'static str, dimension_id: &str, message: impl Into<String>) -> Self {
         Self {
-            id,
             dimension_id: Some(dimension_id.to_owned()),
-            message: message.into(),
+            ..Self::global(id, message)
+        }
+    }
+
+    /// A refusal about the named corner `corner_id`.
+    pub(super) fn on_corner(id: &'static str, corner_id: &str, message: impl Into<String>) -> Self {
+        Self {
+            corner_id: Some(corner_id.to_owned()),
+            ..Self::global(id, message)
         }
     }
 }
