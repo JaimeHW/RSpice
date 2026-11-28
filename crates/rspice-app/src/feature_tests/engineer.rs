@@ -565,7 +565,7 @@ impl Engineer {
     /// `module`'s `cells` typed into its column.
     pub(super) fn run_connect_rules(&mut self, module: &str, cells: &[(&str, &str)]) {
         self.setup_page("Connect rules");
-        self.press("Connect rules \u{b7} CONNECTRULES choices", Role::Button);
+        self.press("Rule set choices", Role::Button);
         self.press("run_rules", Role::ListBoxOption);
         for (column, text) in cells {
             self.field(&format!("{module} {column}"), text);

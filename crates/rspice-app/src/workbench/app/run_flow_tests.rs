@@ -73,11 +73,12 @@ fn run_to_its_end(user: &mut User) {
     user.settle();
 }
 
-/// The Inspector's Open results link, clicked as a hand does, while the
-/// notice of the run's end is still up: the pointer arrives, rests, presses
-/// and lets go, on the frames a window delivers them.
+/// The page bar's Open Run N, clicked as a hand does, while the notice of
+/// the run's end is still up: the pointer arrives, rests, presses and lets
+/// go, on the frames a window delivers them. It opens the test's newest run
+/// in Results, whichever run was selected.
 #[test]
-fn open_results_on_the_inspector_opens_that_run_in_results() {
+fn open_run_on_the_page_bar_opens_that_run_in_results() {
     let mut user = example_project();
     run_to_its_end(&mut user);
     run_to_its_end(&mut user);
@@ -94,7 +95,7 @@ fn open_results_on_the_inspector_opens_that_run_in_results() {
     user.settle();
     assert!(!user.app.state.workbench.toasts.activity().is_empty());
 
-    let link = user.expect("Open results").center();
+    let link = user.expect(&format!("Open Run {newest}")).center();
     user.frame(vec![egui::Event::PointerMoved(link)]);
     user.settle();
     user.press(link, egui::PointerButton::Primary);
@@ -731,12 +732,13 @@ fn a_run_whose_results_are_on_screen_raises_no_notice() {
         segment.ends_with(&format!("Run 1 complete \u{b7} {elapsed}")),
         "{segment}"
     );
-    // The bar states the run once: no other segment names it again.
+    // The bar states the run once: no other segment names it again. The run
+    // chip saying how the run ended is the toolbar's.
     assert!(
         !user
             .named
             .iter()
-            .any(|(name, _)| name.contains("Run 1 \u{b7}")),
+            .any(|(name, _)| name.contains("Run 1 \u{b7}") && !name.ends_with(" Run runs")),
         "{:?}",
         user.named.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );

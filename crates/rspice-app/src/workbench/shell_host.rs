@@ -582,10 +582,10 @@ impl Host for RSpiceApp {
             // filtering all three at once.
             // Simulate's rail is its tests and a page list short enough to
             // read whole, so it keeps no filter.
-            container_draws_search: match workspace {
-                Workspace::Design | Workspace::Results | Workspace::Simulate => false,
-                _ => true,
-            },
+            container_draws_search: !matches!(
+                workspace,
+                Workspace::Design | Workspace::Results | Workspace::Simulate
+            ),
             pins_scroll_bar: match workspace {
                 Workspace::Verify => Some(
                     rspice_app_simulate::workbench::docks::navigator::verify::verification_navigator_requires_scroll,

@@ -300,7 +300,7 @@ fn a_binding_that_stops_fitting_is_a_problem_and_never_netlists() {
     let blocker = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Hierarchy binding")
+        .find(|issue| issue.check == "Hierarchy")
         .expect("the binding blocks the run");
     assert!(
         blocker

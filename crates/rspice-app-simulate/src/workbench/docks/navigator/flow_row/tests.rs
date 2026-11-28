@@ -6,11 +6,11 @@
 use super::super::verify::{VerifyNavigator, verification_flow_presentation, verify};
 use super::flow_row_geometry;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+use crate::state::VerificationPage;
 use crate::state::pdk_config::PdkConfig;
 use crate::state::{
     AnalysisResult, AnalysisResultPayload, AnalysisType, SimulationRun, SimulationState,
 };
-use crate::state::VerificationPage;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::SimulateFeature;
