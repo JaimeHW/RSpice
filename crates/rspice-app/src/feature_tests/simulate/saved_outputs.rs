@@ -636,9 +636,7 @@ fn a_phase_margin_written_before_the_run_has_a_value_at_every_point() {
 fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
     use rspice_app_state::product::AnalysisInstanceId;
     use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
-    use rspice_simulation_contract::run_set::{
-        DESIGN_VARIABLE_SOURCE_PREFIX, RunSetDimension, RunSetDimensionKind,
-    };
+    use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
 
     e.variable("rl", loads[0]);
     e.top_sheet();
@@ -698,8 +696,10 @@ fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
     for dimension in &mut setup.run_set.dimensions {
         dimension.enabled = false;
     }
-    let mut axis = RunSetDimension::new("dimension-rl", RunSetDimensionKind::Parameter, loads, 1);
-    axis.source = format!("{DESIGN_VARIABLE_SOURCE_PREFIX}rl");
+    let mut axis = RunSetDimension::new("dimension-rl", RunSetDimensionKind::Parameter, loads);
+    axis.target = AxisTarget::Variable {
+        name: Some("rl".to_owned()),
+    };
     setup.run_set.dimensions.push(axis);
 }
 
