@@ -27,6 +27,8 @@ use crate::workbench::state::CheckRowOrder;
 /// The toolbar's actions.
 const VIOLATIONS_ONLY: &str = "Violations only";
 const SOA_LIMITS: &str = "SOA limits";
+const ADD_RULE: &str = "Add rule";
+const REMOVE_RULE: &str = "Remove rule";
 
 /// Where a row's menu or a double-click takes the reader.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,17 +52,36 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         session.checks_violations_only,
     );
     let total = checks.rows.len();
-    let actions = [
-        ToolbarAction::new(VIOLATIONS_ONLY).toggled(session.checks_violations_only),
-        ToolbarAction::new(SOA_LIMITS).toggled(session.checks_soa_limits),
-    ];
-    // The filter has nothing to filter before a run; the limits are always
-    // there to set up.
-    let shown = if total > 0 {
-        &actions[..]
+    let limits_on = session
+        .checks_soa_draft
+        .as_ref()
+        .map_or(cx.model.sim_setup.soa_checks.is_some(), |draft| {
+            draft.limits.is_some()
+        });
+    let soa = ToolbarAction::new(SOA_LIMITS)
+        .toggled(session.checks_soa_limits)
+        .problem(soa_problem(checks, session.checks_soa_draft.as_ref()));
+    // The filter has nothing to filter before a run, and nothing to filter
+    // under the limits; the limits are always there to set up.
+    let actions = if session.checks_soa_limits {
+        vec![
+            ToolbarAction::new(ADD_RULE)
+                .enabled(limits_on)
+                .disabled_reason("Check each transient to add a rule"),
+            ToolbarAction::new(REMOVE_RULE)
+                .enabled(limits_on && soa_limits::selected_rule(ui.ctx()).is_some())
+                .disabled_reason("Select a scoped rule to remove it"),
+            soa,
+        ]
+    } else if total > 0 {
+        vec![
+            ToolbarAction::new(VIOLATIONS_ONLY).toggled(session.checks_violations_only),
+            soa,
+        ]
     } else {
-        &actions[1..]
+        vec![soa]
     };
+    let shown = &actions[..];
     let output = PageToolbar {
         title: VerificationPage::Checks.label(),
         runs: &RunChoice::default(),
@@ -69,6 +90,11 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     .show(ui);
     let clicked = output.action.and_then(|index| shown.get(index));
+    let request = match clicked.map(ToolbarAction::label) {
+        Some(ADD_RULE) => Some(soa_limits::BarRequest::AddRule),
+        Some(REMOVE_RULE) => Some(soa_limits::BarRequest::RemoveRule),
+        _ => None,
+    };
     if clicked.is_some_and(|action| action.label() == SOA_LIMITS) {
         session.checks_soa_limits = !session.checks_soa_limits;
     }
@@ -83,7 +109,7 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     action_problem_line(ui, cx.model, cx.state);
     if cx.state.verification.checks_soa_limits {
-        soa_limits::editor(ui, cx);
+        soa_limits::editor(ui, cx, request);
         return;
     }
     let session = &mut cx.state.verification;
@@ -141,6 +167,30 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             Leave::Results(index) => open_in_results(cx, index),
         };
         record_action(&mut cx.state.verification, result);
+    }
+}
+
+/// The mark on the SOA limits button: limits that do not read, or else the
+/// worst of what the run's SOA checks found.
+fn soa_problem(
+    checks: &Checks,
+    draft: Option<&crate::workbench::state::SoaLimitsDraft>,
+) -> Option<Problem> {
+    if draft.is_some_and(|draft| draft.refusal.is_some()) {
+        return Some(Problem::Failure);
+    }
+    let worst = checks
+        .rows
+        .iter()
+        .filter(|row| matches!(row.check, Check::Soa(_)))
+        .map(|row| row.status)
+        .max()?;
+    if worst.is_violation() {
+        Some(Problem::Failure)
+    } else if worst == CheckStatus::Warning {
+        Some(Problem::Warning)
+    } else {
+        None
     }
 }
 
