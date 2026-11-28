@@ -5,8 +5,8 @@ use crate::simulation::plan::AnalysisDraft;
 use crate::state::{ComponentType, Point};
 use rspice_simulation_contract::corner_config::CornerConfig;
 use rspice_simulation_contract::run_set::{
-    NETLIST_SUPPLY_SOURCE_PREFIX, RunSetBudgets, RunSetComposition, RunSetCompositionMode,
-    RunSetDimension, RunSetDimensionKind, RunSetState,
+    AxisTarget, RunSetComposition, RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
+    RunSetState,
 };
 
 pub fn divider() -> RunTestHost {
@@ -49,7 +49,7 @@ pub fn divider() -> RunTestHost {
             state.model.schematic.add_net_label(end, node.into());
         }
     }
-    state.model.sim_setup.run_set = RunSetState::reference_only();
+    state.model.sim_setup.run_set = RunSetState::pvt_fixture_off();
     state.model.sim_setup.reference_pvt.temperature_celsius = 27.0;
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
     for id in plan
@@ -69,16 +69,16 @@ pub fn run_set_divider(draft: AnalysisDraft, temperatures: &[&str]) -> RunTestHo
         "fixture-supply",
         RunSetDimensionKind::Supply,
         &["1.62", "1.8"],
-        1,
     );
-    supply.source = "netlist-source:VDD".into();
+    supply.target = AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
     state.model.sim_setup.run_set.dimensions = vec![
         supply,
         RunSetDimension::new(
             "fixture-temperature",
             RunSetDimensionKind::Temperature,
             temperatures,
-            1,
         ),
     ];
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
@@ -103,17 +103,11 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         revision: 1,
         sequence: 4,
         dimensions: Vec::new(),
-        composition: RunSetComposition {
-            mode: if config.full_matrix {
-                RunSetCompositionMode::Cartesian
-            } else {
-                RunSetCompositionMode::Zipped
-            },
-            excluded_points: std::collections::BTreeSet::new(),
-            ..RunSetComposition::default()
-        },
-        budgets: RunSetBudgets::default(),
-        preview: None,
+        composition: RunSetComposition::default().with_mode(if config.full_matrix {
+            RunSetCompositionMode::Cartesian
+        } else {
+            RunSetCompositionMode::Zipped
+        }),
         receipts: Vec::new(),
     };
 
@@ -126,7 +120,6 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         "dimension-process",
         RunSetDimensionKind::ProcessSection,
         &sections.iter().map(String::as_str).collect::<Vec<_>>(),
-        1,
     ));
 
     let supplies: Vec<String> = config.voltages.iter().map(f64::to_string).collect();
@@ -134,15 +127,10 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         "dimension-supply",
         RunSetDimensionKind::Supply,
         &supplies.iter().map(String::as_str).collect::<Vec<_>>(),
-        1,
     );
-    if !config.supply_source_names.is_empty() {
-        supply.source = format!(
-            "{}{}",
-            NETLIST_SUPPLY_SOURCE_PREFIX,
-            config.supply_source_names.join(",")
-        );
-    }
+    supply.target = AxisTarget::Supply {
+        sources: config.supply_source_names.clone(),
+    };
     // A single supply value is not a sweep: it is the deck's own value, and
     // enabling an axis for it would report a dimension the run does not
     // actually vary.
@@ -154,7 +142,6 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         "dimension-temperature",
         RunSetDimensionKind::Temperature,
         &temperatures.iter().map(String::as_str).collect::<Vec<_>>(),
-        1,
     ));
 
     state

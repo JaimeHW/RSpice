@@ -14,13 +14,15 @@ fn reference() -> ReferencePoint {
 }
 
 fn bound_default() -> RunSetState {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .expect("the default run set declares a supply axis")
-        .source = "netlist-source:VDD".to_owned();
+        .target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
     state
 }
 
@@ -28,7 +30,7 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == kind)
+        .find(|dimension| dimension.kind() == kind)
         .expect("the default run set declares every kind")
         .id
         .clone();
@@ -38,7 +40,6 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
             id,
             text: text.to_owned(),
         },
-        1,
     );
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 }
@@ -57,7 +58,6 @@ fn exclude(state: &mut RunSetState, key: &str) {
         RunSetAction::ExcludePoint {
             key: key.to_owned(),
         },
-        1,
     );
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 }
@@ -121,4 +121,65 @@ fn a_filtered_space_reaches_the_executor_as_the_points_it_resolved() {
         assert_eq!(*voltage, config.points[index].voltage);
         assert_eq!(*temperature, config.points[index].temperature_celsius);
     }
+}
+
+/// A point switched off is not run, in the every-combination mode a run set
+/// starts in: of two supplies by three temperatures, switching off 1.62 V at
+/// 27 °C runs the other five points, each once.
+#[test]
+fn a_point_switched_off_is_not_run() {
+    use crate::simulation::controller::test_execution::{
+        pvt::run_set_divider, run_generated_batch,
+    };
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut state = run_set_divider(
+        AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
+        &["-40", "27", "125"],
+    );
+    let switched_off = compose(&state.model.sim_setup.run_set)
+        .expect("the space composes")
+        .iter()
+        .find(|point| {
+            let at = |kind, value: &str| {
+                point.coordinates.iter().any(|(dimension, coordinate)| {
+                    dimension.kind() == kind && coordinate.lexical == value
+                })
+            };
+            at(RunSetDimensionKind::Supply, "1.62") && at(RunSetDimensionKind::Temperature, "27")
+        })
+        .expect("the space holds 1.62 V at 27 °C")
+        .point_key();
+    exclude(&mut state.model.sim_setup.run_set, &switched_off);
+
+    let run = run_generated_batch(
+        state,
+        rspice_results::run::SimulationRunLifecycle::Completed,
+    );
+
+    let mut ran = run
+        .analyses
+        .iter()
+        .filter_map(|analysis| analysis.provenance.as_ref()?.pvt_point())
+        .map(|point| {
+            (
+                point
+                    .supply_voltage()
+                    .map(|volts| (volts * 100.0).round() as i64),
+                point.temperature_celsius().round() as i64,
+            )
+        })
+        .collect::<Vec<_>>();
+    ran.sort_unstable();
+    assert_eq!(
+        ran,
+        [
+            (Some(162), -40),
+            (Some(162), 125),
+            (Some(180), -40),
+            (Some(180), 27),
+            (Some(180), 125),
+        ],
+        "the five points left on run, each once"
+    );
 }

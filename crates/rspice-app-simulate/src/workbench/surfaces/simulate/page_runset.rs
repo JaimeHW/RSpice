@@ -7,6 +7,8 @@
 //! forecast — so what the page shows and what a dispatch would execute are the
 //! same declaration read twice rather than two things kept in step.
 
+use std::sync::Arc;
+
 use egui::{Rect, Sense, Ui, vec2};
 
 use crate::simulation::plan::AnalysisKind;
@@ -20,15 +22,13 @@ use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
-use crate::workbench::state::RunSetBudgetDrafts;
 use rspice_simulation_contract::run_set::{
-    self, InvalidValuePolicy, RunSetAction, RunSetAdaptivePolicy, RunSetBudgets,
-    RunSetCompositionMode, RunSetDimension, RunSetState, RunSetValidation,
+    self, RunSetAction, RunSetCompositionMode, RunSetDimension, RunSetState, RunSetValidation,
 };
 
 use super::page_kit::{
-    CARD_PAD_X, Tone, card, card_body, card_head_row, card_note, card_row, field_pair, field_row,
-    ledger_head, note_line, pressable_note_line, rule_row,
+    CARD_PAD_X, Tone, card, card_body, card_head_row, card_note, card_row, field_pair, ledger_head,
+    note_line, pressable_note_line, rule_row,
 };
 
 pub mod toolbar;
@@ -68,16 +68,14 @@ const ANALYSIS_SWITCH_HIT_H: f32 = 20.0;
 const AXIS_CARD_SLOT_H: f32 = 130.0;
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    let frame = RunSetFrame::resolve(cx.model);
+    let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set_expansion);
 
     toolbar::show(ui, cx, &frame.validation);
     if !frame.validation.errors.is_empty() || !frame.validation.warnings.is_empty() {
         issue_summary(ui, cx, &frame.validation);
     }
     run_space(ui, cx, &frame);
-    super::workload::task_rate_card(ui, cx.model, &frame.validation, frame.workload.as_ref());
     card_row(ui, cx, selected_dimension, composition);
-    budgets(ui, cx, &frame);
     point_table(ui, cx, &frame);
 }
 
@@ -100,17 +98,22 @@ struct ComposedPoint {
 ///
 /// The route expanded the declared space six times a frame and validated it
 /// seven: the toolbar's status line, the run-space card's worst point, the
-/// task-rate card, the budgets card, the receipts card and the point table each
-/// asked for themselves. An expansion costs the size of the space rather than
+/// cards below it and the point table each asked for themselves. An expansion costs the size of the space rather than
 /// the size of the declaration, so a plan over a few hundred points paid for
 /// the whole matrix six times over on every frame it was drawn — and nothing
 /// the page painted was different for it, which is why the cost probe counts
 /// this rather than a test reading the page.
 ///
-/// Not a cache: it is built at the page entry, holds no key, and does not
-/// survive the frame. A route cannot serve a reader a space the plan no longer
-/// declares.
+/// The expansion is kept between frames, keyed on everything it was made
+/// from ([`RunSetExpansionMemo`]); the validation, which costs the size of
+/// the declaration, is made every frame.
 pub struct RunSetFrame {
+    expansion: Arc<RunSetExpansion>,
+    pub validation: RunSetValidation,
+}
+
+/// What the page reads of the declared space, from one expansion of it.
+struct RunSetExpansion {
     /// The composed space, before any exclusion — the point table's own rows.
     /// `None` where the declaration does not expand exactly, which the table
     /// reports on its own terms.
@@ -118,22 +121,120 @@ pub struct RunSetFrame {
     /// Which points each enabled analysis visits, against the retained half.
     participation: super::participation::PlanParticipation,
     workload: Result<super::workload::PlanWorkload, String>,
-    pub validation: RunSetValidation,
+}
+
+/// What an expansion is made from: the axes and how they combine, the plan
+/// point the axes vary, and the plan's analyses, named by the plan and the
+/// revision that set them, since every change to an analysis moves it.
+#[derive(Clone, PartialEq)]
+struct ExpansionSource {
+    dimensions: Vec<RunSetDimension>,
+    composition: run_set::RunSetComposition,
+    reference: run_set::ReferencePoint,
+    analyses: Option<(
+        rspice_vocabulary::product::SimulationPlanId,
+        rspice_vocabulary::product::ObjectRevision,
+    )>,
+}
+
+impl ExpansionSource {
+    fn analyses_of(
+        model: &Model,
+    ) -> Option<(
+        rspice_vocabulary::product::SimulationPlanId,
+        rspice_vocabulary::product::ObjectRevision,
+    )> {
+        let plan = model.sim_setup.stable_analysis_plan().ok()?;
+        Some((plan.id(), plan.revision()))
+    }
+
+    fn of(model: &Model) -> Self {
+        let state = &model.sim_setup.run_set;
+        Self {
+            dimensions: state.dimensions.clone(),
+            composition: state.composition.clone(),
+            reference: model.sim_setup.reference_pvt,
+            analyses: Self::analyses_of(model),
+        }
+    }
+
+    /// Whether `model` holds what this source holds, compared where it lies.
+    fn is_in(&self, model: &Model) -> bool {
+        let state = &model.sim_setup.run_set;
+        self.dimensions == state.dimensions
+            && self.composition == state.composition
+            && self.reference == model.sim_setup.reference_pvt
+            && self.analyses == Self::analyses_of(model)
+    }
+}
+
+/// The page's expansion, kept between frames until what it was made from
+/// changes: an expansion costs the size of the space, and drawing 10,000
+/// points expanded them again on every frame for more than a second.
+#[derive(Clone, Default)]
+pub struct RunSetExpansionMemo {
+    held: Option<(ExpansionSource, Arc<RunSetExpansion>)>,
+}
+
+impl std::fmt::Debug for RunSetExpansionMemo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunSetExpansionMemo")
+            .field("held", &self.held.is_some())
+            .finish()
+    }
+}
+
+impl RunSetExpansionMemo {
+    /// The expansion of `model`'s declared space: the one held, where
+    /// nothing it was made from has changed since.
+    fn expansion(&mut self, model: &Model) -> Arc<RunSetExpansion> {
+        if let Some((source, expansion)) = &self.held
+            && source.is_in(model)
+        {
+            return Arc::clone(expansion);
+        }
+        let expansion = Arc::new(RunSetExpansion::of(model));
+        self.held = Some((ExpansionSource::of(model), Arc::clone(&expansion)));
+        expansion
+    }
 }
 
 impl RunSetFrame {
+    /// One frame's derivation with nothing kept from an earlier frame.
     pub fn resolve(model: &Model) -> Self {
+        Self::resolve_with(model, &mut RunSetExpansionMemo::default())
+    }
+
+    /// One frame's derivation, reading the expansion `memo` holds where it is
+    /// still the expansion of this space.
+    pub fn resolve_with(model: &Model, memo: &mut RunSetExpansionMemo) -> Self {
+        let expansion = memo.expansion(model);
+        let validation = plan_run_set_validation_from(model, &expansion.workload);
+        Self {
+            expansion,
+            validation,
+        }
+    }
+}
+
+impl RunSetExpansion {
+    fn of(model: &Model) -> Self {
         let state = &model.sim_setup.run_set;
-        // The one expansion. `run_set::retained` subtracts the exclusions from
-        // this list rather than composing a second one.
-        let composed = run_set::compose(state);
+        // The one expansion, made only where the machine holds the space it
+        // makes; where it does not, the check says so with the numbers and
+        // the table has no rows. `run_set::retained` subtracts the
+        // exclusions from this list rather than composing a second one.
+        let composed = run_set::space_refusal(state, &machine_here())
+            .is_none()
+            .then(|| run_set::compose(state))
+            .flatten();
         let retained = composed
             .as_ref()
             .and_then(|points| run_set::retained(state, points))
             .unwrap_or_default();
         let participation = super::participation::PlanParticipation::from_points(model, &retained);
         let workload = super::workload::PlanWorkload::resolve_with(model, &participation);
-        let validation = plan_run_set_validation_from(model, &workload);
         let composed = composed.map(|points| {
             points
                 .iter()
@@ -158,7 +259,6 @@ impl RunSetFrame {
             composed,
             participation,
             workload,
-            validation,
         }
     }
 }
@@ -170,12 +270,12 @@ impl RunSetFrame {
 /// not show. Advisories appear here rather than nowhere, because a report the
 /// page never draws is a report nobody receives.
 fn issue_summary(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &RunSetValidation) {
-    // The title says whether the preview is blocked; a status beside it said
+    // The title says whether the run set is blocked; a status beside it said
     // the same thing again, and a count beside it counted the rows underneath.
     let title = if validation.errors.is_empty() {
         "Run-set advisories"
     } else {
-        "Run-set preview blocked"
+        "Run set blocked"
     };
     let mut focus = None;
     card(ui, title, None, |ui| {
@@ -191,12 +291,11 @@ fn issue_summary(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &Run
                     None => error.message.clone(),
                 };
                 // A refusal is a control only when it names a dimension to send
-                // the operator to. Composition and budget refusals name none, so
+                // the operator to. Composition refusals name none, so
                 // they are read as statements rather than sensing a click that
                 // would resolve to nothing.
                 let Some(dimension_id) = error.dimension_id.clone() else {
-                    note_line(ui, &text, Tone::Error)
-                        .on_hover_text("Composition or budget refusal");
+                    note_line(ui, &text, Tone::Error).on_hover_text("Composition refusal");
                     continue;
                 };
                 let response = pressable_note_line(ui, &text, Tone::Error)
@@ -247,7 +346,6 @@ fn run_space(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame)
     let tone = match validation.status {
         run_set::RunSetStatus::Ready => Tone::Neutral,
         run_set::RunSetStatus::Invalid => Tone::Error,
-        run_set::RunSetStatus::NotEvaluated => Tone::Neutral,
     };
     let mut action = None;
     let mut selection = None;
@@ -488,9 +586,7 @@ fn axis_card(
                             // is either in the run or out of it. An egui
                             // checkbox here was a third enable idiom on a page
                             // that already had two.
-                            let can_toggle =
-                                dimension.enabled || dimension.kind.execution_blocker().is_none();
-                            ui.add_enabled_ui(can_toggle, |ui| {
+                            ui.scope(|ui| {
                                 let (hit, response) = ui.allocate_exact_size(
                                     vec2(ANALYSIS_SWITCH_HIT_W, ANALYSIS_SWITCH_HIT_H),
                                     Sense::click(),
@@ -507,10 +603,6 @@ fn axis_card(
                                     "Include {} in the run space",
                                     dimension.name
                                 ));
-                                let response = match dimension.kind.execution_blocker() {
-                                    Some(reason) => response.on_disabled_hover_text(reason),
-                                    None => response,
-                                };
                                 super::paint_switch(
                                     ui,
                                     hit.center(),
@@ -528,8 +620,8 @@ fn axis_card(
                     ui.label(
                         egui::RichText::new(format!(
                             "{} · {}",
-                            dimension.kind.as_str(),
-                            dimension.kind.value_type().as_str()
+                            dimension.kind().as_str(),
+                            dimension.kind().value_type().as_str()
                         ))
                         .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                         .color(t.color.text_faint),
@@ -537,7 +629,7 @@ fn axis_card(
 
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        for value in dimension.values.iter().take(AXIS_CHIP_LIMIT) {
+                        for value in dimension.values().iter().take(AXIS_CHIP_LIMIT) {
                             let tone = if value.canonical.is_some() {
                                 text_color
                             } else {
@@ -545,14 +637,14 @@ fn axis_card(
                             };
                             value_chip(ui, &value.lexical, tone);
                         }
-                        if dimension.values.len() > AXIS_CHIP_LIMIT {
+                        if dimension.values().len() > AXIS_CHIP_LIMIT {
                             value_chip(
                                 ui,
-                                &format!("+{}", dimension.values.len() - AXIS_CHIP_LIMIT),
+                                &format!("+{}", dimension.values().len() - AXIS_CHIP_LIMIT),
                                 t.color.text_faint,
                             );
                         }
-                        if dimension.values.is_empty() {
+                        if dimension.values().is_empty() {
                             value_chip(ui, "no values", t.color.err);
                         }
                     });
@@ -561,27 +653,27 @@ fn axis_card(
                         ui.label(
                             egui::RichText::new(format!(
                                 "{} value{}",
-                                dimension.values.len(),
-                                if dimension.values.len() == 1 { "" } else { "s" }
+                                dimension.values().len(),
+                                if dimension.values().len() == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                }
                             ))
                             .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                             .color(t.color.text_faint),
                         );
+                        let names = dimension.target.names_text();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let short = dimension
-                                .source
-                                .rsplit(':')
-                                .next()
-                                .unwrap_or(&dimension.source);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(short)
+                                    egui::RichText::new(&names)
                                         .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                                         .color(t.color.text_faint),
                                 )
                                 .truncate(),
                             )
-                            .on_hover_text(&dimension.source);
+                            .on_hover_text(&names);
                         });
                     });
                 });
@@ -632,6 +724,48 @@ fn operator_tile(ui: &mut Ui, glyph: &str, active: bool) -> PendingOperator {
     }
 }
 
+/// What the enabled Monte Carlo analyses run at every point, each read from
+/// its own settings: the samples of the one, or of each by name. `None` when
+/// none is enabled.
+pub fn monte_carlo_note(
+    setup: &rspice_simulation_contract::setup_state::SimulationSetup,
+) -> Option<String> {
+    let analyses = setup
+        .enabled_analysis_instances()
+        .filter_map(|instance| match instance.draft() {
+            crate::simulation::plan::AnalysisDraft::MonteCarlo(draft) => {
+                let mut draft = draft.clone();
+                draft.ensure_initialized();
+                Some((
+                    instance.display_name(),
+                    draft.to_config().ok().map(|config| config.num_runs),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if let Some((name, _)) = analyses.iter().find(|(_, samples)| samples.is_none()) {
+        return Some(format!(
+            "The sample count of {name} does not read. Correct it for the run set to run."
+        ));
+    }
+    match analyses.as_slice() {
+        [] => None,
+        [(_, samples)] => Some(format!(
+            "one task at every point · {} samples",
+            samples.unwrap_or_default()
+        )),
+        several => Some(format!(
+            "one task per analysis at every point · {}",
+            several
+                .iter()
+                .map(|(name, samples)| format!("{name} {} samples", samples.unwrap_or_default()))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        )),
+    }
+}
+
 /// Statistical variation is a Monte Carlo analysis, not an axis of this space.
 fn variation_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let t = Tokens::get(ui.ctx());
@@ -639,21 +773,7 @@ fn variation_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .model
         .sim_setup
         .has_enabled_analysis_kind(AnalysisKind::MonteCarlo);
-    let sample_count = if active {
-        cx.model
-            .sim_setup
-            .first_enabled_instance_of(AnalysisKind::MonteCarlo)
-            .and_then(|instance| match instance.draft() {
-                crate::simulation::plan::AnalysisDraft::MonteCarlo(draft) => {
-                    let mut draft = draft.clone();
-                    draft.ensure_initialized();
-                    draft.to_config().ok().map(|config| config.num_runs)
-                }
-                _ => None,
-            })
-    } else {
-        None
-    };
+    let note = monte_carlo_note(&cx.model.sim_setup);
     // Raised out of the frame rather than acted on inside it: inserting an
     // instance takes the whole application, and the strip is still holding a
     // borrow of the state it read `active` from.
@@ -696,15 +816,6 @@ fn variation_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             // Nothing is painted when no Monte Carlo instance is enabled: the
             // state word beside the button already says so, and a sentence
             // under it said it a second time.
-            let note = match sample_count {
-                Some(samples) => Some(format!("one task at every point · {samples} samples")),
-                None if active => Some(
-                    "Monte Carlo is enabled, but its sample count is invalid. Correct the \
-                     analysis before dispatch."
-                        .to_owned(),
-                ),
-                None => None,
-            };
             if let Some(note) = note {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
@@ -772,13 +883,7 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let last = cx.model.sim_setup.run_set.dimensions.len() - 1;
     let title = format!("Selected dimension · {}", dimension.name);
     // Enabled is the normal state, and states nothing.
-    let status = if dimension.kind.execution_blocker().is_some() {
-        Some(("unavailable", Tone::Error))
-    } else if dimension.enabled {
-        None
-    } else {
-        Some(("disabled", Tone::Neutral))
-    };
+    let status = (!dimension.enabled).then_some(("disabled", Tone::Neutral));
     // The head and the body both raise commands, and two closures cannot each
     // hold the same `&mut` — the pending command is shared through a cell.
     let action: std::cell::RefCell<Option<RunSetAction>> = std::cell::RefCell::new(None);
@@ -821,38 +926,39 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         |ui| {
             card_body(ui, |ui| {
                 let mut name = dimension.name.clone();
-                let mut source = dimension.source.clone();
+                let names_label = dimension.target.names_label();
+                let mut names = dimension.target.names_text();
                 let mut name_released = false;
-                let mut source_released = false;
+                let mut names_released = false;
+                let mut names_field = |ui: &mut Ui, width: f32| {
+                    names_released |= mono_input(ui, names_label, &mut names, width).lost_focus();
+                };
                 field_pair(
                     ui,
                     ("Name", &mut |ui: &mut Ui, width: f32| {
                         name_released |= mono_input(ui, "Name", &mut name, width).lost_focus();
                     }),
-                    Some(("Source authority", &mut |ui: &mut Ui, width: f32| {
-                        source_released |=
-                            mono_input(ui, "Source authority", &mut source, width).lost_focus();
-                    })),
+                    dimension.target.takes_names().then_some((
+                        names_label,
+                        &mut names_field as &mut dyn FnMut(&mut Ui, f32),
+                    )),
                 );
                 if name_released && name != dimension.name {
                     *action.borrow_mut() = Some(RunSetAction::Rename {
                         id: id.clone(),
                         name,
                     });
-                } else if source_released && source != dimension.source {
-                    *action.borrow_mut() = Some(RunSetAction::SetSource {
+                } else if names_released && names != dimension.target.names_text() {
+                    *action.borrow_mut() = Some(RunSetAction::SetTarget {
                         id: id.clone(),
-                        source,
+                        text: names,
                     });
                 }
 
                 // No "Binds to" row: it spelled out the definition of the axis
                 // kind, which the axis card above already names beside its
-                // value type, and the thing this axis actually binds to is the
-                // Source authority field right over it.
-                if let Some(reason) = dimension.kind.execution_blocker() {
-                    rule_row(ui, "Execution", reason);
-                }
+                // value type, and the thing this axis binds to is the field
+                // right over it.
 
                 // The value list is a draft until focus leaves: committing per
                 // keystroke would move the plan revision on every character and
@@ -876,7 +982,7 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     .map(|unit| format!(" · {unit}"))
                     .unwrap_or_default();
                 ui.label(
-                    egui::RichText::new(format!("Typed values · one per line{unit}"))
+                    egui::RichText::new(format!("Values{unit}"))
                         .font(theme::sans(tokens::FS_0, FontWeight::Regular))
                         .color(Tokens::get(ui.ctx()).color.text_dim),
                 );
@@ -901,47 +1007,24 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     });
                     cx.state.run_set_values_draft = None;
                 }
-
-                let policies = InvalidValuePolicy::ALL
-                    .map(|policy| policy_label(policy).to_owned())
-                    .to_vec();
-                let current = policy_label(dimension.invalid_value_policy).to_owned();
-                let mut picked = None;
-                field_pair(
-                    ui,
-                    ("Invalid-value policy", &mut |ui: &mut Ui, width: f32| {
-                        picked = select(
-                            ui,
-                            "simulation.runset.invalid-policy",
-                            "Invalid-value policy",
-                            &current,
-                            &policies,
-                            width,
-                        );
-                    }),
-                    None,
-                );
-                if let Some(index) = picked {
-                    *action.borrow_mut() = Some(RunSetAction::SetInvalidValuePolicy {
-                        id: id.clone(),
-                        policy: InvalidValuePolicy::ALL[index.min(1)],
-                    });
-                }
             });
-            // No note under the policy: the chosen option already reads
-            // "Preserve · block affected points".
         },
     );
 
     if let Some(action) = action.into_inner() {
+        // A refused value list stays in the field, so its reason reads
+        // against the text that caused it.
+        let written = match &action {
+            RunSetAction::SetValues { id, text } => Some((id.clone(), text.clone())),
+            _ => None,
+        };
+        let revision = cx.model.sim_setup.run_set.revision;
         commit(cx, action);
-    }
-}
-
-fn policy_label(policy: InvalidValuePolicy) -> &'static str {
-    match policy {
-        InvalidValuePolicy::PreserveAndBlockAffectedPoints => "Preserve · block affected points",
-        InvalidValuePolicy::BlockEntireRunSet => "Preserve · block the entire run set",
+        if cx.model.sim_setup.run_set.revision == revision
+            && let Some(written) = written
+        {
+            cx.state.run_set_values_draft = Some(written);
+        }
     }
 }
 
@@ -958,10 +1041,7 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         Some((mode.as_str(), Tone::Neutral)),
         |ui| {
             card_body(ui, |ui| {
-                let available_modes = RunSetCompositionMode::ALL
-                    .into_iter()
-                    .filter(|mode| mode.execution_blocker().is_none())
-                    .collect::<Vec<_>>();
+                let available_modes = RunSetCompositionMode::ALL;
                 let options: Vec<String> = available_modes
                     .iter()
                     .map(|mode| mode.label().to_owned())
@@ -989,136 +1069,6 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                         current_composition.with_mode(mode),
                     ));
                 }
-                // No row for adaptive composition: the mode list above already
-                // omits it, and a row that explains why an absent option is
-                // absent is a sentence about the engine build rather than
-                // about this plan.
-                if mode == RunSetCompositionMode::Conditional {
-                    let mut edited = current_composition.clone();
-                    let mut predicate = edited.predicate.clone();
-                    let released =
-                        mono_input(ui, "Predicate", &mut predicate, ui.available_width())
-                            .lost_focus();
-                    super::page_kit::note_line(
-                        ui,
-                        "Predicate grammar: dimension-id == value; join clauses with &&",
-                        Tone::Neutral,
-                    );
-                    if released && predicate != edited.predicate {
-                        edited.predicate = predicate;
-                        action = Some(RunSetAction::SetComposition(edited.clone()));
-                    }
-                    super::page_kit::note_line(ui, "Authorized upstream dimensions", Tone::Dim);
-                    for dimension in cx.model.sim_setup.run_set.enabled_dimensions() {
-                        let mut selected = edited
-                            .upstream_dimension_ids
-                            .iter()
-                            .any(|id| id == &dimension.id);
-                        if super::page_kit::switch_row(ui, &dimension.name, &mut selected) {
-                            if selected {
-                                edited.upstream_dimension_ids.push(dimension.id.clone());
-                            } else {
-                                edited
-                                    .upstream_dimension_ids
-                                    .retain(|id| id != &dimension.id);
-                            }
-                            action = Some(RunSetAction::SetComposition(edited.clone()));
-                        }
-                    }
-                }
-                if mode == RunSetCompositionMode::Nested {
-                    let mut edited = current_composition.clone();
-                    let mut depth = edited.maximum_depth.to_string();
-                    if mono_input(ui, "Maximum depth", &mut depth, 120.0).lost_focus()
-                        && let Ok(parsed) = depth.trim().parse::<u8>()
-                        && parsed != edited.maximum_depth
-                    {
-                        edited.maximum_depth = parsed;
-                        action = Some(RunSetAction::SetComposition(edited));
-                    }
-                }
-                if mode == RunSetCompositionMode::Adaptive {
-                    let mut edited = current_composition.clone();
-                    let mut policy =
-                        edited
-                            .adaptive_policy
-                            .clone()
-                            .unwrap_or(RunSetAdaptivePolicy {
-                                id: String::new(),
-                                objective: String::new(),
-                                seed: 1,
-                                bounds: "{}".to_owned(),
-                                stop_rule: String::new(),
-                                maximum_proposals: 1,
-                            });
-                    let mut seed = policy.seed.to_string();
-                    let mut maximum = policy.maximum_proposals.to_string();
-                    let released = std::cell::Cell::new(false);
-                    field_pair(
-                        ui,
-                        ("Policy ID", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Policy ID", &mut policy.id, width)
-                                        .lost_focus(),
-                            );
-                        }),
-                        Some(("Objective", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Objective", &mut policy.objective, width)
-                                        .lost_focus(),
-                            );
-                        })),
-                    );
-                    field_pair(
-                        ui,
-                        ("Seed", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Seed", &mut seed, width).lost_focus(),
-                            );
-                        }),
-                        Some(("Maximum proposals", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Maximum proposals", &mut maximum, width)
-                                        .lost_focus(),
-                            );
-                        })),
-                    );
-                    field_pair(
-                        ui,
-                        ("Bounds · JSON", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Bounds \u{b7} JSON",
-                                        &mut policy.bounds,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                        Some(("Stop rule", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Stop rule", &mut policy.stop_rule, width)
-                                        .lost_focus(),
-                            );
-                        })),
-                    );
-                    if released.get()
-                        && let (Ok(seed), Ok(maximum_proposals)) =
-                            (seed.trim().parse::<u64>(), maximum.trim().parse::<usize>())
-                    {
-                        policy.seed = seed;
-                        policy.maximum_proposals = maximum_proposals;
-                        edited.adaptive_policy = Some(policy);
-                        action = Some(RunSetAction::SetComposition(edited));
-                    }
-                }
                 // No contract row: it restated the mode the dropdown above
                 // names, in the implementation's words.
                 //
@@ -1135,14 +1085,7 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     rule_row(
                         ui,
                         "Excluded points",
-                        &if mode == RunSetCompositionMode::Filtered {
-                            format!("{excluded} removed in the point table below")
-                        } else {
-                            format!(
-                                "{excluded} held but not applied · only a filtered composition \
-                                 subtracts them"
-                            )
-                        },
+                        &format!("{excluded} removed in the point table below"),
                     );
                 }
                 // No point-identity row: it stated one unchanging sentence
@@ -1156,130 +1099,12 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-// ----------------------------------------------------------------- budgets
-
-fn budgets(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
-    let current = cx.model.sim_setup.run_set.budgets;
-    let validation = &frame.validation;
-    let exceeded = validation
-        .errors
-        .iter()
-        .any(|error| error.id.ends_with("BUDGET"));
-    if cx.state.run_set_budget_drafts.is_none() {
-        cx.state.run_set_budget_drafts = Some(drafts_from(&current));
-    }
-    let mut action: Option<RunSetAction> = None;
-
-    card(
-        ui,
-        "Execution budgets",
-        exceeded.then_some(("exceeded", Tone::Error)),
-        |ui| {
-            card_body(ui, |ui| {
-                let mut drafts = cx
-                    .state
-                    .run_set_budget_drafts
-                    .clone()
-                    .unwrap_or_else(|| drafts_from(&current));
-                let released = std::cell::Cell::new(false);
-                // The one limit, then the two per-task models the forecast
-                // multiplies out. What a run may store is the plan's storage
-                // budget on the Save page, which the store holds it to as it
-                // writes; this page only forecasts it.
-                field_row(
-                    ui,
-                    [
-                        ("Maximum tasks", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Maximum tasks",
-                                        &mut drafts.maximum_tasks,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                        ("Cost / task · ms", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Cost \u{b7} ms per task",
-                                        &mut drafts.cost_per_point_ms,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                        ("Storage / task", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Storage per task",
-                                        &mut drafts.bytes_per_point,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                    ],
-                );
-                cx.state.run_set_budget_drafts = Some(drafts.clone());
-                if released.get() {
-                    match budgets_from(&drafts) {
-                        Ok(budgets) if budgets != current => {
-                            action = Some(RunSetAction::SetBudgets(budgets));
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            record_plan_refusal(cx, error);
-                            cx.state.run_set_budget_drafts = Some(drafts_from(&current));
-                        }
-                    }
-                }
-            });
-        },
-    );
-    if let Some(action) = action {
-        commit(cx, action);
-        cx.state.run_set_budget_drafts = None;
-    }
-}
-
-fn drafts_from(budgets: &RunSetBudgets) -> RunSetBudgetDrafts {
-    RunSetBudgetDrafts {
-        maximum_tasks: budgets.maximum_tasks.to_string(),
-        cost_per_point_ms: budgets.cost_per_point_ms.to_string(),
-        bytes_per_point: run_set::format_bytes(budgets.bytes_per_point),
-    }
-}
-
-fn budgets_from(drafts: &RunSetBudgetDrafts) -> Result<RunSetBudgets, String> {
-    Ok(RunSetBudgets {
-        maximum_tasks: drafts
-            .maximum_tasks
-            .trim()
-            .replace([',', '_'], "")
-            .parse()
-            .map_err(|_| format!("'{}' is not a task count", drafts.maximum_tasks))?,
-        cost_per_point_ms: drafts
-            .cost_per_point_ms
-            .trim()
-            .parse()
-            .map_err(|_| format!("'{}' is not a duration in ms", drafts.cost_per_point_ms))?,
-        bytes_per_point: run_set::parse_bytes(&drafts.bytes_per_point)?,
-    })
-}
-
 // ---------------------------------------------------------- resolved points
 
 fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
     let validation = &frame.validation;
     let state: &RunSetState = &cx.model.sim_setup.run_set;
-    let Some(points) = frame.composed.as_ref() else {
+    let Some(points) = frame.expansion.composed.as_ref() else {
         card(
             ui,
             "Resolved point table",
@@ -1298,11 +1123,8 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
 
     let axes: Vec<&RunSetDimension> = state
         .enabled_dimensions()
-        .filter(|dimension| !dimension.values.is_empty())
+        .filter(|dimension| !dimension.values().is_empty())
         .collect();
-    // Excluding a point is what a zipped composition has no form for: a
-    // pairing minus a pair is a different pairing, not the same one shorter.
-    let excludable = state.composition.mode != RunSetCompositionMode::Zipped;
     let excluded = &state.composition.excluded_points;
 
     // A row past the cap is still drawn when it is excluded. The cap exists so
@@ -1314,7 +1136,7 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
         .enumerate()
         .map(|(index, point)| {
             let key = point.key.as_str();
-            let is_excluded = excludable && excluded.contains(&point.key);
+            let is_excluded = excluded.contains(&point.key);
             (index, point, key, is_excluded)
         })
         .filter(|(index, _, _, is_excluded)| *index < POINT_TABLE_LIMIT || *is_excluded)
@@ -1331,11 +1153,11 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
         facts.push(format!("{running} of {composed} points"));
     }
     if let Some(ceiling) = frame
+        .expansion
         .workload
         .as_ref()
         .ok()
-        .and_then(|workload| worst_point_task_cost_of(&frame.participation, workload))
-        && validation.forecast.exact
+        .and_then(|workload| worst_point_task_cost_of(&frame.expansion.participation, workload))
         && validation.forecast.task_count != ceiling.saturating_mul(running)
     {
         facts.push(format!(
@@ -1363,10 +1185,8 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
     // value elides legibly.
     let mut fractions = Vec::with_capacity(axes.len() + 5);
     fractions.push(0.08);
-    if excludable {
-        fractions.push(0.07);
-    }
-    let axis_share = (if excludable { 0.50 } else { 0.57 }) / axes.len().max(1) as f32;
+    fractions.push(0.07);
+    let axis_share = 0.50 / axes.len().max(1) as f32;
     for _ in &axes {
         fractions.push(axis_share);
     }
@@ -1375,9 +1195,7 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
     fractions.push(0.13);
     let mut headers: Vec<String> = Vec::with_capacity(fractions.len());
     headers.push("Point".to_owned());
-    if excludable {
-        headers.push("Run".to_owned());
-    }
+    headers.push("Run".to_owned());
     for axis in &axes {
         headers.push(axis.name.clone());
     }
@@ -1388,11 +1206,11 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
     // Resolved once for the route, not once for the table: the page entry hands
     // both of these down, because expanding the declared space to resolve a
     // participation costs the size of the space.
-    let participation = &frame.participation;
+    let participation = &frame.expansion.participation;
     // What a point costs is the workload's arithmetic, not the plan's instance
     // count: an instance that does not run here contributes nothing, and one
     // that mints two tasks per point contributes two. Folded per row.
-    let workload = frame.workload.as_ref().ok();
+    let workload = frame.expansion.workload.as_ref().ok();
     let enabled_analyses = participation.instances.len();
     // Resolved once for the table: the answer is the same for every point, and
     // it is what both the "At" count and the "Tasks" cell are missing.
@@ -1416,7 +1234,6 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
                         point,
                         key,
                         excluded: *is_excluded,
-                        excludable,
                         axes: &axes,
                         fractions: &fractions,
                         tasks: workload.map(|workload| workload.tasks_at_point(participation, key)),
@@ -1590,7 +1407,6 @@ struct PointRow<'a> {
     point: &'a ComposedPoint,
     key: &'a str,
     excluded: bool,
-    excludable: bool,
     axes: &'a [&'a RunSetDimension],
     fractions: &'a [f32],
     /// What this point costs the queue: every enabled instance that visits it,
@@ -1628,9 +1444,7 @@ struct PointRow<'a> {
 fn point_row(ui: &mut Ui, row: PointRow<'_>, action: &mut Option<RunSetAction>) -> bool {
     let mut cells: Vec<String> = Vec::with_capacity(row.fractions.len());
     cells.push(format!("{:03}", row.index + 1));
-    if row.excludable {
-        cells.push(String::new());
-    }
+    cells.push(String::new());
     for axis in row.axes {
         cells.push(
             row.point
@@ -1734,9 +1548,7 @@ fn point_row(ui: &mut Ui, row: PointRow<'_>, action: &mut Option<RunSetAction>) 
         )
         .on_hover_text(detail);
     }
-    if row.excludable
-        && let Some(cell) = columns.get(1)
-    {
+    if let Some(cell) = columns.get(1) {
         let mut child = super::page_kit::cell_ui(ui, cell.shrink2(vec2(CARD_PAD_X * 0.8, 0.0)));
         let mut included = !row.excluded;
         // Named for the point it keeps: twenty-seven switches that publish an
@@ -1854,57 +1666,24 @@ pub fn point_table_note(composed: usize, drawn: usize, refused: usize) -> Option
 /// so a refusal restores it exactly: the space and the selections that address
 /// it move together or not at all.
 pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
-    let previewing = matches!(action, RunSetAction::Preview);
     // The space and the analysis scopes it re-scopes are one step of Undo.
-    let step = (!previewing).then(|| {
-        cx.model
-            .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES))
-    });
+    let step = cx
+        .model
+        .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES));
     let before = cx.model.sim_setup.run_set.clone();
-    let kinds = enabled_analysis_kinds(cx.model);
-    let (exact_task_count, workload_error) = match exact_plan_task_count(cx.model) {
-        Ok(count) => (count, None),
-        Err(error) => (None, Some(error)),
-    };
-    let transaction = run_set::dispatch_for_plan(
-        &mut cx.model.sim_setup.run_set,
-        action,
-        &kinds,
-        exact_task_count,
-        workload_error,
-    );
+    let targets = run_set_targets(cx.model);
+    let attempted = action.clone();
+    let transaction = run_set::dispatch_for_plan(&mut cx.model.sim_setup.run_set, action, &targets);
 
     if !transaction.was_adopted() {
-        // `was_adopted` is exactly `status == Completed`, so a transaction that
-        // reaches here was blocked and its receipt states the reason.
-        record_plan_refusal(cx, transaction.receipt.status_line());
+        // A refused command says why in the words that fix it.
+        let reason = transaction.refusal.as_ref().map_or_else(
+            || transaction.receipt.status_line(),
+            |refusal| refusal.message.clone(),
+        );
+        record_plan_refusal(cx, reason);
         return;
     }
-    if previewing {
-        // A preview evaluates the declaration; it does not change it, so the
-        // plan revision must not move and preflight stays valid. What it
-        // produces is planning evidence: the exact space a dispatch would run.
-        let forecast = transaction
-            .validation
-            .as_ref()
-            .map(|validation| validation.forecast);
-        let line = match forecast {
-            Some(forecast) => format!(
-                "Run-set preview · {} point{} · {} task{} · {} · {} · receipt {}",
-                forecast.point_count,
-                if forecast.point_count == 1 { "" } else { "s" },
-                forecast.task_count,
-                if forecast.task_count == 1 { "" } else { "s" },
-                run_set::format_duration_ms(forecast.cost_ms),
-                run_set::format_bytes(forecast.storage_bytes),
-                transaction.receipt.digest,
-            ),
-            None => transaction.receipt.status_line(),
-        };
-        cx.model.record_plan_receipt(line);
-        return;
-    }
-
     // Judged against the edited space, then applied — the decision reads the
     // whole plan before any instance changes, so a refusal on the fourth
     // analysis cannot leave the first three already pruned.
@@ -1923,18 +1702,15 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
         }
     }
 
+    let line = attempted.describe(&before, &cx.model.sim_setup.run_set);
     match cx
         .model
         .sim_setup
-        .commit_active_plan_configuration_change(format!(
-            "Run set · {}",
-            transaction.receipt.action
-        )) {
+        .commit_active_plan_configuration_change(line)
+    {
         Ok(receipt) => {
-            if let Some(step) = step {
-                cx.model
-                    .record_setup_change(SimulationPage::RunSet.label(), step);
-            }
+            cx.model
+                .record_setup_change(SimulationPage::RunSet.label(), step);
             invalidate_preflight(cx);
             let mut line = receipt.status_line();
             if !pruned.is_empty() {
@@ -1951,6 +1727,46 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
     }
 }
 
+/// What an axis of this plan may name: the test's variables and the
+/// independent sources the design places.
+pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
+    let payload = model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .and_then(|plan| model.workspace.content.plan_data(plan.id()));
+    let variables = payload.map(|payload| {
+        payload
+            .design_variables
+            .iter()
+            .map(|variable| variable.name.clone())
+            .collect()
+    });
+    let quantities = payload
+        .map(|payload| run_set::quantities_of(&payload.design_variables))
+        .unwrap_or_default();
+    let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
+        &model.library_manager,
+        &model.workspace,
+        &model.schematic,
+        model.sim_setup.analysis_plan.as_ref(),
+    );
+    run_set::RunSetTargets {
+        variables,
+        sources: Some(sources.into_iter().map(|source| source.reference).collect()),
+        quantities,
+        machine: machine_here(),
+    }
+}
+
+/// The machine this page runs on, which bounds how many points the run set
+/// may make; a browser cannot say, and the engine's fixed count bounds it.
+fn machine_here() -> run_set::RunSetMachine {
+    rspice_simulation::execution::run_set_machine(
+        rspice_simulation::execution::run_memory::machine_memory(),
+    )
+}
+
 fn enabled_analysis_kinds(model: &Model) -> Vec<AnalysisKind> {
     model
         .sim_setup
@@ -1962,10 +1778,8 @@ fn enabled_analysis_kinds(model: &Model) -> Vec<AnalysisKind> {
 /// The exact queue cardinality of the plan over its declared space.
 ///
 /// A projection of [`super::workload::PlanWorkload`], which is where the
-/// per-analysis arithmetic lives. The scalar and the task-rate table are the
-/// same sum read at two altitudes rather than two derivations of one queue: a
-/// table whose rows did not add up to the number the budget is checked against
-/// would be the more convincing of the two and the wrong one.
+/// per-analysis arithmetic lives. The scalar and the per-analysis rows are the
+/// same sum read at two altitudes rather than two derivations of one queue.
 pub fn exact_plan_task_count(model: &Model) -> Result<Option<usize>, String> {
     super::workload::PlanWorkload::resolve(model)?
         .total_tasks()
@@ -1974,7 +1788,7 @@ pub fn exact_plan_task_count(model: &Model) -> Result<Option<usize>, String> {
 
 /// The most tasks any one point of the declared space actually costs.
 ///
-/// The worst point, not the plan: an operator budgets against the point that
+/// The worst point, not the plan: an operator plans for the point that
 /// costs most, and stating a bound no point reaches is a bound they cannot act
 /// on. Summing every enabled instance's rate answered a different question —
 /// what a point would cost if every analysis ran at it — so a plan whose
@@ -2033,16 +1847,18 @@ fn plan_run_set_validation_from(
     workload: &Result<super::workload::PlanWorkload, String>,
 ) -> RunSetValidation {
     let kinds = enabled_analysis_kinds(model);
+    let targets = run_set_targets(model);
     let exact = workload
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|workload| workload.total_tasks().map(Some));
     match exact {
         Ok(exact_task_count) => {
-            run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, exact_task_count)
+            run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, exact_task_count, &targets)
         }
         Err(error) => {
-            let mut validation = run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, None);
+            let mut validation =
+                run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, None, &targets);
             validation.push_global_error("RUNSET-PLAN-WORKLOAD", error);
             validation
         }
@@ -2106,6 +1922,54 @@ mod run_space_layout_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod monte_carlo_note_tests {
+    use super::monte_carlo_note;
+    use crate::product::AnalysisInstanceId;
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    fn monte_carlo(samples: &str) -> AnalysisDraft {
+        let AnalysisDraft::MonteCarlo(mut draft) =
+            AnalysisDraft::for_kind(AnalysisKind::MonteCarlo)
+        else {
+            unreachable!("a Monte Carlo kind makes a Monte Carlo draft")
+        };
+        draft.num_runs = samples.to_owned();
+        AnalysisDraft::MonteCarlo(draft)
+    }
+
+    /// The line reads the Monte Carlo analysis that runs, not the first one
+    /// the plan lists: a switched-off one at 100 samples ahead of a running
+    /// one at 2000 reads 2000.
+    #[test]
+    fn the_monte_carlo_line_reads_the_analysis_that_runs() {
+        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
+        let plan = setup
+            .stable_analysis_plan_mut()
+            .expect("a new setup has a plan");
+        let position = plan.instances().len();
+        plan.insert_draft_with_id(
+            AnalysisInstanceId::new(),
+            monte_carlo("100"),
+            false,
+            position,
+        )
+        .expect("the plan takes a switched-off Monte Carlo analysis");
+        plan.insert_draft_with_id(
+            AnalysisInstanceId::new(),
+            monte_carlo("2000"),
+            true,
+            position + 1,
+        )
+        .expect("the plan takes a running Monte Carlo analysis");
+
+        assert_eq!(
+            monte_carlo_note(&setup).as_deref(),
+            Some("one task at every point · 2000 samples")
+        );
     }
 }
 

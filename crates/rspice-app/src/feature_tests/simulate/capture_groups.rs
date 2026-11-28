@@ -145,7 +145,7 @@ fn page_capture_ledger(app: &RSpiceApp) -> rspice_simulation::capture_ledger::Ca
         .plan_data(plan_id(&app.state.model))
         .cloned()
         .expect("payload");
-    let (outputs, reports, _, membership) = app
+    let (outputs, reports, membership) = app
         .simulation_controller
         .effective_saved_outputs_preflight(
             &app.state.model,
@@ -232,7 +232,7 @@ fn a_capture_group_override_reaches_the_effective_output_the_run_will_use() {
         .cloned()
         .expect("payload");
 
-    let (outputs, _, _, _) = app
+    let (outputs, _, _) = app
         .simulation_controller
         .effective_saved_outputs_preflight(
             &app.state.model,
@@ -333,7 +333,7 @@ fn the_registry_size_and_the_ledger_row_price_one_output_once() {
     // A declared space with more than one point, and one analysis narrowed to
     // the nominal one — the case a scalar point count prices wrongly.
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-        dimension.enabled = dimension.kind == RunSetDimensionKind::Temperature;
+        dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
     }
     let nominal_only = app
         .state
@@ -366,10 +366,8 @@ fn the_registry_size_and_the_ledger_row_price_one_output_once() {
         .expect("payload");
     let ledger = page_capture_ledger(&app);
     let registry = page_outputs::projected_output_bytes_for(
-        &app.state.model,
-        &app.simulation_controller,
-        &payload,
-        &page_save::capture_workload(&app.state.model).0,
+        &page_outputs::output_check(&app.state.model, &app.simulation_controller)
+            .expect("the plan resolves"),
     );
     assert!(
         !registry.is_empty(),

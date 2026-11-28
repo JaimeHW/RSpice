@@ -12,8 +12,7 @@ use crate::state::command_catalog::CommandKey;
 use crate::state::workspace::SimulationPlanPayload;
 use crate::state::{
     CaptureGroup, CaptureGroupMembership, ComplexExpressionPolicy, SavedOutput,
-    SavedOutputCompatibility, SavedOutputPolicy, SavedOutputPrecision, SavedOutputStreaming,
-    UNGROUPED_NAME,
+    SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, UNGROUPED_NAME,
 };
 use crate::ui::widgets::{Button, mono_input, select};
 use crate::workbench::app::{PlanRemovalConsequence, PlanRemovalTarget, PlanRemovalTone};
@@ -59,23 +58,19 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     // no outputs to forecast, and the registry that would list them has to say
     // so in its own words rather than paint the empty table an authored plan
     // with nothing saved in it paints.
-    let payload = match plan_payload(cx.model) {
-        Ok(payload) => payload,
+    let check = match output_check(cx.model, cx.handles.run_controller) {
+        Ok(check) => check,
         Err(reason) => {
             unresolved_plan(ui, &reason);
             return;
         }
     };
-    // Priced once for the route. Pricing the capture workload expands the
-    // declared space, and both halves of this page price against it: the
-    // registry to give each row its size, the storage card to total them.
-    let (workload, _) = super::page_save::capture_workload(cx.model);
-    registry(ui, cx, &payload, &workload);
+    registry(ui, cx, &check);
     card_row(
         ui,
         cx,
-        |ui, cx| selected_record(ui, cx, &payload),
-        |ui, cx| storage_read(ui, cx.model, cx.handles.run_controller, &payload, &workload),
+        |ui, cx| selected_record(ui, cx, &check.payload),
+        |ui, _| storage_read(ui, &check),
     );
 }
 
@@ -90,14 +85,199 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 /// "author an output", the other is "this plan is broken", and a page that
 /// spells them the same way states a fact about a plan when in truth nothing
 /// here is known about it at all.
-pub(super) fn plan_payload(model: &Model) -> Result<SimulationPlanPayload, String> {
+fn plan_payload(model: &Model) -> Result<&SimulationPlanPayload, String> {
     let plan_id = model.sim_setup.stable_analysis_plan()?.id();
     model
         .workspace
         .content
         .plan_data(plan_id)
-        .cloned()
         .ok_or_else(|| format!("simulation plan {plan_id} has no payload record in this workspace"))
+}
+
+/// The plan's output check: what each authored output resolves to, the set a
+/// run captures with what each of those resolves to, what the plan's queue
+/// costs, and the ledger that totals it. Every count and total the Outputs and
+/// Save pages state is read from one of these.
+///
+/// Building one freezes the plan, seals the model sources (reading and hashing
+/// every external model file) and builds the task list, so it is built when
+/// the plan, the design, the model libraries or the save policy change and
+/// every frame between reads the one held.
+pub struct OutputCheck {
+    /// The plan payload the check was built from.
+    pub payload: SimulationPlanPayload,
+    /// One report per authored output, in the payload's order.
+    pub reports: Vec<SavedOutputPreflightReport>,
+    /// What each authored output names that the design lacks, in the
+    /// payload's order: "No net outt in ota2s".
+    pub unknown: Vec<Option<String>>,
+    /// The outputs a run captures, with their reports and the groups that own
+    /// them, or why they cannot be resolved.
+    pub captured: Result<
+        (
+            Vec<SavedOutput>,
+            Vec<SavedOutputPreflightReport>,
+            CaptureGroupMembership,
+        ),
+        String,
+    >,
+    /// What the plan's queue costs the ledger, with the reason it is a
+    /// ceiling when the queue could not be resolved.
+    pub workload: (capture_ledger::CaptureWorkload, Option<String>),
+    /// The captured outputs priced against their groups.
+    pub ledger: capture_ledger::CaptureLedger,
+}
+
+/// What an [`OutputCheck`] was built from, in the cheapest exact form each
+/// has: the plan by the revision every committed output, group, analysis, run
+/// set and save-policy edit advances, the design by its projection key and the
+/// model libraries by their catalogue key. The payload is compared as well, so
+/// a plan reopened at a revision it held before is not taken for it.
+#[derive(PartialEq)]
+struct OutputCheckKey {
+    plan: Option<(
+        crate::product::SimulationPlanId,
+        crate::product::ObjectRevision,
+    )>,
+    design: crate::state::workspace::DesignProjectionKey,
+    models: u64,
+    save: crate::workbench::app_state::SimulationSavePolicy,
+}
+
+impl OutputCheckKey {
+    /// `None` where the design has no key, which builds the check every time.
+    fn of(model: &Model) -> Option<Self> {
+        Some(Self {
+            plan: model.active_plan_revision(),
+            design: model.workspace.design_projection_key(
+                &model.library_manager,
+                &model.workspace.content.active_view,
+                &model.schematic,
+            )?,
+            models: model.model_library_manager.design_inspection_catalog_key(),
+            save: model.sim_setup.save_policy,
+        })
+    }
+}
+
+thread_local! {
+    /// The check last built, with what it was built from.
+    static HELD_CHECK: std::cell::RefCell<Option<(OutputCheckKey, std::sync::Arc<OutputCheck>)>> =
+        const { std::cell::RefCell::new(None) };
+    /// The output last checked for the Add output dialog, with its report.
+    static HELD_DRAFT: std::cell::RefCell<
+        Option<(OutputCheckKey, SavedOutput, SavedOutputPreflightReport)>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static CHECKS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The plan's output check, built when what it reads changed since the last
+/// one and read otherwise. `Err` is why the plan has no outputs to check.
+pub fn output_check(
+    model: &Model,
+    controller: &SimulationController,
+) -> Result<std::sync::Arc<OutputCheck>, String> {
+    let payload = plan_payload(model)?;
+    let key = OutputCheckKey::of(model);
+    if let Some(key) = &key {
+        let held = HELD_CHECK.with_borrow(|slot| {
+            slot.as_ref()
+                .filter(|(at, check)| at == key && check.payload == *payload)
+                .map(|(_, check)| std::sync::Arc::clone(check))
+        });
+        if let Some(held) = held {
+            return Ok(held);
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    CHECKS_BUILT.with(|built| built.set(built.get().saturating_add(1)));
+    let reports = controller.saved_outputs_preflight(model, &payload.saved_outputs);
+    let occurrences = model.simulation_occurrence_nets().ok();
+    let design = model.plan_root_reference().cell;
+    let unknown = payload
+        .saved_outputs
+        .iter()
+        .map(|output| {
+            occurrences.as_deref().and_then(|occurrences| {
+                rspice_simulation::output_contract::selection::unknown_signal(
+                    output,
+                    occurrences,
+                    &design,
+                )
+            })
+        })
+        .collect();
+    let captured = controller
+        .effective_saved_outputs_preflight(model, &payload.saved_outputs, &payload.capture_groups)
+        .map_err(|error| error.to_string());
+    let workload = super::page_save::capture_workload(model);
+    let unresolved = CaptureGroupMembership::default();
+    let (outputs, output_reports, membership) = match &captured {
+        Ok((outputs, reports, membership)) => (outputs.as_slice(), reports.as_slice(), membership),
+        Err(_) => (&[][..], &[][..], &unresolved),
+    };
+    let ledger = capture_ledger::CaptureLedger::resolve(
+        &payload.capture_groups,
+        outputs,
+        output_reports,
+        membership,
+        model.sim_setup.save_policy.output_selection_mode,
+        &workload.0,
+    );
+    let check = std::sync::Arc::new(OutputCheck {
+        payload: payload.clone(),
+        reports,
+        unknown,
+        captured,
+        workload,
+        ledger,
+    });
+    if let Some(key) = key {
+        HELD_CHECK.set(Some((key, std::sync::Arc::clone(&check))));
+    }
+    Ok(check)
+}
+
+/// One output the plan does not hold yet, checked against it: the Add output
+/// dialog asks twice a frame, and is answered from the last check while
+/// neither the output nor what it is checked against changed.
+pub(super) fn checked_draft(
+    model: &Model,
+    controller: &SimulationController,
+    output: &SavedOutput,
+) -> SavedOutputPreflightReport {
+    let key = OutputCheckKey::of(model);
+    if let Some(key) = &key {
+        let held = HELD_DRAFT.with_borrow(|slot| {
+            slot.as_ref()
+                .filter(|(at, checked, _)| at == key && checked == output)
+                .map(|(_, _, report)| report.clone())
+        });
+        if let Some(held) = held {
+            return held;
+        }
+    }
+    let report = controller.saved_output_preflight(model, output);
+    if let Some(key) = key {
+        HELD_DRAFT.set(Some((key, output.clone(), report.clone())));
+    }
+    report
+}
+
+/// Output checks built on this thread since this was last asked.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_output_checks_built() -> u64 {
+    CHECKS_BUILT.with(|built| built.replace(0))
+}
+
+/// Drop the held output check, so the next reader builds one.
+#[cfg(any(test, feature = "test-support"))]
+pub fn forget_output_check() {
+    HELD_CHECK.set(None);
 }
 
 /// What the page says instead of a registry when the plan will not resolve.
@@ -136,24 +316,22 @@ fn unresolved_plan(ui: &mut Ui, reason: &str) {
 /// different numbers for the same plan, and the comment here claimed otherwise.
 ///
 /// Keyed by identity rather than by position because the effective set is not
-/// the authored one: schematic probes are appended to it, and an `Automatic`
-/// plan synthesizes it outright.
+/// the authored one: schematic probes are appended to it, and Save all adds
+/// the nets a run plots.
 pub fn projected_output_bytes_for(
-    model: &Model,
-    controller: &SimulationController,
-    payload: &SimulationPlanPayload,
-    workload: &rspice_simulation::capture_ledger::CaptureWorkload,
+    check: &OutputCheck,
 ) -> std::collections::HashMap<crate::product::SavedOutputId, Option<u64>> {
-    controller
-        .effective_saved_outputs_preflight(model, &payload.saved_outputs, &payload.capture_groups)
-        .map(|(effective, reports, _, _)| {
+    check
+        .captured
+        .as_ref()
+        .map(|(effective, reports, _)| {
             effective
                 .iter()
-                .zip(&reports)
+                .zip(reports)
                 .map(|(output, report)| {
                     (
                         output.id,
-                        capture_ledger::priced_output_bytes(report, workload),
+                        capture_ledger::priced_output_bytes(report, &check.workload.0),
                     )
                 })
                 .collect()
@@ -183,17 +361,10 @@ fn written_bytes(model: &Model, output: crate::product::SavedOutputId) -> Option
     Some(samples.saturating_mul(2 * std::mem::size_of::<f64>() as u64))
 }
 
-fn registry(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    payload: &SimulationPlanPayload,
-    workload: &rspice_simulation::capture_ledger::CaptureWorkload,
-) {
+fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) {
+    let payload = &check.payload;
     let outputs = &payload.saved_outputs;
-    let reports = cx
-        .handles
-        .run_controller
-        .saved_outputs_preflight(cx.model, outputs);
+    let reports = &check.reports;
     let query = cx.state.saved_output_filter.clone();
     // Which group holds each output, and what it will cost. Both were readable
     // only after selecting a row, so the registry could not be scanned for the
@@ -201,8 +372,7 @@ fn registry(
     // wrong group. Membership comes from the resolver the Save page's ledger
     // uses.
     let membership = CaptureGroupMembership::resolve(&payload.capture_groups, outputs);
-    let projected =
-        projected_output_bytes_for(cx.model, cx.handles.run_controller, payload, workload);
+    let projected = projected_output_bytes_for(check);
     let group_name = |index: usize| -> String {
         let owner = membership.owner(index);
         payload
@@ -225,9 +395,12 @@ fn registry(
         }
         match projected.get(&output.id) {
             Some(Some(bytes)) => (format_bytes(*bytes), Tone::Neutral),
-            // Named rather than dashed: an output whose size cannot be proven
-            // before the solve is the one the budget cannot be checked against.
-            Some(None) => ("indeterminate".to_owned(), Tone::Dim),
+            // An output whose size only the run decides, an expression for
+            // one, runs all the same: what it wrote once a run has written it.
+            Some(None) => written_bytes(cx.model, output.id).map_or_else(
+                || ("after run".to_owned(), Tone::Dim),
+                |bytes| (format_bytes(bytes), Tone::Neutral),
+            ),
             None => ("—".to_owned(), Tone::Neutral),
         }
     };
@@ -235,7 +408,13 @@ fn registry(
         .iter()
         .enumerate()
         .map(|(index, output)| {
-            let (status, status_tone) = status_cell(reports.get(index));
+            // A name the design lacks is said on its row, ahead of what the
+            // analyses make of the output: the run goes on and finds nothing
+            // under it.
+            let (status, status_tone) = check.unknown.get(index).cloned().flatten().map_or_else(
+                || status_cell(reports.get(index)),
+                |reason| (reason, Tone::Warn),
+            );
             let group = group_name(index);
             let (size, size_tone) = size_cell(index, output);
             // Which enabled analyses would write this output, from the
@@ -340,10 +519,7 @@ fn registry(
             // across the row it replaces.
             if outputs.is_empty() {
                 // What an empty registry means is the selection mode's answer,
-                // not this row's. It read "the run stores nothing", which under
-                // `Automatic` is exactly what the run does not do: it
-                // synthesizes a bounded set, so the page an engineer opens to
-                // check what a run captures was the page stating the opposite.
+                // not this row's: under Save all the run keeps every node.
                 empty_registry_row(
                     ui,
                     &empty_registry_text(
@@ -399,10 +575,8 @@ fn registry(
             }
             card_note(
                 ui,
-                "Status is resolved against the elaborated design, not against the text: an expression \
-             that parses but names a node the design does not have is reported as unresolved here \
-             rather than failing after dispatch. The filter is a view of this registry and nothing \
-             more: it hides rows, never outputs, and a run captures every one the plan holds.",
+                "The filter is a view of this registry and nothing more: it hides rows, never \
+             outputs, and a run captures every one the plan holds.",
             );
         },
     );
@@ -668,11 +842,6 @@ fn output_registry_summary<'a>(
 }
 
 /// What an empty registry means, which is the selection mode's answer.
-///
-/// Read from [`empty_registry_outcome`]. This row stated "the run stores
-/// nothing" unconditionally, and under `Automatic` the run stores a bounded
-/// synthesized set — so the registry contradicted the plan it reports on, and
-/// the surface an engineer checks before dispatching was the wrong one.
 pub(super) fn empty_registry_text(
     mode: crate::state::OutputSelectionMode,
     schematic_probes: usize,
@@ -685,43 +854,29 @@ pub(super) fn empty_registry_text(
 
 /// What a run stores when this plan's output registry holds nothing.
 ///
-/// Separate from the row that prints it because the answer is a property of the
-/// plan rather than of the sentence: `Automatic` synthesizes a bounded top-level
-/// voltage set (`rspice_simulation::output_contract::selection::effective_plan_saved_outputs`),
-/// those become saved-output contracts (`execution::attach_saved_output_contracts`)
-/// and the contracts prune the retained waveforms
-/// (`simulation::output_contract`) — so "full dataset retained" is the one thing
-/// that run does not do. Only `Explicit only`, which returns an empty set rather
-/// than falling back, and `Save all` leave the dataset whole, because
+/// Save all keeps every node voltage and source current whatever the
+/// registry holds. Selected only keeps what the sheet's enabled probes mint
+/// (`rspice_simulation::output_contract::selection::enabled_probe_output_count`),
+/// and with no probe either the dataset is left whole, because
 /// `attach_saved_output_contracts` returns the queue untouched when the set is
 /// empty.
-///
-/// `schematic_probes` is how many outputs the sheet's enabled probes alone would
-/// mint — see
-/// [`rspice_simulation::output_contract::selection::enabled_probe_output_count`].
-/// It is not decoration. Once the probes mint an output the preparation saves
-/// them in *every* selection mode: under `Automatic` beside the bounded
-/// automatic set, otherwise in place of the whole dataset — and those two
-/// alone were the only things this row could say.
 pub fn empty_registry_outcome(
     mode: crate::state::OutputSelectionMode,
     schematic_probes: usize,
 ) -> String {
-    if schematic_probes > 0 {
-        let probes = format!(
-            "{schematic_probes} schematic probe{}",
-            if schematic_probes == 1 { "" } else { "s" }
-        );
-        return if mode == crate::state::OutputSelectionMode::Automatic {
-            format!("{probes} and the bounded automatic set")
-        } else {
-            format!("{probes} saved")
-        };
-    }
-    match mode {
-        crate::state::OutputSelectionMode::Automatic => "bounded automatic set".to_owned(),
-        crate::state::OutputSelectionMode::ExplicitOnly
-        | crate::state::OutputSelectionMode::SaveAll => "full dataset retained".to_owned(),
+    let probes = format!(
+        "{schematic_probes} schematic probe{}",
+        if schematic_probes == 1 { "" } else { "s" }
+    );
+    match (mode, schematic_probes) {
+        (crate::state::OutputSelectionMode::SaveAll, 0) => {
+            "every node voltage and source current saved".to_owned()
+        }
+        (crate::state::OutputSelectionMode::SaveAll, _) => {
+            format!("every node voltage and source current saved, and {probes}")
+        }
+        (crate::state::OutputSelectionMode::ExplicitOnly, 0) => "full dataset retained".to_owned(),
+        (crate::state::OutputSelectionMode::ExplicitOnly, _) => format!("{probes} saved"),
     }
 }
 
@@ -805,10 +960,6 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
     let policies: Vec<String> = SavedOutputPolicy::ALL
         .iter()
         .map(|policy| policy.label().to_owned())
-        .collect();
-    let precisions: Vec<String> = SavedOutputPrecision::ALL
-        .iter()
-        .map(|precision| precision.label().to_owned())
         .collect();
     let streamings: Vec<String> = SavedOutputStreaming::ALL
         .iter()
@@ -933,21 +1084,7 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                 );
                 field_pair(
                     ui,
-                    ("Stored precision", &mut |ui: &mut Ui, width: f32| {
-                        if let Some(index) = select(
-                            ui,
-                            "simulation.outputs.precision",
-                            "Stored precision",
-                            output.stored_precision.label(),
-                            &precisions,
-                            width,
-                        ) {
-                            edit.set(Some(OutputEdit::Precision(
-                                SavedOutputPrecision::ALL[index],
-                            )));
-                        }
-                    }),
-                    Some(("Streaming", &mut |ui: &mut Ui, width: f32| {
+                    ("Streaming", &mut |ui: &mut Ui, width: f32| {
                         if let Some(index) = select(
                             ui,
                             "simulation.outputs.streaming",
@@ -960,11 +1097,8 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                                 SavedOutputStreaming::ALL[index],
                             )));
                         }
-                    })),
-                );
-                field_pair(
-                    ui,
-                    ("Capture group", &mut |ui: &mut Ui, width: f32| {
+                    }),
+                    Some(("Capture group", &mut |ui: &mut Ui, width: f32| {
                         if let Some(index) = select(
                             ui,
                             "simulation.outputs.capture-group",
@@ -980,8 +1114,7 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                                     .map(|group| group.id),
                             ));
                         }
-                    }),
-                    None,
+                    })),
                 );
                 if output.kind == crate::state::SavedOutputKind::RawVoltageOrCurrent {
                     card_note(
@@ -1406,7 +1539,6 @@ enum OutputEdit {
     ComplexPolicy(ComplexExpressionPolicy),
     Scope(SavedOutputCompatibility),
     Policy(SavedOutputPolicy),
-    Precision(SavedOutputPrecision),
     Streaming(SavedOutputStreaming),
 }
 
@@ -1416,7 +1548,6 @@ impl OutputEdit {
             Self::ComplexPolicy(policy) => target.complex_policy = policy,
             Self::Scope(scope) => target.compatible_analyses = scope,
             Self::Policy(policy) => target.save_policy = policy,
-            Self::Precision(precision) => target.stored_precision = precision,
             Self::Streaming(streaming) => target.streaming = streaming,
         }
     }
@@ -1434,9 +1565,6 @@ impl OutputEdit {
                 "Set saved output {name} to capture {}.",
                 policy.label().to_lowercase()
             ),
-            Self::Precision(precision) => {
-                format!("Stored saved output {name} as {}.", precision.label())
-            }
             Self::Streaming(streaming) => format!(
                 "Set saved output {name} to {}.",
                 streaming.label().to_lowercase()
@@ -1560,32 +1688,14 @@ fn replace_output(
 /// Outputs whose size is indeterminate are still listed rather than folded in
 /// as zero: a total that silently omitted them would understate the budget by
 /// exactly the outputs the plan knows least about.
-fn storage_read(
-    ui: &mut Ui,
-    model: &Model,
-    controller: &SimulationController,
-    payload: &SimulationPlanPayload,
-    workload: &rspice_simulation::capture_ledger::CaptureWorkload,
-) {
-    let selection = controller.effective_saved_outputs_preflight(
-        model,
-        &payload.saved_outputs,
-        &payload.capture_groups,
-    );
-    let (exact_bytes, indeterminate, tasks) = match selection {
-        Ok((effective, reports, _, membership)) => {
+fn storage_read(ui: &mut Ui, check: &OutputCheck) {
+    let ledger = &check.ledger;
+    let (exact_bytes, indeterminate, tasks) = match &check.captured {
+        Ok((_, reports, _)) => {
             let tasks = reports
                 .iter()
                 .map(SavedOutputPreflightReport::compatible_analysis_count)
                 .sum::<usize>();
-            let ledger = capture_ledger::CaptureLedger::resolve(
-                &payload.capture_groups,
-                &effective,
-                &reports,
-                &membership,
-                model.sim_setup.save_policy.output_selection_mode,
-                workload,
-            );
             let named = ledger
                 .indeterminate()
                 .iter()
@@ -1608,6 +1718,7 @@ fn storage_read(
                     "Prepared retention forecast",
                     &format_bytes(exact_bytes),
                 );
+                rule_row(ui, "Captured by a run", &capture_count(ledger));
                 rule_row(
                     ui,
                     "Compatible tasks",
@@ -1632,6 +1743,17 @@ fn storage_read(
             );
         },
     );
+}
+
+/// How many outputs a run captures and how many of them stream, as Outputs
+/// and Save both state it: "18 outputs · 17 streamed".
+pub(super) fn capture_count(ledger: &capture_ledger::CaptureLedger) -> String {
+    let captured = ledger.output_count();
+    format!(
+        "{captured} output{} \u{b7} {} streamed",
+        if captured == 1 { "" } else { "s" },
+        ledger.streamed_count()
+    )
 }
 
 #[cfg(test)]
@@ -1741,51 +1863,33 @@ mod tests {
         );
     }
 
-    /// The empty row states what the mode will actually save, in every mode.
-    ///
-    /// It hard-coded "the run stores nothing", which under `Automatic` is
-    /// precisely what the run does not do — so an engineer checking what would
-    /// be captured was told the opposite of what the plan resolves to. And an
-    /// enabled probe outranks the mode entirely: once the probes mint an output
-    /// the effective set is non-empty, and a non-empty set is returned in every
-    /// selection mode.
+    /// The empty row states what the mode will actually save, in every mode:
+    /// Save all keeps every node whatever is authored, and an enabled probe
+    /// is saved in either mode.
     #[test]
     fn an_empty_registry_states_what_its_selection_mode_will_save() {
         use crate::state::OutputSelectionMode;
 
         assert_eq!(
-            super::empty_registry_outcome(OutputSelectionMode::Automatic, 0),
-            "bounded automatic set",
-            "the automatic mode saves a set, so no surface may say the run stores nothing"
+            super::empty_registry_outcome(OutputSelectionMode::SaveAll, 0),
+            "every node voltage and source current saved"
         );
         assert_eq!(
             super::empty_registry_outcome(OutputSelectionMode::ExplicitOnly, 0),
             "full dataset retained"
         );
         assert_eq!(
-            super::empty_registry_outcome(OutputSelectionMode::SaveAll, 0),
-            "full dataset retained"
+            super::empty_registry_outcome(OutputSelectionMode::SaveAll, 1),
+            "every node voltage and source current saved, and 1 schematic probe"
         );
         assert_eq!(
-            super::empty_registry_outcome(OutputSelectionMode::Automatic, 1),
-            "1 schematic probe and the bounded automatic set",
-            "a probe joins the automatic set rather than replacing it"
+            super::empty_registry_outcome(OutputSelectionMode::ExplicitOnly, 1),
+            "1 schematic probe saved"
         );
-        for mode in [
-            OutputSelectionMode::ExplicitOnly,
-            OutputSelectionMode::SaveAll,
-        ] {
-            assert_eq!(
-                super::empty_registry_outcome(mode, 1),
-                "1 schematic probe saved",
-                "{mode:?}"
-            );
-            assert_eq!(
-                super::empty_registry_outcome(mode, 3),
-                "3 schematic probes saved",
-                "{mode:?}"
-            );
-        }
+        assert_eq!(
+            super::empty_registry_outcome(OutputSelectionMode::ExplicitOnly, 3),
+            "3 schematic probes saved"
+        );
         for mode in OutputSelectionMode::ALL {
             let row = super::empty_registry_text(mode, 2);
             assert!(

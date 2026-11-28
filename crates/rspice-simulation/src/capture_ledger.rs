@@ -59,10 +59,10 @@ pub struct CaptureLedgerRow {
     pub indeterminate: usize,
 }
 
-/// One output whose retained size cannot be bounded before the run.
+/// One output whose retained size only the run decides.
 ///
-/// Retained with its reason because the preparation gate refuses by name: an
-/// engineer told only that "something is indeterminate" has nothing to fix.
+/// Kept with its reason so a page can name the outputs its total leaves out;
+/// such an output never refuses a run.
 pub struct IndeterminateOutput {
     pub name: String,
     pub reason: String,
@@ -190,10 +190,10 @@ pub fn priced_output_bytes(
 /// The plan's retained-evidence forecast, partitioned the way it is printed.
 pub struct CaptureLedger {
     rows: Vec<CaptureLedgerRow>,
-    /// Retained engine state shared by deferred outputs and by Automatic's
-    /// whole engine columns, counted once for the plan.
+    /// Retained engine state shared by deferred outputs, counted once for the
+    /// plan.
     shared_source_bytes: u64,
-    /// Engine results retained by Save All or Automatic without output contracts.
+    /// Engine results Save all retains for every engine task.
     engine_ceiling_bytes: Option<u64>,
     indeterminate: Vec<IndeterminateOutput>,
     /// Outputs that stream to the store at every point the solve accepts.
@@ -266,24 +266,6 @@ impl CaptureLedger {
         let per_analysis_engine_bytes = retained_engine_source_upper_bound_bytes(1);
         let engine_points = if save_all {
             workload.engine_task_points()
-        } else if selection_mode == OutputSelectionMode::Automatic {
-            let contracted = reports
-                .iter()
-                .flat_map(|report| {
-                    report
-                        .bytes_by_analysis()
-                        .iter()
-                        .map(|(id, _)| *id)
-                        .chain(report.retained_engine_source_analysis_ids().iter().copied())
-                        .chain(report.streamed_analysis_ids().iter().copied())
-                })
-                .collect::<std::collections::HashSet<_>>();
-            let contracted_points = contracted.iter().fold(0u64, |total, analysis| {
-                total.saturating_add(workload.points_for(*analysis))
-            });
-            workload
-                .engine_task_points()
-                .saturating_sub(contracted_points)
         } else {
             0
         };
@@ -368,6 +350,12 @@ impl CaptureLedger {
     pub const fn streamed_count(&self) -> usize {
         self.streamed
     }
+
+    /// Outputs a run captures, over every group.
+    #[must_use]
+    pub fn output_count(&self) -> usize {
+        self.rows.iter().map(|row| row.outputs).sum()
+    }
 }
 
 /// Project one plan's effective outputs onto its capture groups.
@@ -400,7 +388,6 @@ mod tests {
     use super::*;
     use rspice_results::saved_output::SavedOutputKind;
     use rspice_results::saved_output::SavedOutputPolicy;
-    use rspice_results::saved_output::SavedOutputPrecision;
     use rspice_results::saved_output::SavedOutputStreaming;
     use rspice_simulation_contract::capture_group::CaptureGroupRule;
     use rspice_simulation_contract::saved_output::SavedOutputCompatibility;
@@ -413,7 +400,6 @@ mod tests {
             expression,
             SavedOutputCompatibility::OpTranAc,
             SavedOutputPolicy::SelectedAndFinalPoints,
-            SavedOutputPrecision::FullSourcePrecision,
             SavedOutputStreaming::StoreOnly,
         )
         .expect("test output")
@@ -488,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_native_results_are_budgeted_once_at_their_run_set_points() {
+    fn save_all_reserves_every_engine_task_once_at_its_run_set_points() {
         let selected = rspice_vocabulary::product::AnalysisInstanceId::new();
         let native = rspice_vocabulary::product::AnalysisInstanceId::new();
         let outputs = vec![output("a", "V(n)"), output("b", "V(m)")];
@@ -504,12 +490,12 @@ mod tests {
             &outputs,
             &reports,
             &membership,
-            OutputSelectionMode::Automatic,
+            OutputSelectionMode::SaveAll,
             &workload,
         );
-        let native_bytes = retained_engine_source_upper_bound_bytes(3);
-        assert_eq!(ledger.engine_ceiling_bytes(), Some(native_bytes));
-        assert_eq!(ledger.total_bytes(), native_bytes + 300);
+        let engine_bytes = retained_engine_source_upper_bound_bytes(4);
+        assert_eq!(ledger.engine_ceiling_bytes(), Some(engine_bytes));
+        assert_eq!(ledger.total_bytes(), engine_bytes + 300);
         assert!(ledger.indeterminate().is_empty());
     }
 
@@ -651,10 +637,6 @@ mod tests {
             authored.save_policy,
             SavedOutputPolicy::SelectedAndFinalPoints
         );
-        assert_eq!(
-            authored.stored_precision,
-            SavedOutputPrecision::FullSourcePrecision
-        );
         assert_eq!(authored.streaming, SavedOutputStreaming::StoreOnly);
 
         for points in SavedOutputPolicy::ALL {
@@ -671,29 +653,8 @@ mod tests {
                 "and states nothing about an output it does not hold"
             );
             assert_eq!(
-                (outputs[0].stored_precision, outputs[0].streaming),
-                (authored.stored_precision, authored.streaming),
-                "a point policy is not a precision or a streaming decision"
-            );
-        }
-
-        for precision in SavedOutputPrecision::ALL {
-            let groups = vec![claiming(|group| group.precision = Some(precision))];
-            let mut outputs = vec![output("claimed", "V(x1.n)"), output("free", "V(x2.n)")];
-            project_onto_groups(&groups, &mut outputs);
-
-            assert_eq!(
-                outputs[0].stored_precision, precision,
-                "a group that sets a precision imposes it on its member"
-            );
-            assert_eq!(
-                outputs[1].stored_precision, authored.stored_precision,
-                "and a member whose group sets none keeps its own"
-            );
-            assert_eq!(
-                (outputs[0].save_policy, outputs[0].streaming),
-                (authored.save_policy, authored.streaming),
-                "a precision is not a point policy or a streaming decision"
+                outputs[0].streaming, authored.streaming,
+                "a point policy is not a streaming decision"
             );
         }
 
@@ -711,9 +672,8 @@ mod tests {
                 "and a member whose group sets none keeps its own"
             );
             assert_eq!(
-                (outputs[0].save_policy, outputs[0].stored_precision),
-                (authored.save_policy, authored.stored_precision),
-                "a streaming mode is not a point policy or a precision"
+                outputs[0].save_policy, authored.save_policy,
+                "a streaming mode is not a point policy"
             );
         }
 
@@ -724,16 +684,8 @@ mod tests {
         let membership = project_onto_groups(&groups, &mut outputs);
         assert_eq!(membership.owner(0), groups[0].id);
         assert_eq!(
-            (
-                outputs[0].save_policy,
-                outputs[0].stored_precision,
-                outputs[0].streaming
-            ),
-            (
-                authored.save_policy,
-                authored.stored_precision,
-                authored.streaming
-            )
+            (outputs[0].save_policy, outputs[0].streaming),
+            (authored.save_policy, authored.streaming)
         );
     }
 

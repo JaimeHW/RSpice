@@ -11,7 +11,7 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
     assert!(parsed.subcircuits.is_empty());
     let mut state = super::super::RunTestHost::default();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     state.model.sim_setup.reference_pvt.temperature_celsius = 27.0;
     for (index, element) in parsed.elements.iter().enumerate() {
         let (kind, value, params) = match &element.kind {
@@ -159,10 +159,16 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
     plan.edit(id, |target| *target = draft).unwrap();
     state.model.sim_setup.save_policy.output_selection_mode = OutputSelectionMode::SaveAll;
     state.model.sim_setup.save_policy.maximum_storage_bytes = u64::MAX;
-    super::super::run_generated_batch(
+    let mut run = super::super::run_generated_batch(
         state,
         rspice_results::run::SimulationRunLifecycle::Completed,
-    )
+    );
+    // Save all plots this drawing's nets; the caller materializes its own
+    // outputs over the engine's results, so it is handed those alone.
+    for analysis in &mut run.analyses {
+        analysis.saved_output_receipts.clear();
+    }
+    run
 }
 
 fn connect(schematic: &mut crate::state::SchematicState, id: u64, nodes: &[String]) {

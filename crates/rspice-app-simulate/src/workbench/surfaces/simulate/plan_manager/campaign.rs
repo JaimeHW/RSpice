@@ -72,8 +72,8 @@ const MAX_CAMPAIGN_NAME_CHARS: usize = 160;
 /// Absent, not zero. A zero here would read as "this plan declares no work",
 /// which is a different claim and a false one. The run set's own word for the
 /// state is already in that row's `Run set` column, and the combined scope
-/// above states how many members are in it, so the three derived columns say
-/// only that they have nothing to report.
+/// above states how many members are in it, so the derived column says only
+/// that it has nothing to report.
 const NO_FORECAST: &str = "—";
 
 /// Whitespace closing the body, for the reason `kit`'s `SPLIT_BOTTOM_INSET`
@@ -98,7 +98,7 @@ const BODY_BOTTOM_INSET: f32 = 6.0;
 /// happen. Clicking a row appends it, which is what makes that number the
 /// reader's own rather than the catalog's.
 ///
-/// The four scale columns are the run set's own numbers, read off the
+/// The scale columns are the run set's own numbers, read off the
 /// projection every other plan-manager surface reads. Only the identity column
 /// is elastic, for the reason the browse table states: every other column's
 /// longest value is known, so they hold their width and stay readable by
@@ -108,12 +108,12 @@ const BODY_BOTTOM_INSET: f32 = 6.0;
 /// narrowest viewport it is gated at, which is 497 points at 560. When the
 /// purpose stopped padding itself to a narrow viewport the surface gave up
 /// the 24 points a side gutter costs, the set no longer fitted, and the
-/// dialog grew a horizontal scrollbar with the Storage column under it. Each
+/// dialog grew a horizontal scrollbar with its last column under it. Each
 /// fixed column is now its own heading plus its longest value and no more —
-/// a count, `12 PVT`, a duration, a binary-scaled byte count — and
+/// a count or `12 PVT` — and
 /// `the_member_table_fits_the_body_at_every_gated_viewport` is what stops a
 /// wider one being added without the room for it.
-const MEMBER_COLUMNS: [TableColumn; 7] = [
+const MEMBER_COLUMNS: [TableColumn; 5] = [
     TableColumn {
         heading: "Order",
         track: ColumnTrack::Fixed(36.0),
@@ -133,14 +133,6 @@ const MEMBER_COLUMNS: [TableColumn; 7] = [
     TableColumn {
         heading: "Tasks",
         track: ColumnTrack::Fixed(42.0),
-    },
-    TableColumn {
-        heading: "Est. time",
-        track: ColumnTrack::Fixed(60.0),
-    },
-    TableColumn {
-        heading: "Storage",
-        track: ColumnTrack::Fixed(64.0),
     },
 ];
 
@@ -346,25 +338,11 @@ fn member_table(
                         t.color.text_faint
                     },
                 ),
-                4 => kit::cell_value(
+                _ => kit::cell_value(
                     ui,
                     &record
                         .task_count()
                         .map_or_else(|| NO_FORECAST.to_owned(), |tasks| tasks.to_string()),
-                    tone,
-                ),
-                5 => kit::cell_value(
-                    ui,
-                    &record
-                        .estimated_duration()
-                        .unwrap_or_else(|| NO_FORECAST.to_owned()),
-                    tone,
-                ),
-                _ => kit::cell_value(
-                    ui,
-                    &record
-                        .estimated_storage()
-                        .unwrap_or_else(|| NO_FORECAST.to_owned()),
                     tone,
                 ),
             }
@@ -408,13 +386,9 @@ fn announced_member_row(
         || "not a member · click to add".to_owned(),
         |index| format!("member {} of {members} · click to remove", index + 1),
     );
-    let scale = match (
-        record.task_count(),
-        record.estimated_duration(),
-        record.estimated_storage(),
-    ) {
-        (Some(tasks), Some(duration), Some(storage)) => format!(
-            "run set {} · {tasks} task{} · {duration} · {storage}",
+    let scale = match record.task_count() {
+        Some(tasks) => format!(
+            "run set {} · {tasks} task{}",
             record.run_set_label(),
             plural_suffix(tasks)
         ),
@@ -564,7 +538,6 @@ mod tests {
     use super::*;
     use crate::workbench::framework::feature::harness::FeatureHarness;
     use crate::workbench::simulate::test_host::SimulateTestHost;
-    use rspice_simulation_contract::run_set::RunSetCompositionMode;
 
     /// Three root plans in one catalog: the active one the shell projects
     /// first, and two retained beside it. Returns them in projection order.
@@ -853,10 +826,16 @@ mod tests {
     fn a_member_that_does_not_validate_is_counted_and_not_summed_as_zero() {
         let (mut harness, plans) = app_with_three_plans();
         let mut setup = harness.model.sim_setup.clone();
-        // A nested composition with a zero maximum depth is a declared
-        // run-space error, so the active plan forecasts nothing.
-        setup.run_set.composition.mode = RunSetCompositionMode::Nested;
-        setup.run_set.composition.maximum_depth = 0;
+        // An axis that names no variable is a declared run-space error,
+        // so the plan has nothing to forecast.
+        setup
+            .run_set
+            .dimensions
+            .push(rspice_simulation_contract::run_set::RunSetDimension::new(
+                "dimension-unbound",
+                rspice_simulation_contract::run_set::RunSetDimensionKind::Parameter,
+                &["1"],
+            ));
         harness.model.sim_setup = setup;
         let records = plan_catalog_records(&harness.model);
         assert_eq!(record_of(&records, plans[0]).task_count(), None);

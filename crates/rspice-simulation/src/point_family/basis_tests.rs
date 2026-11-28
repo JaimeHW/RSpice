@@ -74,7 +74,6 @@ fn run_projected(deck: &str, base: CornerBaseMode) -> SimulationRun {
     use crate::preparation::QueuedAnalysis;
     use rspice_results::saved_output::SavedOutputKind;
     use rspice_results::saved_output::SavedOutputPolicy;
-    use rspice_results::saved_output::SavedOutputPrecision;
     use rspice_results::saved_output::SavedOutputStreaming;
     use rspice_simulation_contract::analysis_spec::AnalysisSpec;
     use rspice_simulation_contract::saved_output::SavedOutput;
@@ -92,7 +91,6 @@ fn run_projected(deck: &str, base: CornerBaseMode) -> SimulationRun {
         "V(B)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputPrecision::FullSourcePrecision,
         SavedOutputStreaming::StoreOnly,
     )
     .unwrap();

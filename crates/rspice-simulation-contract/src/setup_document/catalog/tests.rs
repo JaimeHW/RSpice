@@ -6,7 +6,7 @@ use rspice_vocabulary::product::AnalysisInstanceId;
 fn new_setup() -> SimulationSetupDocument {
     SimulationSetupDocument {
         analysis_plan: Some(SimulationPlan::new()),
-        run_set: crate::run_set::RunSetState::reference_only(),
+        run_set: crate::run_set::RunSetState::pvt_fixture_off(),
         ..SimulationSetupDocument::default()
     }
 }
@@ -43,9 +43,11 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
         .run_set
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .unwrap()
-        .source = "netlist-source:VDD".to_owned();
+        .target = crate::run_set::AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
     setup
         .model_bindings
         .push(rspice_model_library::SimulationPlanModelBinding {
@@ -113,10 +115,11 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
             .run_set()
             .dimensions
             .iter()
-            .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+            .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
             .unwrap()
-            .source,
-        "netlist-source:VDD"
+            .target
+            .supply_sources(),
+        ["VDD".to_owned()]
     );
     assert_eq!(
         setup.inactive_plans()[0].model_bindings()[0]
@@ -128,9 +131,11 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
         .run_set
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .unwrap()
-        .source = "netlist-source:VCORE".to_owned();
+        .target = crate::run_set::AxisTarget::Supply {
+        sources: vec!["VCORE".to_owned()],
+    };
     setup.model_bindings[0].selected_corner = Some("FF".to_owned());
     setup.save_policy.retained_dataset_limit = 3;
 
@@ -152,10 +157,11 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
             .run_set
             .dimensions
             .iter()
-            .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+            .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
             .unwrap()
-            .source,
-        "netlist-source:VDD",
+            .target
+            .supply_sources(),
+        ["VDD".to_owned()],
         "switching restores the source plan's independent run-set document"
     );
     assert_eq!(
@@ -169,10 +175,11 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
             .run_set()
             .dimensions
             .iter()
-            .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+            .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
             .unwrap()
-            .source,
-        "netlist-source:VCORE",
+            .target
+            .supply_sources(),
+        ["VCORE".to_owned()],
         "the clone retains its independently edited run set"
     );
     assert_eq!(

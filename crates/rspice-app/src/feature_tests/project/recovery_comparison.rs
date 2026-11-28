@@ -145,6 +145,9 @@ fn a_recovery_comparison_opened_with_no_project_can_be_saved() {
     let schematic_path = crashed_autosave(&root);
 
     let mut app = RSpiceApp::test_instance();
+    // The test instance declares switched-off sweep axes for the run-set
+    // tests; a session that never opened a project declares none.
+    app.state.model.sim_setup.run_set = Default::default();
     mark_project_closed(&mut app.state);
     assert!(!app.state.platform.project_lifecycle.is_open());
 

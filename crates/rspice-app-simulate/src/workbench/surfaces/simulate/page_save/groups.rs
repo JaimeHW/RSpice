@@ -53,7 +53,6 @@ pub(super) fn capture_groups(
     outputs: &[SavedOutput],
     ledger: &CaptureLedger,
     membership: &CaptureGroupMembership,
-    automatic_fallback: bool,
     selection_error: Option<&str>,
 ) -> Option<GroupCommand> {
     let selection_mode = cx.model.sim_setup.save_policy.output_selection_mode;
@@ -74,14 +73,12 @@ pub(super) fn capture_groups(
     } else if selection_mode == OutputSelectionMode::SaveAll {
         format!("{} Save All ceiling", format_bytes(total))
     } else if indeterminate > 0 {
-        // The plan's own outputs sit beside the automatic set, so one whose
-        // size only the run decides leaves the total a minimum either way.
+        // An output whose size only the run decides leaves the total a
+        // minimum.
         format!(
             "{} minimum · {indeterminate} indeterminate",
             format_bytes(total)
         )
-    } else if automatic_fallback {
-        format!("{} automatic forecast", format_bytes(total))
     } else {
         format!("{} explicit forecast", format_bytes(total))
     };
@@ -343,7 +340,6 @@ fn stage_group_removal(
     let overrides = [
         group.points.map(|points| points.label()),
         group.streaming.map(|streaming| streaming.label()),
-        group.precision.map(|precision| precision.label()),
     ]
     .into_iter()
     .flatten()
@@ -405,7 +401,7 @@ fn row_hover(
     let Some(group) = groups.iter().find(|group| group.id == id) else {
         return format!(
             "{UNGROUPED_NAME} holds every output no group claims. Its members keep the save \
-             policy, precision and streaming their own records declare."
+             policy and streaming their own records declare."
         );
     };
     let mut hover = format!("{} · {}", group.name, group.id);

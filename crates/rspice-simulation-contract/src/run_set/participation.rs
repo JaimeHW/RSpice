@@ -51,7 +51,7 @@ fn point_is_reference(point: &RunSetPoint<'_>, reference: ReferencePoint) -> boo
     point
         .coordinates
         .iter()
-        .all(|(dimension, value)| match dimension.kind {
+        .all(|(dimension, value)| match dimension.kind() {
             RunSetDimensionKind::ProcessSection => value
                 .lexical
                 .trim()

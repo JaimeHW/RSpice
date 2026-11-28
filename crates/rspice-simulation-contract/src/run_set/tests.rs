@@ -14,25 +14,48 @@ fn reference() -> ReferencePoint {
 }
 
 fn bound_default() -> RunSetState {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
-        .expect("the default run set declares a supply axis")
-        .source = "netlist-source:VDD".to_owned();
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
+        .expect("the fixture declares a supply axis")
+        .target = AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
     state
+}
+
+/// Give the axis of `kind` the values a stored project holds for it, as they
+/// are written, whether or not they read.
+fn hold_values(state: &mut RunSetState, kind: RunSetDimensionKind, values: &[&str]) {
+    let held = state
+        .dimensions
+        .iter_mut()
+        .find(|dimension| dimension.kind() == kind)
+        .expect("the run set declares the axis");
+    let mut stored = RunSetDimension::new(held.id.clone(), kind, values);
+    stored.name.clone_from(&held.name);
+    stored.target = held.target.clone();
+    stored.enabled = held.enabled;
+    *held = stored;
+}
+
+fn variable(name: &str) -> AxisTarget {
+    AxisTarget::Variable {
+        name: Some(name.to_owned()),
+    }
 }
 
 fn enable(state: &mut RunSetState, kind: RunSetDimensionKind, enabled: bool) {
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == kind)
+        .find(|dimension| dimension.kind() == kind)
         .expect("the default run set declares every kind")
         .id
         .clone();
-    let transaction = dispatch(state, RunSetAction::SetEnabled { id, enabled }, 1);
+    let transaction = dispatch(state, RunSetAction::SetEnabled { id, enabled });
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 }
 
@@ -40,7 +63,7 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == kind)
+        .find(|dimension| dimension.kind() == kind)
         .expect("the default run set declares every kind")
         .id
         .clone();
@@ -50,19 +73,18 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
             id,
             text: text.to_owned(),
         },
-        1,
     );
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 }
 
 #[test]
-fn the_default_run_set_is_the_commercial_pvt_space_and_requires_a_supply_binding() {
-    let unbound = RunSetState::default();
+fn the_pvt_space_requires_a_supply_binding() {
+    let unbound = RunSetState::pvt_fixture();
     assert!(
         validate(&unbound, 1)
             .errors
             .iter()
-            .any(|error| error.id == "RUNSET-SUPPLY-BINDING")
+            .any(|error| error.id == "RUNSET-TARGET")
     );
     let state = bound_default();
     let validation = validate(&state, 1);
@@ -79,8 +101,8 @@ fn the_default_run_set_is_the_commercial_pvt_space_and_requires_a_supply_binding
 
 #[test]
 fn plan_aware_validation_refuses_an_empty_plan_without_inventing_a_task() {
-    let state = RunSetState::default();
-    let validation = validate_for_plan(&state, &[], Some(0));
+    let state = RunSetState::pvt_fixture();
+    let validation = validate_for_plan(&state, &[], Some(0), &RunSetTargets::unchecked());
 
     assert_eq!(validation.forecast.enabled_analysis_count, 0);
     assert_eq!(validation.forecast.task_count, 0);
@@ -125,85 +147,6 @@ fn a_cartesian_space_multiplies_every_enabled_axis() {
 }
 
 #[test]
-fn every_visible_run_set_capability_is_executable_or_has_one_exact_blocker() {
-    let executable_dimensions = RunSetDimensionKind::ALL
-        .into_iter()
-        .filter(|kind| kind.execution_blocker().is_none())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        executable_dimensions,
-        [
-            RunSetDimensionKind::Parameter,
-            RunSetDimensionKind::Source,
-            RunSetDimensionKind::Temperature,
-            RunSetDimensionKind::ProcessSection,
-            RunSetDimensionKind::Supply,
-        ]
-    );
-    assert_eq!(
-        RunSetCompositionMode::ALL
-            .into_iter()
-            .filter(|mode| mode.execution_blocker().is_some())
-            .collect::<Vec<_>>(),
-        [RunSetCompositionMode::Adaptive]
-    );
-}
-
-#[test]
-fn conditional_composition_filters_exact_authored_coordinates() {
-    let mut state = bound_default();
-    enable(&mut state, RunSetDimensionKind::Supply, false);
-    enable(&mut state, RunSetDimensionKind::Temperature, false);
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetComposition(RunSetComposition {
-            mode: RunSetCompositionMode::Conditional,
-            predicate: "dimension-process == TT".to_owned(),
-            upstream_dimension_ids: vec!["dimension-process".to_owned()],
-            ..RunSetComposition::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
-    let validation = validate(&state, 1);
-    assert!(validation.is_ready(), "{:?}", validation.errors);
-    let points = resolve(&state).expect("conditional space resolves exactly");
-    assert_eq!(points.len(), 1);
-    assert_eq!(points[0].label(), "TT");
-}
-
-#[test]
-fn adaptive_composition_fails_closed_without_the_campaign_scheduler() {
-    let mut state = bound_default();
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetComposition(RunSetComposition {
-            mode: RunSetCompositionMode::Adaptive,
-            adaptive_policy: Some(RunSetAdaptivePolicy {
-                id: "policy-1".to_owned(),
-                objective: "minimize delay".to_owned(),
-                seed: 41,
-                bounds: "{\"CLOAD\":[1e-12,1e-9]}".to_owned(),
-                stop_rule: "proposals >= 8".to_owned(),
-                maximum_proposals: 8,
-            }),
-            ..RunSetComposition::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
-    let validation = validate(&state, 1);
-    assert!(
-        validation
-            .errors
-            .iter()
-            .any(|error| error.id == "RUNSET-ADAPTIVE-EXECUTOR")
-    );
-    assert_eq!(state.point_count(), validation.forecast.point_count);
-    assert!(resolve(&state).is_none());
-}
-
-#[test]
 fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
     let mut state = bound_default();
     set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
@@ -213,7 +156,6 @@ fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
             mode: RunSetCompositionMode::Zipped,
             ..RunSetComposition::default()
         }),
-        1,
     );
     assert!(transaction.was_adopted());
 
@@ -250,14 +192,38 @@ fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
 }
 
 #[test]
-fn an_unparseable_value_is_retained_and_blocks_the_run_set() {
-    let mut state = RunSetState::default();
-    set_values(
+fn a_value_that_does_not_read_is_refused_and_one_already_held_blocks_the_run_set() {
+    let mut state = RunSetState::pvt_fixture();
+    let id = state
+        .enabled_dimension_of(RunSetDimensionKind::Temperature)
+        .expect("the default run set declares a temperature axis")
+        .id
+        .clone();
+    let held = state.clone();
+    let refused = dispatch(
         &mut state,
-        RunSetDimensionKind::Temperature,
-        "-40\nwarm\n125",
+        RunSetAction::SetValues {
+            id,
+            text: "-40\nwarm\n125".to_owned(),
+        },
+    );
+    assert!(!refused.was_adopted());
+    let reason = &refused
+        .refusal
+        .as_ref()
+        .expect("a refusal says why")
+        .message;
+    assert!(reason.contains("warm"), "{reason}");
+    assert_eq!(
+        state.dimensions, held.dimensions,
+        "a refused edit keeps the values held"
     );
 
+    hold_values(
+        &mut state,
+        RunSetDimensionKind::Temperature,
+        &["-40", "warm", "125"],
+    );
     let validation = validate(&state, 1);
     assert!(
         validation
@@ -272,106 +238,191 @@ fn an_unparseable_value_is_retained_and_blocks_the_run_set() {
     let dimension = state
         .enabled_dimension_of(RunSetDimensionKind::Temperature)
         .expect("temperature stays declared");
-    assert_eq!(dimension.values.len(), 3, "the invalid value is retained");
-    assert_eq!(dimension.values[1].lexical, "warm");
-    assert!(dimension.values[1].canonical.is_none());
+    assert_eq!(dimension.values().len(), 3, "the invalid value is retained");
+    assert_eq!(dimension.values()[1].lexical, "warm");
+    assert!(dimension.values()[1].canonical.is_none());
 }
 
-#[test]
-fn a_budget_refusal_names_the_budget_it_exceeded() {
-    let mut state = RunSetState::default();
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetBudgets(RunSetBudgets {
-            maximum_tasks: 2,
-            ..RunSetBudgets::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
+/// A machine of 16 GB on which each task holds 1 KiB until it runs.
+const SIXTEEN_GB: RunSetMachine = RunSetMachine::with_memory(16 * 1024 * 1024 * 1024, 1024);
 
-    let validation = validate(&state, 1);
+/// How large a run set may be is the machine's to say: three axes of 22
+/// values are a well-formed declaration on a machine with room, and only
+/// where the machine cannot be asked does the engine's fixed count bound it.
+#[test]
+fn a_run_set_is_not_stopped_at_a_fixed_count_of_tasks() {
+    let mut state = RunSetState::default();
+    for (index, name) in ["A", "B", "C"].into_iter().enumerate() {
+        let mut dimension = RunSetDimension::new(
+            format!("dimension-{index}"),
+            RunSetDimensionKind::Parameter,
+            &[],
+        );
+        dimension.name = name.to_owned();
+        dimension.target = AxisTarget::Variable {
+            name: Some(name.to_owned()),
+        };
+        dimension.set_values("1:22:1").expect("the range reads");
+        dimension.enabled = true;
+        state.dimensions.push(dimension);
+    }
+
+    let validation =
+        validate_with_task_count(&state, 1, None, &RunSetTargets::unchecked().on(SIXTEEN_GB));
+
+    assert_eq!(validation.forecast.point_count, 22 * 22 * 22);
+    assert_eq!(validation.forecast.task_count, 22 * 22 * 22);
+    assert!(validation.errors.is_empty(), "{:?}", validation.errors);
+
+    let unasked = validate(&state, 1);
+    assert!(
+        unasked
+            .errors
+            .iter()
+            .any(|error| error.id == "RUNSET-MACHINE"
+                && error.message.contains("10,648 tasks")
+                && error.message.contains("10,000 runs")),
+        "{:?}",
+        unasked.errors
+    );
+}
+
+/// A mistyped step is counted, never expanded: 1p to 1 in steps of 1f would
+/// make 999,999,999,999,001 points, and the machine refuses it with that
+/// count and what it would need, keeping the values the axis held. Were the
+/// points held first, this test would end its process rather than fail.
+#[test]
+fn a_mistyped_step_is_refused_by_the_machine_with_the_count_it_would_make() {
+    let mut dimension = RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &["1"]);
+
+    let refusal = dimension
+        .set_values_for("1p:1:1f", &RunSetTargets::unchecked().on(SIXTEEN_GB))
+        .expect_err("no machine holds a quadrillion points");
+    assert!(refusal.contains("999,999,999,999,001 points"), "{refusal}");
+    assert!(refusal.contains("16.0 GB this computer has"), "{refusal}");
+    assert_eq!(dimension.values_text(), "1", "the held values stay");
+    assert_eq!(dimension.values().len(), 1);
+
+    let unasked = dimension
+        .set_values("1p:1:1f")
+        .expect_err("the fixed count refuses it where the machine cannot be asked");
+    assert!(unasked.contains("999,999,999,999,001 points"), "{unasked}");
+    assert!(unasked.contains("10,000 runs"), "{unasked}");
+
+    let written = WrittenValues::parse("1p:1:1f", RunSetDimensionKind::Parameter)
+        .expect("a mistyped step still reads as a range");
+    assert_eq!(
+        written.count(RunSetDimensionKind::Parameter),
+        Ok(999_999_999_999_001.0)
+    );
+}
+
+/// Units on a variable axis are optional, and one that is written must be
+/// the variable's quantity: 1kohm reads on a resistance variable, and 1V is
+/// refused saying what the variable takes. Bound afterwards to a variable of
+/// another quantity, the axis is named in the run set's check.
+#[test]
+fn a_unit_written_on_a_variable_axis_must_be_the_variables_quantity() {
+    use crate::design_variable_quantity::DesignVariableQuantity;
+
+    let targets = RunSetTargets {
+        variables: Some(vec!["RLOAD".to_owned(), "CLOAD".to_owned()]),
+        quantities: vec![
+            ("RLOAD".to_owned(), DesignVariableQuantity::Resistance),
+            ("CLOAD".to_owned(), DesignVariableQuantity::Capacitance),
+        ],
+        ..RunSetTargets::unchecked()
+    };
+    let mut dimension =
+        RunSetDimension::new("dimension-r", RunSetDimensionKind::Parameter, &["1k"]);
+    dimension.name = "Load".to_owned();
+    dimension.target = AxisTarget::Variable {
+        name: Some("RLOAD".to_owned()),
+    };
+
+    dimension
+        .set_values_for("1kohm\n2k", &targets)
+        .expect("a resistance and a number without a unit both read");
+    assert_eq!(dimension.canonical_values(), [1e3, 2e3]);
+
+    let refusal = dimension
+        .set_values_for("1V", &targets)
+        .expect_err("a voltage is not a resistance");
+    assert_eq!(
+        refusal,
+        "1V is a voltage; the variable RLOAD takes a resistance."
+    );
+    assert_eq!(dimension.values_text(), "1kohm\n2k", "the held values stay");
+
+    dimension.target = AxisTarget::Variable {
+        name: Some("CLOAD".to_owned()),
+    };
+    let mut state = RunSetState::default();
+    state.dimensions.push(dimension);
+    let validation = validate_for_plan(&state, &[AnalysisKind::OperatingPoint], None, &targets);
     assert!(
         validation
             .errors
             .iter()
-            .any(|error| error.id == "RUNSET-TASK-BUDGET"),
+            .any(|error| error.id == "RUNSET-VALUE-UNIT"
+                && error.message
+                    == "Load: 1kohm is a resistance; the variable CLOAD takes a capacitance."),
         "{:?}",
         validation.errors
     );
 }
 
-/// What a task stores is a model until the store writes it, and the store
-/// holds the run to its plan's storage budget as it writes: a run set states
-/// its modelled storage as a forecast and is neither refused nor warned for it,
-/// however large the model.
+/// Units on a source axis are optional, and one that is written must be the
+/// source's quantity, which its deck name says: 1A is refused on a voltage
+/// source and 1V on a current source, and each source's own unit reads.
 #[test]
-fn a_modelled_storage_is_a_forecast_never_a_limit() {
-    let mut state = RunSetState::default();
-    let bytes_per_point = 1024 * 1024 * 1024 * 1024;
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetBudgets(RunSetBudgets {
-            bytes_per_point,
-            ..RunSetBudgets::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
-
-    let validation = validate(&state, 1);
-    assert!(
-        validation
-            .errors
-            .iter()
-            .map(|error| error.id)
-            .chain(validation.warnings.iter().map(|warning| warning.id))
-            .all(|id| !id.contains("STORAGE")),
-        "{:?} {:?}",
-        validation.errors,
-        validation.warnings
-    );
+fn a_unit_written_on_a_source_axis_must_be_the_sources_quantity() {
+    let mut voltage = RunSetDimension::new("dimension-v", RunSetDimensionKind::Source, &["1"]);
+    voltage.target = AxisTarget::Source {
+        name: Some("V1".to_owned()),
+    };
     assert_eq!(
-        validation.forecast.storage_bytes,
-        validation.forecast.task_count as u64 * bytes_per_point,
-        "the forecast states the modelled storage"
+        voltage
+            .set_values("1A")
+            .expect_err("a current is not a voltage"),
+        "1A is a current; the source V1 takes a voltage."
+    );
+    voltage
+        .set_values("1.5V\n2")
+        .expect("a voltage and a number without a unit both read");
+    assert_eq!(voltage.canonical_values(), [1.5, 2.0]);
+
+    let mut current = RunSetDimension::new("dimension-i", RunSetDimensionKind::Source, &["1"]);
+    current.target = AxisTarget::Source {
+        name: Some("I1".to_owned()),
+    };
+    current.set_values("2mA").expect("a current reads");
+    assert!((current.canonical_values()[0] - 2e-3).abs() < 1e-18);
+    assert_eq!(
+        current
+            .set_values("1V")
+            .expect_err("a voltage is not a current"),
+        "1V is a voltage; the source I1 takes a current."
     );
 }
 
+/// A range the machine holds is expanded as before: no fixed count stops a
+/// range of 20,000 points on a machine with room.
 #[test]
-fn the_engine_batch_limit_blocks_preview_even_when_the_authored_budget_is_larger() {
-    let state = RunSetState::default();
-    let engine_limit = rspice_core::ResourceLimits::default().max_batch_runs;
-    let validation = validate_with_task_count(&state, 1, Some(engine_limit + 1));
+fn a_range_the_machine_holds_is_expanded_however_long() {
+    let mut dimension = RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &["1"]);
 
-    assert!(validation.errors.iter().any(|error| {
-        error.id == "RUNSET-ENGINE-TASK-LIMIT" && error.message.contains(&engine_limit.to_string())
-    }));
-}
+    dimension
+        .set_values_for("1:20000:1", &RunSetTargets::unchecked().on(SIXTEEN_GB))
+        .expect("20,000 points fit 16 GB");
 
-#[test]
-fn a_preview_freezes_a_forecast_that_the_next_edit_clears() {
-    let mut state = bound_default();
-    let transaction = dispatch(&mut state, RunSetAction::Preview, 1);
-
-    assert!(transaction.was_adopted());
-    assert_eq!(state.preview.expect("preview frozen").point_count, 27);
-    assert_eq!(
-        state.revision, 1,
-        "a preview evaluates the declaration and does not change it"
-    );
-
-    enable(&mut state, RunSetDimensionKind::Supply, false);
-    assert!(
-        state.preview.is_none(),
-        "an edit must clear a forecast it has invalidated"
-    );
-    assert_eq!(state.revision, 2);
+    assert_eq!(dimension.values().len(), 20_000);
+    assert_eq!(dimension.values()[19_999].canonical, Some(20_000.0));
 }
 
 #[test]
 fn a_refused_command_changes_nothing_and_still_leaves_a_receipt() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     let before = state.clone();
 
     let transaction = dispatch(
@@ -379,7 +430,6 @@ fn a_refused_command_changes_nothing_and_still_leaves_a_receipt() {
         RunSetAction::RemoveDimension {
             id: "dimension-absent".to_owned(),
         },
-        1,
     );
 
     assert!(!transaction.was_adopted());
@@ -392,7 +442,7 @@ fn a_refused_command_changes_nothing_and_still_leaves_a_receipt() {
 
 #[test]
 fn a_restored_snapshot_is_the_declaration_again_and_keeps_the_receipt_log() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     let untouched = state.snapshot();
     set_values(&mut state, RunSetDimensionKind::Temperature, "0\n50");
     assert_eq!(validate(&state, 1).forecast.point_count, 18);
@@ -413,7 +463,7 @@ fn a_restored_snapshot_is_the_declaration_again_and_keeps_the_receipt_log() {
 
 #[test]
 fn a_disabled_process_axis_is_still_declared_and_cannot_be_added_twice() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     enable(&mut state, RunSetDimensionKind::ProcessSection, false);
 
     assert!(
@@ -431,7 +481,7 @@ fn a_disabled_process_axis_is_still_declared_and_cannot_be_added_twice() {
 
 #[test]
 fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     assert!(state.addable_kinds().contains(&RunSetDimensionKind::Source));
     assert!(
         state
@@ -443,7 +493,6 @@ fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable()
     let transaction = dispatch(
         &mut state,
         RunSetAction::AddDimension(RunSetDimensionKind::Supply),
-        1,
     );
     assert!(!transaction.was_adopted());
     assert_eq!(transaction.receipt.error_ids, ["RUNSET-DIMENSION-KIND"]);
@@ -451,11 +500,11 @@ fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable()
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .expect("supply is declared")
         .id
         .clone();
-    assert!(dispatch(&mut state, RunSetAction::RemoveDimension { id }, 1).was_adopted());
+    assert!(dispatch(&mut state, RunSetAction::RemoveDimension { id }).was_adopted());
     assert!(state.addable_kinds().contains(&RunSetDimensionKind::Supply));
     assert_eq!(
         state
@@ -469,7 +518,6 @@ fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable()
     let transaction = dispatch(
         &mut state,
         RunSetAction::AddDimension(RunSetDimensionKind::Supply),
-        1,
     );
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
     let added = state
@@ -484,20 +532,19 @@ fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable()
 
 #[test]
 fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed() {
-    let mut state = RunSetState::reference_only();
+    let mut state = RunSetState::pvt_fixture_off();
     let first = state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Parameter)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Parameter)
         .expect("parameter template");
     first.enabled = true;
-    first.source = "design-variable:RLOAD".to_owned();
-    first.set_values_from_lines("1k\n2k", 2);
+    first.target = variable("RLOAD");
+    first.set_values("1k\n2k").expect("the values read");
 
     let add = dispatch(
         &mut state,
         RunSetAction::AddDimension(RunSetDimensionKind::Parameter),
-        1,
     );
     assert!(add.was_adopted(), "{:?}", add.receipt);
     let second_id = state
@@ -508,8 +555,8 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
         .clone();
     {
         let second = state.dimensions.last_mut().expect("second parameter");
-        second.source = "design-variable:CLOAD".to_owned();
-        second.set_values_from_lines("1p\n10p", 3);
+        second.target = variable("CLOAD");
+        second.set_values("1p\n10p").expect("the values read");
     }
     assert_eq!(validate(&state, 1).forecast.point_count, 4);
     assert!(validate(&state, 1).is_ready());
@@ -518,7 +565,7 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
         .dimensions
         .last_mut()
         .expect("second parameter")
-        .source = "design-variable:rload".to_owned();
+        .target = variable("rload");
     let validation = validate(&state, 1);
     assert!(!validation.is_ready());
     assert!(validation.errors.iter().any(|error| {
@@ -529,22 +576,25 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
 
 #[test]
 fn absolute_source_and_supply_axes_cannot_own_the_same_source() {
-    let mut state = RunSetState::reference_only();
+    let mut state = RunSetState::pvt_fixture_off();
     let supply = state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .expect("supply template");
     supply.enabled = true;
-    supply.source = "netlist-source:VDD".to_owned();
+    supply.target = AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
 
     let mut source = RunSetDimension::new(
         "dimension-source-vdd",
         RunSetDimensionKind::Source,
         &["0.8", "1.2"],
-        2,
     );
-    source.source = "netlist-source:vdd".to_owned();
+    source.target = AxisTarget::Source {
+        name: Some("vdd".to_owned()),
+    };
     state.dimensions.push(source);
 
     let validation = validate(&state, 1);
@@ -578,7 +628,7 @@ fn every_declared_axis_reaches_the_corner_configuration_it_binds() {
 
 #[test]
 fn an_undeclared_axis_resolves_to_the_plan_reference_rather_than_a_constant() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     enable(&mut state, RunSetDimensionKind::ProcessSection, false);
     enable(&mut state, RunSetDimensionKind::Supply, false);
     enable(&mut state, RunSetDimensionKind::Temperature, false);
@@ -606,7 +656,7 @@ fn an_undeclared_axis_resolves_to_the_plan_reference_rather_than_a_constant() {
 #[test]
 fn a_run_set_that_does_not_validate_is_never_turned_into_a_configuration() {
     let mut state = bound_default();
-    set_values(&mut state, RunSetDimensionKind::Temperature, "hot");
+    hold_values(&mut state, RunSetDimensionKind::Temperature, &["hot"]);
 
     let error = state
         .to_corner_config(CornerBaseAnalysis::Transient, reference())
@@ -615,7 +665,7 @@ fn a_run_set_that_does_not_validate_is_never_turned_into_a_configuration() {
 }
 
 #[test]
-fn storage_budgets_round_trip_through_the_form_they_are_shown_in() {
+fn byte_counts_round_trip_through_the_form_they_are_shown_in() {
     for bytes in [
         0u64,
         512,
@@ -664,7 +714,6 @@ fn exclude(state: &mut RunSetState, key: &str) {
         RunSetAction::ExcludePoint {
             key: key.to_owned(),
         },
-        1,
     );
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 }
@@ -679,8 +728,8 @@ fn excluding_one_point_shortens_the_space_by_exactly_that_point() {
 
     assert_eq!(
         state.composition.mode,
-        RunSetCompositionMode::Filtered,
-        "excluding a point is what makes the composition a filtered one"
+        RunSetCompositionMode::Cartesian,
+        "switching a point off leaves the axes combining as they did"
     );
     let validation = validate(&state, 1);
     assert!(validation.is_ready(), "{:?}", validation.errors);
@@ -700,9 +749,8 @@ fn excluding_one_point_shortens_the_space_by_exactly_that_point() {
         "the axes are untouched: exclusion removes a point, not a value"
     );
 
-    // Putting it back is the same transaction in reverse, and leaves no
-    // filtered composition that filters nothing.
-    let transaction = dispatch(&mut state, RunSetAction::IncludePoint { key }, 1);
+    // Putting it back is the same transaction in reverse.
+    let transaction = dispatch(&mut state, RunSetAction::IncludePoint { key });
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
     assert_eq!(state.composition.mode, RunSetCompositionMode::Cartesian);
     assert_eq!(validate(&state, 1).forecast.point_count, 27);
@@ -710,7 +758,7 @@ fn excluding_one_point_shortens_the_space_by_exactly_that_point() {
 
 #[test]
 fn a_point_identity_survives_reordering_the_dimensions_that_built_it() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     let key = key_of(&state, 7);
     exclude(&mut state, &key);
 
@@ -720,11 +768,7 @@ fn a_point_identity_survives_reordering_the_dimensions_that_built_it() {
         .expect("the default run set declares axes")
         .id
         .clone();
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::MoveDimension { id, later: true },
-        1,
-    );
+    let transaction = dispatch(&mut state, RunSetAction::MoveDimension { id, later: true });
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 
     let validation = validate(&state, 1);
@@ -780,7 +824,7 @@ fn an_exclusion_the_space_outgrew_is_reported_by_identity_and_never_dropped() {
 
 #[test]
 fn a_run_set_with_every_point_excluded_is_refused() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT");
     set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
     set_values(&mut state, RunSetDimensionKind::Temperature, "25");
@@ -806,36 +850,13 @@ fn a_run_set_with_every_point_excluded_is_refused() {
 }
 
 #[test]
-fn excluding_from_a_zipped_composition_is_refused_rather_than_reinterpreted() {
-    let mut state = RunSetState::default();
-    let key = key_of(&state, 4);
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetComposition(RunSetComposition {
-            mode: RunSetCompositionMode::Zipped,
-            ..RunSetComposition::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
-
-    let transaction = dispatch(&mut state, RunSetAction::ExcludePoint { key }, 1);
-    assert!(!transaction.was_adopted());
-    assert_eq!(transaction.receipt.error_ids, ["RUNSET-EXCLUSION-MODE"]);
-    assert_eq!(state.composition.mode, RunSetCompositionMode::Zipped);
-    assert!(state.composition.excluded_points.is_empty());
-    assert_eq!(state.receipts.len(), 2, "a blocked command still records");
-}
-
-#[test]
 fn an_exclusion_naming_no_point_is_refused_at_the_transaction() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     let transaction = dispatch(
         &mut state,
         RunSetAction::ExcludePoint {
             key: "dimension-process-value-009".to_owned(),
         },
-        1,
     );
 
     assert!(!transaction.was_adopted());
@@ -845,7 +866,7 @@ fn an_exclusion_naming_no_point_is_refused_at_the_transaction() {
 
 #[test]
 fn a_restored_snapshot_includes_an_excluded_point_and_the_composition_it_changed() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     let untouched = state.snapshot();
     let key = key_of(&state, 3);
     exclude(&mut state, &key);
@@ -857,7 +878,7 @@ fn a_restored_snapshot_includes_an_excluded_point_and_the_composition_it_changed
     assert_eq!(validate(&state, 1).forecast.point_count, 27);
 
     state.restore_snapshot(excluded);
-    assert_eq!(state.composition.mode, RunSetCompositionMode::Filtered);
+    assert_eq!(state.composition.excluded_points.len(), 1);
     assert_eq!(validate(&state, 1).forecast.point_count, 26);
 }
 
@@ -887,7 +908,7 @@ fn a_filtered_space_narrows_its_axes_to_the_values_its_points_still_use() {
 
 #[test]
 fn a_point_label_states_every_coordinate_with_its_unit() {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT");
     set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
     let points = resolve(&state).expect("the default space resolves");
@@ -898,10 +919,15 @@ fn a_point_label_states_every_coordinate_with_its_unit() {
 
 #[test]
 fn plan_validation_accepts_spec_driven_analysis_across_active_pvt_axes() {
-    let mut state = RunSetState::reference_only();
+    let mut state = RunSetState::pvt_fixture_off();
     enable(&mut state, RunSetDimensionKind::Temperature, true);
 
-    let validation = validate_for_plan(&state, &[AnalysisKind::SParameter], Some(3));
+    let validation = validate_for_plan(
+        &state,
+        &[AnalysisKind::SParameter],
+        Some(3),
+        &RunSetTargets::unchecked(),
+    );
 
     assert!(validation.is_ready(), "{:?}", validation.errors);
     assert_eq!(validation.forecast.task_count, 3);
@@ -909,93 +935,49 @@ fn plan_validation_accepts_spec_driven_analysis_across_active_pvt_axes() {
 
 #[test]
 fn plan_validation_accepts_monte_carlo_across_active_pvt_axes() {
-    let mut state = RunSetState::reference_only();
+    let mut state = RunSetState::pvt_fixture_off();
     enable(&mut state, RunSetDimensionKind::Temperature, true);
 
-    let validation = validate_for_plan(&state, &[AnalysisKind::MonteCarlo], Some(3));
+    let validation = validate_for_plan(
+        &state,
+        &[AnalysisKind::MonteCarlo],
+        Some(3),
+        &RunSetTargets::unchecked(),
+    );
 
     assert!(validation.is_ready(), "{:?}", validation.errors);
     assert_eq!(validation.forecast.task_count, 3);
 }
 
 #[test]
-fn plan_preview_accepts_periodic_analysis_composition() {
+fn plan_validation_accepts_periodic_analysis_composition() {
     let mut state = bound_default();
     enable(&mut state, RunSetDimensionKind::ProcessSection, false);
     enable(&mut state, RunSetDimensionKind::Temperature, false);
 
-    let transaction = dispatch_for_plan(
-        &mut state,
-        RunSetAction::Preview,
+    let validation = validate_for_plan(
+        &state,
         &[AnalysisKind::Pss],
         Some(3),
-        None,
+        &RunSetTargets::unchecked(),
     );
 
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
-    assert_eq!(state.preview.expect("preview").task_count, 3);
+    assert!(validation.is_ready(), "{:?}", validation.errors);
+    assert_eq!(validation.forecast.task_count, 3);
 }
 
+/// The declared dimension order is the order the points run in: the first
+/// enabled dimension is the outermost loop. Moving one therefore reorders the
+/// run.
 #[test]
-fn nested_composition_enforces_its_declared_hierarchy_depth() {
-    let mut state = bound_default();
-    state.composition.mode = RunSetCompositionMode::Nested;
-    state.composition.maximum_depth = 2;
-
-    let validation = validate(&state, 1);
-    assert!(!validation.is_ready());
-    assert!(validation.errors.iter().any(|error| {
-        error.id == "RUNSET-NESTED-DEPTH" && error.message.contains("3 enabled dimensions")
-    }));
-
-    state.composition.maximum_depth = 3;
-    assert!(validate(&state, 1).is_ready());
-}
-
-/// Nested composition promises the Cartesian leaves in the declared nesting
-/// order. Both halves of that sentence are pinned here, because the mode shares
-/// the Cartesian expansion arm and a copy change is the only thing that could
-/// make the promise drift from the code.
-#[test]
-fn nested_composition_expands_to_exactly_the_cartesian_points() {
-    let mut state = bound_default();
-    enable(&mut state, RunSetDimensionKind::ProcessSection, true);
-    enable(&mut state, RunSetDimensionKind::Supply, true);
-    enable(&mut state, RunSetDimensionKind::Temperature, true);
-
-    state.composition.mode = RunSetCompositionMode::Cartesian;
-    let cartesian: Vec<String> = resolve(&state)
-        .expect("the cartesian space expands exactly")
-        .iter()
-        .map(RunSetPoint::label)
-        .collect();
-
-    state.composition.mode = RunSetCompositionMode::Nested;
-    let nested: Vec<String> = resolve(&state)
-        .expect("the nested space expands exactly")
-        .iter()
-        .map(RunSetPoint::label)
-        .collect();
-
-    assert_eq!(
-        nested, cartesian,
-        "nesting declares an order over the cross product, not a different set of points"
-    );
-    assert_eq!(nested.len(), 27, "3 sections x 3 supplies x 3 temperatures");
-}
-
-/// The declared dimension order *is* the nesting declaration: the first enabled
-/// dimension is the outermost loop. Moving one therefore reorders the run.
-#[test]
-fn the_declared_dimension_order_is_the_nesting_order() {
+fn the_declared_dimension_order_is_the_point_order() {
     let mut state = bound_default();
     enable(&mut state, RunSetDimensionKind::ProcessSection, true);
     enable(&mut state, RunSetDimensionKind::Temperature, true);
     enable(&mut state, RunSetDimensionKind::Supply, false);
-    state.composition.mode = RunSetCompositionMode::Nested;
 
     let process_outermost: Vec<String> = resolve(&state)
-        .expect("the nested space expands exactly")
+        .expect("the space expands exactly")
         .iter()
         .map(RunSetPoint::label)
         .collect();
@@ -1016,13 +998,13 @@ fn the_declared_dimension_order_is_the_nesting_order() {
     let temperature = state
         .dimensions
         .iter()
-        .position(|dimension| dimension.kind == RunSetDimensionKind::Temperature)
+        .position(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
         .expect("the default run set declares a temperature axis");
     let moved = state.dimensions.remove(temperature);
     state.dimensions.insert(0, moved);
 
     let temperature_outermost: Vec<String> = resolve(&state)
-        .expect("the reordered nested space expands exactly")
+        .expect("the reordered space expands exactly")
         .iter()
         .map(RunSetPoint::label)
         .collect();
@@ -1038,7 +1020,7 @@ fn the_declared_dimension_order_is_the_nesting_order() {
     assert_eq!(
         temperature_outermost.len(),
         process_outermost.len(),
-        "reordering the nesting cannot change how many points run"
+        "reordering the axes cannot change how many points run"
     );
 }
 
@@ -1149,5 +1131,454 @@ fn a_named_selection_resolves_to_exactly_those_points_in_declared_order() {
         resolved,
         vec![keys[0].clone(), keys[1].clone()],
         "the declared order wins over the order the selection was written in"
+    );
+}
+
+/// The test's variables, as the page and the run's check hand them over.
+fn plan_targets(variables: &[&str]) -> RunSetTargets {
+    RunSetTargets {
+        variables: Some(variables.iter().map(|name| (*name).to_owned()).collect()),
+        ..RunSetTargets::unchecked()
+    }
+}
+
+/// A new variable axis, with the identity it was given.
+fn add_variable_axis(state: &mut RunSetState) -> String {
+    let added = dispatch(
+        state,
+        RunSetAction::AddDimension(RunSetDimensionKind::Parameter),
+    );
+    assert!(added.was_adopted(), "{:?}", added.receipt);
+    state
+        .dimensions
+        .last()
+        .expect("the axis is appended")
+        .id
+        .clone()
+}
+
+fn bind(
+    state: &mut RunSetState,
+    id: &str,
+    text: &str,
+    targets: &RunSetTargets,
+) -> RunSetTransaction {
+    dispatch_for_plan(
+        state,
+        RunSetAction::SetTarget {
+            id: id.to_owned(),
+            text: text.to_owned(),
+        },
+        targets,
+    )
+}
+
+#[test]
+fn an_axis_cannot_be_bound_to_a_variable_the_test_lacks() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    let targets = plan_targets(&["RLOAD"]);
+
+    let refused = bind(&mut state, &id, "CLOAD", &targets);
+    assert!(!refused.was_adopted());
+    let reason = refused.refusal.expect("a refusal says why").message;
+    assert!(
+        reason.contains("CLOAD") && reason.contains("Design parameter"),
+        "{reason}"
+    );
+    assert_eq!(
+        state.dimension(&id).expect("the axis").target,
+        AxisTarget::Variable { name: None }
+    );
+
+    // A name the test holds binds, spelled as the test spells it.
+    let bound = bind(&mut state, &id, "rload", &targets);
+    assert!(bound.was_adopted(), "{:?}", bound.refusal);
+    assert_eq!(
+        state.dimension(&id).expect("the axis").target,
+        variable("RLOAD")
+    );
+}
+
+#[test]
+fn removing_a_bound_variable_makes_the_check_name_the_axis() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    assert!(bind(&mut state, &id, "RLOAD", &plan_targets(&["RLOAD"])).was_adopted());
+    let check = |variables: &[&str]| {
+        validate_for_plan(
+            &state,
+            &[AnalysisKind::OperatingPoint],
+            Some(1),
+            &plan_targets(variables),
+        )
+    };
+    assert!(
+        check(&["RLOAD"]).is_ready(),
+        "{:?}",
+        check(&["RLOAD"]).errors
+    );
+
+    let validation = check(&[]);
+    let error = validation
+        .errors
+        .iter()
+        .find(|error| error.id == "RUNSET-TARGET")
+        .expect("the missing variable is refused");
+    assert_eq!(error.dimension_id.as_deref(), Some(id.as_str()));
+    assert!(
+        error.message.starts_with("Design parameter: ") && error.message.contains("RLOAD"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_new_variable_axis_names_nothing_until_a_variable_is_named() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    let validation = validate(&state, 1);
+    assert!(
+        validation.errors.iter().any(|error| {
+            error.id == "RUNSET-TARGET" && error.dimension_id.as_deref() == Some(id.as_str())
+        }),
+        "{:?}",
+        validation.errors
+    );
+}
+
+fn write_values(state: &mut RunSetState, id: &str, text: &str) -> RunSetTransaction {
+    dispatch(
+        state,
+        RunSetAction::SetValues {
+            id: id.to_owned(),
+            text: text.to_owned(),
+        },
+    )
+}
+
+fn axis<'a>(state: &'a RunSetState, id: &str) -> &'a RunSetDimension {
+    state
+        .dimensions
+        .iter()
+        .find(|dimension| dimension.id == id)
+        .expect("the axis is declared")
+}
+
+fn close(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() <= expected.abs() * 1e-12
+}
+
+#[test]
+fn five_points_a_decade_from_1p_to_100p_is_eleven_points_kept_as_written() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    let written = write_values(&mut state, &id, "1p:100p:5/dec");
+    assert!(written.was_adopted(), "{:?}", written.refusal);
+
+    let axis = axis(&state, &id);
+    let points = axis.canonical_values();
+    assert_eq!(points.len(), 11, "{points:?}");
+    assert_eq!(points[0], 1e-12);
+    assert_eq!(points[10], 100e-12);
+    assert!(close(points[5], 10e-12), "{points:?}");
+    let ratio = 10f64.powf(0.2);
+    assert!(
+        points
+            .windows(2)
+            .all(|pair| (pair[1] / pair[0] - ratio).abs() < 1e-9),
+        "{points:?}"
+    );
+    assert_eq!(
+        axis.values_text(),
+        "1p:100p:5/dec",
+        "the range is kept as it was written"
+    );
+}
+
+#[test]
+fn a_step_or_a_count_spreads_points_from_start_to_stop() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "0.9:1.1:0.1").was_adopted());
+    assert_eq!(axis(&state, &id).canonical_values(), [0.9, 1.0, 1.1]);
+    assert_eq!(axis(&state, &id).values_text(), "0.9:1.1:0.1");
+
+    assert!(write_values(&mut state, &id, "1:10:n=5").was_adopted());
+    assert_eq!(
+        axis(&state, &id).canonical_values(),
+        [1.0, 3.25, 5.5, 7.75, 10.0]
+    );
+    assert_eq!(axis(&state, &id).values_text(), "1:10:n=5");
+}
+
+#[test]
+fn the_run_set_reads_a_number_written_with_its_unit_as_a_variable_does() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    let written = write_values(&mut state, &id, "1kohm, 2.2 kohm");
+    assert!(written.was_adopted(), "{:?}", written.refusal);
+    let points = axis(&state, &id).canonical_values();
+    assert_eq!(points.len(), 2, "{points:?}");
+    assert!(
+        close(points[0], 1e3) && close(points[1], 2.2e3),
+        "{points:?}"
+    );
+
+    let temperature = temperature_axis(&mut state);
+    assert!(write_values(&mut state, &temperature, "-40, 27 \u{b0}C, 125C").was_adopted());
+    assert_eq!(
+        axis(&state, &temperature).canonical_values(),
+        [-40.0, 27.0, 125.0]
+    );
+}
+
+#[test]
+fn values_that_do_not_read_are_refused_saying_how_to_write_them() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "1k\n2k").was_adopted());
+    for (text, names_the_syntax) in [
+        ("1k\nwarm", false),
+        ("1:2", true),
+        ("1p:100p:0/dec", true),
+        ("1:10:0", false),
+        ("0:1:-0.5", false),
+        ("0:1p:1/dec", false),
+    ] {
+        let refused = write_values(&mut state, &id, text);
+        assert!(!refused.was_adopted(), "{text}");
+        let reason = &refused
+            .refusal
+            .as_ref()
+            .expect("a refusal says why")
+            .message;
+        assert_eq!(
+            reason.contains(VALUES_SYNTAX),
+            names_the_syntax,
+            "{text}: {reason}"
+        );
+    }
+    assert_eq!(
+        axis(&state, &id).values_text(),
+        "1k\n2k",
+        "a refused edit keeps the values held"
+    );
+
+    let temperature = temperature_axis(&mut state);
+    let refused = write_values(&mut state, &temperature, "300 K");
+    let reason = &refused
+        .refusal
+        .as_ref()
+        .expect("a refusal says why")
+        .message;
+    assert!(reason.contains("26.85"), "{reason}");
+}
+
+/// A stored axis keeps its values as they were written, and reads back the
+/// same points.
+#[test]
+fn an_axis_is_stored_as_its_values_were_written() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "1p:100p:5/dec").was_adopted());
+
+    let stored = serde_json::to_value(&state).expect("the run set serializes");
+    let axis_json = stored["dimensions"]
+        .as_array()
+        .expect("the axes are a list")
+        .iter()
+        .find(|axis| axis["id"] == id.as_str())
+        .expect("the axis is stored");
+    assert_eq!(axis_json["values"]["form"], "range", "{axis_json}");
+    assert_eq!(axis_json["values"]["start"], "1p", "{axis_json}");
+    assert_eq!(axis_json["values"]["spacing"]["points"], 5, "{axis_json}");
+    let restored: RunSetState = serde_json::from_value(stored).expect("the run set reads back");
+    assert_eq!(restored.dimensions, state.dimensions);
+}
+
+/// The run set's temperature axis, added when it declares none.
+fn temperature_axis(state: &mut RunSetState) -> String {
+    if let Some(held) = state
+        .dimensions
+        .iter()
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
+    {
+        return held.id.clone();
+    }
+    let added = dispatch(
+        state,
+        RunSetAction::AddDimension(RunSetDimensionKind::Temperature),
+    );
+    assert!(added.was_adopted(), "{:?}", added.receipt);
+    state
+        .dimensions
+        .last()
+        .expect("the axis is appended")
+        .id
+        .clone()
+}
+
+/// A point switched off stays off whichever way the axes combine: changing
+/// the mode keeps it out of the run, and a paired space takes a switch on
+/// any of its points but refuses a combination it does not hold.
+#[test]
+fn a_switched_off_point_stays_off_in_either_mode() {
+    let mut state = RunSetState::pvt_fixture_off();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "1, 2, 3").was_adopted());
+    let temperature = temperature_axis(&mut state);
+    assert!(write_values(&mut state, &temperature, "-40, 27, 125").was_adopted());
+    for axis in [&id, &temperature] {
+        let enabled = dispatch(
+            &mut state,
+            RunSetAction::SetEnabled {
+                id: axis.clone(),
+                enabled: true,
+            },
+        );
+        assert!(enabled.was_adopted(), "{:?}", enabled.receipt);
+    }
+    let paired = |state: &mut RunSetState| {
+        let composition = state.composition.with_mode(RunSetCompositionMode::Zipped);
+        assert!(dispatch(state, RunSetAction::SetComposition(composition)).was_adopted());
+    };
+    let every = |state: &mut RunSetState| {
+        let composition = state
+            .composition
+            .with_mode(RunSetCompositionMode::Cartesian);
+        assert!(dispatch(state, RunSetAction::SetComposition(composition)).was_adopted());
+    };
+
+    // The middle pairing, 2 at 27 degrees, is a point of both spaces.
+    let middle = key_of(&state, 4);
+    exclude(&mut state, &middle);
+    assert_eq!(resolve(&state).expect("resolves").len(), 8);
+    paired(&mut state);
+    assert_eq!(
+        resolve(&state).expect("resolves").len(),
+        2,
+        "the paired space leaves the switched-off pairing out too"
+    );
+    every(&mut state);
+    assert_eq!(resolve(&state).expect("resolves").len(), 8);
+
+    // In the paired space, 3 at -40 degrees is no point at all.
+    paired(&mut state);
+    let unpaired = key_of_cartesian(&state, 2);
+    let refused = dispatch(&mut state, RunSetAction::ExcludePoint { key: unpaired });
+    assert!(!refused.was_adopted());
+    let first = key_of(&state, 0);
+    exclude(&mut state, &first);
+    assert_eq!(resolve(&state).expect("resolves").len(), 1);
+}
+
+/// The key of the point at `index` of the every-combination space over the
+/// same axes, whatever mode the run set is in.
+fn key_of_cartesian(state: &RunSetState, index: usize) -> String {
+    let mut every = state.clone();
+    every.composition = RunSetComposition::default();
+    key_of(&every, index)
+}
+
+/// A new plan declares no axes: it runs its reference point until an axis is
+/// added, rather than starting from sample process, supply, temperature and
+/// load axes.
+#[test]
+fn a_new_plan_declares_no_axes_and_runs_its_reference_point() {
+    for state in [
+        RunSetState::default(),
+        crate::setup_state::SimulationSetup::new().run_set.clone(),
+    ] {
+        assert!(state.dimensions.is_empty(), "{:?}", state.dimensions);
+        assert_eq!(resolve(&state).expect("resolves").len(), 1);
+    }
+}
+
+/// The log says what a command did in the page's own words, never the
+/// command's name.
+#[test]
+fn a_command_reads_in_the_log_as_what_it_did() {
+    let before = RunSetState::pvt_fixture();
+    let temperature = before
+        .enabled_dimension_of(RunSetDimensionKind::Temperature)
+        .expect("the fixture declares a temperature axis")
+        .id
+        .clone();
+    let line = |action: RunSetAction| {
+        let mut after = before.clone();
+        assert!(dispatch(&mut after, action.clone()).was_adopted());
+        action.describe(&before, &after)
+    };
+
+    assert_eq!(
+        line(RunSetAction::SetValues {
+            id: temperature.clone(),
+            text: "-40\n27\n125".to_owned(),
+        }),
+        "Temperature: -40, 27, 125"
+    );
+    assert_eq!(
+        line(RunSetAction::SetEnabled {
+            id: temperature.clone(),
+            enabled: false,
+        }),
+        "Axis Temperature switched off"
+    );
+    assert_eq!(
+        line(RunSetAction::RemoveDimension {
+            id: temperature.clone(),
+        }),
+        "Removed axis Temperature"
+    );
+    assert_eq!(
+        line(RunSetAction::SetComposition(
+            RunSetComposition::default().with_mode(RunSetCompositionMode::Zipped)
+        )),
+        "Axes paired value by value"
+    );
+}
+
+/// A log line is always one the plan keeps: a list too long for its line is
+/// counted from its first value to its last, and a name too long for it
+/// leaves the line unnamed rather than losing the edit.
+#[test]
+fn a_command_too_long_for_the_log_is_counted_or_left_unnamed() {
+    let before = RunSetState::pvt_fixture();
+    let temperature = before
+        .enabled_dimension_of(RunSetDimensionKind::Temperature)
+        .expect("the fixture declares a temperature axis")
+        .id
+        .clone();
+    let line = |action: RunSetAction| {
+        let mut after = before.clone();
+        assert!(dispatch(&mut after, action.clone()).was_adopted());
+        action.describe(&before, &after)
+    };
+
+    let many = (0..200)
+        .map(|degree| degree.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        line(RunSetAction::SetValues {
+            id: temperature.clone(),
+            text: many.join("\n"),
+        }),
+        "Temperature: 200 values, 0 to 199"
+    );
+    let few = (0..20).map(|degree| degree.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        line(RunSetAction::SetValues {
+            id: temperature.clone(),
+            text: few.join("\n"),
+        }),
+        format!("Temperature: {}", few.join(", "))
+    );
+    assert_eq!(
+        line(RunSetAction::Rename {
+            id: temperature,
+            name: "T".repeat(600),
+        }),
+        "Renamed an axis"
     );
 }

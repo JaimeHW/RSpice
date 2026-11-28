@@ -57,7 +57,7 @@ fn divider(
 ) -> RunTestHost {
     let mut state = RunTestHost::default();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     place(&mut state, ComponentType::VoltageSource, "1", &["in", "0"]);
     place(&mut state, ComponentType::Resistor, top, &["in", "out"]);
     place(&mut state, bottom.0, bottom.1, &["out", "0"]);

@@ -276,7 +276,7 @@ fn a_copied_row_carries_its_waiver() {
 fn runnable_colliding_app() -> crate::workbench::RSpiceApp {
     let mut app = crate::workbench::RSpiceApp::test_instance();
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-        if dimension.kind
+        if dimension.kind()
             == rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection
         {
             dimension.enabled = false;

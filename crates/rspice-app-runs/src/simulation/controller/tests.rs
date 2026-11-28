@@ -46,7 +46,6 @@ fn save_all_retains_engine_results_while_explicit_empty_retains_none() {
         "V(out)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
         crate::state::SavedOutputPolicy::SelectedAndFinalPoints,
-        crate::state::SavedOutputPrecision::FullSourcePrecision,
         crate::state::SavedOutputStreaming::StoreOnly,
     )
     .expect("selected display output");
@@ -298,7 +297,7 @@ fn plan_owned_runtime_retention_enforces_authenticated_storage_ceiling() {
     let required = analysis.retained_storage_bytes();
     let mut controller = SimulationController::new();
     controller.current_save_policy = crate::simulation::execution::SavePolicy::PlanOwned {
-        output_selection_mode: crate::state::OutputSelectionMode::Automatic,
+        output_selection_mode: crate::state::OutputSelectionMode::SaveAll,
         retained_dataset_limit: 10,
         maximum_storage_bytes: required - 1,
         live_streaming_enabled: false,
@@ -342,7 +341,7 @@ fn provisional_live_result_obeys_the_authenticated_storage_ceiling() {
         .with_provenance(synthetic_result_provenance());
     let mut controller = SimulationController::new();
     controller.current_save_policy = crate::simulation::execution::SavePolicy::PlanOwned {
-        output_selection_mode: crate::state::OutputSelectionMode::Automatic,
+        output_selection_mode: crate::state::OutputSelectionMode::SaveAll,
         retained_dataset_limit: 10,
         maximum_storage_bytes: partial.retained_storage_bytes() - 1,
         live_streaming_enabled: true,
@@ -973,7 +972,7 @@ fn failed_prerequisite_skips_dependent_prepared_task_with_exact_provenance() {
 
     let mut state = super::prepared_run::fixtures::runnable_state();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
     for id in plan
         .instances()

@@ -47,7 +47,7 @@ pub struct StoredSimulationPlan {
 }
 
 fn legacy_inactive_run_set() -> RunSetState {
-    RunSetState::reference_only()
+    RunSetState::default()
 }
 
 impl StoredSimulationPlan {

@@ -84,6 +84,38 @@ pub fn number_written_with_unit(text: &str, quantity: DesignVariableQuantity) ->
         .then(|| format!("{number}{word}"))
 }
 
+/// The quantity whose unit `text` is written in, when it is one number
+/// written with a unit (`1kohm`, `1.8 V`, `100nF`), or `None` for a number
+/// written without one. Units are read as [`number_written_with_unit`] reads
+/// them: a one-letter unit only as SI spells it, so `1a` is SPICE's atto and
+/// not an ampere.
+#[must_use]
+pub fn quantity_written(text: &str) -> Option<DesignVariableQuantity> {
+    let text = text.trim();
+    DesignVariableQuantity::ALL.into_iter().find(|quantity| {
+        quantity.units().iter().any(|unit| {
+            strip_unit(text, unit)
+                .and_then(|scaled| split_number(scaled.trim_end()))
+                .is_some()
+        })
+    })
+}
+
+impl DesignVariableQuantity {
+    /// The quantity as a sentence names it: "a resistance".
+    #[must_use]
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Resistance => "a resistance",
+            Self::Capacitance => "a capacitance",
+            Self::Voltage => "a voltage",
+            Self::Current => "a current",
+            Self::Temperature => "a temperature",
+            Self::Dimensionless => "a number",
+        }
+    }
+}
+
 /// Why `text` cannot be the value of a variable labelled `quantity`, or
 /// `None` when it can.
 ///
@@ -119,6 +151,41 @@ pub fn unit_refusal(text: &str, quantity: DesignVariableQuantity) -> Option<Stri
     Some(format!(
         "Temperatures are in \u{b0}C ({digits} K is {celsius} \u{b0}C)"
     ))
+}
+
+/// Why a value does not read as one number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NumberRefusal {
+    /// It is written in a unit its quantity refuses; the reason says what it
+    /// is in the quantity's own unit.
+    Unit(String),
+    /// It names a variable, so it is a number only once the plan resolves it.
+    NamesVariable,
+    /// The engine cannot read it; the reason says why.
+    Unreadable(String),
+}
+
+/// `text` as the one number it writes for a value of `quantity`, read as the
+/// engine reads a variable's value: a number with or without its unit, with
+/// SPICE's scale factors, or an expression of numbers. Every number a test
+/// holds, a variable's value or a run-set axis's, is read here, so `1kohm`
+/// is one thousand on every page.
+pub fn read_number(text: &str, quantity: DesignVariableQuantity) -> Result<f64, NumberRefusal> {
+    use rspice_core::netlist::expr::{ExprError, ParamContext, evaluate, parse_expression};
+
+    if let Some(reason) = unit_refusal(text, quantity) {
+        return Err(NumberRefusal::Unit(reason));
+    }
+    let expression = parse_expression(&crate::design_variable::deck_text(text, quantity))
+        .map_err(|error| NumberRefusal::Unreadable(error.to_string()))?;
+    match evaluate(&expression, &ParamContext::new()) {
+        Ok(value) if value.is_finite() => Ok(value),
+        Ok(_) => Err(NumberRefusal::Unreadable(
+            "it is not a finite number".to_owned(),
+        )),
+        Err(ExprError::UndefinedParam(_)) => Err(NumberRefusal::NamesVariable),
+        Err(error) => Err(NumberRefusal::Unreadable(error.to_string())),
+    }
 }
 
 /// `text` without `unit` at its end, or `None` when it does not end in it.

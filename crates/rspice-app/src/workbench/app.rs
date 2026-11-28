@@ -233,9 +233,16 @@ impl RSpiceApp {
         self.reset_code_after_project_change();
     }
 
+    /// A new session's application, with the PVT axes run-set tests edit
+    /// declared and switched off. (A new plan declares no axes.)
     #[cfg(test)]
     pub(crate) fn test_instance() -> Self {
-        let state = AppState::default();
+        let mut state = AppState::default();
+        state.model.sim_setup.run_set =
+            rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
+        // The axes are where the session starts, not an edit to it: New
+        // project, Close project and Exit still have nothing of it to save.
+        rspice_app_services::workbench::lifecycle::project_lifecycle::mark_pristine(&mut state);
         let project_id = state.model.workspace.content.project.id();
         Self {
             state,

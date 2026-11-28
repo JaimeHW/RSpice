@@ -6,10 +6,10 @@
 //! keeps the invalid input visible: nothing is silently corrected, and no task
 //! matrix is created.
 
-use super::validate::{RunSetError, RunSetValidation};
+use super::validate::RunSetError;
 use super::{
-    InvalidValuePolicy, RunSetComposition, RunSetCompositionMode, RunSetDimension,
-    RunSetDimensionKind, RunSetState,
+    RunSetComposition, RunSetCompositionMode, RunSetDimension, RunSetDimensionKind, RunSetState,
+    RunSetTargets,
 };
 
 /// A command against a run set.
@@ -22,13 +22,9 @@ pub enum RunSetAction {
     Rename { id: String, name: String },
     /// Replace a dimension's values from one authored line per value.
     SetValues { id: String, text: String },
-    /// Change where a dimension's values are authored.
-    SetSource { id: String, source: String },
-    /// Change what an unparseable value does.
-    SetInvalidValuePolicy {
-        id: String,
-        policy: InvalidValuePolicy,
-    },
+    /// Bind a dimension to what `text` names: a variable, a source, or the
+    /// supply sources, as the dimension's kind takes.
+    SetTarget { id: String, text: String },
     /// Enable or disable a dimension.
     SetEnabled { id: String, enabled: bool },
     /// Remove a dimension.
@@ -41,10 +37,6 @@ pub enum RunSetAction {
     ExcludePoint { key: String },
     /// Restore one excluded point.
     IncludePoint { key: String },
-    /// Replace the execution budgets.
-    SetBudgets(super::RunSetBudgets),
-    /// Validate and freeze the forecast. Creates no numerical result.
-    Preview,
 }
 
 impl RunSetAction {
@@ -55,16 +47,114 @@ impl RunSetAction {
             Self::AddDimension(_) => "add-dimension",
             Self::Rename { .. } => "rename-dimension",
             Self::SetValues { .. } => "set-dimension-values",
-            Self::SetSource { .. } => "set-dimension-source",
-            Self::SetInvalidValuePolicy { .. } => "set-invalid-value-policy",
+            Self::SetTarget { .. } => "set-dimension-target",
             Self::SetEnabled { .. } => "set-dimension-enabled",
             Self::RemoveDimension { .. } => "remove-dimension",
             Self::MoveDimension { .. } => "move-dimension",
             Self::SetComposition(_) => "set-composition",
             Self::ExcludePoint { .. } => "exclude-point",
             Self::IncludePoint { .. } => "include-point",
-            Self::SetBudgets(_) => "set-budgets",
-            Self::Preview => "preview",
+        }
+    }
+
+    /// The command as the session's log says it, in the words of the page:
+    /// "Temperature: -40, 27, 125". Read against the run set `before` the
+    /// command and `after` it, so an axis it removes is still named.
+    ///
+    /// The line is always one the plan keeps: a list of values too long for
+    /// it is counted, from its first value to its last, and a name too long
+    /// for it leaves the line unnamed.
+    #[must_use]
+    pub fn describe(&self, before: &RunSetState, after: &RunSetState) -> String {
+        [true, false]
+            .into_iter()
+            .map(|listed| self.line(before, after, listed))
+            .find(|line| fits(line))
+            .unwrap_or_else(|| self.unnamed())
+    }
+
+    /// [`Self::describe`]'s line, with an axis's values each `listed` or
+    /// counted.
+    fn line(&self, before: &RunSetState, after: &RunSetState, listed: bool) -> String {
+        let named = |state: &RunSetState, id: &str| {
+            state
+                .dimensions
+                .iter()
+                .find(|dimension| dimension.id == id)
+                .map_or_else(|| id.to_owned(), |dimension| dimension.name.clone())
+        };
+        match self {
+            Self::AddDimension(_) => {
+                let added = after
+                    .dimensions
+                    .iter()
+                    .find(|dimension| before.dimensions.iter().all(|old| old.id != dimension.id))
+                    .map_or_else(String::new, |dimension| dimension.name.clone());
+                format!("Added axis {added}")
+            }
+            Self::Rename { id, name } => format!("Renamed axis {} to {name}", named(before, id)),
+            Self::SetValues { id, .. } => {
+                let values = after
+                    .dimensions
+                    .iter()
+                    .find(|dimension| dimension.id == *id)
+                    .map(|dimension| values_line(dimension, listed))
+                    .unwrap_or_default();
+                format!("{}: {values}", named(after, id))
+            }
+            Self::SetTarget { id, .. } => {
+                let target = after
+                    .dimensions
+                    .iter()
+                    .find(|dimension| dimension.id == *id)
+                    .map(|dimension| dimension.target.names_text())
+                    .unwrap_or_default();
+                format!("{} varies {target}", named(after, id))
+            }
+            Self::SetEnabled { id, enabled } => format!(
+                "Axis {} switched {}",
+                named(after, id),
+                if *enabled { "on" } else { "off" }
+            ),
+            Self::RemoveDimension { id } => format!("Removed axis {}", named(before, id)),
+            Self::MoveDimension { id, later } => format!(
+                "Moved axis {} {}",
+                named(after, id),
+                if *later { "later" } else { "earlier" }
+            ),
+            Self::SetComposition(composition) => match composition.mode {
+                RunSetCompositionMode::Cartesian => "Axes combined every way".to_owned(),
+                RunSetCompositionMode::Zipped => "Axes paired value by value".to_owned(),
+            },
+            Self::ExcludePoint { key } => {
+                format!("Point {} switched off", super::point_key_label(after, key))
+            }
+            Self::IncludePoint { key } => {
+                format!("Point {} switched on", super::point_key_label(after, key))
+            }
+        }
+    }
+
+    /// [`Self::describe`]'s line where the names it holds make it too long
+    /// for the plan to keep.
+    fn unnamed(&self) -> String {
+        let switched = |on: bool| if on { "on" } else { "off" };
+        match self {
+            Self::AddDimension(_) => "Added an axis".to_owned(),
+            Self::Rename { .. } => "Renamed an axis".to_owned(),
+            Self::SetValues { .. } => "Set an axis's values".to_owned(),
+            Self::SetTarget { .. } => "Changed what an axis varies".to_owned(),
+            Self::SetEnabled { enabled, .. } => format!("Switched an axis {}", switched(*enabled)),
+            Self::RemoveDimension { .. } => "Removed an axis".to_owned(),
+            Self::MoveDimension { later, .. } => {
+                format!("Moved an axis {}", if *later { "later" } else { "earlier" })
+            }
+            Self::SetComposition(composition) => match composition.mode {
+                RunSetCompositionMode::Cartesian => "Axes combined every way".to_owned(),
+                RunSetCompositionMode::Zipped => "Axes paired value by value".to_owned(),
+            },
+            Self::ExcludePoint { .. } => "Switched a point off".to_owned(),
+            Self::IncludePoint { .. } => "Switched a point on".to_owned(),
         }
     }
 
@@ -74,22 +164,37 @@ impl RunSetAction {
             Self::AddDimension(kind) => kind.as_str().to_owned(),
             Self::Rename { id, .. }
             | Self::SetValues { id, .. }
-            | Self::SetSource { id, .. }
-            | Self::SetInvalidValuePolicy { id, .. }
+            | Self::SetTarget { id, .. }
             | Self::SetEnabled { id, .. }
             | Self::RemoveDimension { id }
             | Self::MoveDimension { id, .. } => id.clone(),
             Self::ExcludePoint { key } | Self::IncludePoint { key } => key.clone(),
             Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
-            Self::SetBudgets(_) => "budgets".to_owned(),
-            Self::Preview => "run-set".to_owned(),
         }
     }
+}
 
-    /// Whether the command changes the declared space, and so must move the
-    /// revision and invalidate any frozen preview.
-    fn is_mutation(&self) -> bool {
-        !matches!(self, Self::Preview)
+/// The longest line the plan keeps as the description of a change to it.
+const PLAN_LINE_CHARACTERS: usize = 512;
+
+/// Whether the plan keeps `line` as a change's description: one line, no
+/// longer than it holds.
+fn fits(line: &str) -> bool {
+    line.chars().count() <= PLAN_LINE_CHARACTERS && !line.contains(['\r', '\n'])
+}
+
+/// An axis's values as one line of the log: each value as written where they
+/// are `listed`, and otherwise a list counted, from its first value to its
+/// last. A range reads as written either way.
+fn values_line(dimension: &RunSetDimension, listed: bool) -> String {
+    match dimension.written() {
+        super::WrittenValues::List { values } if !listed && !values.is_empty() => format!(
+            "{} values, {} to {}",
+            values.len(),
+            values[0],
+            values[values.len() - 1]
+        ),
+        _ => dimension.values_text().replace('\n', ", "),
     }
 }
 
@@ -99,8 +204,8 @@ use super::{RunSetReceipt, RunSetReceiptStatus};
 #[derive(Debug, Clone)]
 pub struct RunSetTransaction {
     pub receipt: RunSetReceipt,
-    /// Present for `Preview`, which is the only command that evaluates.
-    pub validation: Option<RunSetValidation>,
+    /// Why the command was refused, in the words the user needs to fix it.
+    pub refusal: Option<RunSetError>,
 }
 
 impl RunSetTransaction {
@@ -110,42 +215,20 @@ impl RunSetTransaction {
     }
 }
 
-/// Apply `action` to `state`.
+/// Apply `action` to `state`, where an axis may name any variable or source.
 ///
 /// A mutation is applied to a clone and adopted only if it succeeds, so a
 /// refused command cannot leave a half-applied edit behind.
-pub fn dispatch(
-    state: &mut RunSetState,
-    action: RunSetAction,
-    enabled_analysis_count: usize,
-) -> RunSetTransaction {
-    dispatch_with_validation(state, action, |next| {
-        super::validate(next, enabled_analysis_count)
-    })
+pub fn dispatch(state: &mut RunSetState, action: RunSetAction) -> RunSetTransaction {
+    dispatch_for_plan(state, action, &RunSetTargets::unchecked())
 }
 
-/// Apply an action against the exact enabled analysis kinds in the plan.
+/// Apply `action` to `state`, where an axis may name only the variables and
+/// sources in `targets`.
 pub fn dispatch_for_plan(
     state: &mut RunSetState,
     action: RunSetAction,
-    enabled_analysis_kinds: &[crate::analysis_kind::AnalysisKind],
-    exact_task_count: Option<usize>,
-    workload_error: Option<String>,
-) -> RunSetTransaction {
-    dispatch_with_validation(state, action, |next| {
-        let mut validation =
-            super::validate_for_plan(next, enabled_analysis_kinds, exact_task_count);
-        if let Some(error) = workload_error {
-            validation.push_global_error("RUNSET-PLAN-WORKLOAD", error);
-        }
-        validation
-    })
-}
-
-fn dispatch_with_validation(
-    state: &mut RunSetState,
-    action: RunSetAction,
-    validate_preview: impl FnOnce(&RunSetState) -> RunSetValidation,
+    targets: &RunSetTargets,
 ) -> RunSetTransaction {
     let before_revision = state.revision;
     let mut next = state.clone();
@@ -157,7 +240,7 @@ fn dispatch_with_validation(
                 && next
                     .dimensions
                     .iter()
-                    .any(|dimension| dimension.kind == *kind)
+                    .any(|dimension| dimension.kind() == *kind)
             {
                 refusal = Some(missing(
                     "RUNSET-DIMENSION-KIND",
@@ -169,12 +252,8 @@ fn dispatch_with_validation(
             } else {
                 let id = format!("dimension-{:03}", next.sequence);
                 next.sequence += 1;
-                next.dimensions.push(RunSetDimension::new(
-                    id,
-                    *kind,
-                    &default_values(*kind),
-                    next.revision + 1,
-                ));
+                next.dimensions
+                    .push(RunSetDimension::new(id, *kind, &default_values(*kind)));
             }
         }
         RunSetAction::Rename { id, name } => {
@@ -191,29 +270,30 @@ fn dispatch_with_validation(
             });
         }
         RunSetAction::SetValues { id, text } => {
-            let revision = next.revision + 1;
             refusal = with_dimension(&mut next, id, |dimension| {
-                dimension.set_values_from_lines(text, revision);
-                None
+                dimension
+                    .set_values_for(text, targets)
+                    .err()
+                    .map(|reason| RunSetError {
+                        id: "RUNSET-VALUE-SOURCE",
+                        dimension_id: Some(dimension.id.clone()),
+                        message: format!("{}: {reason}", dimension.name),
+                    })
             });
         }
-        RunSetAction::SetSource { id, source } => {
+        RunSetAction::SetTarget { id, text } => {
             refusal = with_dimension(&mut next, id, |dimension| {
-                let trimmed = source.trim();
-                if trimmed.is_empty() {
-                    return Some(missing(
-                        "RUNSET-VALUE-SOURCE",
-                        "A dimension must name the authority its values come from.",
-                    ));
+                match dimension.target.parse(text, targets) {
+                    Ok(target) => {
+                        dimension.target = target;
+                        None
+                    }
+                    Err(reason) => Some(RunSetError {
+                        id: "RUNSET-TARGET",
+                        dimension_id: Some(dimension.id.clone()),
+                        message: format!("{}: {reason}", dimension.name),
+                    }),
                 }
-                dimension.source = trimmed.to_owned();
-                None
-            });
-        }
-        RunSetAction::SetInvalidValuePolicy { id, policy } => {
-            refusal = with_dimension(&mut next, id, |dimension| {
-                dimension.invalid_value_policy = *policy;
-                None
             });
         }
         RunSetAction::SetEnabled { id, enabled } => {
@@ -248,73 +328,25 @@ fn dispatch_with_validation(
         },
         RunSetAction::SetComposition(composition) => next.composition = composition.clone(),
         RunSetAction::ExcludePoint { key } => {
-            if !matches!(
-                next.composition.mode,
-                RunSetCompositionMode::Cartesian | RunSetCompositionMode::Filtered
-            ) {
-                // Excluding from a zipped space would have to name a point of
-                // the cross product, which is a different space from the one
-                // being run. Switching modes silently would change what the
-                // remaining points are, not just how many there are.
-                refusal = Some(missing(
-                    "RUNSET-EXCLUSION-MODE",
-                    "Point exclusions belong to a Cartesian/filtered composition. Change the composition before excluding one.",
-                ));
-            } else if !super::points::contains_point_key(&next, key) {
+            if !super::points::contains_point_key(&next, key) {
                 refusal = Some(exclusion_unknown(
                     key,
                     "does not name a point of the declared space",
                 ));
             } else if !next.composition.excluded_points.insert(key.clone()) {
                 refusal = Some(exclusion_unknown(key, "is already excluded"));
-            } else {
-                next.composition.mode = RunSetCompositionMode::Filtered;
             }
         }
         RunSetAction::IncludePoint { key } => {
-            if next.composition.excluded_points.remove(key) {
-                // A filtered composition that excludes nothing is the cross
-                // product under another name, and two names for one space is
-                // exactly the disagreement this module refuses elsewhere.
-                if next.composition.excluded_points.is_empty() {
-                    next.composition.mode = RunSetCompositionMode::Cartesian;
-                }
-            } else {
+            if !next.composition.excluded_points.remove(key) {
                 refusal = Some(exclusion_unknown(key, "is not excluded"));
             }
         }
-        RunSetAction::SetBudgets(budgets) => {
-            if budgets.maximum_tasks == 0 {
-                refusal = Some(missing(
-                    "RUNSET-TASK-BUDGET",
-                    "A task budget of zero would refuse every run set.",
-                ));
-            } else {
-                next.budgets = *budgets;
-            }
-        }
-        RunSetAction::Preview => {}
     }
 
-    let validation = matches!(action, RunSetAction::Preview).then(|| validate_preview(&next));
-
-    let mut error_ids: Vec<&'static str> = refusal.iter().map(|error| error.id).collect();
-    if let Some(validation) = &validation {
-        error_ids.extend(validation.errors.iter().map(|error| error.id));
-    }
-    let blocked = !error_ids.is_empty();
-
+    let error_ids: Vec<&'static str> = refusal.iter().map(|error| error.id).collect();
     if refusal.is_none() {
-        if let Some(validation) = &validation {
-            if validation.is_ready() {
-                next.preview = Some(validation.forecast);
-            } else {
-                next.preview = None;
-            }
-        } else if action.is_mutation() {
-            next.revision += 1;
-            next.preview = None;
-        }
+        next.revision += 1;
     }
 
     let receipt = RunSetReceipt {
@@ -327,12 +359,12 @@ fn dispatch_with_validation(
         } else {
             before_revision
         },
-        status: if blocked {
+        status: if refusal.is_some() {
             RunSetReceiptStatus::Blocked
         } else {
             RunSetReceiptStatus::Completed
         },
-        error_ids: error_ids.clone(),
+        error_ids,
         digest: String::new(),
     };
     let receipt = RunSetReceipt {
@@ -345,10 +377,7 @@ fn dispatch_with_validation(
     }
     state.receipts.push(receipt.clone());
 
-    RunSetTransaction {
-        receipt,
-        validation,
-    }
+    RunSetTransaction { receipt, refusal }
 }
 
 fn with_dimension(
@@ -398,14 +427,6 @@ fn default_values(kind: RunSetDimensionKind) -> Vec<&'static str> {
         RunSetDimensionKind::ProcessSection => vec!["TT", "SS", "FF"],
         RunSetDimensionKind::Supply => vec!["0.9", "1.0", "1.1"],
         RunSetDimensionKind::Temperature => vec!["-40", "25", "125"],
-        RunSetDimensionKind::Model => vec!["TT"],
-        RunSetDimensionKind::Frequency => vec!["1k", "1Meg"],
-        RunSetDimensionKind::Time => vec!["1n", "1u"],
-        RunSetDimensionKind::Seed => vec!["1"],
-        RunSetDimensionKind::Sample => vec!["100"],
-        RunSetDimensionKind::AnalysisSelection => vec!["analysis-instance-id"],
-        RunSetDimensionKind::DigitalConfiguration => vec!["digital-config-id"],
-        RunSetDimensionKind::ExternalDataset => vec!["dataset-id"],
     }
 }
 

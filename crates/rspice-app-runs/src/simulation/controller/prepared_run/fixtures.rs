@@ -30,7 +30,7 @@ pub fn fixture_dir(label: &str) -> PathBuf {
 pub fn technology_free_runnable_state() -> RunTestHost {
     let mut state = RunTestHost::default();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind
+        if dimension.kind()
             == rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection
         {
             dimension.enabled = false;

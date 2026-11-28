@@ -243,7 +243,7 @@ fn device(
 /// A run set of one transient to `stop`, sampled every 0.1 ns.
 fn transient(state: &mut RunTestHost, stop: &str) {
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     let plan = state
         .model
         .sim_setup
@@ -1227,7 +1227,6 @@ fn logged(directory: &std::path::Path, temperatures: &[&str]) -> RunTestHost {
         "fixture-temperature",
         RunSetDimensionKind::Temperature,
         temperatures,
-        1,
     )];
     state.model.schematic.session.current_file = Some(directory.join("logged.rsch"));
     state.sync_active_schematic_to_workspace();

@@ -1,11 +1,10 @@
 //! Fail-closed validation of a run set, and the forecast it resolves to.
 //!
-//! Validation answers one question: may this space be previewed and dispatched
-//! exactly as declared? Every refusal carries a stable identity so the page can
+//! Validation answers one question: may this space run exactly as declared? Every refusal carries a stable identity so the page can
 //! point at the control that caused it, and so a refusal keeps its meaning when
 //! its wording changes.
 
-use super::{InvalidValuePolicy, RunSetCompositionMode, RunSetDimensionKind, RunSetState};
+use super::{RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets};
 use crate::analysis_kind::AnalysisKind;
 
 /// One refusal, identified by a stable code.
@@ -67,20 +66,25 @@ impl RunSetValidation {
     }
 }
 
-/// Validate the Run Set against the enabled analysis kinds and exact queue
-/// cardinality of the active plan.
+/// Validate the Run Set against the enabled analysis kinds, the exact queue
+/// cardinality and the variables and sources of the active plan.
 #[must_use]
 pub fn validate_for_plan(
     state: &RunSetState,
     enabled_analysis_kinds: &[AnalysisKind],
     exact_task_count: Option<usize>,
+    targets: &RunSetTargets,
 ) -> RunSetValidation {
-    let mut validation =
-        validate_with_task_count(state, enabled_analysis_kinds.len(), exact_task_count);
+    let mut validation = validate_with_task_count(
+        state,
+        enabled_analysis_kinds.len(),
+        exact_task_count,
+        targets,
+    );
     if enabled_analysis_kinds.is_empty() {
         validation.push_global_error(
             "RUNSET-PLAN-EMPTY",
-            "Enable at least one analysis instance before previewing the Run Set.",
+            "Enable at least one analysis for the run set to run.",
         );
     }
     validation
@@ -93,7 +97,12 @@ pub fn validate_for_plan(
 /// count the plan had already contradicted.
 #[must_use]
 pub fn validate(state: &RunSetState, enabled_analysis_count: usize) -> RunSetValidation {
-    validate_with_task_count(state, enabled_analysis_count, None)
+    validate_with_task_count(
+        state,
+        enabled_analysis_count,
+        None,
+        &RunSetTargets::unchecked(),
+    )
 }
 
 /// Validate with an exact plan-aware queue cardinality.
@@ -102,13 +111,15 @@ pub fn validate(state: &RunSetState, enabled_analysis_count: usize) -> RunSetVal
 /// use [`validate`]. Temperature and Corner declarations additionally create
 /// their point solves and one family-assembly task when the global space is
 /// reference-only. The Simulation Studio computes that exact count from the
-/// enabled drafts and supplies it here so budgets and receipts describe the
-/// queue preflight will actually authorize.
+/// enabled drafts and supplies it here so the forecast describes the queue
+/// the run will make. An axis naming a variable or a
+/// source `targets` does not hold is refused on that axis.
 #[must_use]
 pub fn validate_with_task_count(
     state: &RunSetState,
     enabled_analysis_count: usize,
     exact_task_count: Option<usize>,
+    targets: &RunSetTargets,
 ) -> RunSetValidation {
     #[cfg(any(test, feature = "derivation-test-observation"))]
     crate::cost_probe::record(crate::cost_probe::Derivation::RunSetValidation);
@@ -147,61 +158,50 @@ pub fn validate_with_task_count(
             continue;
         }
 
-        if !dimension.kind.allows_multiple_authorities() && seen_kinds.contains(&dimension.kind) {
+        if !dimension.kind().allows_multiple_authorities() && seen_kinds.contains(&dimension.kind())
+        {
             errors.push(RunSetError::about(
                 "RUNSET-DIMENSION-KIND",
                 &dimension.id,
                 format!(
                     "The engine binds one {} per point, so only one {} dimension may be enabled.",
-                    dimension.kind.as_str(),
-                    dimension.kind.as_str()
+                    dimension.kind().as_str(),
+                    dimension.kind().as_str()
                 ),
             ));
         }
-        seen_kinds.push(dimension.kind);
+        seen_kinds.push(dimension.kind());
 
-        if dimension.kind == RunSetDimensionKind::Supply {
-            match super::parse_supply_source_authority(&dimension.source) {
-                Ok(authority) => supply_authorities.push((&dimension.id, authority)),
-                Err(message) => errors.push(RunSetError::about(
-                    "RUNSET-SUPPLY-BINDING",
-                    &dimension.id,
-                    message,
-                )),
-            }
-        }
-        if dimension.kind == RunSetDimensionKind::Parameter {
-            match super::parse_parameter_source_authority(&dimension.source) {
-                Ok(authority) => parameter_authorities.push((&dimension.id, authority)),
-                Err(message) => errors.push(RunSetError::about(
-                    "RUNSET-PARAMETER-BINDING",
-                    &dimension.id,
-                    message,
-                )),
-            }
-        }
-        if dimension.kind == RunSetDimensionKind::Source {
-            match super::parse_source_value_authority(&dimension.source) {
-                Ok(authority) => source_authorities.push((&dimension.id, authority)),
-                Err(message) => errors.push(RunSetError::about(
-                    "RUNSET-SOURCE-BINDING",
-                    &dimension.id,
-                    message,
-                )),
-            }
-        }
-        if let Some(reason) = dimension.kind.execution_blocker() {
+        if let Some(reason) = dimension.target.standing(targets) {
             errors.push(RunSetError::about(
-                "RUNSET-BINDING-UNAVAILABLE",
+                "RUNSET-TARGET",
                 &dimension.id,
-                format!(
-                    "The {} dimension is retained for project compatibility but cannot execute: {reason}. Keep it disabled; source authority {:?} was preserved unchanged.",
-                    dimension.kind.as_str(),
-                    dimension.source
-                ),
+                format!("{}: {reason}", dimension.name),
+            ));
+        } else {
+            let id = dimension.id.as_str();
+            if let Some(name) = dimension.target.variable() {
+                parameter_authorities.push((id, name.to_owned()));
+            }
+            if let Some(name) = dimension.target.source() {
+                source_authorities.push((id, name.to_owned()));
+            }
+            if dimension.kind() == RunSetDimensionKind::Supply {
+                supply_authorities.push((id, dimension.target.supply_sources().to_vec()));
+            }
+        }
+        // A unit written on the values agrees with what the target carries:
+        // checked again here because the axis can be bound to another
+        // target, or the variable labelled again, after the values were.
+        if let Some((quantity, takes)) = targets.takes(&dimension.target)
+            && let Some(reason) = dimension.written().disagreement(quantity, &takes)
+        {
+            errors.push(RunSetError::about(
+                "RUNSET-VALUE-UNIT",
+                &dimension.id,
+                format!("{}: {reason}", dimension.name),
             ));
         }
-
         if dimension.values.is_empty() {
             errors.push(RunSetError::about(
                 "RUNSET-EMPTY-DIMENSION",
@@ -218,7 +218,7 @@ pub fn validate_with_task_count(
             .collect();
         if !invalid.is_empty() {
             let detail = invalid.join(", ");
-            let message = match dimension.kind {
+            let message = match dimension.kind() {
                 RunSetDimensionKind::ProcessSection => format!(
                     "{} is not a process section; expected one of {}.",
                     detail,
@@ -233,36 +233,12 @@ pub fn validate_with_task_count(
                 RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {
                     format!("{detail} is not a finite SPICE quantity.")
                 }
-                RunSetDimensionKind::Frequency | RunSetDimensionKind::Time => {
-                    format!("{detail} is not a positive finite quantity.")
-                }
-                RunSetDimensionKind::Seed => {
-                    format!("{detail} is not an exactly representable unsigned seed.")
-                }
-                RunSetDimensionKind::Sample => {
-                    format!("{detail} is not a positive, exactly representable sample count.")
-                }
-                RunSetDimensionKind::Model
-                | RunSetDimensionKind::AnalysisSelection
-                | RunSetDimensionKind::DigitalConfiguration
-                | RunSetDimensionKind::ExternalDataset => {
-                    format!("{detail} is not a non-empty reference.")
-                }
             };
-            match dimension.invalid_value_policy {
-                InvalidValuePolicy::BlockEntireRunSet => errors.push(RunSetError::about(
-                    "RUNSET-VALUE-SOURCE",
-                    &dimension.id,
-                    format!("{message} The dimension blocks the entire run set."),
-                )),
-                InvalidValuePolicy::PreserveAndBlockAffectedPoints => {
-                    errors.push(RunSetError::about(
-                        "RUNSET-VALUE-SOURCE",
-                        &dimension.id,
-                        format!("{message} Its points are blocked and no task matrix is created."),
-                    ));
-                }
-            }
+            errors.push(RunSetError::about(
+                "RUNSET-VALUE-SOURCE",
+                &dimension.id,
+                format!("{message} Correct it for the run set to run."),
+            ));
         }
     }
 
@@ -274,9 +250,7 @@ pub fn validate_with_task_count(
             errors.push(RunSetError::about(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
-                format!(
-                    "More than one enabled parameter dimension binds {authority:?}; each point authority must have exactly one owner."
-                ),
+                format!("More than one enabled axis sets the variable {authority}; keep one."),
             ));
         }
     }
@@ -288,9 +262,7 @@ pub fn validate_with_task_count(
             errors.push(RunSetError::about(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
-                format!(
-                    "More than one enabled source dimension binds {authority:?}; each independent source must have exactly one absolute-value owner."
-                ),
+                format!("More than one enabled axis sets the source {authority}; keep one."),
             ));
         }
         if let Some((supply_id, _)) = supply_authorities.iter().find(|(_, sources)| {
@@ -302,7 +274,8 @@ pub fn validate_with_task_count(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
                 format!(
-                    "Source {authority:?} is bound both by this absolute-value axis and supply dimension {supply_id:?}; one point cannot apply two values to the same source."
+                    "The source {authority} is also set by the axis {}; one point cannot give a source two values.",
+                    state.dimension(supply_id).map_or(*supply_id, |axis| axis.name.as_str())
                 ),
             ));
         }
@@ -330,63 +303,6 @@ pub fn validate_with_task_count(
         }
     }
 
-    if state.composition.mode == RunSetCompositionMode::Conditional
-        && let Err(message) = super::points::validate_conditional_predicate(state)
-    {
-        errors.push(RunSetError::global("RUNSET-PREDICATE", message));
-    }
-    if state.composition.mode == RunSetCompositionMode::Nested
-        && !(1..=8).contains(&state.composition.maximum_depth)
-    {
-        errors.push(RunSetError::global(
-            "RUNSET-NESTED-DEPTH",
-            "Nested composition depth must be from 1 through 8.",
-        ));
-    }
-    if state.composition.mode == RunSetCompositionMode::Nested
-        && state.enabled_dimensions().count() > usize::from(state.composition.maximum_depth)
-    {
-        let dimension_count = state.enabled_dimensions().count();
-        errors.push(RunSetError::global(
-            "RUNSET-NESTED-DEPTH",
-            format!(
-                "Nested composition declares {} enabled dimensions but its maximum depth is {}. Increase the depth or disable dimensions.",
-                dimension_count,
-                state.composition.maximum_depth
-            ),
-        ));
-    }
-    if state.composition.mode == RunSetCompositionMode::Adaptive {
-        let policy_valid = state
-            .composition
-            .adaptive_policy
-            .as_ref()
-            .is_some_and(|policy| {
-                !policy.id.trim().is_empty()
-                    && !policy.objective.trim().is_empty()
-                    && !policy.bounds.trim().is_empty()
-                    && serde_json::from_str::<serde_json::Value>(&policy.bounds).is_ok()
-                    && !policy.stop_rule.trim().is_empty()
-                    && policy.maximum_proposals > 0
-            });
-        if !policy_valid {
-            errors.push(RunSetError::global(
-                "RUNSET-ADAPTIVE-POLICY",
-                "Adaptive composition requires a frozen policy identity, objective, seed, JSON bounds, stop rule, and positive maximum proposal count.",
-            ));
-        }
-        // Adaptive scheduling is stateful: authorizing every possible task up
-        // front would misrepresent a feedback-driven campaign as a matrix.
-        errors.push(RunSetError::global(
-            "RUNSET-ADAPTIVE-EXECUTOR",
-            state
-                .composition
-                .mode
-                .execution_blocker()
-                .unwrap_or("Adaptive composition cannot execute in this engine build."),
-        ));
-    }
-
     let composed_count = composed_point_count(state);
 
     let excluded = classify_exclusions(state);
@@ -408,11 +324,8 @@ pub fn validate_with_task_count(
         });
     }
 
-    let deterministic_point_count = deterministic_point_count(state);
-    let point_count_minimum = deterministic_point_count;
-    let point_count_maximum = deterministic_point_count.saturating_add(adaptive_proposals(state));
-    let point_count = point_count_maximum;
-    if deterministic_point_count == 0 {
+    let point_count = deterministic_point_count(state);
+    if point_count == 0 {
         errors.push(RunSetError::global(
             "RUNSET-ALL-POINTS-EXCLUDED",
             format!(
@@ -423,10 +336,7 @@ pub fn validate_with_task_count(
     }
 
     let analyses = enabled_analysis_count;
-    let task_count = (state.composition.mode != RunSetCompositionMode::Adaptive)
-        .then_some(exact_task_count)
-        .flatten()
-        .or_else(|| point_count.checked_mul(analyses));
+    let task_count = exact_task_count.or_else(|| point_count.checked_mul(analyses));
     if task_count.is_none() {
         errors.push(RunSetError::global(
             "RUNSET-CARDINALITY-OVERFLOW",
@@ -435,36 +345,27 @@ pub fn validate_with_task_count(
     }
     let task_count = task_count.unwrap_or(usize::MAX);
 
-    let engine_task_limit = rspice_core::ResourceLimits::default().max_batch_runs;
-    if task_count > engine_task_limit {
+    // The tasks the run makes, reckoned from the axes as written and held
+    // against the machine before a single point is expanded.
+    let tasks_made = exact_task_count.map_or_else(
+        || reckoned_point_count(state) * analyses as f64,
+        |count| count as f64,
+    );
+    if let Some(refusal) = targets
+        .machine
+        .refusal("This run set makes", tasks_made, "tasks")
+    {
         errors.push(RunSetError::global(
-            "RUNSET-ENGINE-TASK-LIMIT",
-            format!(
-                "{task_count} tasks exceed the engine batch limit of {engine_task_limit}. Narrow the run space or disable analyses before previewing."
-            ),
+            "RUNSET-MACHINE",
+            format!("{refusal} Narrow the run set, or switch analyses off."),
         ));
     }
-
-    if task_count > state.budgets.maximum_tasks {
-        errors.push(RunSetError::global(
-            "RUNSET-TASK-BUDGET",
-            format!(
-                "{task_count} tasks exceed the declared {} task budget.",
-                state.budgets.maximum_tasks
-            ),
-        ));
-    }
-
-    // A forecast, never a limit: what a task stores is a model until the store
-    // has written it, and the store holds the run to its plan's storage budget
-    // as it writes, stopping it, with what it wrote kept, where it reaches it.
-    let storage_bytes = (task_count as u64).saturating_mul(state.budgets.bytes_per_point);
 
     if state
         .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
         .is_none()
         && state.dimensions.iter().any(|dimension| {
-            dimension.kind == RunSetDimensionKind::ProcessSection && !dimension.enabled
+            dimension.kind() == RunSetDimensionKind::ProcessSection && !dimension.enabled
         })
     {
         warnings.push(RunSetWarning {
@@ -494,13 +395,8 @@ pub fn validate_with_task_count(
         warnings,
         forecast: RunSetForecast {
             point_count,
-            point_count_minimum,
-            point_count_maximum,
-            exact: state.composition.mode != RunSetCompositionMode::Adaptive,
             enabled_analysis_count: analyses,
             task_count,
-            cost_ms: super::modelled_cost_ms(task_count, state.budgets.cost_per_point_ms),
-            storage_bytes,
         },
     }
 }
@@ -514,12 +410,6 @@ struct ExclusionStanding {
     unknown: Vec<String>,
 }
 
-/// Sort the exclusions into the ones that remove a point and the ones that no
-/// longer name one.
-///
-/// Only a filtered composition subtracts anything, so the other modes report an
-/// empty standing: their exclusions are stored, not applied, and reporting them
-/// as stranded would refuse a space that is composing exactly as declared.
 /// How many values each enabled axis contributes. A scalar axis counts as one.
 fn axis_lengths(state: &RunSetState) -> Vec<usize> {
     state
@@ -548,33 +438,34 @@ fn composed_point_count(state: &RunSetState) -> usize {
     }
 }
 
-/// The points the space resolves to without any adaptive proposal.
-///
-/// The composed size less the exclusions that apply — or, where a conditional
-/// composition's predicate parses, the resolution itself, because a predicate
-/// decides point by point and cannot be subtracted arithmetically.
+/// Why `machine` cannot hold the points `state` declares, reckoned from its
+/// axes before any point is expanded, or `None` when it can: a surface that
+/// expands the space asks first.
 #[must_use]
-fn deterministic_point_count(state: &RunSetState) -> usize {
-    if state.composition.mode == RunSetCompositionMode::Conditional
-        && super::points::validate_conditional_predicate(state).is_ok()
-    {
-        return super::points::resolve(state).map_or(0, |points| points.len());
-    }
-    composed_point_count(state).saturating_sub(classify_exclusions(state).applied)
+pub fn space_refusal(state: &RunSetState, machine: &super::RunSetMachine) -> Option<String> {
+    machine.refusal("This run set makes", reckoned_point_count(state), "points")
 }
 
-/// How many further points an adaptive policy may propose. None from any other
-/// composition.
-fn adaptive_proposals(state: &RunSetState) -> usize {
-    if state.composition.mode == RunSetCompositionMode::Adaptive {
-        state
-            .composition
-            .adaptive_policy
-            .as_ref()
-            .map_or(0, |policy| policy.maximum_proposals)
+/// [`deterministic_point_count`] as a number however large it is, for what a
+/// machine is asked to hold: a count past what a `usize` holds is still a
+/// count.
+fn reckoned_point_count(state: &RunSetState) -> f64 {
+    let lengths = axis_lengths(state);
+    let composed = if lengths.is_empty() {
+        1.0
+    } else if state.composition.mode == RunSetCompositionMode::Zipped {
+        lengths.iter().copied().max().unwrap_or(1) as f64
     } else {
-        0
-    }
+        lengths.iter().map(|length| *length as f64).product()
+    };
+    (composed - classify_exclusions(state).applied as f64).max(0.0)
+}
+
+/// The points the space resolves to: the composed size less the points
+/// switched off.
+#[must_use]
+fn deterministic_point_count(state: &RunSetState) -> usize {
+    composed_point_count(state).saturating_sub(classify_exclusions(state).applied)
 }
 
 /// The point count the forecast reports — the number an unnarrowed analysis is
@@ -587,13 +478,12 @@ fn adaptive_proposals(state: &RunSetState) -> usize {
 /// page validates against the same one.
 #[must_use]
 pub fn forecast_point_count(state: &RunSetState) -> usize {
-    deterministic_point_count(state).saturating_add(adaptive_proposals(state))
+    deterministic_point_count(state)
 }
 
+/// Sort the points switched off into the ones that remove a point of the
+/// current space and the ones that no longer name one.
 fn classify_exclusions(state: &RunSetState) -> ExclusionStanding {
-    if state.composition.mode != RunSetCompositionMode::Filtered {
-        return ExclusionStanding::default();
-    }
     let mut standing = ExclusionStanding::default();
     for key in &state.composition.excluded_points {
         if super::points::contains_point_key(state, key) {

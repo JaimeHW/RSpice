@@ -440,7 +440,6 @@ fn prepared_snapshot_authenticates_plan_owned_saved_outputs() {
         "V(1)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
         crate::state::SavedOutputPolicy::SelectedAndFinalPoints,
-        crate::state::SavedOutputPrecision::DisplayCacheWithFullSourcePrecision,
         crate::state::SavedOutputStreaming::StoreOnly,
     )
     .expect("valid output");
@@ -605,7 +604,6 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
                 "V(1)",
                 crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
                 crate::state::SavedOutputPolicy::SelectedAndFinalPoints,
-                crate::state::SavedOutputPrecision::DisplayCacheWithFullSourcePrecision,
                 crate::state::SavedOutputStreaming::StoreOnly,
             )
             .expect("valid output"),
@@ -640,7 +638,6 @@ fn deferred_outputs_share_one_sealed_engine_source_budget_per_analysis() {
                     "V(1)",
                     crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
                     crate::state::SavedOutputPolicy::OnDemandFromRetainedState,
-                    crate::state::SavedOutputPrecision::FullSourcePrecision,
                     crate::state::SavedOutputStreaming::StoreOnly,
                 )
                 .expect("valid deferred output"),
@@ -1549,13 +1546,12 @@ fn a_run_set_naming_non_typical_sections_without_a_technology_blocks_preparation
     let mut state = technology_free_runnable_state();
     // The sections are declared by the plan's run set, the one place a run
     // space is declared.
-    state.model.sim_setup.run_set = rspice_simulation_contract::run_set::RunSetState::default();
+    state.model.sim_setup.run_set = rspice_simulation_contract::run_set::RunSetState::pvt_fixture();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == rspice_simulation_contract::run_set::RunSetDimensionKind::Supply {
-            dimension.source = format!(
-                "{}VDD",
-                rspice_simulation_contract::run_set::NETLIST_SUPPLY_SOURCE_PREFIX
-            );
+        if dimension.kind() == rspice_simulation_contract::run_set::RunSetDimensionKind::Supply {
+            dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+                sources: vec!["VDD".to_owned()],
+            };
         }
     }
     let mut controller = SimulationController::new();

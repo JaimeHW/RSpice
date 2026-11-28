@@ -5,6 +5,13 @@ use rspice_app_state::product::ProcessCorner;
 use rspice_simulation::preparation::{TechnologyDemand, TechnologyDemandReason};
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
+/// A new session's state, with the PVT axes declared and switched off.
+fn state() -> AppState {
+    let mut state = AppState::default();
+    state.model.sim_setup.run_set =
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
+    state
+}
 fn sole_reason(demand: &TechnologyDemand) -> &TechnologyDemandReason {
     assert_eq!(
         demand.reasons().len(),
@@ -17,7 +24,7 @@ fn sole_reason(demand: &TechnologyDemand) -> &TechnologyDemandReason {
 
 fn disable_global_process_axis(state: &mut AppState) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::ProcessSection {
+        if dimension.kind() == RunSetDimensionKind::ProcessSection {
             dimension.enabled = false;
         }
     }
@@ -25,18 +32,17 @@ fn disable_global_process_axis(state: &mut AppState) {
 
 fn bind_supply_source(run_set: &mut rspice_simulation_contract::run_set::RunSetState) {
     for dimension in &mut run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::Supply {
-            dimension.source = format!(
-                "{}VDD",
-                rspice_simulation_contract::run_set::NETLIST_SUPPLY_SOURCE_PREFIX
-            );
+        if dimension.kind() == RunSetDimensionKind::Supply {
+            dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+                sources: vec!["VDD".to_owned()],
+            };
         }
     }
 }
 
 #[test]
 fn a_nominal_global_run_set_demands_no_technology() {
-    let mut state = AppState::default();
+    let mut state = state();
     disable_global_process_axis(&mut state);
     let demand = state.technology_demand();
     assert!(demand.is_empty(), "{:?}", demand.reasons());
@@ -52,7 +58,7 @@ fn a_nominal_global_run_set_demands_no_technology() {
 
 #[test]
 fn the_default_global_pvt_run_set_demands_its_non_typical_sections() {
-    let mut state = AppState::default();
+    let mut state = state();
     bind_supply_source(&mut state.model.sim_setup.run_set);
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         dimension.enabled = true;
@@ -72,7 +78,7 @@ fn the_default_global_pvt_run_set_demands_its_non_typical_sections() {
 
 #[test]
 fn a_non_typical_reference_process_demands_its_section() {
-    let mut state = AppState::default();
+    let mut state = state();
     disable_global_process_axis(&mut state);
     state
         .model

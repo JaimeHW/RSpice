@@ -428,18 +428,13 @@ fn a_save_policy_switch_is_one_step_put_back_exactly() {
 
 // ----------------------------------------------------------------- run set
 
-/// The run set's declared space: its axes, how they compose, its budgets and
-/// the next axis identity, without the revision a restore moves on.
+/// The run set's declared space: its axes, how they compose and the next axis
+/// identity, without the revision a restore moves on.
 fn run_space(app: &RSpiceApp) -> String {
     let run_set = &app.state.model.sim_setup.run_set;
     format!(
         "{:?}",
-        (
-            run_set.sequence,
-            &run_set.dimensions,
-            &run_set.composition,
-            &run_set.budgets
-        )
+        (run_set.sequence, &run_set.dimensions, &run_set.composition,)
     )
 }
 

@@ -19,7 +19,7 @@ fn a_refusal_names_dropped_points_the_way_the_table_does() {
     let mut app = app_with(&[AnalysisKind::OperatingPoint]);
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
         dimension.enabled = matches!(
-            dimension.kind,
+            dimension.kind(),
             RunSetDimensionKind::Temperature | RunSetDimensionKind::ProcessSection
         );
     }
@@ -33,7 +33,7 @@ fn a_refusal_names_dropped_points_the_way_the_table_does() {
     // was built from is still declared — which is exactly the edit whose
     // refusal was unreadable.
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::ProcessSection {
+        if dimension.kind() == RunSetDimensionKind::ProcessSection {
             dimension.enabled = false;
         }
     }

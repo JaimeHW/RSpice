@@ -43,7 +43,7 @@ pub(super) fn binned_library(short_gap: Option<(&str, &str)>) -> Vec<u8> {
 /// Leave enabled only the Run Set axes `kinds` names.
 pub(super) fn enable_only(state: &mut AppState, kinds: &[RunSetDimensionKind]) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        dimension.enabled = kinds.contains(&dimension.kind);
+        dimension.enabled = kinds.contains(&dimension.kind());
     }
 }
 
@@ -187,7 +187,7 @@ pub(super) fn app_with_a_moded_device(
 pub(super) fn moded_device_on_a_ramp() -> RSpiceApp {
     use rspice_app_state::state::{
         ComponentType, SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputPrecision, SavedOutputStreaming,
+        SavedOutputStreaming,
     };
 
     let (mut app, _, _) = moded_device_with("", "drv", "");
@@ -219,7 +219,6 @@ pub(super) fn moded_device_on_a_ramp() -> RSpiceApp {
         "I(V1)",
         SavedOutputCompatibility::OpTranAc,
         SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputPrecision::FullSourcePrecision,
         SavedOutputStreaming::StoreOnly,
     )
     .expect("a current output");

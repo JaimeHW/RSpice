@@ -154,7 +154,7 @@ pub(in crate::workbench) fn simulate(
             }
             for dimension in axes {
                 let values = dimension
-                    .values
+                    .values()
                     .iter()
                     .map(|value| value.lexical.as_str())
                     .collect::<Vec<_>>();

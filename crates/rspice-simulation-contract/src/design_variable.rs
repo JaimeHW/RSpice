@@ -216,18 +216,12 @@ fn expression_text(text: &str) -> String {
 /// when it names another variable or is written in a unit its label refuses
 /// (the plan resolves and reports those), or why the engine cannot read it.
 fn standalone_value(text: &str, quantity: DesignVariableQuantity) -> Result<Option<f64>, String> {
-    if crate::design_variable_quantity::unit_refusal(text, quantity).is_some() {
-        return Ok(None);
-    }
-    use rspice_core::netlist::expr::{ExprError, ParamContext, evaluate, parse_expression};
+    use crate::design_variable_quantity::{NumberRefusal, read_number};
 
-    let expression =
-        parse_expression(&deck_text(text, quantity)).map_err(|error| error.to_string())?;
-    match evaluate(&expression, &ParamContext::new()) {
-        Ok(value) if value.is_finite() => Ok(Some(value)),
-        Ok(_) => Err("it is not a finite number".to_owned()),
-        Err(ExprError::UndefinedParam(_)) => Ok(None),
-        Err(error) => Err(error.to_string()),
+    match read_number(text, quantity) {
+        Ok(value) => Ok(Some(value)),
+        Err(NumberRefusal::Unit(_) | NumberRefusal::NamesVariable) => Ok(None),
+        Err(NumberRefusal::Unreadable(reason)) => Err(reason),
     }
 }
 

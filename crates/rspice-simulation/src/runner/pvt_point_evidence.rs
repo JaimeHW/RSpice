@@ -113,21 +113,23 @@ pub(crate) fn prepare_process_run_set(
     reference_temperature_celsius: f64,
     veriloga: DeclarationVerilogA,
 ) -> Result<PreparedRunSnapshot, String> {
-    use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState};
+    use rspice_simulation_contract::run_set::{
+        RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets,
+    };
 
     let sections = contract
         .process_corners
         .iter()
         .map(|corner| corner.short_name())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut state = RunSetState::reference_only();
-    for dimension in &mut state.dimensions {
-        if dimension.kind == RunSetDimensionKind::ProcessSection {
-            dimension.enabled = true;
-            dimension.set_values_from_lines(&sections, 2);
-        }
-    }
+        .collect::<Vec<_>>();
+    let state = RunSetState {
+        dimensions: vec![RunSetDimension::new(
+            "dimension-process",
+            RunSetDimensionKind::ProcessSection,
+            &sections,
+        )],
+        ..RunSetState::default()
+    };
     prepare_declaration(
         deck,
         "Operating point",
@@ -142,7 +144,11 @@ pub(crate) fn prepare_process_run_set(
         SavePolicy::RetainEngineProducedResults,
         &[],
         veriloga,
-        Some(crate::execution::PreparedRunSet::new(state, contract)),
+        Some(crate::execution::PreparedRunSet::new(
+            state,
+            contract,
+            RunSetTargets::unchecked(),
+        )),
     )
 }
 

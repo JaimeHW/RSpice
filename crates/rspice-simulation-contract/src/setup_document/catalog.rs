@@ -107,7 +107,7 @@ impl SimulationSetupDocument {
         candidate.active_plan_lineage = SimulationPlanLineage::default();
         candidate.analysis_plan = Some(plan);
         candidate.reference_pvt = ReferencePvtPoint::default();
-        candidate.run_set = RunSetState::reference_only();
+        candidate.run_set = RunSetState::default();
         candidate.model_bindings.clear();
         candidate.design_configuration = DesignConfiguration::UsedForRuns;
         candidate.save_policy = crate::output_policy::SimulationSavePolicy::default();
@@ -300,7 +300,7 @@ impl SimulationSetupDocument {
         let cloned_run_set = if contents.copy_pvt_and_model_bindings {
             self.run_set.clone()
         } else {
-            RunSetState::reference_only()
+            RunSetState::default()
         };
         let cloned_model_bindings = if contents.copy_pvt_and_model_bindings {
             self.model_bindings.clone()

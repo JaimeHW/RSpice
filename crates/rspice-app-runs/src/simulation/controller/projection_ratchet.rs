@@ -1060,7 +1060,7 @@ fn every_run_set_participation_moves_the_dispatched_task_set() {
     // One axis, and a reference the axis actually declares, so all three
     // settings resolve rather than one of them refusing for its own reasons.
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        dimension.enabled = dimension.kind == RunSetDimensionKind::Temperature;
+        dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
     }
     state
         .model

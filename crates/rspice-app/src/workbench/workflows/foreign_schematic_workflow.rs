@@ -29,7 +29,7 @@ use rspice_design::foreign_schematic::{
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
-use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState, value_id};
+use rspice_simulation_contract::run_set::RunSetState;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
@@ -1174,33 +1174,12 @@ fn commit_plan(
 }
 
 /// The plan's run set: its reference point alone, crossed with every axis
-/// the drawing steps. A stepped temperature takes the run set's own
-/// temperature axis.
+/// the drawing steps.
 fn run_set(plan: &ForeignPlan) -> RunSetState {
-    let mut run_set = RunSetState::reference_only();
-    for (_, sweep) in &plan.sweeps {
-        let template = run_set
-            .dimensions
-            .iter_mut()
-            .find(|dimension| dimension.kind == sweep.kind)
-            .filter(|_| sweep.kind == RunSetDimensionKind::Temperature);
-        match template {
-            Some(temperature) => {
-                temperature.values = sweep
-                    .values
-                    .iter()
-                    .enumerate()
-                    .map(|(index, value)| {
-                        let mut value = value.clone();
-                        value.id = value_id(&temperature.id, index);
-                        value
-                    })
-                    .collect();
-                temperature.enabled = true;
-            }
-            None => run_set.dimensions.push(sweep.clone()),
-        }
-    }
+    let mut run_set = RunSetState::default();
+    run_set
+        .dimensions
+        .extend(plan.sweeps.iter().map(|(_, sweep)| sweep.clone()));
     run_set
 }
 

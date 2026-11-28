@@ -176,14 +176,6 @@ pub const PLAN_SCOPES: [(SimulationPlanScope, &str); 3] = [
     (SimulationPlanScope::Archived, "Archived"),
 ];
 
-/// What the aside says in place of a modelled cost when the run set carries no
-/// forecast to model one from.
-///
-/// Not a second "does not validate". The declaration is what fails to validate,
-/// and the cost is simply not forecast as a consequence — two error-toned rows
-/// would read as two independent problems.
-pub const NO_MODELLED_COST: &str = "no forecast";
-
 /// Why the active plan's Archive action is refused, in the words the catalog
 /// itself refuses it with.
 const ARCHIVE_REFUSED_ON_ACTIVE: &str =
@@ -716,10 +708,6 @@ fn plan_more_actions(
 enum PlanDetailTone {
     /// An ordinary fact.
     Stated,
-    /// A quantity that is absent because something it derives from is. Faint
-    /// rather than error-toned: it is a consequence, and a second red row would
-    /// read as a second problem.
-    Absent,
     /// A declaration that does not validate — the failure itself.
     Failed,
 }
@@ -790,17 +778,6 @@ fn plan_detail_rows(
                 mono: false,
             },
         },
-        match (selected.estimated_duration(), selected.estimated_storage()) {
-            (Some(duration), Some(storage)) => {
-                measured("Modelled cost", format!("{duration} · {storage}"))
-            }
-            _ => PlanDetailRow {
-                label: "Modelled cost",
-                value: NO_MODELLED_COST.to_owned(),
-                tone: PlanDetailTone::Absent,
-                mono: false,
-            },
-        },
         stated(
             "Retired analyses",
             if selected.tombstones == 0 {
@@ -864,7 +841,6 @@ fn plan_detail_row(ui: &mut Ui, row: &PlanDetailRow) {
     let t = Tokens::get(ui.ctx());
     let (tone, mark) = match row.tone {
         PlanDetailTone::Stated => (t.color.text, None),
-        PlanDetailTone::Absent => (t.color.text_faint, None),
         PlanDetailTone::Failed => (t.color.err, Some(StatusMark::Failure)),
     };
     kit::detail_row(ui, row.label, &row.value, tone, mark, row.mono);

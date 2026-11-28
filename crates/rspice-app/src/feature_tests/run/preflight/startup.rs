@@ -247,14 +247,12 @@ fn a_default_plan_over_a_hundred_point_run_set_runs() {
         .dimensions
         .last_mut()
         .expect("the vstart axis");
-    let source = std::mem::take(&mut axis.source);
-    *axis = RunSetDimension::new(
-        "dimension-vstart",
-        RunSetDimensionKind::Parameter,
-        &values,
-        1,
+    let target = std::mem::replace(
+        &mut axis.target,
+        rspice_simulation_contract::run_set::AxisTarget::Variable { name: None },
     );
-    axis.source = source;
+    *axis = RunSetDimension::new("dimension-vstart", RunSetDimensionKind::Parameter, &values);
+    axis.target = target;
     ran(&mut app, "out");
     let run = app
         .state
@@ -287,14 +285,16 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         .dimensions
         .last_mut()
         .expect("the vstart axis");
-    let source = std::mem::take(&mut axis.source);
+    let target = std::mem::replace(
+        &mut axis.target,
+        rspice_simulation_contract::run_set::AxisTarget::Variable { name: None },
+    );
     *axis = RunSetDimension::new(
         "dimension-vstart",
         RunSetDimensionKind::Parameter,
         &["0.25", "0.5", "0.75"],
-        1,
     );
-    axis.source = source;
+    axis.target = target;
     // Each point's transient writes far more than the budget holds.
     edit_the_transient(&mut app.state, |draft| {
         draft.stop = "2m".to_owned();
@@ -414,9 +414,7 @@ fn point_traces(
 /// sweeps over 0.25 V and 0.5 V.
 fn rc_swept_over_vstart() -> RSpiceApp {
     use rspice_app_state::state::{DesignVariable, DesignVariableQuantity};
-    use rspice_simulation_contract::run_set::{
-        DESIGN_VARIABLE_SOURCE_PREFIX, RunSetDimension, RunSetDimensionKind,
-    };
+    use rspice_simulation_contract::run_set::{RunSetDimension, RunSetDimensionKind};
 
     let mut app = rc();
     let plan = app
@@ -445,9 +443,10 @@ fn rc_swept_over_vstart() -> RSpiceApp {
         "dimension-vstart",
         RunSetDimensionKind::Parameter,
         &["0.25", "0.5"],
-        1,
     );
-    axis.source = format!("{DESIGN_VARIABLE_SOURCE_PREFIX}vstart");
+    axis.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
+        name: Some("vstart".to_owned()),
+    };
     app.state.model.sim_setup.run_set.dimensions.push(axis);
     app
 }
@@ -667,7 +666,8 @@ fn a_net_inside_an_instance_is_picked_by_looking_inside_it_and_starts_the_run_th
     }
     assert!(page.app.state.model.sim_setup.options.nodesets.is_empty());
 
-    let (times, volts) = ran(&mut page.app, "/X1/out");
+    // Save all keeps the net under the engine's name for it.
+    let (times, volts) = ran(&mut page.app, "X1.OUT");
     let tau = 1e3 * 159e-9;
     let worst = times
         .iter()

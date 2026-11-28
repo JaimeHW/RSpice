@@ -527,6 +527,9 @@ fn announced(node: &Node) -> String {
 /// analysis-catalogue fixtures open the same window the tenth already
 /// contributed, and the Outputs registry's own actions are all disabled over an
 /// empty registry, so its enabled controls are the toolbar's.
+///
+/// The saved output and capture group dialogs each lost their stored precision
+/// picker, which changed nothing a run kept: one control apiece.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Analyses/Transient", 47),
     ("Analyses/Ac", 5),
@@ -537,7 +540,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Excitations", 2),
     ("Variables", 2),
     ("Outputs", 0),
-    ("RunSet", 30),
+    ("RunSet", 24),
     ("Models", 0),
     ("ConnectRules", 2),
     ("Solver", 34),
@@ -557,9 +560,9 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("rename analysis", 4),
     ("run points", 12),
     ("design variable", 8),
-    ("saved output", 9),
+    ("saved output", 8),
     ("clone plan", 8),
-    ("capture group", 7),
+    ("capture group", 6),
     ("design variable import", 12),
 ];
 
@@ -637,20 +640,32 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// analysis no longer needs an operating point before it, so their forms lost
 /// the prerequisite row and its bind control, three presses between them; and
 /// a design variable is plan-wide and nothing implemented its override
-/// policy, so the add-variable dialog's scope and policy selects went (345).
+/// policy, so the add-variable dialog's scope and policy selects went;
+/// and the saved output and capture group dialogs each lost their stored
+/// precision picker, which changed nothing a run kept (343).
+///
+/// A run-set axis over temperature or process sections names nothing, so
+/// its card no longer draws the field that named a variable or a source
+/// (342).
+///
+/// The run set stopped asking for a cost model and for a refusal it already
+/// makes: its Execution budgets card went with its Maximum tasks, cost per
+/// task and storage per task fields, and so did the Invalid-value policy
+/// select and the toolbar's Validate and preview, since the run set is
+/// checked as it is edited (337).
 ///
 /// Temperature and corners stopped being analyses — the run set is their one
 /// home — so the two forms and their twenty-eight controls left the sweep,
 /// and with them the fixture's two disabled rows in the plan list (three
 /// controls where the Transient form first publishes them, two under the
-/// operating-point options) and their two catalogue rows (310).
+/// operating-point options) and their two catalogue rows (302).
 ///
 /// Transient noise became a block of the transient: the catalogue lost its
-/// row and the transient form gained the block's switch (310).
+/// row and the transient form gained the block's switch (302).
 ///
 /// SOA became a check of every transient, set up in Verify: the catalogue
-/// lost its row (309).
-const PRESSED_FLOOR: usize = 309;
+/// lost its row (301).
+const PRESSED_FLOOR: usize = 301;
 
 /// Controls that are wired to nothing.
 ///

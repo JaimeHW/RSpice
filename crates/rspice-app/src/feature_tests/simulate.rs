@@ -36,6 +36,7 @@ mod registry_honesty;
 mod run_config_chip;
 mod run_host;
 mod run_set;
+mod saved_outputs;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved_plan;
 mod stage;

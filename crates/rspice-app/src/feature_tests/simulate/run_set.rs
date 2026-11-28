@@ -14,15 +14,15 @@ use rspice_app_state::state::SimulationPage;
 ///
 /// Each of these is a fact the page is the owner of: the axes it declares, the
 /// forecast they resolve to, and the rule that combines them. The forecast is
-/// the toolbar's own line — points, tasks, duration and storage, beside the
-/// working revision they belong to — and a page that drew the strip without it
+/// the toolbar's own line — points and tasks, beside the working revision
+/// they belong to — and a page that drew the strip without it
 /// would be showing a space with no stated cost.
 #[test]
 fn the_run_space_page_states_every_axis_and_what_they_resolve_to() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
         for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
             dimension.enabled = matches!(
-                dimension.kind,
+                dimension.kind(),
                 RunSetDimensionKind::ProcessSection
                     | RunSetDimensionKind::Supply
                     | RunSetDimensionKind::Temperature
@@ -36,9 +36,7 @@ fn the_run_space_page_states_every_axis_and_what_they_resolve_to() {
         "Supply voltage",
         "Temperature",
         "cartesian composition",
-        "Task rate",
         "Resolved point table",
-        "Execution budgets",
         "Composition",
     ] {
         assert!(
@@ -69,22 +67,22 @@ fn the_run_space_page_states_every_axis_and_what_they_resolve_to() {
     );
 }
 
-/// A refusal is shown against the declaration that caused it, and the invalid
-/// value stays on screen. Dropping it would leave the user with an error about
-/// a value they could no longer see.
+/// A value a project holds that does not read is refused against the axis
+/// that holds it, and the value stays on screen. Dropping it would leave the
+/// user with an error about a value they could no longer see. (Typing such a
+/// value is refused before it is held.)
 #[test]
 fn an_unresolvable_run_space_shows_its_refusal_and_keeps_the_invalid_value() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
-        app.state.model.sim_setup.run_set.dimensions[2].enabled = true;
-        let id = app.state.model.sim_setup.run_set.dimensions[2].id.clone();
-        dispatch(
-            &mut app.state.model.sim_setup.run_set,
-            RunSetAction::SetValues {
-                id,
-                text: "-40\nwarm\n125".to_owned(),
-            },
-            1,
+        let held = &mut app.state.model.sim_setup.run_set.dimensions[2];
+        let mut stored = rspice_simulation_contract::run_set::RunSetDimension::new(
+            held.id.clone(),
+            held.kind(),
+            &["-40", "warm", "125"],
         );
+        stored.name.clone_from(&held.name);
+        stored.target = held.target.clone();
+        *held = stored;
     });
 
     assert!(
@@ -100,7 +98,7 @@ fn an_unresolvable_run_space_shows_its_refusal_and_keeps_the_invalid_value() {
         "the invalid value must stay visible:\n{rendered}"
     );
     assert!(
-        rendered.contains("Run-set preview blocked"),
+        rendered.contains("Run set blocked"),
         "the page must say that nothing was dispatched:\n{rendered}"
     );
 }
@@ -115,7 +113,7 @@ fn an_unresolvable_run_space_shows_its_refusal_and_keeps_the_invalid_value() {
 fn the_composition_card_reports_exclusions_when_the_run_space_has_them() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
         for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-            dimension.enabled = matches!(dimension.kind, RunSetDimensionKind::ProcessSection);
+            dimension.enabled = matches!(dimension.kind(), RunSetDimensionKind::ProcessSection);
         }
         app.state
             .model
@@ -143,7 +141,7 @@ fn disabling_an_axis_moves_the_forecast_and_the_point_table_together() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
         for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
             dimension.enabled = matches!(
-                dimension.kind,
+                dimension.kind(),
                 RunSetDimensionKind::ProcessSection
                     | RunSetDimensionKind::Supply
                     | RunSetDimensionKind::Temperature
@@ -153,7 +151,6 @@ fn disabling_an_axis_moves_the_forecast_and_the_point_table_together() {
         dispatch(
             &mut app.state.model.sim_setup.run_set,
             RunSetAction::SetEnabled { id, enabled: false },
-            1,
         );
     });
 
@@ -164,5 +161,44 @@ fn disabling_an_axis_moves_the_forecast_and_the_point_table_together() {
     assert!(
         rendered.contains("9 points"),
         "the point table must report the same nine:\n{rendered}"
+    );
+}
+
+/// The page states what the axes resolve to and nothing it made up: no
+/// execution budgets, no per-task rate card, no "Validate and preview" step,
+/// no invalid-value policy, and no modelled duration or storage beside the
+/// points and tasks.
+#[test]
+fn the_run_set_page_states_no_budgets_preview_policy_or_modelled_cost() {
+    let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
+        for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
+            dimension.enabled = matches!(
+                dimension.kind(),
+                RunSetDimensionKind::ProcessSection
+                    | RunSetDimensionKind::Supply
+                    | RunSetDimensionKind::Temperature
+            );
+        }
+    });
+    for gone in [
+        "Execution budgets",
+        "Task rate",
+        "Validate and preview",
+        "Invalid-value policy",
+        "preview",
+        "MiB",
+    ] {
+        assert!(
+            !rendered.contains(gone),
+            "the page still states {gone:?}:\n{rendered}"
+        );
+    }
+    let line = rendered
+        .lines()
+        .find(|line| line.starts_with("working revision"))
+        .expect("the toolbar states the working revision");
+    assert!(
+        !line.ends_with(" s") && !line.contains(" s \u{b7}"),
+        "the forecast states no modelled duration: {line:?}"
     );
 }

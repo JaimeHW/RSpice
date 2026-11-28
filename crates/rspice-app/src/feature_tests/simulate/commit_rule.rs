@@ -43,7 +43,7 @@ fn analyses_page() -> Replay {
         document.wires.push(Wire::segment(id, from, to));
     }
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::ProcessSection {
+        if dimension.kind() == RunSetDimensionKind::ProcessSection {
             dimension.enabled = false;
         }
     }

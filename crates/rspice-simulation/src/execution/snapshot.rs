@@ -20,7 +20,7 @@ use rspice_results::specification::PreparedSpecification;
 use rspice_results::specification::PreparedSpecificationPolicy;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::numeric_override::AnalysisNumericOverride;
-use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState};
+use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState, RunSetTargets};
 use rspice_vocabulary::product::ProcessCorner;
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId,
@@ -57,7 +57,10 @@ use crate::monte_carlo_checkpoint::preparation::digest_with_resumes;
 mod participation;
 mod pvt_preparation;
 mod run_facts;
+mod run_set_room;
 pub(crate) use run_facts::stated_facts;
+pub use run_set_room::run_set_machine;
+pub(crate) use run_set_room::{RunSetRoom, proven_results_bytes};
 mod run_receipt;
 mod saved_outputs;
 
@@ -174,7 +177,6 @@ impl SavePolicy {
         } = self
         {
             writer.u8(match output_selection_mode {
-                rspice_simulation_contract::output_policy::OutputSelectionMode::Automatic => 0,
                 rspice_simulation_contract::output_policy::OutputSelectionMode::ExplicitOnly => 1,
                 rspice_simulation_contract::output_policy::OutputSelectionMode::SaveAll => 2,
             });
@@ -1040,14 +1042,43 @@ pub(crate) enum TaskSourcePolicy {
 pub(crate) struct PreparedRunSet {
     state: RunSetState,
     corner_contract: crate::sweeps::CornerRunConfig,
+    /// What the axes may name: an axis naming a variable the test no longer
+    /// holds is refused before anything runs.
+    targets: RunSetTargets,
+    /// The machine the run set is prepared on, which bounds how large it may
+    /// be; `None` where the host cannot say, and the engine's fixed count of
+    /// runs bounds it.
+    room: Option<RunSetRoom>,
 }
 
 impl PreparedRunSet {
-    pub(crate) fn new(state: RunSetState, corner_contract: crate::sweeps::CornerRunConfig) -> Self {
+    pub(crate) fn new(
+        state: RunSetState,
+        corner_contract: crate::sweeps::CornerRunConfig,
+        targets: RunSetTargets,
+    ) -> Self {
         Self {
             state,
             corner_contract,
+            targets,
+            room: None,
         }
+    }
+
+    /// This run set, prepared on a machine with `room`.
+    #[must_use]
+    pub(crate) fn in_room(mut self, room: Option<RunSetRoom>) -> Self {
+        self.room = room;
+        self.targets.machine = room.map_or_else(
+            rspice_simulation_contract::run_set::RunSetMachine::unknown,
+            RunSetRoom::machine,
+        );
+        self
+    }
+
+    /// The machine the run set is prepared on, where the host can say.
+    pub(crate) fn room(&self) -> Option<RunSetRoom> {
+        self.room
     }
 }
 
@@ -1322,6 +1353,7 @@ impl PreparedRunSnapshot {
                 parts.tasks,
                 &pvt_points,
                 &participation,
+                parts.run_set.as_ref().and_then(PreparedRunSet::room),
                 &parts.executable_netlist,
                 &parts.corner_veriloga_runtimes,
                 parts.reference_process,
@@ -2190,6 +2222,35 @@ fn analysis_id_metadata_digest(instance_id: AnalysisInstanceId) -> ContentDigest
     writer.uuid(instance_id.as_uuid());
     writer.finish()
 }
+
+/// The name an axis binds, or why the axis cannot run: an axis that names
+/// nothing has been refused by validation before this is reached.
+fn bound_name(
+    name: Option<&str>,
+    dimension: &rspice_simulation_contract::run_set::RunSetDimension,
+) -> Result<String, PreparationError> {
+    name.map(str::to_owned).ok_or_else(|| {
+        PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            format!("{} names nothing to set", dimension.name),
+        )
+    })
+}
+
+/// An axis value as the deck carries it: the text as typed when the deck
+/// reads that text as the number the axis read, and otherwise that number in
+/// SI form, so a value written with a unit ("2.2 kohm") reaches the deck as
+/// 2.2k.
+fn deck_number(typed: &str, value: f64) -> String {
+    use rspice_simulation_contract::options::{format_si_value, parse_si_value};
+
+    let typed = typed.trim();
+    match parse_si_value(typed) {
+        Ok(read) if (read - value).abs() <= value.abs() * 1e-12 => typed.to_owned(),
+        _ => format_si_value(value),
+    }
+}
+
 fn derive_pvt_points(
     tasks: &[PreparedTask],
     reference_process: ProcessCorner,
@@ -2205,7 +2266,12 @@ fn derive_pvt_points(
 
     let max_pvt_points = rspice_core::ResourceLimits::default().max_batch_runs;
     if let Some(run_set) = run_set {
-        let validation = rspice_simulation_contract::run_set::validate(&run_set.state, tasks.len());
+        let validation = rspice_simulation_contract::run_set::validate_with_task_count(
+            &run_set.state,
+            tasks.len(),
+            None,
+            &run_set.targets,
+        );
         if let Some(error) = validation.errors.first() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
@@ -2219,7 +2285,13 @@ fn derive_pvt_points(
                     "Run Set could not be expanded into exact execution points",
                 )
             })?;
-        ensure_pvt_point_capacity(0, points.len(), max_pvt_points)?;
+        // On the reader's own machine the run set is as large as the machine
+        // holds; where the host cannot say what it has, the engine's fixed
+        // count of runs bounds it.
+        match run_set.room {
+            Some(room) => room.check_disk()?,
+            None => ensure_pvt_point_capacity(0, points.len(), max_pvt_points)?,
+        }
 
         let mut prepared = Vec::with_capacity(points.len());
         for point in points {
@@ -2237,7 +2309,7 @@ fn derive_pvt_points(
                         format!("Run Set value {:?} is not executable", value.lexical),
                     )
                 })?;
-                match dimension.kind {
+                match dimension.kind() {
                     RunSetDimensionKind::ProcessSection => {
                         process = match canonical as usize {
                             0 => ProcessCorner::TT,
@@ -2258,59 +2330,16 @@ fn derive_pvt_points(
                     }
                     RunSetDimensionKind::Supply => {
                         voltage = Some(canonical);
-                        supply_source_names =
-                            rspice_simulation_contract::run_set::parse_supply_source_authority(
-                                &dimension.source,
-                            )
-                            .map_err(|error| {
-                                PreparationError::new(
-                                    PreparationStage::AnalysisPlan,
-                                    format!("Run Set supply binding is not executable: {error}"),
-                                )
-                            })?;
+                        supply_source_names = dimension.target.supply_sources().to_vec();
                     }
                     RunSetDimensionKind::Temperature => temperature_celsius = canonical,
                     RunSetDimensionKind::Parameter => {
-                        let name =
-                            rspice_simulation_contract::run_set::parse_parameter_source_authority(
-                                &dimension.source,
-                            )
-                            .map_err(|error| {
-                                PreparationError::new(
-                                    PreparationStage::AnalysisPlan,
-                                    format!("Run Set parameter binding is not executable: {error}"),
-                                )
-                            })?;
-                        parameter_overrides.push((name, value.lexical.trim().to_owned()));
+                        let name = bound_name(dimension.target.variable(), dimension)?;
+                        parameter_overrides.push((name, deck_number(&value.lexical, canonical)));
                     }
                     RunSetDimensionKind::Source => {
-                        let name =
-                            rspice_simulation_contract::run_set::parse_source_value_authority(
-                                &dimension.source,
-                            )
-                            .map_err(|error| {
-                                PreparationError::new(
-                                    PreparationStage::AnalysisPlan,
-                                    format!("Run Set source binding is not executable: {error}"),
-                                )
-                            })?;
-                        source_overrides.push((name, value.lexical.trim().to_owned()));
-                    }
-                    RunSetDimensionKind::Model
-                    | RunSetDimensionKind::Frequency
-                    | RunSetDimensionKind::Time
-                    | RunSetDimensionKind::Seed
-                    | RunSetDimensionKind::Sample
-                    | RunSetDimensionKind::AnalysisSelection
-                    | RunSetDimensionKind::DigitalConfiguration
-                    | RunSetDimensionKind::ExternalDataset => {
-                        return Err(PreparationError::new(
-                            PreparationStage::AnalysisPlan,
-                            format!(
-                                "Run Set {} binding reached preparation without an executor",
-                                dimension.kind.as_str()
-                            ),
-                        ));
+                        let name = bound_name(dimension.target.source(), dimension)?;
+                        source_overrides.push((name, deck_number(&value.lexical, canonical)));
                     }
                 }
             }
@@ -2571,7 +2600,6 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
             writer.string(contract.name());
             writer.string(contract.source_expression());
             writer.u8(contract.policy().digest_tag());
-            writer.u8(contract.precision().digest_tag());
             writer.u8(contract.streaming().digest_tag());
             writer.option(contract.selection_grid().as_ref(), |writer, grid| {
                 writer.f64(grid.start);

@@ -37,8 +37,8 @@ fn the_analyses_route_expands_the_declared_space_once_a_frame() {
     app.state.sync_active_schematic_to_workspace();
     app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-        dimension.enabled =
-            dimension.kind == rspice_simulation_contract::run_set::RunSetDimensionKind::Temperature;
+        dimension.enabled = dimension.kind()
+            == rspice_simulation_contract::run_set::RunSetDimensionKind::Temperature;
     }
 
     reset();
@@ -88,8 +88,8 @@ fn derivations_for_route(page: rspice_app_state::state::SimulationPage) -> (usiz
     // A declared axis, so the space is a matrix rather than a single point and
     // an expansion actually costs something.
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-        dimension.enabled =
-            dimension.kind == rspice_simulation_contract::run_set::RunSetDimensionKind::Temperature;
+        dimension.enabled = dimension.kind()
+            == rspice_simulation_contract::run_set::RunSetDimensionKind::Temperature;
     }
 
     reset();
@@ -124,9 +124,10 @@ fn derivations_for_route(page: rspice_app_state::state::SimulationPage) -> (usiz
 /// declaration. Nothing the route paints is different for it, which is why this
 /// counts rather than reads.
 ///
-/// One resolution at the page entry, lent to every card. Not a cache: there is
-/// no key and nothing survives the frame, so a route cannot serve a reader a
-/// space the plan no longer declares.
+/// One resolution at the page entry, lent to every card. The expansion is kept
+/// between frames against everything it was made from, so an edit anywhere in
+/// it is expanded again: see
+/// [`the_run_set_route_expands_its_space_again_only_when_it_changes`].
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_run_set_route_derives_its_space_once_a_frame() {
@@ -178,5 +179,74 @@ fn the_excitations_route_walks_the_whole_design_once_a_frame() {
     assert_eq!(
         walks, 1,
         "the route walked the design {walks} times to paint one ledger"
+    );
+}
+
+/// The Run Set route expands the declared space when it changes, not on every
+/// frame: two frames with nothing edited between them expand it once, and an
+/// edit to an axis expands it again. Drawing 10,000 points expanded them on
+/// every frame for more than a second each.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_run_set_route_expands_its_space_again_only_when_it_changes() {
+    use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
+    use rspice_simulation_contract::run_set::RunSetDimensionKind;
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut app = RSpiceApp::test_instance();
+    rspice_app_state::workbench::examples::load_example(
+        "Voltage Divider",
+        &mut app.state.model.schematic,
+    );
+    app.state.sync_active_schematic_to_workspace();
+    app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::RunSet;
+    for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
+        dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
+    }
+    let frame = |app: &mut RSpiceApp| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| show_on_stage(ui, app));
+            },
+        )
+    };
+
+    reset();
+    frame(&mut app);
+    frame(&mut app);
+    assert_eq!(
+        count(Derivation::SpaceExpansion),
+        1,
+        "two frames with nothing edited expand the space once"
+    );
+
+    let temperature = app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter_mut()
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
+        .expect("the test instance declares a temperature axis");
+    temperature
+        .set_values("0\n50\n100")
+        .expect("the values read");
+    reset();
+    frame(&mut app);
+    assert_eq!(
+        count(Derivation::SpaceExpansion),
+        1,
+        "an edited axis is expanded again"
     );
 }

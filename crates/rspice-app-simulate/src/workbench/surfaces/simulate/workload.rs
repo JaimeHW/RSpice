@@ -23,12 +23,6 @@
 //! that says an analysis visits four points names four points the queue
 //! actually contains. Two reporters of one resolver is not two derivations;
 //! two derivations is what the Plan Manager used to have.
-//!
-//! Duration is the same fact stated in time. It is the task count priced at the
-//! run set's per-task budget through
-//! [`rspice_simulation_contract::run_set::modelled_cost_ms`], and every surface that
-//! promises a duration calls [`modelled_duration`] rather than multiplying
-//! locally. That is what makes "tasks" and "how long" one claim instead of two.
 
 use crate::product::AnalysisInstanceId;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
@@ -36,7 +30,6 @@ use crate::workbench::app_state::Model;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::run_set::{self, RunSetPoint};
 
-use super::page_kit::Tone;
 use super::participation::PlanParticipation;
 
 /// Where the pricing body learns each instance's participation from.
@@ -57,11 +50,9 @@ enum ResolvedParticipation<'a> {
 }
 
 impl ResolvedParticipation<'_> {
-    /// Whether the declaration expanded exactly.
-    ///
-    /// An adaptive composition proposes its points from feedback, so there is
-    /// nothing to narrow a participation against and every analysis is priced
-    /// at the whole declared space.
+    /// Whether the declaration expanded to any point to narrow a
+    /// participation against; where it did not, every analysis is priced at
+    /// the whole declared space.
     fn expands_exactly(&self) -> bool {
         match self {
             Self::Expansion(points) => !points.is_empty(),
@@ -99,10 +90,6 @@ impl ResolvedParticipation<'_> {
 /// One enabled analysis instance, and what it contributes to the queue.
 pub struct AnalysisWorkloadRow {
     pub id: AnalysisInstanceId,
-    /// What the plan calls this instance. Two analyses of one kind narrowed to
-    /// different points are exactly the pair a cost table has to tell apart, so
-    /// the row is named rather than coded.
-    pub(super) display_name: String,
     pub kind: AnalysisKind,
     /// Tasks one point of this analysis costs.
     pub tasks_per_point: usize,
@@ -131,15 +118,6 @@ impl AnalysisWorkloadRow {
         self.tasks_per_point.saturating_mul(self.points)
     }
 
-    /// The rate cell: `1` for the ordinary kind, `2 ×` where a kind assembles.
-    pub(super) fn rate_cell(&self) -> String {
-        if self.tasks_per_point == 1 {
-            "1".to_owned()
-        } else {
-            format!("{} \u{d7}", self.tasks_per_point)
-        }
-    }
-
     /// The participation cell: `all`, `nominal`, `4/15`.
     ///
     /// Deliberately the spelling [`super::participation::InstanceParticipation::stat`]
@@ -163,8 +141,6 @@ pub struct PlanWorkload {
     /// Every point the declared space resolves to, which is what a partial
     /// participation is a fraction *of*.
     pub matrix_points: usize,
-    /// The run set's modelled cost of one task, in milliseconds.
-    pub cost_per_task_ms: u64,
 }
 
 impl PlanWorkload {
@@ -238,8 +214,7 @@ impl PlanWorkload {
     ) -> Result<Self, String> {
         let instances: Vec<&crate::simulation::plan::AnalysisInstance> = instances.collect();
         let global_axes_active = run_set.enabled_dimensions().next().is_some();
-        // Where the declaration does not expand exactly — an adaptive
-        // composition proposes its points from feedback — there is nothing to
+        // Where the declaration expands to no point there is nothing to
         // narrow against, so every analysis is priced at the whole declared
         // space, which is what the validator's own forecast counts.
         // The forecast's own point count, not a validation run to read it: the
@@ -268,7 +243,6 @@ impl PlanWorkload {
             };
             rows.push(AnalysisWorkloadRow {
                 id: instance.id(),
-                display_name: instance.display_name().to_owned(),
                 kind: instance.kind(),
                 tasks_per_point,
                 rate_note,
@@ -288,27 +262,24 @@ impl PlanWorkload {
         Ok(Self {
             rows,
             matrix_points: all_points,
-            cost_per_task_ms: run_set.budgets.cost_per_point_ms,
         })
     }
 
     /// One instance's contribution, as a rail row states it: `15 pts · 15
-    /// tasks · 3.55 s`.
+    /// tasks`.
     ///
-    /// A projection of the row this table already holds, not a second pricing
+    /// A projection of the row this table already holds, not a second count
     /// of the same instance: the points come from the same participation the
-    /// prepared expansion mints tasks from, and the duration from the same
-    /// per-task budget the plan total is priced at. `None` for an instance the
-    /// table does not carry, which is every disabled one — a disabled instance
-    /// costs the queue nothing, and a row claiming otherwise would be pricing
-    /// work that is never dispatched.
+    /// prepared expansion mints tasks from. `None` for an instance the table
+    /// does not carry, which is every disabled one — a disabled instance adds
+    /// nothing to the queue, and a row claiming otherwise would be counting
+    /// work that never runs.
     pub(super) fn row_cost_for(&self, id: AnalysisInstanceId) -> Option<String> {
         let row = self.rows.iter().find(|row| row.id == id)?;
         let tasks = row.tasks();
         Some(format!(
-            "{} \u{b7} {tasks} tasks \u{b7} {}",
+            "{} \u{b7} {tasks} tasks",
             row.at_cell(self.matrix_points),
-            run_set::format_duration_ms(run_set::modelled_cost_ms(tasks, self.cost_per_task_ms)),
         ))
     }
 
@@ -340,20 +311,6 @@ impl PlanWorkload {
             .fold(0usize, |total, row| {
                 total.saturating_add(row.tasks_per_point)
             })
-    }
-
-    /// The plan's modelled duration, as the surfaces state it.
-    ///
-    /// Test-only since the task-rate card stopped restating the forecast in
-    /// its head: the page states a duration once, on the toolbar, out of
-    /// `forecast.cost_ms`. This is the other way of folding the same queue,
-    /// and `every_surface_prices_the_same_queue_in_the_same_currency` is what
-    /// holds the two to one answer.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn total_duration(&self) -> Result<String, String> {
-        self.total_tasks().map(|tasks| {
-            run_set::format_duration_ms(run_set::modelled_cost_ms(tasks, self.cost_per_task_ms))
-        })
     }
 }
 
@@ -390,202 +347,4 @@ fn task_rate(draft: &AnalysisDraft) -> Result<(usize, Option<&'static str>), Str
         }
         _ => Ok((1, None)),
     }
-}
-
-/// The duration a surface promising `task_count` tasks must state.
-///
-/// Takes the state rather than the application so a surface holding only the
-/// state can state the same duration as one that holds the frame. Every caller
-/// passes a task count it already displayed, so the duration is never an
-/// independent claim about the same queue.
-pub fn modelled_duration(model: &Model, task_count: usize) -> String {
-    run_set::format_duration_ms(run_set::modelled_cost_ms(
-        task_count,
-        model.sim_setup.run_set.budgets.cost_per_point_ms,
-    ))
-}
-
-// ------------------------------------------------------------- task-rate card
-
-/// `ANALYSIS · AT · TASKS/PT · TASKS · DURATION`.
-///
-/// Fractions rather than pixels: the Run Set page already carries an axis strip
-/// at half the surface width and a point table with its own participation
-/// column, and a task-rate table measured in pixels would be the one that
-/// pushed the page into a horizontal scroll. Fractions cannot overflow.
-const RATE_COLUMNS: [f32; 5] = [0.34, 0.15, 0.15, 0.13, 0.23];
-
-/// Where the plan's tasks come from, analysis by analysis.
-///
-/// The forecast tile above states one number; this states the fold that
-/// produced it. It exists because the tile could not answer the question an
-/// operator actually has when the number surprises them — *which* analysis is
-/// expensive, and whether it is expensive per point or expensive because it
-/// runs everywhere. Those are different fixes, and the tile conflated them.
-/// The refusal that means this plan mints no queue at all.
-///
-/// A Temperature or Corner instance owns its own point expansion, and so does
-/// an enabled global Run Set. Two expansions over one run is an ambiguity the
-/// prepared snapshot refuses by name at the analysis-plan stage, before a
-/// single task exists — and `validate_for_plan` refuses it here under this
-/// stable identity.
-///
-/// Both of the temperature sweep's axis modes own an expansion. Inheriting the
-/// run-set axis removes *drift*, because the temperatures are then authored
-/// once; it does not move who walks them. So neither mode makes such an
-/// instance composable, and neither may be priced against the global matrix.
-const COMPOSITION_REFUSAL: &str = "RUNSET-ANALYSIS-COMPOSITION";
-
-/// The run set's own composition refusals, if it raised any.
-///
-/// Read as the run set's verdict, by the stable identity refusals carry, so no
-/// surface decides for itself that a plan composes. Pricing a refused
-/// composition at rate-times-matrix would promise a queue the expansion mints
-/// nothing for — the most expensive kind of wrong number, because it is
-/// arithmetically consistent with everything around it.
-pub fn composition_refusals(validation: &run_set::RunSetValidation) -> impl Iterator<Item = &str> {
-    validation
-        .errors
-        .iter()
-        .filter(|error| error.id == COMPOSITION_REFUSAL)
-        .map(|error| error.message.as_str())
-}
-
-/// The plan's queue, priced per analysis.
-///
-/// `resolved` is the workload the route already priced, handed in rather than
-/// asked for. Pricing one expands the declared space, and the Run Set route
-/// draws this card beside five other things that want the same workload — six
-/// expansions a frame, each costing the size of the space rather than the size
-/// of the declaration.
-pub(super) fn task_rate_card(
-    ui: &mut egui::Ui,
-    model: &Model,
-    validation: &run_set::RunSetValidation,
-    resolved: Result<&PlanWorkload, &String>,
-) {
-    let refusals: Vec<&str> = composition_refusals(validation).collect();
-    if !refusals.is_empty() {
-        super::page_kit::card(
-            ui,
-            "Task rate",
-            Some(("no queue \u{b7} composition refused", Tone::Error)),
-            |ui| {
-                for refusal in refusals {
-                    super::page_kit::card_note(ui, refusal);
-                }
-                super::page_kit::card_note(
-                    ui,
-                    "Nothing is priced while two declarations claim the same run: the prepared \
-                     expansion refuses before it mints a task, so any task count here would be \
-                     for a queue that never exists.",
-                );
-            },
-        );
-        return;
-    }
-
-    // Only a refusal. The queue and its duration are the toolbar's forecast
-    // line and this table's own last two columns; a head that stated them a
-    // third time was the same two numbers at three altitudes of one page.
-    let status = match resolved {
-        Ok(workload) => workload.total_tasks().err(),
-        Err(error) => Some(error.clone()),
-    };
-
-    super::page_kit::card(
-        ui,
-        "Task rate",
-        status.as_deref().map(|status| (status, Tone::Error)),
-        |ui| {
-            let Ok(workload) = resolved else {
-                // The refusal is already the card's status line. Repeating it in
-                // the body would state one fault twice and imply two.
-                return;
-            };
-            if workload.rows.is_empty() {
-                super::page_kit::card_note(
-                    ui,
-                    "No analysis instance is enabled, so the plan expands to no tasks.",
-                );
-                return;
-            }
-            super::page_kit::ledger_head(
-                ui,
-                &RATE_COLUMNS,
-                &["Analysis", "At", "Tasks/pt", "Tasks", "Duration"],
-            );
-            // Named by the plan, not by the row's own copy of the display name.
-            // Two unnamed transients answer to the same display name, so the
-            // Analysis column read "TRAN · Transient" on both rows and priced two
-            // different queues under one heading. `instance_list_label` is the
-            // plan's answer to what an instance is called beside its siblings, and
-            // the tab strip above this card now asks the same question of it.
-            let plan = model.sim_setup.stable_analysis_plan().ok();
-            for row in &workload.rows {
-                let listed = plan
-                    .and_then(|plan| {
-                        let index = plan
-                            .instances()
-                            .iter()
-                            .position(|instance| instance.id() == row.id)?;
-                        plan.instance_list_label(index)
-                    })
-                    .unwrap_or_else(|| row.display_name.clone());
-                let name = format!("{} \u{b7} {listed}", row.kind.code());
-                let at = row.at_cell(workload.matrix_points);
-                let rate = row.rate_cell();
-                let tasks = row.tasks().to_string();
-                let duration = run_set::format_duration_ms(run_set::modelled_cost_ms(
-                    row.tasks(),
-                    workload.cost_per_task_ms,
-                ));
-                let response = super::page_kit::ledger_row(
-                    ui,
-                    &RATE_COLUMNS,
-                    &[
-                        (name.as_str(), Tone::Neutral),
-                        (
-                            at.as_str(),
-                            if row.unresolved {
-                                Tone::Error
-                            } else {
-                                Tone::Neutral
-                            },
-                        ),
-                        (
-                            rate.as_str(),
-                            if row.tasks_per_point > 1 {
-                                Tone::Text
-                            } else {
-                                Tone::Neutral
-                            },
-                        ),
-                        (tasks.as_str(), Tone::Neutral),
-                        (duration.as_str(), Tone::Neutral),
-                    ],
-                    false,
-                    super::page_kit::RowPress::Ignored,
-                );
-                // The identity first, as the plan stack spells it, so a row here
-                // and a row there are visibly the same instance. The rate is the
-                // one number a reader cannot account for from the other cells, so
-                // it explains itself here rather than spending a column on prose.
-                let mut hover = format!("{} \u{b7} {}", row.id, row.display_name);
-                if let Some(note) = row.rate_note {
-                    hover.push_str(&format!(
-                        "\n{} tasks per point: {note}.",
-                        row.tasks_per_point
-                    ));
-                }
-                if row.unresolved {
-                    hover.push_str(
-                    "\nThis participation does not resolve against the declared space, so it is \
-                     priced at every point. Re-open its point selection.",
-                );
-                }
-                response.on_hover_text(hover);
-            }
-        },
-    );
 }

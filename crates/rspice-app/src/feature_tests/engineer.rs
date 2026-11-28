@@ -144,6 +144,31 @@ impl Engineer {
         self.step(vec![button(at, false)])
     }
 
+    /// The text one frame paints, a run of text a line: what a reader sees,
+    /// including the cells no control names.
+    pub(super) fn painted(&mut self) -> String {
+        fn collect(shape: &egui::epaint::Shape, painted: &mut String) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    painted.push_str(&text.galley.job.text);
+                    painted.push('\n');
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, painted);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let output = without_audit(|| self.replay.frame(Vec::new()));
+        let mut painted = String::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut painted);
+        }
+        painted
+    }
+
     pub(super) fn key(&mut self, key: Key, modifiers: Modifiers) -> &[Control] {
         self.step(stroke(key, modifiers).into())
     }
@@ -699,6 +724,34 @@ impl Engineer {
                         .collect::<String>()
                 );
                 return run.clone();
+            }
+            // A run Check refused never starts: say why now rather than wait
+            // out the limit for a run that is not coming.
+            let preflight = &self.replay.app.state.runs.preflight;
+            if preflight.checking.is_none()
+                && let Some(report) = &preflight.report
+            {
+                assert!(
+                    report.blockers.is_empty(),
+                    "Run was refused: {:?}; design checks: {:?}",
+                    report
+                        .blockers
+                        .iter()
+                        .map(|blocker| format!("{}: {}", blocker.check, blocker.observed))
+                        .collect::<Vec<_>>(),
+                    self.replay
+                        .app
+                        .state
+                        .model
+                        .design_checks
+                        .drc_results
+                        .as_ref()
+                        .map(|result| result
+                            .errors()
+                            .iter()
+                            .map(|violation| violation.message.clone())
+                            .collect::<Vec<_>>())
+                );
             }
             assert!(started.elapsed() < RUN_LIMIT, "the run did not end");
             // The run is the simulator's: a frame only looks in on it.

@@ -1891,7 +1891,6 @@ fn corner_evidence_run() -> SimulationRun {
             "fixture-process",
             RunSetDimensionKind::ProcessSection,
             &["SS", "TT"],
-            1,
         ));
     let library = state.model.model_library_manager.load_library_bytes(
         "corners.lib",

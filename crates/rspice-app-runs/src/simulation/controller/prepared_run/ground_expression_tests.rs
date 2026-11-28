@@ -10,8 +10,8 @@ use crate::simulation::controller::test_host::RunTestHost;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
 use crate::state::{
     ComponentType, OutputSelectionMode, Point, SavedOutput, SavedOutputCompatibility,
-    SavedOutputKind, SavedOutputMaterializationStatus, SavedOutputPolicy, SavedOutputPrecision,
-    SavedOutputStreaming, SimulationRun, SpecEntry, SpecPointScope, SpecificationDefinition,
+    SavedOutputKind, SavedOutputMaterializationStatus, SavedOutputPolicy, SavedOutputStreaming,
+    SimulationRun, SpecEntry, SpecPointScope, SpecificationDefinition,
 };
 use rspice_results::run::SimulationRunLifecycle;
 use rspice_results::specification::SpecificationComparison;
@@ -22,7 +22,7 @@ use rspice_results::specification_verdict::SpecificationVerdictStatus;
 fn divider_returned_through_gnd_labels() -> RunTestHost {
     let mut state = RunTestHost::default();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     state.model.sim_setup.reference_pvt.temperature_celsius = 27.0;
     for (index, (kind, name, value, nodes)) in [
         (ComponentType::VoltageSource, "V1", "2", ["in", "GND!"]),
@@ -121,7 +121,6 @@ fn output(
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
         policy,
-        SavedOutputPrecision::FullSourcePrecision,
         SavedOutputStreaming::StoreOnly,
     )
     .unwrap()
