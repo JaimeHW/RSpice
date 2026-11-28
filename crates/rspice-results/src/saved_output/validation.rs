@@ -57,6 +57,14 @@ where
                     "complex expression policy applies only to derived-output receipts".to_owned(),
                 );
             }
+            if let Some(scalar) = receipt.scalar
+                && (receipt.output_kind != SavedOutputKind::DerivedExpression
+                    || !scalar.value().is_finite())
+            {
+                return Err(
+                    "a saved-output value belongs to an expression and must be finite".to_owned(),
+                );
+            }
             if let Some(bindings) = &receipt.source_bindings {
                 bindings.validate(receipt, self, quasi_periodic_basis.as_ref())?;
             }

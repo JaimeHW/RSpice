@@ -250,6 +250,34 @@ impl SavedOutputMaterializationStatus {
     }
 }
 
+/// The one number an output's expression evaluated to on one analysis at one
+/// point of the run: a phase margin, a delay, a peak. Kept at full precision,
+/// and equal to another only when it is bit for bit the same number.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ScalarOutputValue(f64);
+
+impl ScalarOutputValue {
+    /// `value`, when it is a number a run can keep: a finite one.
+    #[must_use]
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
+    }
+
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for ScalarOutputValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for ScalarOutputValue {}
+
 /// Immutable provenance for a single saved output in one retained analysis.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -274,6 +302,10 @@ pub struct SavedOutputReceipt {
         deserialize_with = "source_bindings::deserialize_bindings"
     )]
     pub source_bindings: Option<SavedOutputSourceBindings>,
+    /// The number the output's expression evaluated to, when it evaluates to
+    /// one, whatever the output keeps of its samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scalar: Option<ScalarOutputValue>,
     pub status: SavedOutputMaterializationStatus,
 }
 

@@ -1369,6 +1369,7 @@ mod tests {
             save_policy: crate::state::SavedOutputPolicy::OnDemandFromRetainedState,
             streaming: crate::state::SavedOutputStreaming::StoreOnly,
             display_intent: crate::state::SavedOutputDisplayIntent::Plot,
+            scalar: None,
             status: SavedOutputMaterializationStatus::Deferred,
         });
         let mut run = SimulationRun::new(1);

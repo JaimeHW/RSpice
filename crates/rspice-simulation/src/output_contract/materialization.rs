@@ -6,9 +6,10 @@ use super::{
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::calculator;
-use rspice_results::calculator::evaluator::CalcValue;
+use rspice_results::calculator::evaluator::{CalcValue, RealValue};
 use rspice_results::saved_output::{
     SavedOutputKind, SavedOutputMaterializationStatus, SavedOutputPolicy, SavedOutputStreaming,
+    ScalarOutputValue,
 };
 use rspice_results::waveform::{RetainedWaveform, WaveformValues};
 use std::borrow::Cow;
@@ -29,23 +30,29 @@ pub use materialize::{
 pub use probe::resolve_raw_probe;
 pub use rspice_results::waveform::OutputWaveform;
 
+/// An output's samples, and the number they hold when its expression
+/// evaluates to one number.
+type Resolved<W> = (W, Option<ScalarOutputValue>);
+
 fn resolve_contract_waveform<W: OutputWaveform>(
     contract: &PreparedSavedOutput,
     analysis: &AnalysisResult<W>,
     waveforms: &[W],
-) -> Result<W, String> {
-    match contract.kind() {
+) -> Result<Resolved<W>, String> {
+    let waveform = match contract.kind() {
+        SavedOutputKind::DerivedExpression => {
+            return resolve_derived_expression(
+                contract.source_expression(),
+                waveforms,
+                contract.name(),
+                contract.complex_policy(),
+            );
+        }
         SavedOutputKind::RawVoltageOrCurrent => resolve_raw_probe(
             contract.source_expression(),
             waveforms,
             contract.name(),
             analysis.analysis_type.uses_complex_bode_projection(),
-        ),
-        SavedOutputKind::DerivedExpression => resolve_derived_expression(
-            contract.source_expression(),
-            waveforms,
-            contract.name(),
-            contract.complex_policy(),
         ),
         SavedOutputKind::DeviceOperatingPointQuantity => {
             resolve_device_quantity(contract.source_expression(), analysis, contract.name())
@@ -73,7 +80,8 @@ fn resolve_contract_waveform<W: OutputWaveform>(
                     clone_named_waveform(waveforms, contract.source_expression(), contract.name())
                 })
         }
-    }
+    };
+    waveform.map(|waveform| (waveform, None))
 }
 
 fn resolve_derived_expression<W: OutputWaveform>(
@@ -81,7 +89,7 @@ fn resolve_derived_expression<W: OutputWaveform>(
     waveforms: &[W],
     output_name: &str,
     complex_policy: rspice_results::saved_output::ComplexExpressionPolicy,
-) -> Result<W, String> {
+) -> Result<Resolved<W>, String> {
     resolve_derived_with(
         expression,
         output_name,
@@ -95,18 +103,22 @@ fn resolve_derived_with<W: OutputWaveform>(
     output_name: &str,
     context: &impl calculator::evaluator::EvaluationContext,
     axis_source: Option<&W>,
-) -> Result<W, String> {
+) -> Result<Resolved<W>, String> {
     let parsed = calculator::spice_parser::Parser::new(expression)
         .try_parse()
         .map_err(|error| format!("expression parse failed: {error}"))?;
     let value = calculator::evaluator::evaluate(&parsed, context)
         .map_err(|error| format!("expression evaluation failed: {error}"))?;
+    let scalar = match value {
+        CalcValue::Real(RealValue::Scalar(value)) => ScalarOutputValue::new(value),
+        _ => None,
+    };
     calculator::retained::evaluated_waveform(
         value,
         output_name,
         axis_source.map(|source| &source.as_ref().x),
     )
-    .map(W::from_retained)
+    .map(|waveform| (W::from_retained(waveform), scalar))
 }
 fn resolve_device_quantity<W: OutputWaveform>(
     expression: &str,

@@ -9,21 +9,30 @@ use super::*;
 use rspice_results::saved_output::SavedOutputDcMember;
 
 enum ResolvedOutput<W> {
-    Single(W),
+    /// One waveform, and the number it holds when its expression evaluates to
+    /// one number.
+    Single(W, Option<ScalarOutputValue>),
     DcFamily(Vec<W>),
 }
 
 impl<W: OutputWaveform> ResolvedOutput<W> {
     fn waveforms_mut(&mut self) -> &mut [W] {
         match self {
-            Self::Single(waveform) => std::slice::from_mut(waveform),
+            Self::Single(waveform, _) => std::slice::from_mut(waveform),
             Self::DcFamily(waveforms) => waveforms,
+        }
+    }
+
+    const fn scalar(&self) -> Option<ScalarOutputValue> {
+        match self {
+            Self::Single(_, scalar) => *scalar,
+            Self::DcFamily(_) => None,
         }
     }
 
     fn status(&self) -> SavedOutputMaterializationStatus {
         match self {
-            Self::Single(waveform) => SavedOutputMaterializationStatus::Materialized {
+            Self::Single(waveform, _) => SavedOutputMaterializationStatus::Materialized {
                 waveform_name: waveform.as_ref().name.clone(),
                 sample_count: waveform.as_ref().x.len() as u64,
             },
@@ -43,7 +52,7 @@ impl<W: OutputWaveform> ResolvedOutput<W> {
 
     fn into_waveforms(self) -> impl Iterator<Item = W> {
         let (single, family) = match self {
-            Self::Single(waveform) => (Some(waveform), Vec::new()),
+            Self::Single(waveform, _) => (Some(waveform), Vec::new()),
             Self::DcFamily(waveforms) => (None, waveforms),
         };
         single.into_iter().chain(family)
@@ -67,9 +76,11 @@ fn resolve_output<W: OutputWaveform>(
             )
             .map(ResolvedOutput::DcFamily)
     } else if let Some(bindings) = bindings {
-        super::bindings::resolve(contract, analysis, source, bindings).map(ResolvedOutput::Single)
+        super::bindings::resolve(contract, analysis, source, bindings)
+            .map(|(waveform, scalar)| ResolvedOutput::Single(waveform, scalar))
     } else {
-        resolve_contract_waveform(contract, analysis, source).map(ResolvedOutput::Single)
+        resolve_contract_waveform(contract, analysis, source)
+            .map(|(waveform, scalar)| ResolvedOutput::Single(waveform, scalar))
     }
 }
 
@@ -226,15 +237,28 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
     let mut destinations = destinations(analysis);
     for contract in contracts {
         let captured = bindings::capture(contract, analysis, &source, family.as_ref());
-        let status = if let Err(reason) = &captured {
-            SavedOutputMaterializationStatus::Unavailable {
-                reason: reason.clone(),
-            }
-        } else if contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState {
-            SavedOutputMaterializationStatus::Deferred
-        } else if contract.policy() == SavedOutputPolicy::FailureDiagnosticsOnly && analysis.success
+        let bound = captured.as_ref().ok().and_then(Option::as_ref);
+        // An expression that evaluates to one number keeps it whatever the
+        // output keeps of its samples: Verify judges it after every task.
+        let (status, scalar) = if let Err(reason) = &captured {
+            (
+                SavedOutputMaterializationStatus::Unavailable {
+                    reason: reason.clone(),
+                },
+                None,
+            )
+        } else if contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState
+            || (contract.policy() == SavedOutputPolicy::FailureDiagnosticsOnly && analysis.success)
         {
-            SavedOutputMaterializationStatus::SuppressedOnSuccess
+            let scalar = (contract.kind() == SavedOutputKind::DerivedExpression)
+                .then(|| resolve_output(contract, analysis, &source, family.as_ref(), bound))
+                .and_then(|output| output.ok()?.scalar());
+            let status = if contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState {
+                SavedOutputMaterializationStatus::Deferred
+            } else {
+                SavedOutputMaterializationStatus::SuppressedOnSuccess
+            };
+            (status, scalar)
         } else {
             match prepare_output(
                 contract,
@@ -242,16 +266,22 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
                 &source,
                 preserve_engine,
                 family.as_ref(),
-                captured.as_ref().ok().and_then(Option::as_ref),
+                bound,
                 &destinations,
             ) {
-                Ok(output) => adopt_output(analysis, output, &mut destinations),
-                Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
+                Ok(output) => {
+                    let scalar = output.scalar();
+                    (adopt_output(analysis, output, &mut destinations), scalar)
+                }
+                Err(reason) => (
+                    SavedOutputMaterializationStatus::Unavailable { reason },
+                    None,
+                ),
             }
         };
-        analysis
-            .saved_output_receipts
-            .push(contract.receipt(status, captured.ok().flatten()));
+        let mut receipt = contract.receipt(status, captured.ok().flatten());
+        receipt.scalar = scalar;
+        analysis.saved_output_receipts.push(receipt);
     }
 }
 

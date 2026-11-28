@@ -801,6 +801,7 @@ fn deferred_output_app() -> RSpiceApp {
         save_policy: rspice_app_state::state::SavedOutputPolicy::OnDemandFromRetainedState,
         streaming: rspice_app_state::state::SavedOutputStreaming::StoreOnly,
         display_intent: rspice_app_state::state::SavedOutputDisplayIntent::Plot,
+        scalar: None,
         status: SavedOutputMaterializationStatus::Deferred,
     });
     let mut run = SimulationRun::new(1);

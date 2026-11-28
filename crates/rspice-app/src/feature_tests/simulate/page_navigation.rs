@@ -392,6 +392,7 @@ fn a_saved_output_trace_is_resolved_from_the_receipt_not_the_waveform_names() {
             save_policy: output.save_policy,
             streaming: output.streaming,
             display_intent: output.display_intent,
+            scalar: None,
             status: SavedOutputMaterializationStatus::Deferred,
         });
     assert!(
@@ -500,6 +501,7 @@ fn a_saved_output_dc_family_reveals_all_members_without_changing_retained_data()
         save_policy: output.save_policy,
         streaming: output.streaming,
         display_intent: output.display_intent,
+        scalar: None,
         status: SavedOutputMaterializationStatus::MaterializedDcFamily { members },
     });
     analysis.validate_retained_evidence().unwrap();

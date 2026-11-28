@@ -611,3 +611,127 @@ fn sine_divider(e: &mut Engineer) {
     e.connect(&pins, &["in", "0"]);
     divider_resistors(e);
 }
+
+/// A phase margin written before any run has a value after the run at every
+/// point of the run set. The amplifier is a 10 mS transconductance into a
+/// load `rl` in parallel with 1 nF, so its gain from `in` to `out` is
+/// `a0 / (1 + jf/fp)` with `a0 = 10 mS * rl`: one pole, whose phase margin is
+/// `180° - atan(sqrt(a0² - 1))` for any `a0` above 1, wherever the pole sits.
+/// The run set sweeps `rl` over 200 Ω, 1 kΩ and 10 kΩ, `a0` of 2, 10 and 100:
+/// margins of 120°, 95.74° and 90.57°.
+#[test]
+fn a_phase_margin_written_before_the_run_has_a_value_at_every_point() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["200", "1000", "10000"]);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", None);
+
+    let run = e.run();
+    let mut loads = Vec::new();
+    for analysis in &run.analyses {
+        let rl = analysis
+            .provenance
+            .as_ref()
+            .and_then(|provenance| provenance.pvt_point())
+            .and_then(|point| {
+                point
+                    .swept_values()
+                    .iter()
+                    .find(|swept| swept.name == "rl")
+                    .map(|swept| swept.value.clone())
+            })
+            .expect("each point of the run set names its load");
+        let receipt = analysis
+            .saved_output_receipts
+            .iter()
+            .find(|receipt| receipt.name == "pm")
+            .unwrap_or_else(|| panic!("rl = {rl}: the point holds no pm"));
+        let margin = receipt
+            .scalar
+            .unwrap_or_else(|| panic!("rl = {rl}: pm holds no value: {:?}", receipt.status))
+            .value();
+        let a0 = 0.01 * rl.parse::<f64>().expect("a load in ohms");
+        let expected = 180.0 - (a0 * a0 - 1.0).sqrt().atan().to_degrees();
+        assert!(
+            (margin - expected).abs() < 0.05,
+            "rl = {rl}: pm is {margin}°, the single pole's margin {expected}°"
+        );
+        loads.push(rl);
+    }
+    loads.sort();
+    assert_eq!(loads, ["1000", "10000", "200"], "one value per point");
+}
+
+/// The single-pole amplifier: a 1 V AC drive on `in`, a behavioural 10 mS
+/// transconductance from `in` into `out`, and `out` loaded by `rl` in
+/// parallel with 1 nF; an AC analysis from 1 Hz to 1 GHz alone, the run set
+/// sweeping the design variable `rl` over `loads`.
+fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
+    use rspice_app_state::product::AnalysisInstanceId;
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_simulation_contract::run_set::{
+        DESIGN_VARIABLE_SOURCE_PREFIX, RunSetDimension, RunSetDimensionKind,
+    };
+
+    e.variable("rl", loads[0]);
+    e.top_sheet();
+    let pins = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[
+            ("Instance", "vin"),
+            ("DC voltage, V", "0"),
+            ("AC magnitude, V", "1"),
+        ],
+    );
+    e.connect(&pins, &["in", "0"]);
+    let pins = e.place(
+        "behavioral",
+        "Behavioral Source",
+        (250, 100),
+        &[("Instance", "bgm"), ("Expression", "I=-0.01*V(in)")],
+    );
+    e.connect(&pins, &["out", "0"]);
+    let pins = e.place(
+        "resistor",
+        "Resistor",
+        (400, 100),
+        &[("Instance", "rload"), ("Resistance, \u{3a9}", "{rl}")],
+    );
+    e.connect(&pins, &["out", "0"]);
+    let pins = e.place(
+        "capacitor",
+        "Capacitor",
+        (550, 100),
+        &[("Instance", "cload"), ("Capacitance, F", "1n")],
+    );
+    e.connect(&pins, &["out", "0"]);
+
+    let setup = &mut e.replay.app.state.model.sim_setup;
+    let plan = setup
+        .stable_analysis_plan_mut()
+        .expect("a new project owns a stable plan");
+    for id in plan
+        .instances()
+        .iter()
+        .map(|instance| instance.id())
+        .collect::<Vec<_>>()
+    {
+        plan.set_enabled(id, false).expect("an analysis disables");
+    }
+    let position = plan.instances().len();
+    plan.insert_draft_with_id(
+        AnalysisInstanceId::new(),
+        AnalysisDraft::for_kind(AnalysisKind::Ac),
+        true,
+        position,
+    )
+    .expect("an AC analysis has no prerequisites");
+    for dimension in &mut setup.run_set.dimensions {
+        dimension.enabled = false;
+    }
+    let mut axis = RunSetDimension::new("dimension-rl", RunSetDimensionKind::Parameter, loads, 1);
+    axis.source = format!("{DESIGN_VARIABLE_SOURCE_PREFIX}rl");
+    setup.run_set.dimensions.push(axis);
+}

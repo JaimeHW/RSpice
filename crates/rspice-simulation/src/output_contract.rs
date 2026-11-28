@@ -276,6 +276,7 @@ impl PreparedSavedOutput {
             streaming: self.streaming,
             display_intent: self.display_intent,
             source_bindings,
+            scalar: None,
             status,
         }
     }
