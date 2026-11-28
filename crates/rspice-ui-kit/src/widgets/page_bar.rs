@@ -5,7 +5,9 @@
 //! count, a state) stands at the right end in neutral dim words, behind a
 //! problem's mark when it is one. The report gives way first: it drops its
 //! leading facts, then elides, into whatever the controls leave, its whole
-//! text on hover, and a control is never shortened for it. A 1-pt rule closes the bar on its last pixel row.
+//! text on hover, and a control is never shortened for it. A 1-pt rule closes
+//! the bar on a pixel row of its own, under the padding, so every control and
+//! the report stand centred on one line with equal gaps above and below.
 
 use std::hash::Hash;
 
@@ -26,13 +28,17 @@ const FILTER_WIDTH: f32 = 200.0;
 /// The least a filter is made, whatever the bar leaves it.
 const FILTER_MIN_WIDTH: f32 = 120.0;
 
+/// The rule that closes a bar, on its own pixel row under the padding.
+const RULE: f32 = 1.0;
+
 /// A page bar's height: a control with a bar's padding above and below it,
-/// as every bar in the app keeps, so its controls stand clear of the tabs
-/// over it and the rule under it, under a finger too.
+/// as every bar in the app keeps, then the rule's own row, so its controls
+/// stand clear of the tabs over it and of the rule by the same gap, under a
+/// finger too.
 #[must_use]
 pub fn page_bar_height(ui: &Ui) -> f32 {
     let t = Tokens::get(ui.ctx());
-    t.metrics.ctl_h + 2.0 * t.metrics.bar_pad
+    t.metrics.ctl_h + 2.0 * t.metrics.bar_pad + RULE
 }
 
 /// A page's bar: its controls, and what it reports at the right end.
@@ -71,10 +77,17 @@ impl PageBar {
         ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
         ui.painter().hline(
             rect.x_range(),
-            rect.bottom() - 0.5,
-            Stroke::new(1.0, t.color.border_strong),
+            rect.bottom() - RULE * 0.5,
+            Stroke::new(RULE, t.color.border_strong),
         );
-        let inner = rect.shrink2(vec2(PANEL_INSET, 0.0));
+        // Above the rule's row: a left-to-right child centres each control
+        // in its whole height, whatever the control's own height, where a
+        // `horizontal` row would centre it in one control's height and hang
+        // a taller one off its middle.
+        let inner = Rect::from_min_max(
+            pos2(rect.left() + PANEL_INSET, rect.top()),
+            pos2(rect.right() - PANEL_INSET, rect.bottom() - RULE),
+        );
         let mut row = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(inner)
@@ -90,7 +103,7 @@ impl PageBar {
             } else {
                 inner.left()
             };
-            let line = Rect::from_x_y_ranges(left..=inner.right().max(left), rect.y_range());
+            let line = Rect::from_x_y_ranges(left..=inner.right().max(left), inner.y_range());
             paint_report(ui, line, text, *problem);
         }
         shown
