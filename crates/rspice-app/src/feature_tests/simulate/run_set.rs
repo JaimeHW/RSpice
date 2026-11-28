@@ -22,7 +22,7 @@ fn the_run_space_page_states_every_axis_and_what_they_resolve_to() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
         for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
             dimension.enabled = matches!(
-                dimension.kind,
+                dimension.kind(),
                 RunSetDimensionKind::ProcessSection
                     | RunSetDimensionKind::Supply
                     | RunSetDimensionKind::Temperature
@@ -115,7 +115,7 @@ fn an_unresolvable_run_space_shows_its_refusal_and_keeps_the_invalid_value() {
 fn the_composition_card_reports_exclusions_when_the_run_space_has_them() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
         for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-            dimension.enabled = matches!(dimension.kind, RunSetDimensionKind::ProcessSection);
+            dimension.enabled = matches!(dimension.kind(), RunSetDimensionKind::ProcessSection);
         }
         app.state
             .model
@@ -143,7 +143,7 @@ fn disabling_an_axis_moves_the_forecast_and_the_point_table_together() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
         for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
             dimension.enabled = matches!(
-                dimension.kind,
+                dimension.kind(),
                 RunSetDimensionKind::ProcessSection
                     | RunSetDimensionKind::Supply
                     | RunSetDimensionKind::Temperature

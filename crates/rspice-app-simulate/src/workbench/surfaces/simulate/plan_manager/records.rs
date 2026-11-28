@@ -292,7 +292,12 @@ fn forecast_for(
     )
     .ok()
     .and_then(|workload| workload.total_tasks().ok());
-    let validation = validate_with_task_count(run_set, enabled, exact_task_count);
+    let validation = validate_with_task_count(
+        run_set,
+        enabled,
+        exact_task_count,
+        &rspice_simulation_contract::run_set::RunSetTargets::unchecked(),
+    );
     validation.errors.is_empty().then_some(validation.forecast)
 }
 

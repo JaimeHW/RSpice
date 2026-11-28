@@ -43,7 +43,7 @@ pub(super) fn binned_library(short_gap: Option<(&str, &str)>) -> Vec<u8> {
 /// Leave enabled only the Run Set axes `kinds` names.
 pub(super) fn enable_only(state: &mut AppState, kinds: &[RunSetDimensionKind]) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        dimension.enabled = kinds.contains(&dimension.kind);
+        dimension.enabled = kinds.contains(&dimension.kind());
     }
 }
 

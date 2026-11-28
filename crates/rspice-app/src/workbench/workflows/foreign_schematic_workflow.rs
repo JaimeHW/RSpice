@@ -1182,8 +1182,8 @@ fn run_set(plan: &ForeignPlan) -> RunSetState {
         let template = run_set
             .dimensions
             .iter_mut()
-            .find(|dimension| dimension.kind == sweep.kind)
-            .filter(|_| sweep.kind == RunSetDimensionKind::Temperature);
+            .find(|dimension| dimension.kind() == sweep.kind())
+            .filter(|_| sweep.kind() == RunSetDimensionKind::Temperature);
         match template {
             Some(temperature) => {
                 temperature.values = sweep

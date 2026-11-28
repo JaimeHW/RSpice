@@ -67,7 +67,7 @@ fn run_set_card_states_the_unit_of_a_quantity_axis() {
         .run_set
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Temperature)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
         .expect("the fixture run set declares a temperature axis");
     temperature.enabled = true;
     assert_eq!(temperature.unit(), Some("\u{b0}C"));

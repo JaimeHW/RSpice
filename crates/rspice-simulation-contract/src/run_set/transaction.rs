@@ -9,7 +9,7 @@
 use super::validate::{RunSetError, RunSetValidation};
 use super::{
     InvalidValuePolicy, RunSetComposition, RunSetCompositionMode, RunSetDimension,
-    RunSetDimensionKind, RunSetState,
+    RunSetDimensionKind, RunSetState, RunSetTargets,
 };
 
 /// A command against a run set.
@@ -22,8 +22,9 @@ pub enum RunSetAction {
     Rename { id: String, name: String },
     /// Replace a dimension's values from one authored line per value.
     SetValues { id: String, text: String },
-    /// Change where a dimension's values are authored.
-    SetSource { id: String, source: String },
+    /// Bind a dimension to what `text` names: a variable, a source, or the
+    /// supply sources, as the dimension's kind takes.
+    SetTarget { id: String, text: String },
     /// Change what an unparseable value does.
     SetInvalidValuePolicy {
         id: String,
@@ -55,7 +56,7 @@ impl RunSetAction {
             Self::AddDimension(_) => "add-dimension",
             Self::Rename { .. } => "rename-dimension",
             Self::SetValues { .. } => "set-dimension-values",
-            Self::SetSource { .. } => "set-dimension-source",
+            Self::SetTarget { .. } => "set-dimension-target",
             Self::SetInvalidValuePolicy { .. } => "set-invalid-value-policy",
             Self::SetEnabled { .. } => "set-dimension-enabled",
             Self::RemoveDimension { .. } => "remove-dimension",
@@ -74,7 +75,7 @@ impl RunSetAction {
             Self::AddDimension(kind) => kind.as_str().to_owned(),
             Self::Rename { id, .. }
             | Self::SetValues { id, .. }
-            | Self::SetSource { id, .. }
+            | Self::SetTarget { id, .. }
             | Self::SetInvalidValuePolicy { id, .. }
             | Self::SetEnabled { id, .. }
             | Self::RemoveDimension { id }
@@ -101,6 +102,8 @@ pub struct RunSetTransaction {
     pub receipt: RunSetReceipt,
     /// Present for `Preview`, which is the only command that evaluates.
     pub validation: Option<RunSetValidation>,
+    /// Why the command was refused, in the words the user needs to fix it.
+    pub refusal: Option<RunSetError>,
 }
 
 impl RunSetTransaction {
@@ -119,22 +122,24 @@ pub fn dispatch(
     action: RunSetAction,
     enabled_analysis_count: usize,
 ) -> RunSetTransaction {
-    dispatch_with_validation(state, action, |next| {
+    dispatch_with_validation(state, action, &RunSetTargets::unchecked(), |next| {
         super::validate(next, enabled_analysis_count)
     })
 }
 
-/// Apply an action against the exact enabled analysis kinds in the plan.
+/// Apply an action against the exact enabled analysis kinds in the plan, and
+/// the variables and sources an axis may name.
 pub fn dispatch_for_plan(
     state: &mut RunSetState,
     action: RunSetAction,
     enabled_analysis_kinds: &[crate::analysis_kind::AnalysisKind],
     exact_task_count: Option<usize>,
     workload_error: Option<String>,
+    targets: &RunSetTargets,
 ) -> RunSetTransaction {
-    dispatch_with_validation(state, action, |next| {
+    dispatch_with_validation(state, action, targets, |next| {
         let mut validation =
-            super::validate_for_plan(next, enabled_analysis_kinds, exact_task_count);
+            super::validate_for_plan(next, enabled_analysis_kinds, exact_task_count, targets);
         if let Some(error) = workload_error {
             validation.push_global_error("RUNSET-PLAN-WORKLOAD", error);
         }
@@ -145,6 +150,7 @@ pub fn dispatch_for_plan(
 fn dispatch_with_validation(
     state: &mut RunSetState,
     action: RunSetAction,
+    targets: &RunSetTargets,
     validate_preview: impl FnOnce(&RunSetState) -> RunSetValidation,
 ) -> RunSetTransaction {
     let before_revision = state.revision;
@@ -157,7 +163,7 @@ fn dispatch_with_validation(
                 && next
                     .dimensions
                     .iter()
-                    .any(|dimension| dimension.kind == *kind)
+                    .any(|dimension| dimension.kind() == *kind)
             {
                 refusal = Some(missing(
                     "RUNSET-DIMENSION-KIND",
@@ -197,17 +203,19 @@ fn dispatch_with_validation(
                 None
             });
         }
-        RunSetAction::SetSource { id, source } => {
+        RunSetAction::SetTarget { id, text } => {
             refusal = with_dimension(&mut next, id, |dimension| {
-                let trimmed = source.trim();
-                if trimmed.is_empty() {
-                    return Some(missing(
-                        "RUNSET-VALUE-SOURCE",
-                        "A dimension must name the authority its values come from.",
-                    ));
+                match dimension.target.parse(text, targets) {
+                    Ok(target) => {
+                        dimension.target = target;
+                        None
+                    }
+                    Err(reason) => Some(RunSetError {
+                        id: "RUNSET-TARGET",
+                        dimension_id: Some(dimension.id.clone()),
+                        message: format!("{}: {reason}", dimension.name),
+                    }),
                 }
-                dimension.source = trimmed.to_owned();
-                None
             });
         }
         RunSetAction::SetInvalidValuePolicy { id, policy } => {
@@ -348,6 +356,7 @@ fn dispatch_with_validation(
     RunSetTransaction {
         receipt,
         validation,
+        refusal,
     }
 }
 

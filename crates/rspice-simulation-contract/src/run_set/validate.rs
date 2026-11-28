@@ -5,7 +5,9 @@
 //! point at the control that caused it, and so a refusal keeps its meaning when
 //! its wording changes.
 
-use super::{InvalidValuePolicy, RunSetCompositionMode, RunSetDimensionKind, RunSetState};
+use super::{
+    InvalidValuePolicy, RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets,
+};
 use crate::analysis_kind::AnalysisKind;
 
 /// One refusal, identified by a stable code.
@@ -67,16 +69,21 @@ impl RunSetValidation {
     }
 }
 
-/// Validate the Run Set against the enabled analysis kinds and exact queue
-/// cardinality of the active plan.
+/// Validate the Run Set against the enabled analysis kinds, the exact queue
+/// cardinality and the variables and sources of the active plan.
 #[must_use]
 pub fn validate_for_plan(
     state: &RunSetState,
     enabled_analysis_kinds: &[AnalysisKind],
     exact_task_count: Option<usize>,
+    targets: &RunSetTargets,
 ) -> RunSetValidation {
-    let mut validation =
-        validate_with_task_count(state, enabled_analysis_kinds.len(), exact_task_count);
+    let mut validation = validate_with_task_count(
+        state,
+        enabled_analysis_kinds.len(),
+        exact_task_count,
+        targets,
+    );
     if enabled_analysis_kinds.is_empty() {
         validation.push_global_error(
             "RUNSET-PLAN-EMPTY",
@@ -109,7 +116,12 @@ pub fn validate_for_plan(
 /// count the plan had already contradicted.
 #[must_use]
 pub fn validate(state: &RunSetState, enabled_analysis_count: usize) -> RunSetValidation {
-    validate_with_task_count(state, enabled_analysis_count, None)
+    validate_with_task_count(
+        state,
+        enabled_analysis_count,
+        None,
+        &RunSetTargets::unchecked(),
+    )
 }
 
 /// Validate with an exact plan-aware queue cardinality.
@@ -119,12 +131,14 @@ pub fn validate(state: &RunSetState, enabled_analysis_count: usize) -> RunSetVal
 /// their point solves and one family-assembly task when the global space is
 /// reference-only. The Simulation Studio computes that exact count from the
 /// enabled drafts and supplies it here so budgets and receipts describe the
-/// queue preflight will actually authorize.
+/// queue preflight will actually authorize. An axis naming a variable or a
+/// source `targets` does not hold is refused on that axis.
 #[must_use]
 pub fn validate_with_task_count(
     state: &RunSetState,
     enabled_analysis_count: usize,
     exact_task_count: Option<usize>,
+    targets: &RunSetTargets,
 ) -> RunSetValidation {
     #[cfg(any(test, feature = "derivation-test-observation"))]
     crate::cost_probe::record(crate::cost_probe::Derivation::RunSetValidation);
@@ -163,57 +177,45 @@ pub fn validate_with_task_count(
             continue;
         }
 
-        if !dimension.kind.allows_multiple_authorities() && seen_kinds.contains(&dimension.kind) {
+        if !dimension.kind().allows_multiple_authorities() && seen_kinds.contains(&dimension.kind())
+        {
             errors.push(RunSetError::about(
                 "RUNSET-DIMENSION-KIND",
                 &dimension.id,
                 format!(
                     "The engine binds one {} per point, so only one {} dimension may be enabled.",
-                    dimension.kind.as_str(),
-                    dimension.kind.as_str()
+                    dimension.kind().as_str(),
+                    dimension.kind().as_str()
                 ),
             ));
         }
-        seen_kinds.push(dimension.kind);
+        seen_kinds.push(dimension.kind());
 
-        if dimension.kind == RunSetDimensionKind::Supply {
-            match super::parse_supply_source_authority(&dimension.source) {
-                Ok(authority) => supply_authorities.push((&dimension.id, authority)),
-                Err(message) => errors.push(RunSetError::about(
-                    "RUNSET-SUPPLY-BINDING",
-                    &dimension.id,
-                    message,
-                )),
+        if let Some(reason) = dimension.target.standing(targets) {
+            errors.push(RunSetError::about(
+                "RUNSET-TARGET",
+                &dimension.id,
+                format!("{}: {reason}", dimension.name),
+            ));
+        } else {
+            let id = dimension.id.as_str();
+            if let Some(name) = dimension.target.variable() {
+                parameter_authorities.push((id, name.to_owned()));
+            }
+            if let Some(name) = dimension.target.source() {
+                source_authorities.push((id, name.to_owned()));
+            }
+            if dimension.kind() == RunSetDimensionKind::Supply {
+                supply_authorities.push((id, dimension.target.supply_sources().to_vec()));
             }
         }
-        if dimension.kind == RunSetDimensionKind::Parameter {
-            match super::parse_parameter_source_authority(&dimension.source) {
-                Ok(authority) => parameter_authorities.push((&dimension.id, authority)),
-                Err(message) => errors.push(RunSetError::about(
-                    "RUNSET-PARAMETER-BINDING",
-                    &dimension.id,
-                    message,
-                )),
-            }
-        }
-        if dimension.kind == RunSetDimensionKind::Source {
-            match super::parse_source_value_authority(&dimension.source) {
-                Ok(authority) => source_authorities.push((&dimension.id, authority)),
-                Err(message) => errors.push(RunSetError::about(
-                    "RUNSET-SOURCE-BINDING",
-                    &dimension.id,
-                    message,
-                )),
-            }
-        }
-        if let Some(reason) = dimension.kind.execution_blocker() {
+        if let Some(reason) = dimension.kind().execution_blocker() {
             errors.push(RunSetError::about(
                 "RUNSET-BINDING-UNAVAILABLE",
                 &dimension.id,
                 format!(
-                    "The {} dimension is retained for project compatibility but cannot execute: {reason}. Keep it disabled; source authority {:?} was preserved unchanged.",
-                    dimension.kind.as_str(),
-                    dimension.source
+                    "The {} dimension cannot execute: {reason}.",
+                    dimension.kind().as_str()
                 ),
             ));
         }
@@ -234,7 +236,7 @@ pub fn validate_with_task_count(
             .collect();
         if !invalid.is_empty() {
             let detail = invalid.join(", ");
-            let message = match dimension.kind {
+            let message = match dimension.kind() {
                 RunSetDimensionKind::ProcessSection => format!(
                     "{} is not a process section; expected one of {}.",
                     detail,
@@ -290,9 +292,7 @@ pub fn validate_with_task_count(
             errors.push(RunSetError::about(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
-                format!(
-                    "More than one enabled parameter dimension binds {authority:?}; each point authority must have exactly one owner."
-                ),
+                format!("More than one enabled axis sets the variable {authority}; keep one."),
             ));
         }
     }
@@ -304,9 +304,7 @@ pub fn validate_with_task_count(
             errors.push(RunSetError::about(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
-                format!(
-                    "More than one enabled source dimension binds {authority:?}; each independent source must have exactly one absolute-value owner."
-                ),
+                format!("More than one enabled axis sets the source {authority}; keep one."),
             ));
         }
         if let Some((supply_id, _)) = supply_authorities.iter().find(|(_, sources)| {
@@ -318,7 +316,8 @@ pub fn validate_with_task_count(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
                 format!(
-                    "Source {authority:?} is bound both by this absolute-value axis and supply dimension {supply_id:?}; one point cannot apply two values to the same source."
+                    "The source {authority} is also set by the axis {}; one point cannot give a source two values.",
+                    state.dimension(supply_id).map_or(*supply_id, |axis| axis.name.as_str())
                 ),
             ));
         }
@@ -480,7 +479,7 @@ pub fn validate_with_task_count(
         .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
         .is_none()
         && state.dimensions.iter().any(|dimension| {
-            dimension.kind == RunSetDimensionKind::ProcessSection && !dimension.enabled
+            dimension.kind() == RunSetDimensionKind::ProcessSection && !dimension.enabled
         })
     {
         warnings.push(RunSetWarning {

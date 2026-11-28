@@ -334,7 +334,7 @@ fn plan_cards(cards: Vec<ForeignCard>) -> ForeignPlan {
 fn axes(plan: &ForeignPlan) -> Vec<(RunSetDimensionKind, Vec<f64>)> {
     plan.sweeps
         .iter()
-        .map(|(_, dimension)| (dimension.kind, dimension.canonical_values()))
+        .map(|(_, dimension)| (dimension.kind(), dimension.canonical_values()))
         .collect()
 }
 
@@ -389,7 +389,7 @@ fn stepped_runs_are_run_set_axes_and_measurements_are_plan_measurements() {
         ["100m", "200m", "300m"],
         "a sum's binary residue is not a value of its own"
     );
-    assert_eq!(plan.sweeps[2].1.source, "netlist-source:V1");
+    assert_eq!(plan.sweeps[2].1.target.source(), Some("V1"));
     // A parameter the drawing only steps is a design variable at its first
     // value, so the reference point runs too.
     assert!(
@@ -624,9 +624,9 @@ fn an_imported_schematic_is_project_content_a_run_reads() {
         .sim_setup
         .run_set
         .enabled_dimensions()
-        .map(|dimension| (dimension.source.clone(), dimension.canonical_values()))
+        .map(|dimension| (dimension.target.names_text(), dimension.canonical_values()))
         .collect::<Vec<_>>();
-    assert_eq!(axes, [("design-variable:R".to_owned(), vec![1e3, 2e3])]);
+    assert_eq!(axes, [("R".to_owned(), vec![1e3, 2e3])]);
     let measurements = model
         .workspace
         .content

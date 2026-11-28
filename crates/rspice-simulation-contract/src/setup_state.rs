@@ -132,7 +132,7 @@ impl SimulationSetup {
     pub fn plan_states_temperature(&self) -> bool {
         self.reference_pvt.temperature_celsius != ReferencePvtPoint::default().temperature_celsius
             || self.run_set.dimensions.iter().any(|dimension| {
-                dimension.enabled && dimension.kind == RunSetDimensionKind::Temperature
+                dimension.enabled && dimension.kind() == RunSetDimensionKind::Temperature
             })
     }
 

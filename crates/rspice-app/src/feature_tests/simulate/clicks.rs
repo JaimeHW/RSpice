@@ -397,7 +397,7 @@ fn a_run_set_edit_undoes_from_edit_undo_and_the_toolbar_previews() {
         .run_set
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Temperature)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
         .expect("the default run set declares a temperature axis")
         .id
         .clone();

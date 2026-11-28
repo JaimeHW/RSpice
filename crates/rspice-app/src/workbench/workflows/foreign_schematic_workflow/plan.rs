@@ -20,10 +20,7 @@ use rspice_results::specification::{
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::options::{IntegrationMethod, SimulationOptions, format_si_value};
-use rspice_simulation_contract::run_set::{
-    DESIGN_VARIABLE_SOURCE_PREFIX, NETLIST_SUPPLY_SOURCE_PREFIX, RunSetDimension,
-    RunSetDimensionKind,
-};
+use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
 use rspice_simulation_contract::spice_value::parse_spice_value_checked;
 
 /// What a drawing's directives become.
@@ -238,11 +235,15 @@ fn axis(kind: RunSetDimensionKind, name: &str, values: &[&str]) -> RunSetDimensi
     match kind {
         RunSetDimensionKind::Parameter => {
             dimension.name = name.to_owned();
-            dimension.source = format!("{DESIGN_VARIABLE_SOURCE_PREFIX}{name}");
+            dimension.target = AxisTarget::Variable {
+                name: Some(name.to_owned()),
+            };
         }
         RunSetDimensionKind::Source => {
             dimension.name = name.to_owned();
-            dimension.source = format!("{NETLIST_SUPPLY_SOURCE_PREFIX}{name}");
+            dimension.target = AxisTarget::Source {
+                name: Some(name.to_owned()),
+            };
         }
         _ => {}
     }
@@ -353,7 +354,11 @@ impl Scale {
 /// design variable at its first value.
 fn add_sweep(plan: &mut ForeignPlan, card: ForeignCard, mut dimension: RunSetDimension) {
     let taken = plan.sweeps.iter().any(|(_, existing)| {
-        existing.kind == dimension.kind && existing.source.eq_ignore_ascii_case(&dimension.source)
+        existing.kind() == dimension.kind()
+            && existing
+                .target
+                .names_text()
+                .eq_ignore_ascii_case(&dimension.target.names_text())
     });
     if taken {
         plan.kept.push((
@@ -362,7 +367,7 @@ fn add_sweep(plan: &mut ForeignPlan, card: ForeignCard, mut dimension: RunSetDim
         ));
         return;
     }
-    if dimension.kind == RunSetDimensionKind::Parameter {
+    if dimension.kind() == RunSetDimensionKind::Parameter {
         let name = dimension.name.clone();
         let defined = plan
             .variables
@@ -485,7 +490,7 @@ fn check_measurement(plan: &ForeignPlan, statement: &str) -> Result<(), String> 
         deck.push_str(&format!(".param {name}={value}\n"));
     }
     for (_, dimension) in &plan.sweeps {
-        if dimension.kind == RunSetDimensionKind::Parameter
+        if dimension.kind() == RunSetDimensionKind::Parameter
             && let Some(first) = dimension.values.first()
         {
             deck.push_str(&format!(".param {}={}\n", dimension.name, first.lexical));

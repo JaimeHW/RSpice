@@ -89,7 +89,7 @@ fn as_the_reader_left_the_plan(state: &mut AppState) {
 
 fn disable_global_process_axis(state: &mut AppState) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind
+        if dimension.kind()
             == rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection
         {
             dimension.enabled = false;
@@ -449,15 +449,14 @@ fn a_run_outside_a_corner_s_qualified_range_advises_rather_than_blocks() {
 fn an_enabled_corner_analysis_demands_the_plans_non_typical_sections() {
     let mut state = AppState::default();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        match dimension.kind {
+        match dimension.kind() {
             rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection => {
                 dimension.enabled = true;
             }
             rspice_simulation_contract::run_set::RunSetDimensionKind::Supply => {
-                dimension.source = format!(
-                    "{}VDD",
-                    rspice_simulation_contract::run_set::NETLIST_SUPPLY_SOURCE_PREFIX
-                );
+                dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+                    sources: vec!["VDD".to_owned()],
+                };
             }
             _ => {}
         }

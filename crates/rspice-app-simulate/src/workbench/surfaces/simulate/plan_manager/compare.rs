@@ -751,7 +751,9 @@ mod tests {
             revision,
         );
         added.name = ADDED_AXIS.to_owned();
-        added.source = format!("design-variable:{ADDED_VARIABLE}");
+        added.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
+            name: Some(ADDED_VARIABLE.to_owned()),
+        };
         added.enabled = false;
         setup.run_set.dimensions.push(added);
         // And one existing axis flipped in or out of the space, which changes
@@ -761,7 +763,7 @@ mod tests {
             .run_set
             .dimensions
             .iter()
-            .position(|dimension| dimension.kind == RunSetDimensionKind::Temperature)
+            .position(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
             .expect("the fixture's run set declares a temperature axis");
         setup.run_set.dimensions[temperature].enabled =
             !setup.run_set.dimensions[temperature].enabled;

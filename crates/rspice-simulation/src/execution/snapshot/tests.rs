@@ -305,7 +305,7 @@ fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
 
     let mut state = rspice_simulation_contract::run_set::RunSetState::default();
     for dimension in &mut state.dimensions {
-        match dimension.kind {
+        match dimension.kind() {
             RunSetDimensionKind::Parameter
             | RunSetDimensionKind::Source
             | RunSetDimensionKind::ProcessSection
@@ -332,7 +332,7 @@ fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
             .collect(),
         ..Default::default()
     };
-    PreparedRunSet::new(state, contract)
+    PreparedRunSet::new(state, contract, RunSetTargets::unchecked())
 }
 
 fn global_supply_temperature_run_set(supply: &str, temperature: &str) -> PreparedRunSet {
@@ -340,10 +340,12 @@ fn global_supply_temperature_run_set(supply: &str, temperature: &str) -> Prepare
 
     let mut state = rspice_simulation_contract::run_set::RunSetState::reference_only();
     for dimension in &mut state.dimensions {
-        match dimension.kind {
+        match dimension.kind() {
             RunSetDimensionKind::Supply => {
                 dimension.enabled = true;
-                dimension.source = "netlist-source:VDD".to_owned();
+                dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+                    sources: vec!["VDD".to_owned()],
+                };
                 dimension.set_values_from_lines(supply, 2);
             }
             RunSetDimensionKind::Temperature => {
@@ -360,12 +362,16 @@ fn global_supply_temperature_run_set(supply: &str, temperature: &str) -> Prepare
         supply_source_names: vec!["VDD".to_owned()],
         ..Default::default()
     };
-    PreparedRunSet::new(state, contract)
+    PreparedRunSet::new(state, contract, RunSetTargets::unchecked())
 }
 
 fn reference_only_run_set() -> PreparedRunSet {
     let state = rspice_simulation_contract::run_set::RunSetState::reference_only();
-    PreparedRunSet::new(state, crate::sweeps::CornerRunConfig::default())
+    PreparedRunSet::new(
+        state,
+        crate::sweeps::CornerRunConfig::default(),
+        RunSetTargets::unchecked(),
+    )
 }
 
 fn global_parameter_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
@@ -375,12 +381,18 @@ fn global_parameter_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
     let dimension = state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Parameter)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Parameter)
         .expect("the default Run Set declares its CLOAD parameter template");
-    dimension.source = format!("design-variable:{name}");
+    dimension.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
+        name: Some(name.to_owned()),
+    };
     dimension.set_values_from_lines(&values.join("\n"), 2);
     dimension.enabled = true;
-    PreparedRunSet::new(state, crate::sweeps::CornerRunConfig::default())
+    PreparedRunSet::new(
+        state,
+        crate::sweeps::CornerRunConfig::default(),
+        RunSetTargets::unchecked(),
+    )
 }
 
 fn global_source_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
@@ -393,9 +405,15 @@ fn global_source_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
         values,
         2,
     );
-    dimension.source = format!("netlist-source:{name}");
+    dimension.target = rspice_simulation_contract::run_set::AxisTarget::Source {
+        name: Some(name.to_owned()),
+    };
     state.dimensions.push(dimension);
-    PreparedRunSet::new(state, crate::sweeps::CornerRunConfig::default())
+    PreparedRunSet::new(
+        state,
+        crate::sweeps::CornerRunConfig::default(),
+        RunSetTargets::unchecked(),
+    )
 }
 
 #[test]

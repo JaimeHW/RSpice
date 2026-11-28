@@ -274,7 +274,9 @@ fn sweeping_a_variable_moves_the_variables_that_name_it() {
         &["2u", "4u", "8u"],
         1,
     );
-    "design-variable:W1".clone_into(&mut axis.source);
+    axis.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
+        name: Some("W1".to_owned()),
+    };
     state.model.sim_setup.run_set.dimensions = vec![axis];
 
     let decks = dispatched_decks(&mut state);
@@ -383,5 +385,69 @@ fn a_temperature_in_kelvin_is_refused_by_check_naming_it() {
     assert!(
         refused.contains("TJ: Temperatures are in \u{b0}C (300 K is 26.85 \u{b0}C)"),
         "{refused}"
+    );
+}
+
+/// An axis bound to a variable the test then loses is refused by the run's
+/// check, which names the axis and the variable, and nothing runs.
+#[test]
+fn removing_a_swept_variable_makes_the_check_name_its_axis() {
+    use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+
+    let mut state = divider_reading_variables();
+    add(
+        &mut state,
+        "W2",
+        "8u",
+        DesignVariableQuantity::Dimensionless,
+    );
+    add(&mut state, "VCM", "0.5", DesignVariableQuantity::Voltage);
+    add(
+        &mut state,
+        "SPARE",
+        "1",
+        DesignVariableQuantity::Dimensionless,
+    );
+    let mut axis = RunSetDimension::new(
+        "fixture-spare",
+        RunSetDimensionKind::Parameter,
+        &["1", "2"],
+        1,
+    );
+    "Spare sweep".clone_into(&mut axis.name);
+    axis.target = AxisTarget::Variable {
+        name: Some("SPARE".to_owned()),
+    };
+    state.model.sim_setup.run_set.dimensions = vec![axis];
+    assert_eq!(dispatched_decks(&mut state).len(), 2);
+
+    let plan = state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a plan")
+        .id();
+    let spare = state
+        .model
+        .workspace
+        .content
+        .plan_data(plan)
+        .expect("the plan's data")
+        .design_variables
+        .iter()
+        .find(|variable| variable.name == "SPARE")
+        .expect("SPARE")
+        .id;
+    state
+        .model
+        .workspace
+        .content
+        .remove_design_variable(plan, spare)
+        .expect("the store removes it");
+
+    let reason = refusal(&mut state);
+    assert!(
+        reason.contains("Spare sweep") && reason.contains("SPARE"),
+        "{reason}"
     );
 }

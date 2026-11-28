@@ -8,6 +8,7 @@ mod model;
 mod participation;
 mod points;
 mod state_contracts;
+mod target;
 #[cfg(test)]
 mod tests;
 mod transaction;
@@ -17,6 +18,7 @@ pub use budgeting::{format_bytes, format_duration_ms, modelled_cost_ms, parse_by
 pub use model::{RunSetSnapshot, RunSetState};
 pub use participation::{nominal_point_key, participating_point_keys};
 pub use points::{RunSetPoint, compose, point_key_label, resolve, retained};
+pub use target::{AxisTarget, RunSetTargets};
 pub use transaction::{RunSetAction, RunSetTransaction, dispatch, dispatch_for_plan};
 pub use validate::{
     RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, validate,
@@ -27,11 +29,8 @@ pub use state_contracts::{
     ReferencePoint, RunSetForecast, RunSetReceipt, RunSetReceiptStatus, RunSetStatus,
 };
 
-/// What a dimension varies, and therefore how it reaches the engine.
-///
-/// A kind becomes executable through its source authority. For example,
-/// `Parameter` uses `design-variable:<name>`, while `Supply` uses an explicit
-/// list of independent voltage-source instance names.
+/// What a dimension varies, and therefore how it reaches the engine. The
+/// dimension's [`AxisTarget`] names what it binds to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunSetDimensionKind {
@@ -139,26 +138,6 @@ impl RunSetDimensionKind {
             Self::Temperature => Some("°C"),
             Self::Frequency => Some("Hz"),
             Self::Time => Some("s"),
-        }
-    }
-
-    /// Where the values are authored, shown as the dimension's authority.
-    #[must_use]
-    pub fn source(self) -> &'static str {
-        match self {
-            Self::Parameter => "design-variable:",
-            Self::Source => "netlist-source:",
-            Self::ProcessSection => "model-library:process-sections",
-            Self::Supply => "unbound:supply-sources",
-            Self::Temperature => "run-set:temperature-axis",
-            Self::Model => "model-binding:",
-            Self::Frequency => "analysis-frequency:all",
-            Self::Time => "analysis-time:all",
-            Self::Seed => "monte-carlo:seed",
-            Self::Sample => "monte-carlo:samples",
-            Self::AnalysisSelection => "analysis:",
-            Self::DigitalConfiguration => "digital-configuration:",
-            Self::ExternalDataset => "external-dataset:",
         }
     }
 
@@ -489,90 +468,14 @@ pub struct RunSetDimension {
     pub id: String,
     /// Display name, editable.
     pub name: String,
-    /// What this dimension varies, and how it binds to the engine.
-    pub kind: RunSetDimensionKind,
-    /// Where its values are authored.
-    pub source: String,
+    /// What this dimension varies.
+    pub target: AxisTarget,
     /// Ordered typed values.
     pub values: Vec<RunSetValue>,
     /// What an unparseable value does to the run.
     pub invalid_value_policy: InvalidValuePolicy,
     /// Whether this dimension contributes to the space.
     pub enabled: bool,
-}
-
-/// Prefix used by a supply dimension's source authority. The suffix is a
-/// comma-separated list of exact independent voltage-source instance names.
-pub const NETLIST_SUPPLY_SOURCE_PREFIX: &str = "netlist-source:";
-/// Prefix used by a parameter dimension's source authority. The suffix is the
-/// exact SPICE parameter/design-variable identifier to override.
-pub const DESIGN_VARIABLE_SOURCE_PREFIX: &str = "design-variable:";
-
-/// Resolve a parameter axis to the exact identifier written into its
-/// point-specific `.param` card.
-pub fn parse_parameter_source_authority(source: &str) -> Result<String, String> {
-    parse_single_identifier_authority(source, DESIGN_VARIABLE_SOURCE_PREFIX, "parameter")
-}
-
-/// Resolve an absolute source-value axis to one exact independent source.
-pub fn parse_source_value_authority(source: &str) -> Result<String, String> {
-    parse_single_identifier_authority(source, NETLIST_SUPPLY_SOURCE_PREFIX, "source")
-}
-
-fn parse_single_identifier_authority(
-    source: &str,
-    prefix: &str,
-    noun: &str,
-) -> Result<String, String> {
-    let Some(name) = source.strip_prefix(prefix) else {
-        return Err(format!(
-            "{noun} source authority must use {prefix} followed by one exact identifier"
-        ));
-    };
-    if name.is_empty()
-        || name != name.trim()
-        || !name
-            .chars()
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        || !name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-    {
-        return Err(format!(
-            "{noun} source authority {source:?} does not end in one valid SPICE identifier"
-        ));
-    }
-    Ok(name.to_owned())
-}
-
-/// Resolve the exact independent voltage sources a supply axis is authorized
-/// to modify. Ambiguous authority labels from older projects intentionally do
-/// not infer a rail from topology.
-pub fn parse_supply_source_authority(source: &str) -> Result<Vec<String>, String> {
-    let Some(names) = source.strip_prefix(NETLIST_SUPPLY_SOURCE_PREFIX) else {
-        return Err(format!(
-            "Supply source authority must use {NETLIST_SUPPLY_SOURCE_PREFIX} followed by one or more exact source names"
-        ));
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    let mut resolved = Vec::new();
-    for name in names.split(',') {
-        let name = name.trim();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return Err(
-                "Supply source authority contains an empty or malformed source name".to_owned(),
-            );
-        }
-        if !seen.insert(name.to_ascii_lowercase()) {
-            return Err(format!("Supply source authority repeats {name:?}"));
-        }
-        resolved.push(name.to_owned());
-    }
-    if resolved.is_empty() {
-        return Err("Supply source authority requires at least one source name".to_owned());
-    }
-    Ok(resolved)
 }
 
 impl RunSetDimension {
@@ -593,18 +496,23 @@ impl RunSetDimension {
         Self {
             id,
             name: kind.default_name().to_owned(),
-            kind,
-            source: kind.source().to_owned(),
+            target: AxisTarget::unbound(kind),
             values,
             invalid_value_policy: InvalidValuePolicy::default(),
             enabled: true,
         }
     }
 
+    /// What this dimension varies.
+    #[must_use]
+    pub const fn kind(&self) -> RunSetDimensionKind {
+        self.target.kind()
+    }
+
     /// The dimension's canonical unit.
     #[must_use]
     pub fn unit(&self) -> Option<&'static str> {
-        self.kind.unit()
+        self.kind().unit()
     }
 
     /// Replace the value list from one authored line per value, preserving the
@@ -621,7 +529,7 @@ impl RunSetDimension {
                 .values
                 .get(index)
                 .map_or_else(|| value_id(&self.id, index), |value| value.id.clone());
-            values.push(RunSetValue::new(id, lexical, self.kind, revision));
+            values.push(RunSetValue::new(id, lexical, self.kind(), revision));
         }
         self.values = values;
     }

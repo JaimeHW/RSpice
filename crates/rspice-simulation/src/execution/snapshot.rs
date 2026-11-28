@@ -20,7 +20,7 @@ use rspice_results::specification::PreparedSpecification;
 use rspice_results::specification::PreparedSpecificationPolicy;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::numeric_override::AnalysisNumericOverride;
-use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState};
+use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState, RunSetTargets};
 use rspice_vocabulary::product::ProcessCorner;
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId,
@@ -1039,13 +1039,21 @@ pub(crate) enum TaskSourcePolicy {
 pub(crate) struct PreparedRunSet {
     state: RunSetState,
     corner_contract: crate::sweeps::CornerRunConfig,
+    /// What the axes may name: an axis naming a variable the test no longer
+    /// holds is refused before anything runs.
+    targets: RunSetTargets,
 }
 
 impl PreparedRunSet {
-    pub(crate) fn new(state: RunSetState, corner_contract: crate::sweeps::CornerRunConfig) -> Self {
+    pub(crate) fn new(
+        state: RunSetState,
+        corner_contract: crate::sweeps::CornerRunConfig,
+        targets: RunSetTargets,
+    ) -> Self {
         Self {
             state,
             corner_contract,
+            targets,
         }
     }
 }
@@ -2189,6 +2197,20 @@ fn analysis_id_metadata_digest(instance_id: AnalysisInstanceId) -> ContentDigest
     writer.uuid(instance_id.as_uuid());
     writer.finish()
 }
+/// The name an axis binds, or why the axis cannot run: an axis that names
+/// nothing has been refused by validation before this is reached.
+fn bound_name(
+    name: Option<&str>,
+    dimension: &rspice_simulation_contract::run_set::RunSetDimension,
+) -> Result<String, PreparationError> {
+    name.map(str::to_owned).ok_or_else(|| {
+        PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            format!("{} names nothing to set", dimension.name),
+        )
+    })
+}
+
 fn derive_pvt_points(
     tasks: &[PreparedTask],
     reference_process: ProcessCorner,
@@ -2204,7 +2226,12 @@ fn derive_pvt_points(
 
     let max_pvt_points = rspice_core::ResourceLimits::default().max_batch_runs;
     if let Some(run_set) = run_set {
-        let validation = rspice_simulation_contract::run_set::validate(&run_set.state, tasks.len());
+        let validation = rspice_simulation_contract::run_set::validate_with_task_count(
+            &run_set.state,
+            tasks.len(),
+            None,
+            &run_set.targets,
+        );
         if let Some(error) = validation.errors.first() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
@@ -2236,7 +2263,7 @@ fn derive_pvt_points(
                         format!("Run Set value {:?} is not executable", value.lexical),
                     )
                 })?;
-                match dimension.kind {
+                match dimension.kind() {
                     RunSetDimensionKind::ProcessSection => {
                         process = match canonical as usize {
                             0 => ProcessCorner::TT,
@@ -2257,42 +2284,15 @@ fn derive_pvt_points(
                     }
                     RunSetDimensionKind::Supply => {
                         voltage = Some(canonical);
-                        supply_source_names =
-                            rspice_simulation_contract::run_set::parse_supply_source_authority(
-                                &dimension.source,
-                            )
-                            .map_err(|error| {
-                                PreparationError::new(
-                                    PreparationStage::AnalysisPlan,
-                                    format!("Run Set supply binding is not executable: {error}"),
-                                )
-                            })?;
+                        supply_source_names = dimension.target.supply_sources().to_vec();
                     }
                     RunSetDimensionKind::Temperature => temperature_celsius = canonical,
                     RunSetDimensionKind::Parameter => {
-                        let name =
-                            rspice_simulation_contract::run_set::parse_parameter_source_authority(
-                                &dimension.source,
-                            )
-                            .map_err(|error| {
-                                PreparationError::new(
-                                    PreparationStage::AnalysisPlan,
-                                    format!("Run Set parameter binding is not executable: {error}"),
-                                )
-                            })?;
+                        let name = bound_name(dimension.target.variable(), dimension)?;
                         parameter_overrides.push((name, value.lexical.trim().to_owned()));
                     }
                     RunSetDimensionKind::Source => {
-                        let name =
-                            rspice_simulation_contract::run_set::parse_source_value_authority(
-                                &dimension.source,
-                            )
-                            .map_err(|error| {
-                                PreparationError::new(
-                                    PreparationStage::AnalysisPlan,
-                                    format!("Run Set source binding is not executable: {error}"),
-                                )
-                            })?;
+                        let name = bound_name(dimension.target.source(), dimension)?;
                         source_overrides.push((name, value.lexical.trim().to_owned()));
                     }
                     RunSetDimensionKind::Model
@@ -2307,7 +2307,7 @@ fn derive_pvt_points(
                             PreparationStage::AnalysisPlan,
                             format!(
                                 "Run Set {} binding reached preparation without an executor",
-                                dimension.kind.as_str()
+                                dimension.kind().as_str()
                             ),
                         ));
                     }

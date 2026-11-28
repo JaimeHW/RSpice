@@ -17,7 +17,7 @@ use rspice_app_simulate::workbench::surfaces::simulate::workload::{
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisInstance, AnalysisKind};
 use rspice_design::drc::DrcResult;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
-use rspice_simulation_contract::run_set::{NETLIST_SUPPLY_SOURCE_PREFIX, RunSetDimensionKind};
+use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimensionKind};
 
 use rspice_app_simulate::workbench::surfaces::simulate::page_runset::{
     exact_plan_task_count, worst_point_task_cost,
@@ -128,8 +128,10 @@ pub(super) fn drive_pss_from_the_fixture_supply(state: &mut AppState) {
 /// the one declaration rather than carrying a space of its own.
 fn authorize_the_corner_supply_axis(state: &mut AppState) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::Supply {
-            dimension.source = format!("{NETLIST_SUPPLY_SOURCE_PREFIX}VCC");
+        if dimension.kind() == RunSetDimensionKind::Supply {
+            dimension.target = AxisTarget::Supply {
+                sources: vec!["VCC".to_owned()],
+            };
         }
     }
 }
@@ -138,7 +140,7 @@ fn authorize_the_corner_supply_axis(state: &mut AppState) {
 /// the page and the snapshot must count identically.
 pub(super) fn enable_only_the_temperature_axis(state: &mut AppState) -> usize {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        dimension.enabled = dimension.kind == RunSetDimensionKind::Temperature;
+        dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
     }
     state
         .model
@@ -344,6 +346,7 @@ fn a_nested_point_declaration_under_global_axes_is_refused_by_both_derivations()
         &app.state.model.sim_setup.run_set,
         &kinds,
         exact_plan_task_count(&app.state.model).expect("the page can still forecast"),
+        &rspice_simulation_contract::run_set::RunSetTargets::unchecked(),
     );
     assert!(
         validation

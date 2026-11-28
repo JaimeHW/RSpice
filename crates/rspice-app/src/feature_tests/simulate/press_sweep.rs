@@ -542,7 +542,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Excitations", 2),
     ("Variables", 2),
     ("Outputs", 0),
-    ("RunSet", 30),
+    ("RunSet", 29),
     ("Models", 0),
     ("ConnectRules", 2),
     ("Solver", 34),
@@ -645,7 +645,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// policy, so the add-variable dialog's scope and policy selects went;
 /// and the saved output and capture group dialogs each lost their stored
 /// precision picker, which changed nothing a run kept (343).
-const PRESSED_FLOOR: usize = 343;
+///
+/// A run-set axis over temperature or process sections names nothing, so
+/// its card no longer draws the field that named a variable or a source
+/// (342).
+const PRESSED_FLOOR: usize = 342;
 
 /// Controls that are wired to nothing.
 ///

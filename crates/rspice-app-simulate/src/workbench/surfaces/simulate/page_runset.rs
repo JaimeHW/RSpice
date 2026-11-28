@@ -489,7 +489,7 @@ fn axis_card(
                             // checkbox here was a third enable idiom on a page
                             // that already had two.
                             let can_toggle =
-                                dimension.enabled || dimension.kind.execution_blocker().is_none();
+                                dimension.enabled || dimension.kind().execution_blocker().is_none();
                             ui.add_enabled_ui(can_toggle, |ui| {
                                 let (hit, response) = ui.allocate_exact_size(
                                     vec2(ANALYSIS_SWITCH_HIT_W, ANALYSIS_SWITCH_HIT_H),
@@ -507,7 +507,7 @@ fn axis_card(
                                     "Include {} in the run space",
                                     dimension.name
                                 ));
-                                let response = match dimension.kind.execution_blocker() {
+                                let response = match dimension.kind().execution_blocker() {
                                     Some(reason) => response.on_disabled_hover_text(reason),
                                     None => response,
                                 };
@@ -528,8 +528,8 @@ fn axis_card(
                     ui.label(
                         egui::RichText::new(format!(
                             "{} · {}",
-                            dimension.kind.as_str(),
-                            dimension.kind.value_type().as_str()
+                            dimension.kind().as_str(),
+                            dimension.kind().value_type().as_str()
                         ))
                         .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                         .color(t.color.text_faint),
@@ -567,21 +567,17 @@ fn axis_card(
                             .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                             .color(t.color.text_faint),
                         );
+                        let names = dimension.target.names_text();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let short = dimension
-                                .source
-                                .rsplit(':')
-                                .next()
-                                .unwrap_or(&dimension.source);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(short)
+                                    egui::RichText::new(&names)
                                         .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                                         .color(t.color.text_faint),
                                 )
                                 .truncate(),
                             )
-                            .on_hover_text(&dimension.source);
+                            .on_hover_text(&names);
                         });
                     });
                 });
@@ -764,7 +760,7 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let last = cx.model.sim_setup.run_set.dimensions.len() - 1;
     let title = format!("Selected dimension · {}", dimension.name);
     // Enabled is the normal state, and states nothing.
-    let status = if dimension.kind.execution_blocker().is_some() {
+    let status = if dimension.kind().execution_blocker().is_some() {
         Some(("unavailable", Tone::Error))
     } else if dimension.enabled {
         None
@@ -813,36 +809,40 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         |ui| {
             card_body(ui, |ui| {
                 let mut name = dimension.name.clone();
-                let mut source = dimension.source.clone();
+                let names_label = dimension.target.names_label();
+                let mut names = dimension.target.names_text();
                 let mut name_released = false;
-                let mut source_released = false;
+                let mut names_released = false;
+                let mut names_field = |ui: &mut Ui, width: f32| {
+                    names_released |= mono_input(ui, names_label, &mut names, width).lost_focus();
+                };
                 field_pair(
                     ui,
                     ("Name", &mut |ui: &mut Ui, width: f32| {
                         name_released |= mono_input(ui, "Name", &mut name, width).lost_focus();
                     }),
-                    Some(("Source authority", &mut |ui: &mut Ui, width: f32| {
-                        source_released |=
-                            mono_input(ui, "Source authority", &mut source, width).lost_focus();
-                    })),
+                    dimension.target.takes_names().then_some((
+                        names_label,
+                        &mut names_field as &mut dyn FnMut(&mut Ui, f32),
+                    )),
                 );
                 if name_released && name != dimension.name {
                     *action.borrow_mut() = Some(RunSetAction::Rename {
                         id: id.clone(),
                         name,
                     });
-                } else if source_released && source != dimension.source {
-                    *action.borrow_mut() = Some(RunSetAction::SetSource {
+                } else if names_released && names != dimension.target.names_text() {
+                    *action.borrow_mut() = Some(RunSetAction::SetTarget {
                         id: id.clone(),
-                        source,
+                        text: names,
                     });
                 }
 
                 // No "Binds to" row: it spelled out the definition of the axis
                 // kind, which the axis card above already names beside its
-                // value type, and the thing this axis actually binds to is the
-                // Source authority field right over it.
-                if let Some(reason) = dimension.kind.execution_blocker() {
+                // value type, and the thing this axis binds to is the field
+                // right over it.
+                if let Some(reason) = dimension.kind().execution_blocker() {
                     rule_row(ui, "Execution", reason);
                 }
 
@@ -1858,18 +1858,24 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
         Ok(count) => (count, None),
         Err(error) => (None, Some(error)),
     };
+    let targets = run_set_targets(cx.model);
     let transaction = run_set::dispatch_for_plan(
         &mut cx.model.sim_setup.run_set,
         action,
         &kinds,
         exact_task_count,
         workload_error,
+        &targets,
     );
 
     if !transaction.was_adopted() {
-        // `was_adopted` is exactly `status == Completed`, so a transaction that
-        // reaches here was blocked and its receipt states the reason.
-        record_plan_refusal(cx, transaction.receipt.status_line());
+        // A refused command says why in the words that fix it; a preview
+        // that found the space blocked has only its receipt to state.
+        let reason = transaction.refusal.as_ref().map_or_else(
+            || transaction.receipt.status_line(),
+            |refusal| refusal.message.clone(),
+        );
+        record_plan_refusal(cx, reason);
         return;
     }
     if previewing {
@@ -1940,6 +1946,33 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
         Err(error) => {
             record_plan_refusal(cx, error.to_string());
         }
+    }
+}
+
+/// What an axis of this plan may name: the test's variables and the
+/// independent sources the design places.
+pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
+    let variables = model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
+        .map(|payload| {
+            payload
+                .design_variables
+                .iter()
+                .map(|variable| variable.name.clone())
+                .collect()
+        });
+    let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
+        &model.library_manager,
+        &model.workspace,
+        &model.schematic,
+        model.sim_setup.analysis_plan.as_ref(),
+    );
+    run_set::RunSetTargets {
+        variables,
+        sources: Some(sources.into_iter().map(|source| source.reference).collect()),
     }
 }
 
@@ -2025,16 +2058,18 @@ fn plan_run_set_validation_from(
     workload: &Result<super::workload::PlanWorkload, String>,
 ) -> RunSetValidation {
     let kinds = enabled_analysis_kinds(model);
+    let targets = run_set_targets(model);
     let exact = workload
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|workload| workload.total_tasks().map(Some));
     match exact {
         Ok(exact_task_count) => {
-            run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, exact_task_count)
+            run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, exact_task_count, &targets)
         }
         Err(error) => {
-            let mut validation = run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, None);
+            let mut validation =
+                run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, None, &targets);
             validation.push_global_error("RUNSET-PLAN-WORKLOAD", error);
             validation
         }

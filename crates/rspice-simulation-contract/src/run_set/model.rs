@@ -91,7 +91,9 @@ impl Default for RunSetState {
                         1,
                     );
                     dimension.name = "Load capacitance".to_owned();
-                    dimension.source = "design-variable:CLOAD".to_owned();
+                    dimension.target = super::AxisTarget::Variable {
+                        name: Some("CLOAD".to_owned()),
+                    };
                     dimension.enabled = false;
                     dimension
                 },
@@ -126,7 +128,7 @@ impl RunSetState {
     #[must_use]
     pub fn enabled_dimension_of(&self, kind: RunSetDimensionKind) -> Option<&RunSetDimension> {
         self.enabled_dimensions()
-            .find(|dimension| dimension.kind == kind)
+            .find(|dimension| dimension.kind() == kind)
     }
 
     /// Index of a dimension by identity.
@@ -157,7 +159,7 @@ impl RunSetState {
                     || !self
                         .dimensions
                         .iter()
-                        .any(|dimension| dimension.kind == *kind)
+                        .any(|dimension| dimension.kind() == *kind)
             })
             .collect()
     }
@@ -179,7 +181,7 @@ impl RunSetState {
         let Some(dimension) = self
             .dimensions
             .iter()
-            .find(|dimension| dimension.kind == RunSetDimensionKind::Temperature)
+            .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
             .filter(|dimension| !dimension.values.is_empty())
         else {
             return Some(vec![reference.temperature_celsius]);

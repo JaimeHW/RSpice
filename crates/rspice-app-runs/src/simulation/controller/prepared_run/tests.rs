@@ -1666,11 +1666,10 @@ fn an_enabled_corner_analysis_without_a_technology_blocks_preparation() {
     // space is declared now. The corner instance reads them.
     state.model.sim_setup.run_set = rspice_simulation_contract::run_set::RunSetState::default();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == rspice_simulation_contract::run_set::RunSetDimensionKind::Supply {
-            dimension.source = format!(
-                "{}VDD",
-                rspice_simulation_contract::run_set::NETLIST_SUPPLY_SOURCE_PREFIX
-            );
+        if dimension.kind() == rspice_simulation_contract::run_set::RunSetDimensionKind::Supply {
+            dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+                sources: vec!["VDD".to_owned()],
+            };
         }
     }
     let corner = rspice_simulation_contract::corner_draft::CornerDialogState::default();

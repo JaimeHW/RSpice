@@ -5,8 +5,8 @@ use crate::simulation::plan::AnalysisDraft;
 use crate::state::{ComponentType, Point};
 use rspice_simulation_contract::corner_config::CornerConfig;
 use rspice_simulation_contract::run_set::{
-    NETLIST_SUPPLY_SOURCE_PREFIX, RunSetBudgets, RunSetComposition, RunSetCompositionMode,
-    RunSetDimension, RunSetDimensionKind, RunSetState,
+    AxisTarget, RunSetBudgets, RunSetComposition, RunSetCompositionMode, RunSetDimension,
+    RunSetDimensionKind, RunSetState,
 };
 
 pub fn divider() -> RunTestHost {
@@ -71,7 +71,9 @@ pub fn run_set_divider(draft: AnalysisDraft, temperatures: &[&str]) -> RunTestHo
         &["1.62", "1.8"],
         1,
     );
-    supply.source = "netlist-source:VDD".into();
+    supply.target = AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
     state.model.sim_setup.run_set.dimensions = vec![
         supply,
         RunSetDimension::new(
@@ -136,13 +138,9 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         &supplies.iter().map(String::as_str).collect::<Vec<_>>(),
         1,
     );
-    if !config.supply_source_names.is_empty() {
-        supply.source = format!(
-            "{}{}",
-            NETLIST_SUPPLY_SOURCE_PREFIX,
-            config.supply_source_names.join(",")
-        );
-    }
+    supply.target = AxisTarget::Supply {
+        sources: config.supply_source_names.clone(),
+    };
     // A single supply value is not a sweep: it is the deck's own value, and
     // enabling an axis for it would report a dimension the run does not
     // actually vary.

@@ -18,17 +18,25 @@ fn bound_default() -> RunSetState {
     state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .expect("the default run set declares a supply axis")
-        .source = "netlist-source:VDD".to_owned();
+        .target = AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
     state
+}
+
+fn variable(name: &str) -> AxisTarget {
+    AxisTarget::Variable {
+        name: Some(name.to_owned()),
+    }
 }
 
 fn enable(state: &mut RunSetState, kind: RunSetDimensionKind, enabled: bool) {
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == kind)
+        .find(|dimension| dimension.kind() == kind)
         .expect("the default run set declares every kind")
         .id
         .clone();
@@ -40,7 +48,7 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == kind)
+        .find(|dimension| dimension.kind() == kind)
         .expect("the default run set declares every kind")
         .id
         .clone();
@@ -62,7 +70,7 @@ fn the_default_run_set_is_the_commercial_pvt_space_and_requires_a_supply_binding
         validate(&unbound, 1)
             .errors
             .iter()
-            .any(|error| error.id == "RUNSET-SUPPLY-BINDING")
+            .any(|error| error.id == "RUNSET-TARGET")
     );
     let state = bound_default();
     let validation = validate(&state, 1);
@@ -80,7 +88,7 @@ fn the_default_run_set_is_the_commercial_pvt_space_and_requires_a_supply_binding
 #[test]
 fn plan_aware_validation_refuses_an_empty_plan_without_inventing_a_task() {
     let state = RunSetState::default();
-    let validation = validate_for_plan(&state, &[], Some(0));
+    let validation = validate_for_plan(&state, &[], Some(0), &RunSetTargets::unchecked());
 
     assert_eq!(validation.forecast.enabled_analysis_count, 0);
     assert_eq!(validation.forecast.task_count, 0);
@@ -342,7 +350,12 @@ fn a_modelled_storage_is_a_forecast_never_a_limit() {
 fn the_engine_batch_limit_blocks_preview_even_when_the_authored_budget_is_larger() {
     let state = RunSetState::default();
     let engine_limit = rspice_core::ResourceLimits::default().max_batch_runs;
-    let validation = validate_with_task_count(&state, 1, Some(engine_limit + 1));
+    let validation = validate_with_task_count(
+        &state,
+        1,
+        Some(engine_limit + 1),
+        &RunSetTargets::unchecked(),
+    );
 
     assert!(validation.errors.iter().any(|error| {
         error.id == "RUNSET-ENGINE-TASK-LIMIT" && error.message.contains(&engine_limit.to_string())
@@ -451,7 +464,7 @@ fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable()
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .expect("supply is declared")
         .id
         .clone();
@@ -488,10 +501,10 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
     let first = state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Parameter)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Parameter)
         .expect("parameter template");
     first.enabled = true;
-    first.source = "design-variable:RLOAD".to_owned();
+    first.target = variable("RLOAD");
     first.set_values_from_lines("1k\n2k", 2);
 
     let add = dispatch(
@@ -508,7 +521,7 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
         .clone();
     {
         let second = state.dimensions.last_mut().expect("second parameter");
-        second.source = "design-variable:CLOAD".to_owned();
+        second.target = variable("CLOAD");
         second.set_values_from_lines("1p\n10p", 3);
     }
     assert_eq!(validate(&state, 1).forecast.point_count, 4);
@@ -518,7 +531,7 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
         .dimensions
         .last_mut()
         .expect("second parameter")
-        .source = "design-variable:rload".to_owned();
+        .target = variable("rload");
     let validation = validate(&state, 1);
     assert!(!validation.is_ready());
     assert!(validation.errors.iter().any(|error| {
@@ -533,10 +546,12 @@ fn absolute_source_and_supply_axes_cannot_own_the_same_source() {
     let supply = state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .expect("supply template");
     supply.enabled = true;
-    supply.source = "netlist-source:VDD".to_owned();
+    supply.target = AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
 
     let mut source = RunSetDimension::new(
         "dimension-source-vdd",
@@ -544,7 +559,9 @@ fn absolute_source_and_supply_axes_cannot_own_the_same_source() {
         &["0.8", "1.2"],
         2,
     );
-    source.source = "netlist-source:vdd".to_owned();
+    source.target = AxisTarget::Source {
+        name: Some("vdd".to_owned()),
+    };
     state.dimensions.push(source);
 
     let validation = validate(&state, 1);
@@ -901,7 +918,12 @@ fn plan_validation_accepts_spec_driven_analysis_across_active_pvt_axes() {
     let mut state = RunSetState::reference_only();
     enable(&mut state, RunSetDimensionKind::Temperature, true);
 
-    let validation = validate_for_plan(&state, &[AnalysisKind::SParameter], Some(3));
+    let validation = validate_for_plan(
+        &state,
+        &[AnalysisKind::SParameter],
+        Some(3),
+        &RunSetTargets::unchecked(),
+    );
 
     assert!(validation.is_ready(), "{:?}", validation.errors);
     assert_eq!(validation.forecast.task_count, 3);
@@ -912,7 +934,12 @@ fn plan_validation_accepts_monte_carlo_across_active_pvt_axes() {
     let mut state = RunSetState::reference_only();
     enable(&mut state, RunSetDimensionKind::Temperature, true);
 
-    let validation = validate_for_plan(&state, &[AnalysisKind::MonteCarlo], Some(3));
+    let validation = validate_for_plan(
+        &state,
+        &[AnalysisKind::MonteCarlo],
+        Some(3),
+        &RunSetTargets::unchecked(),
+    );
 
     assert!(validation.is_ready(), "{:?}", validation.errors);
     assert_eq!(validation.forecast.task_count, 3);
@@ -930,6 +957,7 @@ fn plan_preview_accepts_periodic_analysis_composition() {
         &[AnalysisKind::Pss],
         Some(3),
         None,
+        &RunSetTargets::unchecked(),
     );
 
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
@@ -941,7 +969,12 @@ fn plan_validation_rejects_nested_point_declarations_with_global_axes() {
     let mut state = RunSetState::reference_only();
     enable(&mut state, RunSetDimensionKind::Temperature, true);
 
-    let validation = validate_for_plan(&state, &[AnalysisKind::Corner], Some(3));
+    let validation = validate_for_plan(
+        &state,
+        &[AnalysisKind::Corner],
+        Some(3),
+        &RunSetTargets::unchecked(),
+    );
 
     assert!(!validation.is_ready());
     assert!(validation.errors.iter().any(|error| {
@@ -1029,7 +1062,7 @@ fn the_declared_dimension_order_is_the_nesting_order() {
     let temperature = state
         .dimensions
         .iter()
-        .position(|dimension| dimension.kind == RunSetDimensionKind::Temperature)
+        .position(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
         .expect("the default run set declares a temperature axis");
     let moved = state.dimensions.remove(temperature);
     state.dimensions.insert(0, moved);
@@ -1162,5 +1195,122 @@ fn a_named_selection_resolves_to_exactly_those_points_in_declared_order() {
         resolved,
         vec![keys[0].clone(), keys[1].clone()],
         "the declared order wins over the order the selection was written in"
+    );
+}
+
+/// The test's variables, as the page and the run's check hand them over.
+fn plan_targets(variables: &[&str]) -> RunSetTargets {
+    RunSetTargets {
+        variables: Some(variables.iter().map(|name| (*name).to_owned()).collect()),
+        sources: None,
+    }
+}
+
+/// A new variable axis, with the identity it was given.
+fn add_variable_axis(state: &mut RunSetState) -> String {
+    let added = dispatch(
+        state,
+        RunSetAction::AddDimension(RunSetDimensionKind::Parameter),
+        1,
+    );
+    assert!(added.was_adopted(), "{:?}", added.receipt);
+    state
+        .dimensions
+        .last()
+        .expect("the axis is appended")
+        .id
+        .clone()
+}
+
+fn bind(
+    state: &mut RunSetState,
+    id: &str,
+    text: &str,
+    targets: &RunSetTargets,
+) -> RunSetTransaction {
+    dispatch_for_plan(
+        state,
+        RunSetAction::SetTarget {
+            id: id.to_owned(),
+            text: text.to_owned(),
+        },
+        &[AnalysisKind::OperatingPoint],
+        Some(1),
+        None,
+        targets,
+    )
+}
+
+#[test]
+fn an_axis_cannot_be_bound_to_a_variable_the_test_lacks() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    let targets = plan_targets(&["RLOAD"]);
+
+    let refused = bind(&mut state, &id, "CLOAD", &targets);
+    assert!(!refused.was_adopted());
+    let reason = refused.refusal.expect("a refusal says why").message;
+    assert!(
+        reason.contains("CLOAD") && reason.contains("Design parameter"),
+        "{reason}"
+    );
+    assert_eq!(
+        state.dimension(&id).expect("the axis").target,
+        AxisTarget::Variable { name: None }
+    );
+
+    // A name the test holds binds, spelled as the test spells it.
+    let bound = bind(&mut state, &id, "rload", &targets);
+    assert!(bound.was_adopted(), "{:?}", bound.refusal);
+    assert_eq!(
+        state.dimension(&id).expect("the axis").target,
+        variable("RLOAD")
+    );
+}
+
+#[test]
+fn removing_a_bound_variable_makes_the_check_name_the_axis() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    assert!(bind(&mut state, &id, "RLOAD", &plan_targets(&["RLOAD"])).was_adopted());
+    let check = |variables: &[&str]| {
+        validate_for_plan(
+            &state,
+            &[AnalysisKind::OperatingPoint],
+            Some(1),
+            &plan_targets(variables),
+        )
+    };
+    assert!(
+        check(&["RLOAD"]).is_ready(),
+        "{:?}",
+        check(&["RLOAD"]).errors
+    );
+
+    let validation = check(&[]);
+    let error = validation
+        .errors
+        .iter()
+        .find(|error| error.id == "RUNSET-TARGET")
+        .expect("the missing variable is refused");
+    assert_eq!(error.dimension_id.as_deref(), Some(id.as_str()));
+    assert!(
+        error.message.starts_with("Design parameter: ") && error.message.contains("RLOAD"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_new_variable_axis_names_nothing_until_a_variable_is_named() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    let validation = validate(&state, 1);
+    assert!(
+        validation.errors.iter().any(|error| {
+            error.id == "RUNSET-TARGET" && error.dimension_id.as_deref() == Some(id.as_str())
+        }),
+        "{:?}",
+        validation.errors
     );
 }

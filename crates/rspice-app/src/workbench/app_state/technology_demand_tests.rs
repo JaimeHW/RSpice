@@ -32,7 +32,7 @@ fn insert_corner(state: &mut AppState, corner: CornerDialogState) -> AnalysisIns
 /// instance — so a test about section demand has to declare one.
 fn enable_global_process_axis(state: &mut AppState) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::ProcessSection {
+        if dimension.kind() == RunSetDimensionKind::ProcessSection {
             dimension.enabled = true;
         }
     }
@@ -50,7 +50,7 @@ fn sole_reason(demand: &TechnologyDemand) -> &TechnologyDemandReason {
 
 fn disable_global_process_axis(state: &mut AppState) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::ProcessSection {
+        if dimension.kind() == RunSetDimensionKind::ProcessSection {
             dimension.enabled = false;
         }
     }
@@ -58,11 +58,10 @@ fn disable_global_process_axis(state: &mut AppState) {
 
 fn bind_supply_source(run_set: &mut rspice_simulation_contract::run_set::RunSetState) {
     for dimension in &mut run_set.dimensions {
-        if dimension.kind == RunSetDimensionKind::Supply {
-            dimension.source = format!(
-                "{}VDD",
-                rspice_simulation_contract::run_set::NETLIST_SUPPLY_SOURCE_PREFIX
-            );
+        if dimension.kind() == RunSetDimensionKind::Supply {
+            dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+                sources: vec!["VDD".to_owned()],
+            };
         }
     }
 }

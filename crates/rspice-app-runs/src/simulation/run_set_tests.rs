@@ -18,9 +18,11 @@ fn bound_default() -> RunSetState {
     state
         .dimensions
         .iter_mut()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Supply)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
         .expect("the default run set declares a supply axis")
-        .source = "netlist-source:VDD".to_owned();
+        .target = rspice_simulation_contract::run_set::AxisTarget::Supply {
+        sources: vec!["VDD".to_owned()],
+    };
     state
 }
 
@@ -28,7 +30,7 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
     let id = state
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == kind)
+        .find(|dimension| dimension.kind() == kind)
         .expect("the default run set declares every kind")
         .id
         .clone();

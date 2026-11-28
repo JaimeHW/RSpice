@@ -225,7 +225,9 @@ fn design_variable_sweep_run() -> SimulationRun {
         &["1k", "2k"],
         1,
     );
-    "design-variable:rload".clone_into(&mut axis.source);
+    axis.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
+        name: Some("rload".to_owned()),
+    };
     state.model.sim_setup.run_set.dimensions = vec![axis];
     run_generated_batch(state, SimulationRunLifecycle::Completed)
 }

@@ -333,7 +333,7 @@ fn the_registry_size_and_the_ledger_row_price_one_output_once() {
     // A declared space with more than one point, and one analysis narrowed to
     // the nominal one — the case a scalar point count prices wrongly.
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-        dimension.enabled = dimension.kind == RunSetDimensionKind::Temperature;
+        dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
     }
     let nominal_only = app
         .state

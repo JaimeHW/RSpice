@@ -245,7 +245,7 @@ fn an_inherited_temperature_axis_round_trips_as_the_axis_the_plan_declared() {
         .run_set
         .dimensions
         .iter()
-        .find(|dimension| dimension.kind == RunSetDimensionKind::Temperature)
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
         .expect("the default run set declares a temperature axis")
         .id
         .clone();

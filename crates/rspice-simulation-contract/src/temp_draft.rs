@@ -363,7 +363,7 @@ mod tests {
         let mut state = RunSetState::reference_only();
         state
             .dimensions
-            .retain(|dimension| dimension.kind != RunSetDimensionKind::Temperature);
+            .retain(|dimension| dimension.kind() != RunSetDimensionKind::Temperature);
         state
     }
 
@@ -493,7 +493,7 @@ mod tests {
 
         // And it tracks the declaration rather than a copy of it.
         for dimension in &mut run_set.dimensions {
-            if dimension.kind == RunSetDimensionKind::Temperature {
+            if dimension.kind() == RunSetDimensionKind::Temperature {
                 dimension.set_values_from_lines("0\n85", 2);
             }
         }
@@ -527,7 +527,7 @@ mod tests {
     fn inheriting_refuses_an_axis_value_that_is_not_a_temperature() {
         let mut run_set = plan();
         for dimension in &mut run_set.dimensions {
-            if dimension.kind == RunSetDimensionKind::Temperature {
+            if dimension.kind() == RunSetDimensionKind::Temperature {
                 dimension.set_values_from_lines("-40\nwarm\n125", 2);
             }
         }
@@ -578,7 +578,7 @@ mod tests {
         let mut run_set = plan();
         run_set
             .dimensions
-            .retain(|dimension| dimension.kind != RunSetDimensionKind::Temperature);
+            .retain(|dimension| dimension.kind() != RunSetDimensionKind::Temperature);
         run_set.dimensions.push(RunSetDimension::new(
             "dimension-temperature",
             RunSetDimensionKind::Temperature,

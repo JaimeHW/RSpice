@@ -420,8 +420,13 @@ where
         }))
         .copied()
         .collect::<Vec<_>>();
-    let prepared_run_set =
-        super::PreparedRunSet::new(inputs.analysis.sim_setup.run_set.clone(), run_set_contract);
+    let prepared_run_set = super::PreparedRunSet::new(
+        inputs.analysis.sim_setup.run_set.clone(),
+        run_set_contract,
+        rspice_simulation_contract::run_set::RunSetTargets::of_variables(
+            &plan_payload.design_variables,
+        ),
+    );
     PreparationError::check_abort(abort)?;
 
     // An FFT card is excluded from the run-level deck on purpose: it is

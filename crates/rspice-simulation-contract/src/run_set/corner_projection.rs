@@ -1,8 +1,7 @@
 //! Project a declared run space into executable corner configuration.
 
 use super::{
-    ReferencePoint, RunSetCompositionMode, RunSetDimensionKind, RunSetState,
-    parse_supply_source_authority, resolve, validate,
+    ReferencePoint, RunSetCompositionMode, RunSetDimensionKind, RunSetState, resolve, validate,
 };
 use crate::corner_config::{CornerBaseAnalysis, CornerConfig, CornerPointSpec};
 use rspice_vocabulary::product::ProcessCorner;
@@ -52,7 +51,7 @@ impl RunSetState {
             match self.enabled_dimension_of(RunSetDimensionKind::Supply) {
                 Some(dimension) => (
                     dimension.canonical_values(),
-                    parse_supply_source_authority(&dimension.source)?,
+                    dimension.target.supply_sources().to_vec(),
                 ),
                 None => (vec![UNSWEPT_SUPPLY], Vec::new()),
             };
@@ -125,7 +124,7 @@ fn explicit_points(
                 let canonical = value
                     .canonical
                     .ok_or_else(|| format!("{} is not a usable value", value.lexical))?;
-                match dimension.kind {
+                match dimension.kind() {
                     RunSetDimensionKind::ProcessSection => {
                         spec.process = *PROCESS_CORNERS
                             .get(canonical as usize)
