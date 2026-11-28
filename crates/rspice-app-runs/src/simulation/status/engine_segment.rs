@@ -40,6 +40,18 @@ pub fn simulation_engine_status(
     } else {
         phase
     };
+    // A run of several tasks says its place in the run, and how long the rest will take once a
+    // task has finished to measure by.
+    if phase == "running"
+        && let Some(progress) = &simulation.execution.task_progress
+    {
+        let mut words = progress.line();
+        if let Some(left) = progress.time_left() {
+            words.push_str(" \u{b7} ");
+            words.push_str(&left);
+        }
+        return Some(words);
+    }
     // A running task says the stage the engine has reached, in its own words, which carry its
     // progress where the stage has one.
     if phase == "running"

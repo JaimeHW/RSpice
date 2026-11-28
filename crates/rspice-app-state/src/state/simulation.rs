@@ -150,7 +150,7 @@ pub use rspice_results::waveform::{DEFAULT_DISPLAY_WAVEFORM_CACHE_SAMPLES, Retai
 pub use rspice_simulation::execution::SimulationRunIntent;
 pub use state_model::{
     RetainedSimulationState, ShownWaveforms, SimulationExecutionState, SimulationSourceState,
-    SimulationState, SimulationViewState,
+    SimulationState, SimulationViewState, TaskProgress,
 };
 
 /// Why a campaign member never became a run: what the run controller reports

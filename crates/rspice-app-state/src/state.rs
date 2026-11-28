@@ -196,7 +196,7 @@ pub use simulation::{
     SimulationCampaignMembership, SimulationExecutionState, SimulationRun, SimulationRunIntent,
     SimulationRunLifecycle, SimulationRunProvenance, SimulationSourceState, SimulationState,
     SimulationViewState, SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
-    SpecificationVerdictStatus, absent_deck_reason, ac_bode_shape_for_analysis,
+    SpecificationVerdictStatus, TaskProgress, absent_deck_reason, ac_bode_shape_for_analysis,
     ac_bode_shape_for_selection, ac_bode_summary_for_analysis, ac_bode_summary_for_selection,
 };
 #[cfg(any(test, feature = "test-support"))]
