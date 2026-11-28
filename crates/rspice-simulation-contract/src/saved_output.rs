@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use rspice_results::calculator::domain::ExpressionDomain;
+use rspice_results::calculator::domain::{ExpressionDomain, WaveformDomain};
 use rspice_results::calculator::parser::Parser;
 use rspice_vocabulary::product::{AnalysisInstanceId, ObjectRevision, SavedOutputId};
 
@@ -135,6 +135,19 @@ impl SavedOutput {
         expression_domain(self.kind(), &self.source_expression)
     }
 
+    /// The unit the output's value reads in, from its expression alone: `Hz`
+    /// for `bandwidth(V(out)/V(in))`, `V` for `V(out)` or `max(V(out))`, `s`
+    /// for a rise time; empty for a ratio, a plain number, or where nothing
+    /// states one.
+    #[must_use]
+    pub fn value_unit(&self) -> String {
+        value_unit(
+            self.kind(),
+            &self.source_expression,
+            self.expression_domain(),
+        )
+    }
+
     /// How a complex signal reads in the output: as the output says for an
     /// expression, and as the probe's own magnitude for every other kind.
     #[must_use]
@@ -245,6 +258,50 @@ fn expression_domain(kind: SavedOutputKind, expression: &str) -> ExpressionDomai
     .map_or(ExpressionDomain::Any, |parsed| {
         ExpressionDomain::of(&parsed)
     })
+}
+
+/// What [`SavedOutput::value_unit`] reads: a voltage in volts and a current
+/// in amperes, over the axis the expression's measurements read.
+fn value_unit(kind: SavedOutputKind, expression: &str, domain: ExpressionDomain) -> String {
+    struct Units(&'static str);
+    impl rspice_results::calculator::evaluator::UnitContext for Units {
+        fn signal_unit(&self, signal: &str, _dataset: Option<&str>) -> Option<String> {
+            let quantity = signal.split('(').next()?.trim();
+            if quantity.eq_ignore_ascii_case("V") {
+                Some("V".to_owned())
+            } else if quantity.eq_ignore_ascii_case("I") {
+                Some("A".to_owned())
+            } else {
+                None
+            }
+        }
+
+        fn x_unit(&self) -> String {
+            self.0.to_owned()
+        }
+    }
+    if !matches!(
+        kind,
+        SavedOutputKind::RawVoltageOrCurrent | SavedOutputKind::DerivedExpression
+    ) {
+        return String::new();
+    }
+    let axis = match domain {
+        ExpressionDomain::Only(WaveformDomain::Frequency) => "Hz",
+        ExpressionDomain::Only(WaveformDomain::Time) => "s",
+        ExpressionDomain::Any | ExpressionDomain::Both => "",
+    };
+    Parser::new(
+        expression.trim(),
+        crate::spice_value::parse_spice_value_checked,
+    )
+    .try_parse()
+    .ok()
+    .and_then(|parsed| {
+        rspice_results::calculator::evaluator::infer_unit(&parsed, &Units(axis)).ok()
+    })
+    .map(|unit| unit.label())
+    .unwrap_or_default()
 }
 
 fn parse_calculator_expression(expression: &str) -> Result<(), String> {
@@ -393,5 +450,28 @@ mod tests {
             "a read resolves the target; it does not rewrite what the project persisted"
         );
         assert_eq!(output.validate(), Ok(()));
+    }
+
+    /// An output's value reads in the unit its expression measures, which a
+    /// limit on it takes: a bandwidth in hertz, a peak voltage in volts, a
+    /// rise time in seconds, a ratio in nothing.
+    #[test]
+    fn an_output_value_reads_in_the_unit_its_expression_measures() {
+        for (expression, unit) in [
+            ("bandwidth(V(out)/V(in))", "Hz"),
+            ("max(V(out))", "V"),
+            ("rise(V(out), 10, 90)", "s"),
+            ("V(out)", "V"),
+            ("I(V1)", "A"),
+            ("V(out)/V(in)", ""),
+        ] {
+            let output = SavedOutput::new(
+                "value",
+                expression,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("a valid output");
+            assert_eq!(output.value_unit(), unit, "{expression}");
+        }
     }
 }

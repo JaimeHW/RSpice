@@ -703,9 +703,9 @@ fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
     setup.run_set.dimensions.push(axis);
 }
 
-/// A Verify specification is a limit on an output: named on the inspector's
-/// Output row, it is judged from the value the run kept for that output at
-/// every point. The amplifier's margins are 120°, 95.74° and 90.57°, so a
+/// A Verify specification is a limit on an output: added from Add
+/// specification, which offers the plan's outputs, it is judged from the
+/// value the run kept for that output at every point. The amplifier's margins are 120°, 95.74° and 90.57°, so a
 /// minimum of 85° passes, and moved to 95° it fails at the 10 kΩ load, with
 /// no new run.
 #[test]
@@ -716,7 +716,7 @@ fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
     let e = &mut engineer;
     one_pole_amplifier(e, &["200", "1000", "10000"]);
     add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
-    limit_output(e, "margin", "pm", "85");
+    limit_output(e, "pm", "85");
     let model = &e.replay.app.state.model;
     let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
     let data = model
@@ -733,18 +733,18 @@ fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
     assert!(
         data.specification_definitions
             .iter()
-            .any(|definition| definition.measurement == "margin" && definition.output == Some(pm)),
+            .any(|definition| definition.measurement == "pm" && definition.output == Some(pm)),
         "the specification limits pm"
     );
 
     e.run();
-    assert_eq!(judged(e, "margin"), (Some(RowStatus::Pass), 3));
+    assert_eq!(judged(e, "pm"), (Some(RowStatus::Pass), 3));
 
     e.press("Verify", Role::Button);
     e.field("Minimum", "95");
-    let (status, points) = judged(e, "margin");
+    let (status, points) = judged(e, "pm");
     assert_eq!((status, points), (Some(RowStatus::Fail), 3));
-    let worst = worst_margin(e, "margin");
+    let worst = worst_margin(e, "pm");
     let expected = 180.0 - (9999.0_f64).sqrt().atan().to_degrees();
     assert!(
         (worst - expected).abs() < 0.05,
@@ -799,8 +799,10 @@ fn worst_margin(e: &Engineer, measurement: &str) -> f64 {
 /// all compatible analyses, beside a transient, the output has a value at
 /// the AC points alone and a limit on it is judged from them. The one-pole
 /// amplifier's -3 dB frequency is `fp·sqrt(10^0.3 - 1)`, `fp = 1/(2π·rl·1 nF)`:
-/// 15.88 kHz at the 10 kΩ load, the lowest of the three. With the AC analysis
-/// turned off, Check says on the specification which analysis it needs.
+/// 15.88 kHz at the 10 kΩ load, the lowest of the three. The limit reads in
+/// the output's hertz, and its inspector names the output with no measurement
+/// beside it. With the AC analysis turned off, Check says on the
+/// specification which analysis it needs.
 #[test]
 fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
     use rspice_app_state::simulation::plan::AnalysisKind;
@@ -812,7 +814,22 @@ fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
     one_pole_amplifier(e, &["200", "1000", "10000"]);
     add_analysis(e, AnalysisKind::Transient);
     add_expression(e, "bw", "bandwidth(V(out)/V(in))", true);
-    limit_output(e, "f3db", "bw", "10k");
+    limit_output(e, "bw", "10k");
+    let shown = e.step(Vec::new()).to_vec();
+    assert!(
+        !shown
+            .iter()
+            .any(|control| control.label == "Measurement" && control.role == Role::TextInput),
+        "a limit on an output shows the output, not a measurement name"
+    );
+    assert_eq!(
+        shown
+            .iter()
+            .find(|control| control.label == "Unit" && control.role == Role::TextInput)
+            .map(|control| control.value.as_str()),
+        Some("Hz"),
+        "the limit reads in the output's unit"
+    );
 
     let run = e.run();
     for analysis in &run.analyses {
@@ -831,10 +848,10 @@ fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
             other => panic!("the plan runs AC and transient only, not {other:?}"),
         }
     }
-    assert_eq!(judged(e, "f3db"), (Some(RowStatus::Pass), 3));
+    assert_eq!(judged(e, "bw"), (Some(RowStatus::Pass), 3));
     let pole = 1.0 / (2.0 * std::f64::consts::PI * 1.0e4 * 1.0e-9);
     let expected = pole * (10.0_f64.powf(0.3) - 1.0).sqrt();
-    let worst = worst_margin(e, "f3db");
+    let worst = worst_margin(e, "bw");
     assert!(
         ((worst - expected) / expected).abs() < 0.005,
         "the lowest bandwidth is the 10 kΩ load's {expected} Hz, not {worst} Hz"
@@ -868,14 +885,10 @@ fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
 }
 
 /// A specification limiting the plan's output `output`, from Verify: Add
-/// specification > New measurement…, named `measurement`, at least
-/// `minimum`.
-fn limit_output(e: &mut Engineer, measurement: &str, output: &str, minimum: &str) {
+/// specification > the output, at least `minimum`.
+fn limit_output(e: &mut Engineer, output: &str, minimum: &str) {
     e.press("Verify", Role::Button);
     e.press("Add specification", Role::Button);
-    e.press("New measurement\u{2026}", Role::Button);
-    e.field("Measurement", measurement);
-    e.press("Output", Role::ComboBox);
     e.press(output, Role::Button);
     e.press("Comparison", Role::ComboBox);
     e.press("At least", Role::Button);

@@ -104,14 +104,22 @@ fn specification(
     };
     commit("name", text(ui, "Name", &mut draft.requirement_name, ""));
     commit("key", text(ui, "Key", &mut draft.requirement_key, ""));
-    commit(
-        "measurement",
-        text(ui, "Measurement", &mut draft.measurement, ""),
-    );
+    // A limit on an output judges the output, so it is named by the output
+    // alone; the measurement name stays the specification's own key.
+    if draft.output.is_none() {
+        commit(
+            "measurement",
+            text(ui, "Measurement", &mut draft.measurement, ""),
+        );
+    }
     if pick_output(ui, &outputs, &mut draft.output) {
-        // An output's value is what the run judges, so no card defines it.
-        if draft.output.is_some() {
+        // An output's value is what the run judges, in the unit it reads
+        // in, so no card defines it.
+        if let Some(picked) = draft.output {
             draft.define_measurement = false;
+            if let Some((_, _, unit)) = outputs.iter().find(|(id, _, _)| *id == picked) {
+                draft.unit.clone_from(unit);
+            }
         }
         commit("output", true);
     }
@@ -356,13 +364,17 @@ fn pick_analysis(
 /// limits a measurement.
 fn pick_output(
     ui: &mut Ui,
-    outputs: &[(SavedOutputId, String)],
+    outputs: &[(SavedOutputId, String, String)],
     output: &mut Option<SavedOutputId>,
 ) -> bool {
     let mut choices = vec![(None, "None".to_owned())];
-    choices.extend(outputs.iter().map(|(id, name)| (Some(*id), name.clone())));
+    choices.extend(
+        outputs
+            .iter()
+            .map(|(id, name, _)| (Some(*id), name.clone())),
+    );
     if let Some(id) = *output
-        && !outputs.iter().any(|(candidate, _)| *candidate == id)
+        && !outputs.iter().any(|(candidate, _, _)| *candidate == id)
     {
         choices.push((Some(id), "An output no longer in the plan".to_owned()));
     }
@@ -389,8 +401,9 @@ fn pick_output(
     }
 }
 
-/// The plan's outputs, by identity and name.
-fn output_options(model: &Model) -> Vec<(SavedOutputId, String)> {
+/// The plan's outputs, by identity and name, with the unit each one's value
+/// reads in.
+fn output_options(model: &Model) -> Vec<(SavedOutputId, String, String)> {
     model
         .sim_setup
         .stable_analysis_plan()
@@ -399,7 +412,7 @@ fn output_options(model: &Model) -> Vec<(SavedOutputId, String)> {
         .map(|data| {
             data.saved_outputs
                 .iter()
-                .map(|output| (output.id, output.name.clone()))
+                .map(|output| (output.id, output.name.clone(), output.value_unit()))
                 .collect()
         })
         .unwrap_or_default()

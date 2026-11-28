@@ -443,7 +443,24 @@ fn delete_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
 /// Add a specification of `measurement`, tracked until a limit is set, and
 /// select it so its limit and the inspector are the next thing to edit.
 fn add_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str, unit: &str) {
-    let definition = new_definition(measurement, unit);
+    add_definition(cx, new_definition(measurement, unit));
+}
+
+/// A specification limiting the plan's output `output`, under the
+/// measurement name `measurement`, in the unit its value reads in.
+fn add_output_specification(
+    cx: &mut Cx<'_, SimulateFeature>,
+    output: crate::product::SavedOutputId,
+    measurement: &str,
+    unit: &str,
+) {
+    let mut definition = new_definition(measurement, unit);
+    definition.output = Some(output);
+    add_definition(cx, definition);
+}
+
+fn add_definition(cx: &mut Cx<'_, SimulateFeature>, definition: SpecificationDefinition) {
+    let measurement = definition.measurement.clone();
     let added = edit_specifications(cx, |definitions| {
         if definition_index(definitions, None, &definition.measurement).is_some() {
             return Err(format!("the plan already names {}", definition.measurement));
@@ -454,7 +471,7 @@ fn add_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str, unit: 
     });
     match added {
         Ok(_) => {
-            cx.state.selected_specification = Some(measurement.to_owned());
+            cx.state.selected_specification = Some(measurement.clone());
             cx.state.verification.specification_draft = None;
             record_action(&mut cx.state.verification, Ok(()));
         }
@@ -544,10 +561,94 @@ fn new_measurement_name(model: &Model) -> String {
         .unwrap_or_default()
 }
 
+/// One of the plan's outputs Add specification offers: its identity and
+/// name, the measurement name its specification takes, and the unit its
+/// value reads in.
+struct OfferedOutput {
+    id: crate::product::SavedOutputId,
+    name: String,
+    measurement: String,
+    unit: String,
+}
+
+/// The plan's outputs a specification can limit that none limits yet, in
+/// the plan's order. Only an expression reads one number.
+fn unlimited_outputs(model: &Model) -> Vec<OfferedOutput> {
+    let Some(data) =
+        verification_plan_id(model).and_then(|plan| model.workspace.content.plan_data(plan))
+    else {
+        return Vec::new();
+    };
+    let mut taken = data
+        .specification_definitions
+        .iter()
+        .map(|definition| definition.measurement.to_lowercase())
+        .collect::<Vec<_>>();
+    let mut offered = Vec::new();
+    for output in &data.saved_outputs {
+        if output.kind() != crate::state::SavedOutputKind::DerivedExpression
+            || data
+                .specification_definitions
+                .iter()
+                .any(|definition| definition.output == Some(output.id))
+        {
+            continue;
+        }
+        if let Some(measurement) = measurement_name_for(&output.name, &taken) {
+            taken.push(measurement.to_lowercase());
+            offered.push(OfferedOutput {
+                id: output.id,
+                name: output.name.clone(),
+                measurement,
+                unit: output.value_unit(),
+            });
+        }
+    }
+    offered
+}
+
+/// The measurement name a specification limiting the output `name` takes:
+/// the output's own name where a specification can take it (`gain db` reads
+/// `gain_db`), numbered past the names already `taken`.
+fn measurement_name_for(name: &str, taken: &[String]) -> Option<String> {
+    let mut base = name
+        .trim()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if !base.starts_with(|character: char| character.is_ascii_alphabetic() || character == '_') {
+        base.insert_str(0, "out_");
+    }
+    let mut candidate = base.clone();
+    let mut number = 1;
+    while taken.contains(&candidate.to_lowercase()) {
+        number += 1;
+        candidate = format!("{base}_{number}");
+    }
+    new_definition(&candidate, "")
+        .validate()
+        .is_ok()
+        .then_some(candidate)
+}
+
 /// What a menu row does.
 #[derive(Debug, Clone, PartialEq)]
 enum MenuChoice {
-    Add { measurement: String, unit: String },
+    Add {
+        measurement: String,
+        unit: String,
+    },
+    AddOutput {
+        output: crate::product::SavedOutputId,
+        measurement: String,
+        unit: String,
+    },
     NewMeasurement,
     OpenInResults(String),
     Delete(String),
@@ -561,8 +662,28 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
     let mut items: Vec<(String, Option<MenuChoice>)> = Vec::new();
     match &menu.kind {
         SpecificationsMenuKind::Add => {
-            let unnamed = unnamed_measurements(cx.model);
-            if unnamed.is_empty() {
+            // A specification is a limit on one of the plan's outputs, or on a
+            // measurement the run wrote that is not one of them.
+            let outputs = unlimited_outputs(cx.model);
+            let unnamed = unnamed_measurements(cx.model)
+                .into_iter()
+                .filter(|(measurement, _)| {
+                    !outputs
+                        .iter()
+                        .any(|offered| offered.measurement.eq_ignore_ascii_case(measurement))
+                })
+                .collect::<Vec<_>>();
+            items.extend(outputs.into_iter().map(|offered| {
+                (
+                    offered.name,
+                    Some(MenuChoice::AddOutput {
+                        output: offered.id,
+                        measurement: offered.measurement,
+                        unit: offered.unit,
+                    }),
+                )
+            }));
+            if items.is_empty() && unnamed.is_empty() {
                 let note = if cx.model.simulation.active_run().is_some() {
                     "Every measurement of this run is named"
                 } else {
@@ -635,6 +756,11 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
     }
     match chosen {
         Some(MenuChoice::Add { measurement, unit }) => add_specification(cx, &measurement, &unit),
+        Some(MenuChoice::AddOutput {
+            output,
+            measurement,
+            unit,
+        }) => add_output_specification(cx, output, &measurement, &unit),
         Some(MenuChoice::NewMeasurement) => {
             let name = new_measurement_name(cx.model);
             add_specification(cx, &name, "");
