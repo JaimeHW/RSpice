@@ -172,6 +172,10 @@ impl<'a> DockStrip<'a> {
         let (strip, strip_response) =
             ui.allocate_exact_size(vec2(ui.available_width().max(1.0), height), Sense::hover());
         let name = self.name;
+        // The strip's name and bounds first, then its role, which the
+        // widget's own role would otherwise overwrite.
+        strip_response
+            .widget_info(|| WidgetInfo::labeled(WidgetType::Other, ui.is_enabled(), name));
         ui.ctx().accesskit_node_builder(strip_response.id, |node| {
             node.set_role(egui::accesskit::Role::TabList);
             node.set_label(name);
