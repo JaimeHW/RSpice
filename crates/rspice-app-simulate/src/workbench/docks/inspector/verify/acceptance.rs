@@ -170,7 +170,7 @@ fn evidence(ui: &mut Ui, model: &Model) {
         SimulationRunLifecycle::Preparing
         | SimulationRunLifecycle::Running
         | SimulationRunLifecycle::Cancelling => "Running".to_owned(),
-        SimulationRunLifecycle::LegacyUnknown => "Not recorded".to_owned(),
+        SimulationRunLifecycle::Imported => "Imported".to_owned(),
     };
     property_row_wrapped(ui, "Finished", &finished);
     let limits = match model

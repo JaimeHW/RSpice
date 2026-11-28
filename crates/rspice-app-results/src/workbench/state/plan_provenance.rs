@@ -43,7 +43,7 @@ pub(crate) fn producing_plan_hop(
         .ok_or("no retained dataset is selected")?;
     let plan_id = run
         .prepared_receipt()
-        .ok_or("this dataset predates prepared-run receipts, so it does not name a producing plan")?
+        .ok_or("this dataset was not run from a plan, so it names no producing plan")?
         .simulation_plan_id()
         .ok_or("this dataset was produced by a manual deck, not a simulation plan")?;
     let plan = plan.ok_or("the active simulation plan is unavailable")?;

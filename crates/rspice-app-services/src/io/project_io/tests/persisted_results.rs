@@ -149,7 +149,7 @@ fn a_retained_waveform_unit_survives_the_current_schema_round_trip() {
     simulation.retained.next_run_id = 34;
 
     let persisted = crate::io::capture_simulation_results(&simulation);
-    assert_eq!(persisted.schema_version, 49);
+    assert_eq!(persisted.schema_version, 50);
     let restored = crate::io::simulation_state_from_results(persisted)
         .expect("current result history restores");
 
@@ -211,16 +211,16 @@ fn current_schema_requires_coherent_lifecycle_and_execution_identity() {
         missing_job
             .validate()
             .expect_err("current execution requires job identity")
-            .contains("job_id is required for a non-legacy lifecycle")
+            .contains("job_id is required for a native lifecycle")
     );
 
-    let mut legacy_with_target = current.clone();
-    legacy_with_target.runs[0].lifecycle = Some(SimulationRunLifecycle::LegacyUnknown);
+    let mut imported_with_target = current.clone();
+    imported_with_target.runs[0].lifecycle = Some(SimulationRunLifecycle::Imported);
     assert!(
-        legacy_with_target
+        imported_with_target
             .validate()
-            .expect_err("legacy execution cannot claim current identity")
-            .contains("legacy_unknown but carries current execution job/target identity")
+            .expect_err("an imported run cannot claim a native execution")
+            .contains("is imported but carries a native execution job or target")
     );
 
     let mut false_completion = current;

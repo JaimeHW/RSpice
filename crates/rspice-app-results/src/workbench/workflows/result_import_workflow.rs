@@ -1022,7 +1022,7 @@ fn insert_kept_import(state: &mut ResultsParts<'_>, kept: KeptResultImport) -> R
         // legacy evidence, instead of fabricating a completed native execution.
         let sealed = run
             .restore_provenance(SimulationRunProvenance::LegacyUnattributed)
-            .and_then(|()| run.restore_lifecycle(SimulationRunLifecycle::LegacyUnknown, 0.0));
+            .and_then(|()| run.restore_lifecycle(SimulationRunLifecycle::Imported, 0.0));
         if let Err(error) = sealed {
             state.model.simulation = previous_simulation;
             return Err(format!("could not seal imported result history: {error}"));
@@ -2657,7 +2657,7 @@ mod tests {
             .simulation
             .active_run()
             .expect("the import is shown");
-        assert_eq!(run.lifecycle, SimulationRunLifecycle::LegacyUnknown);
+        assert_eq!(run.lifecycle, SimulationRunLifecycle::Imported);
         assert_eq!(
             run.analyses[0].waveforms[0].y.read_whole().unwrap().len(),
             400

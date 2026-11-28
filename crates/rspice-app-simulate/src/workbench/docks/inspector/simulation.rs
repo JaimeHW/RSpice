@@ -63,7 +63,7 @@ fn run_outcome(
         SimulationRunLifecycle::Interrupted => {
             return ("Interrupted", Some(Problem::Warning), None);
         }
-        SimulationRunLifecycle::LegacyUnknown
+        SimulationRunLifecycle::Imported
         | SimulationRunLifecycle::Completed
         | SimulationRunLifecycle::Failed => {}
     }

@@ -344,7 +344,7 @@ pub(crate) fn run_state_words(run: &SimulationRun) -> String {
         };
     }
     match run.lifecycle {
-        SimulationRunLifecycle::LegacyUnknown => "Not recorded",
+        SimulationRunLifecycle::Imported => "Imported",
         SimulationRunLifecycle::Preparing => "Preparing",
         SimulationRunLifecycle::Running => "Running",
         SimulationRunLifecycle::Cancelling => "Stopping",
@@ -522,7 +522,7 @@ pub(crate) fn classify_viewer(
         }
         SimulationRunLifecycle::Failed
         | SimulationRunLifecycle::Completed
-        | SimulationRunLifecycle::LegacyUnknown => {}
+        | SimulationRunLifecycle::Imported => {}
     }
 
     if !run_has_data {

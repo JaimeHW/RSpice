@@ -104,13 +104,13 @@ pub enum ExecutionTarget {
 
 /// Authoritative lifecycle retained with a simulation run.
 ///
-/// `LegacyUnknown` is deliberately distinct from every current lifecycle:
-/// older project files did not retain enough evidence to reconstruct whether
-/// a run completed, failed, or was cancelled. New runs never use that value.
+/// `Imported` is deliberately distinct from every native lifecycle: a
+/// dataset read from a file does not say whether the solver that wrote it
+/// completed, failed or was cancelled, so none is invented for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SimulationRunLifecycle {
-    LegacyUnknown,
+    Imported,
     Preparing,
     Running,
     Cancelling,
@@ -233,7 +233,7 @@ pub struct SimulationRun<A = AnalysisResult> {
     pub execution_target: Option<ExecutionTarget>,
     /// Persisted lifecycle evidence for this exact run. Current dispatches
     /// transition this value monotonically; migrated history is explicitly
-    /// `LegacyUnknown` rather than inferred from incomplete result vectors.
+    /// `Imported` rather than inferred from incomplete result vectors.
     pub lifecycle: SimulationRunLifecycle,
     /// Human-facing run sequence (monotonically increasing within a project).
     /// It is a label/order value, not persistent object identity.

@@ -190,7 +190,7 @@ fn each_reason_a_dataset_cannot_name_its_plan_is_stated_exactly() {
     assert_eq!(
         legacy.command_availability(ResultsCommand::OpenProducingPlan.key()),
         CommandAvailability::Disabled(
-            "this dataset predates prepared-run receipts, so it does not name a producing plan"
+            "this dataset was not run from a plan, so it names no producing plan"
         )
     );
 

@@ -192,7 +192,7 @@ fn event_source_vcd_export_reimport_keeps_levels_and_marks_canonical_strengths()
         rspice_app_services::io::simulation_state_from_results(restored.file.simulation_results)
             .unwrap();
     let run = restored.active_run().unwrap();
-    assert_eq!(run.lifecycle, SimulationRunLifecycle::LegacyUnknown);
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Imported);
     assert!(run.prepared_receipt().is_none());
     let result = restored.active_analysis().unwrap();
     assert_eq!(

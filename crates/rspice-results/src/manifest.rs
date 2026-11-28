@@ -734,7 +734,7 @@ const fn missing_result_status(lifecycle: SimulationRunLifecycle) -> &'static st
         SimulationRunLifecycle::Failed
         | SimulationRunLifecycle::Aborted
         | SimulationRunLifecycle::Interrupted => "not produced",
-        SimulationRunLifecycle::Completed | SimulationRunLifecycle::LegacyUnknown => "not kept",
+        SimulationRunLifecycle::Completed | SimulationRunLifecycle::Imported => "not kept",
     }
 }
 
@@ -751,9 +751,7 @@ const fn missing_result_status(lifecycle: SimulationRunLifecycle) -> &'static st
 /// reads them too.
 fn qualification_label<A>(run: &SimulationRun<A>, provenance_is_valid: bool) -> String {
     match run.lifecycle {
-        SimulationRunLifecycle::LegacyUnknown => {
-            "unavailable · legacy lifecycle unknown · non-sign-off".to_owned()
-        }
+        SimulationRunLifecycle::Imported => "unavailable · imported · non-sign-off".to_owned(),
         SimulationRunLifecycle::Preparing
         | SimulationRunLifecycle::Running
         | SimulationRunLifecycle::Cancelling => {
@@ -782,7 +780,7 @@ fn qualification_label<A>(run: &SimulationRun<A>, provenance_is_valid: bool) -> 
 
 const fn inventory_title(lifecycle: SimulationRunLifecycle) -> &'static str {
     match lifecycle {
-        SimulationRunLifecycle::LegacyUnknown => "Legacy analysis inventory",
+        SimulationRunLifecycle::Imported => "Imported analysis inventory",
         SimulationRunLifecycle::Preparing
         | SimulationRunLifecycle::Running
         | SimulationRunLifecycle::Cancelling => "Live analysis inventory",
@@ -795,7 +793,7 @@ const fn inventory_title(lifecycle: SimulationRunLifecycle) -> &'static str {
 
 const fn inventory_status(lifecycle: SimulationRunLifecycle) -> &'static str {
     match lifecycle {
-        SimulationRunLifecycle::LegacyUnknown => "legacy manifest · lock state unknown",
+        SimulationRunLifecycle::Imported => "imported · no lock state",
         SimulationRunLifecycle::Preparing
         | SimulationRunLifecycle::Running
         | SimulationRunLifecycle::Cancelling => "live manifest · digest changes until terminal",
@@ -808,7 +806,7 @@ const fn inventory_status(lifecycle: SimulationRunLifecycle) -> &'static str {
 
 const fn lifecycle_label(lifecycle: SimulationRunLifecycle) -> &'static str {
     match lifecycle {
-        SimulationRunLifecycle::LegacyUnknown => "legacy status unknown",
+        SimulationRunLifecycle::Imported => "imported",
         SimulationRunLifecycle::Preparing => "preparing",
         SimulationRunLifecycle::Running => "running",
         SimulationRunLifecycle::Cancelling => "cancelling",
@@ -905,17 +903,17 @@ mod tests {
         assert!(!manifest.inventory_title.contains("Frozen"));
     }
     #[test]
-    fn legacy_unknown_manifest_does_not_claim_live_or_locked_authority() {
+    fn an_imported_manifest_does_not_claim_live_or_locked_authority() {
         let mut run = SimulationRun::new(9, 0.0, ExecutionTarget::LocalDesktop);
-        run.lifecycle = SimulationRunLifecycle::LegacyUnknown;
+        run.lifecycle = SimulationRunLifecycle::Imported;
 
         let manifest = ManifestViewModel::from_run(&run, |analysis| analysis.is_live_partial());
 
-        assert_eq!(manifest.inventory_title, "Legacy analysis inventory");
-        assert!(manifest.inventory_status.starts_with("legacy manifest"));
+        assert_eq!(manifest.inventory_title, "Imported analysis inventory");
+        assert_eq!(manifest.inventory_status, "imported · no lock state");
         assert_eq!(
             manifest.qualification,
-            "unavailable · legacy lifecycle unknown · non-sign-off"
+            "unavailable · imported · non-sign-off"
         );
     }
     #[test]
