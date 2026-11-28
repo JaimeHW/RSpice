@@ -103,15 +103,11 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         revision: 1,
         sequence: 4,
         dimensions: Vec::new(),
-        composition: RunSetComposition {
-            mode: if config.full_matrix {
-                RunSetCompositionMode::Cartesian
-            } else {
-                RunSetCompositionMode::Zipped
-            },
-            excluded_points: std::collections::BTreeSet::new(),
-            ..RunSetComposition::default()
-        },
+        composition: RunSetComposition::default().with_mode(if config.full_matrix {
+            RunSetCompositionMode::Cartesian
+        } else {
+            RunSetCompositionMode::Zipped
+        }),
         receipts: Vec::new(),
     };
 
