@@ -235,7 +235,12 @@ pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
                 coordinates: Vec::new(),
             }];
             for dimension in dimensions {
-                let mut next = Vec::with_capacity(points.len() * dimension.values.len());
+                // A surface asks the machine before it expands a space
+                // ([`super::space_refusal`]); a space no machine holds at
+                // all does not expand rather than ending the program.
+                let mut next = Vec::new();
+                next.try_reserve_exact(points.len().checked_mul(dimension.values.len())?)
+                    .ok()?;
                 for point in &points {
                     for value in &dimension.values {
                         let mut coordinates = point.coordinates.clone();

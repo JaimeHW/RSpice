@@ -467,7 +467,7 @@ R2 out 0 {C*1k}\n\
     assert_eq!(snapshot.tasks.len(), 22 * 22 * 22);
 
     let refused = PreparedRunSnapshot::new(run(None)).expect_err("the fixed count bounds it");
-    assert!(refused.message().contains("10000"), "{refused}");
+    assert!(refused.message().contains("10,000 runs"), "{refused}");
 }
 
 /// A run whose results need more disk than is free where results are kept is

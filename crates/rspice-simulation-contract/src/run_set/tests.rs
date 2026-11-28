@@ -243,8 +243,12 @@ fn a_value_that_does_not_read_is_refused_and_one_already_held_blocks_the_run_set
     assert!(dimension.values()[1].canonical.is_none());
 }
 
-/// How large a run set may be is the machine's to say, when the run is
-/// prepared on it: three axes of 22 values are a well-formed declaration.
+/// A machine of 16 GB on which each task holds 1 KiB until it runs.
+const SIXTEEN_GB: RunSetMachine = RunSetMachine::with_memory(16 * 1024 * 1024 * 1024, 1024);
+
+/// How large a run set may be is the machine's to say: three axes of 22
+/// values are a well-formed declaration on a machine with room, and only
+/// where the machine cannot be asked does the engine's fixed count bound it.
 #[test]
 fn a_run_set_is_not_stopped_at_a_fixed_count_of_tasks() {
     let mut state = RunSetState::default();
@@ -263,11 +267,68 @@ fn a_run_set_is_not_stopped_at_a_fixed_count_of_tasks() {
         state.dimensions.push(dimension);
     }
 
-    let validation = validate(&state, 1);
+    let validation =
+        validate_with_task_count(&state, 1, None, &RunSetTargets::unchecked().on(SIXTEEN_GB));
 
     assert_eq!(validation.forecast.point_count, 22 * 22 * 22);
     assert_eq!(validation.forecast.task_count, 22 * 22 * 22);
     assert!(validation.errors.is_empty(), "{:?}", validation.errors);
+
+    let unasked = validate(&state, 1);
+    assert!(
+        unasked
+            .errors
+            .iter()
+            .any(|error| error.id == "RUNSET-MACHINE"
+                && error.message.contains("10,648 tasks")
+                && error.message.contains("10,000 runs")),
+        "{:?}",
+        unasked.errors
+    );
+}
+
+/// A mistyped step is counted, never expanded: 1p to 1 in steps of 1f would
+/// make 999,999,999,999,001 points, and the machine refuses it with that
+/// count and what it would need, keeping the values the axis held. Were the
+/// points held first, this test would end its process rather than fail.
+#[test]
+fn a_mistyped_step_is_refused_by_the_machine_with_the_count_it_would_make() {
+    let mut dimension = RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &["1"]);
+
+    let refusal = dimension
+        .set_values_for("1p:1:1f", &RunSetTargets::unchecked().on(SIXTEEN_GB))
+        .expect_err("no machine holds a quadrillion points");
+    assert!(refusal.contains("999,999,999,999,001 points"), "{refusal}");
+    assert!(refusal.contains("16.0 GB this computer has"), "{refusal}");
+    assert_eq!(dimension.values_text(), "1", "the held values stay");
+    assert_eq!(dimension.values().len(), 1);
+
+    let unasked = dimension
+        .set_values("1p:1:1f")
+        .expect_err("the fixed count refuses it where the machine cannot be asked");
+    assert!(unasked.contains("999,999,999,999,001 points"), "{unasked}");
+    assert!(unasked.contains("10,000 runs"), "{unasked}");
+
+    let written = WrittenValues::parse("1p:1:1f", RunSetDimensionKind::Parameter)
+        .expect("a mistyped step still reads as a range");
+    assert_eq!(
+        written.count(RunSetDimensionKind::Parameter),
+        Ok(999_999_999_999_001.0)
+    );
+}
+
+/// A range the machine holds is expanded as before: no fixed count stops a
+/// range of 20,000 points on a machine with room.
+#[test]
+fn a_range_the_machine_holds_is_expanded_however_long() {
+    let mut dimension = RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &["1"]);
+
+    dimension
+        .set_values_for("1:20000:1", &RunSetTargets::unchecked().on(SIXTEEN_GB))
+        .expect("20,000 points fit 16 GB");
+
+    assert_eq!(dimension.values().len(), 20_000);
+    assert_eq!(dimension.values()[19_999].canonical, Some(20_000.0));
 }
 
 #[test]
@@ -1006,7 +1067,7 @@ fn a_named_selection_resolves_to_exactly_those_points_in_declared_order() {
 fn plan_targets(variables: &[&str]) -> RunSetTargets {
     RunSetTargets {
         variables: Some(variables.iter().map(|name| (*name).to_owned()).collect()),
-        sources: None,
+        ..RunSetTargets::unchecked()
     }
 }
 

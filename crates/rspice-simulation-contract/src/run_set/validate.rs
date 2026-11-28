@@ -349,6 +349,22 @@ pub fn validate_with_task_count(
     }
     let task_count = task_count.unwrap_or(usize::MAX);
 
+    // The tasks the run makes, reckoned from the axes as written and held
+    // against the machine before a single point is expanded.
+    let tasks_made = exact_task_count.map_or_else(
+        || reckoned_point_count(state) * analyses as f64,
+        |count| count as f64,
+    );
+    if let Some(refusal) = targets
+        .machine
+        .refusal("This run set makes", tasks_made, "tasks")
+    {
+        errors.push(RunSetError::global(
+            "RUNSET-MACHINE",
+            format!("{refusal} Narrow the run set, or switch analyses off."),
+        ));
+    }
+
     if state
         .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
         .is_none()
@@ -424,6 +440,29 @@ fn composed_point_count(state: &RunSetState) -> usize {
             .try_fold(1usize, |total, length| total.checked_mul(*length))
             .unwrap_or(usize::MAX)
     }
+}
+
+/// Why `machine` cannot hold the points `state` declares, reckoned from its
+/// axes before any point is expanded, or `None` when it can: a surface that
+/// expands the space asks first.
+#[must_use]
+pub fn space_refusal(state: &RunSetState, machine: &super::RunSetMachine) -> Option<String> {
+    machine.refusal("This run set makes", reckoned_point_count(state), "points")
+}
+
+/// [`deterministic_point_count`] as a number however large it is, for what a
+/// machine is asked to hold: a count past what a `usize` holds is still a
+/// count.
+fn reckoned_point_count(state: &RunSetState) -> f64 {
+    let lengths = axis_lengths(state);
+    let composed = if lengths.is_empty() {
+        1.0
+    } else if state.composition.mode == RunSetCompositionMode::Zipped {
+        lengths.iter().copied().max().unwrap_or(1) as f64
+    } else {
+        lengths.iter().map(|length| *length as f64).product()
+    };
+    (composed - classify_exclusions(state).applied as f64).max(0.0)
 }
 
 /// The points the space resolves to: the composed size less the points

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod budgeting;
 mod corner_projection;
+mod machine;
 mod model;
 mod participation;
 mod points;
@@ -16,13 +17,14 @@ mod validate;
 mod values;
 
 pub use budgeting::{format_bytes, parse_bytes};
+pub use machine::RunSetMachine;
 pub use model::{RunSetSnapshot, RunSetState};
 pub use participation::{nominal_point_key, participating_point_keys};
 pub use points::{RunSetPoint, compose, point_key_label, resolve, retained};
 pub use target::{AxisTarget, RunSetTargets};
 pub use transaction::{RunSetAction, RunSetTransaction, dispatch, dispatch_for_plan};
 pub use validate::{
-    RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, validate,
+    RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, space_refusal, validate,
     validate_for_plan, validate_with_task_count,
 };
 pub use values::{RangeSpacing, VALUES_SYNTAX, WrittenValues, read_value};
@@ -310,9 +312,28 @@ impl RunSetDimension {
     }
 
     /// Replace the values with those `text` writes, or say why it writes
-    /// none and keep the values held.
+    /// none and keep the values held, where nothing says what the machine
+    /// holding them has.
     pub fn set_values(&mut self, text: &str) -> Result<(), String> {
-        self.written = WrittenValues::parse(text, self.kind())?;
+        self.set_values_for(text, &RunSetTargets::unchecked())
+    }
+
+    /// [`Self::set_values`] for a run set whose axes may name `targets`, on
+    /// the machine they state: values that make more points than that
+    /// machine holds are refused with the count they make, before a single
+    /// point is held.
+    pub fn set_values_for(&mut self, text: &str, targets: &RunSetTargets) -> Result<(), String> {
+        let written = WrittenValues::parse(text, self.kind())?;
+        let count = written.count(self.kind())?;
+        if let Some(refusal) = targets
+            .machine
+            .refusal("These values make", count, "points")
+        {
+            return Err(format!(
+                "{refusal} Widen the spacing, or write fewer values."
+            ));
+        }
+        self.written = written;
         self.expand();
         Ok(())
     }

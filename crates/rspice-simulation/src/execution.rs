@@ -12,6 +12,7 @@ mod headless_tasks;
 mod permit;
 mod resource_policy;
 pub use resource_policy::execution_resource_policy_blocker;
+pub use snapshot::run_set_machine;
 pub mod preparation;
 #[cfg(test)]
 mod qpss_artifact_tests;

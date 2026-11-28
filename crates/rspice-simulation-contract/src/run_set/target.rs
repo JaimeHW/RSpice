@@ -184,21 +184,32 @@ fn one_name(text: &str, noun: &str) -> Result<String, String> {
 
 /// What an axis may name: the test's variables and the design's
 /// independent sources. A list the caller cannot say is `None`, and a name
-/// is then taken as written.
+/// is then taken as written. Beside them, the machine the run set's points
+/// are held on, which bounds how many it may make.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunSetTargets {
     pub variables: Option<Vec<String>>,
     pub sources: Option<Vec<String>>,
+    pub machine: super::RunSetMachine,
 }
 
 impl RunSetTargets {
-    /// Targets that check nothing, for a caller that knows neither list.
+    /// Targets that check nothing, for a caller that knows neither list nor
+    /// the machine.
     #[must_use]
     pub const fn unchecked() -> Self {
         Self {
             variables: None,
             sources: None,
+            machine: super::RunSetMachine::unknown(),
         }
+    }
+
+    /// These targets, for a run set held on `machine`.
+    #[must_use]
+    pub const fn on(mut self, machine: super::RunSetMachine) -> Self {
+        self.machine = machine;
+        self
     }
 
     /// Targets holding the test's `variables`, with the sources unknown.
@@ -212,6 +223,7 @@ impl RunSetTargets {
                     .collect(),
             ),
             sources: None,
+            machine: super::RunSetMachine::unknown(),
         }
     }
 

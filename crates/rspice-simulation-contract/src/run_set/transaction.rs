@@ -271,11 +271,14 @@ pub fn dispatch_for_plan(
         }
         RunSetAction::SetValues { id, text } => {
             refusal = with_dimension(&mut next, id, |dimension| {
-                dimension.set_values(text).err().map(|reason| RunSetError {
-                    id: "RUNSET-VALUE-SOURCE",
-                    dimension_id: Some(dimension.id.clone()),
-                    message: format!("{}: {reason}", dimension.name),
-                })
+                dimension
+                    .set_values_for(text, targets)
+                    .err()
+                    .map(|reason| RunSetError {
+                        id: "RUNSET-VALUE-SOURCE",
+                        dimension_id: Some(dimension.id.clone()),
+                        message: format!("{}: {reason}", dimension.name),
+                    })
             });
         }
         RunSetAction::SetTarget { id, text } => {

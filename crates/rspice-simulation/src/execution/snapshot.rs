@@ -59,6 +59,7 @@ mod pvt_preparation;
 mod run_facts;
 mod run_set_room;
 pub(crate) use run_facts::stated_facts;
+pub use run_set_room::run_set_machine;
 pub(crate) use run_set_room::{RunSetRoom, proven_results_bytes};
 mod run_receipt;
 mod saved_outputs;
@@ -1068,6 +1069,10 @@ impl PreparedRunSet {
     #[must_use]
     pub(crate) fn in_room(mut self, room: Option<RunSetRoom>) -> Self {
         self.room = room;
+        self.targets.machine = room.map_or_else(
+            rspice_simulation_contract::run_set::RunSetMachine::unknown,
+            RunSetRoom::machine,
+        );
         self
     }
 

@@ -15,6 +15,7 @@ use crate::capture_ledger::{CaptureLedger, plan_capture_workload};
 use crate::execution::run_memory::{MachineMemory, grouped, memory_words};
 use crate::preparation::{PreparationError, PreparationStage};
 use rspice_simulation_contract::capture_group::{CaptureGroup, CaptureGroupMembership};
+use rspice_simulation_contract::run_set::RunSetMachine;
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
@@ -47,6 +48,11 @@ impl RunSetRoom {
             free_disk: crate::results_store::stores_free_space(),
             results_bytes: results_bytes(),
         })
+    }
+
+    /// The machine this room is on, as the run set's own checks ask it.
+    pub(crate) const fn machine(self) -> RunSetMachine {
+        RunSetMachine::with_memory(self.installed_memory, TASK_RECORD_BYTES)
     }
 
     /// Refuse a run whose results need more disk than is free.
@@ -89,6 +95,17 @@ impl RunSetRoom {
             ),
         ))
     }
+}
+
+/// The machine a run set is held on, where `memory` says what it has: each
+/// point runs at least one task, and each task keeps its record in memory
+/// until it runs. The Run Set page checks typed values and the declared
+/// space against it, as the run does when it is prepared.
+#[must_use]
+pub fn run_set_machine(memory: Option<MachineMemory>) -> RunSetMachine {
+    memory.map_or_else(RunSetMachine::unknown, |memory| {
+        RunSetMachine::with_memory(memory.installed_bytes, TASK_RECORD_BYTES)
+    })
 }
 
 /// What the results of a run of `tasks` take on disk at least: the outputs

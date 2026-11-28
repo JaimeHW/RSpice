@@ -16,12 +16,6 @@ pub const VALUES_SYNTAX: &str = "Write the values separated by commas or new lin
      range: start:stop:step, start:stop:n=COUNT or start:stop:POINTS/dec (for example \
      1p:100p:5/dec).";
 
-/// The most points one range may expand to. A decode guard rather than a
-/// limit on a run: each point runs at least one simulation, so no run on any
-/// machine reaches it, and a damaged or mistyped range ("0:1:1f") is refused
-/// before its points are held in memory.
-const RANGE_POINT_GUARD: usize = 1 << 22;
-
 /// An axis's values as they were written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "form", rename_all = "kebab-case")]
@@ -110,7 +104,9 @@ impl WrittenValues {
             stop: stop.to_owned(),
             spacing,
         };
-        written.expand(kind)?;
+        // Read and counted, never expanded: how many points it may make is
+        // the machine's to say, before any of them is held.
+        written.count(kind)?;
         Ok(written)
     }
 
@@ -134,41 +130,129 @@ impl WrittenValues {
         }
     }
 
+    /// How many points these values make, reckoned from the values as
+    /// written and never by holding them: a range of a billion points is
+    /// counted as quickly as one of three. A range that does not read says
+    /// why.
+    pub fn count(&self, kind: RunSetDimensionKind) -> Result<f64, String> {
+        match self {
+            Self::List { values } => Ok(values.len() as f64),
+            Self::Range { .. } => Ok(self.read_range(kind)?.count),
+        }
+    }
+
     /// Each point as it is named and the number the run reads for it, in
     /// order. A listed value that does not read keeps its text and has no
-    /// number; a range that does not expand says why.
+    /// number; a range that does not expand says why. Whoever expands a
+    /// range has asked the machine whether it holds its [`Self::count`]
+    /// first; a range it cannot hold at all is refused here rather than
+    /// expanded.
     pub fn expand(&self, kind: RunSetDimensionKind) -> Result<Vec<(String, Option<f64>)>, String> {
         match self {
             Self::List { values } => Ok(values
                 .iter()
                 .map(|value| (value.clone(), read_value(value, kind).ok()))
                 .collect()),
-            Self::Range {
-                start,
-                stop,
-                spacing,
-            } => {
-                let quantity = quantity_of(kind).ok_or_else(|| {
-                    format!(
-                        "{} values are listed one by one, not as a range.",
-                        kind.default_name()
-                    )
-                })?;
-                let first = read_value(start, kind)?;
-                let last = read_value(stop, kind)?;
-                let points = match spacing {
-                    RangeSpacing::Step { step } => {
-                        let step = read_number(step, quantity)
-                            .map_err(|refusal| refused(step, &refusal))?;
-                        stepped(first, last, step)?
-                    }
-                    RangeSpacing::Count { count } => counted(first, last, *count)?,
-                    RangeSpacing::PerDecade { points } => per_decade(first, last, *points)?,
+            Self::Range { .. } => {
+                let range = self.read_range(kind)?;
+                let count = range.count;
+                let cannot_hold = || {
+                    format!("This range makes {count:.0} points, more than this computer can hold.")
                 };
-                Ok(points
-                    .into_iter()
-                    .map(|value| (crate::options::format_si_value(value), Some(value)))
-                    .collect())
+                if count > usize::MAX as f64 {
+                    return Err(cannot_hold());
+                }
+                let count = count as usize;
+                let mut points = Vec::new();
+                points.try_reserve_exact(count).map_err(|_| cannot_hold())?;
+                points.extend((0..count).map(|index| {
+                    let value = range.point(index);
+                    (crate::options::format_si_value(value), Some(value))
+                }));
+                Ok(points)
+            }
+        }
+    }
+
+    /// The range these values write, read: its ends, its spacing and how
+    /// many points it makes.
+    fn read_range(&self, kind: RunSetDimensionKind) -> Result<ReadRange, String> {
+        let Self::Range {
+            start,
+            stop,
+            spacing,
+        } = self
+        else {
+            unreachable!("only a range is read as one");
+        };
+        let quantity = quantity_of(kind).ok_or_else(|| {
+            format!(
+                "{} values are listed one by one, not as a range.",
+                kind.default_name()
+            )
+        })?;
+        let first = read_value(start, kind)?;
+        let last = read_value(stop, kind)?;
+        match spacing {
+            RangeSpacing::Step { step } => {
+                let step =
+                    read_number(step, quantity).map_err(|refusal| refused(step, &refusal))?;
+                stepped(first, last, step)
+            }
+            RangeSpacing::Count { count } => Ok(counted(first, last, *count)),
+            RangeSpacing::PerDecade { points } => per_decade(first, last, *points),
+        }
+    }
+}
+
+/// A range read from what was written: where each point lies and how many
+/// there are.
+struct ReadRange {
+    first: f64,
+    last: f64,
+    spacing: ReadSpacing,
+    count: f64,
+}
+
+enum ReadSpacing {
+    /// This far from one point to the next; the stop is a point when a
+    /// whole number of steps reaches it.
+    Step(f64),
+    /// Evenly spaced, the start and the stop included.
+    Count,
+    /// This many points in each decade, up or down as `direction` says.
+    PerDecade { points: usize, direction: f64 },
+}
+
+impl ReadRange {
+    /// The point at `index`.
+    fn point(&self, index: usize) -> f64 {
+        match self.spacing {
+            ReadSpacing::Step(step) => {
+                let value = tidy(self.first + step * index as f64);
+                if (value - self.last).abs() <= step.abs() * 1e-9 {
+                    self.last
+                } else {
+                    value
+                }
+            }
+            ReadSpacing::Count => {
+                if self.count <= 1.0 {
+                    self.first
+                } else if index + 1 == self.count as usize {
+                    self.last
+                } else {
+                    let step = (self.last - self.first) / (self.count - 1.0);
+                    tidy(self.first + step * index as f64)
+                }
+            }
+            ReadSpacing::PerDecade { points, direction } => {
+                let value = tidy(self.first * 10f64.powf(direction * index as f64 / points as f64));
+                if (value - self.last).abs() <= self.last.abs() * 1e-9 {
+                    self.last
+                } else {
+                    value
+                }
             }
         }
     }
@@ -248,22 +332,21 @@ fn whole_number(text: &str, range: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("{range} needs a whole number of points. {VALUES_SYNTAX}"))
 }
 
-/// How many points a range of `intervals` steps holds, refusing one past the
-/// guard before anything is held.
-fn point_count(intervals: f64) -> Result<usize, String> {
+/// How many points a range of `intervals` steps holds, counted rather than
+/// held, however many that is.
+fn point_count(intervals: f64) -> Result<f64, String> {
     // A whole number of steps computed in floating point lands a hair either
     // side of the integer; the stop is a point when it is that close.
-    let whole = (intervals * (1.0 + 1e-9)).floor();
+    let nearest = intervals.round();
+    let whole = if (intervals - nearest).abs() <= nearest.max(1.0) * 1e-9 {
+        nearest
+    } else {
+        intervals.floor()
+    };
     if !whole.is_finite() {
         return Err("This range never ends; widen its spacing.".to_owned());
     }
-    if whole + 1.0 > RANGE_POINT_GUARD as f64 {
-        return Err(format!(
-            "This range makes {:.0} points; widen its spacing.",
-            whole + 1.0
-        ));
-    }
-    Ok(whole as usize + 1)
+    Ok(whole + 1.0)
 }
 
 /// `value` to the twelve significant digits a step can carry, so `0.9` plus
@@ -272,7 +355,7 @@ fn tidy(value: f64) -> f64 {
     format!("{value:.11e}").parse().unwrap_or(value)
 }
 
-fn stepped(first: f64, last: f64, step: f64) -> Result<Vec<f64>, String> {
+fn stepped(first: f64, last: f64, step: f64) -> Result<ReadRange, String> {
     if !step.is_finite() || step == 0.0 {
         return Err("A range's step cannot be zero.".to_owned());
     }
@@ -285,37 +368,24 @@ fn stepped(first: f64, last: f64, step: f64) -> Result<Vec<f64>, String> {
             crate::options::format_si_value(first)
         ));
     }
-    let count = point_count(span / step)?;
-    Ok((0..count)
-        .map(|index| {
-            let value = tidy(first + step * index as f64);
-            if (value - last).abs() <= step.abs() * 1e-9 {
-                last
-            } else {
-                value
-            }
-        })
-        .collect())
+    Ok(ReadRange {
+        first,
+        last,
+        spacing: ReadSpacing::Step(step),
+        count: point_count(span / step)?,
+    })
 }
 
-fn counted(first: f64, last: f64, count: usize) -> Result<Vec<f64>, String> {
-    point_count(count.saturating_sub(1) as f64)?;
-    if count == 1 {
-        return Ok(vec![first]);
+fn counted(first: f64, last: f64, count: usize) -> ReadRange {
+    ReadRange {
+        first,
+        last,
+        spacing: ReadSpacing::Count,
+        count: count as f64,
     }
-    let step = (last - first) / (count - 1) as f64;
-    Ok((0..count)
-        .map(|index| {
-            if index + 1 == count {
-                last
-            } else {
-                tidy(first + step * index as f64)
-            }
-        })
-        .collect())
 }
 
-fn per_decade(first: f64, last: f64, points: usize) -> Result<Vec<f64>, String> {
+fn per_decade(first: f64, last: f64, points: usize) -> Result<ReadRange, String> {
     if first == 0.0 || last == 0.0 || first.signum() != last.signum() {
         return Err(format!(
             "Points per decade run between two numbers of one sign, neither zero; {} to {} is not one.",
@@ -324,16 +394,13 @@ fn per_decade(first: f64, last: f64, points: usize) -> Result<Vec<f64>, String> 
         ));
     }
     let decades = (last / first).log10();
-    let count = point_count(decades.abs() * points as f64)?;
-    let direction = decades.signum();
-    Ok((0..count)
-        .map(|index| {
-            let value = tidy(first * 10f64.powf(direction * index as f64 / points as f64));
-            if (value - last).abs() <= last.abs() * 1e-9 {
-                last
-            } else {
-                value
-            }
-        })
-        .collect())
+    Ok(ReadRange {
+        first,
+        last,
+        spacing: ReadSpacing::PerDecade {
+            points,
+            direction: decades.signum(),
+        },
+        count: point_count(decades.abs() * points as f64)?,
+    })
 }

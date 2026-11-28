@@ -221,9 +221,14 @@ impl RunSetFrame {
 impl RunSetExpansion {
     fn of(model: &Model) -> Self {
         let state = &model.sim_setup.run_set;
-        // The one expansion. `run_set::retained` subtracts the exclusions from
-        // this list rather than composing a second one.
-        let composed = run_set::compose(state);
+        // The one expansion, made only where the machine holds the space it
+        // makes; where it does not, the check says so with the numbers and
+        // the table has no rows. `run_set::retained` subtracts the
+        // exclusions from this list rather than composing a second one.
+        let composed = run_set::space_refusal(state, &machine_here())
+            .is_none()
+            .then(|| run_set::compose(state))
+            .flatten();
         let retained = composed
             .as_ref()
             .and_then(|points| run_set::retained(state, points))
@@ -1746,7 +1751,16 @@ pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
     run_set::RunSetTargets {
         variables,
         sources: Some(sources.into_iter().map(|source| source.reference).collect()),
+        machine: machine_here(),
     }
+}
+
+/// The machine this page runs on, which bounds how many points the run set
+/// may make; a browser cannot say, and the engine's fixed count bounds it.
+fn machine_here() -> run_set::RunSetMachine {
+    rspice_simulation::execution::run_set_machine(
+        rspice_simulation::execution::run_memory::machine_memory(),
+    )
 }
 
 fn enabled_analysis_kinds(model: &Model) -> Vec<AnalysisKind> {
