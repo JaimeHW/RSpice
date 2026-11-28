@@ -333,6 +333,7 @@ impl SoaDialogState {
             rules: self
                 .rules
                 .iter()
+                .filter(|rule| rule.enabled)
                 .map(SoaRuleDraft::to_config)
                 .collect::<Result<_, _>>()?,
             observation: SoaObservationConfig {

@@ -24,6 +24,34 @@ mod tests {
     }
 
     #[test]
+    fn a_scoped_rule_switched_off_is_not_evaluated() {
+        let timing = SoaTiming::of(&SoaConfig::default());
+        let mut draft = SoaDialogState::from_config(&SoaConfig::default());
+        draft.rules.push(SoaRuleDraft {
+            parameter: 6,
+            max_value: "20m".into(),
+            devices: "M1".into(),
+            ..Default::default()
+        });
+        let on = draft.to_config(&timing).expect("the rule reads");
+        assert_eq!(on.rules.len(), 1, "a rule is evaluated while it is on");
+        assert!(on.to_spice().contains("M1"));
+
+        draft.rules[0].enabled = false;
+        let off = draft.to_config(&timing).expect("the limits still read");
+        assert!(off.rules.is_empty(), "a rule switched off is not evaluated");
+        assert!(!off.to_spice().contains("M1"));
+
+        draft.rules[0].max_value = "unfinished edit".into();
+        assert!(
+            draft.to_config(&timing).is_ok(),
+            "a rule switched off need not read"
+        );
+        draft.rules[0].enabled = true;
+        assert!(draft.to_config(&timing).is_err());
+    }
+
+    #[test]
     fn soa_authored_observation_settings_survive_restore_and_full_precision_cards() {
         let config = SoaConfig {
             rules: vec![SoaRuleConfig {

@@ -76,8 +76,8 @@ const HOVER_WARNING: &str = "Blank turns the warning band off. 0 to 100 % of the
 const HOVER_CRITICAL: &str = "Blank turns the critical band off. 100 % of the limit or more.";
 const HOVER_RATINGS: &str = "Read the voltage ratings the selected models state. They replace \
     matching default limits; scoped rules override them.";
-const HOVER_ON: &str = "A default limit is checked while ticked. A scoped rule is removed rather \
-    than switched off.";
+const HOVER_ON: &str = "A rule is checked while ticked. An unticked rule is kept as written and \
+    not evaluated.";
 const HOVER_RULE: &str = "Voltages follow the named terminal order: Vgs = V(g) \u{2212} V(s), \
     Vak = V(anode) \u{2212} V(cathode). Currents are positive into the named terminal. A scoped \
     rule overrides a matching default within its scope.";
@@ -358,7 +358,10 @@ fn rules(ui: &mut Ui, limits: &mut Option<SoaDialogState>, request: Option<BarRe
         setup.check_vds_max,
         setup.check_vbe_max,
         setup.check_vce_max,
-    ];
+    ]
+    .into_iter()
+    .chain(setup.rules.iter().map(|rule| rule.enabled))
+    .collect::<Vec<_>>();
     let head_state = if checks.iter().all(|on| *on) {
         CheckState::On
     } else if checks.iter().any(|on| *on) {
@@ -426,7 +429,7 @@ fn rules(ui: &mut Ui, limits: &mut Option<SoaDialogState>, request: Option<BarRe
         set_check(setup, row, on);
     }
     if let Some((_, on)) = response.checked_all {
-        for row in 0..DEFAULTS.len() {
+        for row in 0..count {
             set_check(setup, row, on);
         }
     }
@@ -503,13 +506,18 @@ fn row_cells(setup: &SoaDialogState, row: usize) -> Vec<Cell> {
     let Some(rule) = setup.rules.get(row - DEFAULTS.len()) else {
         return vec![Cell::empty(); 5];
     };
-    vec![
-        Cell::empty(),
+    let cells = vec![
+        Cell::empty().check(rule.enabled),
         Cell::text(rule_name(rule)),
         limit_cell(&rule.max_value, rule_unit(rule)).editable(),
         scope_cell(&rule.devices).editable(),
         scope_cell(&rule.models).editable(),
-    ]
+    ];
+    if rule.enabled {
+        cells
+    } else {
+        cells.into_iter().map(Cell::dimmed).collect()
+    }
 }
 
 fn default_limit(setup: &SoaDialogState, row: usize) -> (bool, &str) {
@@ -527,7 +535,11 @@ fn set_check(setup: &mut SoaDialogState, row: usize, on: bool) {
         1 => setup.check_vds_max = on,
         2 => setup.check_vbe_max = on,
         3 => setup.check_vce_max = on,
-        _ => {}
+        _ => {
+            if let Some(rule) = setup.rules.get_mut(row - DEFAULTS.len()) {
+                rule.enabled = on;
+            }
+        }
     }
 }
 
