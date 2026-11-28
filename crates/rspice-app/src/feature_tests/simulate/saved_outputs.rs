@@ -278,7 +278,7 @@ fn divider_resistors(e: &mut Engineer) {
     e.transient("1u", "10u");
 }
 
-/// Outputs & expressions > Add output…: a derived expression named `name`
+/// Outputs > Add output…: a derived expression named `name`
 /// evaluating `expression`, under the save choice `policy` or the dialog's
 /// default, and Add output.
 fn add_expression(e: &mut Engineer, name: &str, expression: &str, policy: Option<&str>) {
@@ -287,7 +287,7 @@ fn add_expression(e: &mut Engineer, name: &str, expression: &str, policy: Option
 
 /// An output of `kind` added from Outputs' Add output dialog.
 fn add_output(e: &mut Engineer, kind: &str, name: &str, expression: &str, policy: Option<&str>) {
-    e.setup_page("Outputs & expressions");
+    e.setup_page("Outputs");
     e.press("Add output\u{2026}", Role::Button);
     e.press("Output kind", Role::ComboBox);
     e.press(kind, Role::ListBoxOption);
@@ -382,7 +382,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
     let e = &mut engineer;
     divider(e);
     add_output(e, "Raw voltage / current", "vout", "V(out)", None);
-    e.setup_page("Outputs & expressions");
+    e.setup_page("Outputs");
     forget_output_check();
     take_output_checks_built();
     let outputs_page = e.painted();
@@ -393,7 +393,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
         "two frames with no edit build the check once"
     );
 
-    e.setup_page("Save, streaming & retention policy");
+    e.setup_page("Save");
     let save_page = e.painted();
     assert_eq!(
         take_output_checks_built(),
@@ -472,7 +472,7 @@ fn lowering_datasets_kept_deletes_no_run_until_the_next_run() {
     let (held, limit) = state(e);
     assert_eq!((held.len(), limit), (8, 20));
 
-    e.setup_page("Save, streaming & retention policy");
+    e.setup_page("Save");
     e.press("Datasets kept", Role::ComboBox);
     e.press("5 datasets", Role::ListBoxOption);
     e.painted();

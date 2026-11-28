@@ -92,7 +92,7 @@ fn page_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationP
             egui::vec2((available - action_width).max(1.0), 0.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                heading(ui, page.title(), None);
+                heading(ui, page.label(), None);
             },
         );
         let Some((label, command)) = action else {

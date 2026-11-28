@@ -184,7 +184,7 @@ fn a_new_design_variable_opens_with_nothing_written_in() {
     use egui::accesskit::Role;
 
     let mut e = crate::feature_tests::engineer::Engineer::new_project("variables");
-    e.setup_page("Design variables");
+    e.setup_page("Variables");
     e.press("Add variable\u{2026}", Role::Button);
     let shown = e.step(Vec::new()).to_vec();
     for field in ["Name", "Expression", "Description", "Allowed range"] {

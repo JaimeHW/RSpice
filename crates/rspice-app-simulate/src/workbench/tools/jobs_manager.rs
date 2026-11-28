@@ -360,7 +360,7 @@ impl SimulateFeature {
         let run_label = if snapshot.cancelling {
             "Cancelling…"
         } else if snapshot.running {
-            "Stop active run"
+            "Stop"
         } else if crate::workbench::simulate::chrome::runs_deck(
             cx.wb.workspace,
             cx.peers.code(),
@@ -368,7 +368,7 @@ impl SimulateFeature {
         ) {
             crate::workbench::simulate::chrome::RUN_DECK
         } else {
-            "Run active plan"
+            "Run"
         };
         let export_enabled = snapshot.selected().is_some();
         let run_enabled = if snapshot.cancelling {

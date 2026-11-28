@@ -205,12 +205,12 @@ fn the_run_menu_reads_run_deck_and_offers_nothing_of_a_plan() {
         entries.iter().any(|label| label.starts_with("Check")),
         "the deck is checked as Run would check it: {entries:?}"
     );
-    for absent in ["Run active plan", "Global solver & convergence"] {
-        assert!(
-            !entries.iter().any(|label| label.starts_with(absent)),
-            "{absent:?} in the run menu: {entries:?}"
-        );
-    }
+    assert!(
+        !entries
+            .iter()
+            .any(|label| *label == "Run" || label.starts_with("Options")),
+        "the test's Run and its options are not in the deck's run menu: {entries:?}"
+    );
 
     assert_eq!(
         Host::label(&replay.app, SimulateCommand::Run.key()),
@@ -219,12 +219,12 @@ fn the_run_menu_reads_run_deck_and_offers_nothing_of_a_plan() {
     for plan in [
         SimulateCommand::ManagePlans,
         SimulateCommand::AddAnalysis,
-        SimulateCommand::Options,
+        SimulateCommand::Page(SimulationPage::Solver),
         SimulateCommand::Page(SimulationPage::Analyses),
     ] {
         assert_eq!(
             replay.app.command_availability(plan.key()),
-            CommandAvailability::Disabled("this project runs its deck, not a simulation plan"),
+            CommandAvailability::Disabled("this project runs its deck, not a test"),
             "{plan:?}"
         );
     }
@@ -247,10 +247,7 @@ fn a_project_with_a_design_runs_its_plan() {
         label.starts_with("Run active"),
         "Run names the plan: {label}"
     );
-    assert_eq!(
-        Host::label(&app, SimulateCommand::Run.key()),
-        "Run active plan"
-    );
+    assert_eq!(Host::label(&app, SimulateCommand::Run.key()), "Run");
     app.execute_command_key(ids::RUN_SIMULATION);
 
     assert!(!deck_run_started(&app), "the deck does not run");

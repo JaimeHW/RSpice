@@ -448,7 +448,7 @@ mod c04 {
 
 /// C6, the digitally controlled buck converter (`tests/mixed-corpus/c06-buck`,
 /// variant `vsup`): the controller as a Verilog-AMS view; the body diode's
-/// card added from a model file on Models & sections; the power stage, the
+/// card added from a model file on Models; the power stage, the
 /// gates and the sagging drive supply on the top sheet; and the gate drives'
 /// converter supplied from the `vdrv` net on the Connect rules page, as the
 /// `gate_drive` block the deck selects states it.
@@ -754,7 +754,7 @@ mod c06 {
 /// C12, the LDO testbench (`tests/mixed-corpus/c12-ldo-tb`, variant `full`):
 /// the C5 regulator drawn as a schematic cell of its own, with its pins and
 /// the symbol made from it; its BSIM4 cards added from their model file on
-/// Models & sections; the trim register as a Verilog view and the
+/// Models; the trim register as a Verilog view and the
 /// testbench as a Verilog-AMS view; the supply and static load on the top
 /// sheet; and the testbench's verdict measured by a `.MEAS` card the plan
 /// defines on Verify.
@@ -1102,7 +1102,7 @@ mod c12 {
         }
 
         e.plan_measurement("okt", OKT);
-        e.setup_page("Save, streaming & retention policy");
+        e.setup_page("Save");
         e.press("Plan output selection mode", Role::ComboBox);
         e.press("Save all", Role::ListBoxOption);
         e.transient("0.5u", "1.65m");
@@ -1148,7 +1148,7 @@ mod c12 {
 /// C2, the charge-pump PLL (`tests/mixed-corpus/c02-pll`, variant `mx`): the
 /// pump and third-order loop filter drawn as a schematic cell of its own
 /// over the BSIM3 cards of `pll-models.cir`, added from their model file on
-/// Models & sections; the VCO as a Verilog-A view and the divide-by-20 and
+/// Models; the VCO as a Verilog-A view and the divide-by-20 and
 /// phase-frequency detector as a Verilog view; and the reference, the
 /// bridges, the XSPICE divide-by-2 and the plotting D/As on the top sheet.
 mod c02 {
@@ -1402,7 +1402,7 @@ mod c02 {
             }
         }
 
-        e.setup_page("Save, streaming & retention policy");
+        e.setup_page("Save");
         e.press("Plan output selection mode", Role::ComboBox);
         e.press("Save all", Role::ListBoxOption);
         e.transient("0.1n", STOP);

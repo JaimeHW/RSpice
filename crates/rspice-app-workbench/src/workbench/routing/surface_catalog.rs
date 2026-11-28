@@ -250,7 +250,7 @@ macro_rules! define_surface_catalog {
 define_surface_catalog! {
     Project => { id: "project", label: "Project overview", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=project" },
     Design => { id: "design", label: "Design entry", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=design" },
-    Simulate => { id: "simulate", label: "Simulation setup", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=simulate" },
+    Simulate => { id: "simulate", label: "Simulate", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=simulate" },
     Stimulus => { id: "stimulus", label: "Stimulus Library", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=stimulus" },
     Results => { id: "results", label: "Results", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=results" },
     Verify => { id: "verify", label: "Verify", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=verify" },

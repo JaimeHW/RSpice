@@ -457,7 +457,7 @@ def provider_decision_clock(browser):
 def edit_transient(browser, *edits):
     """Set the plan's transient fields on the Simulation workspace, each `(label, value)` typed
     and committed as a reader does, and wait until the page holds each value."""
-    choose_command(browser, "Open simulation workspace")
+    choose_command(browser, "Open Simulate workspace")
     browser.click("Analyses, 1 / 1", "button")
 
     def field(label):
@@ -484,7 +484,7 @@ def run_with_saved_provider(browser, decision):
     # completes there; how fast this deck finishes decides which of the two
     # the next frame shows. The Simulation workspace states the plan's newest
     # run either way, so read the outcome there rather than race the hop.
-    choose_command(browser, "Open simulation workspace")
+    choose_command(browser, "Open Simulate workspace")
     wait_for(lambda: any(c["value"] == "Run 1 finished"
                         for c in controls(browser.snapshot())), "the saved-provider simulation", 120)
     browser.capture("provider-run-completed")
@@ -753,7 +753,7 @@ def configuration_opening_input(browser):
                         for control in controls(browser.snapshot())), "the schematic canvas")
 
 
-SAVE_PAGE = "Save, streaming & retention policy"
+SAVE_PAGE = "Save"
 KEPT = "kept in this browser's storage"
 HELD_ELSEWHERE = "another tab holds this project's results store"
 UNREAD = "cannot be read"

@@ -1095,7 +1095,7 @@ fn keyboard_navigation_wraps_and_enter_runs_only_available_commands() {
     });
     assert_eq!(app.state.workbench.command_palette.selected, row_count - 1);
 
-    app.state.workbench.command_palette.query = "Stop active run".to_owned();
+    app.state.workbench.command_palette.query = "Stop".to_owned();
     app.state.workbench.command_palette.selected = 0;
     let _ = ctx.run_ui(raw_input(Vec::new()), |ctx| {
         render_command_palette(&mut app, ctx)

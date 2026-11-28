@@ -299,7 +299,7 @@ impl TempDialogState {
                     .declared_temperatures_celsius(reference)
                     .ok_or_else(|| {
                         "The run-set temperature axis has a value that is not a temperature; \
-                         correct it in PVT, sweeps & variation or state temperatures here"
+                         correct it in Corners & sweeps or state temperatures here"
                             .to_owned()
                     })?;
                 TempConfig {

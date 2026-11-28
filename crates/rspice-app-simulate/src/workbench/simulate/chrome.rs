@@ -7,6 +7,7 @@
 //! trailing group has drawn; what the reader picked in the run chip is
 //! committed here, through the paths the Simulate pages commit it by.
 
+use crate::state::SimulationPage;
 use crate::state::command_catalog::CommandKey;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::run_preflight;
@@ -155,7 +156,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         held_for_memory,
         primary,
         check: entry(SimulateCommand::Check.key()),
-        options: entry(SimulateCommand::Options.key()),
+        options: entry(SimulateCommand::Page(SimulationPage::Solver).key()),
         unavailable_reason,
         deck,
     }

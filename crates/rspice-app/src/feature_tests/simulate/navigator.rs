@@ -207,12 +207,12 @@ fn the_excitations_rail_counts_the_design_that_the_page_it_opens_lists() {
     let painted = navigator_painted_lines(228.0, app);
     let row = painted
         .iter()
-        .find(|(text, _)| text == "Excitations")
+        .find(|(text, _)| text == "Stimuli")
         .map(|(_, rect)| rect.center().y)
-        .expect("the rail draws the Excitations route");
+        .expect("the rail draws the Stimuli page");
     let meta = painted
         .iter()
-        .filter(|(text, rect)| text != "Excitations" && (rect.center().y - row).abs() < 4.0)
+        .filter(|(text, rect)| text != "Stimuli" && (rect.center().y - row).abs() < 4.0)
         .map(|(text, _)| text.as_str())
         .collect::<Vec<_>>();
 

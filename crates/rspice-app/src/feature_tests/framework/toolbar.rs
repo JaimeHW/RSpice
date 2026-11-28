@@ -149,7 +149,7 @@ fn missing_current_generated_source_never_authenticates_a_retained_dataset() {
 fn run_control_label_tracks_stable_execution_and_cancellation_lifecycle() {
     let mut app = RSpiceApp::test_instance();
     let desktop = LayoutSpec::resolve(1_280.0, 900.0, &WorkbenchSession::default());
-    assert_eq!(run_control_label(&app, desktop), "Run plan");
+    assert_eq!(run_control_label(&app, desktop), "Run");
 
     let identity = app
         .state

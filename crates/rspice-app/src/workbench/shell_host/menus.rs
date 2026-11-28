@@ -615,18 +615,18 @@ const STANDARD_VALUES_MENU: &[MenuEntry] = &[
 /// editor it also shows the deck Run runs and compares the generated
 /// netlist with an earlier build.
 const SIMULATE_MENU: &[MenuEntry] = &[
-    // The manager owns which plan is active, and every row below it acts on
-    // that plan. Filling the chosen plan reads directly under choosing it;
+    // The manager owns which test is open, and every row below it acts on
+    // that test. Filling the chosen test reads directly under choosing it;
     // the navigator, the catalogue's other route, is a panel a reader can
     // collapse.
-    simulate(SimulateCommand::ManagePlans).access('M'),
+    simulate(SimulateCommand::ManagePlans).access('E'),
     simulate(SimulateCommand::AddAnalysis).access('A'),
     Separator,
     MenuEntry::submenu("Setup", SETUP_MENU).access('U'),
     Separator,
     simulate(SimulateCommand::Check).access('C'),
-    MenuEntry::command_as(SimulateCommand::Run.key(), "Run").access('R'),
-    MenuEntry::command_as(SimulateCommand::Stop.key(), "Stop").access('S'),
+    simulate(SimulateCommand::Run).access('R'),
+    simulate(SimulateCommand::Stop).access('S'),
     code(SourceCommand::GenerateNetlist).access('G'),
     MenuEntry::Only(
         MenuContext::SourceEditor,
@@ -654,18 +654,18 @@ const SIMULATE_MENU: &[MenuEntry] = &[
     .access('O'),
 ];
 
-/// The Simulation Studio's pages in the order a plan is authored, then what
-/// the plan draws on from outside it.
+/// Simulate's pages in the order a test is authored, then what the test
+/// draws on from outside it.
 const SETUP_MENU: &[MenuEntry] = &[
     simulate(SimulateCommand::Page(SimulationPage::Analyses)).access('A'),
-    simulate(SimulateCommand::Page(SimulationPage::Excitations)).access('E'),
-    simulate(SimulateCommand::Page(SimulationPage::Variables)).access('D'),
+    simulate(SimulateCommand::Page(SimulationPage::Excitations)).access('T'),
+    simulate(SimulateCommand::Page(SimulationPage::Variables)).access('V'),
     simulate(SimulateCommand::Page(SimulationPage::Outputs)).access('O'),
-    simulate(SimulateCommand::Page(SimulationPage::RunSet)).access('V'),
+    simulate(SimulateCommand::Page(SimulationPage::RunSet)).access('R'),
     simulate(SimulateCommand::Page(SimulationPage::Models)).access('M'),
     simulate(SimulateCommand::Page(SimulationPage::ConnectRules)).access('N'),
-    simulate(SimulateCommand::Page(SimulationPage::Solver)).access('S'),
-    simulate(SimulateCommand::Page(SimulationPage::Save)).access('P'),
+    simulate(SimulateCommand::Page(SimulationPage::Solver)).access('P'),
+    simulate(SimulateCommand::Page(SimulationPage::Save)).access('S'),
     Separator,
     command(ShellCommand::ConfigurationSets).access('C'),
     command_as(
@@ -1062,7 +1062,7 @@ pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<Work
         return match command {
             SimulateCommand::Run => Some(WorkbenchIcon::Run),
             SimulateCommand::Stop => Some(WorkbenchIcon::Stop),
-            SimulateCommand::Options => Some(WorkbenchIcon::Sliders),
+            SimulateCommand::Page(SimulationPage::Solver) => Some(WorkbenchIcon::Sliders),
             _ => None,
         };
     }

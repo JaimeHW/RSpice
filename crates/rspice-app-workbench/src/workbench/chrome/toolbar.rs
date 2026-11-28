@@ -272,7 +272,7 @@ pub fn run_control_label_for(
             )
         }
     } else {
-        "Run plan".to_owned()
+        "Run".to_owned()
     }
 }
 

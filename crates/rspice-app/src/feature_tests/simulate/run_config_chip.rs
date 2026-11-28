@@ -45,7 +45,7 @@ fn in_popover(user: &User, name: &str) -> Option<egui::Rect> {
     let head = user
         .named
         .iter()
-        .find(|(candidate, _)| candidate == "Table columns: Plan")?
+        .find(|(candidate, _)| candidate == "Table columns: Test")?
         .1;
     user.named
         .iter()
@@ -274,8 +274,8 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
     );
 
     press_chip(&mut user);
-    user.expect("Plan: Corner sweep, Active");
-    click_in_popover(&mut user, &format!("Plan: {first_name}"));
+    user.expect("Test: Corner sweep, Active");
+    click_in_popover(&mut user, &format!("Test: {first_name}"));
 
     let setup = &user.app.state.model.sim_setup;
     assert_eq!(
@@ -287,8 +287,8 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
         "{}",
         chip(&user).0
     );
-    user.expect(&format!("Plan: {first_name}, Active"));
-    user.expect("Plan: Corner sweep");
+    user.expect(&format!("Test: {first_name}, Active"));
+    user.expect("Test: Corner sweep");
 }
 
 /// Unticking an analysis leaves it in the plan, disabled, and Run leaves it
@@ -375,12 +375,12 @@ fn an_empty_plan_says_so_and_adds_from_the_catalogue() {
     );
 
     press_chip(&mut user);
-    assert!(in_popover(&user, "This plan runs no analysis.").is_some());
+    assert!(in_popover(&user, "This test runs no analysis.").is_some());
     let add = in_popover(&user, "Add analysis\u{2026}").expect("the popover offers Add analysis…");
     click_at(&mut user, add);
 
     assert!(user.app.state.model.sim_setup.session.palette_open);
-    assert!(in_popover(&user, "This plan runs no analysis.").is_none());
+    assert!(in_popover(&user, "This test runs no analysis.").is_none());
 }
 
 /// Nothing the popover answers replaces an analysis or removes one: every

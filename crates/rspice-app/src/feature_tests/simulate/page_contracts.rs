@@ -173,7 +173,7 @@ fn every_setup_route_renders_its_own_heading_without_an_identity_clash() {
         for width in [720.0, 1200.0] {
             let rendered = render(page, width);
             assert!(
-                rendered.contains(page.title()),
+                rendered.contains(page.label()),
                 "{page:?} at {width}px did not render its own title:\n{rendered}"
             );
             assert!(

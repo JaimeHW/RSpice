@@ -155,7 +155,7 @@ pub(super) fn temperature_form(
 
     match setup.axis_mode() {
         TempAxisMode::InheritRunSetAxis => {
-            if action_line(ui, "Edit in PVT, sweeps & variation") {
+            if action_line(ui, "Edit in Corners & sweeps") {
                 *route = Some(SimulationPage::RunSet);
             }
             if setup.base_analysis.is_none() {
@@ -319,7 +319,7 @@ pub(super) fn corner_form(
             )
         }),
     );
-    if action_line(ui, "Edit in PVT, sweeps & variation") {
+    if action_line(ui, "Edit in Corners & sweeps") {
         *route = Some(SimulationPage::RunSet);
     }
 

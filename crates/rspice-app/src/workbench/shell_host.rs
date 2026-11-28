@@ -548,7 +548,7 @@ impl Host for RSpiceApp {
         let title: std::borrow::Cow<'static, str> = match workspace {
             Workspace::Project => "Project".into(),
             Workspace::Design => "Design navigator".into(),
-            Workspace::Simulate => "Simulation setup".into(),
+            Workspace::Simulate => "Simulate".into(),
             Workspace::Stimulus => "Library browser".into(),
             Workspace::Results => "Data browser".into(),
             // The views, then the plan's runs under their own header.
@@ -712,7 +712,14 @@ impl Host for RSpiceApp {
                     .to_owned()
             }
             Workspace::Design => design_title_cell(&app.state.model),
-            Workspace::Simulate => "Simulation plan".to_owned(),
+            // The test in front, as the run chip and the page bar name it.
+            Workspace::Simulate => app
+                .state
+                .model
+                .sim_setup
+                .active_plan_name()
+                .as_str()
+                .to_owned(),
             Workspace::Stimulus => "Stimulus Library".to_owned(),
             Workspace::Results => "Results".to_owned(),
             Workspace::Verify => workspace.label().to_owned(),

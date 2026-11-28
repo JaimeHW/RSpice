@@ -132,7 +132,7 @@ impl ShellCommand {
                 spec("design", "Open design workspace", "Navigate")
             }
             Self::OpenWorkspace(Workspace::Simulate) => {
-                spec("simulate", "Open simulation workspace", "Navigate")
+                spec("simulate", "Open Simulate workspace", "Navigate")
             }
             Self::OpenWorkspace(Workspace::Stimulus) => {
                 spec("stimulus", "Open Stimulus Library", "Navigate")
@@ -588,7 +588,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SimulateCommand::Check.key(),
     SimulateCommand::ManagePlans.key(),
     SimulateCommand::AddAnalysis.key(),
-    SimulateCommand::Options.key(),
     SourceCommand::GenerateNetlist.key(),
     SourceCommand::ShowInSchematic.key(),
     SourceCommand::PlotNodeVoltage.key(),

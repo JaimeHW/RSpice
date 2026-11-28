@@ -956,7 +956,7 @@ fn a_node_shunt_set_where_the_solver_options_are_clears_the_refusal() {
         .clone();
     assert!(
         island.required.contains("Node shunt to ground · RSHUNT")
-            && island.required.contains("Solver & convergence"),
+            && island.required.contains("Options"),
         "{island:?}"
     );
 

@@ -53,15 +53,15 @@ pub(in crate::workbench) enum RunChipRequest {
 }
 
 /// The popover's heads and its words.
-const PLAN_HEAD: &str = "Plan";
+const PLAN_HEAD: &str = "Test";
 const ANALYSIS_HEAD: &str = "Analysis";
 const REFERENCE_HEAD: &str = "Reference";
 const TEMPERATURE: &str = "Temperature";
 const PROCESS: &str = "Process";
 const CELSIUS: &str = "\u{00b0}C";
-const NO_ANALYSIS: &str = "This plan runs no analysis.";
+const NO_ANALYSIS: &str = "This test runs no analysis.";
 const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
-const MANAGE_PLANS: &str = "Manage plans\u{2026}";
+const MANAGE_PLANS: &str = "Tests\u{2026}";
 /// Air between the footer's two buttons, and over and under them.
 const FOOTER_GAP: f32 = 8.0;
 const FOOTER_PAD: f32 = 6.0;
