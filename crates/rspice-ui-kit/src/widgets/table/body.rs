@@ -34,6 +34,28 @@ const UNSAVED_GAP: f32 = 5.0;
 const UNSAVED_ROOM: f32 = UNSAVED_GAP + 2.0 * UNSAVED_RADIUS;
 /// The least gap between a cell's words and the state at its right end.
 const STATE_GAP: f32 = 12.0;
+/// The air a hung row's line keeps from the leads it joins.
+const HANG_AIR: f32 = 3.0;
+
+/// The line a hung row is joined to the row above by: down from under the
+/// lead of the row above, at `from`, to this row's middle, and on to its foot
+/// while more rows hang below, then in to this row's lead at `to`. The row
+/// above is as tall as this one, so its lead's middle is a row up.
+fn paint_hang(ui: &Ui, (rect, clip): (Rect, Rect), (from, to): (f32, f32), more: bool) {
+    let t = Tokens::get(ui.ctx());
+    let stroke = egui::Stroke::new(1.0, t.color.border_strong);
+    let x = (from + LEAD_ICON_SIDE * 0.5).round() + 0.5;
+    let middle = rect.center().y.round() + 0.5;
+    let top = rect.center().y - rect.height() + LEAD_ICON_SIDE * 0.5 + HANG_AIR;
+    let bottom = if more { rect.bottom() } else { middle };
+    // The line reaches up into the row above, still inside the body.
+    let reach = clip
+        .with_min_y(clip.min.y - rect.height())
+        .intersect(ui.clip_rect());
+    let painter = ui.painter().with_clip_rect(reach);
+    painter.vline(x, top..=bottom, stroke);
+    painter.hline(x..=to - HANG_AIR, middle, stroke);
+}
 
 /// The width `cell` shows whole in between two columns, as its row lays it
 /// out: its icon, its words behind any problem mark, its suffix, its state
@@ -684,6 +706,15 @@ impl DataTable<'_> {
         span: &mut egui::Rangef,
     ) -> (Option<bool>, Option<bool>) {
         let t = Tokens::get(ui.ctx());
+        if let Some(more) = cell.hang {
+            let level = |indent: u8| span.min + f32::from(indent) * TREE_INDENT;
+            paint_hang(
+                ui,
+                (rect, clip),
+                (level(cell.indent.saturating_sub(1)), level(cell.indent)),
+                more,
+            );
+        }
         span.min += f32::from(cell.indent) * TREE_INDENT;
         let mut toggled = None;
         if cell.twist != Twist::None {

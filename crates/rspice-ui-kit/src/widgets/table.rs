@@ -436,6 +436,9 @@ pub struct Cell {
     says_hint: bool,
     /// How many levels of a tree the words step in.
     indent: u8,
+    /// The row hangs from the row above, joined to it by a line; true while
+    /// the next row hangs from the same row.
+    hang: Option<bool>,
     twist: Twist,
     /// A check box before the words, after any twist, ticked while true.
     check: Option<bool>,
@@ -480,6 +483,7 @@ impl Cell {
             state: None,
             says_hint: false,
             indent: 0,
+            hang: None,
             twist: Twist::None,
             check: None,
             unsaved: false,
@@ -652,6 +656,17 @@ impl Cell {
     /// children whose words line up with its siblings that have them.
     pub fn leaf(mut self) -> Self {
         self.twist = Twist::Leaf;
+        self
+    }
+
+    /// The same words hung one level in under the row above, which the row
+    /// depends on, and joined to it by a thin line: down from under the row
+    /// above's lead, then in to this row's. `more` while the next row hangs
+    /// from the same row, so the line runs on past this one. The keys and the
+    /// selection treat the row as any other.
+    pub fn hung(mut self, more: bool) -> Self {
+        self.indent = self.indent.saturating_add(1);
+        self.hang = Some(more);
         self
     }
 
