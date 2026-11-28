@@ -18,7 +18,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
 
 /// The chip's name ends so, whatever it names.
-const CHIP_TAIL: &str = "; choose the plan, the analyses and the reference PVT Run runs";
+const CHIP_TAIL: &str = "; choose the test, the analyses and the reference PVT Run runs";
 const TRANSIENT: &str = "Transient \u{b7} 1 ms";
 const TEMPERATURE_FIELD: &str = "Reference temperature in \u{b0}C";
 
@@ -26,7 +26,7 @@ const TEMPERATURE_FIELD: &str = "Reference temperature in \u{b0}C";
 fn chip(user: &User) -> (String, egui::Rect) {
     user.named
         .iter()
-        .find(|(name, _)| name.starts_with("Analysis ") && name.ends_with(CHIP_TAIL))
+        .find(|(name, _)| name.starts_with("Test ") && name.ends_with(CHIP_TAIL))
         .map(|(name, rect)| (name.clone(), *rect))
         .unwrap_or_else(|| panic!("the toolbar draws the run chip: {:?}", user.named))
 }
@@ -176,12 +176,18 @@ fn type_temperature(user: &mut User, text: &str) {
 /// The chip's line and the Run control name the reference alike, as
 /// `reference`: the process only where the reference offers one.
 fn assert_names_reference(user: &User, reference: &str) {
+    // "Test <name>, <count> · <reference>; choose …": what follows the
+    // count is the reference and nothing else.
+    let named = chip(user).0;
+    let after_count = named
+        .split_once(", ")
+        .and_then(|(_, line)| line.split_once(" \u{b7} "))
+        .map(|(_, rest)| rest);
     assert!(
-        chip(user).0.contains(&format!(", {reference};")),
-        "{}",
-        chip(user).0
+        after_count.is_some_and(|rest| rest.starts_with(&format!("{reference};"))),
+        "{named}"
     );
-    let run = format!("Run active simulation plan at {reference} (F5)");
+    let run = format!("Run the test at {reference} (F5)");
     assert!(
         user.named.iter().any(|(name, _)| *name == run),
         "{run}: {:?}",
@@ -268,7 +274,7 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
     setup.create_plan("Corner sweep").expect("a second plan");
     let mut user = User::new(app);
     assert!(
-        chip(&user).0.contains(", plan Corner sweep, "),
+        chip(&user).0.starts_with("Test Corner sweep, "),
         "{}",
         chip(&user).0
     );
@@ -283,7 +289,7 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
         Some(first)
     );
     assert!(
-        chip(&user).0.contains(&format!(", plan {first_name}, ")),
+        chip(&user).0.starts_with(&format!("Test {first_name}, ")),
         "{}",
         chip(&user).0
     );
@@ -322,9 +328,7 @@ fn unticking_an_analysis_keeps_it_in_the_plan_and_out_of_the_run() {
     );
     assert_eq!(user.ticked(TRANSIENT), Some(false));
     assert!(
-        chip(&user)
-            .0
-            .starts_with("Analysis Operating point +1, plan "),
+        chip(&user).0.contains(", 2 analyses \u{b7} "),
         "{}",
         chip(&user).0
     );
@@ -367,9 +371,7 @@ fn a_rows_words_open_the_analysis_on_the_analyses_page() {
 fn an_empty_plan_says_so_and_adds_from_the_catalogue() {
     let mut user = User::new(empty_plan());
     assert!(
-        chip(&user)
-            .0
-            .starts_with("Analysis No analysis, plan Bench, "),
+        chip(&user).0.starts_with("Test Bench, No analysis \u{b7} "),
         "{}",
         chip(&user).0
     );
@@ -430,7 +432,7 @@ fn a_temperature_typed_in_the_popover_is_the_one_the_next_run_uses() {
     assert!(prompt(&user).ends_with("85 \u{b0}C."), "{}", prompt(&user));
     assert!(
         user.named.iter().any(|(name, _)| {
-            name.starts_with("Run active simulation plan at ") && name.contains("85 \u{b0}C")
+            name.starts_with("Run the test at ") && name.contains("85 \u{b0}C")
         }),
         "the run control runs at 85 \u{b0}C"
     );

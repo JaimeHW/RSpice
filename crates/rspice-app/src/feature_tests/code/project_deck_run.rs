@@ -30,7 +30,7 @@ fn run_control(app: &mut RSpiceApp) -> Option<(String, bool)> {
         .flat_map(|update| update.nodes.iter())
         .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
         .filter_map(|(_, node)| Some((node.label()?.to_owned(), node.is_disabled())))
-        .find(|(label, _)| label.starts_with("Run deck ") || label.starts_with("Run active"))
+        .find(|(label, _)| label.starts_with("Run deck ") || label.starts_with("Run the test"))
 }
 
 /// Whether the press started a run of the deck as written.
@@ -244,8 +244,8 @@ fn a_project_with_a_design_runs_its_plan() {
 
     let (label, _) = run_control(&mut app).expect("Design draws the run control");
     assert!(
-        label.starts_with("Run active"),
-        "Run names the plan: {label}"
+        label.starts_with("Run the test"),
+        "Run names the test: {label}"
     );
     assert_eq!(Host::label(&app, SimulateCommand::Run.key()), "Run");
     app.execute_command_key(ids::RUN_SIMULATION);

@@ -1,12 +1,14 @@
 //! The Verify toolbar, and the run controls at the toolbar's trailing edge:
-//! Run or Stop with its menu.
+//! Run with its menu, and Stop beside it while there is something to stop.
 
 use egui::containers::menu::MenuButton;
 use egui::{Align, Layout, Vec2};
 
 use crate::state::command_catalog::CommandKey;
+use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::Button;
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::framework::workbench_host::WorkbenchHost;
@@ -27,9 +29,9 @@ pub fn verification_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layou
     );
 }
 
-/// What the run control and its menu show and offer: whether a check is
-/// preparing its run, Run or Stop with the menu's two other entries, and why
-/// Run or Stop is unavailable while it is.
+/// What the run controls and the menu show and offer: whether a check is
+/// preparing its run, Run with the menu's other entries, Stop, and why Run
+/// is unavailable while it is.
 pub(in crate::workbench) struct RunControls<'a> {
     pub(in crate::workbench) model: &'a Model,
     /// A check is preparing its run or building its decks.
@@ -39,11 +41,12 @@ pub(in crate::workbench) struct RunControls<'a> {
     /// The plan's run waits for Run anyway or Stop: it needs more memory
     /// than is free.
     pub(in crate::workbench) held_for_memory: bool,
-    /// Run, or Stop while a run or a check is active.
+    /// Run, or Run deck where Run runs a deck.
     pub(in crate::workbench) primary: RunEntry,
+    pub(in crate::workbench) stop: RunEntry,
     pub(in crate::workbench) check: RunEntry,
     pub(in crate::workbench) options: RunEntry,
-    /// Why the primary is unavailable, read only while it is.
+    /// Why Run is unavailable, read only while it is.
     pub(in crate::workbench) unavailable_reason: Option<String>,
     /// The deck Run runs, by its file's name, when Run runs a deck rather
     /// than the plan: on the Netlist workspace the deck tab Run runs, and
@@ -61,33 +64,37 @@ pub(in crate::workbench) struct RunEntry {
     pub(in crate::workbench) shortcut: String,
 }
 
-/// Draw Run or Stop and its menu from `controls`. Returns the command the
-/// reader pressed, for the caller to raise.
+/// What a press of the run controls asked for: a command to raise, or why
+/// Run cannot run now, for the status bar to say.
+pub(in crate::workbench) enum RunPress {
+    Command(CommandKey),
+    Refused(String),
+}
+
+/// Draw Run and its menu from `controls`, and Stop beside it while there is
+/// something to stop. Returns what the reader pressed, for the caller to
+/// answer.
 pub(in crate::workbench) fn run_controls(
     ui: &mut egui::Ui,
     controls: &RunControls<'_>,
     layout: LayoutSpec,
-) -> Option<CommandKey> {
+) -> Option<RunPress> {
     let model = controls.model;
     // A check preparing its run or building its decks, a deck's run
     // being prepared, and a plan's run waiting for memory are stopped the way
-    // a run is: the control is Stop until they finish.
+    // a run is: Stop stands beside Run until they finish.
     let checking = controls.checking;
     let preparing = checking || controls.preparing_deck || controls.held_for_memory;
     let execution_active = model.simulation.execution.has_active_execution() || preparing;
     let cancellation_pending = model.simulation.cancellation_is_pending();
     let command = controls.primary.key;
     let mut pressed = None;
-    let icon = if execution_active {
-        WorkbenchIcon::Stop
-    } else {
-        WorkbenchIcon::Run
-    };
+    let icon = WorkbenchIcon::Run;
     let t = Tokens::get(ui.ctx());
     let radius = t.radius.round().clamp(0.0, u8::MAX as f32) as u8;
     let label = match &controls.deck {
-        Some(_) if !execution_active => "Run deck".to_owned(),
-        _ => run_control_label_for(model, preparing, layout),
+        Some(_) => "Run deck".to_owned(),
+        None => run_control_label_for(model, layout),
     };
     let label_width = ui
         .painter()
@@ -110,23 +117,10 @@ pub(in crate::workbench) fn run_controls(
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let accessibility_label = if checking {
-                "Stop the check".to_owned()
-            } else if controls.preparing_deck {
-                "Stop preparing the deck's run".to_owned()
-            } else if controls.held_for_memory {
-                "Stop the run waiting for memory".to_owned()
-            } else if cancellation_pending {
-                "Simulation cancellation in progress".to_owned()
-            } else if execution_active {
-                "Stop active simulation".to_owned()
-            } else if let Some(deck) = &controls.deck {
+            let accessibility_label = if let Some(deck) = &controls.deck {
                 format!("Run deck {deck}")
             } else {
-                format!(
-                    "Run active simulation plan at {}",
-                    reference_pvt_label(model)
-                )
+                format!("Run the test at {}", reference_pvt_label(model))
             };
             let shortcut = &controls.primary.shortcut;
             let accessibility_label = if shortcut.is_empty() {
@@ -135,13 +129,11 @@ pub(in crate::workbench) fn run_controls(
                 format!("{accessibility_label} ({shortcut})")
             };
             let enabled = controls.primary.enabled;
+            // An unavailable Run still answers a press, a touch included, by
+            // saying why it will not run.
             let (rect, response) = ui.allocate_exact_size(
                 Vec2::new(primary_width, layout.run_control_height),
-                if enabled {
-                    egui::Sense::click()
-                } else {
-                    egui::Sense::hover()
-                },
+                egui::Sense::click(),
             );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -156,11 +148,7 @@ pub(in crate::workbench) fn run_controls(
                 });
             }
             let base_fill = if enabled {
-                if execution_active {
-                    t.color.err
-                } else {
-                    t.color.accent
-                }
+                t.color.accent
             } else {
                 t.color.bg_inset
             };
@@ -169,12 +157,10 @@ pub(in crate::workbench) fn run_controls(
             } else {
                 base_fill
             };
-            let ink = if !enabled {
-                t.color.text_faint
-            } else if execution_active {
-                t.color.text
-            } else {
+            let ink = if enabled {
                 t.color.accent_ink
+            } else {
+                t.color.text_faint
             };
             ui.painter().rect_filled(
                 rect,
@@ -203,8 +189,17 @@ pub(in crate::workbench) fn run_controls(
                 ink,
             );
             theme::paint_focus_ring_outset(ui, &response, rect);
-            if response.clicked() && enabled {
-                pressed = Some(command);
+            if response.clicked() {
+                pressed = Some(if enabled {
+                    RunPress::Command(command)
+                } else {
+                    RunPress::Refused(
+                        controls
+                            .unavailable_reason
+                            .clone()
+                            .unwrap_or_else(|| "Run is unavailable".to_owned()),
+                    )
+                });
             }
             if enabled {
                 response.clone().on_hover_text(&accessibility_label);
@@ -224,9 +219,9 @@ pub(in crate::workbench) fn run_controls(
                     .ui(ui, |ui| {
                         ui.set_min_width(210.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for entry in [&controls.primary, &controls.check] {
+                        for entry in [&controls.primary, &controls.check, &controls.stop] {
                             if run_menu_item(ui, entry) {
-                                pressed = Some(entry.key);
+                                pressed = Some(RunPress::Command(entry.key));
                             }
                         }
                         // The plan's options are no deck's: a deck states
@@ -234,7 +229,7 @@ pub(in crate::workbench) fn run_controls(
                         if controls.deck.is_none() {
                             ui.separator();
                             if run_menu_item(ui, &controls.options) {
-                                pressed = Some(controls.options.key);
+                                pressed = Some(RunPress::Command(controls.options.key));
                             }
                         }
                     })
@@ -275,6 +270,36 @@ pub(in crate::workbench) fn run_controls(
             theme::paint_focus_ring_outset(ui, &more_response, more_response.rect);
         },
     );
+    // Stop, the kit's bordered button a control tall, beside the one yellow
+    // control while a run, a check or a held run goes. The trailing group is
+    // laid right to left, so drawn after Run it stands on Run's left.
+    if execution_active {
+        let stop_label = if cancellation_pending {
+            "Stopping\u{2026}"
+        } else {
+            "Stop"
+        };
+        let stop_accessibility = if checking {
+            "Stop the check"
+        } else if controls.preparing_deck {
+            "Stop preparing the deck's run"
+        } else if controls.held_for_memory {
+            "Stop the run waiting for memory"
+        } else if cancellation_pending {
+            "Simulation cancellation in progress"
+        } else {
+            "Stop active simulation"
+        };
+        let stop = Button::new(stop_label)
+            .icon(Icon::Stop)
+            .min_height(layout.run_control_height)
+            .enabled(controls.stop.enabled && !cancellation_pending)
+            .accessible_label(stop_accessibility)
+            .show(ui);
+        if stop.clicked() {
+            pressed = Some(RunPress::Command(controls.stop.key));
+        }
+    }
     pressed
 }
 

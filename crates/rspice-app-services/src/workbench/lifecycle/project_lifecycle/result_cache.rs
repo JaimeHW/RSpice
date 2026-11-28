@@ -129,6 +129,7 @@ impl ResultKey {
                     live_window: _,
                     live_preview_note: _,
                     task_progress: _,
+                    ended: _,
                 },
             source:
                 crate::state::SimulationSourceState {

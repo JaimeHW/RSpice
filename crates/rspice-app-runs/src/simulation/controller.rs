@@ -2017,9 +2017,20 @@ impl SimulationController {
         let storage_stop = completed_run
             .and_then(|run| run.results_storage_stop())
             .map(|stop| stop.budget.is_some());
+        let ran_test = completed_run
+            .and_then(|run| run.prepared_receipt())
+            .and_then(rspice_app_state::state::PreparedRunReceipt::simulation_plan_id);
         self.clear_live_preview();
         model.simulation.execution.task_progress = None;
         self.task_clock = None;
+        model.simulation.execution.ended =
+            completed_run_id.map(|run| rspice_app_state::state::RunEnded {
+                run,
+                test: model
+                    .active_plan_revision()
+                    .filter(|(test, _)| Some(*test) == ran_test),
+                project: model.workspace.content.project.revision().get(),
+            });
 
         if let Some(run_id) = completed_run_id
             && let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id)

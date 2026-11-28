@@ -1,6 +1,8 @@
 //! The run controls at the toolbar's trailing edge, drawn in the simulate
-//! feature's context: Run or Stop with its menu, and the run chip that picks
-//! the plan, its analyses and the reference PVT Run runs.
+//! feature's context: Run with its menu, Stop beside it while there is
+//! something to stop, and the run chip that says what Run runs or how the
+//! run in hand stands, and picks the test, its analyses and the reference
+//! PVT.
 //!
 //! The chrome draws from the parts read here and hands back what the reader
 //! pressed. A pressed command is raised, and the shell answers it once the
@@ -13,9 +15,9 @@ use crate::workbench::app_state::Model;
 use crate::workbench::app_state::run_preflight;
 use crate::workbench::chrome::toolbar::reference_pvt_label;
 use crate::workbench::chrome::toolbar::run_config_chip::{
-    RunChipRequest, deck_chip, run_config_selector,
+    ChipState, RunChipRequest, deck_chip, run_config_selector,
 };
-use crate::workbench::chrome::toolbar::simulate::{RunControls, RunEntry, run_controls};
+use crate::workbench::chrome::toolbar::simulate::{RunControls, RunEntry, RunPress, run_controls};
 use crate::workbench::framework::command_registry::{CommandAvailability, ids};
 use crate::workbench::framework::feature::{CodePort, Cx};
 use crate::workbench::layout::LayoutSpec;
@@ -33,8 +35,11 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
     let mut controls = run_control_parts(cx, ui);
     let pressed = run_controls(ui, &controls, layout);
     let deck = controls.deck.take();
-    if let Some(key) = pressed {
-        cx.execute(key);
+    match pressed {
+        Some(RunPress::Command(key)) => cx.execute(key),
+        // An unavailable Run pressed says why in the status bar.
+        Some(RunPress::Refused(reason)) => cx.wb.prompt(sentence(&reason)),
+        None => {}
     }
     if let Some(deck) = deck {
         if names_target
@@ -53,6 +58,7 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
         && let Some(request) = run_config_selector(
             ui,
             cx.model,
+            &chip_state(cx),
             cx.foreign_availability(SimulateCommand::ManagePlans.key()),
             cx.foreign_availability(SimulateCommand::AddAnalysis.key()),
             layout.run_control_height,
@@ -102,19 +108,24 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
                     .prompt(format!("Reference PVT was not changed: {error}")),
             }
         }
+        RunChipRequest::Repair(remediation) => cx.model.diagnostics.request_route(
+            rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticRoute::Repair(
+                remediation,
+            ),
+        ),
         RunChipRequest::Unreadable(why) => cx
             .wb
             .prompt(format!("Reference PVT was not changed: {why}")),
     }
 }
 
-/// What the run control and its menu show, as the context stands: Run, or
-/// Stop while a run or a preflight is active, the dispatcher's answers for
-/// it and the menu's other two entries, and why it is unavailable.
+/// What the run controls and the menu show, as the context stands: Run and
+/// Stop, the dispatcher's answers for them and the menu's other entries, and
+/// why Run is unavailable.
 fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunControls<'a> {
-    // A preflight preparing its run or building its decks, a deck's run
-    // being prepared, and a plan's run waiting for memory are stopped the way
-    // a run is: the control is Stop until they finish.
+    // A check preparing its run or building its decks, a deck's run being
+    // prepared, and a plan's run waiting for memory are stopped the way a
+    // run is: Stop stands beside Run until they finish.
     let checking = cx.runs.preflight.checking.is_some();
     let preparing_deck = cx.runs.preparing_deck.is_some();
     let held_for_memory = cx.runs.preflight.held_for_memory.is_some();
@@ -122,12 +133,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         || checking
         || preparing_deck
         || held_for_memory;
-    let primary = if execution_active {
-        SimulateCommand::Stop
-    } else {
-        SimulateCommand::Run
-    }
-    .key();
+    let primary = SimulateCommand::Run.key();
     let entry = |key: CommandKey| RunEntry {
         key,
         label: cx.commands.label(key),
@@ -155,10 +161,84 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         preparing_deck,
         held_for_memory,
         primary,
+        stop: entry(SimulateCommand::Stop.key()),
         check: entry(SimulateCommand::Check.key()),
         options: entry(SimulateCommand::Page(SimulationPage::Solver).key()),
         unavailable_reason,
         deck,
+    }
+}
+
+/// Why Run cannot run, written as a clause, as the status bar's sentence.
+fn sentence(clause: &str) -> String {
+    let clause = clause.trim().trim_end_matches('.');
+    let mut chars = clause.chars();
+    chars.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), chars.as_str())
+    })
+}
+
+/// What the run chip says: a check or a run going, the check's first
+/// finding, how the test's last run ended while the test and the project
+/// stand as it left them, or else what Run runs.
+fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
+    let model = &*cx.model;
+    if cx.runs.preflight.checking.is_some() {
+        return ChipState::Checking;
+    }
+    if model.simulation.execution.has_active_execution() {
+        return ChipState::Running(model.simulation.execution.task_progress.as_ref());
+    }
+    if let Some(issue) = cx
+        .runs
+        .preflight
+        .report
+        .as_ref()
+        .and_then(|report| report.blockers.first())
+    {
+        return ChipState::Finding(issue);
+    }
+    let Some(ended) = model.simulation.execution.ended else {
+        return ChipState::Idle;
+    };
+    let standing = ended.test.is_some()
+        && ended.test == model.active_plan_revision()
+        && ended.project == model.workspace.content.project.revision().get();
+    let Some(run) = model
+        .simulation
+        .retained
+        .run_by_sequence(ended.run)
+        .filter(|_| standing)
+    else {
+        return ChipState::Idle;
+    };
+    let tasks = run
+        .prepared_receipt()
+        .map_or(0, |receipt| receipt.tasks().len())
+        .max(run.analyses.len())
+        .max(1);
+    if run.success {
+        return ChipState::Finished {
+            run: run.id,
+            tasks,
+            seconds: run.elapsed_time,
+        };
+    }
+    let solved = run
+        .analyses
+        .iter()
+        .filter(|analysis| analysis.error_message.is_none())
+        .count();
+    ChipState::Failed {
+        run: run.id,
+        failed: tasks.saturating_sub(solved).max(1),
+        tasks,
+        why: run
+            .log
+            .lines()
+            .iter()
+            .find(|line| line.severity == crate::diagnostics::LogSeverity::Error)
+            .map(|line| line.message.clone()),
     }
 }
 

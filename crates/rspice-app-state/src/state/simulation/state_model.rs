@@ -59,6 +59,24 @@ pub struct SimulationExecutionState {
 
     /// Where a run of several tasks stands, while one of them runs.
     pub task_progress: Option<TaskProgress>,
+
+    /// The last run that ended, and the test and project it ran against.
+    pub ended: Option<RunEnded>,
+}
+
+/// A run that ended, by its number, with the test it ran at the revision the
+/// test stood at when it ended, and the project's revision then. While both
+/// still stand, the run chip says how that run ended rather than what the
+/// next Run would run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunEnded {
+    pub run: u64,
+    /// No test for a deck's run, or for a run of a test no longer open.
+    pub test: Option<(
+        crate::product::SimulationPlanId,
+        crate::product::ObjectRevision,
+    )>,
+    pub project: u64,
 }
 
 /// Where a run of several tasks stands: the task running and how many there
