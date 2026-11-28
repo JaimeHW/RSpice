@@ -366,9 +366,17 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::Specification {
             measurement: Some(measurement),
         } => format!("specification:{}", measurement.to_ascii_lowercase()),
-        PreflightRemediation::SavedOutput { name } => {
-            format!("saved-output:{}", name.to_ascii_lowercase())
+        PreflightRemediation::SavedOutput { name } => format!(
+            "saved-output:{}",
+            name.as_deref().unwrap_or_default().to_ascii_lowercase()
+        ),
+        PreflightRemediation::RunSet { dimension } => {
+            format!("run-set:{}", dimension.as_deref().unwrap_or_default())
         }
+        PreflightRemediation::PlanModels { library } => format!(
+            "plan-models:{}",
+            library.as_deref().unwrap_or_default().to_ascii_lowercase()
+        ),
         // The drawn object, in the view that draws it: two engine refusals
         // about one net are one place, wherever the deck spelled it.
         PreflightRemediation::Drawing { cell_view, object } => match object {
@@ -425,7 +433,7 @@ fn advisory_record(
         DiagnosticLevel::Warning,
         DiagnosticSubject::new(
             project,
-            remediation.map_or_else(|| "Simulation dispatch".to_owned(), remediation_subject),
+            remediation.map_or_else(|| "Check".to_owned(), remediation_subject),
         ),
         advisory.message.clone(),
     )
@@ -441,7 +449,9 @@ fn advisory_record(
 /// the grid group by it and the rule deck address it.
 const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static str, &'static str) {
     match remediation {
-        PreflightRemediation::Models { .. } => (MODEL_BINDING_PRODUCER, "MODEL"),
+        PreflightRemediation::Models { .. } | PreflightRemediation::PlanModels { .. } => {
+            (MODEL_BINDING_PRODUCER, "MODEL")
+        }
         PreflightRemediation::ProjectTechnology => (MODEL_BINDING_PRODUCER, "TECH"),
         PreflightRemediation::NetlistSource { .. }
         | PreflightRemediation::Drawing {
@@ -456,7 +466,8 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
         | PreflightRemediation::SimulationPlan { .. }
         | PreflightRemediation::RuleSetup
         | PreflightRemediation::Specification { .. }
-        | PreflightRemediation::SavedOutput { .. } => (PREFLIGHT_PRODUCER, "RUN"),
+        | PreflightRemediation::SavedOutput { .. }
+        | PreflightRemediation::RunSet { .. } => (PREFLIGHT_PRODUCER, "RUN"),
     }
 }
 
@@ -465,7 +476,7 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
 fn remediation_subject(remediation: &PreflightRemediation) -> String {
     match remediation {
         PreflightRemediation::DesignChecks => "Design checks".to_owned(),
-        PreflightRemediation::SimulationPlan { .. } => "Simulation plan".to_owned(),
+        PreflightRemediation::SimulationPlan { .. } => "Analyses".to_owned(),
         PreflightRemediation::ConnectRules => "Connect rules".to_owned(),
         PreflightRemediation::ProjectTechnology => "Project technology".to_owned(),
         PreflightRemediation::Models {
@@ -498,7 +509,13 @@ fn remediation_subject(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::Specification { measurement: None } => {
             "Specification acceptance".to_owned()
         }
-        PreflightRemediation::SavedOutput { name } => format!("Output {name}"),
+        PreflightRemediation::SavedOutput { name: Some(name) } => format!("Output {name}"),
+        PreflightRemediation::SavedOutput { name: None } => "Outputs".to_owned(),
+        PreflightRemediation::RunSet { .. } => "Corners & sweeps".to_owned(),
+        PreflightRemediation::PlanModels {
+            library: Some(library),
+        } => library.clone(),
+        PreflightRemediation::PlanModels { library: None } => "Models".to_owned(),
     }
 }
 

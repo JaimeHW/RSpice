@@ -311,10 +311,26 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             open_specification(app, measurement);
         }
         // The output's row, selected before the page opens so its first
-        // frame shows it.
+        // frame shows it; a finding about the outputs as a whole leaves the
+        // selection where it was.
         PreflightRemediation::SavedOutput { name } => {
-            app.state.simulate.selected_saved_output = Some(name);
+            if name.is_some() {
+                app.state.simulate.selected_saved_output = name;
+            }
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Outputs).key());
+        }
+        // The dimension's row, the same way.
+        PreflightRemediation::RunSet { dimension } => {
+            if dimension.is_some() {
+                app.state.simulate.selected_run_set_dimension = dimension;
+            }
+            app.execute_command_key(SimulateCommand::Page(SimulationPage::RunSet).key());
+        }
+        // The test's own bindings, where it picks each library's section:
+        // the page lists every library the test binds, the named one among
+        // them.
+        PreflightRemediation::PlanModels { .. } => {
+            app.execute_command_key(SimulateCommand::Page(SimulationPage::Models).key());
         }
         // The object an engine refusal named, in the view that draws it. The
         // view opens first so the object is looked up in its own drawing, and

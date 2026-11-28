@@ -48,7 +48,7 @@ fn preflight_blocks_on_design_rules(app: &RSpiceApp) -> bool {
     collect_report(&app.state)
         .blockers
         .iter()
-        .any(|issue| issue.check == "Schematic validation")
+        .any(|issue| issue.check == "Design checks")
 }
 
 /// What the run gate does with the design: `None` where it prepares, the

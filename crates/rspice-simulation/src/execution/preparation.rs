@@ -354,7 +354,8 @@ where
         &root_schematic.document().probes,
         &occurrences,
         plan.plan_id(),
-    )?;
+    )
+    .map_err(|error| error.about(crate::preparation::PreparationSubject::Outputs))?;
     effective_saved_outputs
         .iter_mut()
         .for_each(crate::analysis_preparation::spell_output_as_the_deck);

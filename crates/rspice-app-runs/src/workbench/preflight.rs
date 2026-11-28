@@ -28,7 +28,7 @@ use crate::simulation::controller::{PreflightOutcome, PreflightVerdict};
 use crate::simulation::execution::PreparationError;
 use crate::simulation::{RunHost, SimulationController};
 use crate::state::{
-    ModelsPage, PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
+    PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
     PreparedPreflightContract,
 };
 use rspice_app_state::workbench::app_state::design_checks::CheckScope;
@@ -243,26 +243,52 @@ fn checks_the_design_as_it_stands(
 /// The blocker a preparation failure stands as: a limit the run would go
 /// past said in `state`'s words, never the engine's.
 pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
+    use rspice_simulation::preparation::PreparationSubject;
+    let (check, required) = match error.subject() {
+        Some(PreparationSubject::RunSet { .. }) => (
+            "Corners & sweeps",
+            "Give every corner and sweep values that make points to run",
+        ),
+        Some(PreparationSubject::Outputs) => (
+            "Outputs",
+            "Name in each output a node or part the design holds",
+        ),
+        None => (
+            preparation_check_label(error.stage()),
+            preparation_requirement(error.stage()),
+        ),
+    };
     PreflightIssue {
-        check: preparation_check_label(error.stage()).to_owned(),
+        check: check.to_owned(),
         observed: error.catalogued_limit().map_or_else(
             || error.message().to_owned(),
             |refusal| state.resource_refusal(refusal, None),
         ),
-        required: preparation_requirement(error.stage()).to_owned(),
-        remediation: match error.directive_note() {
+        required: required.to_owned(),
+        remediation: match (error.directive_note(), error.subject()) {
             // A card a SPICE directive note wrote is repaired on the note.
-            Some(rspice_simulation::netlist_gen::DirectiveNoteLine {
-                cell_view: Some(cell_view),
-                note,
-                line,
-            }) => PreflightRemediation::Drawing {
+            (
+                Some(rspice_simulation::netlist_gen::DirectiveNoteLine {
+                    cell_view: Some(cell_view),
+                    note,
+                    line,
+                }),
+                _,
+            ) => PreflightRemediation::Drawing {
                 cell_view: cell_view.clone(),
                 object: crate::state::DrawnObject::Note {
                     id: *note,
                     line: *line,
                 },
             },
+            (_, Some(PreparationSubject::RunSet { dimension_id })) => {
+                PreflightRemediation::RunSet {
+                    dimension: dimension_id.clone(),
+                }
+            }
+            (_, Some(PreparationSubject::Outputs)) => {
+                PreflightRemediation::SavedOutput { name: None }
+            }
             _ => preparation_remediation(error.stage(), error.line()),
         },
     }
@@ -646,13 +672,13 @@ fn design_rule_blocker(
     let summary = result.summary();
     let errors = summary.critical + summary.errors;
     (errors > 0).then(|| PreflightIssue {
-        check: "Schematic validation".to_owned(),
+        check: "Design checks".to_owned(),
         observed: format!(
             "{errors} design-rule error{} in {}",
             if errors == 1 { "" } else { "s" },
             root.display_path()
         ),
-        required: "No error-level design-rule findings in the configured design".to_owned(),
+        required: "Correct every error Check design reports".to_owned(),
         remediation: PreflightRemediation::DesignChecks,
     })
 }
@@ -676,9 +702,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         .err();
     if let Some(error) = &plan_configuration {
         blockers.push(PreflightIssue {
-            check: "Plan configuration".to_owned(),
+            check: "Design".to_owned(),
             observed: error.to_string(),
-            required: "A configuration the project holds, or the one used for runs".to_owned(),
+            required: "Pick a configuration the project holds, or the one used for runs".to_owned(),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         });
     }
@@ -686,9 +712,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     match &execution_projection {
         Err(_) if plan_configuration.is_some() => {}
         Err(error) => blockers.push(PreflightIssue {
-            check: "Design topology".to_owned(),
+            check: "Design".to_owned(),
             observed: error.to_string(),
-            required: "An existing, fully resolved executable configuration root".to_owned(),
+            required: "Point the test at a design whose cells all resolve".to_owned(),
             remediation: PreflightRemediation::DesignChecks,
         }),
         Ok(projection)
@@ -697,12 +723,12 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .is_some_and(|root| root.document().components.is_empty()) =>
         {
             blockers.push(PreflightIssue {
-                check: "Design topology".to_owned(),
+                check: "Design".to_owned(),
                 observed: format!(
-                    "Configured simulation root '{}' contains no components.",
+                    "The design '{}' the test runs holds no parts.",
                     root_reference.display_path()
                 ),
-                required: "A non-empty circuit topology".to_owned(),
+                required: "Draw the circuit in the design the test runs".to_owned(),
                 remediation: PreflightRemediation::DesignChecks,
             });
         }
@@ -730,9 +756,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             )
         });
         blockers.push(PreflightIssue {
-            check: "Hierarchy binding".to_owned(),
+            check: "Hierarchy".to_owned(),
             observed: format!("{diagnostic}{instance_scope}"),
-            required: "A finite executable master for every hierarchical instance".to_owned(),
+            required: "Bind every instance to a cell view that can run".to_owned(),
             remediation: PreflightRemediation::DesignChecks,
         });
     }
@@ -782,9 +808,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             blockers.extend(design_rule_blocker(&checked_root, result));
         } else {
             blockers.push(PreflightIssue {
-                check: "Schematic validation".to_owned(),
-                observed: "The configured-root schematic validator did not complete.".to_owned(),
-                required: "A completed validation result for this topology revision".to_owned(),
+                check: "Design checks".to_owned(),
+                observed: "The design checks did not finish on this design.".to_owned(),
+                required: "Run Check design on the design the test runs".to_owned(),
                 remediation: PreflightRemediation::DesignChecks,
             });
         }
@@ -792,9 +818,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
 
     match state.model().sim_setup.stable_analysis_plan() {
         Err(error) => blockers.push(PreflightIssue {
-            check: "Analysis-instance plan".to_owned(),
+            check: "Analyses".to_owned(),
             observed: error,
-            required: "A migrated, structurally valid simulation plan".to_owned(),
+            required: "Open a test whose analyses load, or make a new one".to_owned(),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
         Ok(plan) => {
@@ -804,7 +830,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                     observed: rspice_simulation_contract::plan_dependency::issue_sentence(
                         plan, &issue,
                     ),
-                    required: "Each analysis switched on has what it reads above it".to_owned(),
+                    required: "Switch on what each analysis reads, above it".to_owned(),
                     remediation: PreflightRemediation::SimulationPlan {
                         analysis: issue_analysis(&issue),
                     },
@@ -821,7 +847,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                     .analysis_draft_validation_error(instance.draft())
                 {
                     blockers.push(PreflightIssue {
-                        check: format!("{} configuration", instance.kind().label()),
+                        check: "Analyses".to_owned(),
                         observed: format!(
                             "{}: {error}",
                             rspice_simulation_contract::plan_dependency::analysis_title(
@@ -829,7 +855,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                                 instance.id()
                             )
                         ),
-                        required: "A complete, numerically valid analysis configuration".to_owned(),
+                        required: "Give every field a value the analysis accepts".to_owned(),
                         remediation: PreflightRemediation::SimulationPlan {
                             analysis: Some(instance.id()),
                         },
@@ -848,7 +874,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     match state.model().workspace.content.project.technology_binding() {
         None if demand.is_empty() => {}
         None => blockers.extend(demand.reasons().iter().map(|reason| PreflightIssue {
-            check: "Project technology contract".to_owned(),
+            check: "Technology".to_owned(),
             observed: reason.observed(),
             required: reason.required(),
             remediation: PreflightRemediation::ProjectTechnology,
@@ -863,12 +889,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .is_empty()
             {
                 blockers.push(PreflightIssue {
-                    check: "Project technology contract".to_owned(),
-                    observed:
-                        "The attached technology binding predates checkpoint-backed authority receipts"
-                            .to_owned(),
-                    required: "Reattach the technology to record an audited change receipt"
+                    check: "Technology".to_owned(),
+                    observed: "The technology was attached before its changes were recorded"
                         .to_owned(),
+                    required: "Attach the technology again".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
@@ -879,9 +903,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .validate_attached_technology(Some(binding))
             {
                 blockers.push(PreflightIssue {
-                    check: "Project model technology".to_owned(),
+                    check: "Technology models".to_owned(),
                     observed: error,
-                    required: "The attached model sources must match the catalog".to_owned(),
+                    required: "Attach the model files the technology's catalog names".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
@@ -892,11 +916,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .validate_project_binding(binding)
             {
                 blockers.push(PreflightIssue {
-                    check: "Project PDK".to_owned(),
+                    check: "PDK".to_owned(),
                     observed: error.to_string(),
-                    required:
-                        "The attached package revision must stay validated and compatible with this runtime"
-                            .to_owned(),
+                    required: "Attach a PDK version this build supports".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
@@ -913,14 +935,12 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         && let Err(error) = state.model().run_reference_model_cards()
     {
         let process = state.model().sim_setup.reference_pvt.process;
-        // The check is asked of the libraries the plan binds and its answer is
-        // a sentence about them, so the destination is resolved from what the
+        // The check is asked of the libraries the test binds and its answer
+        // is a sentence about them, so the library is resolved from what the
         // failure *names* — the process — rather than parsed back out of that
-        // sentence. A process declared by exactly one of them has an
-        // unambiguous home and the route lands on it with the corner matrix
-        // inspected; anything else keeps the page destination and says which
-        // library the reader has to pick, because Corners & sections renders
-        // from a selection and landing there with none is landing nowhere.
+        // sentence. The finding opens the test's Models page, where it picks
+        // each library's section; a process exactly one of them declares
+        // names that library, and anything else says what to pick.
         let bindings = &state.model().sim_setup.model_bindings;
         let providers = state
             .model()
@@ -935,21 +955,21 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             .collect::<Vec<_>>();
         let (required, remediation) = match providers.as_slice() {
             [library] => (
-                format!("A resolved {} model section", process.short_name()),
-                PreflightRemediation::model_corner(*library, None),
+                format!("Bind the {} section of {library}", process.short_name()),
+                PreflightRemediation::PlanModels {
+                    library: Some((*library).to_owned()),
+                },
             ),
             _ => (
                 format!(
-                    "A resolved {} model section \u{00b7} select the library that declares {} on \
-                     Corners & sections",
-                    process.short_name(),
+                    "Bind a library that declares a {} section",
                     process.short_name()
                 ),
-                PreflightRemediation::models_page(ModelsPage::Corners),
+                PreflightRemediation::PlanModels { library: None },
             ),
         };
         blockers.push(PreflightIssue {
-            check: "Reference model binding".to_owned(),
+            check: "Models".to_owned(),
             observed: error,
             required,
             remediation,
@@ -1004,7 +1024,7 @@ fn unknown_output_signals(model: &Model) -> Vec<PreflightAdvisory> {
             Some(PreflightAdvisory {
                 message: format!("Output {}: {reason}", output.name),
                 remediation: Some(PreflightRemediation::SavedOutput {
-                    name: output.name.clone(),
+                    name: Some(output.name.clone()),
                 }),
                 about: ("unknown-output-signal", output.id.to_string()),
             })
@@ -1101,9 +1121,9 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
                 append_to_generated_source(".end\n", std::slice::from_ref(definition), &enabled)
             {
                 blockers.push(PreflightIssue {
-                    check: "Specification measurement".to_owned(),
+                    check: "Specifications".to_owned(),
                     observed: error.message().to_owned(),
-                    required: "An enabled analysis that takes each specification's measurement"
+                    required: "Switch on an analysis that takes each specification's measurement"
                         .to_owned(),
                     remediation: row(),
                 });
@@ -1151,24 +1171,24 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
 fn preparation_check_label(stage: crate::simulation::execution::PreparationStage) -> &'static str {
     use crate::simulation::execution::PreparationStage;
     match stage {
-        PreparationStage::DesignChecks => "Schematic validation",
-        PreparationStage::SourceChecks => "Source closure",
-        PreparationStage::AnalysisPlan => "Run set",
-        PreparationStage::ModelBindings => "Model bindings",
-        PreparationStage::Netlist => "Executable netlist",
-        PreparationStage::Authorization => "Dispatch authorization",
+        PreparationStage::DesignChecks => "Design checks",
+        PreparationStage::SourceChecks => "Sources",
+        PreparationStage::AnalysisPlan => "Analyses",
+        PreparationStage::ModelBindings => "Models",
+        PreparationStage::Netlist => "Netlist",
+        PreparationStage::Authorization => "Run",
     }
 }
 
 fn preparation_requirement(stage: crate::simulation::execution::PreparationStage) -> &'static str {
     use crate::simulation::execution::PreparationStage;
     match stage {
-        PreparationStage::DesignChecks => "A current completed source-check receipt",
-        PreparationStage::SourceChecks => "A closed, parseable source dependency set",
-        PreparationStage::AnalysisPlan => "A complete executable analysis configuration",
-        PreparationStage::ModelBindings => "Model sources that are found and verified",
-        PreparationStage::Netlist => "A deterministic self-contained executable netlist",
-        PreparationStage::Authorization => "A one-use generation-safe dispatch authorization",
+        PreparationStage::DesignChecks => "Correct what Check design reports",
+        PreparationStage::SourceChecks => "Make every file the design includes exist and read",
+        PreparationStage::AnalysisPlan => "Give every analysis switched on settings it can run",
+        PreparationStage::ModelBindings => "Bind each library to a model file that is found",
+        PreparationStage::Netlist => "Correct the netlist where it fails",
+        PreparationStage::Authorization => "Press Run again",
     }
 }
 
@@ -1190,9 +1210,9 @@ pub fn preparation_remediation(
         PreparationStage::AnalysisPlan | PreparationStage::Authorization => {
             PreflightRemediation::SimulationPlan { analysis: None }
         }
-        // A model-binding failure is repaired where the bindings live, not by
-        // re-running the source checks that reported it.
-        PreparationStage::ModelBindings => PreflightRemediation::models_page(ModelsPage::Corners),
+        // A model-binding failure is repaired where the test binds its
+        // libraries, not by re-running the source checks that reported it.
+        PreparationStage::ModelBindings => PreflightRemediation::PlanModels { library: None },
         // A netlist-stage failure is a defect in the deck the run would
         // execute, so it opens the deck. Running the design checks again is
         // what this used to do, and those checks had already passed — that is

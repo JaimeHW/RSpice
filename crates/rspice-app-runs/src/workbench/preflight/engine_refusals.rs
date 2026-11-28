@@ -33,7 +33,7 @@ use rspice_app_state::workbench::app_state::model::Model;
 const NO_DC_PATH_CHECK: &str = "Nodes without a DC path";
 const LOOP_CHECK: &str = "Voltage-source loops";
 const BIN_CHECK: &str = "Model-bin coverage";
-const BUILD_CHECK: &str = "Engine elaboration";
+const BUILD_CHECK: &str = "Netlist";
 const CONNECT_CHECK: &str = "Connect rules";
 
 /// How many refused tasks a finding names before it counts the rest.
@@ -88,8 +88,8 @@ pub(super) fn checked_converters(model: &Model, sets: &[DeckConverters]) -> Vec<
 pub(super) fn no_verdict_issue() -> PreflightIssue {
     PreflightIssue {
         check: BUILD_CHECK.to_owned(),
-        observed: "The engine's build of the dispatched decks ended without a verdict.".to_owned(),
-        required: "A deck the engine can elaborate at every dispatched point".to_owned(),
+        observed: "The engine stopped building the decks before it decided.".to_owned(),
+        required: "Correct the deck so the engine builds it at every point".to_owned(),
         remediation: PreflightRemediation::NetlistSource { line: None },
     }
 }
@@ -111,9 +111,10 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                     // The setting as the Solver page labels it, so the
                     // reader can find it; the card only says what it writes.
                     required: format!(
-                        "A conducting path from the node to ground, or a resistance in {} on \
-                         the Solver & convergence page, which shunts every node to ground",
-                        NumericOverrideOption::Rshunt.label()
+                        "Give the node a conducting path to ground, or set {} on the {} \
+                         page, which shunts every node to ground",
+                        NumericOverrideOption::Rshunt.label(),
+                        crate::state::SimulationPage::Solver.label()
                     ),
                     remediation,
                 }
@@ -143,7 +144,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                          shorts each inductor, so the current around the loop is undetermined.",
                         members.join(", ")
                     ),
-                    "A resistive element inside the loop",
+                    "Add a resistive element inside the loop",
                 )
             } else {
                 (
@@ -152,7 +153,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                          undetermined.",
                         members.join(", ")
                     ),
-                    "A series element inside the loop, or one source fewer",
+                    "Add a series element inside the loop, or remove one source",
                 )
             };
             vec![PreflightIssue {
@@ -191,8 +192,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                     gap.nearest.model,
                     covered.join(", ")
                 ),
-                required: "Device geometry inside a bin of its model at every dispatched point"
-                    .to_owned(),
+                required: "Size the device inside a bin of its model at every point".to_owned(),
                 remediation,
             }]
         }
@@ -205,16 +205,16 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
             let (required, remediation) = match instance.as_deref() {
                 Some(instance) => (
                     format!(
-                        "A connect rule that converts across this boundary, in the block named \
-                         in {} on the Connect rules page",
+                        "Add a connect rule that converts across this boundary, in the block \
+                         named in {} on the Connect rules page",
                         SimulationOptions::CONNECT_RULES_LABEL
                     ),
                     drawing.element(instance).1,
                 ),
                 None => (
                     format!(
-                        "One connectrules block the design declares, named in {} on the \
-                         Connect rules page when it declares more than one",
+                        "Name one connectrules block the design declares in {} on the \
+                         Connect rules page, when it declares more than one",
                         SimulationOptions::CONNECT_RULES_LABEL
                     ),
                     PreflightRemediation::ConnectRules,
@@ -241,7 +241,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                     "{}. Refused by {refused_by}.",
                     message.trim_end_matches('.')
                 ),
-                required: "A deck the engine can elaborate at every dispatched point".to_owned(),
+                required: "Correct the deck so the engine builds it at every point".to_owned(),
                 remediation,
             }]
         }

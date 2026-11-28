@@ -110,9 +110,21 @@ pub enum PreflightRemediation {
         measurement: Option<String>,
     },
     /// The Outputs page, with the saved output a finding names selected, by
-    /// the name that selects its row.
+    /// the name that selects its row. `None` for a finding about the outputs
+    /// that names none of them: the page opens as the reader left it.
     SavedOutput {
-        name: String,
+        name: Option<String>,
+    },
+    /// The Corners & sweeps page, with the dimension a finding names
+    /// selected, by the identity that selects its row.
+    RunSet {
+        dimension: Option<String>,
+    },
+    /// The test's Models page, where it picks the section each library
+    /// resolves to: a finding about what the test binds, on the library it
+    /// names when it names one.
+    PlanModels {
+        library: Option<String>,
     },
 }
 
@@ -148,6 +160,19 @@ impl DrawnObject {
 }
 
 impl PreflightRemediation {
+    /// The Simulate page the finding opens, when it opens one there.
+    pub const fn simulate_page(&self) -> Option<crate::state::SimulationPage> {
+        use crate::state::SimulationPage;
+        match self {
+            Self::SimulationPlan { .. } => Some(SimulationPage::Analyses),
+            Self::SavedOutput { .. } => Some(SimulationPage::Outputs),
+            Self::RunSet { .. } => Some(SimulationPage::RunSet),
+            Self::PlanModels { .. } => Some(SimulationPage::Models),
+            Self::ConnectRules => Some(SimulationPage::ConnectRules),
+            _ => None,
+        }
+    }
+
     /// The Models destination for a finding that names no single library.
     pub const fn models_page(page: ModelsPage) -> Self {
         Self::Models {

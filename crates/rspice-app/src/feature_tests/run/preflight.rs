@@ -14,6 +14,7 @@ use rspice_app_runs::workbench::preflight::{
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{
     ModelsPage, PreflightIssue, PreflightRemediation, PreflightReport, PreparedPreflightContract,
+    SimulationPage,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
@@ -301,12 +302,7 @@ fn report_collects_all_independent_blocker_classes() {
         &topology_closure,
         state.model.active_plan_revision(),
     ));
-    assert!(
-        report
-            .blockers
-            .iter()
-            .any(|issue| issue.check == "Design topology")
-    );
+    assert!(report.blockers.iter().any(|issue| issue.check == "Design"));
     assert!(report.blockers.iter().any(|issue| {
         issue.check == "Analyses"
             && issue.observed == "No analysis in this test is switched on."
@@ -316,7 +312,7 @@ fn report_collects_all_independent_blocker_classes() {
         !report
             .blockers
             .iter()
-            .any(|issue| issue.check == "Project technology contract"),
+            .any(|issue| issue.check == "Technology"),
         "a typical plan demands no technology: {:?}",
         report.blockers
     );
@@ -381,7 +377,7 @@ fn a_non_typical_reference_process_is_the_only_row_that_owns_the_missing_section
     let technology: Vec<&PreflightIssue> = report
         .blockers
         .iter()
-        .filter(|issue| issue.check == "Project technology contract")
+        .filter(|issue| issue.check == "Technology")
         .collect();
     assert_eq!(technology.len(), 1, "{technology:?}");
     assert!(technology[0].observed.contains("SS"), "{technology:?}");
@@ -390,10 +386,7 @@ fn a_non_typical_reference_process_is_the_only_row_that_owns_the_missing_section
         PreflightRemediation::ProjectTechnology
     );
     assert!(
-        !report
-            .blockers
-            .iter()
-            .any(|issue| issue.check == "Reference model binding"),
+        !report.blockers.iter().any(|issue| issue.check == "Models"),
         "the demand row already owns the missing reference section: {:?}",
         report.blockers
     );
@@ -508,7 +501,7 @@ fn an_enabled_corner_analysis_demands_the_plans_non_typical_sections() {
     let technology = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Project technology contract")
+        .find(|issue| issue.check == "Technology")
         .expect("the declared space demands its non-typical sections");
     assert!(technology.observed.contains("SS, FF"), "{technology:?}");
     assert_eq!(
@@ -553,24 +546,22 @@ fn an_unaudited_technology_binding_blocks_on_reattachment_without_faking_drift()
     let technology = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Project technology contract")
+        .find(|issue| issue.check == "Technology")
         .expect("a binding without receipts blocks preflight");
     assert_eq!(
         technology.observed,
-        "The attached technology binding predates checkpoint-backed authority receipts"
+        "The technology was attached before its changes were recorded"
     );
-    assert_eq!(
-        technology.required,
-        "Reattach the technology to record an audited change receipt"
-    );
+    assert_eq!(technology.required, "Attach the technology again");
     assert_eq!(
         technology.remediation,
         PreflightRemediation::ProjectTechnology
     );
     assert!(
-        !report.blockers.iter().any(|issue| {
-            issue.check == "Project model technology" || issue.check == "Project PDK"
-        }),
+        !report
+            .blockers
+            .iter()
+            .any(|issue| { issue.check == "Technology models" || issue.check == "PDK" }),
         "the retained binding still resolves exactly: {:?}",
         report.blockers
     );
@@ -585,9 +576,9 @@ fn a_valid_attached_technology_reports_no_technology_row_at_all() {
 
     assert!(
         !report.blockers.iter().any(|issue| {
-            issue.check == "Project technology contract"
-                || issue.check == "Project model technology"
-                || issue.check == "Project PDK"
+            issue.check == "Technology"
+                || issue.check == "Technology models"
+                || issue.check == "PDK"
         }),
         "a valid contract is silent: {:?}",
         report.blockers
@@ -779,7 +770,7 @@ fn unresolved_hierarchy_is_an_ordered_preflight_blocker() {
     let hierarchy = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Hierarchy binding")
+        .find(|issue| issue.check == "Hierarchy")
         .expect("unbound master blocks preflight");
     assert!(
         hierarchy
@@ -1252,7 +1243,7 @@ fn a_voltage_source_loop_is_stated_once_by_the_rule_that_owns_it() {
         report
             .blockers
             .iter()
-            .filter(|issue| issue.check == "Schematic validation")
+            .filter(|issue| issue.check == "Design checks")
             .count(),
         1,
         "{:?}",
@@ -1346,10 +1337,11 @@ fn a_preparation_failure_names_the_destination_that_repairs_it() {
             PreflightRemediation::DesignChecks
         );
     }
-    // A model binding is repaired in Models, not by the source checks.
+    // A model binding is repaired where the test binds its libraries, not
+    // by the source checks.
     assert_eq!(
         preparation_remediation(PreparationStage::ModelBindings, None),
-        PreflightRemediation::models_page(ModelsPage::Corners)
+        PreflightRemediation::PlanModels { library: None }
     );
     // And a netlist-stage failure is repaired in the deck.
     assert_eq!(
@@ -1450,14 +1442,13 @@ fn a_configuration_honoured_differently_than_it_reads_is_a_preflight_advisory() 
 }
 
 #[test]
-fn a_model_binding_blocker_remediates_to_corners_and_sections() {
+fn a_model_binding_blocker_opens_the_tests_models_page() {
     use rspice_simulation::execution::PreparationStage;
 
-    // Both model-binding blockers filed `DesignChecks`, whose button says
-    // "Run source checks" and opens Verify. Re-running the checks that
-    // reported the failure cannot repair a binding; the bindings live in
-    // Models → Corners & sections.
-    let expected = PreflightRemediation::models_page(ModelsPage::Corners);
+    // Re-running the checks that reported the failure cannot repair a
+    // binding, and neither can the library's own pages: the test picks the
+    // section each library resolves to on its Models page.
+    let expected = PreflightRemediation::PlanModels { library: None };
     assert_eq!(
         preparation_remediation(PreparationStage::ModelBindings, None),
         expected
@@ -1508,19 +1499,17 @@ fn a_model_binding_blocker_remediates_to_corners_and_sections() {
     let binding = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Reference model binding")
+        .find(|issue| issue.check == "Models")
         .unwrap_or_else(|| panic!("an unresolvable reference section is a blocker: {report:?}"));
     // Several libraries in this project declare TT, so the failure — whose
-    // sentence names only the process — resolves to no single destination.
-    // The page is still where a binding is repaired, and the requirement line
-    // now says which library the reader has to pick, because Corners &
-    // sections renders one library's matrix at a time and arriving there with
-    // nothing selected is arriving nowhere.
+    // sentence names only the process — names no single library. The page
+    // is still where a binding is repaired, and the requirement line says
+    // what the reader has to pick.
     assert_eq!(binding.remediation, expected, "{binding:?}");
     assert!(
         binding
             .required
-            .contains("select the library that declares"),
+            .contains("Bind a library that declares a TT section"),
         "the requirement must name what the route could not choose: {binding:?}"
     );
     assert!(
@@ -1537,17 +1526,17 @@ fn a_model_binding_blocker_remediates_to_corners_and_sections() {
     app.state.open_project_session();
     app.state.workbench.activate(Workspace::Verify);
     apply_remediation(&mut app, binding.remediation.clone());
-    assert_eq!(app.state.workbench.workspace, Workspace::Models);
-    assert_eq!(app.state.models.models_page, ModelsPage::Corners);
+    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(app.state.simulate.simulation_page, SimulationPage::Models);
 }
 
-/// One library declaring the reference process is a destination.
+/// One library declaring the reference process is named.
 ///
 /// The blocker's own sentence names only the process; the library is resolved
-/// from it rather than parsed back out of it, so the route lands on the corner
-/// matrix the reader has to edit instead of on whatever was already selected.
+/// from it rather than parsed back out of it, so the finding names the row of
+/// the test's Models page the reader has to change.
 #[test]
-fn a_model_binding_blocker_lands_on_the_only_library_that_declares_the_process() {
+fn a_model_binding_blocker_names_the_only_library_that_declares_the_process() {
     let mut state = AppState::default();
     disable_global_process_axis(&mut state);
     state.model.model_library_manager.clear();
@@ -1577,40 +1566,32 @@ fn a_model_binding_blocker_lands_on_the_only_library_that_declares_the_process()
     let binding = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Reference model binding")
+        .find(|issue| issue.check == "Models")
         .unwrap_or_else(|| panic!("an unresolvable reference section is a blocker: {report:?}"));
     assert_eq!(
         binding.remediation,
-        PreflightRemediation::model_corner(name.clone(), None),
+        PreflightRemediation::PlanModels {
+            library: Some(name.clone())
+        },
         "{binding:?}"
     );
+    assert!(binding.required.contains(&name), "{binding:?}");
 
     let mut app = RSpiceApp::test_instance();
     app.state.model.model_library_manager = state.model.model_library_manager.clone();
     app.state.open_project_session();
     app.state.workbench.activate(Workspace::Verify);
     apply_remediation(&mut app, binding.remediation.clone());
-    assert_eq!(app.state.workbench.workspace, Workspace::Models);
-    assert_eq!(app.state.models.models_page, ModelsPage::Corners);
-    assert_eq!(
-        app.state
-            .model
-            .model_library_manager
-            .selected_library
-            .as_deref(),
-        Some(name.as_str()),
-        "the page must arrive on the library that declares the reference process"
-    );
+    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(app.state.simulate.simulation_page, SimulationPage::Models);
 }
 
 /// With several candidates and no single library to land on, the blocker says
 /// which one to pick.
 ///
-/// The destination is the page either way, and the page renders one library's
-/// matrix at a time. Arriving with nothing selected is arriving nowhere, so
-/// where the route cannot choose, the requirement line says what the reader has
-/// to choose — naming the process, which is the only identity the failure
-/// itself carries.
+/// The destination is the page either way. Where the finding cannot choose,
+/// the requirement line says what the reader has to choose — naming the
+/// process, which is the only identity the failure itself carries.
 #[test]
 fn a_model_binding_blocker_with_no_single_library_names_what_to_select() {
     let mut state = AppState::default();
@@ -1644,18 +1625,16 @@ fn a_model_binding_blocker_with_no_single_library_names_what_to_select() {
     let binding = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Reference model binding")
+        .find(|issue| issue.check == "Models")
         .unwrap_or_else(|| panic!("an unresolvable reference section is a blocker: {report:?}"));
 
     assert_eq!(
         binding.remediation,
-        PreflightRemediation::models_page(ModelsPage::Corners),
-        "two candidates is not a destination"
+        PreflightRemediation::PlanModels { library: None },
+        "two candidates is not a library"
     );
     assert!(
-        binding
-            .required
-            .contains("select the library that declares"),
+        binding.required.contains("Bind a library that declares"),
         "the requirement must name what the route could not choose: {binding:?}"
     );
 }
@@ -1757,6 +1736,46 @@ fn a_corner_finding_opens_corners_and_sections_on_the_object_it_named() {
     );
 }
 
+/// A sweep of a variable the test does not have is refused as the run is
+/// prepared, and the finding opens Corners & sweeps on that sweep's row.
+#[test]
+fn a_corners_and_sweeps_finding_opens_the_sweep_it_names() {
+    use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+
+    let (mut app, _) = app_with_a_forced_capacitor_island(false);
+    let mut sweep =
+        RunSetDimension::new("sweep-rload", RunSetDimensionKind::Parameter, &["1k", "2k"]);
+    sweep.target = AxisTarget::Variable {
+        name: Some("rload".to_owned()),
+    };
+    app.state.model.sim_setup.run_set.dimensions.push(sweep);
+
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+
+    let finding = preflight_blockers(&app)
+        .iter()
+        .find(|issue| issue.check == "Corners & sweeps")
+        .cloned()
+        .unwrap_or_else(|| panic!("the sweep is refused: {:?}", preflight_blockers(&app)));
+    assert_eq!(
+        finding.remediation,
+        PreflightRemediation::RunSet {
+            dimension: Some("sweep-rload".to_owned())
+        },
+        "{finding:?}"
+    );
+
+    app.state.workbench.activate(Workspace::Design);
+    apply_remediation(&mut app, finding.remediation);
+    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(app.state.simulate.simulation_page, SimulationPage::RunSet);
+    assert_eq!(
+        app.state.simulate.selected_run_set_dimension.as_deref(),
+        Some("sweep-rload")
+    );
+}
+
 /// A netlist-stage preparation failure is a defect in the deck.
 ///
 /// It used to file `DesignChecks`, whose button said "Run source checks"
@@ -1852,9 +1871,7 @@ fn an_analysis_configuration_finding_opens_the_analysis_it_is_about() {
     let blocker = report
         .blockers
         .iter()
-        .find(|issue| {
-            issue.check.ends_with(" configuration") && issue.observed.starts_with("Transient: ")
-        })
+        .find(|issue| issue.check == "Analyses" && issue.observed.starts_with("Transient: "))
         .expect("the unfinished stop time blocks the run");
     assert_eq!(
         blocker.remediation,
@@ -1993,7 +2010,7 @@ fn preflight_lists_each_design_rule_finding_once_under_the_configured_root() {
     let validation: Vec<&PreflightIssue> = report
         .blockers
         .iter()
-        .filter(|issue| issue.check == "Schematic validation")
+        .filter(|issue| issue.check == "Design checks")
         .collect();
     assert_eq!(
         validation.len(),

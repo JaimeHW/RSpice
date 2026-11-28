@@ -353,7 +353,7 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
     assert_eq!(
         remediation,
         PreflightRemediation::SavedOutput {
-            name: "typo".to_owned()
+            name: Some("typo".to_owned())
         }
     );
     e.replay.app.state.simulate.selected_saved_output = None;
