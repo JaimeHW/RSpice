@@ -1368,7 +1368,6 @@ mod tests {
             output_kind: crate::state::SavedOutputKind::RawVoltageOrCurrent,
             save: false,
             display_intent: crate::state::SavedOutputDisplayIntent::Plot,
-            scalar: None,
             status: SavedOutputMaterializationStatus::Deferred,
         });
         let mut run = SimulationRun::new(1);

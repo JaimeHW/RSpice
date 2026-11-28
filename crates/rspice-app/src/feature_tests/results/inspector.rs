@@ -800,7 +800,6 @@ fn deferred_output_app() -> RSpiceApp {
         output_kind: rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
         save: false,
         display_intent: rspice_app_state::state::SavedOutputDisplayIntent::Plot,
-        scalar: None,
         status: SavedOutputMaterializationStatus::Deferred,
     });
     let mut run = SimulationRun::new(1);

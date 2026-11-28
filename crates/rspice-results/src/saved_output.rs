@@ -147,6 +147,9 @@ pub enum SavedOutputMaterializationStatus {
     /// One authored output evaluated independently for every retained DC
     /// member. Indices refer to this analysis' exact DC sweep evidence.
     MaterializedDcFamily { members: Vec<SavedOutputDcMember> },
+    /// The expression evaluated to one number on this analysis, kept here in
+    /// full precision. Nothing is drawn for it: one number is not a trace.
+    Evaluated { value: ScalarOutputValue },
     /// The exact recipe is retained and can be evaluated against the source
     /// data in this same immutable analysis result.
     Deferred,
@@ -237,11 +240,19 @@ pub struct SavedOutputReceipt {
         deserialize_with = "source_bindings::deserialize_bindings"
     )]
     pub source_bindings: Option<SavedOutputSourceBindings>,
-    /// The number the output's expression evaluated to, when it evaluates to
-    /// one, whatever the output keeps of its samples.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scalar: Option<ScalarOutputValue>,
     pub status: SavedOutputMaterializationStatus,
+}
+
+impl SavedOutputReceipt {
+    /// The one number the output's expression evaluated to on this analysis,
+    /// when it evaluated to one.
+    #[must_use]
+    pub const fn value(&self) -> Option<ScalarOutputValue> {
+        match self.status {
+            SavedOutputMaterializationStatus::Evaluated { value } => Some(value),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

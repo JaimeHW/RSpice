@@ -173,6 +173,54 @@ mod tests {
         ));
     }
 
+    /// An output whose expression reads one number keeps that number on its
+    /// record and draws nothing: no flat trace beside its source, none in the
+    /// live preview, whether it is saved or evaluated on demand.
+    #[test]
+    fn an_output_that_reads_one_number_draws_no_trace() {
+        for save in [true, false] {
+            let output = SavedOutput::new(
+                "peak",
+                "max(V(out))",
+                SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("valid output")
+            .with_save(save);
+            let contract =
+                PreparedSavedOutput::prepare(&output, AnalysisInstanceId::new(), &transient_spec())
+                    .expect("prepare")
+                    .expect("applies");
+            let mut analysis =
+                AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+                    RetainedTrace::new("out", vec![0.0, 0.5, 1.0], vec![0.0, 4.0, 2.0], "#fff"),
+                ]);
+            assert!(
+                materialize_live_saved_outputs(&analysis, std::slice::from_ref(&contract))
+                    .is_empty(),
+                "save = {save}: the live preview draws nothing for one number"
+            );
+            materialize_saved_outputs(&mut analysis, &[contract]);
+            assert_eq!(
+                analysis
+                    .waveforms
+                    .iter()
+                    .map(|waveform| waveform.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["out"],
+                "save = {save}: nothing is drawn beside the source"
+            );
+            let receipt = &analysis.saved_output_receipts[0];
+            assert_eq!(
+                receipt.status,
+                SavedOutputMaterializationStatus::Evaluated {
+                    value: rspice_results::saved_output::ScalarOutputValue::new(4.0)
+                        .expect("a finite number"),
+                },
+                "save = {save}: the record keeps the number"
+            );
+        }
+    }
+
     #[test]
     fn on_demand_is_deferred_then_materializes_from_retained_source() {
         let contract = PreparedSavedOutput::prepare(

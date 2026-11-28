@@ -483,9 +483,9 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             .map(|receipt| ScalarEvidenceCandidate {
                 unit: None,
                 value: receipt
-                    .scalar
+                    .value()
                     .map(crate::saved_output::ScalarOutputValue::value),
-                passed: receipt.scalar.is_some(),
+                passed: receipt.value().is_some(),
             })
             .collect()
     }

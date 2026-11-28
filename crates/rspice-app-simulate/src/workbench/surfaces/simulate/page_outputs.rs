@@ -1381,6 +1381,12 @@ pub fn materialized_traces(
                     }
                 }
             }
+            crate::state::SavedOutputMaterializationStatus::Evaluated { value } => {
+                refusal.get_or_insert(format!(
+                    "This output reads one number, {}, so there is no trace to open.",
+                    rspice_results::verification::format_value(value.value(), "")
+                ));
+            }
             crate::state::SavedOutputMaterializationStatus::Deferred => {
                 refusal.get_or_insert(
                     "This output is deferred in the retained dataset: it is evaluated on demand \

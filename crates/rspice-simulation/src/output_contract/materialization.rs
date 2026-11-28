@@ -102,7 +102,10 @@ fn resolve_derived_with<W: OutputWaveform>(
     let value = calculator::evaluator::evaluate(&parsed, context)
         .map_err(|error| format!("expression evaluation failed: {error}"))?;
     let scalar = match value {
-        CalcValue::Real(RealValue::Scalar(value)) => ScalarOutputValue::new(value),
+        CalcValue::Real(RealValue::Scalar(number)) => Some(
+            ScalarOutputValue::new(number)
+                .ok_or_else(|| format!("the expression evaluates to {number}, not a number"))?,
+        ),
         _ => None,
     };
     calculator::retained::evaluated_waveform(

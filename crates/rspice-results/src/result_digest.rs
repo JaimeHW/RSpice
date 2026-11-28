@@ -2218,6 +2218,10 @@ fn encode_saved_output_status(
             writer.u64(*sample_count);
         }
         SavedOutputMaterializationStatus::Deferred => writer.u8(1),
+        SavedOutputMaterializationStatus::Evaluated { value } => {
+            writer.u8(5);
+            writer.f64(value.value());
+        }
         SavedOutputMaterializationStatus::Unavailable { reason } => {
             writer.u8(3);
             writer.string(reason);

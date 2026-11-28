@@ -614,7 +614,7 @@ fn a_phase_margin_written_before_the_run_has_a_value_at_every_point() {
             .find(|receipt| receipt.name == "pm")
             .unwrap_or_else(|| panic!("rl = {rl}: the point holds no pm"));
         let margin = receipt
-            .scalar
+            .value()
             .unwrap_or_else(|| panic!("rl = {rl}: pm holds no value: {:?}", receipt.status))
             .value();
         let a0 = 0.01 * rl.parse::<f64>().expect("a load in ohms");
@@ -822,7 +822,7 @@ fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
             .find(|receipt| receipt.name == "bw");
         match analysis.analysis_type {
             AnalysisType::Ac => assert!(
-                bw.and_then(|receipt| receipt.scalar).is_some(),
+                bw.and_then(|receipt| receipt.value()).is_some(),
                 "every AC point gives bw a value: {bw:?}"
             ),
             AnalysisType::Transient => {

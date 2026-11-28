@@ -469,7 +469,8 @@ fn probe_visual_statuses(state: &CanvasFacts<'_>) -> ProbeMaterializationStatuse
             } if hidden_waveforms.contains(&normalized_probe_expression(waveform_name)) => {
                 ProbeVisualStatus::Hidden
             }
-            crate::state::SavedOutputMaterializationStatus::Materialized { .. } => {
+            crate::state::SavedOutputMaterializationStatus::Materialized { .. }
+            | crate::state::SavedOutputMaterializationStatus::Evaluated { .. } => {
                 ProbeVisualStatus::Materialized
             }
             crate::state::SavedOutputMaterializationStatus::MaterializedDcFamily { members } => {

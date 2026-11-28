@@ -57,7 +57,7 @@ where
                     "complex expression policy applies only to derived-output receipts".to_owned(),
                 );
             }
-            if let Some(scalar) = receipt.scalar
+            if let Some(scalar) = receipt.value()
                 && (receipt.output_kind != SavedOutputKind::DerivedExpression
                     || !scalar.value().is_finite())
             {
@@ -164,6 +164,7 @@ where
                     );
                 }
                 SavedOutputMaterializationStatus::Materialized { .. }
+                | SavedOutputMaterializationStatus::Evaluated { .. }
                 | SavedOutputMaterializationStatus::Deferred
                 | SavedOutputMaterializationStatus::Unavailable { .. } => {}
             }
