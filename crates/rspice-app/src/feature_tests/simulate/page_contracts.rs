@@ -86,7 +86,6 @@ pub(super) fn render_with(
 fn a_selected_record_paints_every_field_of_its_contract() {
     use rspice_app_state::state::{
         DesignVariable, DesignVariableQuantity, SavedOutput, SavedOutputCompatibility,
-        SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let rendered = render_with(SimulationPage::Outputs, 1200.0, |app| {
@@ -95,8 +94,6 @@ fn a_selected_record_paints_every_field_of_its_contract() {
             "vout",
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("valid saved output");
         app.state
@@ -111,8 +108,8 @@ fn a_selected_record_paints_every_field_of_its_contract() {
         "Name",
         "Expression",
         "Applies to",
-        "Save policy",
-        "Streaming",
+        "Save",
+        "Plot",
         "Capture group",
     ] {
         assert!(
@@ -252,9 +249,7 @@ fn seeded_plan_id(state: &AppState) -> rspice_app_state::product::SimulationPlan
 /// Three saved outputs whose names, expressions and kinds differ, so a filter
 /// has something to discriminate on.
 fn seed_three_outputs(state: &mut AppState) {
-    use rspice_app_state::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
-    };
+    use rspice_app_state::state::{SavedOutput, SavedOutputCompatibility};
 
     let id = seeded_plan_id(state);
     for (name, expression) in [
@@ -266,8 +261,6 @@ fn seed_three_outputs(state: &mut AppState) {
             name,
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("valid saved output");
         state

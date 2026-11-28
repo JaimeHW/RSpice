@@ -44,8 +44,6 @@ fn save_all_retains_engine_results_while_explicit_empty_retains_none() {
         "V(out)",
         "V(out)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-        crate::state::SavedOutputPolicy::SelectedAndFinalPoints,
-        crate::state::SavedOutputStreaming::StoreOnly,
     )
     .expect("selected display output");
     all.current_saved_output_contracts =

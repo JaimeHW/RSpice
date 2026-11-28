@@ -32,9 +32,9 @@ use rspice_app_state::state::{
     CrossSheetPortAnchor, CrossSheetPortDefinition, CrossSheetPortDirection,
     CrossSheetPortEndpoint, CrossSheetSignalType, InstancePath, Library, LibraryCellInstance,
     MoveBoundaryResolution, MoveSelectionRequest, PendingPortPlacement, Point, PortDirectionType,
-    PortDiscipline, PortSpec, SavedOutput, SavedOutputCompatibility, SavedOutputPolicy,
-    SavedOutputStreaming, SchematicState, SheetDefinition, SheetId, SheetPortPolicy,
-    SymbolDocument, SymbolEditorMetadata, SymbolShape, UnresolvedBindingPolicy, View, ViewType,
+    PortDiscipline, PortSpec, SavedOutput, SavedOutputCompatibility, SchematicState,
+    SheetDefinition, SheetId, SheetPortPolicy, SymbolDocument, SymbolEditorMetadata, SymbolShape,
+    UnresolvedBindingPolicy, View, ViewType,
 };
 use rspice_design::symbol::{SymbolTextAlign, SymbolTextSize};
 
@@ -630,8 +630,6 @@ fn install_saved_output(state: &mut AppState) -> SimulationPlanId {
         TOP_OUTPUT_NET,
         SAVED_OUTPUT_EXPRESSION,
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("a raw node probe is a valid saved output");
     state

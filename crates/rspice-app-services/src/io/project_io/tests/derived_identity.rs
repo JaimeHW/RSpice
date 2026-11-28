@@ -324,8 +324,6 @@ fn a_declared_corner_space_round_trips_with_its_base_analysis_tag() {
         "Chosen voltage",
         "V(out)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-        crate::state::SavedOutputPolicy::EveryAcceptedPoint,
-        crate::state::SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     let contracts = rspice_simulation::output_contract::compile_saved_output_contracts(

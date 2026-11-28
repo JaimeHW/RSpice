@@ -36,20 +36,18 @@
 //!    its execution byte-for-byte unchanged: no groups means one fallback group
 //!    holding everything, overriding nothing.
 //!
-//! # Overrides are per axis
+//! # The override is optional
 //!
-//! `points` and `streaming` are each `Option`. `None` means the output's own
-//! value survives. A group that could only override both at once would force
-//! an engineer to restate one decision to change the other, and
-//! the fallback group would need special-casing in the projection instead of
-//! simply being a group that overrides nothing.
+//! `save` is an `Option`. `None` means each output's own Save tick survives,
+//! so the fallback group needs no special-casing in the projection: it is
+//! simply a group that overrides nothing.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::saved_output::{SavedOutput, SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming};
+use crate::saved_output::{SavedOutput, SavedOutputKind};
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 use rspice_vocabulary::product::{
     CaptureGroupId, ObjectRevision, RevisionError, SavedOutputId, SimulationPlanId,
@@ -271,11 +269,10 @@ pub struct CaptureGroup {
     /// Outputs named directly, which outrank every rule in every group.
     #[serde(default)]
     pub members: Vec<SavedOutputId>,
-    /// `None` on any axis leaves the output's own value in force.
+    /// Whether members are stored at every point or evaluated on demand.
+    /// `None` leaves each member's own Save tick in force.
     #[serde(default)]
-    pub points: Option<SavedOutputPolicy>,
-    #[serde(default)]
-    pub streaming: Option<SavedOutputStreaming>,
+    pub save: Option<bool>,
 }
 
 impl CaptureGroup {
@@ -286,8 +283,7 @@ impl CaptureGroup {
             name: normalize_name(&name.into())?,
             rules: Vec::new(),
             members: Vec::new(),
-            points: None,
-            streaming: None,
+            save: None,
         };
         group.validate()?;
         Ok(group)
@@ -313,8 +309,7 @@ impl CaptureGroup {
             name: UNGROUPED_NAME.to_owned(),
             rules: Vec::new(),
             members: Vec::new(),
-            points: None,
-            streaming: None,
+            save: None,
         }
     }
 
@@ -338,11 +333,8 @@ impl CaptureGroup {
     /// Every axis the group leaves unset is left exactly as the output records
     /// it, which is what makes the fallback group a no-op rather than a policy.
     pub fn apply(&self, output: &mut SavedOutput) {
-        if let Some(points) = self.points {
-            output.save_policy = points;
-        }
-        if let Some(streaming) = self.streaming {
-            output.streaming = streaming;
+        if let Some(save) = self.save {
+            output.save = save;
         }
     }
 
@@ -351,18 +343,12 @@ impl CaptureGroup {
     /// it does not impose.
     #[must_use]
     pub fn policy_summary(&self) -> String {
-        let mut parts = Vec::new();
-        if let Some(points) = self.points {
-            parts.push(points.label().to_owned());
+        match self.save {
+            Some(true) => "every point",
+            Some(false) => "on demand",
+            None => "per output",
         }
-        if let Some(streaming) = self.streaming {
-            parts.push(streaming.label().to_owned());
-        }
-        if parts.is_empty() {
-            "per output".to_owned()
-        } else {
-            parts.join(" · ")
-        }
+        .to_owned()
     }
 
     /// Rebind this group onto a cloned plan's output identities.
@@ -383,8 +369,7 @@ impl CaptureGroup {
                 .iter()
                 .filter_map(|member| output_map.get(member).copied())
                 .collect(),
-            points: self.points,
-            streaming: self.streaming,
+            save: self.save,
         }
     }
 }
@@ -573,8 +558,6 @@ mod tests {
             name,
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::SelectedAndFinalPoints,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("test output is valid")
     }

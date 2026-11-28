@@ -15,7 +15,7 @@ use rspice_app_state::product::SimulationPlanId;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::state::{
     CaptureGroup, CaptureGroupRule, DesignVariable, DesignVariableQuantity, InstancePath,
-    SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, SpecEntry,
+    SavedOutput, SavedOutputCompatibility, SpecEntry,
 };
 
 /// One setup page, rendered with its controls announced so a test can press
@@ -288,8 +288,6 @@ fn seed_output(state: &mut AppState, name: &str, expression: &str) {
         name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("valid saved output");
     state
@@ -450,7 +448,7 @@ fn seed_capture_group(state: &mut AppState, name: &str, holding: bool) {
     group.rules.push(CaptureGroupRule::for_scope(
         InstancePath::parse("/").expect("scope"),
     ));
-    group.points = Some(SavedOutputPolicy::EveryAcceptedPoint);
+    group.save = Some(true);
     let group_id = state
         .model
         .workspace

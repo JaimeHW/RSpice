@@ -102,11 +102,6 @@ fn prepare_output<W: OutputWaveform>(
 ) -> Result<ResolvedOutput<W>, String> {
     let mut output = resolve_output(contract, analysis, source, family, bindings)?;
     for waveform in output.waveforms_mut() {
-        if contract.policy() == SavedOutputPolicy::SelectedAndFinalPoints
-            && let Some(grid) = contract.selection_grid()
-        {
-            *waveform = resample_selected_and_final(waveform, grid)?;
-        }
         if let Some(existing) = destinations
             .get(&waveform.as_ref().name)
             .map(|index| &analysis.waveforms[*index])
@@ -247,18 +242,11 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
                 },
                 None,
             )
-        } else if contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState
-            || (contract.policy() == SavedOutputPolicy::FailureDiagnosticsOnly && analysis.success)
-        {
+        } else if !contract.save() {
             let scalar = (contract.kind() == SavedOutputKind::DerivedExpression)
                 .then(|| resolve_output(contract, analysis, &source, family.as_ref(), bound))
                 .and_then(|output| output.ok()?.scalar());
-            let status = if contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState {
-                SavedOutputMaterializationStatus::Deferred
-            } else {
-                SavedOutputMaterializationStatus::SuppressedOnSuccess
-            };
-            (status, scalar)
+            (SavedOutputMaterializationStatus::Deferred, scalar)
         } else {
             match prepare_output(
                 contract,
@@ -366,9 +354,7 @@ pub fn retain_plan_saved_outputs<W: OutputWaveform>(
                 | rspice_results::analysis_payload::AnalysisResultPayload::Qpxf { .. }
                 | rspice_results::analysis_payload::AnalysisResultPayload::Qpnoise { .. }
         )
-    ) && contracts
-        .iter()
-        .any(|contract| contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState)
+    ) && contracts.iter().any(|contract| !contract.save())
     {
         // Source curves remain available for deferred evaluation, but are not
         // authored plot outputs in an explicit-only plan.
@@ -396,11 +382,7 @@ pub fn materialize_live_saved_outputs<W: OutputWaveform>(
 ) -> Vec<W> {
     let mut live = contracts
         .iter()
-        .filter(|contract| {
-            contract.streaming() == SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
-                && contract.display_intent()
-                    == rspice_results::saved_output::SavedOutputDisplayIntent::Plot
-        })
+        .filter(|contract| contract.streams_live())
         .peekable();
     if live.peek().is_none() {
         return Vec::new();

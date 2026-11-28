@@ -8,14 +8,6 @@ pub(super) fn saved_output_dialog(
     cx: &mut Cx<'_, SimulateFeature>,
     mut draft: SavedOutputDraft,
 ) {
-    // The kind is read from the expression; the field shows what it reads.
-    let read = crate::state::SavedOutputKind::of_expression(&draft.expression);
-    if let Some(index) = crate::state::SavedOutputKind::ALL
-        .iter()
-        .position(|kind| *kind == read)
-    {
-        draft.kind = index;
-    }
     draft.validation_error = validate_saved_output_draft(cx, &draft).err();
     let enabled = draft.validation_error.is_none();
     let candidate = saved_output_from_draft(&draft).ok();
@@ -51,7 +43,8 @@ pub(super) fn saved_output_dialog(
     );
     let choice = Dialog::new("Add saved output or derived expression", "Add output")
     .description(
-        "Add an output with the analyses it applies to, the points it keeps, and how it streams.",
+        "Add an output with the analyses it applies to, whether it plots, and whether every point \
+         is saved.",
     )
     .size(DialogSize::SimulationWorkflow)
     .flush_body()
@@ -60,19 +53,6 @@ pub(super) fn saved_output_dialog(
     .primary_on_enter(false)
     .show(ctx, |ui| {
         workflow_split(ui, |ui| {
-            workflow_select_field(
-                ui,
-                "saved-output-kind",
-                "Output kind",
-                &mut draft.kind,
-                &[
-                    "Raw voltage / current",
-                    "Derived expression",
-                    "Device operating-point quantity",
-                    "Noise contributor",
-                    "RF port quantity",
-                ],
-            );
             workflow_text_field(ui, "Name", &mut draft.name, true);
             workflow_multiline_field(ui, "Source or expression", &mut draft.expression);
             workflow_field_label(ui, "Analyses");
@@ -91,26 +71,9 @@ pub(super) fn saved_output_dialog(
                 draft.compatible_analyses = scope;
             }
         }, |ui| {
-            workflow_section_heading(ui, "Save and streaming");
-            workflow_select_field(
-                ui,
-                "saved-output-save-policy",
-                "Save policy",
-                &mut draft.save_policy,
-                &[
-                    "Every accepted point",
-                    "Selected + final points",
-                    "On demand from retained state",
-                    "Failure diagnostics only",
-                ],
-            );
-            workflow_select_field(
-                ui,
-                "saved-output-streaming",
-                "Streaming",
-                &mut draft.streaming,
-                &["Live plot · adaptive display decimation", "Store only"],
-            );
+            workflow_section_heading(ui, "Plot and save");
+            workflow_switch(ui, "Plot", &mut draft.plot);
+            workflow_switch(ui, "Save every point", &mut draft.save);
             ui.add_space(8.0);
             property_row(ui, "Inferred unit", inferred_unit);
             property_row_wrapped(ui, "Estimated increment", &storage_increment);
@@ -125,23 +88,18 @@ pub(super) fn saved_output_dialog(
 pub(super) fn saved_output_from_draft(
     draft: &SavedOutputDraft,
 ) -> Result<crate::state::SavedOutput, String> {
-    use crate::state::{SavedOutput, SavedOutputPolicy, SavedOutputStreaming};
-    let compatible_analyses = draft.compatible_analyses.clone();
-    let save_policy = SavedOutputPolicy::ALL
-        .get(draft.save_policy)
-        .copied()
-        .ok_or_else(|| "Save policy selection is invalid.".to_owned())?;
-    let streaming = SavedOutputStreaming::ALL
-        .get(draft.streaming)
-        .copied()
-        .ok_or_else(|| "Streaming selection is invalid.".to_owned())?;
-    SavedOutput::new(
+    use crate::state::{SavedOutput, SavedOutputDisplayIntent};
+    Ok(SavedOutput::new(
         draft.name.clone(),
         draft.expression.clone(),
-        compatible_analyses,
-        save_policy,
-        streaming,
-    )
+        draft.compatible_analyses.clone(),
+    )?
+    .with_display_intent(if draft.plot {
+        SavedOutputDisplayIntent::Plot
+    } else {
+        SavedOutputDisplayIntent::DataBrowserOnly
+    })
+    .with_save(draft.save))
 }
 
 pub(super) fn validate_saved_output_draft(

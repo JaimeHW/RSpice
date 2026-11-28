@@ -1,9 +1,7 @@
 //! Authored-deck execution followed by saved-output materialization and persistence.
 
 pub use crate::simulation::controller::test_execution::saved_outputs::run;
-use crate::state::{
-    SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
-};
+use crate::state::{SavedOutput, SavedOutputCompatibility};
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::config::FrequencySweep;
 
@@ -12,8 +10,6 @@ pub fn output(name: &str, expression: &str) -> SavedOutput {
         name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap()
 }

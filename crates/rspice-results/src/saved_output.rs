@@ -100,69 +100,6 @@ impl SavedOutputKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SavedOutputPolicy {
-    EveryAcceptedPoint,
-    SelectedAndFinalPoints,
-    OnDemandFromRetainedState,
-    FailureDiagnosticsOnly,
-}
-
-impl SavedOutputPolicy {
-    /// The byte this value encodes as in result digests and run snapshots.
-    pub const fn digest_tag(self) -> u8 {
-        match self {
-            Self::EveryAcceptedPoint => 0,
-            Self::SelectedAndFinalPoints => 1,
-            Self::OnDemandFromRetainedState => 2,
-            Self::FailureDiagnosticsOnly => 3,
-        }
-    }
-
-    pub const ALL: [Self; 4] = [
-        Self::EveryAcceptedPoint,
-        Self::SelectedAndFinalPoints,
-        Self::OnDemandFromRetainedState,
-        Self::FailureDiagnosticsOnly,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::EveryAcceptedPoint => "Every accepted point",
-            Self::SelectedAndFinalPoints => "Selected + final points",
-            Self::OnDemandFromRetainedState => "On demand from retained state",
-            Self::FailureDiagnosticsOnly => "Failure diagnostics only",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SavedOutputStreaming {
-    LivePlotAdaptiveDisplayDecimation,
-    StoreOnly,
-}
-
-impl SavedOutputStreaming {
-    /// The byte this value encodes as in result digests and run snapshots.
-    pub const fn digest_tag(self) -> u8 {
-        match self {
-            Self::LivePlotAdaptiveDisplayDecimation => 0,
-            Self::StoreOnly => 1,
-        }
-    }
-
-    pub const ALL: [Self; 2] = [Self::LivePlotAdaptiveDisplayDecimation, Self::StoreOnly];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::LivePlotAdaptiveDisplayDecimation => "Live plot · adaptive display decimation",
-            Self::StoreOnly => "Store only",
-        }
-    }
-}
-
 /// Interpretation of complex source signals in an authored expression.
 /// Missing fields preserve historical magnitude arithmetic. New expressions
 /// opt into rectangular arithmetic; reopening a recipe never changes it.
@@ -213,9 +150,6 @@ pub enum SavedOutputMaterializationStatus {
     /// The exact recipe is retained and can be evaluated against the source
     /// data in this same immutable analysis result.
     Deferred,
-    /// A failure-only contract was intentionally inactive on a successful
-    /// analysis.
-    SuppressedOnSuccess,
     /// The contract applied, but its required source evidence was absent.
     Unavailable { reason: String },
 }
@@ -291,8 +225,9 @@ pub struct SavedOutputReceipt {
     #[serde(default, skip_serializing_if = "ComplexExpressionPolicy::is_legacy")]
     pub complex_policy: ComplexExpressionPolicy,
     pub output_kind: SavedOutputKind,
-    pub save_policy: SavedOutputPolicy,
-    pub streaming: SavedOutputStreaming,
+    /// Stored at every point the analysis keeps, or left as a recipe the
+    /// run's retained data evaluates on demand.
+    pub save: bool,
     #[serde(default)]
     pub display_intent: SavedOutputDisplayIntent,
     /// Absent only for historical receipts whose physical bindings are unknown.

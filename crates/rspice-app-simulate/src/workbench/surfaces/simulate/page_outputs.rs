@@ -12,7 +12,7 @@ use crate::state::command_catalog::CommandKey;
 use crate::state::workspace::SimulationPlanPayload;
 use crate::state::{
     CaptureGroup, CaptureGroupMembership, ComplexExpressionPolicy, SavedOutput,
-    SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, UNGROUPED_NAME,
+    SavedOutputCompatibility, UNGROUPED_NAME,
 };
 use crate::ui::widgets::{Button, mono_input, select, select_with_details};
 use crate::workbench::app::{PlanRemovalConsequence, PlanRemovalTarget, PlanRemovalTone};
@@ -33,9 +33,11 @@ use super::page_kit::{
 };
 use super::workflows::{commit_plan_change, unique_copy_name};
 
-const REGISTRY_COLUMNS: [f32; 9] = [0.14, 0.09, 0.17, 0.11, 0.12, 0.06, 0.12, 0.08, 0.11];
+const REGISTRY_COLUMNS: [f32; 9] = [0.14, 0.09, 0.23, 0.11, 0.12, 0.06, 0.06, 0.08, 0.11];
 /// The registry column holding each output's Plot switch.
 const PLOT_COLUMN: usize = 5;
+/// The registry column holding each output's Save switch.
+const SAVE_COLUMN: usize = 6;
 
 /// What one registry row states beyond the output's own fields.
 ///
@@ -429,7 +431,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                     output.source_expression.as_str(),
                     group.as_str(),
                     consumers.as_str(),
-                    output.save_policy.label(),
+                    output.status_label(),
                     status.as_str(),
                 ],
             );
@@ -463,6 +465,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
         .map(|output| (output.id, output.name.clone()));
     let mut pick = None;
     let mut plot = None;
+    let mut saved = None;
     let mut remove = false;
     let mut duplicate = false;
     card_with_head(
@@ -502,7 +505,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                     "Capture group",
                     "Consumers",
                     "Plot",
-                    "Save policy",
+                    "Save",
                     "Est. size",
                     "Status",
                 ],
@@ -545,7 +548,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                         (row.group.as_str(), Tone::Neutral),
                         (row.consumers.as_str(), Tone::Neutral),
                         ("", Tone::Neutral),
-                        (output.save_policy.label(), Tone::Neutral),
+                        ("", Tone::Neutral),
                         (row.size.as_str(), row.size_tone),
                         (row.status.as_str(), row.status_tone),
                     ],
@@ -570,6 +573,21 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                         .changed()
                     {
                         plot = Some((output.id, output.name.clone(), on));
+                    }
+                }
+                if let Some(cell) = column_rects(response.rect, &REGISTRY_COLUMNS).get(SAVE_COLUMN)
+                {
+                    let mut cell = cell_ui(ui, cell.shrink2(egui::vec2(CARD_PAD_X * 0.8, 0.0)));
+                    let mut on = output.save;
+                    if switch_cell(&mut cell, &format!("Save {}", output.name), &mut on)
+                        .on_hover_text(if on {
+                            "Stored at every point the analysis keeps"
+                        } else {
+                            "Kept as a recipe and evaluated on demand from the run's data"
+                        })
+                        .changed()
+                    {
+                        saved = Some((output.id, output.name.clone(), on));
                     }
                 }
             }
@@ -663,6 +681,14 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
         {
             cx.state.selected_saved_output = None;
         }
+    }
+    if let Some((output_id, name, on)) = saved {
+        let detail = if on {
+            format!("Saved output {name} is stored at every point.")
+        } else {
+            format!("Saved output {name} is evaluated on demand.")
+        };
+        replace_output(cx, output_id, &detail, move |output| output.save = on);
     }
     if let Some((output_id, name, on)) = plot {
         let (intent, detail) = if on {
@@ -949,7 +975,7 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                 card_note(
                     ui,
                     "Select a row above to see the complete contract: which analyses it applies \
-                     to, how it is stored, and whether it is streamed while the solve runs.",
+                     to, whether it plots and whether every point is saved.",
                 );
             },
         );
@@ -957,14 +983,6 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
     };
     let title = format!("Selected output · {}", output.name);
     let analyses = AnalysesSelect::of(cx.model, &output.compatible_analyses);
-    let policies: Vec<String> = SavedOutputPolicy::ALL
-        .iter()
-        .map(|policy| policy.label().to_owned())
-        .collect();
-    let streamings: Vec<String> = SavedOutputStreaming::ALL
-        .iter()
-        .map(|streaming| streaming.label().to_owned())
-        .collect();
     // Which group this output ends up in, and whether it got there by being
     // named or by matching a rule. The two read differently on purpose: an
     // engineer needs to know whether moving a rule would move this output.
@@ -1071,33 +1089,33 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                             edit.set(Some(OutputEdit::Scope(scope)));
                         }
                     }),
-                    Some(("Save policy", &mut |ui: &mut Ui, width: f32| {
-                        if let Some(index) = select(
-                            ui,
-                            "simulation.outputs.policy",
-                            "Save policy",
-                            output.save_policy.label(),
-                            &policies,
-                            width,
-                        ) {
-                            edit.set(Some(OutputEdit::Policy(SavedOutputPolicy::ALL[index])));
+                    Some(("Save", &mut |ui: &mut Ui, _width: f32| {
+                        let mut save = output.save;
+                        if switch_cell(ui, &format!("Save {}", output.name), &mut save)
+                            .on_hover_text(if save {
+                                "Stored at every point the analysis keeps"
+                            } else {
+                                "Kept as a recipe and evaluated on demand from the run's data"
+                            })
+                            .changed()
+                        {
+                            edit.set(Some(OutputEdit::Save(save)));
                         }
                     })),
                 );
                 field_pair(
                     ui,
-                    ("Streaming", &mut |ui: &mut Ui, width: f32| {
-                        if let Some(index) = select(
-                            ui,
-                            "simulation.outputs.streaming",
-                            "Streaming",
-                            output.streaming.label(),
-                            &streamings,
-                            width,
-                        ) {
-                            edit.set(Some(OutputEdit::Streaming(
-                                SavedOutputStreaming::ALL[index],
-                            )));
+                    ("Plot", &mut |ui: &mut Ui, _width: f32| {
+                        let mut plot = output.display_intent == SavedOutputDisplayIntent::Plot;
+                        if switch_cell(ui, &format!("Plot {}", output.name), &mut plot)
+                            .on_hover_text(if plot {
+                                "Plotted when a run ends, and drawn while it runs"
+                            } else {
+                                "Kept for the data browser, not plotted"
+                            })
+                            .changed()
+                        {
+                            edit.set(Some(OutputEdit::Plot(plot)));
                         }
                     }),
                     Some(("Capture group", &mut |ui: &mut Ui, width: f32| {
@@ -1371,13 +1389,6 @@ pub fn materialized_traces(
                         .to_owned(),
                 );
             }
-            crate::state::SavedOutputMaterializationStatus::SuppressedOnSuccess => {
-                refusal.get_or_insert(
-                    "This failure-only contract was inactive on a successful analysis, so no \
-                     trace was stored."
-                        .to_owned(),
-                );
-            }
             crate::state::SavedOutputMaterializationStatus::Unavailable { reason } => {
                 refusal.get_or_insert(format!("This output was not materialized: {reason}"));
             }
@@ -1540,8 +1551,8 @@ const CAPTURE_BY_RULE: &str = "By rule";
 enum OutputEdit {
     ComplexPolicy(ComplexExpressionPolicy),
     Scope(SavedOutputCompatibility),
-    Policy(SavedOutputPolicy),
-    Streaming(SavedOutputStreaming),
+    Save(bool),
+    Plot(bool),
 }
 
 impl OutputEdit {
@@ -1549,8 +1560,14 @@ impl OutputEdit {
         match self {
             Self::ComplexPolicy(policy) => target.complex_policy = policy,
             Self::Scope(scope) => target.compatible_analyses = scope,
-            Self::Policy(policy) => target.save_policy = policy,
-            Self::Streaming(streaming) => target.streaming = streaming,
+            Self::Save(save) => target.save = save,
+            Self::Plot(plot) => {
+                target.display_intent = if plot {
+                    SavedOutputDisplayIntent::Plot
+                } else {
+                    SavedOutputDisplayIntent::DataBrowserOnly
+                };
+            }
         }
     }
 
@@ -1563,14 +1580,12 @@ impl OutputEdit {
                 "Scoped saved output {name} to {}.",
                 AnalysesSelect::of(model, scope).current
             ),
-            Self::Policy(policy) => format!(
-                "Set saved output {name} to capture {}.",
-                policy.label().to_lowercase()
-            ),
-            Self::Streaming(streaming) => format!(
-                "Set saved output {name} to {}.",
-                streaming.label().to_lowercase()
-            ),
+            Self::Save(true) => format!("Saved output {name} is stored at every point."),
+            Self::Save(false) => format!("Saved output {name} is evaluated on demand."),
+            Self::Plot(true) => format!("Saved output {name} is plotted."),
+            Self::Plot(false) => {
+                format!("Saved output {name} is kept for the data browser, not plotted.")
+            }
         }
     }
 }

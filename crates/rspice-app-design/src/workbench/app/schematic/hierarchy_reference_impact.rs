@@ -339,7 +339,6 @@ mod tests {
     use super::*;
     use crate::product::{AnalysisInstanceId, ObjectRevision};
     use crate::simulation::plan::{AnalysisDraft, AnalysisInstance};
-    use crate::state::{SavedOutputPolicy, SavedOutputStreaming};
 
     #[test]
     fn semantic_token_matching_does_not_use_substrings() {
@@ -393,14 +392,8 @@ mod tests {
             instances,
         )
         .expect("valid two-analysis plan");
-        let output = SavedOutput::new(
-            "I(R1)",
-            "V(out)",
-            SavedOutputCompatibility::only(first_id),
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
-        )
-        .expect("valid saved output");
+        let output = SavedOutput::new("I(R1)", "V(out)", SavedOutputCompatibility::only(first_id))
+            .expect("valid saved output");
         let target = |source_instance_id| RegressionTargetSelector {
             source_domain: AnalysisResultSourceDomain::SimulationPlan,
             source_instance_id,

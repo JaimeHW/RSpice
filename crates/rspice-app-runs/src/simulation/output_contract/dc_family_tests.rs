@@ -158,19 +158,14 @@ fn ascending_and_single_secondary_point_dc_families_keep_their_output_members() 
 }
 
 #[test]
-fn dc_family_save_policies_keep_requested_members_and_hide_internal_sources() {
+fn dc_family_save_keeps_requested_members_and_hides_internal_sources() {
     for selection in [
         OutputSelectionMode::ExplicitOnly,
         OutputSelectionMode::SaveAll,
     ] {
-        for policy in [
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputPolicy::SelectedAndFinalPoints,
-            SavedOutputPolicy::OnDemandFromRetainedState,
-            SavedOutputPolicy::FailureDiagnosticsOnly,
-        ] {
+        for save in [true, false] {
             let mut output = output("Chosen", "V(out)");
-            output.save_policy = policy;
+            output.save = save;
             output.display_intent = crate::state::SavedOutputDisplayIntent::DataBrowserOnly;
             let run = run_with_selection(spec(true, false), &[output], selection);
             run.validate_provenance().unwrap();
@@ -178,30 +173,18 @@ fn dc_family_save_policies_keep_requested_members_and_hide_internal_sources() {
             assert!(analysis.success);
             assert!(
                 analysis.waveforms.iter().all(|waveform| !waveform.visible),
-                "{selection:?} {policy:?} exposed internal or data-browser-only curves"
+                "{selection:?} save {save} exposed internal or data-browser-only curves"
             );
             let status = &analysis.saved_output_receipts[0].status;
-            match policy {
-                SavedOutputPolicy::OnDemandFromRetainedState => {
-                    assert_eq!(status, &SavedOutputMaterializationStatus::Deferred);
-                    assert!(!analysis.waveforms.is_empty());
+            if save {
+                assert_eq!(status.materialized_waveforms().count(), 3);
+                assert!(status.materialized_waveforms().all(|(_, count)| count == 3));
+                if selection == OutputSelectionMode::ExplicitOnly {
+                    assert_eq!(analysis.waveforms.len(), 3);
                 }
-                SavedOutputPolicy::FailureDiagnosticsOnly => {
-                    assert_eq!(
-                        status,
-                        &SavedOutputMaterializationStatus::SuppressedOnSuccess
-                    );
-                    if selection == OutputSelectionMode::ExplicitOnly {
-                        assert!(analysis.waveforms.is_empty());
-                    }
-                }
-                _ => {
-                    assert_eq!(status.materialized_waveforms().count(), 3);
-                    assert!(status.materialized_waveforms().all(|(_, count)| count == 3));
-                    if selection == OutputSelectionMode::ExplicitOnly {
-                        assert_eq!(analysis.waveforms.len(), 3);
-                    }
-                }
+            } else {
+                assert_eq!(status, &SavedOutputMaterializationStatus::Deferred);
+                assert!(!analysis.waveforms.is_empty());
             }
         }
     }
@@ -211,7 +194,7 @@ fn dc_family_save_policies_keep_requested_members_and_hide_internal_sources() {
 fn dc_family_materialization_is_atomic_when_the_last_member_collides() {
     for spec in [spec(true, false), spec(false, true)] {
         let mut output = output("Chosen", "V(out)");
-        output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+        output.save = false;
         let run = run(spec, &[output]);
         let mut analysis = run.analyses[0].clone();
         let Some(AnalysisResultPayload::DcSweep { evidence }) = &analysis.result_payload else {
@@ -266,7 +249,7 @@ fn dc_family_materialization_is_atomic_when_the_last_member_collides() {
 fn deferred_dc_family_shares_each_exact_source() {
     for spec in [spec(true, false), spec(false, true)] {
         let mut output = output("Chosen", "V(out)");
-        output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+        output.save = false;
         let run = run(spec, &[output]);
         let mut analysis = run.analyses[0].clone();
         let Some(AnalysisResultPayload::DcSweep { evidence }) = &analysis.result_payload else {

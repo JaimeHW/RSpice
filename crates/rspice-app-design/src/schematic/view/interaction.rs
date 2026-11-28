@@ -9,8 +9,7 @@ use egui::{Response, Ui};
 
 use crate::state::{
     ComponentType, OccurrenceProbeSpelling, Point, SavedOutput, SavedOutputCompatibility,
-    SavedOutputKind, SavedOutputOrigin, SavedOutputPolicy, SavedOutputStreaming,
-    SchematicNetHighlighting, SchematicProbe, Tool, ViewType,
+    SavedOutputKind, SavedOutputOrigin, SchematicNetHighlighting, SchematicProbe, Tool, ViewType,
 };
 use crate::workbench::app_state::Model;
 use rspice_design::connectivity::summary::{DesignNet, projection_nets};
@@ -1409,12 +1408,6 @@ fn ensure_plan_probe_output(
         output_name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        // A schematic probe is the ordinary design-to-results path. It must
-        // compile into a storage-bounded request for every default analysis.
-        // Transient preparation maps this policy onto the configured output
-        // grid and retains the exact final point.
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
     )?
     .with_origin(origin);
     let preflight =

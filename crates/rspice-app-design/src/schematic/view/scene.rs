@@ -491,10 +491,7 @@ fn probe_visual_statuses(state: &CanvasFacts<'_>) -> ProbeMaterializationStatuse
                 );
                 ProbeVisualStatus::Unavailable
             }
-            crate::state::SavedOutputMaterializationStatus::Deferred
-            | crate::state::SavedOutputMaterializationStatus::SuppressedOnSuccess => {
-                ProbeVisualStatus::Pending
-            }
+            crate::state::SavedOutputMaterializationStatus::Deferred => ProbeVisualStatus::Pending,
         };
         statuses.by_output_id.insert(receipt.output_id, status);
         statuses.by_expression.insert(

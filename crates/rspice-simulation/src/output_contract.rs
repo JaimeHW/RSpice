@@ -2,8 +2,7 @@
 
 use crate::execution_identity::analysis_kind_tag;
 use rspice_results::saved_output::{
-    SavedOutputKind, SavedOutputMaterializationStatus, SavedOutputPolicy, SavedOutputReceipt,
-    SavedOutputStreaming,
+    SavedOutputDisplayIntent, SavedOutputKind, SavedOutputMaterializationStatus, SavedOutputReceipt,
 };
 use rspice_simulation_contract::analysis_run_type::AnalysisRunType;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
@@ -25,15 +24,6 @@ pub use preflight::{
     preflight_saved_output, retained_engine_source_upper_bound_bytes,
 };
 
-const MAX_SELECTED_POINT_COUNT: usize = 10_000_000;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TransientSelectionGrid {
-    pub start: f64,
-    pub step: f64,
-    pub stop: f64,
-}
-
 /// One output contract resolved for exactly one prepared analysis task.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedSavedOutput {
@@ -44,10 +34,8 @@ pub struct PreparedSavedOutput {
     name: String,
     source_expression: String,
     complex_policy: rspice_results::saved_output::ComplexExpressionPolicy,
-    policy: SavedOutputPolicy,
-    streaming: SavedOutputStreaming,
-    display_intent: rspice_results::saved_output::SavedOutputDisplayIntent,
-    selection_grid: Option<TransientSelectionGrid>,
+    save: bool,
+    display_intent: SavedOutputDisplayIntent,
     candidates: Option<Arc<bindings::Candidates>>,
     digest: ContentDigest,
 }
@@ -119,32 +107,7 @@ impl PreparedSavedOutput {
         }
         validate_static_contract_semantics(output, spec)?;
 
-        let selection_grid = match (output.save_policy, spec) {
-            (
-                SavedOutputPolicy::SelectedAndFinalPoints,
-                AnalysisSpec::Transient {
-                    stop_time,
-                    step_time,
-                    start_time,
-                    ..
-                }
-                | AnalysisSpec::TransientNoise {
-                    stop_time,
-                    step_time,
-                    start_time,
-                    ..
-                },
-            ) => Some(TransientSelectionGrid {
-                start: *start_time,
-                step: *step_time,
-                stop: *stop_time,
-            }),
-            _ => None,
-        };
-        if let Some(grid) = selection_grid {
-            validate_selection_grid(grid)?;
-        }
-        let digest = output_contract_digest(output, analysis_id, spec, selection_grid);
+        let digest = output_contract_digest(output, analysis_id, spec);
         Ok(Some(Self {
             output_id: output.id,
             output_revision: output.revision,
@@ -153,10 +116,8 @@ impl PreparedSavedOutput {
             name: output.name.clone(),
             source_expression: output.source_expression.clone(),
             complex_policy: output.complex_policy_in_effect(),
-            policy: output.save_policy,
-            streaming: output.streaming,
+            save: output.save,
             display_intent: output.display_intent,
-            selection_grid,
             candidates: None,
             digest,
         }))
@@ -184,8 +145,7 @@ impl PreparedSavedOutput {
             source_expression: self.source_expression.clone(),
             complex_policy: self.complex_policy,
             compatible_analyses: SavedOutputCompatibility::AllCompatibleAnalyses,
-            save_policy: self.policy,
-            streaming: self.streaming,
+            save: self.save,
         };
         Self::prepare(&output, analysis_id, spec)?.ok_or_else(|| {
             format!(
@@ -219,16 +179,14 @@ impl PreparedSavedOutput {
         &self.source_expression
     }
 
-    pub const fn policy(&self) -> SavedOutputPolicy {
-        self.policy
+    /// Stored at every point, or left as a recipe evaluated on demand.
+    pub const fn save(&self) -> bool {
+        self.save
     }
 
-    pub const fn streaming(&self) -> SavedOutputStreaming {
-        self.streaming
-    }
-
-    pub const fn selection_grid(&self) -> Option<TransientSelectionGrid> {
-        self.selection_grid
+    /// Drawn while the solve runs: an output that is plotted and stored.
+    pub fn streams_live(&self) -> bool {
+        self.save && self.display_intent == SavedOutputDisplayIntent::Plot
     }
 
     pub const fn digest(&self) -> ContentDigest {
@@ -239,7 +197,7 @@ impl PreparedSavedOutput {
         self.complex_policy
     }
 
-    pub const fn display_intent(&self) -> rspice_results::saved_output::SavedOutputDisplayIntent {
+    pub const fn display_intent(&self) -> SavedOutputDisplayIntent {
         self.display_intent
     }
 
@@ -256,10 +214,8 @@ impl PreparedSavedOutput {
             name: receipt.name.clone(),
             source_expression: receipt.source_expression.clone(),
             complex_policy: receipt.complex_policy,
-            policy: receipt.save_policy,
-            streaming: receipt.streaming,
+            save: receipt.save,
             display_intent: receipt.display_intent,
-            selection_grid: None,
             candidates: None,
             digest: receipt.contract_digest,
         })
@@ -279,8 +235,7 @@ impl PreparedSavedOutput {
             source_expression: self.source_expression.clone(),
             complex_policy: self.complex_policy,
             output_kind: self.kind,
-            save_policy: self.policy,
-            streaming: self.streaming,
+            save: self.save,
             display_intent: self.display_intent,
             source_bindings,
             scalar: None,
@@ -445,30 +400,10 @@ pub fn probe_identity(name: &str) -> (bool, &str) {
     (false, name)
 }
 
-pub fn validate_selection_grid(grid: TransientSelectionGrid) -> Result<(), String> {
-    if !grid.start.is_finite()
-        || !grid.step.is_finite()
-        || !grid.stop.is_finite()
-        || grid.start < 0.0
-        || grid.step <= 0.0
-        || grid.stop < grid.start
-    {
-        return Err("selected-point transient grid is invalid".to_owned());
-    }
-    let count = ((grid.stop - grid.start) / grid.step).floor() + 2.0;
-    if !count.is_finite() || count > MAX_SELECTED_POINT_COUNT as f64 {
-        return Err(format!(
-            "selected-point grid exceeds the {MAX_SELECTED_POINT_COUNT}-sample safety limit"
-        ));
-    }
-    Ok(())
-}
-
 fn output_contract_digest(
     output: &SavedOutput,
     analysis_id: AnalysisInstanceId,
     spec: &AnalysisSpec,
-    grid: Option<TransientSelectionGrid>,
 ) -> ContentDigest {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(output.id.as_uuid().as_bytes());
@@ -478,20 +413,11 @@ fn output_contract_digest(
     bytes.push(output.kind().digest_tag());
     append_string(&mut bytes, &output.name);
     append_string(&mut bytes, &output.source_expression);
-    bytes.push(output.save_policy.digest_tag());
-    bytes.push(output.streaming.digest_tag());
+    bytes.push(u8::from(output.save));
     bytes.push(match output.display_intent {
-        rspice_results::saved_output::SavedOutputDisplayIntent::Plot => 0,
-        rspice_results::saved_output::SavedOutputDisplayIntent::DataBrowserOnly => 1,
+        SavedOutputDisplayIntent::Plot => 0,
+        SavedOutputDisplayIntent::DataBrowserOnly => 1,
     });
-    if let Some(grid) = grid {
-        bytes.push(1);
-        bytes.extend_from_slice(&grid.start.to_bits().to_be_bytes());
-        bytes.extend_from_slice(&grid.step.to_bits().to_be_bytes());
-        bytes.extend_from_slice(&grid.stop.to_bits().to_be_bytes());
-    } else {
-        bytes.push(0);
-    }
     // Historical contracts retain their exact digest. The new domain binds
     // rectangular evaluation without reinterpreting an old receipt.
     let domain = if output.complex_policy_in_effect().is_legacy() {

@@ -80,11 +80,9 @@ fn save_all_plots_the_roots_output_ports_with_stable_ids() {
     );
     assert!(
         first.iter().all(|output| {
-            output.save_policy == SavedOutputPolicy::EveryAcceptedPoint
-                && output.display_intent == SavedOutputDisplayIntent::Plot
-                && output.streaming == SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
+            output.save && output.display_intent == SavedOutputDisplayIntent::Plot
         }),
-        "each keeps every point, plots, and streams while the run goes"
+        "each keeps every point and plots, so it streams while the run goes"
     );
 }
 
@@ -246,8 +244,6 @@ fn probe_owned_output_is_effective_only_while_enabled_marker_references_it() {
         "V(out)",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
     )
     .expect("probe output")
     .with_origin(SavedOutputOrigin::SchematicProbe);
@@ -406,8 +402,6 @@ fn a_name_the_design_lacks_is_said_and_one_it_holds_is_not() {
             "probe",
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("a valid output");
         unknown_signal(&output, &occurrences, "ota2s")

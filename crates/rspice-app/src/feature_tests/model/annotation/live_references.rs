@@ -15,8 +15,6 @@ fn add_output(
         "New reference",
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     let id = output.id;
@@ -633,8 +631,6 @@ fn new_saved_outputs_follow_both_directions_of_a_past_component_rename() {
         "Added after rename",
         "I(/X1/V9)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     let output_id = output.id;
@@ -663,8 +659,6 @@ fn new_saved_outputs_follow_both_directions_of_a_past_component_rename() {
         "Added after undo",
         "I(/X2/V42)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     let second_id = second.id;

@@ -10,8 +10,8 @@ use crate::simulation::controller::test_host::RunTestHost;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
 use crate::state::{
     ComponentType, OutputSelectionMode, Point, SavedOutput, SavedOutputCompatibility,
-    SavedOutputMaterializationStatus, SavedOutputPolicy, SavedOutputStreaming, SimulationRun,
-    SpecEntry, SpecPointScope, SpecificationDefinition,
+    SavedOutputMaterializationStatus, SimulationRun, SpecEntry, SpecPointScope,
+    SpecificationDefinition,
 };
 use rspice_results::run::SimulationRunLifecycle;
 use rspice_results::specification::SpecificationComparison;
@@ -88,30 +88,25 @@ fn divider_returned_through_gnd_labels() -> RunTestHost {
     state
 }
 
-/// A raw probe, kept on the transient's own grid.
+/// A raw probe, stored at every point.
 fn probe(name: &str, expression: &str) -> SavedOutput {
-    output(name, expression, SavedOutputPolicy::SelectedAndFinalPoints)
+    output(name, expression, true)
 }
 
 /// A derived expression, evaluated on demand from the retained sources the
 /// run bound it to.
 fn derived(name: &str, expression: &str) -> SavedOutput {
-    output(
-        name,
-        expression,
-        SavedOutputPolicy::OnDemandFromRetainedState,
-    )
+    output(name, expression, false)
 }
 
-fn output(name: &str, expression: &str, policy: SavedOutputPolicy) -> SavedOutput {
+fn output(name: &str, expression: &str, save: bool) -> SavedOutput {
     SavedOutput::new(
         name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        policy,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap()
+    .with_save(save)
 }
 
 /// A specification that defines its own `.MEAS` card and bounds it.

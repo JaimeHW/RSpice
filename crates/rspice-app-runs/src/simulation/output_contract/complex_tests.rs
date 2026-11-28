@@ -10,35 +10,6 @@ const PHASORS: &str =
     "Opposing phasors\nV1 a 0 DC 0 AC 1 0\nV2 b 0 DC 0 AC 1 180\nR1 a 0 1k\nR2 b 0 1k\n.end\n";
 
 #[test]
-fn complex_selected_samples_project_magnitude_after_rectangular_interpolation() {
-    let source = RetainedTrace::new("difference", vec![0.0, 1.0], vec![1.0; 2], "#fff")
-        .with_complex_components("V(out)", vec![1.0, -1.0], vec![0.0; 2]);
-    let selected = resample_selected_and_final(
-        &source,
-        TransientSelectionGrid {
-            start: 0.0,
-            step: 0.5,
-            stop: 1.0,
-        },
-    )
-    .unwrap();
-    assert_eq!(selected.x.read_whole().unwrap().as_ref(), &[0.0, 0.5, 1.0]);
-    assert_eq!(selected.y.read_whole().unwrap().as_ref(), &[1.0, 0.0, 1.0]);
-    assert_eq!(
-        selected
-            .data
-            .complex
-            .unwrap()
-            .real
-            .read_whole()
-            .unwrap()
-            .as_ref(),
-        &[1.0, 0.0, -1.0]
-    );
-    assert_eq!(source.y.read_whole().unwrap().as_ref(), &[1.0, 1.0]);
-}
-
-#[test]
 fn complex_derived_storage_estimate_waits_for_the_evaluated_shape() {
     let output = output("Complex output", "complex(V(a),V(b))");
     let report = preflight_saved_output(&output, [(AnalysisInstanceId::new(), &ac())]);
@@ -51,7 +22,7 @@ fn history(policy: ComplexExpressionPolicy, deferred: bool) -> ProjectSimulation
     let mut output = output("Difference", "V(a)-V(b)");
     output.complex_policy = policy;
     if deferred {
-        output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+        output.save = false;
     }
     let run = execute(PHASORS, ac(), &[output]);
     assert!(

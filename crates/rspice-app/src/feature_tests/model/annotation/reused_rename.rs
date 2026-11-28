@@ -522,8 +522,6 @@ fn reused_master_property_edits_and_bound_outputs_survive_native_reopen() {
                 format!("Later reference {step}"),
                 format!("I(/X1/{name})"),
                 SavedOutputCompatibility::AllCompatibleAnalyses,
-                SavedOutputPolicy::EveryAcceptedPoint,
-                SavedOutputStreaming::StoreOnly,
             )
             .unwrap();
             late_outputs.push(output.id);

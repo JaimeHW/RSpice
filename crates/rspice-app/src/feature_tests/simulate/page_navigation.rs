@@ -73,8 +73,6 @@ fn saved_output() -> SavedOutput {
         "V(out)",
         "V(out)",
         rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-        rspice_app_state::state::SavedOutputPolicy::EveryAcceptedPoint,
-        rspice_app_state::state::SavedOutputStreaming::StoreOnly,
     )
     .expect("a valid saved output")
 }
@@ -389,8 +387,7 @@ fn a_saved_output_trace_is_resolved_from_the_receipt_not_the_waveform_names() {
             source_expression: output.source_expression.clone(),
             complex_policy: output.complex_policy_in_effect(),
             output_kind: output.kind(),
-            save_policy: output.save_policy,
-            streaming: output.streaming,
+            save: output.save,
             display_intent: output.display_intent,
             scalar: None,
             status: SavedOutputMaterializationStatus::Deferred,
@@ -498,8 +495,7 @@ fn a_saved_output_dc_family_reveals_all_members_without_changing_retained_data()
         source_expression: output.source_expression.clone(),
         complex_policy: output.complex_policy_in_effect(),
         output_kind: output.kind(),
-        save_policy: output.save_policy,
-        streaming: output.streaming,
+        save: output.save,
         display_intent: output.display_intent,
         scalar: None,
         status: SavedOutputMaterializationStatus::MaterializedDcFamily { members },

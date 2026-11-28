@@ -1,7 +1,7 @@
 use rspice_app::{
     AnalysisInstanceId, DesignVariable, DesignVariableQuantity, DesignVariableRange,
-    ProjectWorkspace, SavedOutput, SavedOutputCompatibility, SavedOutputPolicy,
-    SavedOutputStreaming, SimulationPlanId, SimulationPlanPayload, SimulationPlanPayloadRecord,
+    ProjectWorkspace, SavedOutput, SavedOutputCompatibility, SimulationPlanId,
+    SimulationPlanPayload, SimulationPlanPayloadRecord,
 };
 use rspice_simulation::netlist_gen::design_variable_parameter_lines;
 
@@ -25,14 +25,7 @@ fn raw_output(
     expression: &str,
     compatible_analyses: SavedOutputCompatibility,
 ) -> SavedOutput {
-    SavedOutput::new(
-        name,
-        expression,
-        compatible_analyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
-    )
-    .unwrap()
+    SavedOutput::new(name, expression, compatible_analyses).unwrap()
 }
 
 #[test]

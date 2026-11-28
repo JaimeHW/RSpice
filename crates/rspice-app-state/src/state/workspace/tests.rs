@@ -81,14 +81,7 @@ fn raw_output(
     expression: &str,
     compatibility: SavedOutputCompatibility,
 ) -> SavedOutput {
-    SavedOutput::new(
-        name,
-        expression,
-        compatibility,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
-    )
-    .expect("fixture output is valid")
+    SavedOutput::new(name, expression, compatibility).expect("fixture output is valid")
 }
 
 fn scalar_spec(measurement: &str, minimum: f64) -> SpecEntry {
@@ -524,8 +517,6 @@ fn an_output_is_the_kind_its_expression_reads() {
         "gain",
         "V(out) /",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     );
     assert!(
         unreadable.is_err(),
@@ -535,10 +526,9 @@ fn an_output_is_the_kind_its_expression_reads() {
         "gain",
         "V(out) / V(in)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::OnDemandFromRetainedState,
-        SavedOutputStreaming::StoreOnly,
     )
-    .expect("calculator expression is valid");
+    .expect("calculator expression is valid")
+    .with_save(false);
     assert_eq!(
         derived.kind(),
         crate::state::SavedOutputKind::DerivedExpression
@@ -2141,8 +2131,6 @@ fn legacy_saved_output_migrates_to_plan_owned_plot_intent() {
         "V(out)",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("saved output");
     let expected_id = output.id;

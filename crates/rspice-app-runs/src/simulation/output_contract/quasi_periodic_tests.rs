@@ -91,7 +91,7 @@ fn quasi_periodic_saved_outputs_select_physical_qpss_and_qpac_sources_without_lo
         let id = AnalysisInstanceId::new();
         let raw = output("Saved output", "V(out)");
         let mut derived = output("Deferred magnitude", "mag(V(out))");
-        derived.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+        derived.save = false;
         let contracts = [prepared(&raw, &spec, id), prepared(&derived, &spec, id)];
         for mode in [
             OutputSelectionMode::SaveAll,
@@ -158,7 +158,7 @@ fn quasi_periodic_saved_outputs_bind_qpxf_quoted_transfers_and_delay_after_reloa
         .find(|w| w.unit.as_deref() == Some("s"))
         .unwrap();
     let mut deferred = output("Saved delay", &format!("{:?}", delay.name));
-    deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    deferred.save = false;
     let contracts = [
         prepared(&selected, &spec, id),
         prepared(&deferred, &spec, id),
@@ -202,7 +202,7 @@ fn quasi_periodic_saved_outputs_bind_qpxf_quoted_transfers_and_delay_after_reloa
     // A saved expression cannot impersonate a new source, even after a reload.
     let forged = output("V(absent)", "1");
     let mut absent = output("Missing", &spelled("V(absent)", true));
-    absent.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    absent.save = false;
     let mut retained = original.clone();
     apply_saved_output_policy(
         &mut retained,
@@ -239,7 +239,7 @@ fn qpnoise_result_saved_output_selection_and_deferred_reload_keep_complete_noise
         .unwrap();
     let selected = output("Selected noise", &format!("{:?}", spectrum.name));
     let mut deferred = output("Deferred mechanism", &format!("{:?}", contributor.name));
-    deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    deferred.save = false;
     let id = AnalysisInstanceId::new();
     let contracts = [
         prepared(&selected, &spec, id),

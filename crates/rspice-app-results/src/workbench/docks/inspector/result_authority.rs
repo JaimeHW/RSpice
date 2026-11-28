@@ -210,10 +210,6 @@ fn saved_output_status(status: &SavedOutputMaterializationStatus) -> (String, Op
                     .to_owned(),
             ),
         ),
-        SavedOutputMaterializationStatus::SuppressedOnSuccess => (
-            "Suppressed".to_owned(),
-            Some("A failure-only output, inactive because the analysis succeeded.".to_owned()),
-        ),
         SavedOutputMaterializationStatus::Unavailable { reason } => {
             ("Unavailable".to_owned(), Some(reason.clone()))
         }

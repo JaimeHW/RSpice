@@ -562,9 +562,9 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("rename analysis", 4),
     ("run points", 12),
     ("design variable", 8),
-    ("saved output", 8),
+    ("saved output", 7),
     ("clone plan", 8),
-    ("capture group", 6),
+    ("capture group", 5),
     ("design variable import", 12),
 ];
 
@@ -655,7 +655,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// task and storage per task fields, and so did the Invalid-value policy
 /// select and the toolbar's Validate and preview, since the run set is
 /// checked as it is edited (337).
-const PRESSED_FLOOR: usize = 337;
+///
+/// The saved output dialog's kind, save policy and streaming selects became
+/// its Plot and Save switches, and the capture group's points and streaming
+/// one Save select (335).
+const PRESSED_FLOOR: usize = 335;
 
 /// Controls that are wired to nothing.
 ///

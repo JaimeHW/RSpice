@@ -109,7 +109,7 @@ fn hb_device_current_saved_terminal_probes_preserve_hierarchy_phase_and_receipts
     let mut outputs: Vec<SavedOutput> =
         serde_json::from_str(&serde_json::to_string(&outputs).unwrap()).unwrap();
     let mut deferred = output("Deferred gate", "@/X1/M1[ig]");
-    deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    deferred.save = false;
     outputs.push(deferred);
     assert!(rspice_vocabulary::raw_probe::validate_raw_probe("@M1[gm]").is_err());
     assert!(rspice_vocabulary::raw_probe::validate_raw_probe("@M1[ig]garbage").is_err());
@@ -548,7 +548,7 @@ fn ground_and_spaced_probes_evaluate_after_project_reload() {
         let is_ac = matches!(spec, AnalysisSpec::Ac { .. });
         let mut output = output("Deferred ground", " V ( 0, pos ) ");
         assert_eq!(output.inferred_unit(), "volts");
-        output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+        output.save = false;
         let run = execute(spec, &[output]);
         run.validate_provenance().unwrap();
         let mut state = crate::state::SimulationState::default();

@@ -320,7 +320,7 @@ fn scoped_deferred_probes_resolve_after_project_reload() {
         let nested = matches!(spec, AnalysisSpec::DcSweep { .. });
         let outputs = ["V(/X1/mid,bias)", "I(X1:Vprobe)"].map(|expr| {
             let mut output = output(expr, expr);
-            output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+            output.save = false;
             output
         });
         let run = execute(HIERARCHY, spec, &outputs);
@@ -429,7 +429,7 @@ fn deferred_op_outputs_use_physical_tables_after_renaming_and_project_reload() {
             ] {
                 let alias = output(alias, &spelled(source, derived));
                 let mut deferred = output("Deferred physical signal", &spelled(query, derived));
-                deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+                deferred.save = false;
                 let run = run(deck, AnalysisSpec::dc_op(), &[alias, deferred], selection);
                 run.validate_provenance().unwrap();
                 check_value(&run, 0, if source.starts_with('I') { -0.004 } else { 4.0 });

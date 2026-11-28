@@ -18,9 +18,8 @@ pub use crate::output_policy::OutputSelectionMode;
 
 use rspice_results::saved_output::parse_probe_target;
 pub use rspice_results::saved_output::{
-    ComplexExpressionPolicy, SavedOutputDisplayIntent, SavedOutputKind, SavedOutputPolicy,
-    SavedOutputStreaming, device_current_probe, raw_probe_unit, saved_output_references,
-    validate_raw_probe,
+    ComplexExpressionPolicy, SavedOutputDisplayIntent, SavedOutputKind, device_current_probe,
+    raw_probe_unit, saved_output_references, validate_raw_probe,
 };
 
 /// Authored authority for a saved output. Probe-owned rows remain in the plan
@@ -89,8 +88,14 @@ pub struct SavedOutput {
     #[serde(default, skip_serializing_if = "ComplexExpressionPolicy::is_legacy")]
     pub complex_policy: ComplexExpressionPolicy,
     pub compatible_analyses: SavedOutputCompatibility,
-    pub save_policy: SavedOutputPolicy,
-    pub streaming: SavedOutputStreaming,
+    /// Stored at every point the analysis keeps, or, unticked, left as a
+    /// recipe the run's retained data evaluates on demand.
+    #[serde(default = "saved_at_every_point")]
+    pub save: bool,
+}
+
+const fn saved_at_every_point() -> bool {
+    true
 }
 
 impl SavedOutput {
@@ -98,8 +103,6 @@ impl SavedOutput {
         name: impl Into<String>,
         source_expression: impl Into<String>,
         compatible_analyses: SavedOutputCompatibility,
-        save_policy: SavedOutputPolicy,
-        streaming: SavedOutputStreaming,
     ) -> Result<Self, String> {
         let output = Self {
             id: SavedOutputId::new(),
@@ -110,8 +113,7 @@ impl SavedOutput {
             source_expression: source_expression.into(),
             complex_policy: ComplexExpressionPolicy::Rectangular,
             compatible_analyses,
-            save_policy,
-            streaming,
+            save: true,
         };
         output.validate()?;
         Ok(output)
@@ -156,6 +158,13 @@ impl SavedOutput {
         self
     }
 
+    /// The output stored at every point, or left to be evaluated on demand.
+    #[must_use]
+    pub fn with_save(mut self, save: bool) -> Self {
+        self.save = save;
+        self
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         validate_bounded_text("name", &self.name, 256, false)?;
         validate_bounded_text(
@@ -185,11 +194,10 @@ impl SavedOutput {
     }
 
     pub const fn status_label(&self) -> &'static str {
-        match self.save_policy {
-            SavedOutputPolicy::EveryAcceptedPoint => "full capture",
-            SavedOutputPolicy::SelectedAndFinalPoints => "selected + final",
-            SavedOutputPolicy::OnDemandFromRetainedState => "retained-state derivation",
-            SavedOutputPolicy::FailureDiagnosticsOnly => "failure diagnostics",
+        if self.save {
+            "every point"
+        } else {
+            "on demand"
         }
     }
 
@@ -293,8 +301,6 @@ mod tests {
             "probe",
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
     }
 
@@ -379,9 +385,7 @@ mod tests {
             "id": "6f1c2a4e-3b7d-4c59-9e21-8a0f5d3b7c11",
             "name": "probe",
             "source_expression": "V(x1.n)",
-            "compatible_analyses": { "kind": "all_compatible_analyses" },
-            "save_policy": "every_accepted_point",
-            "streaming": "store_only"
+            "compatible_analyses": { "kind": "all_compatible_analyses" }
         }"#;
         let output: SavedOutput = serde_json::from_str(stored).expect("a stored output loads");
         assert_eq!(

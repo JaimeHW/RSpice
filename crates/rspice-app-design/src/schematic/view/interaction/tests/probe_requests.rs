@@ -369,14 +369,7 @@ fn unmaterialized_probe_creates_one_plan_owned_output_idempotently() {
         outputs[0].compatible_analyses,
         SavedOutputCompatibility::AllCompatibleAnalyses
     );
-    assert_eq!(
-        outputs[0].save_policy,
-        SavedOutputPolicy::SelectedAndFinalPoints
-    );
-    assert_eq!(
-        outputs[0].streaming,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
-    );
+    assert!(outputs[0].save, "a probe keeps every point");
 
     assert!(matches!(
         request_probe_signal(

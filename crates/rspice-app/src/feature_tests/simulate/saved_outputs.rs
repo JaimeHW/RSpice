@@ -9,40 +9,20 @@ use crate::feature_tests::engineer::Engineer;
 /// `20·log10(1/2)`: the gain of two equal resistors in series.
 const HALF_IN_DB: f64 = -6.020_599_913_279_624;
 
-/// An expression output runs under every save choice the Add output dialog
-/// offers, the first of them its default, and keeps what Results plots:
-/// `db(V(out)/V(in))` across a 1 kΩ/1 kΩ divider is 20·log10(1/2) at every
-/// point. An output kept on demand is evaluated from the run when Results asks
-/// for it; one kept only for a failed run is not written by a run that passed.
+/// An expression output runs saved and unsaved, saved being the Add output
+/// dialog's default, and keeps what Results plots: `db(V(out)/V(in))` across
+/// a 1 kΩ/1 kΩ divider is 20·log10(1/2) at every point. An output not saved
+/// is evaluated from the run when Results asks for it.
 #[test]
-fn an_expression_output_runs_under_every_save_choice() {
+fn an_expression_output_runs_saved_and_on_demand() {
     let mut engineer = Engineer::new_project("gain");
     let e = &mut engineer;
     divider(e);
-    add_expression(e, "gain_every", "db(V(out)/V(in))", None);
-    add_expression(
-        e,
-        "gain_selected",
-        "db(V(out)/V(in))",
-        Some("Selected + final points"),
-    );
-    add_expression(
-        e,
-        "gain_demand",
-        "db(V(out)/V(in))",
-        Some("On demand from retained state"),
-    );
-    add_expression(
-        e,
-        "gain_failure",
-        "db(V(out)/V(in))",
-        Some("Failure diagnostics only"),
-    );
+    add_expression(e, "gain_every", "db(V(out)/V(in))", true);
+    add_expression(e, "gain_demand", "db(V(out)/V(in))", false);
 
     let run = e.run();
-    for name in ["gain_every", "gain_selected"] {
-        assert_half(&run, name);
-    }
+    assert_half(&run, "gain_every");
 
     let (analysis, receipt) = receipt_of(&run, "gain_demand");
     assert_eq!(
@@ -70,12 +50,6 @@ fn an_expression_output_runs_under_every_save_choice() {
         .expect("the run is kept")
         .clone();
     assert_half(&kept, "gain_demand");
-
-    let (analysis, receipt) = receipt_of(&run, "gain_failure");
-    assert_eq!(
-        run.analyses[analysis].saved_output_receipts[receipt].status,
-        SavedOutputMaterializationStatus::SuppressedOnSuccess
-    );
 }
 
 /// A run on the plan's default save keeps every node voltage of a design
@@ -278,26 +252,24 @@ fn divider_resistors(e: &mut Engineer) {
     e.transient("1u", "10u");
 }
 
-/// Outputs & expressions > Add output…: a derived expression named `name`
-/// evaluating `expression`, under the save choice `policy` or the dialog's
-/// default, and Add output.
-fn add_expression(e: &mut Engineer, name: &str, expression: &str, policy: Option<&str>) {
-    add_output(e, "Derived expression", name, expression, policy);
+/// Outputs & expressions > Add output…: an expression named `name`
+/// evaluating `expression`, stored at every point or, unless `save`d,
+/// evaluated on demand, and Add output.
+fn add_expression(e: &mut Engineer, name: &str, expression: &str, save: bool) {
+    add_output(e, name, expression, save);
 }
 
-/// An output of `kind` added from Outputs' Add output dialog.
-fn add_output(e: &mut Engineer, kind: &str, name: &str, expression: &str, policy: Option<&str>) {
+/// An output added from Outputs' Add output dialog. Its kind is read from
+/// what `expression` says.
+fn add_output(e: &mut Engineer, name: &str, expression: &str, save: bool) {
     e.setup_page("Outputs & expressions");
     e.press("Add output\u{2026}", Role::Button);
-    e.press("Output kind", Role::ComboBox);
-    e.press(kind, Role::ListBoxOption);
     e.press("Name", Role::TextInput);
     e.type_text(name);
     e.press("Source or expression", Role::MultilineTextInput);
     e.type_text(expression);
-    if let Some(policy) = policy {
-        e.press("Save policy", Role::ComboBox);
-        e.press(policy, Role::ListBoxOption);
+    if !save {
+        e.press("Save every point", Role::CheckBox);
     }
     e.press("Add output", Role::Button);
     let model = &e.replay.app.state.model;
@@ -321,8 +293,8 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
     let mut engineer = Engineer::new_project("names");
     let e = &mut engineer;
     divider(e);
-    add_output(e, "Raw voltage / current", "typo", "V(outt)", None);
-    add_output(e, "Raw voltage / current", "vout", "V(out)", None);
+    add_output(e, "typo", "V(outt)", true);
+    add_output(e, "vout", "V(out)", true);
 
     let painted = e.painted();
     assert!(
@@ -381,7 +353,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
     let mut engineer = Engineer::new_project("checked");
     let e = &mut engineer;
     divider(e);
-    add_output(e, "Raw voltage / current", "vout", "V(out)", None);
+    add_output(e, "vout", "V(out)", true);
     e.setup_page("Outputs & expressions");
     forget_output_check();
     take_output_checks_built();
@@ -504,13 +476,8 @@ fn an_expression_undefined_at_a_point_keeps_a_gap_there_and_plots() {
     let mut engineer = Engineer::new_project("gap");
     let e = &mut engineer;
     sine_divider(e);
-    add_expression(e, "gain_db", "db(V(out)/V(in))", None);
-    add_expression(
-        e,
-        "gain_later",
-        "db(V(out)/V(in))",
-        Some("On demand from retained state"),
-    );
+    add_expression(e, "gain_db", "db(V(out)/V(in))", true);
+    add_expression(e, "gain_later", "db(V(out)/V(in))", false);
 
     let run = e.run();
     let (analysis, receipt) = receipt_of(&run, "gain_db");
@@ -624,7 +591,7 @@ fn a_phase_margin_written_before_the_run_has_a_value_at_every_point() {
     let mut engineer = Engineer::new_project("margin");
     let e = &mut engineer;
     one_pole_amplifier(e, &["200", "1000", "10000"]);
-    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", None);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
 
     let run = e.run();
     let mut loads = Vec::new();
@@ -748,7 +715,7 @@ fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
     let mut engineer = Engineer::new_project("margin limit");
     let e = &mut engineer;
     one_pole_amplifier(e, &["200", "1000", "10000"]);
-    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", None);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
     limit_output(e, "margin", "pm", "85");
     let model = &e.replay.app.state.model;
     let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
@@ -844,7 +811,7 @@ fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
     let e = &mut engineer;
     one_pole_amplifier(e, &["200", "1000", "10000"]);
     add_analysis(e, AnalysisKind::Transient);
-    add_expression(e, "bw", "bandwidth(V(out)/V(in))", None);
+    add_expression(e, "bw", "bandwidth(V(out)/V(in))", true);
     limit_output(e, "f3db", "bw", "10k");
 
     let run = e.run();

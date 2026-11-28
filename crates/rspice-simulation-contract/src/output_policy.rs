@@ -2,7 +2,7 @@
 
 /// Plan-level rule for choosing which simulation quantities enter retained
 /// result datasets. This is intentionally separate from each output's save
-/// policy: the mode chooses the set, while `SavedOutputPolicy` controls how an
+/// policy: the mode chooses the set, while each output's Save tick controls how an
 /// item in that set is sampled and stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

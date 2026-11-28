@@ -5,8 +5,8 @@ use rspice_app_state::state::{
     AnnotationObject, AnnotationPosition, ComponentType, ConfigurationBlackBoxPolicy,
     ConfigurationModelProfile, ConfigurationSetDefinition, LibraryCellInstance, Point,
     ProtectedReferencePolicy, RenumberOrder, RenumberRequest, RenumberScope, SavedOutput,
-    SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, SchematicObjectKey,
-    SchematicProbe, SchematicState, UnresolvedBindingPolicy,
+    SavedOutputCompatibility, SchematicObjectKey, SchematicProbe, SchematicState,
+    UnresolvedBindingPolicy,
 };
 use std::collections::BTreeMap;
 
@@ -110,8 +110,6 @@ fn pending_annotation() -> PendingAnnotation {
                 "Source current",
                 expression,
                 SavedOutputCompatibility::AllCompatibleAnalyses,
-                SavedOutputPolicy::EveryAcceptedPoint,
-                SavedOutputStreaming::StoreOnly,
             )
             .unwrap();
             let id = output.id;

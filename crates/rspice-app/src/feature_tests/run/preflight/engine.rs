@@ -185,10 +185,7 @@ pub(super) fn app_with_a_moded_device(
 /// device's conductance, 2 mS while `mode` reads low and 1 mS once the
 /// converter drives it high.
 pub(super) fn moded_device_on_a_ramp() -> RSpiceApp {
-    use rspice_app_state::state::{
-        ComponentType, SavedOutput, SavedOutputCompatibility, SavedOutputPolicy,
-        SavedOutputStreaming,
-    };
+    use rspice_app_state::state::{ComponentType, SavedOutput, SavedOutputCompatibility};
 
     let (mut app, _, _) = moded_device_with("", "drv", "");
     app.state
@@ -217,8 +214,6 @@ pub(super) fn moded_device_on_a_ramp() -> RSpiceApp {
         "drive current",
         "I(V1)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("a current output");
     app.state

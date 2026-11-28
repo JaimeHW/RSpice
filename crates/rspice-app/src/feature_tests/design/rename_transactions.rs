@@ -10,8 +10,7 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::state::{
     Component, ConfigurationBlackBoxPolicy, ConfigurationModelProfile, ConfigurationSetDefinition,
-    SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, SchematicProbe,
-    UnresolvedBindingPolicy,
+    SavedOutput, SavedOutputCompatibility, SchematicProbe, UnresolvedBindingPolicy,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
@@ -547,8 +546,6 @@ pub(crate) fn fixture() -> (RSpiceApp, Component, ConfigurationSetId, Simulation
         "current",
         "I(V1)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     let plan = app

@@ -1179,12 +1179,7 @@ impl SimulationController {
                     .periodic_state()
                     .ok()
                     .map(|state| state.operating_point().analysis().result.frequency);
-                let stream_transient_samples = self.streams_live()
-                    || (self.current_save_policy.live_streaming_enabled()
-                        && self.current_saved_output_contracts.iter().any(|contract| {
-                            contract.policy()
-                                == crate::state::SavedOutputPolicy::FailureDiagnosticsOnly
-                        }));
+                let stream_transient_samples = self.streams_live();
                 self.runner
                     .start_prepared(dispatch, stream_transient_samples)
                     .map_err(Box::new)
@@ -1662,10 +1657,10 @@ impl SimulationController {
     fn streams_live(&self) -> bool {
         self.current_save_policy.live_streaming_enabled()
             && (self.previews_every_column()
-                || self.current_saved_output_contracts.iter().any(|contract| {
-                    contract.streaming()
-                        == crate::state::SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
-                }))
+                || self
+                    .current_saved_output_contracts
+                    .iter()
+                    .any(PreparedSavedOutput::streams_live))
     }
 
     /// A manual deck's task, which no plan names outputs for: its result is every column the
@@ -1791,11 +1786,10 @@ impl SimulationController {
                 .filter(|contract| reads_one_column(contract))
                 .cloned()
                 .collect::<Vec<_>>();
-            let held_back = self.current_saved_output_contracts.iter().any(|contract| {
-                contract.streaming()
-                    == crate::state::SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
-                    && !reads_one_column(contract)
-            });
+            let held_back = self
+                .current_saved_output_contracts
+                .iter()
+                .any(|contract| contract.streams_live() && !reads_one_column(contract));
             (std::borrow::Cow::Owned(drawn), held_back)
         } else {
             (

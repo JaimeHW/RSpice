@@ -126,9 +126,7 @@ fn preset_intents_line_up_with_the_named_presets() {
 #[test]
 fn a_saved_output_can_be_removed_and_the_removal_is_validated() {
     use crate::product::SavedOutputId;
-    use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
-    };
+    use crate::state::{SavedOutput, SavedOutputCompatibility};
 
     let mut harness = SimulateTestHost::harness();
     let plan_id = harness
@@ -141,8 +139,6 @@ fn a_saved_output_can_be_removed_and_the_removal_is_validated() {
         "vout",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::ALL[0],
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("valid saved output");
     let output_id = output.id;
@@ -208,9 +204,7 @@ fn a_saved_output_can_be_removed_and_the_removal_is_validated() {
 #[test]
 fn a_duplicated_saved_output_inherits_everything_but_its_identity_and_name() {
     use crate::product::{ObjectRevision, SavedOutputId};
-    use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
-    };
+    use crate::state::{SavedOutput, SavedOutputCompatibility};
 
     let mut harness = SimulateTestHost::harness();
     let plan_id = plan_id(&harness.model);
@@ -220,8 +214,6 @@ fn a_duplicated_saved_output_inherits_everything_but_its_identity_and_name() {
         "vout",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::ALL[SavedOutputPolicy::ALL.len() - 1],
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
     )
     .expect("valid saved output");
     let output_id = output.id;
@@ -331,9 +323,7 @@ fn a_duplicate_name_skips_every_name_the_registry_already_holds() {
 /// revision.
 #[test]
 fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
-    use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
-    };
+    use crate::state::{SavedOutput, SavedOutputCompatibility};
 
     let mut harness = SimulateTestHost::harness();
     let plan_id = harness
@@ -346,8 +336,6 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
         "vout",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("valid saved output");
     let output_id = output.id;
@@ -360,8 +348,7 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
         .expect("the plan accepts a valid output");
 
     let mut replacement = output.clone();
-    replacement.save_policy = SavedOutputPolicy::FailureDiagnosticsOnly;
-    replacement.streaming = SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation;
+    replacement.save = false;
     let revision = harness
         .model
         .workspace
@@ -383,14 +370,7 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
         .find(|candidate| candidate.id == output_id)
         .expect("the output survives the edit")
         .clone();
-    assert_eq!(
-        stored.save_policy,
-        SavedOutputPolicy::FailureDiagnosticsOnly
-    );
-    assert_eq!(
-        stored.streaming,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
-    );
+    assert!(!stored.save, "the output is now evaluated on demand");
     assert_eq!(
         stored.name, "vout",
         "editing the capture policy must not rename the output"
@@ -414,8 +394,6 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
         "vin",
         "V(in)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("valid saved output");
     harness
@@ -456,9 +434,7 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
 /// have to be fixable without deleting and re-authoring the contract.
 #[test]
 fn a_saved_output_can_be_renamed_and_its_expression_rewritten() {
-    use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
-    };
+    use crate::state::{SavedOutput, SavedOutputCompatibility};
 
     let mut harness = SimulateTestHost::harness();
     let plan_id = plan_id(&harness.model);
@@ -466,8 +442,6 @@ fn a_saved_output_can_be_renamed_and_its_expression_rewritten() {
         "vout",
         "V(otu)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("valid saved output");
     let output_id = output.id;
@@ -501,10 +475,9 @@ fn a_saved_output_can_be_renamed_and_its_expression_rewritten() {
         .clone();
     assert_eq!(stored.name, "v_out");
     assert_eq!(stored.source_expression, "V(out)");
-    assert_eq!(
-        stored.save_policy,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        "correcting the expression must not disturb the capture policy"
+    assert!(
+        stored.save,
+        "correcting the expression must not disturb what the output saves"
     );
 }
 

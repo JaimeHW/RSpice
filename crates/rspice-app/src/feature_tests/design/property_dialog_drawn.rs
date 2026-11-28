@@ -86,8 +86,6 @@ fn add_current_output(state: &mut AppState) -> rspice_app_state::product::Simula
         "resistor current",
         "I(R1)",
         rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-        rspice_app_state::state::SavedOutputPolicy::EveryAcceptedPoint,
-        rspice_app_state::state::SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     state

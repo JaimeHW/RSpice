@@ -41,7 +41,7 @@ fn task_ground_and_formal_port_bindings_survive_reload_without_deck_history() {
                         &spelled(expression, derived),
                     );
                     if deferred {
-                        output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+                        output.save = false;
                     }
                     output
                 });
@@ -130,9 +130,9 @@ fn authored_transient_and_ac_labels_cannot_invent_deferred_physical_sources() {
                 ] {
                     let alias = output(label, &spelled("V(in)", derived));
                     let mut absent = output("Missing physical source", &spelled(query, derived));
-                    absent.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+                    absent.save = false;
                     let mut present = output("Valid physical source", &spelled("V(in)", derived));
-                    present.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+                    present.save = false;
                     let executed = run(deck, spec.clone(), &[alias, absent, present], mode);
                     for reload in [false, true] {
                         let persisted = stored(executed.clone());
@@ -184,7 +184,7 @@ fn authored_transient_and_ac_labels_cannot_invent_deferred_physical_sources() {
 #[test]
 fn saved_source_bindings_are_validated_and_authenticated() {
     let mut output = output("Deferred voltage", "V(in)");
-    output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    output.save = false;
     let persisted = stored(execute(HIERARCHY, tran(), &[output]));
     for replacement in [
         None,

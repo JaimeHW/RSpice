@@ -93,13 +93,6 @@ where
                 return Err("saved output belongs to a different analysis".to_owned());
             }
             for (name, count) in receipt.status.materialized_waveforms() {
-                if self.success && receipt.save_policy == SavedOutputPolicy::FailureDiagnosticsOnly
-                {
-                    return Err(
-                        "a failure-only saved output holds data from a successful analysis"
-                            .to_owned(),
-                    );
-                }
                 let waveform = waveforms.get(name).ok_or_else(|| {
                     format!("saved output names signal '{name}', which is missing")
                 })?;
@@ -160,20 +153,7 @@ where
                         }
                     }
                 }
-                SavedOutputMaterializationStatus::SuppressedOnSuccess if !self.success => {
-                    return Err(
-                        "saved-output receipt suppresses failure diagnostics on a failed analysis"
-                            .to_owned(),
-                    );
-                }
-                SavedOutputMaterializationStatus::SuppressedOnSuccess
-                    if receipt.save_policy != SavedOutputPolicy::FailureDiagnosticsOnly =>
-                {
-                    return Err("saved-output receipt uses success suppression for a non-diagnostic save policy".to_owned());
-                }
-                SavedOutputMaterializationStatus::Deferred
-                    if receipt.save_policy != SavedOutputPolicy::OnDemandFromRetainedState =>
-                {
+                SavedOutputMaterializationStatus::Deferred if receipt.save => {
                     return Err("saved output was left to compute later, but its save setting needs it computed during the run".to_owned());
                 }
                 SavedOutputMaterializationStatus::Unavailable { reason }
@@ -185,7 +165,6 @@ where
                 }
                 SavedOutputMaterializationStatus::Materialized { .. }
                 | SavedOutputMaterializationStatus::Deferred
-                | SavedOutputMaterializationStatus::SuppressedOnSuccess
                 | SavedOutputMaterializationStatus::Unavailable { .. } => {}
             }
         }

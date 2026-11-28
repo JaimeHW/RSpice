@@ -72,8 +72,6 @@ fn base_modes() -> [CornerBaseMode; 6] {
 
 fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> SimulationRun {
     use crate::preparation::QueuedAnalysis;
-    use rspice_results::saved_output::SavedOutputPolicy;
-    use rspice_results::saved_output::SavedOutputStreaming;
     use rspice_simulation_contract::analysis_spec::AnalysisSpec;
     use rspice_simulation_contract::saved_output::SavedOutput;
     use rspice_simulation_contract::saved_output::SavedOutputCompatibility;
@@ -97,8 +95,6 @@ fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> Simu
         "Chosen voltage",
         "V(B)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     crate::runner::pvt_point_evidence::run_declaration(

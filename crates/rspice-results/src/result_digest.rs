@@ -409,8 +409,7 @@ where
                 ComplexExpressionPolicy::Rectangular => 1,
             });
             writer.u8(receipt.output_kind.digest_tag());
-            writer.u8(receipt.save_policy.digest_tag());
-            writer.u8(receipt.streaming.digest_tag());
+            writer.bool(receipt.save);
             encode_saved_output_status(&mut writer, &receipt.status);
             writer.option(receipt.source_bindings.as_ref(), |writer, bindings| {
                 use crate::saved_output::{SavedOutputAxis, SavedOutputBoundSource};
@@ -2219,7 +2218,6 @@ fn encode_saved_output_status(
             writer.u64(*sample_count);
         }
         SavedOutputMaterializationStatus::Deferred => writer.u8(1),
-        SavedOutputMaterializationStatus::SuppressedOnSuccess => writer.u8(2),
         SavedOutputMaterializationStatus::Unavailable { reason } => {
             writer.u8(3);
             writer.string(reason);

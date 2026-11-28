@@ -374,9 +374,7 @@ fn an_accepted_variable_expression_clears_the_draft_it_committed() {
 /// one transaction and so share one outcome.
 #[test]
 fn a_refused_saved_output_edit_stays_on_the_fields_that_were_typed_into() {
-    use rspice_app_state::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
-    };
+    use rspice_app_state::state::{SavedOutput, SavedOutputCompatibility};
 
     let mut app = RSpiceApp::test_instance();
     let id = plan_id(&app.state.model);
@@ -385,8 +383,6 @@ fn a_refused_saved_output_edit_stays_on_the_fields_that_were_typed_into() {
             name,
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("a valid saved output");
         app.state

@@ -9,15 +9,14 @@ use rspice_app_runs::simulation::output_contract::fixtures::{ac, output};
 use rspice_app_runs::simulation::output_contract::materialize_live_saved_outputs;
 use rspice_app_state::product::AnalysisInstanceId;
 use rspice_app_state::state::{
-    AnalysisResult, ComplexExpressionPolicy, RetainedTrace, SavedOutputStreaming, SimulationRun,
+    AnalysisResult, ComplexExpressionPolicy, RetainedTrace, SimulationRun,
 };
 
 use crate::feature_tests::engineer::Engineer;
 
 #[test]
 fn complex_live_outputs_keep_aligned_components_and_full_precision_source_knots() {
-    let mut output = output("Complex preview", "complex(V(out),V(out))");
-    output.streaming = SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation;
+    let output = output("Complex preview", "complex(V(out),V(out))");
     let contract = PreparedSavedOutput::prepare(&output, AnalysisInstanceId::new(), &ac())
         .unwrap()
         .unwrap();
