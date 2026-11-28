@@ -407,7 +407,6 @@ pub fn apply_analysis_action(
                 Err(error) => record_failure(cx, "Configure PSS prerequisite", &error),
             }
         }
-        AnalysisAction::Validate => validate_analysis_instance(cx, id),
         AnalysisAction::Remove => remove_analysis_instance(cx, id),
         AnalysisAction::SetEnabled(enabled) => {
             let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
@@ -427,61 +426,6 @@ pub fn apply_analysis_action(
                 Err(error) => record_failure(cx, "Enable state", &error),
             }
         }
-    }
-}
-
-pub(super) fn validate_analysis_instance(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanceId) {
-    let envelope_sources = build_envelope_source_catalog(cx.model);
-    // What only a damaged file produces is stated plainly on the form and in
-    // full, identities included, in the log.
-    let mut damage = None;
-    let result = (|| {
-        let plan = cx.model.sim_setup.stable_analysis_plan()?;
-        if plan.instance(id).is_none() {
-            return Err("The analysis is no longer in this test.".to_owned());
-        }
-        let closure_ids = dependency_closure_ids(plan, id);
-        if let Some(issue) = plan.validation_issues().iter().find(|issue| {
-            closure_ids
-                .iter()
-                .any(|closure_id| issue_applies_to(issue, *closure_id))
-        }) {
-            if issue_is_damage(issue) {
-                damage = Some(issue.to_string());
-            }
-            return Err(format_plan_issue(plan, issue));
-        }
-        for closure_instance in plan
-            .instances()
-            .iter()
-            .filter(|candidate| closure_ids.contains(&candidate.id()))
-        {
-            if let Some(error) = analysis_validation_error(
-                cx.model,
-                closure_instance.draft(),
-                Some(&envelope_sources),
-            ) {
-                return Err(format!(
-                    "{}: {error}",
-                    analysis_title(plan, closure_instance.id())
-                ));
-            }
-        }
-        Ok(analysis_title(plan, id))
-    })();
-
-    if let Some(detail) = damage {
-        cx.model.record(
-            crate::diagnostics::LogSeverity::Warning,
-            crate::diagnostics::LogSource::Plan,
-            detail,
-        );
-    }
-    match result {
-        Ok(title) => cx
-            .model
-            .record_plan_receipt(format!("{title} is ready to run.")),
-        Err(error) => record_plan_refusal(cx, error),
     }
 }
 

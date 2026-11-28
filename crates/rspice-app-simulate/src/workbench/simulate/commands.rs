@@ -24,8 +24,8 @@ pub enum SimulateCommand {
     Stop,
     /// The run history.
     JobsManager,
-    /// Check the active plan's run before starting it.
-    Preflight,
+    /// Check the active test as Run would, without running it.
+    Check,
     /// The versioned simulation plan manager. The toolbar's plan chip, the
     /// palette and the shortcut map all reach the manager through this one
     /// command rather than constructing its draft themselves.
@@ -83,6 +83,12 @@ const RUN: &[ShortcutBinding] = &[
     primary(chord(Key::F5, false, false, false, "F5"), DESKTOP),
     alternate(chord(Key::Enter, true, false, false, "Ctrl+Enter"), HOST),
 ];
+// Run's key with Ctrl, as Run's browser chord with Alt: the check before a
+// run sits beside the run.
+const CHECK: &[ShortcutBinding] = &[
+    primary(chord(Key::F5, true, false, false, "Ctrl+F5"), DESKTOP),
+    alternate(chord(Key::Enter, true, true, false, "Ctrl+Alt+Enter"), HOST),
+];
 const STOP: &[ShortcutBinding] = &[
     primary(chord(Key::F5, false, false, true, "Shift+F5"), DESKTOP),
     alternate(
@@ -97,7 +103,7 @@ impl SimulateCommand {
         Self::Run,
         Self::Stop,
         Self::JobsManager,
-        Self::Preflight,
+        Self::Check,
         Self::ManagePlans,
         Self::AddAnalysis,
         Self::Options,
@@ -126,7 +132,7 @@ impl SimulateCommand {
             Self::Run => ids::RUN_SIMULATION,
             Self::Stop => ids::STOP_SIMULATION,
             Self::JobsManager => CommandKey::new("jobs-manager"),
-            Self::Preflight => CommandKey::new("check"),
+            Self::Check => CommandKey::new("check"),
             Self::ManagePlans => CommandKey::new("manage-simulation-plans"),
             Self::AddAnalysis => CommandKey::new("add-analysis"),
             Self::Options => CommandKey::new("solver"),
@@ -190,13 +196,14 @@ impl SimulateCommand {
                 ShortcutContext::Global,
                 NONE,
             ),
-            // No key of its own: Ctrl+E checks the cellview.
-            Self::Preflight => (
-                "Check and netlist",
+            // Wherever Run runs, as Run is: the chip that states what it
+            // found stands in every workspace's toolbar.
+            Self::Check => (
+                "Check",
                 "Simulate",
-                navigates,
-                ShortcutContext::SimulationWorkspace,
-                NONE,
+                navigates.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
+                ShortcutContext::RunnableProject,
+                CHECK,
             ),
             // Deliberately global, unlike the Simulate workspace's own
             // commands: the plan chip that owns this action lives in the

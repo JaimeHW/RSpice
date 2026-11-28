@@ -531,7 +531,7 @@ fn announced(node: &Node) -> String {
 /// The saved output and capture group dialogs each lost their stored precision
 /// picker, which changed nothing a run kept: one control apiece.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
-    ("Analyses/Transient", 49),
+    ("Analyses/Transient", 48),
     ("Analyses/Ac", 5),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
@@ -655,7 +655,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// task and storage per task fields, and so did the Invalid-value policy
 /// select and the toolbar's Validate and preview, since the run set is
 /// checked as it is edited (337).
-const PRESSED_FLOOR: usize = 337;
+const PRESSED_FLOOR: usize = 336;
 
 /// Controls that are wired to nothing.
 ///

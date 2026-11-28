@@ -1,5 +1,5 @@
 //! Run on a project whose simulation is its deck, from every workspace: the
-//! run control names the deck, Run and Check and netlist take the deck and
+//! run control names the deck, Run and Check take the deck and
 //! never check the schematic the project does not have, and a deck whose
 //! file is missing says so. A project with a design runs its plan.
 
@@ -112,7 +112,7 @@ fn run_away_from_the_netlist_workspace_opens_a_deck_the_launch_has_not_read() {
     );
 }
 
-/// Check and netlist from the Project workspace checks the deck as Run
+/// Check from the Project workspace checks the deck as Run
 /// would, and starts nothing.
 #[test]
 fn check_and_netlist_away_from_the_netlist_workspace_checks_the_deck() {
@@ -202,9 +202,7 @@ fn the_run_menu_reads_run_deck_and_offers_nothing_of_a_plan() {
         "the menu's first entry runs the deck: {entries:?}"
     );
     assert!(
-        entries
-            .iter()
-            .any(|label| label.starts_with("Check and netlist")),
+        entries.iter().any(|label| label.starts_with("Check")),
         "the deck is checked as Run would check it: {entries:?}"
     );
     for absent in ["Run active plan", "Global solver & convergence"] {

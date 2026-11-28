@@ -44,7 +44,7 @@ impl Feature for SimulateFeature {
         SimulateCommand::Run.key(),
         SimulateCommand::Stop.key(),
         ids::SHOW_PLOT,
-        SimulateCommand::Preflight.key(),
+        SimulateCommand::Check.key(),
         SimulateCommand::Options.key(),
         SimulateCommand::ManagePlans.key(),
         SimulateCommand::AddAnalysis.key(),
@@ -127,7 +127,7 @@ impl CommandSet for SimulateCommand {
                     "no simulation is running"
                 },
             ),
-            Self::Preflight => (
+            Self::Check => (
                 reads.runs.preflight.checking.is_none(),
                 "the engine is still building the decks of the last check",
             ),
@@ -188,7 +188,7 @@ impl CommandSet for SimulateCommand {
                 }
             }
             Self::JobsManager => open_jobs_manager(cx.wb),
-            Self::Preflight => {
+            Self::Check => {
                 if drafts::commit_open_drafts(cx).is_err() {
                     return;
                 }

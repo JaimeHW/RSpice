@@ -624,7 +624,7 @@ const SIMULATE_MENU: &[MenuEntry] = &[
     Separator,
     MenuEntry::submenu("Setup", SETUP_MENU).access('U'),
     Separator,
-    simulate(SimulateCommand::Preflight).access('C'),
+    simulate(SimulateCommand::Check).access('C'),
     MenuEntry::command_as(SimulateCommand::Run.key(), "Run").access('R'),
     MenuEntry::command_as(SimulateCommand::Stop.key(), "Stop").access('S'),
     code(SourceCommand::GenerateNetlist).access('G'),

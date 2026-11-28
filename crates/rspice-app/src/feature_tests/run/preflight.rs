@@ -137,7 +137,7 @@ fn run_command_remains_actionable_and_surfaces_preflight_blockers() {
         .model
         .log_buffer
         .entries()
-        .filter(|entry| entry.message.starts_with("Preflight blocked"))
+        .filter(|entry| entry.message.starts_with("Check found"))
         .last()
         .expect("a blocked pass states its outcome");
     assert_eq!(
@@ -149,8 +149,8 @@ fn run_command_remains_actionable_and_surfaces_preflight_blockers() {
         rspice_app_state::diagnostics::LogSeverity::Warning
     );
     assert!(
-        outcome.message.contains("design revision"),
-        "preflight must distinguish the input-design revision from the simulation-plan revision: {}",
+        outcome.message.contains("Nothing was run"),
+        "a refused Run press says that nothing ran: {}",
         outcome.message
     );
     assert_eq!(
@@ -184,10 +184,11 @@ fn run_command_remains_actionable_and_surfaces_preflight_blockers() {
 
 /// A clean pass with the Console collapsed used to show nothing anywhere: its
 /// outcome was a plan receipt, which no chrome draws and which the notice
-/// centre deliberately never lifts. Every pass now states its outcome as a
-/// session line the notice centre lifts, at the severity of the outcome.
+/// centre deliberately never lifts. A check that finds problems says how
+/// many, as a session line the notice centre lifts, and where they are; one
+/// that passes says nothing at all.
 #[test]
-fn a_pass_states_its_outcome_where_the_notice_centre_lifts_it() {
+fn a_check_says_what_it_found_and_nothing_when_it_passed() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     app.state.workbench.console_visible = false;
@@ -195,34 +196,57 @@ fn a_pass_states_its_outcome_where_the_notice_centre_lifts_it() {
     start(&mut app.state, &mut app.simulation_controller, false);
     app.settle_preflight();
 
+    assert!(
+        app.state
+            .runs
+            .preflight
+            .report
+            .as_ref()
+            .is_some_and(|report| !report.blockers.is_empty()),
+        "a project with nothing drawn has nothing to run"
+    );
     let outcome = app
         .state
         .model
         .log_buffer
         .entries()
-        .filter(|entry| entry.message.starts_with("Preflight"))
+        .filter(|entry| entry.message.starts_with("Check found"))
         .last()
-        .expect("every pass states its outcome");
+        .expect("a check that found problems says so");
     assert_eq!(
         outcome.source,
         rspice_app_state::diagnostics::LogSource::Studio
     );
-    let blocked = app
-        .state
-        .runs
-        .preflight
-        .report
-        .as_ref()
-        .is_some_and(|report| !report.blockers.is_empty());
     assert_eq!(
         outcome.severity,
-        if blocked {
-            rspice_app_state::diagnostics::LogSeverity::Warning
-        } else {
-            rspice_app_state::diagnostics::LogSeverity::Info
-        },
+        rspice_app_state::diagnostics::LogSeverity::Warning
+    );
+    assert!(
+        outcome.message.ends_with("see Problems."),
         "{}",
         outcome.message
+    );
+
+    let (mut app, _) = app_with_a_forced_capacitor_island(false);
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    assert!(
+        app.state
+            .runs
+            .preflight
+            .report
+            .as_ref()
+            .is_some_and(|report| report.blockers.is_empty()),
+        "{:?}",
+        app.state.runs.preflight.report
+    );
+    assert!(
+        !app.state
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message.starts_with("Check")),
+        "a check that passed says nothing"
     );
 }
 
@@ -1013,7 +1037,7 @@ fn stop_during_the_engine_pass_authorizes_and_queues_nothing() {
             .model
             .log_buffer
             .entries()
-            .any(|entry| entry.message.starts_with("Preflight cancelled")),
+            .any(|entry| entry.message.starts_with("Check stopped: you stopped it")),
         "the stop is stated"
     );
 }

@@ -127,7 +127,6 @@ pub enum AnalysisAction {
     },
     RepairDependencies,
     PrepareAutonomousPss,
-    Validate,
     Remove,
     SetEnabled(bool),
 }
@@ -192,7 +191,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     workspace_title_row(ui, |ui| plan_heading(ui, cx, surface_width));
                     let participation = participation::PlanParticipation::resolve(cx.model);
                     ordered_instance_stack(ui, cx, &participation);
-                    pages::dispatch_contract(ui, cx.model, cx.runs);
                     ui.add_space(STACKED_WORKSPACE_GAP);
                     analysis_editor(
                         ui,
@@ -292,7 +290,6 @@ fn split_analysis_route(
         .show(&mut stack, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ordered_instance_stack(ui, cx, &participation);
-            pages::dispatch_contract(ui, cx.model, cx.runs);
         });
 
     // The editor's height follows its width, so it withholds the scrollbar's

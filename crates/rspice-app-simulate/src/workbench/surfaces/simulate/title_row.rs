@@ -64,28 +64,16 @@ pub(super) fn plan_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, surfac
     };
     let mut manage_plans = false;
     let mut clone_plan = false;
-    let mut validate = false;
     let mut open_prior = false;
     let mut toggle_split = false;
-    // The standing every other setup route states, from the same owner. This
-    // route already offers the *action* — "Validate plan" is `SimulateCommand::Preflight`
-    // — and stated none of the standing, so the one page that lists what a run
-    // will dispatch was the one page that never said whether the report
-    // authorizing it still held.
-    let mut rerun_preflight = false;
     let configuration_choices = plan_configuration::ConfigurationChoices::of(cx.model);
     let picked_configuration;
-    let chip = pages::PreflightChip::resolve(cx.model, cx.runs);
-    let chip_reserve = chip.as_ref().map_or(0.0, |chip| chip.reserve(ui));
     let actions_width =
         title_action_group_width(ui, &open_prior_label, split_label, TITLE_ACTION_SPACING);
-    let heading_width = ui.available_width() - actions_width - chip_reserve - TITLE_ACTION_SPACING;
+    let heading_width = ui.available_width() - actions_width - TITLE_ACTION_SPACING;
     // The actions at their own widths, in one row, as the wide title row
     // and the row under a narrow centre's heading both draw them.
     let mut natural_actions = |ui: &mut Ui| {
-        if let Some(chip) = &chip {
-            rerun_preflight = chip.show(ui);
-        }
         open_prior = prior_run_button(ui, &open_prior_label, prior.is_some());
         toggle_split = split_button(ui, split_label, split_enabled, split_reason);
         manage_plans = Button::new("Plans")
@@ -94,12 +82,6 @@ pub(super) fn plan_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, surfac
             .clicked();
         clone_plan = Button::new("Clone plan")
             .icon(Icon::Copy)
-            .enabled(plan_available)
-            .show(ui)
-            .clicked();
-        validate = Button::new("Validate plan")
-            .icon(Icon::Check)
-            .accent()
             .enabled(plan_available)
             .show(ui)
             .clicked();
@@ -133,7 +115,7 @@ pub(super) fn plan_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, surfac
         // configuration's name.
         ui.add_space(CONFIGURATION_ROW_GAP);
         picked_configuration = plan_configuration::configuration_row(ui, &configuration_choices);
-    } else if desktop && actions_width + chip_reserve <= ui.available_width() {
+    } else if desktop && actions_width <= ui.available_width() {
         // A centre the docks narrowed keeps the actions in one row under the
         // heading, at their own widths: wrapped, the last of them dropped
         // to a line of its own under four of unequal widths.
@@ -152,10 +134,7 @@ pub(super) fn plan_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, surfac
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = TITLE_ACTION_SPACING;
-            let action_width = ((ui.available_width() - 12.0) / 3.0).max(1.0);
-            if let Some(chip) = &chip {
-                rerun_preflight = chip.show(ui);
-            }
+            let action_width = ((ui.available_width() - 6.0) / 2.0).max(1.0);
             open_prior = prior_run_button(ui, &open_prior_label, prior.is_some());
             toggle_split = split_button(ui, split_label, split_enabled, split_reason);
             manage_plans = Button::new("Plans")
@@ -166,14 +145,6 @@ pub(super) fn plan_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, surfac
                 .clicked();
             clone_plan = Button::new("Clone plan")
                 .icon(Icon::Copy)
-                .min_width(action_width)
-                .max_width(action_width)
-                .enabled(plan_available)
-                .show(ui)
-                .clicked();
-            validate = Button::new("Validate plan")
-                .icon(Icon::Check)
-                .accent()
                 .min_width(action_width)
                 .max_width(action_width)
                 .enabled(plan_available)
@@ -198,12 +169,6 @@ pub(super) fn plan_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, surfac
             ),
         ));
     }
-    // One dispatch for two controls, because they are one request: the chip is
-    // the standing and the offer to refresh it, and the accent action is the
-    // same refresh named as a step.
-    if validate || rerun_preflight {
-        cx.execute(SimulateCommand::Preflight.key());
-    }
     if open_prior && let Some(PriorPlanRun { index, .. }) = prior {
         // Selecting first is what carries the object: the command owns the
         // workspace half of the destination and nothing else.
@@ -216,7 +181,7 @@ pub(super) fn plan_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, surfac
     }
 }
 
-/// What the five title-row actions will take, asked before the heading beside
+/// What the four title-row actions will take, asked before the heading beside
 /// them is laid out.
 ///
 /// The heading grows into whatever the actions leave, so the row cannot be laid
@@ -236,10 +201,6 @@ fn title_action_group_width(
         Button::new("Plans").measured_width(ui),
         Button::new("Clone plan")
             .icon(Icon::Copy)
-            .measured_width(ui),
-        Button::new("Validate plan")
-            .icon(Icon::Check)
-            .accent()
             .measured_width(ui),
     ];
     widths.iter().sum::<f32>() + spacing * (widths.len() - 1) as f32

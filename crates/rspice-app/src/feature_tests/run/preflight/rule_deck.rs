@@ -250,7 +250,7 @@ fn a_run_press_after_the_rules_change_in_flight_restarts_the_pass() {
                 .model
                 .log_buffer
                 .entries()
-                .any(|entry| entry.message.starts_with("Preflight restarted")),
+                .any(|entry| entry.message.starts_with("Check started again")),
             "{edit}: the restart is stated"
         );
         assert!(

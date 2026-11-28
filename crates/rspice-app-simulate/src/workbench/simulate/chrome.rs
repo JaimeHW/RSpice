@@ -154,7 +154,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         preparing_deck,
         held_for_memory,
         primary,
-        preflight: entry(SimulateCommand::Preflight.key()),
+        check: entry(SimulateCommand::Check.key()),
         options: entry(SimulateCommand::Options.key()),
         unavailable_reason,
         deck,

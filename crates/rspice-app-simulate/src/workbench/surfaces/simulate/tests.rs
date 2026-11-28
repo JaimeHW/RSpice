@@ -423,11 +423,6 @@ fn a_dependent_with_no_carrier_says_what_it_needs_by_name() {
         selected.contextual_dependency_error.as_deref(),
         Some("Mixer gain (Periodic AC) needs a periodic steady state before it.")
     );
-    validate_analysis_instance(&mut harness.cx(), pac);
-    assert_eq!(
-        harness.model.analysis_lifecycle_status.message(),
-        "Mixer gain (Periodic AC) needs a periodic steady state before it."
-    );
 }
 
 #[test]
@@ -675,43 +670,6 @@ fn selected_dependency_closure_ignores_wrong_dangling_self_and_duplicate_edges()
     assert_eq!(
         dependency_closure_ids(&valid, fft),
         HashSet::from([fft, first_transient])
-    );
-}
-
-#[test]
-fn validating_a_dependent_checks_every_transitive_prerequisite_draft() {
-    let mut plan = crate::simulation::plan::SimulationPlan::empty();
-    let (op, _) = plan
-        .insert(AnalysisKind::OperatingPoint)
-        .expect("OP inserts");
-    let (pss, _) = plan.insert(AnalysisKind::Pss).expect("PSS inserts");
-    name_pss_tone(&mut plan, pss);
-    plan.bind_dependency(pss, AnalysisKind::OperatingPoint, op)
-        .expect("PSS binds OP");
-    let (pac, _) = plan.insert(AnalysisKind::Pac).expect("PAC inserts");
-    plan.bind_dependency(pac, AnalysisKind::Pss, pss)
-        .expect("PAC binds PSS");
-    plan.edit(pss, |draft| {
-        let AnalysisDraft::Pss(pss) = draft else {
-            panic!("expected PSS draft");
-        };
-        pss.fund_freq = "unfinished-expression(".to_owned();
-    })
-    .expect("invalid editable PSS draft is retained");
-
-    let mut harness = SimulateTestHost::harness();
-    harness.model.sim_setup.analysis_plan = Some(plan);
-    validate_analysis_instance(&mut harness.cx(), pac);
-
-    let message = harness.model.analysis_lifecycle_status.message();
-    assert!(
-        message.contains("Periodic steady state"),
-        "the refusal names the analysis it is about: {message}"
-    );
-    assert!(!message.contains(&pss.to_string()), "{message}");
-    assert!(
-        harness.model.analysis_lifecycle_status.is_refusal(),
-        "a rejected validation is a refusal, not a receipt"
     );
 }
 

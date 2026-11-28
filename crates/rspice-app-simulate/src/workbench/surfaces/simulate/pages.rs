@@ -7,24 +7,15 @@
 use egui::Ui;
 
 use crate::state::SimulationPage;
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::run_preflight::PreflightCurrency;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
-use crate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 
 use super::super::super::design_system::{heading, workspace_title_row};
 use super::page_kit::setup_page;
-
-/// Horizontal padding inside the preflight chip, and the gap it keeps from
-/// the page's own primary action.
-const CHIP_PADDING_X: f32 = 9.0;
-const CHIP_GAP: f32 = 8.0;
-const CHIP_HEIGHT: f32 = 22.0;
 
 /// Whether the surface reads the dispatcher's answers this frame on `page`:
 /// the Analyses route's heading states why the split stage will not open.
@@ -91,150 +82,36 @@ fn design_excitations(
     )
 }
 
-/// The page's title, its preflight standing, and its own primary action.
+/// The page's title and its own action.
 fn page_heading(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
-    let chip = PreflightChip::resolve(cx.model, cx.runs);
     ui.horizontal(|ui| {
         let available = ui.available_width();
         let action = primary_action(page);
         let action_width = if action.is_some() { 190.0 } else { 0.0 };
-        let chip_reserve = chip.as_ref().map_or(0.0, |chip| chip.reserve(ui));
         ui.allocate_ui_with_layout(
-            egui::vec2((available - action_width - chip_reserve).max(1.0), 0.0),
+            egui::vec2((available - action_width).max(1.0), 0.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                // Title only. The sentence that sat under it told the reader
-                // what the page is for in the words of whoever built it, which
-                // is a thing the controls under it already show.
                 heading(ui, page.title(), None);
             },
         );
-        if action.is_none() && chip.is_none() {
+        let Some((label, command)) = action else {
             return;
-        }
+        };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some((label, command)) = action
-                && Button::new(label).accent().show(ui).clicked()
-            {
+            if Button::new(label).accent().show(ui).clicked() {
                 command(cx);
-            }
-            if let Some(chip) = &chip {
-                ui.add_space(CHIP_GAP);
-                if chip.show(ui) {
-                    cx.execute(SimulateCommand::Preflight.key());
-                }
             }
         });
     });
 }
 
-/// The preflight standing one heading states, resolved once for that heading.
-///
-/// A heading reserves the chip's width before it lays the title out, and
-/// paints the chip after — two moments over one fact. Carrying it as a value
-/// keeps the reserve and the paint from disagreeing, which is exactly the
-/// shape of the bug that clipped this surface's accent action once already.
-///
-/// It is a value rather than three loose functions because the Analyses route
-/// paints its own heading and cannot go through [`page_heading`]: that route
-/// owns an ordered plan and a five-action title row, and until it was handed
-/// this it was the one setup route that never stated where preflight stood.
-/// Handing it the finished unit is what keeps the two headings saying the same
-/// thing in the same words — the text, the tone, the announcement and the
-/// rerun all stay here.
-pub(super) struct PreflightChip {
-    currency: PreflightCurrency,
-    text: String,
-}
-
-impl PreflightChip {
-    /// The chip this session owes the reader, or `None` when it owes none.
-    ///
-    /// A report that authorizes dispatch owes nothing: there is no problem to
-    /// state, and the route that needs the task count has it. The chip is for
-    /// the two standings that leave the reader something to do.
-    pub(super) fn resolve(model: &Model, runs: &RunsState) -> Option<Self> {
-        let currency = preflight_currency(model, runs);
-        currency.wants_rerun().then(|| Self {
-            currency,
-            text: chip_text(currency),
-        })
-    }
-
-    /// What painting it will take, including the gap it keeps from its
-    /// neighbour.
-    pub(super) fn reserve(&self, ui: &Ui) -> f32 {
-        chip_width(ui, &self.text) + mark_advance(self.currency) + CHIP_GAP
-    }
-
-    /// Paint it. Returns whether the reader asked for a rerun.
-    pub(super) fn show(&self, ui: &mut Ui) -> bool {
-        preflight_chip(ui, self.currency, &self.text)
-    }
-}
-
-/// The five rows of the frozen dispatch contract, under the ordered plan.
-///
-/// This is what the retained report *authorizes*: the exact design revision,
-/// the stable analysis identities, the PVT points, the task count and the
-/// target. It belongs with the plan because the plan is the thing it
-/// authorizes — it used to be a panel inside the preflight dialog, which
-/// meant the one statement of what a run will dispatch was readable only
-/// while a modal was up, and never while anyone was editing the plan.
-///
-/// Nothing is drawn without an authorized current report. A blocked or
-/// expired report has no contract to state, and fabricating one would be
-/// stating a dispatch nobody is authorized to make; the chip beside the
-/// heading already says which of the two it is.
-pub(super) fn dispatch_contract(ui: &mut Ui, model: &Model, runs: &RunsState) {
-    use crate::workbench::design_system::{property_card, property_row};
-
-    if !matches!(
-        preflight_currency(model, runs),
-        PreflightCurrency::Authorized { .. }
-    ) {
-        return;
-    }
-    let Some(prepared) = runs
-        .preflight
-        .report
-        .as_ref()
-        .and_then(|report| report.prepared.as_ref().map(|prepared| (report, prepared)))
-    else {
-        return;
-    };
-    let (report, prepared) = prepared;
-    ui.add_space(CONTRACT_GAP);
-    property_card(ui, "Authorized for dispatch", |ui| {
-        property_row(ui, "Revision", &report.project_revision.to_string());
-        property_row(
-            ui,
-            "Analysis identities",
-            &format!(
-                "{} stable instance{}",
-                prepared.analysis_ids.len(),
-                if prepared.analysis_ids.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                }
-            ),
-        );
-        property_row(ui, "PVT points", &prepared.pvt_point_count.to_string());
-        property_row(ui, "Tasks", &prepared.task_count.to_string());
-        property_row(ui, "Target", prepared.target);
-    });
-}
-
-/// The gap between the last plan row and the contract under it.
-const CONTRACT_GAP: f32 = 12.0;
-
-/// Where this session's preflight report stands, for the chip above.
+/// Where this session's check report stands.
 ///
 /// A session with no report short-circuits before the topology closure is
 /// walked: that walk traverses the configured hierarchy, and paying it on
-/// every frame of every setup route to learn "no preflight yet" would be the
-/// header charging the whole design for a fact the state already holds.
+/// every frame to learn "no check yet" would charge the whole design for a
+/// fact the state already holds.
 pub fn preflight_currency(model: &Model, runs: &RunsState) -> PreflightCurrency {
     if runs.preflight.report.is_none() {
         return PreflightCurrency::Absent;
@@ -247,130 +124,6 @@ pub fn preflight_currency(model: &Model, runs: &RunsState) -> PreflightCurrency 
         &topology_closure,
         model.active_plan_revision(),
     )
-}
-
-fn chip_text(currency: PreflightCurrency) -> String {
-    match currency.detail() {
-        Some(detail) => format!("Preflight {} · {detail}", currency.status()),
-        None => format!("Preflight {}", currency.status()),
-    }
-}
-
-/// Side of the chip's problem mark, and the advance from its left edge to the
-/// words after it: read from the kit's own row metrics.
-use crate::ui::widgets::{PROBLEM_MARK_ADVANCE as MARK_ADVANCE, PROBLEM_MARK_SIDE as MARK_SIDE};
-
-/// How much room a standing's mark takes before its words. Only a blocked
-/// report has one: an expired report is not a finding, it is a report that
-/// has to be run again.
-const fn mark_advance(currency: PreflightCurrency) -> f32 {
-    match currency {
-        PreflightCurrency::Blocked { .. } => MARK_ADVANCE,
-        _ => 0.0,
-    }
-}
-
-fn chip_font() -> egui::FontId {
-    theme::mono(tokens::FS_0, FontWeight::Regular)
-}
-
-fn chip_width(ui: &Ui, text: &str) -> f32 {
-    ui.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(text.to_owned(), chip_font(), egui::Color32::WHITE)
-            .size()
-            .x
-    }) + CHIP_PADDING_X * 2.0
-}
-
-/// Compact preflight-currency chip. Returns whether the reader asked to rerun.
-///
-/// Every setup route edits an input the preflight report was frozen against,
-/// so every setup route owes the reader the report's standing. It is a button
-/// exactly when rerunning is the next move — an authorized report has nothing
-/// to ask for and stays a label rather than a control that does nothing.
-fn preflight_chip(ui: &mut Ui, currency: PreflightCurrency, text: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    if !currency.wants_rerun() {
-        return false;
-    }
-    let tone = t.color.text_dim;
-    let actionable = true;
-    let advance = mark_advance(currency);
-    let galley = ui.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), chip_font(), tone));
-    let size = egui::vec2(
-        galley.size().x + advance + CHIP_PADDING_X * 2.0,
-        CHIP_HEIGHT,
-    );
-    let sense = if actionable {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
-    let announcement = if actionable {
-        format!("{text}. Rerun preflight checks")
-    } else {
-        text.to_owned()
-    };
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            if actionable {
-                egui::WidgetType::Button
-            } else {
-                egui::WidgetType::Label
-            },
-            ui.is_enabled(),
-            announcement.clone(),
-        )
-    });
-    if ui.is_rect_visible(rect) {
-        ui.painter().rect(
-            rect,
-            t.radius,
-            if response.hovered() {
-                t.color.bg_hover
-            } else {
-                egui::Color32::TRANSPARENT
-            },
-            egui::Stroke::new(1.0, t.color.border),
-            egui::StrokeKind::Inside,
-        );
-        if advance > 0.0 {
-            crate::ui::widgets::paint_problem_mark(
-                ui.painter(),
-                egui::Rect::from_center_size(
-                    egui::pos2(
-                        rect.left() + CHIP_PADDING_X + MARK_SIDE * 0.5,
-                        rect.center().y,
-                    ),
-                    egui::Vec2::splat(MARK_SIDE),
-                ),
-                crate::ui::widgets::Problem::Failure,
-            );
-        }
-        ui.painter().galley(
-            egui::pos2(
-                rect.left() + CHIP_PADDING_X + advance,
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            tone,
-        );
-    }
-    // The chip is a painted pill: an actionable one is a tab stop, so it owes
-    // the reader the same keyboard outline every other chip paints.
-    theme::paint_focus_ring(ui, &response, rect);
-    if actionable {
-        response
-            .clone()
-            .on_hover_text("Rerun simulation preflight against the current design.")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.clicked()
-    } else {
-        response.on_hover_text("This preflight report is current for the design in front of you.");
-        false
-    }
 }
 
 type PageCommand = fn(&mut Cx<'_, SimulateFeature>);

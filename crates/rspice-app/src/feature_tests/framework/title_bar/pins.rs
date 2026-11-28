@@ -508,7 +508,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Configuration sets… | configuration-sets |  | on",
             "  Stimulus library | stimulus | Alt+4 | on",
             "---",
-            "Check and netlist | check |  | on",
+            "Check | check | Ctrl+F5 | on",
             "Run | start-run | F5 | on",
             "Stop | stop-run | Shift+F5 | off: no simulation is running",
             "Open generated netlist | generated-netlist | Ctrl+L | on",

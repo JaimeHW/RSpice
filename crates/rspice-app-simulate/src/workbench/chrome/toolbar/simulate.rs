@@ -1,5 +1,5 @@
-//! The Simulate and Verify toolbars, and the run controls at the toolbar's
-//! trailing edge: Run or Stop with its menu.
+//! The Verify toolbar, and the run controls at the toolbar's trailing edge:
+//! Run or Stop with its menu.
 
 use egui::containers::menu::MenuButton;
 use egui::{Align, Layout, Vec2};
@@ -13,29 +13,7 @@ use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::layout::LayoutSpec;
 use crate::workbench::simulate::commands::SimulateCommand;
 
-use super::{
-    context_separator, reference_pvt_label, run_control_label_for, toolbar_icon_command,
-    toolbar_text_command,
-};
-
-pub fn simulation_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
-    toolbar_icon_command(
-        ui,
-        app,
-        SimulateCommand::Options.key(),
-        WorkbenchIcon::Sliders,
-        layout,
-    );
-    context_separator(ui, layout);
-    toolbar_text_command(
-        ui,
-        app,
-        SimulateCommand::Preflight.key(),
-        WorkbenchIcon::Check,
-        "Run preflight",
-        layout,
-    );
-}
+use super::{reference_pvt_label, run_control_label_for, toolbar_icon_command};
 
 /// Verify's specifications are its own first view, so the toolbar opens that
 /// view rather than a second place to edit them.
@@ -49,21 +27,21 @@ pub fn verification_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layou
     );
 }
 
-/// What the run control and its menu show and offer: whether a preflight is
+/// What the run control and its menu show and offer: whether a check is
 /// preparing its run, Run or Stop with the menu's two other entries, and why
 /// Run or Stop is unavailable while it is.
 pub(in crate::workbench) struct RunControls<'a> {
     pub(in crate::workbench) model: &'a Model,
-    /// A preflight is preparing its run or building its decks.
+    /// A check is preparing its run or building its decks.
     pub(in crate::workbench) checking: bool,
     /// A deck's run is being prepared.
     pub(in crate::workbench) preparing_deck: bool,
     /// The plan's run waits for Run anyway or Stop: it needs more memory
     /// than is free.
     pub(in crate::workbench) held_for_memory: bool,
-    /// Run, or Stop while a run or a preflight is active.
+    /// Run, or Stop while a run or a check is active.
     pub(in crate::workbench) primary: RunEntry,
-    pub(in crate::workbench) preflight: RunEntry,
+    pub(in crate::workbench) check: RunEntry,
     pub(in crate::workbench) options: RunEntry,
     /// Why the primary is unavailable, read only while it is.
     pub(in crate::workbench) unavailable_reason: Option<String>,
@@ -91,7 +69,7 @@ pub(in crate::workbench) fn run_controls(
     layout: LayoutSpec,
 ) -> Option<CommandKey> {
     let model = controls.model;
-    // A preflight preparing its run or building its decks, a deck's run
+    // A check preparing its run or building its decks, a deck's run
     // being prepared, and a plan's run waiting for memory are stopped the way
     // a run is: the control is Stop until they finish.
     let checking = controls.checking;
@@ -133,7 +111,7 @@ pub(in crate::workbench) fn run_controls(
         |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let accessibility_label = if checking {
-                "Stop the preflight check".to_owned()
+                "Stop the check".to_owned()
             } else if controls.preparing_deck {
                 "Stop preparing the deck's run".to_owned()
             } else if controls.held_for_memory {
@@ -246,7 +224,7 @@ pub(in crate::workbench) fn run_controls(
                     .ui(ui, |ui| {
                         ui.set_min_width(210.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for entry in [&controls.primary, &controls.preflight] {
+                        for entry in [&controls.primary, &controls.check] {
                             if run_menu_item(ui, entry) {
                                 pressed = Some(entry.key);
                             }

@@ -163,7 +163,6 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
     }
 
     if let Some(check) = &state.runs().preflight.checking {
-        let revision = check.report.project_revision;
         if checks_the_design_as_it_stands(state, controller, &check.report) {
             // The decks being built are the ones this press would build. A
             // Run press during a check alone asks for the run it authorizes.
@@ -180,9 +179,7 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
         state.model_mut().record(
             LogSeverity::Info,
             LogSource::Studio,
-            format!(
-                "Preflight restarted · the design changed while revision {revision} was checked"
-            ),
+            "Check started again: the design changed while it was checked.".to_owned(),
         );
     }
     state.sync_active_schematic_to_workspace();
@@ -314,15 +311,12 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
     };
     if controller.preflight_stage().is_none() {
         // The controller dropped the worker: the design was replaced under it.
-        let revision = check.report.project_revision;
+        let queue = check.queue;
         state.runs_mut().preflight.checking = None;
         state.model_mut().record(
             LogSeverity::Warning,
             LogSource::Studio,
-            format!(
-                "Preflight stopped · the design was replaced while revision {revision} was \
-                 checked · nothing was queued"
-            ),
+            stopped_line("the design was replaced while it was checked", queue),
         );
         return;
     }
@@ -406,7 +400,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
             // prepared from has moved: it authorizes nothing now.
             controller.clear_prepared_run();
         }
-        conclude_stale(state.model_mut(), report, inputs_at_press);
+        conclude_stale(state.model_mut(), report, inputs_at_press, queue);
     }
 }
 
@@ -421,11 +415,18 @@ fn cancel(state: &mut impl RunHost, controller: &mut SimulationController) {
     state.model_mut().record(
         LogSeverity::Warning,
         LogSource::Studio,
-        format!(
-            "Preflight cancelled · design revision {} was not checked · nothing was queued",
-            check.report.project_revision
-        ),
+        stopped_line("you stopped it", check.queue),
     );
+}
+
+/// The Console line of a check that stopped before it decided, for `why`:
+/// nothing ran, and a Run press is told so.
+fn stopped_line(why: &str, queue: bool) -> String {
+    if queue {
+        format!("Check stopped: {why}. Nothing was run.")
+    } else {
+        format!("Check stopped: {why}.")
+    }
 }
 
 /// A pass whose run is no longer the one retained: its findings are
@@ -436,6 +437,7 @@ fn conclude_stale(
     model: &mut Model,
     mut report: PreflightReport,
     inputs_at_press: Option<crate::product::ContentDigest>,
+    queue: bool,
 ) {
     report.prepared = None;
     if let Some(inputs_at_press) = inputs_at_press {
@@ -444,13 +446,7 @@ fn conclude_stale(
     model.record(
         LogSeverity::Warning,
         LogSource::Studio,
-        format!(
-            "Preflight stale · the design changed while revision {} was checked · {} finding{} \
-             marked stale · nothing was queued",
-            report.project_revision,
-            report.blockers.len(),
-            if report.blockers.len() == 1 { "" } else { "s" }
-        ),
+        stopped_line("the design changed while it was checked", queue),
     );
 }
 
@@ -478,27 +474,17 @@ fn conclude(
         &topology_closure,
         current_plan,
     );
-    let message = if blocked {
-        format!(
-            "Preflight blocked · {} blocking issue{} · design revision {} was not queued",
-            report.blockers.len(),
-            if report.blockers.len() == 1 { "" } else { "s" },
-            report.project_revision
-        )
-    } else {
-        let task_count = report
-            .prepared
-            .as_ref()
-            .map_or(0, |prepared| prepared.task_count);
-        let warnings = report.advisories.len();
-        format!(
-            "Preflight complete · 0 blocking errors · {warnings} warning{} · design revision {} · {} task{}",
-            if warnings == 1 { "" } else { "s" },
-            report.project_revision,
-            task_count,
-            if task_count == 1 { "" } else { "s" }
-        )
-    };
+    // A check that passed says nothing: the run it allows says it started.
+    // One that found problems says how many, and where they are listed.
+    let message = blocked.then(|| {
+        let problems = report.blockers.len();
+        let counted = format!("{problems} problem{}", if problems == 1 { "" } else { "s" });
+        if queue {
+            format!("Check found {counted}. Nothing was run; see Problems.")
+        } else {
+            format!("Check found {counted}; see Problems.")
+        }
+    });
 
     // Retained before its findings are published: the findings stand only
     // while the report they came from does, and that is part of what their
@@ -517,16 +503,13 @@ fn conclude(
         }
     }
     // An event, at the severity of the pass rather than of its findings: the
-    // findings are records on the Problems page, and this says the pass ran
-    // and what it decided.
-    let severity = if blocked {
-        LogSeverity::Warning
-    } else {
-        LogSeverity::Info
-    };
-    state
-        .model_mut()
-        .record(severity, LogSource::Studio, message);
+    // findings are records on the Problems page, and this says what the
+    // pass decided.
+    if let Some(message) = message {
+        state
+            .model_mut()
+            .record(LogSeverity::Warning, LogSource::Studio, message);
+    }
     // The Problems page says only that an analysis is damaged; the log keeps
     // exactly how.
     if blocked {

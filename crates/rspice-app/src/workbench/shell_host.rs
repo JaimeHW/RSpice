@@ -416,9 +416,7 @@ impl Host for RSpiceApp {
                     no_project_tools, project_tools,
                 };
                 use rspice_app_results::workbench::chrome::toolbar::results::offered_tool_groups;
-                use rspice_app_simulate::workbench::chrome::toolbar::simulate::{
-                    simulation_tools, verification_tools,
-                };
+                use rspice_app_simulate::workbench::chrome::toolbar::simulate::verification_tools;
                 use rspice_app_workbench::workbench::chrome::toolbar::feature_tools;
                 use rspice_app_workbench::workbench::chrome::toolbar::{
                     context_separator, toolbar_icon_command,
@@ -488,7 +486,9 @@ impl Host for RSpiceApp {
                                 layout,
                             );
                         }
-                        Workspace::Simulate => simulation_tools(ui, app, layout),
+                        // Simulate's commands are its pages' own and the
+                        // run controls': the bar holds nothing of its own.
+                        Workspace::Simulate => {}
                         Workspace::Stimulus => {
                             features::show_toolbar::<DesignFeature>(
                                 app,
@@ -1513,7 +1513,7 @@ mod tests {
         for (id, command) in [
             (ids::RUN_SIMULATION, SimulateCommand::Run),
             (ids::STOP_SIMULATION, SimulateCommand::Stop),
-            (ids::CHECK_AND_NETLIST, SimulateCommand::Preflight),
+            (ids::CHECK_AND_NETLIST, SimulateCommand::Check),
             (
                 ids::SIMULATION_ANALYSES,
                 SimulateCommand::Page(SimulationPage::Analyses),

@@ -332,41 +332,6 @@ pub enum PreflightCurrency {
     Authorized { tasks: usize },
 }
 
-impl PreflightCurrency {
-    /// Whether the retained report leaves something for the reader to do
-    /// before a run can be authorized — an expired report has to be rerun, a
-    /// blocked one has findings to clear and then rerun.
-    pub const fn wants_rerun(self) -> bool {
-        matches!(self, Self::Expired | Self::Blocked { .. })
-    }
-
-    /// The chip's leading word.
-    pub const fn status(self) -> &'static str {
-        match self {
-            Self::Absent => "not run",
-            Self::Expired => "expired",
-            Self::Blocked { .. } => "blocked",
-            Self::Authorized { .. } => "current",
-        }
-    }
-
-    /// What the status is counted in, when it is counted in anything.
-    pub fn detail(self) -> Option<String> {
-        match self {
-            Self::Absent => None,
-            Self::Expired => Some("design or plan changed".to_owned()),
-            Self::Blocked { blockers } => Some(format!(
-                "{blockers} blocking finding{}",
-                if blockers == 1 { "" } else { "s" }
-            )),
-            Self::Authorized { tasks } => Some(format!(
-                "{tasks} task{} ready",
-                if tasks == 1 { "" } else { "s" }
-            )),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

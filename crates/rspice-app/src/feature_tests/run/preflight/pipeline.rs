@@ -157,7 +157,10 @@ fn stop_during_preparation_queues_nothing_and_leaves_nothing_behind() {
         ["preparing", "finished"],
         "the worker stops before the engine builds anything"
     );
-    assert!(stated(&app, "Preflight cancelled"), "the stop is stated");
+    assert!(
+        stated(&app, "Check stopped: you stopped it"),
+        "the stop is stated"
+    );
 }
 
 /// An edit while the worker prepares drops the retained run at its commit
@@ -213,7 +216,10 @@ fn an_edit_during_preparation_queues_nothing_and_stales_what_the_pass_found() {
         app.state.diagnostic_batch_standing(&dispatch),
         BatchStanding::Stale
     );
-    assert!(stated(&app, "Preflight stale"), "the staleness is stated");
+    assert!(
+        stated(&app, "Check stopped: the design changed"),
+        "the staleness is stated"
+    );
 }
 
 /// A second Run press while the design is as the pass in flight froze it
@@ -242,7 +248,7 @@ fn a_second_run_press_on_the_unedited_design_joins_the_pass_in_flight() {
         1,
         "one pass prepares the run"
     );
-    assert!(!stated(&app, "Preflight restarted"));
+    assert!(!stated(&app, "Check started again"));
 }
 
 /// A Run press made after an edit, while the pass the edit outdated is still
@@ -271,9 +277,9 @@ fn a_run_press_after_an_edit_restarts_the_pass_on_the_edited_design() {
     release.send(()).expect("the stale worker waits to prepare");
     app.settle_preflight();
 
-    assert!(stated(&app, "Preflight restarted"), "the restart is stated");
+    assert!(stated(&app, "Check started again"), "the restart is stated");
     assert!(
-        !stated(&app, "Preflight stale"),
+        !stated(&app, "Check stopped: the design changed"),
         "the press was not absorbed into the stale pass"
     );
     assert!(

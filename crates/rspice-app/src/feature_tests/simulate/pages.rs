@@ -1,11 +1,10 @@
-//! What a setup route states about the preflight report its plan was frozen
-//! against: whether it is current, expired, blocked or absent, the rerun an
-//! expired one offers, and the dispatch contract only an authorized current
-//! report carries.
+//! One Check: one command with a key, offered by the run chip and the menus.
+//! No toolbar, page or analysis offers a validate of its own, a check that
+//! passed states nothing, and Check finds what those buttons found.
 
-use super::stage::show_on_stage;
 use crate::workbench::RSpiceApp;
 use rspice_app_runs::workbench::app_state::run_preflight::PreflightCurrency;
+use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_simulate::workbench::surfaces::simulate::pages::preflight_currency;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::state::{
@@ -62,13 +61,12 @@ fn blocker() -> PreflightIssue {
 }
 
 #[test]
-fn every_setup_route_states_the_preflight_report_it_was_frozen_against() {
+fn a_check_report_stands_until_what_it_checked_moves() {
     let mut app = RSpiceApp::test_instance();
     assert_eq!(
         preflight_currency(&app.state.model, &app.state.runs),
         PreflightCurrency::Absent
     );
-    assert!(!PreflightCurrency::Absent.wants_rerun());
 
     app.state.runs.preflight.report = Some(current_report(
         &app.state,
@@ -79,7 +77,6 @@ fn every_setup_route_states_the_preflight_report_it_was_frozen_against() {
         preflight_currency(&app.state.model, &app.state.runs),
         PreflightCurrency::Authorized { tasks: 3 }
     );
-    assert!(!preflight_currency(&app.state.model, &app.state.runs).wants_rerun());
 
     app.state.runs.preflight.report = Some(current_report(
         &app.state,
@@ -100,195 +97,150 @@ fn every_setup_route_states_the_preflight_report_it_was_frozen_against() {
         preflight_currency(&app.state.model, &app.state.runs),
         PreflightCurrency::Expired
     );
-    assert!(preflight_currency(&app.state.model, &app.state.runs).wants_rerun());
 }
 
-/// Render one route through the surface entry point and return its
-/// AccessKit node labels.
-///
-/// Deliberately the surface as the shell draws it, not this module's `show`:
-/// Analyses is routed past this module entirely and paints its heading in
-/// `super`, so a helper that called `pages::show` could only ever ask
-/// eight of the nine routes whether they state their preflight standing —
-/// and the ninth is the one that went without it.
-fn route_announcements(
-    page: SimulationPage,
-    seed: impl FnOnce(&mut crate::workbench::AppState),
-) -> Vec<String> {
+/// Every word a whole application frame shows: what it announces, by name
+/// and by value, and every string it paints.
+fn frame_words(app: &mut RSpiceApp) -> String {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let mut app = RSpiceApp::test_instance();
-    app.state.simulate.simulation_page = page;
-    seed(&mut app.state);
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 1600.0),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| show_on_stage(ui, &mut app));
-        },
-    );
-    output
-        .platform_output
-        .accesskit_update
-        .expect("AccessKit update")
-        .nodes
-        .iter()
-        .filter_map(|(_, node)| node.label())
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Every route, including Analyses.
-///
-/// The loop used to name three routes under a title that claimed all of
-/// them, and the route it most needed to name was the one it could not
-/// reach: Analyses paints its own heading and had no chip at all. Walking
-/// `NAVIGATION` is what makes the title true and what stops the next route
-/// from being added without one.
-#[test]
-fn an_expired_report_offers_its_rerun_from_the_route_the_reader_is_on() {
-    for page in SimulationPage::NAVIGATION {
-        let labels = route_announcements(page, |state| {
-            let mut stale = current_report(state, Vec::new(), Some(prepared_contract(2)));
-            stale.project_revision += 1;
-            state.runs.preflight.report = Some(stale);
-        });
-        assert!(
-            labels
-                .iter()
-                .any(|label| label.contains("Preflight expired")
-                    && label.contains("Rerun preflight checks")),
-            "{page:?} must state the expired report and offer its rerun: {labels:?}"
+    let mut words = String::new();
+    // A window is laid out on the frame it opens and painted on the next.
+    for _ in 0..2 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.prepare_frame(&ctx);
+                app.render_frame_chrome(ui);
+                app.render_frame_dialogs(&ctx);
+            },
         );
+        words.clear();
+        if let Some(update) = &output.platform_output.accesskit_update {
+            for (_, node) in &update.nodes {
+                for text in [node.label(), node.value()].into_iter().flatten() {
+                    words.push_str(text);
+                    words.push('\n');
+                }
+            }
+        }
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Text(text) = &clipped.shape {
+                words.push_str(text.galley.text());
+                words.push('\n');
+            }
+        }
     }
+    words
 }
 
-/// One route from each of the two headings that can paint the chip.
+/// Check is one command, named Check, with a key. No Simulate page, the
+/// toolbar or an analysis's form offers a check of its own under another
+/// name, whatever the last check found, and a check that passed states
+/// nothing at all.
 #[test]
-fn a_route_states_nothing_when_no_preflight_has_been_run() {
-    for page in [SimulationPage::Solver, SimulationPage::Analyses] {
-        let labels = route_announcements(page, |_| {});
-        assert!(
-            !labels.iter().any(|label| label.contains("Preflight")),
-            "an unrun preflight is the ordinary state and is not an announcement on \
-             {page:?}: {labels:?}"
-        );
-    }
-}
+fn check_is_one_command_and_nothing_else_offers_a_validate() {
+    let spec = SimulateCommand::Check.declared_spec();
+    assert_eq!(spec.label, "Check");
+    assert!(!spec.bindings.is_empty(), "Check has a key");
 
-/// Everything the Analyses route states, by name and by value: a label
-/// widget's text is its AccessKit value, not its name.
-fn analyses_text(seed: impl FnOnce(&mut crate::workbench::AppState)) -> Vec<String> {
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    let mut app = RSpiceApp::test_instance();
-    app.state.simulate.simulation_page = SimulationPage::Analyses;
-    seed(&mut app.state);
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 1600.0),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| show_on_stage(ui, &mut app));
-        },
-    );
-    output
-        .platform_output
-        .accesskit_update
-        .expect("AccessKit update")
-        .nodes
-        .iter()
-        .flat_map(|(_, node)| [node.label(), node.value()])
-        .flatten()
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The dispatch contract states what an authorized, current report
-/// authorizes — under the plan it authorizes — and nothing for a report
-/// that authorizes nothing: one that is blocked, one that has expired,
-/// or none at all.
-#[test]
-fn the_dispatch_contract_is_stated_only_for_an_authorized_current_report() {
-    const TARGET: &str = "Desktop background thread";
-
-    let authorized = analyses_text(|state| {
-        state.runs.preflight.report = Some(current_report(
-            state,
-            Vec::new(),
-            Some(prepared_contract(3)),
-        ));
-    });
-    // The card's rows, by name and value. Its title is painted, not a
-    // widget, so it is not among what the route announces.
-    for expected in ["Analysis identities", "1 stable instance", TARGET] {
-        assert!(
-            authorized.iter().any(|text| text.contains(expected)),
-            "an authorized report states {expected:?}: {authorized:?}"
-        );
-    }
-
-    let blocked = analyses_text(|state| {
-        state.runs.preflight.report = Some(current_report(
-            state,
-            vec![blocker()],
-            Some(prepared_contract(3)),
-        ));
-    });
-    let expired = analyses_text(|state| {
-        let mut stale = current_report(state, Vec::new(), Some(prepared_contract(3)));
-        stale.project_revision += 1;
-        state.runs.preflight.report = Some(stale);
-    });
-    let absent = analyses_text(|_| {});
-    for (standing, text) in [
-        ("blocked", blocked),
-        ("expired", expired),
-        ("absent", absent),
-    ] {
-        assert!(
-            !text
-                .iter()
-                .any(|text| text.contains("Analysis identities") || text.contains(TARGET)),
-            "a {standing} report authorizes no dispatch and states none: {text:?}"
-        );
-    }
-}
-
-/// A report that authorizes dispatch is a report with nothing to say.
-///
-/// It painted a green "PREFLIGHT CURRENT · 2 tasks ready" chip on every
-/// setup route, which is success reported as evidence. Success is the
-/// absence of a problem, so the chip is gone and only the two standings
-/// that owe the reader a rerun paint one.
-#[test]
-fn an_authorized_report_paints_no_chip() {
-    for page in [SimulationPage::Solver, SimulationPage::Analyses] {
-        let labels = route_announcements(page, |state| {
+    type Seed = fn(&mut crate::workbench::AppState);
+    let seeds: [(&str, Seed); 3] = [
+        ("no check", |_| {}),
+        ("a check that passed", |state| {
             state.runs.preflight.report = Some(current_report(
                 state,
                 Vec::new(),
-                Some(prepared_contract(2)),
+                Some(prepared_contract(3)),
             ));
-        });
-        assert!(
-            !labels.iter().any(|label| label.contains("Preflight")),
-            "an authorized report states nothing on {page:?}: {labels:?}"
-        );
+        }),
+        ("a check that found a problem", |state| {
+            state.runs.preflight.report = Some(current_report(
+                state,
+                vec![blocker()],
+                Some(prepared_contract(3)),
+            ));
+        }),
+    ];
+    for (standing, seed) in seeds {
+        for page in SimulationPage::NAVIGATION {
+            let mut app = RSpiceApp::test_instance();
+            app.state.open_project_session();
+            app.state
+                .workbench
+                .activate(rspice_app_state::workbench::workspace::Workspace::Simulate);
+            app.state.simulate.simulation_page = page;
+            seed(&mut app.state);
+            let words = frame_words(&mut app);
+            for retired in [
+                "Validate plan",
+                "Run preflight",
+                "Rerun preflight",
+                "Preflight expired",
+                "Preflight blocked",
+                "preflight blocked",
+                "Check and netlist",
+                "Authorized for dispatch",
+                "Analysis identities",
+            ] {
+                assert!(
+                    !words.contains(retired),
+                    "{page:?} after {standing} shows {retired:?}:\n{words}"
+                );
+            }
+            assert!(
+                !words.lines().any(|line| line == "Validate"),
+                "{page:?} after {standing} offers an analysis's own Validate"
+            );
+        }
     }
+}
+
+/// An analysis whose stop time does not read is what the analysis's own
+/// Validate button refused. Check finds it, against that analysis's row.
+#[test]
+fn check_finds_what_an_analysis_validate_found() {
+    use rspice_app_state::simulation::plan::AnalysisDraft;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan");
+    let transient = plan.instances()[0].id();
+    plan.edit(transient, |draft| {
+        if let AnalysisDraft::Transient(setup) = draft {
+            setup.stop = "unfinished(".to_owned();
+        }
+    })
+    .expect("the transient analysis takes the edit");
+
+    app.execute_command_key(SimulateCommand::Check.key());
+
+    let report = app
+        .state
+        .runs
+        .preflight
+        .report
+        .as_ref()
+        .expect("Check keeps what it found");
+    assert!(
+        report.blockers.iter().any(|issue| issue.remediation
+            == PreflightRemediation::SimulationPlan {
+                analysis: Some(transient)
+            }),
+        "{:?}",
+        report.blockers
+    );
 }
