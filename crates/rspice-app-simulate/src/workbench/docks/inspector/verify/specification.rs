@@ -30,7 +30,7 @@ use rspice_ui_kit::panels::{
 };
 
 use crate::io::file_exchange::{self, FileKind};
-use crate::product::AnalysisInstanceId;
+use crate::product::{AnalysisInstanceId, SavedOutputId};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -88,6 +88,7 @@ fn specification(
         });
     }
     let analyses = analysis_options(cx.model);
+    let outputs = output_options(cx.model);
     let scopes = scope_options(cx.model, &definition.scope);
     let Some(held) = cx.state.verification.specification_draft.as_mut() else {
         return;
@@ -107,6 +108,13 @@ fn specification(
         "measurement",
         text(ui, "Measurement", &mut draft.measurement, ""),
     );
+    if pick_output(ui, &outputs, &mut draft.output) {
+        // An output's value is what the run judges, so no card defines it.
+        if draft.output.is_some() {
+            draft.define_measurement = false;
+        }
+        commit("output", true);
+    }
 
     let kinds = ComparisonDraftKind::ALL
         .map(|kind| (kind, kind.label()))
@@ -156,23 +164,25 @@ fn specification(
         "producing analysis",
         pick_analysis(ui, &analyses, &mut draft.producing_analysis),
     );
-    commit(
-        "measurement source",
-        pick(ui, "Source", &SOURCES, &mut draft.define_measurement),
-    );
-    let expression = if draft.define_measurement {
-        "Card"
-    } else {
-        "Expression"
-    };
-    commit(
-        "expression",
-        text(ui, expression, &mut draft.expression, ".MEAS card"),
-    );
-    commit(
-        "measurement",
-        measurement_authoring(ui, draft, &mut start_reference),
-    );
+    if draft.output.is_none() {
+        commit(
+            "measurement source",
+            pick(ui, "Source", &SOURCES, &mut draft.define_measurement),
+        );
+        let expression = if draft.define_measurement {
+            "Card"
+        } else {
+            "Expression"
+        };
+        commit(
+            "expression",
+            text(ui, expression, &mut draft.expression, ".MEAS card"),
+        );
+        commit(
+            "measurement",
+            measurement_authoring(ui, draft, &mut start_reference),
+        );
+    }
     let invalid = draft.parse().err();
     if let Some(problem) = &invalid {
         let _ = crate::ui::widgets::problem_line(ui, Problem::Failure, problem);
@@ -340,6 +350,59 @@ fn pick_analysis(
         }
         _ => false,
     }
+}
+
+/// Which of the plan's outputs the specification limits, or none: then it
+/// limits a measurement.
+fn pick_output(
+    ui: &mut Ui,
+    outputs: &[(SavedOutputId, String)],
+    output: &mut Option<SavedOutputId>,
+) -> bool {
+    let mut choices = vec![(None, "None".to_owned())];
+    choices.extend(outputs.iter().map(|(id, name)| (Some(*id), name.clone())));
+    if let Some(id) = *output
+        && !outputs.iter().any(|(candidate, _)| *candidate == id)
+    {
+        choices.push((Some(id), "An output no longer in the plan".to_owned()));
+    }
+    let key = |id: Option<SavedOutputId>| id.map(|id| id.to_string()).unwrap_or_default();
+    let shown = choices
+        .iter()
+        .map(|(id, words)| (key(*id), words.clone()))
+        .collect::<Vec<_>>();
+    let mut selected = key(*output);
+    let changed = property_row_combo(
+        ui,
+        "Output",
+        "verify.specification.output",
+        &mut selected,
+        &shown,
+        true,
+    );
+    match choices.iter().find(|(id, _)| key(*id) == selected) {
+        Some((id, _)) if changed && *id != *output => {
+            *output = *id;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The plan's outputs, by identity and name.
+fn output_options(model: &Model) -> Vec<(SavedOutputId, String)> {
+    model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
+        .map(|data| {
+            data.saved_outputs
+                .iter()
+                .map(|output| (output.id, output.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The plan's analyses, by identity and the name the plan lists them under.

@@ -2219,3 +2219,50 @@ fn an_active_view_nothing_records_falls_back_to_the_top_schematic() {
         "the missing view is given no schematic buffer"
     );
 }
+
+/// A cloned plan's specification limits the clone's copy of its output, not
+/// the source plan's.
+#[test]
+fn a_cloned_specification_limits_the_cloned_output() {
+    use rspice_results::specification::{SpecEntry, SpecPointScope, SpecificationDefinition};
+
+    let source_plan_id = SimulationPlanId::new();
+    let cloned_plan_id = SimulationPlanId::new();
+    let mut workspace = ProjectWorkspace::default();
+    let output = raw_output(
+        "VOUT",
+        "V(out)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    );
+    let mut definition = SpecificationDefinition::new_from_projection(&SpecEntry {
+        measurement: "vout".to_owned(),
+        expression: String::new(),
+        min: Some(0.4),
+        max: None,
+        unit: "V".to_owned(),
+        scope: SpecPointScope::AllPoints,
+    });
+    definition.output = Some(output.id);
+    workspace
+        .content
+        .simulation_plan_payloads
+        .push(SimulationPlanPayloadRecord {
+            plan_id: source_plan_id,
+            payload: SimulationPlanPayload {
+                saved_outputs: vec![output],
+                specs: vec![definition.projected_entry()],
+                specification_definitions: vec![definition],
+                ..SimulationPlanPayload::default()
+            },
+        });
+
+    workspace
+        .content
+        .clone_plan_data(source_plan_id, cloned_plan_id, true, false, &[])
+        .unwrap();
+    let cloned = workspace.content.plan_data(cloned_plan_id).unwrap();
+    assert_eq!(
+        cloned.specification_definitions[0].output,
+        Some(cloned.saved_outputs[0].id)
+    );
+}

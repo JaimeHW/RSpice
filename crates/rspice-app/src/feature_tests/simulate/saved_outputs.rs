@@ -735,3 +735,102 @@ fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
     axis.source = format!("{DESIGN_VARIABLE_SOURCE_PREFIX}rl");
     setup.run_set.dimensions.push(axis);
 }
+
+/// A Verify specification is a limit on an output: named on the inspector's
+/// Output row, it is judged from the value the run kept for that output at
+/// every point. The amplifier's margins are 120°, 95.74° and 90.57°, so a
+/// minimum of 85° passes, and moved to 95° it fails at the 10 kΩ load, with
+/// no new run.
+#[test]
+fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
+    use rspice_results::verification::RowStatus;
+
+    let mut engineer = Engineer::new_project("margin limit");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["200", "1000", "10000"]);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", None);
+    e.press("Verify", Role::Button);
+    e.press("Add specification", Role::Button);
+    e.press("New measurement\u{2026}", Role::Button);
+    e.field("Measurement", "margin");
+    e.press("Output", Role::ComboBox);
+    e.press("pm", Role::Button);
+    e.press("Comparison", Role::ComboBox);
+    e.press("At least", Role::Button);
+    e.field("Minimum", "85");
+    let model = &e.replay.app.state.model;
+    let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
+    let data = model
+        .workspace
+        .content
+        .plan_data(plan)
+        .expect("the plan's data");
+    let pm = data
+        .saved_outputs
+        .iter()
+        .find(|output| output.name == "pm")
+        .expect("the pm output")
+        .id;
+    assert!(
+        data.specification_definitions
+            .iter()
+            .any(|definition| definition.measurement == "margin" && definition.output == Some(pm)),
+        "the specification limits pm"
+    );
+
+    e.run();
+    assert_eq!(judged(e, "margin"), (Some(RowStatus::Pass), 3));
+
+    e.press("Verify", Role::Button);
+    e.field("Minimum", "95");
+    let (status, points) = judged(e, "margin");
+    assert_eq!((status, points), (Some(RowStatus::Fail), 3));
+    let worst = worst_margin(e, "margin");
+    let expected = 180.0 - (9999.0_f64).sqrt().atan().to_degrees();
+    assert!(
+        (worst - expected).abs() < 0.05,
+        "the worst point is the 10 kΩ load's {expected}°, not {worst}°"
+    );
+}
+
+/// The status Verify gives the specification of `measurement`, and how many
+/// points judged it.
+fn judged(
+    e: &mut Engineer,
+    measurement: &str,
+) -> (Option<rspice_results::verification::RowStatus>, usize) {
+    e.step(Vec::new());
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    let row = sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement == measurement)
+        .unwrap_or_else(|| panic!("no row for {measurement}"));
+    let points = row.cells.iter().filter(|cell| cell.value.is_some()).count();
+    (row.status, points)
+}
+
+/// The worst value Verify found for `measurement`.
+fn worst_margin(e: &Engineer, measurement: &str) -> f64 {
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement == measurement)
+        .and_then(|row| row.worst.as_ref()?.value)
+        .expect("a worst value")
+}

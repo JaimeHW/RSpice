@@ -54,6 +54,8 @@ pub struct SpecDraft {
     pub requirement_key: String,
     pub requirement_name: String,
     pub measurement: String,
+    /// The plan output the specification limits, when it limits one.
+    pub output: Option<crate::product::SavedOutputId>,
     pub expression: String,
     pub define_measurement: bool,
     pub measurement_reference: Option<MeasurementReferenceSource>,
@@ -103,6 +105,7 @@ impl SpecDraft {
             requirement_key: definition.requirement_key.clone(),
             requirement_name: definition.requirement_name.clone(),
             measurement: definition.measurement.clone(),
+            output: definition.output,
             expression: definition.expression.clone(),
             define_measurement: definition.define_measurement,
             measurement_reference: definition.measurement_reference.clone(),
@@ -204,6 +207,7 @@ impl SpecDraft {
             requirement_name.to_owned()
         };
         definition.measurement = name.to_owned();
+        definition.output = self.output;
         definition.expression = self.expression.trim().to_owned();
         definition.define_measurement = self.define_measurement;
         definition.measurement_reference = self.measurement_reference.clone();

@@ -349,18 +349,22 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
                 }
             };
 
-            let analysis_level =
-                analysis
-                    .scalar_evidence(&spec.measurement)
-                    .into_iter()
-                    .map(move |evidence| {
-                        make(
-                            evidence.value,
-                            evidence.unit.as_ref(),
-                            evidence.passed,
-                            None,
-                        )
-                    });
+            let analysis_level = specification
+                .definition()
+                .and_then(|definition| definition.output)
+                .map_or_else(
+                    || analysis.scalar_evidence(&spec.measurement),
+                    |output| analysis.saved_output_evidence(output),
+                )
+                .into_iter()
+                .map(move |evidence| {
+                    make(
+                        evidence.value,
+                        evidence.unit.as_ref(),
+                        evidence.passed,
+                        None,
+                    )
+                });
 
             // A family that measured its own members answers the limit over all
             // of them. This is what makes a Monte Carlo trial set or an

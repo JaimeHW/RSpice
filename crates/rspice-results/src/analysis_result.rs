@@ -469,6 +469,27 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             .collect()
     }
 
+    /// The value the run kept for the plan output `output` on this analysis,
+    /// as specification evidence: one candidate for each time the output was
+    /// written here, without a value where its expression evaluated to no one
+    /// number.
+    pub fn saved_output_evidence(
+        &self,
+        output: rspice_vocabulary::product::SavedOutputId,
+    ) -> Vec<ScalarEvidenceCandidate> {
+        self.saved_output_receipts
+            .iter()
+            .filter(|receipt| receipt.output_id == output)
+            .map(|receipt| ScalarEvidenceCandidate {
+                unit: None,
+                value: receipt
+                    .scalar
+                    .map(crate::saved_output::ScalarOutputValue::value),
+                passed: receipt.scalar.is_some(),
+            })
+            .collect()
+    }
+
     /// Canonical discoverable scalar names for the active retained dataset.
     /// These are evidence keys, not synthesized stability booleans.
     pub fn scalar_evidence_names(&self) -> Vec<String> {
