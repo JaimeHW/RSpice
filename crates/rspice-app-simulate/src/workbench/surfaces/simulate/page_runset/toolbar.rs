@@ -20,18 +20,11 @@ use rspice_simulation_contract::run_set::{self, RunSetStatus};
 /// validates says so by having a forecast at all.
 fn forecast_line(model: &Model, validation: &RunSetValidation, revision: u32) -> String {
     let forecast = validation.forecast;
-    let points = if forecast.exact {
-        format!(
-            "{} point{}",
-            forecast.point_count,
-            if forecast.point_count == 1 { "" } else { "s" }
-        )
-    } else {
-        format!(
-            "{}\u{2013}{} points",
-            forecast.point_count_minimum, forecast.point_count_maximum
-        )
-    };
+    let points = format!(
+        "{} point{}",
+        forecast.point_count,
+        if forecast.point_count == 1 { "" } else { "s" }
+    );
     let mut line = format!(
         "working revision {revision} \u{b7} {points} \u{b7} {} task{} \u{b7} {} \u{b7} {}",
         forecast.task_count,
@@ -96,7 +89,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &RunSetVa
                     .iter()
                     .map(|kind| page_kit::PopupChoice {
                         label: kind.default_name().to_owned(),
-                        unavailable: kind.execution_blocker(),
+                        unavailable: None,
                     })
                     .collect::<Vec<_>>();
                 if let Some(index) = page_kit::command_popup(

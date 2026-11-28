@@ -135,16 +135,7 @@ fn explicit_points(
                     // Non-PVT coordinates are materialized directly into
                     // the prepared task/deck. They do not alter the corner
                     // projection used by legacy corner services.
-                    RunSetDimensionKind::Parameter
-                    | RunSetDimensionKind::Source
-                    | RunSetDimensionKind::Model
-                    | RunSetDimensionKind::Frequency
-                    | RunSetDimensionKind::Time
-                    | RunSetDimensionKind::Seed
-                    | RunSetDimensionKind::Sample
-                    | RunSetDimensionKind::AnalysisSelection
-                    | RunSetDimensionKind::DigitalConfiguration
-                    | RunSetDimensionKind::ExternalDataset => {}
+                    RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {}
                 }
             }
             Ok(spec)

@@ -309,15 +309,7 @@ fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
             RunSetDimensionKind::Parameter
             | RunSetDimensionKind::Source
             | RunSetDimensionKind::ProcessSection
-            | RunSetDimensionKind::Supply
-            | RunSetDimensionKind::Model
-            | RunSetDimensionKind::Frequency
-            | RunSetDimensionKind::Time
-            | RunSetDimensionKind::Seed
-            | RunSetDimensionKind::Sample
-            | RunSetDimensionKind::AnalysisSelection
-            | RunSetDimensionKind::DigitalConfiguration
-            | RunSetDimensionKind::ExternalDataset => {
+            | RunSetDimensionKind::Supply => {
                 dimension.enabled = false;
             }
             RunSetDimensionKind::Temperature => {

@@ -853,10 +853,16 @@ mod tests {
     fn a_member_that_does_not_validate_is_counted_and_not_summed_as_zero() {
         let (mut harness, plans) = app_with_three_plans();
         let mut setup = harness.model.sim_setup.clone();
-        // A nested composition with a zero maximum depth is a declared
-        // run-space error, so the active plan forecasts nothing.
-        setup.run_set.composition.mode = RunSetCompositionMode::Nested;
-        setup.run_set.composition.maximum_depth = 0;
+        // An axis that names no variable is a declared run-space error,
+        // so the plan has nothing to forecast.
+        setup
+            .run_set
+            .dimensions
+            .push(rspice_simulation_contract::run_set::RunSetDimension::new(
+                "dimension-unbound",
+                rspice_simulation_contract::run_set::RunSetDimensionKind::Parameter,
+                &["1"],
+            ));
         harness.model.sim_setup = setup;
         let records = plan_catalog_records(&harness.model);
         assert_eq!(record_of(&records, plans[0]).task_count(), None);

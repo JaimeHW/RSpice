@@ -148,85 +148,6 @@ fn a_cartesian_space_multiplies_every_enabled_axis() {
 }
 
 #[test]
-fn every_visible_run_set_capability_is_executable_or_has_one_exact_blocker() {
-    let executable_dimensions = RunSetDimensionKind::ALL
-        .into_iter()
-        .filter(|kind| kind.execution_blocker().is_none())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        executable_dimensions,
-        [
-            RunSetDimensionKind::Parameter,
-            RunSetDimensionKind::Source,
-            RunSetDimensionKind::Temperature,
-            RunSetDimensionKind::ProcessSection,
-            RunSetDimensionKind::Supply,
-        ]
-    );
-    assert_eq!(
-        RunSetCompositionMode::ALL
-            .into_iter()
-            .filter(|mode| mode.execution_blocker().is_some())
-            .collect::<Vec<_>>(),
-        [RunSetCompositionMode::Adaptive]
-    );
-}
-
-#[test]
-fn conditional_composition_filters_exact_authored_coordinates() {
-    let mut state = bound_default();
-    enable(&mut state, RunSetDimensionKind::Supply, false);
-    enable(&mut state, RunSetDimensionKind::Temperature, false);
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetComposition(RunSetComposition {
-            mode: RunSetCompositionMode::Conditional,
-            predicate: "dimension-process == TT".to_owned(),
-            upstream_dimension_ids: vec!["dimension-process".to_owned()],
-            ..RunSetComposition::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
-    let validation = validate(&state, 1);
-    assert!(validation.is_ready(), "{:?}", validation.errors);
-    let points = resolve(&state).expect("conditional space resolves exactly");
-    assert_eq!(points.len(), 1);
-    assert_eq!(points[0].label(), "TT");
-}
-
-#[test]
-fn adaptive_composition_fails_closed_without_the_campaign_scheduler() {
-    let mut state = bound_default();
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetComposition(RunSetComposition {
-            mode: RunSetCompositionMode::Adaptive,
-            adaptive_policy: Some(RunSetAdaptivePolicy {
-                id: "policy-1".to_owned(),
-                objective: "minimize delay".to_owned(),
-                seed: 41,
-                bounds: "{\"CLOAD\":[1e-12,1e-9]}".to_owned(),
-                stop_rule: "proposals >= 8".to_owned(),
-                maximum_proposals: 8,
-            }),
-            ..RunSetComposition::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
-    let validation = validate(&state, 1);
-    assert!(
-        validation
-            .errors
-            .iter()
-            .any(|error| error.id == "RUNSET-ADAPTIVE-EXECUTOR")
-    );
-    assert_eq!(state.point_count(), validation.forecast.point_count);
-    assert!(resolve(&state).is_none());
-}
-
-#[test]
 fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
     let mut state = bound_default();
     set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
@@ -735,8 +656,8 @@ fn excluding_one_point_shortens_the_space_by_exactly_that_point() {
 
     assert_eq!(
         state.composition.mode,
-        RunSetCompositionMode::Filtered,
-        "excluding a point is what makes the composition a filtered one"
+        RunSetCompositionMode::Cartesian,
+        "switching a point off leaves the axes combining as they did"
     );
     let validation = validate(&state, 1);
     assert!(validation.is_ready(), "{:?}", validation.errors);
@@ -756,8 +677,7 @@ fn excluding_one_point_shortens_the_space_by_exactly_that_point() {
         "the axes are untouched: exclusion removes a point, not a value"
     );
 
-    // Putting it back is the same transaction in reverse, and leaves no
-    // filtered composition that filters nothing.
+    // Putting it back is the same transaction in reverse.
     let transaction = dispatch(&mut state, RunSetAction::IncludePoint { key }, 1);
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
     assert_eq!(state.composition.mode, RunSetCompositionMode::Cartesian);
@@ -862,28 +782,6 @@ fn a_run_set_with_every_point_excluded_is_refused() {
 }
 
 #[test]
-fn excluding_from_a_zipped_composition_is_refused_rather_than_reinterpreted() {
-    let mut state = RunSetState::default();
-    let key = key_of(&state, 4);
-    let transaction = dispatch(
-        &mut state,
-        RunSetAction::SetComposition(RunSetComposition {
-            mode: RunSetCompositionMode::Zipped,
-            ..RunSetComposition::default()
-        }),
-        1,
-    );
-    assert!(transaction.was_adopted());
-
-    let transaction = dispatch(&mut state, RunSetAction::ExcludePoint { key }, 1);
-    assert!(!transaction.was_adopted());
-    assert_eq!(transaction.receipt.error_ids, ["RUNSET-EXCLUSION-MODE"]);
-    assert_eq!(state.composition.mode, RunSetCompositionMode::Zipped);
-    assert!(state.composition.excluded_points.is_empty());
-    assert_eq!(state.receipts.len(), 2, "a blocked command still records");
-}
-
-#[test]
 fn an_exclusion_naming_no_point_is_refused_at_the_transaction() {
     let mut state = RunSetState::default();
     let transaction = dispatch(
@@ -913,7 +811,7 @@ fn a_restored_snapshot_includes_an_excluded_point_and_the_composition_it_changed
     assert_eq!(validate(&state, 1).forecast.point_count, 27);
 
     state.restore_snapshot(excluded);
-    assert_eq!(state.composition.mode, RunSetCompositionMode::Filtered);
+    assert_eq!(state.composition.excluded_points.len(), 1);
     assert_eq!(validate(&state, 1).forecast.point_count, 26);
 }
 
@@ -1021,66 +919,18 @@ fn plan_validation_rejects_nested_point_declarations_with_global_axes() {
     }));
 }
 
+/// The declared dimension order is the order the points run in: the first
+/// enabled dimension is the outermost loop. Moving one therefore reorders the
+/// run.
 #[test]
-fn nested_composition_enforces_its_declared_hierarchy_depth() {
-    let mut state = bound_default();
-    state.composition.mode = RunSetCompositionMode::Nested;
-    state.composition.maximum_depth = 2;
-
-    let validation = validate(&state, 1);
-    assert!(!validation.is_ready());
-    assert!(validation.errors.iter().any(|error| {
-        error.id == "RUNSET-NESTED-DEPTH" && error.message.contains("3 enabled dimensions")
-    }));
-
-    state.composition.maximum_depth = 3;
-    assert!(validate(&state, 1).is_ready());
-}
-
-/// Nested composition promises the Cartesian leaves in the declared nesting
-/// order. Both halves of that sentence are pinned here, because the mode shares
-/// the Cartesian expansion arm and a copy change is the only thing that could
-/// make the promise drift from the code.
-#[test]
-fn nested_composition_expands_to_exactly_the_cartesian_points() {
-    let mut state = bound_default();
-    enable(&mut state, RunSetDimensionKind::ProcessSection, true);
-    enable(&mut state, RunSetDimensionKind::Supply, true);
-    enable(&mut state, RunSetDimensionKind::Temperature, true);
-
-    state.composition.mode = RunSetCompositionMode::Cartesian;
-    let cartesian: Vec<String> = resolve(&state)
-        .expect("the cartesian space expands exactly")
-        .iter()
-        .map(RunSetPoint::label)
-        .collect();
-
-    state.composition.mode = RunSetCompositionMode::Nested;
-    let nested: Vec<String> = resolve(&state)
-        .expect("the nested space expands exactly")
-        .iter()
-        .map(RunSetPoint::label)
-        .collect();
-
-    assert_eq!(
-        nested, cartesian,
-        "nesting declares an order over the cross product, not a different set of points"
-    );
-    assert_eq!(nested.len(), 27, "3 sections x 3 supplies x 3 temperatures");
-}
-
-/// The declared dimension order *is* the nesting declaration: the first enabled
-/// dimension is the outermost loop. Moving one therefore reorders the run.
-#[test]
-fn the_declared_dimension_order_is_the_nesting_order() {
+fn the_declared_dimension_order_is_the_point_order() {
     let mut state = bound_default();
     enable(&mut state, RunSetDimensionKind::ProcessSection, true);
     enable(&mut state, RunSetDimensionKind::Temperature, true);
     enable(&mut state, RunSetDimensionKind::Supply, false);
-    state.composition.mode = RunSetCompositionMode::Nested;
 
     let process_outermost: Vec<String> = resolve(&state)
-        .expect("the nested space expands exactly")
+        .expect("the space expands exactly")
         .iter()
         .map(RunSetPoint::label)
         .collect();
@@ -1107,7 +957,7 @@ fn the_declared_dimension_order_is_the_nesting_order() {
     state.dimensions.insert(0, moved);
 
     let temperature_outermost: Vec<String> = resolve(&state)
-        .expect("the reordered nested space expands exactly")
+        .expect("the reordered space expands exactly")
         .iter()
         .map(RunSetPoint::label)
         .collect();
@@ -1123,7 +973,7 @@ fn the_declared_dimension_order_is_the_nesting_order() {
     assert_eq!(
         temperature_outermost.len(),
         process_outermost.len(),
-        "reordering the nesting cannot change how many points run"
+        "reordering the axes cannot change how many points run"
     );
 }
 
@@ -1526,4 +1376,67 @@ fn temperature_axis(state: &mut RunSetState) -> String {
         .expect("the axis is appended")
         .id
         .clone()
+}
+
+/// A point switched off stays off whichever way the axes combine: changing
+/// the mode keeps it out of the run, and a paired space takes a switch on
+/// any of its points but refuses a combination it does not hold.
+#[test]
+fn a_switched_off_point_stays_off_in_either_mode() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "1, 2, 3").was_adopted());
+    let temperature = temperature_axis(&mut state);
+    assert!(write_values(&mut state, &temperature, "-40, 27, 125").was_adopted());
+    for axis in [&id, &temperature] {
+        let enabled = dispatch(
+            &mut state,
+            RunSetAction::SetEnabled {
+                id: axis.clone(),
+                enabled: true,
+            },
+            1,
+        );
+        assert!(enabled.was_adopted(), "{:?}", enabled.receipt);
+    }
+    let paired = |state: &mut RunSetState| {
+        let composition = state.composition.with_mode(RunSetCompositionMode::Zipped);
+        assert!(dispatch(state, RunSetAction::SetComposition(composition), 1).was_adopted());
+    };
+    let every = |state: &mut RunSetState| {
+        let composition = state
+            .composition
+            .with_mode(RunSetCompositionMode::Cartesian);
+        assert!(dispatch(state, RunSetAction::SetComposition(composition), 1).was_adopted());
+    };
+
+    // The middle pairing, 2 at 27 degrees, is a point of both spaces.
+    let middle = key_of(&state, 4);
+    exclude(&mut state, &middle);
+    assert_eq!(resolve(&state).expect("resolves").len(), 8);
+    paired(&mut state);
+    assert_eq!(
+        resolve(&state).expect("resolves").len(),
+        2,
+        "the paired space leaves the switched-off pairing out too"
+    );
+    every(&mut state);
+    assert_eq!(resolve(&state).expect("resolves").len(), 8);
+
+    // In the paired space, 3 at -40 degrees is no point at all.
+    paired(&mut state);
+    let unpaired = key_of_cartesian(&state, 2);
+    let refused = dispatch(&mut state, RunSetAction::ExcludePoint { key: unpaired }, 1);
+    assert!(!refused.was_adopted());
+    let first = key_of(&state, 0);
+    exclude(&mut state, &first);
+    assert_eq!(resolve(&state).expect("resolves").len(), 1);
+}
+
+/// The key of the point at `index` of the every-combination space over the
+/// same axes, whatever mode the run set is in.
+fn key_of_cartesian(state: &RunSetState, index: usize) -> String {
+    let mut every = state.clone();
+    every.composition = RunSetComposition::default();
+    key_of(&every, index)
 }

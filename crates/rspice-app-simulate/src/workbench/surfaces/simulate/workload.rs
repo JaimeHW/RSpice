@@ -57,11 +57,9 @@ enum ResolvedParticipation<'a> {
 }
 
 impl ResolvedParticipation<'_> {
-    /// Whether the declaration expanded exactly.
-    ///
-    /// An adaptive composition proposes its points from feedback, so there is
-    /// nothing to narrow a participation against and every analysis is priced
-    /// at the whole declared space.
+    /// Whether the declaration expanded to any point to narrow a
+    /// participation against; where it did not, every analysis is priced at
+    /// the whole declared space.
     fn expands_exactly(&self) -> bool {
         match self {
             Self::Expansion(points) => !points.is_empty(),
@@ -238,8 +236,7 @@ impl PlanWorkload {
     ) -> Result<Self, String> {
         let instances: Vec<&crate::simulation::plan::AnalysisInstance> = instances.collect();
         let global_axes_active = run_set.enabled_dimensions().next().is_some();
-        // Where the declaration does not expand exactly — an adaptive
-        // composition proposes its points from feedback — there is nothing to
+        // Where the declaration expands to no point there is nothing to
         // narrow against, so every analysis is priced at the whole declared
         // space, which is what the validator's own forecast counts.
         // The forecast's own point count, not a validation run to read it: the

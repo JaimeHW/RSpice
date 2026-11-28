@@ -969,11 +969,16 @@ fn an_undeclarable_run_set_says_so_instead_of_reporting_zeros() {
         .expect("stable plan")
         .id();
     let mut setup = app.state.model.sim_setup.clone();
-    // Nested composition with a zero maximum depth is a declared run-space
-    // error, so there is no workload to forecast.
-    setup.run_set.composition.mode =
-        rspice_simulation_contract::run_set::RunSetCompositionMode::Nested;
-    setup.run_set.composition.maximum_depth = 0;
+    // An axis that names no variable is a declared run-space error,
+    // so the plan has nothing to forecast.
+    setup
+        .run_set
+        .dimensions
+        .push(rspice_simulation_contract::run_set::RunSetDimension::new(
+            "dimension-unbound",
+            rspice_simulation_contract::run_set::RunSetDimensionKind::Parameter,
+            &["1"],
+        ));
     app.state.model.sim_setup = setup;
 
     let RenderedAside { record, rows, .. } = rendered_aside(&app, plan_id);

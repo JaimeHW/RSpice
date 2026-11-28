@@ -209,17 +209,6 @@ pub fn validate_with_task_count(
                 supply_authorities.push((id, dimension.target.supply_sources().to_vec()));
             }
         }
-        if let Some(reason) = dimension.kind().execution_blocker() {
-            errors.push(RunSetError::about(
-                "RUNSET-BINDING-UNAVAILABLE",
-                &dimension.id,
-                format!(
-                    "The {} dimension cannot execute: {reason}.",
-                    dimension.kind().as_str()
-                ),
-            ));
-        }
-
         if dimension.values.is_empty() {
             errors.push(RunSetError::about(
                 "RUNSET-EMPTY-DIMENSION",
@@ -250,21 +239,6 @@ pub fn validate_with_task_count(
                 }
                 RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {
                     format!("{detail} is not a finite SPICE quantity.")
-                }
-                RunSetDimensionKind::Frequency | RunSetDimensionKind::Time => {
-                    format!("{detail} is not a positive finite quantity.")
-                }
-                RunSetDimensionKind::Seed => {
-                    format!("{detail} is not an exactly representable unsigned seed.")
-                }
-                RunSetDimensionKind::Sample => {
-                    format!("{detail} is not a positive, exactly representable sample count.")
-                }
-                RunSetDimensionKind::Model
-                | RunSetDimensionKind::AnalysisSelection
-                | RunSetDimensionKind::DigitalConfiguration
-                | RunSetDimensionKind::ExternalDataset => {
-                    format!("{detail} is not a non-empty reference.")
                 }
             };
             match dimension.invalid_value_policy {
@@ -345,63 +319,6 @@ pub fn validate_with_task_count(
         }
     }
 
-    if state.composition.mode == RunSetCompositionMode::Conditional
-        && let Err(message) = super::points::validate_conditional_predicate(state)
-    {
-        errors.push(RunSetError::global("RUNSET-PREDICATE", message));
-    }
-    if state.composition.mode == RunSetCompositionMode::Nested
-        && !(1..=8).contains(&state.composition.maximum_depth)
-    {
-        errors.push(RunSetError::global(
-            "RUNSET-NESTED-DEPTH",
-            "Nested composition depth must be from 1 through 8.",
-        ));
-    }
-    if state.composition.mode == RunSetCompositionMode::Nested
-        && state.enabled_dimensions().count() > usize::from(state.composition.maximum_depth)
-    {
-        let dimension_count = state.enabled_dimensions().count();
-        errors.push(RunSetError::global(
-            "RUNSET-NESTED-DEPTH",
-            format!(
-                "Nested composition declares {} enabled dimensions but its maximum depth is {}. Increase the depth or disable dimensions.",
-                dimension_count,
-                state.composition.maximum_depth
-            ),
-        ));
-    }
-    if state.composition.mode == RunSetCompositionMode::Adaptive {
-        let policy_valid = state
-            .composition
-            .adaptive_policy
-            .as_ref()
-            .is_some_and(|policy| {
-                !policy.id.trim().is_empty()
-                    && !policy.objective.trim().is_empty()
-                    && !policy.bounds.trim().is_empty()
-                    && serde_json::from_str::<serde_json::Value>(&policy.bounds).is_ok()
-                    && !policy.stop_rule.trim().is_empty()
-                    && policy.maximum_proposals > 0
-            });
-        if !policy_valid {
-            errors.push(RunSetError::global(
-                "RUNSET-ADAPTIVE-POLICY",
-                "Adaptive composition requires a frozen policy identity, objective, seed, JSON bounds, stop rule, and positive maximum proposal count.",
-            ));
-        }
-        // Adaptive scheduling is stateful: authorizing every possible task up
-        // front would misrepresent a feedback-driven campaign as a matrix.
-        errors.push(RunSetError::global(
-            "RUNSET-ADAPTIVE-EXECUTOR",
-            state
-                .composition
-                .mode
-                .execution_blocker()
-                .unwrap_or("Adaptive composition cannot execute in this engine build."),
-        ));
-    }
-
     let composed_count = composed_point_count(state);
 
     let excluded = classify_exclusions(state);
@@ -423,11 +340,8 @@ pub fn validate_with_task_count(
         });
     }
 
-    let deterministic_point_count = deterministic_point_count(state);
-    let point_count_minimum = deterministic_point_count;
-    let point_count_maximum = deterministic_point_count.saturating_add(adaptive_proposals(state));
-    let point_count = point_count_maximum;
-    if deterministic_point_count == 0 {
+    let point_count = deterministic_point_count(state);
+    if point_count == 0 {
         errors.push(RunSetError::global(
             "RUNSET-ALL-POINTS-EXCLUDED",
             format!(
@@ -438,10 +352,7 @@ pub fn validate_with_task_count(
     }
 
     let analyses = enabled_analysis_count;
-    let task_count = (state.composition.mode != RunSetCompositionMode::Adaptive)
-        .then_some(exact_task_count)
-        .flatten()
-        .or_else(|| point_count.checked_mul(analyses));
+    let task_count = exact_task_count.or_else(|| point_count.checked_mul(analyses));
     if task_count.is_none() {
         errors.push(RunSetError::global(
             "RUNSET-CARDINALITY-OVERFLOW",
@@ -509,9 +420,6 @@ pub fn validate_with_task_count(
         warnings,
         forecast: RunSetForecast {
             point_count,
-            point_count_minimum,
-            point_count_maximum,
-            exact: state.composition.mode != RunSetCompositionMode::Adaptive,
             enabled_analysis_count: analyses,
             task_count,
             cost_ms: super::modelled_cost_ms(task_count, state.budgets.cost_per_point_ms),
@@ -529,12 +437,6 @@ struct ExclusionStanding {
     unknown: Vec<String>,
 }
 
-/// Sort the exclusions into the ones that remove a point and the ones that no
-/// longer name one.
-///
-/// Only a filtered composition subtracts anything, so the other modes report an
-/// empty standing: their exclusions are stored, not applied, and reporting them
-/// as stranded would refuse a space that is composing exactly as declared.
 /// How many values each enabled axis contributes. A scalar axis counts as one.
 fn axis_lengths(state: &RunSetState) -> Vec<usize> {
     state
@@ -563,33 +465,11 @@ fn composed_point_count(state: &RunSetState) -> usize {
     }
 }
 
-/// The points the space resolves to without any adaptive proposal.
-///
-/// The composed size less the exclusions that apply — or, where a conditional
-/// composition's predicate parses, the resolution itself, because a predicate
-/// decides point by point and cannot be subtracted arithmetically.
+/// The points the space resolves to: the composed size less the points
+/// switched off.
 #[must_use]
 fn deterministic_point_count(state: &RunSetState) -> usize {
-    if state.composition.mode == RunSetCompositionMode::Conditional
-        && super::points::validate_conditional_predicate(state).is_ok()
-    {
-        return super::points::resolve(state).map_or(0, |points| points.len());
-    }
     composed_point_count(state).saturating_sub(classify_exclusions(state).applied)
-}
-
-/// How many further points an adaptive policy may propose. None from any other
-/// composition.
-fn adaptive_proposals(state: &RunSetState) -> usize {
-    if state.composition.mode == RunSetCompositionMode::Adaptive {
-        state
-            .composition
-            .adaptive_policy
-            .as_ref()
-            .map_or(0, |policy| policy.maximum_proposals)
-    } else {
-        0
-    }
 }
 
 /// The point count the forecast reports — the number an unnarrowed analysis is
@@ -602,13 +482,12 @@ fn adaptive_proposals(state: &RunSetState) -> usize {
 /// page validates against the same one.
 #[must_use]
 pub fn forecast_point_count(state: &RunSetState) -> usize {
-    deterministic_point_count(state).saturating_add(adaptive_proposals(state))
+    deterministic_point_count(state)
 }
 
+/// Sort the points switched off into the ones that remove a point of the
+/// current space and the ones that no longer name one.
 fn classify_exclusions(state: &RunSetState) -> ExclusionStanding {
-    if state.composition.mode != RunSetCompositionMode::Filtered {
-        return ExclusionStanding::default();
-    }
     let mut standing = ExclusionStanding::default();
     for key in &state.composition.excluded_points {
         if super::points::contains_point_key(state, key) {

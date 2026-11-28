@@ -22,8 +22,8 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 use crate::workbench::state::RunSetBudgetDrafts;
 use rspice_simulation_contract::run_set::{
-    self, InvalidValuePolicy, RunSetAction, RunSetAdaptivePolicy, RunSetBudgets,
-    RunSetCompositionMode, RunSetDimension, RunSetState, RunSetValidation,
+    self, InvalidValuePolicy, RunSetAction, RunSetBudgets, RunSetCompositionMode, RunSetDimension,
+    RunSetState, RunSetValidation,
 };
 
 use super::page_kit::{
@@ -488,9 +488,7 @@ fn axis_card(
                             // is either in the run or out of it. An egui
                             // checkbox here was a third enable idiom on a page
                             // that already had two.
-                            let can_toggle =
-                                dimension.enabled || dimension.kind().execution_blocker().is_none();
-                            ui.add_enabled_ui(can_toggle, |ui| {
+                            ui.scope(|ui| {
                                 let (hit, response) = ui.allocate_exact_size(
                                     vec2(ANALYSIS_SWITCH_HIT_W, ANALYSIS_SWITCH_HIT_H),
                                     Sense::click(),
@@ -507,10 +505,6 @@ fn axis_card(
                                     "Include {} in the run space",
                                     dimension.name
                                 ));
-                                let response = match dimension.kind().execution_blocker() {
-                                    Some(reason) => response.on_disabled_hover_text(reason),
-                                    None => response,
-                                };
                                 super::paint_switch(
                                     ui,
                                     hit.center(),
@@ -764,13 +758,7 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let last = cx.model.sim_setup.run_set.dimensions.len() - 1;
     let title = format!("Selected dimension · {}", dimension.name);
     // Enabled is the normal state, and states nothing.
-    let status = if dimension.kind().execution_blocker().is_some() {
-        Some(("unavailable", Tone::Error))
-    } else if dimension.enabled {
-        None
-    } else {
-        Some(("disabled", Tone::Neutral))
-    };
+    let status = (!dimension.enabled).then_some(("disabled", Tone::Neutral));
     // The head and the body both raise commands, and two closures cannot each
     // hold the same `&mut` — the pending command is shared through a cell.
     let action: std::cell::RefCell<Option<RunSetAction>> = std::cell::RefCell::new(None);
@@ -846,9 +834,6 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 // kind, which the axis card above already names beside its
                 // value type, and the thing this axis binds to is the field
                 // right over it.
-                if let Some(reason) = dimension.kind().execution_blocker() {
-                    rule_row(ui, "Execution", reason);
-                }
 
                 // The value list is a draft until focus leaves: committing per
                 // keystroke would move the plan revision on every character and
@@ -966,10 +951,7 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         Some((mode.as_str(), Tone::Neutral)),
         |ui| {
             card_body(ui, |ui| {
-                let available_modes = RunSetCompositionMode::ALL
-                    .into_iter()
-                    .filter(|mode| mode.execution_blocker().is_none())
-                    .collect::<Vec<_>>();
+                let available_modes = RunSetCompositionMode::ALL;
                 let options: Vec<String> = available_modes
                     .iter()
                     .map(|mode| mode.label().to_owned())
@@ -997,136 +979,6 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                         current_composition.with_mode(mode),
                     ));
                 }
-                // No row for adaptive composition: the mode list above already
-                // omits it, and a row that explains why an absent option is
-                // absent is a sentence about the engine build rather than
-                // about this plan.
-                if mode == RunSetCompositionMode::Conditional {
-                    let mut edited = current_composition.clone();
-                    let mut predicate = edited.predicate.clone();
-                    let released =
-                        mono_input(ui, "Predicate", &mut predicate, ui.available_width())
-                            .lost_focus();
-                    super::page_kit::note_line(
-                        ui,
-                        "Predicate grammar: dimension-id == value; join clauses with &&",
-                        Tone::Neutral,
-                    );
-                    if released && predicate != edited.predicate {
-                        edited.predicate = predicate;
-                        action = Some(RunSetAction::SetComposition(edited.clone()));
-                    }
-                    super::page_kit::note_line(ui, "Authorized upstream dimensions", Tone::Dim);
-                    for dimension in cx.model.sim_setup.run_set.enabled_dimensions() {
-                        let mut selected = edited
-                            .upstream_dimension_ids
-                            .iter()
-                            .any(|id| id == &dimension.id);
-                        if super::page_kit::switch_row(ui, &dimension.name, &mut selected) {
-                            if selected {
-                                edited.upstream_dimension_ids.push(dimension.id.clone());
-                            } else {
-                                edited
-                                    .upstream_dimension_ids
-                                    .retain(|id| id != &dimension.id);
-                            }
-                            action = Some(RunSetAction::SetComposition(edited.clone()));
-                        }
-                    }
-                }
-                if mode == RunSetCompositionMode::Nested {
-                    let mut edited = current_composition.clone();
-                    let mut depth = edited.maximum_depth.to_string();
-                    if mono_input(ui, "Maximum depth", &mut depth, 120.0).lost_focus()
-                        && let Ok(parsed) = depth.trim().parse::<u8>()
-                        && parsed != edited.maximum_depth
-                    {
-                        edited.maximum_depth = parsed;
-                        action = Some(RunSetAction::SetComposition(edited));
-                    }
-                }
-                if mode == RunSetCompositionMode::Adaptive {
-                    let mut edited = current_composition.clone();
-                    let mut policy =
-                        edited
-                            .adaptive_policy
-                            .clone()
-                            .unwrap_or(RunSetAdaptivePolicy {
-                                id: String::new(),
-                                objective: String::new(),
-                                seed: 1,
-                                bounds: "{}".to_owned(),
-                                stop_rule: String::new(),
-                                maximum_proposals: 1,
-                            });
-                    let mut seed = policy.seed.to_string();
-                    let mut maximum = policy.maximum_proposals.to_string();
-                    let released = std::cell::Cell::new(false);
-                    field_pair(
-                        ui,
-                        ("Policy ID", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Policy ID", &mut policy.id, width)
-                                        .lost_focus(),
-                            );
-                        }),
-                        Some(("Objective", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Objective", &mut policy.objective, width)
-                                        .lost_focus(),
-                            );
-                        })),
-                    );
-                    field_pair(
-                        ui,
-                        ("Seed", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Seed", &mut seed, width).lost_focus(),
-                            );
-                        }),
-                        Some(("Maximum proposals", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Maximum proposals", &mut maximum, width)
-                                        .lost_focus(),
-                            );
-                        })),
-                    );
-                    field_pair(
-                        ui,
-                        ("Bounds · JSON", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Bounds \u{b7} JSON",
-                                        &mut policy.bounds,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                        Some(("Stop rule", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(ui, "Stop rule", &mut policy.stop_rule, width)
-                                        .lost_focus(),
-                            );
-                        })),
-                    );
-                    if released.get()
-                        && let (Ok(seed), Ok(maximum_proposals)) =
-                            (seed.trim().parse::<u64>(), maximum.trim().parse::<usize>())
-                    {
-                        policy.seed = seed;
-                        policy.maximum_proposals = maximum_proposals;
-                        edited.adaptive_policy = Some(policy);
-                        action = Some(RunSetAction::SetComposition(edited));
-                    }
-                }
                 // No contract row: it restated the mode the dropdown above
                 // names, in the implementation's words.
                 //
@@ -1143,14 +995,7 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     rule_row(
                         ui,
                         "Excluded points",
-                        &if mode == RunSetCompositionMode::Filtered {
-                            format!("{excluded} removed in the point table below")
-                        } else {
-                            format!(
-                                "{excluded} held but not applied · only a filtered composition \
-                                 subtracts them"
-                            )
-                        },
+                        &format!("{excluded} removed in the point table below"),
                     );
                 }
                 // No point-identity row: it stated one unchanging sentence
@@ -1308,9 +1153,6 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
         .enabled_dimensions()
         .filter(|dimension| !dimension.values().is_empty())
         .collect();
-    // Excluding a point is what a zipped composition has no form for: a
-    // pairing minus a pair is a different pairing, not the same one shorter.
-    let excludable = state.composition.mode != RunSetCompositionMode::Zipped;
     let excluded = &state.composition.excluded_points;
 
     // A row past the cap is still drawn when it is excluded. The cap exists so
@@ -1322,7 +1164,7 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
         .enumerate()
         .map(|(index, point)| {
             let key = point.key.as_str();
-            let is_excluded = excludable && excluded.contains(&point.key);
+            let is_excluded = excluded.contains(&point.key);
             (index, point, key, is_excluded)
         })
         .filter(|(index, _, _, is_excluded)| *index < POINT_TABLE_LIMIT || *is_excluded)
@@ -1343,7 +1185,6 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
         .as_ref()
         .ok()
         .and_then(|workload| worst_point_task_cost_of(&frame.participation, workload))
-        && validation.forecast.exact
         && validation.forecast.task_count != ceiling.saturating_mul(running)
     {
         facts.push(format!(
@@ -1371,10 +1212,8 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
     // value elides legibly.
     let mut fractions = Vec::with_capacity(axes.len() + 5);
     fractions.push(0.08);
-    if excludable {
-        fractions.push(0.07);
-    }
-    let axis_share = (if excludable { 0.50 } else { 0.57 }) / axes.len().max(1) as f32;
+    fractions.push(0.07);
+    let axis_share = 0.50 / axes.len().max(1) as f32;
     for _ in &axes {
         fractions.push(axis_share);
     }
@@ -1383,9 +1222,7 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
     fractions.push(0.13);
     let mut headers: Vec<String> = Vec::with_capacity(fractions.len());
     headers.push("Point".to_owned());
-    if excludable {
-        headers.push("Run".to_owned());
-    }
+    headers.push("Run".to_owned());
     for axis in &axes {
         headers.push(axis.name.clone());
     }
@@ -1424,7 +1261,6 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
                         point,
                         key,
                         excluded: *is_excluded,
-                        excludable,
                         axes: &axes,
                         fractions: &fractions,
                         tasks: workload.map(|workload| workload.tasks_at_point(participation, key)),
@@ -1598,7 +1434,6 @@ struct PointRow<'a> {
     point: &'a ComposedPoint,
     key: &'a str,
     excluded: bool,
-    excludable: bool,
     axes: &'a [&'a RunSetDimension],
     fractions: &'a [f32],
     /// What this point costs the queue: every enabled instance that visits it,
@@ -1636,9 +1471,7 @@ struct PointRow<'a> {
 fn point_row(ui: &mut Ui, row: PointRow<'_>, action: &mut Option<RunSetAction>) -> bool {
     let mut cells: Vec<String> = Vec::with_capacity(row.fractions.len());
     cells.push(format!("{:03}", row.index + 1));
-    if row.excludable {
-        cells.push(String::new());
-    }
+    cells.push(String::new());
     for axis in row.axes {
         cells.push(
             row.point
@@ -1742,9 +1575,7 @@ fn point_row(ui: &mut Ui, row: PointRow<'_>, action: &mut Option<RunSetAction>) 
         )
         .on_hover_text(detail);
     }
-    if row.excludable
-        && let Some(cell) = columns.get(1)
-    {
+    if let Some(cell) = columns.get(1) {
         let mut child = super::page_kit::cell_ui(ui, cell.shrink2(vec2(CARD_PAD_X * 0.8, 0.0)));
         let mut included = !row.excluded;
         // Named for the point it keeps: twenty-seven switches that publish an

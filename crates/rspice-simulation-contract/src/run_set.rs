@@ -36,50 +36,27 @@ pub use state_contracts::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunSetDimensionKind {
-    /// A named SPICE/design variable.
+    /// One of the test's variables.
     Parameter,
-    /// An independent source value or waveform choice.
+    /// One independent source's value.
     Source,
-    /// PDK/library section: `tt`, `ss`, `ff`, `sf`, `fs`.
+    /// The process section the model files are read at: `tt`, `ss`, `ff`,
+    /// `sf`, `fs`.
     ProcessSection,
     /// Supply voltage applied to the design's DC sources.
     Supply,
     /// Ambient and model-evaluation temperature, in °C.
     Temperature,
-    /// A section/reference belonging to one selected model-library binding.
-    Model,
-    /// Analysis frequency or frequency-range control.
-    Frequency,
-    /// Analysis time or time-range control.
-    Time,
-    /// Reproducible statistical seed.
-    Seed,
-    /// Statistical sample/trial count.
-    Sample,
-    /// Selects which analysis instances execute at a point.
-    AnalysisSelection,
-    /// Selects a frozen mixed-signal/digital configuration.
-    DigitalConfiguration,
-    /// Selects a sealed external dataset.
-    ExternalDataset,
 }
 
 impl RunSetDimensionKind {
-    /// Every kind, in the order a fresh run set declares them.
-    pub const ALL: [Self; 13] = [
+    /// Every kind, in the order the add menu offers them.
+    pub const ALL: [Self; 5] = [
         Self::Parameter,
         Self::Source,
         Self::Temperature,
         Self::ProcessSection,
-        Self::Model,
         Self::Supply,
-        Self::Frequency,
-        Self::Time,
-        Self::Seed,
-        Self::Sample,
-        Self::AnalysisSelection,
-        Self::DigitalConfiguration,
-        Self::ExternalDataset,
     ];
 
     /// Stable lexical name, matching the run-set contract vocabulary.
@@ -91,95 +68,29 @@ impl RunSetDimensionKind {
             Self::ProcessSection => "process-section",
             Self::Supply => "supply",
             Self::Temperature => "temperature",
-            Self::Model => "model",
-            Self::Frequency => "frequency",
-            Self::Time => "time",
-            Self::Seed => "seed",
-            Self::Sample => "sample",
-            Self::AnalysisSelection => "analysis-selection",
-            Self::DigitalConfiguration => "digital-configuration",
-            Self::ExternalDataset => "external-dataset",
         }
     }
 
     /// The value type a dimension of this kind carries. The kind decides it:
-    /// a process section is a reference into a library, a supply and a
-    /// temperature are physical quantities.
+    /// a process section is a reference into a library, the rest are
+    /// numbers.
     #[must_use]
     pub fn value_type(self) -> RunSetValueType {
         match self {
-            Self::ProcessSection
-            | Self::Model
-            | Self::AnalysisSelection
-            | Self::DigitalConfiguration
-            | Self::ExternalDataset => RunSetValueType::Reference,
-            Self::Seed | Self::Sample => RunSetValueType::Integer,
-            Self::Parameter
-            | Self::Source
-            | Self::Supply
-            | Self::Temperature
-            | Self::Frequency
-            | Self::Time => RunSetValueType::Quantity,
+            Self::ProcessSection => RunSetValueType::Reference,
+            Self::Parameter | Self::Source | Self::Supply | Self::Temperature => {
+                RunSetValueType::Quantity
+            }
         }
     }
 
-    /// Canonical storage unit, or `None` when the values are references.
+    /// Canonical storage unit, or `None` when the values carry no unit.
     #[must_use]
     pub fn unit(self) -> Option<&'static str> {
         match self {
-            Self::ProcessSection
-            | Self::Parameter
-            | Self::Source
-            | Self::Model
-            | Self::Seed
-            | Self::Sample
-            | Self::AnalysisSelection
-            | Self::DigitalConfiguration
-            | Self::ExternalDataset => None,
+            Self::ProcessSection | Self::Parameter | Self::Source => None,
             Self::Supply => Some("V"),
             Self::Temperature => Some("°C"),
-            Self::Frequency => Some("Hz"),
-            Self::Time => Some("s"),
-        }
-    }
-
-    /// Current execution limitation for a persisted dimension vocabulary.
-    ///
-    /// Unsupported kinds remain deserializable so an older or newer project
-    /// never loses authored intent. Studio creation and execution surfaces use
-    /// this same reason to keep those declarations visible and fail closed.
-    #[must_use]
-    pub const fn execution_blocker(self) -> Option<&'static str> {
-        match self {
-            Self::Model => Some(
-                "per-point model selection is unavailable; ordered model-library bindings currently apply to the whole simulation plan",
-            ),
-            Self::Frequency => Some(
-                "per-point frequency-control binding is unavailable; configure the frequency sweep on each analysis instance",
-            ),
-            Self::Time => Some(
-                "per-point time-control binding is unavailable; configure time controls on each transient analysis instance",
-            ),
-            Self::Seed => Some(
-                "per-point statistical seed binding is unavailable; configure the reproducible seed on the Monte Carlo analysis",
-            ),
-            Self::Sample => Some(
-                "per-point statistical sample-count binding is unavailable; configure samples on the Monte Carlo analysis",
-            ),
-            Self::AnalysisSelection => Some(
-                "per-point analysis selection requires a task-subset scheduler that is unavailable in this engine build",
-            ),
-            Self::DigitalConfiguration => Some(
-                "frozen mixed-signal digital configurations are not available in this engine build",
-            ),
-            Self::ExternalDataset => {
-                Some("sealed external-dataset resolution is not available in this engine build")
-            }
-            Self::Parameter
-            | Self::Source
-            | Self::ProcessSection
-            | Self::Supply
-            | Self::Temperature => None,
         }
     }
 
@@ -188,8 +99,7 @@ impl RunSetDimensionKind {
     ///
     /// A point can bind any number of named design variables and independent
     /// sources. Process, supply, and temperature remain singleton physical
-    /// environments, and the deferred kinds remain singleton declarations
-    /// until their executors define otherwise.
+    /// environments.
     #[must_use]
     pub const fn allows_multiple_authorities(self) -> bool {
         matches!(self, Self::Parameter | Self::Source)
@@ -203,14 +113,6 @@ impl RunSetDimensionKind {
             Self::ProcessSection => "Process section",
             Self::Supply => "Supply voltage",
             Self::Temperature => "Temperature",
-            Self::Model => "Model selection",
-            Self::Frequency => "Frequency",
-            Self::Time => "Time",
-            Self::Seed => "Random seed",
-            Self::Sample => "Sample count",
-            Self::AnalysisSelection => "Analysis selection",
-            Self::DigitalConfiguration => "Digital configuration",
-            Self::ExternalDataset => "External dataset",
         }
     }
 }
@@ -219,20 +121,10 @@ impl RunSetDimensionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunSetValueType {
-    /// A physical quantity in the dimension's canonical unit.
+    /// A number in the dimension's canonical unit.
     Quantity,
-    /// A signed whole number represented exactly.
-    Integer,
-    /// A true/false switch.
-    Boolean,
-    /// One member of a lexical vocabulary.
-    Enum,
-    /// A name resolved against an external authority.
+    /// A name resolved against a library.
     Reference,
-    /// A SPICE expression retained exactly for a compatible binding.
-    Expression,
-    /// A structured JSON value used by configuration bindings.
-    Object,
 }
 
 impl RunSetValueType {
@@ -240,12 +132,7 @@ impl RunSetValueType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Quantity => "quantity",
-            Self::Integer => "integer",
-            Self::Boolean => "boolean",
-            Self::Enum => "enum",
             Self::Reference => "reference",
-            Self::Expression => "expression",
-            Self::Object => "object",
         }
     }
 }
@@ -254,67 +141,32 @@ impl RunSetValueType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunSetCompositionMode {
-    /// Full cross product; the point count is the product of the value counts.
+    /// Every combination; the point count is the product of the value counts.
     #[default]
     Cartesian,
     /// Index-aligned pairing. Non-scalar dimensions must share one length —
     /// implicit cycling is prohibited, because a run set that quietly repeated
-    /// a value would report a point count the manifest could not justify.
+    /// a value would report a point count the run could not justify.
     Zipped,
-    /// The cross product with named points removed. The removals are held as
-    /// point identities in [`RunSetComposition::excluded_points`], so a
-    /// combination the design cannot reach is dropped from the run without
-    /// distorting the axes that produced it.
-    Filtered,
-    /// Cartesian candidates retained only when a typed predicate evaluates to
-    /// true for their upstream coordinates.
-    Conditional,
-    /// Initial declared points followed by proposals from a frozen policy.
-    Adaptive,
-    /// The Cartesian leaves, visited in the declared nesting order.
-    ///
-    /// Not a different set of points, and not a different number of them: the
-    /// leaves are the cross product's, exactly. What the mode declares is the
-    /// *order* — the first enabled dimension is the outermost loop and the last
-    /// is the innermost — together with a maximum depth that bounds how many
-    /// dimensions may be nested at once.
-    Nested,
 }
 
 impl RunSetCompositionMode {
-    pub const ALL: [Self; 6] = [
-        Self::Cartesian,
-        Self::Zipped,
-        Self::Filtered,
-        Self::Conditional,
-        Self::Adaptive,
-        Self::Nested,
-    ];
+    pub const ALL: [Self; 2] = [Self::Cartesian, Self::Zipped];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Cartesian => "cartesian",
             Self::Zipped => "zipped",
-            Self::Filtered => "filtered",
-            Self::Conditional => "conditional",
-            Self::Adaptive => "adaptive",
-            Self::Nested => "nested",
         }
     }
 
     /// Glyph drawn between adjacent axis cards.
-    ///
-    /// A filtered space is a cross product, so it carries the cross product's
-    /// glyph: the exclusions remove points from the result, they do not change
-    /// how the axes combine.
     #[must_use]
     pub fn operator(self) -> &'static str {
         match self {
-            Self::Cartesian | Self::Filtered | Self::Nested => "×",
+            Self::Cartesian => "×",
             Self::Zipped => "⇅",
-            Self::Conditional => "?",
-            Self::Adaptive => "↗",
         }
     }
 
@@ -323,23 +175,6 @@ impl RunSetCompositionMode {
         match self {
             Self::Cartesian => "Cartesian · every combination",
             Self::Zipped => "Zipped · index-aligned",
-            Self::Filtered => "Filtered · Cartesian less excluded points",
-            Self::Conditional => "Conditional · predicate-selected points",
-            Self::Adaptive => "Adaptive · frozen proposal policy",
-            Self::Nested => "Nested · Cartesian in declared nesting order",
-        }
-    }
-
-    /// Current execution limitation for a persisted composition vocabulary.
-    #[must_use]
-    pub const fn execution_blocker(self) -> Option<&'static str> {
-        match self {
-            Self::Adaptive => Some(
-                "adaptive composition requires a result-feedback proposal scheduler that is unavailable in this engine build",
-            ),
-            Self::Cartesian | Self::Zipped | Self::Filtered | Self::Conditional | Self::Nested => {
-                None
-            }
         }
     }
 }
@@ -576,87 +411,36 @@ impl Default for RunSetBudgets {
     }
 }
 
-/// Deterministic adaptive proposal contract.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunSetAdaptivePolicy {
-    pub id: String,
-    pub objective: String,
-    pub seed: u64,
-    /// Typed bounds in canonical JSON. They remain text here so equality and
-    /// digests preserve the exact frozen declaration.
-    pub bounds: String,
-    pub stop_rule: String,
-    pub maximum_proposals: usize,
-}
-
-/// The composition rule and its parameters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The composition rule and the points switched off.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RunSetComposition {
     pub mode: RunSetCompositionMode,
-    /// Point identities removed from the cross product, read only by
-    /// [`RunSetCompositionMode::Filtered`].
+    /// Points switched off, which the run leaves out in either mode.
     ///
-    /// A set rather than a list: excluding a point twice is the same space, and
-    /// the ordered form makes the declaration byte-identical however the
-    /// exclusions were authored. Each entry is a `RunSetPoint::point_key`,
-    /// which is built from value identities rather than authored text so that
-    /// retyping a value keeps the exclusion attached to it.
+    /// A set rather than a list: switching a point off twice is the same
+    /// space, and the ordered form makes the declaration byte-identical
+    /// however the switches were pressed. Each entry is a
+    /// `RunSetPoint::point_key`, which is built from value identities rather
+    /// than authored text. An entry that names no point of the current space
+    /// is kept and applies again if that point returns.
     #[serde(default)]
     pub excluded_points: std::collections::BTreeSet<String>,
-    /// Typed conditional predicate. The executable grammar is intentionally
-    /// compact: `<dimension-id> == <value>` clauses joined by `&&`.
-    #[serde(default)]
-    pub predicate: String,
-    /// Dimensions the conditional predicate is authorized to read.
-    #[serde(default)]
-    pub upstream_dimension_ids: Vec<String>,
-    /// Frozen proposal policy for adaptive composition.
-    #[serde(default)]
-    pub adaptive_policy: Option<RunSetAdaptivePolicy>,
-    /// Maximum hierarchy depth for nested composition.
-    #[serde(default = "default_nested_depth")]
-    pub maximum_depth: u8,
-}
-
-const fn default_nested_depth() -> u8 {
-    3
-}
-
-impl Default for RunSetComposition {
-    fn default() -> Self {
-        Self {
-            mode: RunSetCompositionMode::default(),
-            excluded_points: std::collections::BTreeSet::new(),
-            predicate: String::new(),
-            upstream_dimension_ids: Vec::new(),
-            adaptive_policy: None,
-            maximum_depth: default_nested_depth(),
-        }
-    }
 }
 
 impl RunSetComposition {
-    /// The composition with a different rule and the same exclusions.
+    /// The composition with a different rule and the same points switched
+    /// off.
     #[must_use]
     pub fn with_mode(&self, mode: RunSetCompositionMode) -> Self {
         Self {
             mode,
             excluded_points: self.excluded_points.clone(),
-            predicate: self.predicate.clone(),
-            upstream_dimension_ids: self.upstream_dimension_ids.clone(),
-            adaptive_policy: self.adaptive_policy.clone(),
-            maximum_depth: self.maximum_depth,
         }
     }
 
-    /// Whether exclusions are being applied, as opposed to merely stored.
-    ///
-    /// Exclusions survive a switch to another mode so that returning to
-    /// `Filtered` restores the space that was authored; only this predicate
-    /// decides whether they are subtracted from the run.
+    /// Whether any point is switched off.
     #[must_use]
     pub fn filters(&self) -> bool {
-        self.mode == RunSetCompositionMode::Filtered && !self.excluded_points.is_empty()
+        !self.excluded_points.is_empty()
     }
 }

@@ -498,3 +498,63 @@ fn a_swept_variable_reads_values_written_with_their_units() {
     assert_eq!(spare.len(), 2, "{spare:?}");
     assert!(close(spare[0], 1e3) && close(spare[1], 2.2e3), "{spare:?}");
 }
+
+/// A point switched off is not run, whichever way the axes combine: the
+/// switch holds when the mode changes, and in a paired space.
+#[test]
+fn a_switched_off_point_is_not_run_in_either_mode() {
+    use rspice_simulation_contract::run_set::{
+        AxisTarget, RunSetAction, RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
+        compose, dispatch,
+    };
+
+    let mut state = divider_reading_variables();
+    add(
+        &mut state,
+        "W2",
+        "8u",
+        DesignVariableQuantity::Dimensionless,
+    );
+    add(&mut state, "VCM", "0.5", DesignVariableQuantity::Voltage);
+    add(
+        &mut state,
+        "SPARE",
+        "1",
+        DesignVariableQuantity::Dimensionless,
+    );
+    let mut axis = RunSetDimension::new(
+        "fixture-spare",
+        RunSetDimensionKind::Parameter,
+        &["1", "2", "3"],
+    );
+    axis.target = AxisTarget::Variable {
+        name: Some("SPARE".to_owned()),
+    };
+    state.model.sim_setup.run_set.dimensions = vec![axis];
+    let run_set = &mut state.model.sim_setup.run_set;
+    let key = compose(run_set).expect("the space composes")[1].point_key();
+    let switched = dispatch(run_set, RunSetAction::ExcludePoint { key }, 1);
+    assert!(switched.was_adopted(), "{:?}", switched.receipt);
+
+    for mode in [
+        RunSetCompositionMode::Cartesian,
+        RunSetCompositionMode::Zipped,
+    ] {
+        let run_set = &mut state.model.sim_setup.run_set;
+        let composition = run_set.composition.with_mode(mode);
+        let changed = dispatch(run_set, RunSetAction::SetComposition(composition), 1);
+        assert!(changed.was_adopted(), "{:?}", changed.receipt);
+        let mut spare = dispatched_decks(&mut state)
+            .iter()
+            .map(|deck| {
+                rspice_core::Netlist::parse(deck)
+                    .expect("the deck parses")
+                    .params
+                    .get("SPARE")
+                    .expect("SPARE")
+            })
+            .collect::<Vec<_>>();
+        spare.sort_by(f64::total_cmp);
+        assert_eq!(spare, [1.0, 3.0], "{mode:?}");
+    }
+}

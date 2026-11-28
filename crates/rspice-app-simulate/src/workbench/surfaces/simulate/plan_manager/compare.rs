@@ -1066,11 +1066,16 @@ mod tests {
     fn a_run_set_that_does_not_validate_has_no_workload_to_compare() {
         let (mut harness, active, retained) = app_with_two_identical_plans();
         let mut setup = harness.model.sim_setup.clone();
-        // A nested composition with a zero maximum depth is a declared
-        // run-space error, so the active plan predicts nothing.
-        setup.run_set.composition.mode =
-            rspice_simulation_contract::run_set::RunSetCompositionMode::Nested;
-        setup.run_set.composition.maximum_depth = 0;
+        // An axis that names no variable is a declared run-space error,
+        // so the plan has nothing to forecast.
+        setup
+            .run_set
+            .dimensions
+            .push(rspice_simulation_contract::run_set::RunSetDimension::new(
+                "dimension-unbound",
+                rspice_simulation_contract::run_set::RunSetDimensionKind::Parameter,
+                &["1"],
+            ));
         harness.model.sim_setup = setup;
         let records = plan_catalog_records(&harness.model);
         let domains = compared_domains(record_of(&records, retained), record_of(&records, active));
@@ -1083,9 +1088,12 @@ mod tests {
             "an absent prediction reported a zero: {}",
             run_set.verdict
         );
-        // The axes are still compared: an invalid composition does not stop the
-        // two plans declaring the axes they declare.
-        assert!(run_set.difference.is_empty());
+        // The axes are still compared: an invalid run set does not stop the
+        // two plans declaring the axes they declare, so the axis that names
+        // nothing is the whole difference.
+        assert_eq!(run_set.difference.added, ["Design parameter"]);
+        assert!(run_set.difference.removed.is_empty());
+        assert!(run_set.difference.changed.is_empty());
     }
 
     /// The capped list states how many names it did not state.

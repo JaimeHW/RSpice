@@ -212,31 +212,6 @@ pub fn read_value(text: &str, kind: RunSetDimensionKind) -> Result<f64, String> 
             read_number(text, DesignVariableQuantity::Dimensionless)
                 .map_err(|refusal| refused(text, &refusal))
         }
-        RunSetDimensionKind::Frequency | RunSetDimensionKind::Time => {
-            let value = read_number(text, DesignVariableQuantity::Dimensionless)
-                .map_err(|refusal| refused(text, &refusal))?;
-            if value > 0.0 {
-                Ok(value)
-            } else {
-                Err(format!("{text} is not a positive quantity."))
-            }
-        }
-        RunSetDimensionKind::Seed => text
-            .parse::<u64>()
-            .ok()
-            .filter(|value| *value <= (1_u64 << 53))
-            .map(|value| value as f64)
-            .ok_or_else(|| format!("{text} is not a whole number.")),
-        RunSetDimensionKind::Sample => text
-            .parse::<u64>()
-            .ok()
-            .filter(|value| *value > 0 && *value <= (1_u64 << 53))
-            .map(|value| value as f64)
-            .ok_or_else(|| format!("{text} is not a positive whole number.")),
-        RunSetDimensionKind::Model
-        | RunSetDimensionKind::AnalysisSelection
-        | RunSetDimensionKind::DigitalConfiguration
-        | RunSetDimensionKind::ExternalDataset => Ok(0.0),
     }
 }
 
@@ -246,17 +221,10 @@ const fn quantity_of(kind: RunSetDimensionKind) -> Option<DesignVariableQuantity
     match kind {
         RunSetDimensionKind::Temperature => Some(DesignVariableQuantity::Temperature),
         RunSetDimensionKind::Supply => Some(DesignVariableQuantity::Voltage),
-        RunSetDimensionKind::Parameter
-        | RunSetDimensionKind::Source
-        | RunSetDimensionKind::Frequency
-        | RunSetDimensionKind::Time => Some(DesignVariableQuantity::Dimensionless),
-        RunSetDimensionKind::ProcessSection
-        | RunSetDimensionKind::Model
-        | RunSetDimensionKind::Seed
-        | RunSetDimensionKind::Sample
-        | RunSetDimensionKind::AnalysisSelection
-        | RunSetDimensionKind::DigitalConfiguration
-        | RunSetDimensionKind::ExternalDataset => None,
+        RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {
+            Some(DesignVariableQuantity::Dimensionless)
+        }
+        RunSetDimensionKind::ProcessSection => None,
     }
 }
 

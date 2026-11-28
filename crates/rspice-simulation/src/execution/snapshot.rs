@@ -2310,22 +2310,6 @@ fn derive_pvt_points(
                         let name = bound_name(dimension.target.source(), dimension)?;
                         source_overrides.push((name, deck_number(&value.lexical, canonical)));
                     }
-                    RunSetDimensionKind::Model
-                    | RunSetDimensionKind::Frequency
-                    | RunSetDimensionKind::Time
-                    | RunSetDimensionKind::Seed
-                    | RunSetDimensionKind::Sample
-                    | RunSetDimensionKind::AnalysisSelection
-                    | RunSetDimensionKind::DigitalConfiguration
-                    | RunSetDimensionKind::ExternalDataset => {
-                        return Err(PreparationError::new(
-                            PreparationStage::AnalysisPlan,
-                            format!(
-                                "Run Set {} binding reached preparation without an executor",
-                                dimension.kind().as_str()
-                            ),
-                        ));
-                    }
                 }
             }
             prepared.push(PreparedPvtPoint {

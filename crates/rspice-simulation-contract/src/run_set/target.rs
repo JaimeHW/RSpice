@@ -26,8 +26,6 @@ pub enum AxisTarget {
     Source { name: Option<String> },
     /// The design's supply sources, by their deck names; empty until named.
     Supply { sources: Vec<String> },
-    /// A kind kept so a stored axis still reads, which nothing can run.
-    Retired { retired: RunSetDimensionKind },
 }
 
 impl AxisTarget {
@@ -42,7 +40,6 @@ impl AxisTarget {
             RunSetDimensionKind::Supply => Self::Supply {
                 sources: Vec::new(),
             },
-            retired => Self::Retired { retired },
         }
     }
 
@@ -55,7 +52,6 @@ impl AxisTarget {
             Self::Variable { .. } => RunSetDimensionKind::Parameter,
             Self::Source { .. } => RunSetDimensionKind::Source,
             Self::Supply { .. } => RunSetDimensionKind::Supply,
-            Self::Retired { retired } => *retired,
         }
     }
 
@@ -74,7 +70,7 @@ impl AxisTarget {
         match self {
             Self::Variable { name } | Self::Source { name } => name.clone().unwrap_or_default(),
             Self::Supply { sources } => sources.join(", "),
-            Self::Temperature | Self::ProcessSection | Self::Retired { .. } => String::new(),
+            Self::Temperature | Self::ProcessSection => String::new(),
         }
     }
 
@@ -85,7 +81,7 @@ impl AxisTarget {
             Self::Variable { .. } => "Variable",
             Self::Source { .. } => "Source",
             Self::Supply { .. } => "Sources",
-            Self::Temperature | Self::ProcessSection | Self::Retired { .. } => "",
+            Self::Temperature | Self::ProcessSection => "",
         }
     }
 
@@ -150,9 +146,7 @@ impl AxisTarget {
                 }
                 Ok(Self::Supply { sources })
             }
-            Self::Temperature | Self::ProcessSection | Self::Retired { .. } => {
-                Err("This axis names nothing.".to_owned())
-            }
+            Self::Temperature | Self::ProcessSection => Err("This axis names nothing.".to_owned()),
         }
     }
 
@@ -171,7 +165,7 @@ impl AxisTarget {
             Self::Supply { sources } => sources
                 .iter()
                 .find_map(|name| targets.source_named(name).err()),
-            Self::Temperature | Self::ProcessSection | Self::Retired { .. } => None,
+            Self::Temperature | Self::ProcessSection => None,
         }
     }
 }

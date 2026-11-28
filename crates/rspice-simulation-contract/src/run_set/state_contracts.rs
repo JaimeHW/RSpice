@@ -5,15 +5,8 @@ use rspice_vocabulary::product::ProcessCorner;
 /// What the composed space costs, exactly.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RunSetForecast {
-    /// Maximum points the space resolves to. Equal to the minimum for every
-    /// deterministic composition.
+    /// Points the space resolves to.
     pub point_count: usize,
-    #[serde(default)]
-    pub point_count_minimum: usize,
-    #[serde(default)]
-    pub point_count_maximum: usize,
-    #[serde(default = "default_forecast_exact")]
-    pub exact: bool,
     /// Enabled analysis instances, each contributing one task per point.
     pub enabled_analysis_count: usize,
     /// `point_count × enabled_analysis_count`.
@@ -22,10 +15,6 @@ pub struct RunSetForecast {
     pub cost_ms: u64,
     /// Modelled stored bytes.
     pub storage_bytes: u64,
-}
-
-const fn default_forecast_exact() -> bool {
-    true
 }
 
 /// Whether the run set may be previewed.
