@@ -37,6 +37,12 @@ pub const SP_5: f32 = 12.0;
 /// switches stands at one pitch.
 pub const FORM_ROW_GAP: f32 = SP_3;
 
+/// 8 px — from a field's edge to its text, typed or chosen: a property
+/// field's, a mono input's. Words a page sets in line with a field's text
+/// stand this far in from where the field starts. A dialog's rows stand
+/// [`crate::widgets::DIALOG_BODY_INSET`] in from its frame.
+pub const FIELD_TEXT_INSET: f32 = SP_4;
+
 // ============================================================================
 // Type scale (13 px UI base — dense professional tool)
 // ============================================================================

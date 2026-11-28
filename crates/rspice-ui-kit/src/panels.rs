@@ -1634,8 +1634,8 @@ pub(crate) fn announce_row(ui: &Ui, response: &Response, label: &str, value: &st
 }
 
 /// How far a property field's text stands in from the field's left edge,
-/// typed or chosen.
-const FIELD_TEXT_INSET: i8 = 8;
+/// typed or chosen, as egui's margins count.
+const FIELD_TEXT_INSET: i8 = tokens::FIELD_TEXT_INSET as i8;
 
 /// The margin a single-line field takes so its text sits centred in `field`.
 fn field_margin(ui: &Ui, field: Rect, horizontal: i8) -> egui::Margin {
