@@ -2,8 +2,8 @@
 //!
 //! One table of every kind a plan can take, grouped the way a designer reaches
 //! for them: the kind's name, the card it writes into the deck, and what it
-//! gives. A kind whose engine is still a preview says so in its name cell,
-//! because its runs cannot be cited for sign-off.
+//! gives. A kind whose engine is still a preview says so in one muted word
+//! in its name cell, and why on hover: its runs cannot be cited for sign-off.
 
 use super::*;
 use crate::ui::widgets::table::{
@@ -15,8 +15,11 @@ use crate::ui::widgets::{DIALOG_SEARCH_WIDTH, dialog_band, search_field};
 /// catalogue is open.
 const CATALOG_TABLE: &str = "workbench.simulate.analysis_catalog";
 
-/// What a preview kind's name cell says is limited about it.
-const PREVIEW_LIMIT: &str = "Preview: not for sign-off";
+/// The word a preview kind's name cell ends on.
+const PREVIEW: &str = "Preview";
+
+/// What that word means, on hover over the name.
+const PREVIEW_HOVER: &str = "Not validated for sign-off";
 
 /// Host the analysis catalogue, and act on the kind it chose.
 pub(super) fn analysis_catalog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
@@ -152,13 +155,14 @@ pub(super) fn analysis_catalog_window(
     chosen
 }
 
-/// One kind's row: its name, with what a preview limits; its card; what it
-/// gives.
+/// One kind's row: its name, marked when its engine is a preview; its card;
+/// what it gives.
 fn catalog_cells(kind: AnalysisKind) -> Vec<Cell> {
     let name = Cell::text(kind.label());
-    let name = match preview_limit(kind) {
-        Some(limit) => name.state(limit, None),
-        None => name,
+    let name = if is_preview(kind) {
+        name.state(PREVIEW, None).hint(PREVIEW_HOVER)
+    } else {
+        name
     };
     let card = kind.card().map_or_else(Cell::empty, Cell::code);
     vec![name, card, Cell::faint(kind.detail())]
@@ -178,12 +182,13 @@ fn catalog_groups(filtered: &[AnalysisKind]) -> Vec<Group> {
         .collect()
 }
 
-/// What is limited about `kind`, when its engine is still a preview.
-const fn preview_limit(kind: AnalysisKind) -> Option<&'static str> {
-    match kind.availability() {
-        crate::simulation::plan::AnalysisAvailability::Production => None,
-        crate::simulation::plan::AnalysisAvailability::Preview => Some(PREVIEW_LIMIT),
-    }
+/// Whether `kind`'s engine is still a preview, whose runs cannot be cited for
+/// sign-off.
+const fn is_preview(kind: AnalysisKind) -> bool {
+    matches!(
+        kind.availability(),
+        crate::simulation::plan::AnalysisAvailability::Preview
+    )
 }
 
 /// One faint line where the search left no rows, a row tall and ruled as one.
@@ -211,7 +216,7 @@ fn empty_line(ui: &mut Ui, text: &str) {
 /// announces no name at all.
 pub const ANALYSIS_CATALOG_SEARCH_LABEL: &str = "Search the analysis catalogue";
 
-/// The kinds whose name, card, detail, group or preview limit holds `query`,
+/// The kinds whose name, card, detail, group or preview mark holds `query`,
 /// ignoring case, in manifest order.
 pub(super) fn filtered_catalog_kinds(query: &str) -> Vec<AnalysisKind> {
     let query = query.trim().to_lowercase();
@@ -228,7 +233,8 @@ pub(super) fn filtered_catalog_kinds(query: &str) -> Vec<AnalysisKind> {
                     kind.card().unwrap_or_default(),
                     kind.detail(),
                     analysis_catalog_group(*kind),
-                    preview_limit(*kind).unwrap_or_default(),
+                    if is_preview(*kind) { PREVIEW } else { "" },
+                    if is_preview(*kind) { PREVIEW_HOVER } else { "" },
                 ]
                 .join("\n")
                 .to_lowercase()

@@ -1082,6 +1082,11 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
         "a preview kind is found by what it limits"
     );
     assert_eq!(
+        filtered_catalog_kinds("preview"),
+        filtered_catalog_kinds("sign-off"),
+        "and by the word its name cell ends on"
+    );
+    assert_eq!(
         filtered_catalog_kinds(".tran"),
         vec![AnalysisKind::Transient],
         "a kind is found by its card"
