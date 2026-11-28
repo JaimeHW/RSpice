@@ -342,3 +342,24 @@ fn the_soa_limits_set_up_here_are_one_plan_change() {
     assert!(matches!(harness.model.undo_simulation_setup(), Some(Ok(_))));
     assert_eq!(harness.model.sim_setup.soa_checks, None);
 }
+
+#[test]
+fn a_limit_reads_with_its_si_prefix_on_the_unit() {
+    use super::soa_limits::limit_parts;
+    let parts = |value, unit| {
+        let (digits, unit) = limit_parts(value, unit);
+        format!("{digits} {unit}")
+    };
+    assert_eq!(parts("20m", "A"), "20 mA");
+    assert_eq!(parts("3.3", "V"), "3.3 V");
+    assert_eq!(parts("4.7u", "A"), "4.7 \u{b5}A");
+    assert_eq!(parts("1Meg", "W"), "1 MW");
+    assert_eq!(parts(" 2 k ", "V"), "2 kV");
+    assert_eq!(parts("1e-3", "A"), "1e-3 A", "an exponent stays as typed");
+    assert_eq!(parts("150", "\u{b0}C"), "150 \u{b0}C");
+    assert_eq!(
+        parts("abc", "V"),
+        "abc V",
+        "text that does not read stays whole"
+    );
+}

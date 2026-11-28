@@ -545,12 +545,42 @@ fn rule_unit(rule: &SoaRuleDraft) -> &'static str {
     }
 }
 
-/// A limit's value bright and its unit muted.
+/// A limit's digits bright and its unit muted, the SI prefix with the unit.
 fn limit_cell(value: &str, unit: &str) -> Cell {
+    let (digits, unit) = limit_parts(value, unit);
     Cell::runs(vec![
-        TextRun::Value(value.trim().to_owned()),
+        TextRun::Value(digits),
         TextRun::Muted(format!(" {unit}")),
     ])
+}
+
+/// A limit as written, split into its digits and its unit with the SI
+/// prefix joined to the unit: "20m" amperes reads "20 mA", in the prefix's
+/// reader spelling ("u" is µ, "meg" is M). The digits stay as typed. Text
+/// that does not read as a value stays whole before the bare unit, and so
+/// does a prefixed temperature, which no reader writes.
+pub(super) fn limit_parts(value: &str, unit: &str) -> (String, String) {
+    let written = value.trim();
+    let digits = written.trim_end_matches(char::is_alphabetic).trim_end();
+    let prefix = match written[digits.len()..].trim().to_lowercase().as_str() {
+        "" => "",
+        "t" | "tera" => "T",
+        "g" | "gig" | "giga" => "G",
+        "meg" | "mega" | "x" => "M",
+        "k" | "kilo" => "k",
+        "m" | "milli" => "m",
+        "u" | "micro" | "\u{b5}" => "\u{b5}",
+        "n" | "nano" => "n",
+        "p" | "pico" => "p",
+        "f" | "femto" => "f",
+        _ => return (written.to_owned(), unit.to_owned()),
+    };
+    let reads =
+        !digits.is_empty() && rspice_simulation_contract::options::parse_si_value(written).is_ok();
+    if !reads || (unit == "\u{b0}C" && !prefix.is_empty()) {
+        return (written.to_owned(), unit.to_owned());
+    }
+    (digits.to_owned(), format!("{prefix}{unit}"))
 }
 
 /// A scope's names, or "All" faint where it names none.
