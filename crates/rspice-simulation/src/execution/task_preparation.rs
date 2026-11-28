@@ -11,14 +11,12 @@ use crate::prepared_dependency::ExecutionArtifactKind;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
-use rspice_simulation_contract::config::AnalysisConfig;
 use rspice_simulation_contract::plan_model::FrozenSimulationPlan;
 use std::collections::{HashMap, HashSet};
 
 pub fn prepare_plan_tasks<'a, R, A, W>(
     inputs: AnalysisInputs<'a, R, A>,
     plan: &FrozenSimulationPlan,
-    sealed_model_sources: &crate::model_sources::SealedModelExecutionSources,
     imported_checkpoints: &'a rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints: &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     source_path: Option<&std::path::Path>,
@@ -86,7 +84,6 @@ where
             instance.draft(),
             periodic_producer.map(|producer| producer.draft()),
             &spec,
-            sealed_model_sources,
         ) {
             Ok(opts) => opts,
             Err(e) => {
@@ -94,57 +91,6 @@ where
                 continue;
             }
         };
-
-        if instance.draft().pvt_base_analysis().is_some() {
-            let mode = spec_options
-                .temp
-                .as_mut()
-                .map(|config| &mut config.base_mode)
-                .or_else(|| {
-                    spec_options
-                        .corner
-                        .as_mut()
-                        .map(|config| &mut config.base_mode)
-                });
-            if let Some(mode @ crate::sweeps::CornerBaseMode::Op) = mode {
-                let config = instance
-                    .draft()
-                    .pvt_base_analysis()
-                    .and_then(|base_id| {
-                        plan.instances()
-                            .iter()
-                            .find(|candidate| candidate.id() == base_id)
-                    })
-                    .ok_or_else(|| {
-                        format!(
-                            "{} has no bound operating-point base",
-                            instance.display_name()
-                        )
-                    })
-                    .and_then(|base| match base.draft() {
-                        AnalysisDraft::OperatingPoint(draft) => {
-                            crate::analysis_preparation::build_op_spec(&projected_state, draft)
-                        }
-                        _ => Err(format!(
-                            "{} has a non-operating-point base while OP mode is selected",
-                            instance.display_name()
-                        )),
-                    })
-                    .and_then(|spec| crate::analysis_preparation::analysis_spec_to_config(&spec));
-                match config {
-                    Ok(AnalysisConfig::DcOp(config)) => {
-                        *mode = crate::sweeps::CornerBaseMode::ConfiguredOp(Box::new(config));
-                    }
-                    Ok(_) => {
-                        unreachable!("the operating-point builder returns an OP configuration")
-                    }
-                    Err(error) => {
-                        errors.push(format!("{}: {error}", instance.display_name()));
-                        continue;
-                    }
-                }
-            }
-        }
 
         if matches!(
             instance.draft(),
@@ -227,17 +173,6 @@ where
             // circuit, including every producer-local .OPTIONS package.
             // Consumer response controls travel separately in its spec.
             carrier.numeric_override().cloned()
-        } else if let Some(base_id) = instance.draft().pvt_base_analysis() {
-            let base = plan
-                .instances()
-                .iter()
-                .find(|base| base.id() == base_id)
-                .expect("PVT base was resolved by frozen_instance_projection");
-            let mut options = instance.numeric_override().cloned().unwrap_or_default();
-            if let Some(base_options) = base.numeric_override() {
-                options = options.with_base_options(base_options);
-            }
-            (!options.is_empty()).then_some(options)
         } else {
             instance.numeric_override().cloned()
         };
@@ -526,7 +461,6 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::Stb { .. }
             | AnalysisSpec::MonteCarlo { .. }
             | AnalysisSpec::Parametric
-            | AnalysisSpec::Corner
             | AnalysisSpec::Pss { .. }
             | AnalysisSpec::PssSpectrum { .. }
             | AnalysisSpec::HarmonicBalance { .. }

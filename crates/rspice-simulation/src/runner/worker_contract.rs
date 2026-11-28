@@ -66,8 +66,8 @@ pub(crate) use rspice_simulation_contract::worker_result_values::{
     WorkerTransferFunctionScalar,
 };
 pub(crate) use rspice_simulation_contract::worker_run_config::{
-    WorkerCornerBaseMode, WorkerCornerRunConfig, WorkerPacRunConfig, WorkerPnoiseRunConfig,
-    WorkerPstbRunConfig, WorkerPxfRunConfig, WorkerTempRunConfig,
+    WorkerCornerBaseMode, WorkerPacRunConfig, WorkerPnoiseRunConfig, WorkerPstbRunConfig,
+    WorkerPxfRunConfig, WorkerTempRunConfig,
 };
 pub(crate) use rspice_simulation_contract::worker_soa::{WorkerSoAEvaluation, WorkerSoAViolation};
 pub(crate) use rspice_simulation_contract::worker_spec::{

@@ -485,60 +485,6 @@ fn noise_digest_changes_for_every_exact_execution_field() {
     );
 }
 
-/// A filtered run space narrows to the same axis values as the full
-/// expansion it came from, so the axes alone cannot tell the two apart. If
-/// the digest could not either, a filtered run and the full run would share
-/// one identity and either's results could be attributed to the other.
-#[test]
-fn corner_digest_changes_when_points_are_excluded_from_the_same_axes() {
-    use crate::sweeps::CornerPoint;
-    use crate::sweeps::CornerRunConfig;
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let axes = CornerRunConfig {
-        process_corners: vec![ProcessCorner::TT],
-        voltages: vec![0.9, 1.1],
-        temperatures_c: vec![-40.0, 125.0],
-        full_matrix: true,
-        nominal_voltage: Some(1.0),
-        ..CornerRunConfig::default()
-    };
-    let point = |voltage: f64, temperature_c: f64| CornerPoint {
-        process: ProcessCorner::TT,
-        voltage,
-        temperature_c,
-    };
-    // Every axis value is still drawn on, so the two declarations are
-    // indistinguishable from their axes alone.
-    let filtered = CornerRunConfig {
-        points: vec![point(0.9, -40.0), point(1.1, -40.0), point(1.1, 125.0)],
-        ..axes.clone()
-    };
-    let reordered = CornerRunConfig {
-        points: vec![point(1.1, 125.0), point(0.9, -40.0), point(1.1, -40.0)],
-        ..axes.clone()
-    };
-
-    let digest = |corner: &CornerRunConfig| {
-        analysis_config_digest(
-            ".corner",
-            &AnalysisSpec::Corner,
-            None,
-            &SpecExecutionOptions {
-                corner: Some(corner.clone()),
-                ..SpecExecutionOptions::default()
-            },
-            None,
-        )
-    };
-
-    assert_ne!(digest(&axes), digest(&filtered));
-    // Execution order is part of the contract: the manifest labels points
-    // by position, so a reordered list is a different run.
-    assert_ne!(digest(&filtered), digest(&reordered));
-    assert_eq!(digest(&filtered), digest(&filtered.clone()));
-}
-
 /// An unauthored carrier leaves the plan digest exactly as it was.
 ///
 /// The digest identifies the encoding as well as the request, so a field
@@ -583,7 +529,8 @@ fn an_unauthored_carrier_leaves_the_plan_digest_unchanged() {
     encode_analysis_spec(&mut writer, &AnalysisSpec::Pac);
     encode_analysis_config(&mut writer, None);
     writer.domain("spec-execution-options");
-    for _ in 0..3 {
+    // The temperature contract and the parametric base, both absent.
+    for _ in 0..2 {
         writer.option(None::<&()>, |_, _: &()| unreachable!());
     }
     writer.option(Some(&config), |writer, config| {
@@ -670,7 +617,8 @@ fn a_pss_carried_request_keeps_its_digest() {
     encode_analysis_spec(&mut writer, &AnalysisSpec::Pac);
     encode_analysis_config(&mut writer, None);
     writer.domain("spec-execution-options");
-    for _ in 0..3 {
+    // The temperature contract and the parametric base, both absent.
+    for _ in 0..2 {
         writer.option(None::<&()>, |_, _: &()| unreachable!());
     }
     writer.option(Some(&config), |writer, config| {

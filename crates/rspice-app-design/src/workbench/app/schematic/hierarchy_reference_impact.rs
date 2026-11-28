@@ -286,13 +286,11 @@ const fn saved_output_kind_supports_analysis(
                 | AnalysisKind::Noise
                 | AnalysisKind::MonteCarlo
                 | AnalysisKind::Pss
-                | AnalysisKind::Temperature
                 | AnalysisKind::HarmonicBalance
                 | AnalysisKind::SParameter
                 | AnalysisKind::Pac
                 | AnalysisKind::Pnoise
                 | AnalysisKind::Pxf
-                | AnalysisKind::Corner
                 | AnalysisKind::Envelope
                 | AnalysisKind::Fourier
                 | AnalysisKind::Optimization

@@ -10,7 +10,7 @@ use rspice_core::abort_signal::AbortSignal;
 
 use crate::engine_services as svc_runner;
 
-use super::super::engine_bridge::{EngineBridge, SupplyCornerScale};
+use super::super::engine_bridge::EngineBridge;
 use super::AnalysisExecutionEnvironment;
 use crate::error::SimulationError;
 use crate::execution_artifact::ResolvedExecutionDependencies;
@@ -299,7 +299,7 @@ pub(super) fn run_spec_request_in_context(
                 &config,
                 netlist,
                 source_path,
-                point_scoped_supply_corner(&spec, &options),
+                None,
                 abort_flag,
             ),
         };
@@ -363,16 +363,14 @@ pub(super) fn run_spec_request_in_context(
         return Ok(result);
     }
     match spec {
-        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric | AnalysisSpec::Corner => {
-            sweeps::run_sweep_spec(
-                spec,
-                options,
-                netlist,
-                environment,
-                service_context,
-                checkpoint_observer,
-            )
-        }
+        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric => sweeps::run_sweep_spec(
+            spec,
+            options,
+            netlist,
+            environment,
+            service_context,
+            checkpoint_observer,
+        ),
         AnalysisSpec::Fft { request } => recorded_fft::run(&request, dependencies, service_context),
         AnalysisSpec::AcData {
             table_name,
@@ -429,32 +427,6 @@ pub(super) fn run_spec_request_in_context(
         | AnalysisSpec::PoleZero { .. }
         | AnalysisSpec::Sensitivity { .. } => Err(config_backed_spec_routing_error(&spec)),
     }
-}
-
-/// The supply corner a request scoped to one PVT point must apply.
-///
-/// A corner contract narrowed to exactly one point is how a corner run's base
-/// analysis says which point it is; anything wider is a declared space, not a
-/// point, and scaling the deck's supplies by one of its values would be a
-/// fabrication. The operating point is excluded because its own run-point
-/// contract already carries the supply and applying it here as well would
-/// square the scale.
-fn point_scoped_supply_corner(
-    spec: &AnalysisSpec,
-    options: &SpecExecutionOptions,
-) -> Option<SupplyCornerScale> {
-    if matches!(spec, AnalysisSpec::LegacyDcOp | AnalysisSpec::DcOp { .. }) {
-        return None;
-    }
-    let contract = options.corner.as_ref()?;
-    let [point] = contract.points.as_slice() else {
-        return None;
-    };
-    Some(SupplyCornerScale {
-        corner_voltage: point.voltage,
-        nominal_voltage: contract.nominal_voltage?,
-        supply_source_names: contract.supply_source_names.clone(),
-    })
 }
 
 #[inline]
@@ -529,7 +501,6 @@ fn spec_variant_name(spec: &AnalysisSpec) -> &'static str {
         AnalysisSpec::Sensitivity { .. } => "AnalysisSpec::Sensitivity",
         AnalysisSpec::MonteCarlo { .. } => "AnalysisSpec::MonteCarlo",
         AnalysisSpec::Parametric => "AnalysisSpec::Parametric",
-        AnalysisSpec::Corner => "AnalysisSpec::Corner",
         AnalysisSpec::Optimization { .. } => "AnalysisSpec::Optimization",
         AnalysisSpec::Soa { .. } => "AnalysisSpec::Soa",
         AnalysisSpec::Pss { .. } => "AnalysisSpec::Pss",

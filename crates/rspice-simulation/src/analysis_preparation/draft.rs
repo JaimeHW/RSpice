@@ -126,22 +126,6 @@ where
                 .map_err(|error| format!("invalid PSTB settings: {error}"))?;
             AnalysisSpec::Pstb
         }
-        AnalysisDraft::Temperature(draft) => {
-            let mut draft = draft.clone();
-            draft.ensure_initialized();
-            draft
-                .to_config(&state.sim_setup.run_set, state.sim_setup.reference_pvt)
-                .map_err(|error| format!("invalid temperature sweep settings: {error}"))?;
-            AnalysisSpec::Parametric
-        }
-        AnalysisDraft::Corner(draft) => {
-            let mut draft = draft.clone();
-            draft.ensure_initialized();
-            draft
-                .to_config(&state.sim_setup.run_set, state.sim_setup.reference_pvt)
-                .map_err(|error| format!("invalid corner settings: {error}"))?;
-            AnalysisSpec::Corner
-        }
         AnalysisDraft::Disto(draft) => AnalysisSpec::Disto {
             start_freq: parse_spice_value_checked(&draft.sweep.fstart)
                 .map_err(|e| format!("invalid DISTO start frequency: {e}"))?,

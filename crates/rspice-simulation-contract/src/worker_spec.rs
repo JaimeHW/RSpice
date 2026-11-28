@@ -167,7 +167,6 @@ pub enum WorkerAnalysisSpec {
     Pnoise,
     Pstb,
     Parametric,
-    Corner,
     MonteCarlo {
         #[serde(default)]
         variation_source: crate::mc_draft::McVariationSource,
@@ -508,7 +507,6 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
             AnalysisSpec::Pnoise => Self::Pnoise,
             AnalysisSpec::Pstb => Self::Pstb,
             AnalysisSpec::Parametric => Self::Parametric,
-            AnalysisSpec::Corner => Self::Corner,
             AnalysisSpec::MonteCarlo {
                 variation_source,
                 params,
@@ -908,7 +906,6 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
             WorkerAnalysisSpec::Pnoise => Self::Pnoise,
             WorkerAnalysisSpec::Pstb => Self::Pstb,
             WorkerAnalysisSpec::Parametric => Self::Parametric,
-            WorkerAnalysisSpec::Corner => Self::Corner,
             WorkerAnalysisSpec::MonteCarlo {
                 variation_source,
                 params,

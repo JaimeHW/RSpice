@@ -362,8 +362,6 @@ pub enum AnalysisSpec {
     },
     /// Parametric sweep
     Parametric,
-    /// Corner analysis
-    Corner,
     /// Optimization analysis.
     Optimization {
         #[serde(default)]

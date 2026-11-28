@@ -137,7 +137,6 @@ impl SimulationSetup {
             AnalysisKind::MonteCarlo => AnalysisDraft::MonteCarlo(self.mc.clone()),
             AnalysisKind::Pss => AnalysisDraft::Pss(self.pss.clone()),
             AnalysisKind::Stb => AnalysisDraft::Stb(self.stb.clone()),
-            AnalysisKind::Temperature => AnalysisDraft::Temperature(self.temp.clone()),
             AnalysisKind::HarmonicBalance => AnalysisDraft::HarmonicBalance(self.hb.clone()),
             AnalysisKind::SParameter => AnalysisDraft::SParameter(self.sp.clone()),
             AnalysisKind::Pac => AnalysisDraft::Pac(self.pac.clone()),
@@ -145,7 +144,6 @@ impl SimulationSetup {
             AnalysisKind::Pxf => AnalysisDraft::Pxf(self.pxf.clone()),
             AnalysisKind::Pstb => AnalysisDraft::Pstb(self.pstb.clone()),
             AnalysisKind::TransferFunction => AnalysisDraft::TransferFunction(self.xf.clone()),
-            AnalysisKind::Corner => AnalysisDraft::Corner(self.corner.clone()),
             AnalysisKind::Envelope => AnalysisDraft::Envelope(Box::new(self.envelope.clone())),
             AnalysisKind::Fourier => AnalysisDraft::Fourier(self.fourier.clone()),
             AnalysisKind::Optimization => AnalysisDraft::Optimization(self.optimization.clone()),
@@ -195,7 +193,6 @@ impl SimulationSetup {
             AnalysisDraft::MonteCarlo(value) => self.mc = value.clone(),
             AnalysisDraft::Pss(value) => self.pss = value.clone(),
             AnalysisDraft::Stb(value) => self.stb = value.clone(),
-            AnalysisDraft::Temperature(value) => self.temp = value.clone(),
             AnalysisDraft::HarmonicBalance(value) => self.hb = value.clone(),
             AnalysisDraft::SParameter(value) => self.sp = value.clone(),
             AnalysisDraft::Pac(value) => self.pac = value.clone(),
@@ -203,7 +200,6 @@ impl SimulationSetup {
             AnalysisDraft::Pxf(value) => self.pxf = value.clone(),
             AnalysisDraft::Pstb(value) => self.pstb = value.clone(),
             AnalysisDraft::TransferFunction(value) => self.xf = value.clone(),
-            AnalysisDraft::Corner(value) => self.corner = value.clone(),
             AnalysisDraft::Envelope(value) => self.envelope = value.as_ref().clone(),
             AnalysisDraft::Fourier(value) => self.fourier = value.clone(),
             AnalysisDraft::Optimization(value) => self.optimization = value.clone(),
@@ -297,18 +293,7 @@ impl SimulationSetup {
             Ok(())
         }
 
-        let base = instance.draft().pvt_base_analysis().map(|id| {
-            let base = frozen.instances().iter().find(|candidate| candidate.id() == id)
-                .ok_or_else(|| format!("Study base analysis {id} is missing or disabled"))?;
-            if !base.kind().supports_pvt_base() {
-                return Err(format!("{} cannot be used as a Temperature/Corner base; select operating point, transient, AC or DC sweep", base.display_name()));
-            }
-            Ok(base)
-        }).transpose()?;
-        let mut projection = match base {
-            Some(base) => self.frozen_instance_projection(frozen, base)?,
-            None => self.clone(),
-        };
+        let mut projection = self.clone();
         let mut applied = HashSet::new();
         let mut visiting = vec![instance.id()];
         for dependency in instance.dependencies() {
@@ -323,29 +308,6 @@ impl SimulationSetup {
             )?;
         }
         projection.apply_analysis_draft_projection(instance.draft());
-        if let Some(base) = base {
-            // The legacy builders still read a type index. Derive it from the
-            // bound card; the hidden legacy choice cannot change the request.
-            match instance.draft() {
-                AnalysisDraft::Temperature(_) => {
-                    projection.temp.base_idx = match base.kind() {
-                        AnalysisKind::OperatingPoint => 0,
-                        AnalysisKind::Transient => 1,
-                        AnalysisKind::Ac => 2,
-                        _ => 3,
-                    }
-                }
-                AnalysisDraft::Corner(_) => {
-                    projection.corner.base_analysis_idx = match base.kind() {
-                        AnalysisKind::Transient => 0,
-                        AnalysisKind::Ac => 1,
-                        AnalysisKind::DcSweep => 2,
-                        _ => 3,
-                    }
-                }
-                _ => unreachable!(),
-            }
-        }
         if matches!(instance.draft(), AnalysisDraft::OperatingPoint(state) if matches!(state.temperature_mode_idx, 0 | 3))
         {
             projection.op.temperature = self.reference_pvt.temperature_celsius.to_string();

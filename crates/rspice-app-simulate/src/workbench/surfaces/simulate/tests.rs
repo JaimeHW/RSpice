@@ -62,24 +62,6 @@ fn named_design_variable_draft() -> DesignVariableDraft {
 }
 
 #[test]
-fn run_set_workload_counts_analysis_owned_temperature_points_and_assembly() {
-    let mut harness = SimulateTestHost::harness();
-    let before = page_runset::exact_plan_task_count(&harness.model)
-        .unwrap()
-        .expect("baseline workload");
-    insert_analysis_instance(&mut harness.cx(), AnalysisKind::Temperature)
-        .expect("a temperature controller inserts");
-
-    let tasks = page_runset::exact_plan_task_count(&harness.model)
-        .expect("workload is valid")
-        .expect("reference-only Run Set has an exact workload");
-
-    // Default temperature range: -40 through 110 in 25-degree steps, plus
-    // one family-assembly task. The stop at 125 is not a step point.
-    assert_eq!(tasks - before, 8);
-}
-
-#[test]
 fn run_set_workload_counts_generated_pss_spectrum_task() {
     let mut harness = SimulateTestHost::harness();
     let before = page_runset::exact_plan_task_count(&harness.model)

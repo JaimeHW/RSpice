@@ -226,12 +226,7 @@ fn compiled_queue(
     state: &RunTestHost,
 ) -> Result<Vec<crate::simulation::execution::PreparedTask>, Vec<String>> {
     let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)?;
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources_for_plan(&state.model.sim_setup.model_bindings)
-        .map_err(|error| vec![error])?;
-    SimulationController::build_queue_from_plan(&state.model, &plan, &sealed)
+    SimulationController::build_queue_from_plan(&state.model, &plan)
 }
 
 /// Seal the receipt rows a compiled queue authenticates, which is the step

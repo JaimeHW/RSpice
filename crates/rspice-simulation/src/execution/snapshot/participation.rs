@@ -95,7 +95,7 @@ pub(super) fn expand_global_run_set_tasks(
         rspice_core::ResourceLimits::default().max_batch_runs,
     )?;
 
-    // A Temperature or Corner analysis owns another point declaration. Its
+    // A deck's own temperature step owns another point declaration. Its
     // implicit cross-product with this global declaration would make both the
     // forecast and result-family authority ambiguous, so it remains an
     // explicit refusal. Ordinary spec-driven analyses receive their global
@@ -104,12 +104,9 @@ pub(super) fn expand_global_run_set_tasks(
     // The refusal names both sides — the instance by its shown name with its
     // identity beside it, and the declared space by its size — because "one of
     // these two has to own the space" is only actionable if the reader is told
-    // which two. A message naming the analysis alone leaves them looking for a
-    // nested declaration on a form that no longer has one.
+    // which two.
     if let Some(task) = tasks.iter().find(|task| {
-        matches!(task.task.spec, AnalysisSpec::Corner)
-            || matches!(task.task.spec, AnalysisSpec::Parametric)
-                && task.task.spec_options.temp.is_some()
+        matches!(task.task.spec, AnalysisSpec::Parametric) && task.task.spec_options.temp.is_some()
     }) {
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,

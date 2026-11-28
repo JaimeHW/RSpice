@@ -11,7 +11,6 @@ pub struct SpecExecutionOptions {
     /// Base analysis paired with a design-parameter `.STEP`. `None` retains
     /// the classic operating-point behavior for older prepared requests.
     pub parametric_base: Option<crate::sweeps::CornerBaseMode>,
-    pub corner: Option<crate::sweeps::CornerRunConfig>,
     pub pac: Option<crate::periodic::PacRunConfig>,
     pub pxf: Option<crate::periodic::PxfRunConfig>,
     pub pnoise: Option<crate::periodic::PnoiseRunConfig>,

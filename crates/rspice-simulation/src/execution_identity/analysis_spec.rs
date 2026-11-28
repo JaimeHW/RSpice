@@ -20,7 +20,6 @@ use rspice_simulation_contract::config::NoiseSweepType;
 use rspice_simulation_contract::config::OpConfig;
 use rspice_simulation_contract::options::IntegrationMethod;
 use rspice_simulation_contract::periodic_carrier::PeriodicCarrier;
-use rspice_vocabulary::product::ProcessCorner;
 
 use super::{CanonicalWriter, canonical_analysis_kind, encode_op_config, encode_op_fields};
 
@@ -478,8 +477,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
         | AnalysisSpec::Pnoise
         | AnalysisSpec::Pxf
         | AnalysisSpec::Pstb
-        | AnalysisSpec::Parametric
-        | AnalysisSpec::Corner => {}
+        | AnalysisSpec::Parametric => {}
         // Monte Carlo digested nothing, because the trial count and the spread
         // travel on the card rather than in the specification. The varied
         // subset does decide which run this is, so it is appended as a
@@ -1679,16 +1677,6 @@ fn encode_envelope_extraction_path(writer: &mut CanonicalWriter, value: Envelope
 
 pub const fn analysis_kind_tag(spec: &AnalysisSpec) -> u8 {
     canonical_analysis_kind(spec).tag()
-}
-
-pub(super) fn corner_process_tag(process: ProcessCorner) -> u8 {
-    match process {
-        ProcessCorner::TT => 0,
-        ProcessCorner::SS => 1,
-        ProcessCorner::FF => 2,
-        ProcessCorner::SF => 3,
-        ProcessCorner::FS => 4,
-    }
 }
 
 pub(super) fn frequency_sweep_tag(sweep: FrequencySweep) -> u8 {

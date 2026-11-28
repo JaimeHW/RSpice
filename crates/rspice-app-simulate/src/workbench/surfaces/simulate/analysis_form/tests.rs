@@ -118,16 +118,6 @@ fn render_analysis_form_into(
     tf_inference: Option<&Result<TfRunConfig, String>>,
     viewport_height: f32,
 ) -> (f32, Vec<String>) {
-    // The run-space forms read the plan; a height measurement supplies a
-    // plan-shaped fixture rather than letting the form invent one.
-    let fixture_run_set = rspice_simulation_contract::run_set::RunSetState::default();
-    let run_space_fixture = RunSpaceContext {
-        run_set: &fixture_run_set,
-        reference: rspice_simulation_contract::run_set::ReferencePoint::default(),
-        nominal_failure: crate::state::NominalFailurePolicy::Block,
-        model_binding_count: 0,
-        parallelism: ("Desktop background thread", 1),
-    };
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     let mut height = 0.0;
@@ -155,9 +145,7 @@ fn render_analysis_form_into(
                         noise_domain,
                         tf_inference,
                         OpContextAvailability::default(),
-                        &run_space_fixture,
                         &[],
-                        &mut None,
                     );
                     height = ui.cursor().top() - top;
                 });
@@ -697,14 +685,6 @@ fn xf_form_frames(
     inference: &Result<TfRunConfig, String>,
     press: Option<&str>,
 ) -> (Vec<String>, Vec<egui::accesskit::Node>) {
-    let fixture_run_set = rspice_simulation_contract::run_set::RunSetState::default();
-    let run_space_fixture = RunSpaceContext {
-        run_set: &fixture_run_set,
-        reference: rspice_simulation_contract::run_set::ReferencePoint::default(),
-        nominal_failure: crate::state::NominalFailurePolicy::Block,
-        model_binding_count: 0,
-        parallelism: ("Desktop background thread", 1),
-    };
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
@@ -734,9 +714,7 @@ fn xf_form_frames(
                             noise_domain,
                             Some(inference),
                             OpContextAvailability::default(),
-                            &run_space_fixture,
                             &[],
-                            &mut None,
                         );
                     });
             },

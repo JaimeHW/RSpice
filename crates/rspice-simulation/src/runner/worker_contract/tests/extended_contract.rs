@@ -326,7 +326,6 @@ fn analysis_spec_round_trips_supported_variants() {
         AnalysisSpec::Pnoise,
         AnalysisSpec::Pstb,
         AnalysisSpec::Parametric,
-        AnalysisSpec::Corner,
         AnalysisSpec::MonteCarlo {
             variation_source: Default::default(),
             params: vec!["RLOAD".to_owned(), "CLOAD".to_owned()],
@@ -593,7 +592,6 @@ fn worker_spec_request_preserves_monte_carlo() {
                 "the varied subset is part of the request, not a local detail"
             );
             assert!(options.temp.is_none());
-            assert!(options.corner.is_none());
             assert!(options.pac.is_none());
             assert!(options.pxf.is_none());
             assert!(options.pnoise.is_none());
@@ -630,7 +628,6 @@ fn worker_spec_request_preserves_structured_tf_contract() {
         SimulationRequest::Spec { spec, options } => {
             assert_eq!(*spec, tf);
             assert!(options.temp.is_none());
-            assert!(options.corner.is_none());
             assert!(options.pac.is_none());
             assert!(options.pxf.is_none());
             assert!(options.pnoise.is_none());
@@ -881,89 +878,6 @@ fn worker_spec_request_preserves_parametric_temp_execution_options() {
             );
         }
         other => panic!("expected Parametric spec request, got {other:?}"),
-    }
-}
-
-#[test]
-fn worker_spec_request_preserves_corner_execution_options() {
-    let corner = crate::sweeps::CornerRunConfig {
-        process_corners: vec![
-            rspice_vocabulary::product::ProcessCorner::SS,
-            rspice_vocabulary::product::ProcessCorner::FF,
-        ],
-        voltages: vec![0.9, 1.0, 1.1],
-        supply_source_names: vec!["VDD".to_owned()],
-        temperatures_c: vec![-40.0, 25.0, 125.0],
-        full_matrix: false,
-        nominal_voltage: Some(1.0),
-        base_mode: crate::sweeps::CornerBaseMode::Transient {
-            stop_time: 5.0e-6,
-            step_time: 10.0e-9,
-        },
-        model_bindings: vec![
-            rspice_model_library::CornerModelBinding {
-                process: rspice_vocabulary::product::ProcessCorner::SS,
-                source_label: "C:/pdk/models.lib [ss]".to_owned(),
-                section: Some("ss".to_owned()),
-                materialized_model_cards: ".model slow D (IS=1e-13)".to_owned(),
-            },
-            rspice_model_library::CornerModelBinding {
-                process: rspice_vocabulary::product::ProcessCorner::FF,
-                source_label: "C:/pdk/models.lib [ff]".to_owned(),
-                section: Some("ff".to_owned()),
-                materialized_model_cards: ".model fast D (IS=1e-11)".to_owned(),
-            },
-        ],
-        // A filtered run space crosses the boundary as its points. A worker
-        // handed only the axes would rebuild the cross product and solve the
-        // combinations the declaration removed.
-        points: vec![
-            crate::sweeps::CornerPoint {
-                process: rspice_vocabulary::product::ProcessCorner::SS,
-                voltage: 0.9,
-                temperature_c: 125.0,
-            },
-            crate::sweeps::CornerPoint {
-                process: rspice_vocabulary::product::ProcessCorner::FF,
-                voltage: 1.1,
-                temperature_c: -40.0,
-            },
-        ],
-    };
-    let request = SimulationRequest::Spec {
-        spec: Box::new(AnalysisSpec::Corner),
-        options: Box::new(SpecExecutionOptions {
-            corner: Some(corner.clone()),
-            ..SpecExecutionOptions::default()
-        }),
-    };
-    let input = NetlistInput {
-        measurement_references: Default::default(),
-        data_files: Default::default(),
-        netlist: "VDD vdd 0 1\nR1 vdd out 1k\nR2 out 0 1k\n.temp 25\n.end\n".into(),
-        source_path: None,
-        project_veriloga_runtimes: Default::default(),
-        dependencies: Default::default(),
-        environment: None,
-        stream_transient_samples: false,
-        execution_limits: rspice_core::ResourceLimits::default(),
-        hdl_deck_directory: None,
-    };
-
-    let worker = WorkerRequest::from_runner_parts(91, &request, &input).expect("Corner converts");
-    let (round_tripped, _) = worker.into_runner_parts();
-
-    match round_tripped {
-        SimulationRequest::Spec { spec, options } => {
-            assert!(matches!(*spec, AnalysisSpec::Corner));
-            assert_corner_config_matches(
-                &options
-                    .corner
-                    .expect("corner options survive worker contract"),
-                &corner,
-            );
-        }
-        other => panic!("expected Corner spec request, got {other:?}"),
     }
 }
 
@@ -1305,20 +1219,6 @@ fn assert_temp_config_matches(
     expected: &crate::sweeps::TempRunConfig,
 ) {
     assert_eq!(actual.temperatures_c, expected.temperatures_c);
-    assert_corner_base_mode_matches(&actual.base_mode, &expected.base_mode);
-}
-
-fn assert_corner_config_matches(
-    actual: &crate::sweeps::CornerRunConfig,
-    expected: &crate::sweeps::CornerRunConfig,
-) {
-    assert_eq!(actual.process_corners, expected.process_corners);
-    assert_eq!(actual.voltages, expected.voltages);
-    assert_eq!(actual.temperatures_c, expected.temperatures_c);
-    assert_eq!(actual.full_matrix, expected.full_matrix);
-    assert_eq!(actual.nominal_voltage, expected.nominal_voltage);
-    assert_eq!(actual.model_bindings, expected.model_bindings);
-    assert_eq!(actual.points, expected.points);
     assert_corner_base_mode_matches(&actual.base_mode, &expected.base_mode);
 }
 

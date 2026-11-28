@@ -1,9 +1,8 @@
-//! The plotting family a PVT declaration produces, as a view over the points
-//! it declared.
+//! The plotting family a deck's temperature step produces, as a view over the
+//! points it declared.
 //!
-//! A corner run and a temperature step are the same shape with different axes:
-//! a base analysis solved once at every point of a declared space. Each
-//! declaration expands into one task per point, and each of those results keeps
+//! A temperature step is a base analysis solved once at every temperature of a
+//! declared space. Each declaration expands into one task per point, and each of those results keeps
 //! its own waveforms, its own `.MEAS` evaluation and the point it was solved
 //! at. The family a plot reads — one scalar per node against the declaration's
 //! axis — is a reduction of those solved results, captured before their
@@ -13,11 +12,6 @@
 //! still has an entry for it and the retained results still line up with that
 //! receipt one for one. What changed is what its turn costs: it assembles the
 //! family from the points instead of solving the whole declared space again.
-//!
-//! The reduction is shared and the assembly is not. Reducing a point result to
-//! one scalar per node is a question about the base analysis, which both axes
-//! spell the same way; what the scalars are laid against is the axis itself,
-//! and a corner index is not a temperature.
 
 use std::collections::HashMap;
 
@@ -26,8 +20,7 @@ use rspice_core::Value;
 use crate::execution::AuthorizedTaskDispatch;
 use crate::results::SimulationResult;
 use crate::sweeps::{
-    CornerBaseMode, CornerPoint, SweepPointResult, corner_family_of_points, point_node_values,
-    temperature_family_of_points,
+    CornerBaseMode, SweepPointResult, point_node_values, temperature_family_of_points,
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::run::SimulationRun;
@@ -37,16 +30,12 @@ use rspice_vocabulary::product::AnalysisInstanceId;
 /// Ground, which the sweep mappers require at index 0 and never plot.
 const GROUND_NODE: &str = "0";
 
-/// Where one point sits in the space its declaration declared.
-///
-/// A corner point states the whole PVT triple because its family's axis, its
-/// labels and its own temperature column are all read back off it. A
-/// temperature point states only the temperature, because that is the entire
-/// condition a temperature step varies; naming a supply it never scaled would
-/// be attributing the result to a corner it did not solve.
+/// Where one point sits in the space its declaration declared: its
+/// temperature, the entire condition a temperature step varies. Naming a
+/// supply it never scaled would be attributing the result to a corner it did
+/// not solve.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DeclaredAxisPoint {
-    Corner(CornerPoint),
     Temperature(Value),
 }
 
@@ -106,36 +95,25 @@ struct PointDeclaration {
     space: DeclaredSpace,
 }
 
-/// The points of one declaration, kept in the shape its own family assembler
-/// reads. A declaration expands one space, so its points are all of one kind
-/// and the two vectors are never both populated.
+/// The points of one declaration, kept in the shape its family assembler
+/// reads.
 #[derive(Debug)]
 enum DeclaredSpace {
-    Corner(Vec<(usize, CornerPoint, AnalysisInstanceId)>),
     Temperature(Vec<(usize, Value, AnalysisInstanceId)>),
 }
 
 impl DeclaredSpace {
     fn empty_like(point: DeclaredAxisPoint) -> Self {
         match point {
-            DeclaredAxisPoint::Corner(_) => Self::Corner(Vec::new()),
             DeclaredAxisPoint::Temperature(_) => Self::Temperature(Vec::new()),
         }
     }
 
     fn push(&mut self, index: usize, point: DeclaredAxisPoint, instance: AnalysisInstanceId) {
         match (self, point) {
-            (Self::Corner(points), DeclaredAxisPoint::Corner(point)) => {
-                points.push((index, point, instance));
-            }
             (Self::Temperature(points), DeclaredAxisPoint::Temperature(point)) => {
                 points.push((index, point, instance));
             }
-            // One expansion produces one kind of point, so the declaration's
-            // space and its points cannot disagree. Dropping the point rather
-            // than panicking keeps a preparation fault out of the run loop; it
-            // surfaces as a family short of a point.
-            _ => {}
         }
     }
 }
@@ -253,11 +231,6 @@ impl PointDeclaration {
         reductions: &mut HashMap<AnalysisInstanceId, PointReduction>,
     ) -> Result<SimulationResult, String> {
         match &self.space {
-            DeclaredSpace::Corner(points) => corner_family_of_points(
-                &self.base_mode,
-                self.declared_points,
-                &solved_points(run, points, reductions)?,
-            ),
             DeclaredSpace::Temperature(points) => temperature_family_of_points(
                 &self.base_mode,
                 self.declared_points,
@@ -311,7 +284,5 @@ fn solved_points<P: Copy, A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform
 
 #[cfg(test)]
 mod basis_tests;
-#[cfg(test)]
-mod corner_tests;
 #[cfg(test)]
 mod temperature_tests;

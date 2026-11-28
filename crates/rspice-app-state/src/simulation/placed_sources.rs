@@ -1000,8 +1000,6 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         | AnalysisDraft::Hbsp(_)
         | AnalysisDraft::Psp(_)
         | AnalysisDraft::MonteCarlo(_)
-        | AnalysisDraft::Temperature(_)
-        | AnalysisDraft::Corner(_)
         | AnalysisDraft::Optimization(_) => None,
     };
     narrower.unwrap_or(DC_BIAS)

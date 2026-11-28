@@ -255,8 +255,7 @@ impl PlanWorkload {
 
         let mut rows = Vec::new();
         for instance in instances {
-            let (tasks_per_point, rate_note) =
-                task_rate(instance.draft(), run_set, reference, global_axes_active)?;
+            let (tasks_per_point, rate_note) = task_rate(instance.draft())?;
             // A participation that does not resolve against the declared space
             // is priced at the whole matrix rather than at zero: pricing it at
             // zero is how a budget silently shrinks. The prepared expansion
@@ -366,21 +365,8 @@ impl PlanWorkload {
 /// one owner keeps the picker's number and this table's from disagreeing about
 /// the same instance. `None` where the draft's workload cannot be read at all,
 /// which is a plan with no queue to price.
-pub fn instance_task_rate(model: &Model, draft: &AnalysisDraft) -> Option<usize> {
-    let global_axes_active = model
-        .sim_setup
-        .run_set
-        .enabled_dimensions()
-        .next()
-        .is_some();
-    task_rate(
-        draft,
-        &model.sim_setup.run_set,
-        model.sim_setup.reference_pvt,
-        global_axes_active,
-    )
-    .ok()
-    .map(|(rate, _)| rate)
+pub fn instance_task_rate(draft: &AnalysisDraft) -> Option<usize> {
+    task_rate(draft).ok().map(|(rate, _)| rate)
 }
 
 /// The tasks one point of `draft` costs, and why it is more than one.
@@ -388,67 +374,8 @@ pub fn instance_task_rate(model: &Model, draft: &AnalysisDraft) -> Option<usize>
 /// Lifted verbatim out of the scalar task count rather than re-derived: the two
 /// numbers were always the same arithmetic, and the only thing the table adds
 /// is somewhere to show the factors separately.
-fn task_rate(
-    draft: &AnalysisDraft,
-    run_set: &run_set::RunSetState,
-    reference: run_set::ReferencePoint,
-    global_axes_active: bool,
-) -> Result<(usize, Option<&'static str>), String> {
+fn task_rate(draft: &AnalysisDraft) -> Result<(usize, Option<&'static str>), String> {
     match draft {
-        // A temperature or corner sweep owns its own point expansion, in both
-        // of the temperature form's axis modes — inheriting the run-set axis
-        // authors the numbers once, but this instance still walks them.
-        //
-        // So these arms are the *only* ones that describe such an instance
-        // truthfully, and they are guarded on the global axes being off. With
-        // them on, two declarations claim one run and the plan does not compose
-        // at all: `validate_for_plan` refuses it and the prepared expansion
-        // refuses it again before minting a task. The rate below the guard is
-        // therefore a placeholder for a plan that has no queue, never a price —
-        // which is why `task_rate_card` states the refusal instead of calling
-        // this at all.
-        AnalysisDraft::Temperature(state) if !global_axes_active => {
-            let mut state = state.clone();
-            state.ensure_initialized();
-            let config = state
-                .to_config(run_set, reference)
-                .map_err(|error| format!("Temperature workload is invalid: {error}"))?;
-            let rate = config
-                .num_temps()
-                .checked_add(1)
-                .ok_or_else(|| "Temperature workload exceeds task capacity".to_owned())?;
-            Ok((rate, Some("own temperature points, plus one assembly")))
-        }
-        AnalysisDraft::Corner(state) if !global_axes_active => {
-            let mut state = state.clone();
-            state.ensure_initialized();
-            let config = state
-                .to_config(run_set, reference)
-                .map_err(|error| format!("Corner workload is invalid: {error}"))?;
-            config
-                .validate()
-                .map_err(|error| format!("Corner workload is invalid: {error}"))?;
-            let points = if !config.points.is_empty() {
-                config.points.len()
-            } else if config.full_matrix {
-                config
-                    .process_corners
-                    .len()
-                    .checked_mul(config.voltages.len())
-                    .and_then(|count| count.checked_mul(config.temperatures.len()))
-                    .ok_or_else(|| "Corner workload exceeds task capacity".to_owned())?
-            } else {
-                config
-                    .process_corners
-                    .len()
-                    .max(config.voltages.len())
-                    .max(config.temperatures.len())
-            };
-            let rate = points
-                .checked_add(1)
-                .ok_or_else(|| "Corner workload exceeds task capacity".to_owned())?;
-            Ok((rate, Some("own corner points, plus one assembly")))
-        }
         AnalysisDraft::Pss(state) => {
             let mut state = state.clone();
             state.ensure_initialized();

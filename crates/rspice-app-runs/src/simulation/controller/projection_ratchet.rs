@@ -37,7 +37,6 @@ use serde_json::{Map, Value};
 
 use crate::simulation::controller::test_host::RunTestHost;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
-use crate::state::model_library::ModelLibraryManager;
 use rspice_app_state::workbench::app_state::sim_setup::SimSetupState;
 
 use super::{SimulationController, analysis_inputs};
@@ -59,21 +58,6 @@ const INERT_FIELDS: &[(AnalysisKind, &str, &str)] = &[
         "touchstone_version",
         "post-run export format, not an engine input",
     ),
-    // A temperature or corner study's base is bound through the frozen plan:
-    // `frozen_instance_projection` resolves the bound instance's kind and
-    // settings into the setup the study runs against, which this draft-only
-    // projection never builds. `pvt_selected_bases_persist_clone_and_freeze_
-    // exact_settings` drives each bound base through `build_queue_from_plan`.
-    (
-        AnalysisKind::Temperature,
-        "base_analysis",
-        "bound through the frozen plan's instance projection, not the draft",
-    ),
-    (
-        AnalysisKind::Corner,
-        "base_analysis",
-        "bound through the frozen plan's instance projection, not the draft",
-    ),
     // A resume names retained checkpoints by digest. The queue resolves them
     // against the run's retained or imported evidence when it prepares the
     // task, so the draft's execution options carry no resume at all;
@@ -84,12 +68,6 @@ const INERT_FIELDS: &[(AnalysisKind, &str, &str)] = &[
         "checkpoint.resume",
         "resolved against retained evidence when the task is queued",
     ),
-    // Six `Corner` entries stood here, every one of them a `run_set.*` path.
-    // They are gone rather than re-justified: the Corner draft no longer holds
-    // a run set, so those paths are not draft fields and this ratchet — which
-    // perturbs draft fields — is no longer the thing that judges them. The run
-    // set is the plan's, and it is judged by `run_set::validate`, by the two
-    // page/prepared parity derivations, and by the participation ratchet below.
 ];
 
 /// Fields that name something in the user's own circuit, and the fixture name
@@ -102,9 +80,7 @@ const INERT_FIELDS: &[(AnalysisKind, &str, &str)] = &[
 /// projects as the same refusal — the ratchet would report a whole form as
 /// dead because one name is missing.
 ///
-/// This is the same fixture role [`with_bound_corner_supply`] and
-/// [`with_sealed_process_library`] play: supply the context an empty project
-/// cannot, then judge the fields. The named fields are still judged on their
+/// Supply the context an empty project cannot, then judge the fields. The named fields are still judged on their
 /// own, from the fixture value rather than from empty.
 const DESIGN_NAMED_FIELDS: &[(AnalysisKind, &str, &str)] = &[
     (AnalysisKind::Noise, "output", "n_out"),
@@ -243,9 +219,6 @@ const ARRAY_SEEDS: &[(AnalysisKind, &str, &str)] = &[
         "variable_domains",
         r#"{"name": "x", "mode": 0, "step": "1", "values": ""}"#,
     ),
-    // The `Corner` composition seeds that stood here are gone with the run set
-    // they addressed: a composition is declared on the plan, not on the draft
-    // this ratchet perturbs.
 ];
 
 /// Object-valued fields that default to absent.
@@ -262,8 +235,6 @@ const OBJECT_SEEDS: &[(AnalysisKind, &str, &str)] = &[
     // that instance is the frozen plan's question, not the draft's.
     (AnalysisKind::MonteCarlo, "base_analysis", STUDY_BASE),
     (AnalysisKind::Optimization, "base_analysis", STUDY_BASE),
-    (AnalysisKind::Temperature, "base_analysis", STUDY_BASE),
-    (AnalysisKind::Corner, "base_analysis", STUDY_BASE),
 ];
 
 /// The instance identity [`OBJECT_SEEDS`] names as a study's base analysis.
@@ -286,8 +257,7 @@ const STUDY_BASE: &str = r#""6f2b1c34-0d5e-4a7b-9c18-3e4f5a6b7c8d""#;
 /// slot, which opens without a tone because only the design can name one. Left
 /// that way, every PAC/PNOISE/PXF/PSTB field projects as the same missing-tone
 /// refusal and the whole form reads as dead. This is the prerequisite's
-/// configuration, not a field under test — the same fixture role
-/// [`with_sealed_process_library`] plays. A Pss draft overwrites it, so a
+/// configuration, not a field under test. A Pss draft overwrites it, so a
 /// perturbation of the tone list itself is still judged.
 pub(super) fn engine_facing_state(draft: &AnalysisDraft) -> RunTestHost {
     let mut state = RunTestHost::default();
@@ -355,65 +325,14 @@ fn projection(draft: &AnalysisDraft) -> String {
             draft,
             &spec,
         );
-        let options = with_sealed_process_library(|sealed| {
-            rspice_simulation::analysis_preparation::analysis_spec_execution_options(
-                &state.model.sim_setup,
-                draft,
-                None,
-                &spec,
-                sealed,
-            )
-        });
+        let options = rspice_simulation::analysis_preparation::analysis_spec_execution_options(
+            &state.model.sim_setup,
+            draft,
+            None,
+            &spec,
+        );
 
         format!("{spec:?}\u{1f}{command:?}\u{1f}{options:?}")
-    })
-}
-
-/// A sealed model library that defines every process section the corner run
-/// set can name.
-///
-/// Without one, `corner_model_bindings` refuses before the run configuration
-/// is assembled, and *every* corner field whose only route to the engine is
-/// through `SpecExecutionOptions` — the resolved point list among them —
-/// projects as the same refusal whatever it is set to. The ratchet would then
-/// report those fields as dead when they are merely unreachable from an empty
-/// project. Sealing is done once per thread because it is the expensive part;
-/// the sections carry different `KP` values so a binding that resolves to the
-/// wrong one is still visible in the projection.
-fn with_sealed_process_library<T>(
-    build: impl FnOnce(&crate::state::model_library::SealedModelExecutionSources) -> Result<T, String>,
-) -> Result<T, String> {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static SEALED: RefCell<Option<
-            Result<crate::state::model_library::SealedModelExecutionSources, String>,
-        >> = const { RefCell::new(None) };
-    }
-
-    SEALED.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let sealed = slot.get_or_insert_with(|| {
-            let mut manager = ModelLibraryManager::new();
-            let mut library = String::new();
-            for (section, kp) in [
-                ("TT", "1e-3"),
-                ("SS", "0.8e-3"),
-                ("FF", "1.2e-3"),
-                ("SF", "0.9e-3"),
-                ("FS", "1.1e-3"),
-            ] {
-                library.push_str(&format!(
-                    ".lib {section}\n.model nch NMOS (LEVEL=1 KP={kp})\n.endl {section}\n"
-                ));
-            }
-            manager.load_library_bytes("ratchet-process.lib", library.into_bytes(), None)?;
-            manager.seal_execution_sources()
-        });
-        match sealed {
-            Ok(sealed) => build(sealed),
-            Err(error) => Err(error.clone()),
-        }
     })
 }
 
@@ -568,13 +487,6 @@ fn with_all_booleans(body: &Map<String, Value>, setting: bool) -> Map<String, Va
         })
         .collect()
 }
-
-// `with_bound_corner_supply` and `with_corner_composition_fixture` stood here.
-// Both reached into a corner draft body's `run_set` to supply a supply
-// authority and a composition mode. A corner draft body has neither now — the
-// plan declares them — so both had become no-ops that returned their argument
-// unchanged, which is worse than absent: a fixture that silently does nothing
-// makes the fields it was supposed to enable look legitimately inert.
 
 /// One outcome for a field, against one starting body.
 enum FieldOutcome {
@@ -863,12 +775,7 @@ fn every_authored_advanced_option_moves_the_prepared_task_identity() {
     let digest_of = |state: &RunTestHost| -> Vec<u8> {
         let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)
             .unwrap_or_else(|errors| panic!("the fixture plan compiles: {}", errors.join("; ")));
-        let sealed = state
-            .model
-            .model_library_manager
-            .seal_execution_sources_for_plan(&state.model.sim_setup.model_bindings)
-            .expect("the fixture library seals");
-        SimulationController::build_queue_from_plan(&state.model, &plan, &sealed)
+        SimulationController::build_queue_from_plan(&state.model, &plan)
             .unwrap_or_else(|errors| panic!("the fixture queue builds: {}", errors.join("; ")))
             .iter()
             .flat_map(|task| task.config_digest().as_bytes().to_vec())
@@ -1002,12 +909,7 @@ fn the_step_ceiling_a_transient_cannot_carry_is_judged_through_a_kind_that_can()
     let digest_of = |state: &RunTestHost| -> Vec<u8> {
         let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)
             .unwrap_or_else(|errors| panic!("the fixture plan compiles: {}", errors.join("; ")));
-        let sealed = state
-            .model
-            .model_library_manager
-            .seal_execution_sources_for_plan(&state.model.sim_setup.model_bindings)
-            .expect("the fixture library seals");
-        SimulationController::build_queue_from_plan(&state.model, &plan, &sealed)
+        SimulationController::build_queue_from_plan(&state.model, &plan)
             .unwrap_or_else(|errors| panic!("the fixture queue builds: {}", errors.join("; ")))
             .iter()
             .flat_map(|task| task.config_digest().as_bytes().to_vec())
@@ -1104,12 +1006,7 @@ fn the_harmonic_balance_initial_state_a_transient_cannot_carry_is_judged_through
     let digest_of = |state: &RunTestHost| -> Vec<u8> {
         let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)
             .unwrap_or_else(|errors| panic!("the fixture plan compiles: {}", errors.join("; ")));
-        let sealed = state
-            .model
-            .model_library_manager
-            .seal_execution_sources_for_plan(&state.model.sim_setup.model_bindings)
-            .expect("the fixture library seals");
-        SimulationController::build_queue_from_plan(&state.model, &plan, &sealed)
+        SimulationController::build_queue_from_plan(&state.model, &plan)
             .unwrap_or_else(|errors| panic!("the fixture queue builds: {}", errors.join("; ")))
             .iter()
             .flat_map(|task| task.config_digest().as_bytes().to_vec())

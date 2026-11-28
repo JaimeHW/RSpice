@@ -367,7 +367,7 @@ pub(super) fn analysis_run_points_dialog(
         .analysis_plan
         .as_ref()
         .and_then(|plan| plan.instance(draft.instance))
-        .and_then(|instance| super::workload::instance_task_rate(cx.model, instance.draft()));
+        .and_then(|instance| super::workload::instance_task_rate(instance.draft()));
 
     // Points the run set has dropped since the dialog opened are struck from
     // the draft as they are drawn, so a selection can never be committed

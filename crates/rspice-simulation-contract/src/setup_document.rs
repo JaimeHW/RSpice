@@ -18,11 +18,8 @@ pub struct SimulationSetupDocument {
     /// Authoritative reference PVT point used by nominal analyses.
     pub reference_pvt: ReferencePvtPoint,
     /// Global process, supply, and temperature space applied to every
-    /// executable analysis in the active plan.
-    ///
-    /// This is deliberately independent of the legacy Corner analysis draft:
-    /// the Run Set page configures where the whole plan executes, while a
-    /// Corner analysis remains an analysis instance with its own base mode.
+    /// executable analysis in the active plan: the one home of temperature,
+    /// supply and process corners.
     pub run_set: RunSetState,
     /// Ordered, content-pinned model libraries consumed by this plan.
     /// Absence is an explicit empty closure; execution never falls back to

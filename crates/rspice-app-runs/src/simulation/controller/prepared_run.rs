@@ -18,8 +18,6 @@ use crate::simulation::execution::PreparedRunMetadata;
 use crate::simulation::execution::PreparedRunSnapshot;
 #[cfg(test)]
 use crate::simulation::execution::TouchstoneExportPolicy;
-#[cfg(test)]
-use crate::simulation::execution::preparation::reject_deferred_corner_model_sources;
 use crate::state::CampaignMemberRefusal;
 use rspice_vocabulary::canonical::content_digest;
 

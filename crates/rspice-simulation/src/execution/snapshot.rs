@@ -61,7 +61,7 @@ pub(crate) use run_facts::stated_facts;
 mod run_receipt;
 mod saved_outputs;
 
-use declared_points::{expand_corner_run_point_tasks, expand_temperature_run_point_tasks};
+use declared_points::expand_temperature_run_point_tasks;
 pub use derived_identity::PSS_SPECTRUM_ROLE;
 use derived_identity::{global_run_set_point_role, operating_point_run_point_role};
 use participation::{expand_global_run_set_tasks, run_set_point_task_label};
@@ -1330,9 +1330,9 @@ impl PreparedRunSnapshot {
             )?
         } else {
             // A Run Set object exists even when all of its axes are disabled.
-            // That reference-only state must not hide an analysis's own
-            // Temperature or Corner declaration; the declaration-aware path
-            // expands those exact points and keeps its family assembly task.
+            // That reference-only state must not hide a deck's own temperature
+            // step; the declaration-aware path expands those exact points and
+            // keeps its family assembly task.
             expand_pvt_point_tasks(
                 parts.tasks,
                 &pvt_points,
@@ -2351,43 +2351,6 @@ fn derive_pvt_points(
         }
         let task = prepared.queued_analysis();
         match &task.spec {
-            AnalysisSpec::Corner => {
-                found_explicit_axis = true;
-                let default_corner;
-                let corner = match task.spec_options.corner.as_ref() {
-                    Some(corner) => corner,
-                    None => {
-                        default_corner = crate::sweeps::CornerRunConfig::default();
-                        &default_corner
-                    }
-                };
-                corner.validate().map_err(|error| {
-                    PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!("Corner PVT contract is invalid: {error}"),
-                    )
-                })?;
-                let expanded_corner = crate::sweeps::expand_corner_pvt_points(corner);
-                let points = expanded_corner.map_err(|error| {
-                    PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!("Corner PVT expansion failed: {error}"),
-                    )
-                })?;
-                ensure_pvt_point_capacity(expanded.len(), points.len(), max_pvt_points)?;
-                expanded.extend(points.into_iter().map(
-                    |(process, voltage, temperature_celsius)| PreparedPvtPoint {
-                        process,
-                        voltage: Some(voltage),
-                        supply_source_names: corner.supply_source_names.clone(),
-                        temperature_celsius,
-                        parameter_overrides: Vec::new(),
-                        source_overrides: Vec::new(),
-                        corner_contract: Some(corner.clone()),
-                        run_set_point_key: None,
-                    },
-                ));
-            }
             AnalysisSpec::Parametric => {
                 if let Some(temp) = task.spec_options.temp.as_ref() {
                     found_explicit_axis = true;

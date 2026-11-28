@@ -826,7 +826,7 @@ fn study_card(spec: &AnalysisSpec) -> Result<String, String> {
         | AnalysisSpec::Sensitivity { .. } => {
             analysis_spec_to_config(spec).map(|config| config.to_spice())
         }
-        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric | AnalysisSpec::Corner => {
+        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric => {
             Err("structured sweeps are not expressible as a headless task".into())
         }
         _ => Ok(String::new()),

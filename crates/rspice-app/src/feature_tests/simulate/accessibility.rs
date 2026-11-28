@@ -51,8 +51,6 @@ fn studio_fixture() -> RSpiceApp {
             AnalysisKind::Noise,
             AnalysisKind::Stb,
             AnalysisKind::Pss,
-            AnalysisKind::Temperature,
-            AnalysisKind::Corner,
         ] {
             let Ok((id, _)) = plan.insert(kind) else {
                 continue;
@@ -67,22 +65,6 @@ fn studio_fixture() -> RSpiceApp {
                     let _ = plan.bind_dependency(id, *prerequisite, target);
                 }
             }
-        }
-        // Owners of an internal point expansion stay authored but disabled, so
-        // the global axes below compose rather than colliding with them.
-        for id in plan
-            .instances()
-            .iter()
-            .filter(|instance| {
-                matches!(
-                    instance.kind(),
-                    AnalysisKind::Temperature | AnalysisKind::Corner
-                )
-            })
-            .map(AnalysisInstance::id)
-            .collect::<Vec<_>>()
-        {
-            let _ = plan.set_enabled(id, false);
         }
     }
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {

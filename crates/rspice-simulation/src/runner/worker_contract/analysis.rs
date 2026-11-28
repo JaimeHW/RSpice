@@ -59,7 +59,6 @@ pub(crate) struct WorkerSpecExecutionOptions {
     pub mc_statistics: Option<rspice_simulation_contract::mc_statistics::McStatisticsConfig>,
     pub temp: Option<WorkerTempRunConfig>,
     pub parametric_base: Option<WorkerCornerBaseMode>,
-    pub corner: Option<WorkerCornerRunConfig>,
     pub pac: Option<WorkerPacRunConfig>,
     pub pxf: Option<WorkerPxfRunConfig>,
     pub pnoise: Option<WorkerPnoiseRunConfig>,
@@ -83,7 +82,6 @@ impl From<&SpecExecutionOptions> for WorkerSpecExecutionOptions {
                 .parametric_base
                 .as_ref()
                 .map(WorkerCornerBaseMode::from),
-            corner: value.corner.as_ref().map(WorkerCornerRunConfig::from),
             pac: value.pac.as_ref().map(WorkerPacRunConfig::from),
             pxf: value.pxf.as_ref().map(WorkerPxfRunConfig::from),
             pnoise: value.pnoise.as_ref().map(WorkerPnoiseRunConfig::from),
@@ -106,7 +104,6 @@ impl From<WorkerSpecExecutionOptions> for SpecExecutionOptions {
             parametric_base: value
                 .parametric_base
                 .map(crate::sweeps::CornerBaseMode::from),
-            corner: value.corner.map(crate::sweeps::CornerRunConfig::from),
             pac: value.pac.map(crate::periodic::PacRunConfig::from),
             pxf: value.pxf.map(crate::periodic::PxfRunConfig::from),
             pnoise: value.pnoise.map(crate::periodic::PnoiseRunConfig::from),

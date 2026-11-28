@@ -168,10 +168,6 @@ impl SimSetupState {
                 "{} · {} -> {}",
                 self.stb.probe_source, self.stb.start_freq, self.stb.stop_freq
             ),
-            10 => format!(
-                "{} -> {} C · step {}",
-                self.temp.temp_start, self.temp.temp_stop, self.temp.temp_step
-            ),
             11 => format!(
                 "f0 {} · {} tone{}",
                 self.hb.fundamental,
@@ -222,18 +218,6 @@ impl SimSetupState {
                 "{} <- {} - DC operating point",
                 self.xf.output_expression, self.xf.input_source
             ),
-            18 => {
-                let run_set = &self.run_set;
-                let axes: Vec<String> = run_set
-                    .enabled_dimensions()
-                    .map(|dimension| format!("{}×{}", dimension.name, dimension.values.len()))
-                    .collect();
-                if axes.is_empty() {
-                    "no run-space axis enabled".to_owned()
-                } else {
-                    format!("{} = {} points", axes.join(" "), run_set.point_count())
-                }
-            }
             19 => format!(
                 "tones {} · to {}",
                 self.envelope.carrier_tones, self.envelope.stop_time
@@ -352,7 +336,6 @@ impl SimSetupState {
             7 => self.mc.to_config().err(),
             8 => self.pss.to_config().err(),
             9 => self.stb.to_config().err(),
-            10 => self.temp.to_config(&self.run_set, self.reference_pvt).err(),
             11 => self.hb.to_config().err(),
             // Design-blind, and it says so: this state holds the simulation
             // setup and not the sheet, so it checks the sweep, the impedance
@@ -364,10 +347,6 @@ impl SimSetupState {
             15 => self.pxf.to_config().err(),
             16 => self.pstb.to_config().err(),
             17 => self.xf.to_config().err(),
-            18 => self
-                .corner
-                .to_config(&self.run_set, self.reference_pvt)
-                .err(),
             19 => self.envelope.to_config().err(),
             20 => self.fourier.to_config().err(),
             21 => self.optimization.to_config().err(),
@@ -425,7 +404,6 @@ impl SimSetupState {
         self.mc.ensure_initialized();
         self.pss.ensure_initialized();
         self.stb.ensure_initialized();
-        self.temp.ensure_initialized();
         self.hb.ensure_initialized();
         self.sp.ensure_initialized();
         self.pac.ensure_initialized();
@@ -433,7 +411,6 @@ impl SimSetupState {
         self.pxf.ensure_initialized();
         self.pstb.ensure_initialized();
         self.xf.ensure_initialized();
-        self.corner.ensure_initialized();
         self.envelope.ensure_initialized();
         self.fourier.ensure_initialized();
         self.optimization.ensure_initialized();

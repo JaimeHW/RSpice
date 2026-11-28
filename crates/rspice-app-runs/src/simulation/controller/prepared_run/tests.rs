@@ -1145,84 +1145,6 @@ fn statistical_deferred_file_waveforms_are_rejected_before_dispatch() {
 }
 
 #[test]
-fn corner_waveforms_are_checked_after_materialization_and_scope_resolution() {
-    use rspice_model_library::CornerModelBinding;
-    use rspice_simulation::sweeps::CornerRunConfig;
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let root = "deck\n.param file=2\nX1 out source level=3\nR1 out 0 1k\n.op\n.end\n";
-    for (waveform, file_backed) in [
-        ("PWL(0 0 1 {file})", false),
-        ("PWL\n+ FILE=\"late.csv\"", true),
-    ] {
-        let task = QueuedAnalysis {
-            numeric_override: None,
-            spec: AnalysisSpec::Corner,
-            config: None,
-            spec_options: SpecExecutionOptions {
-                corner: Some(CornerRunConfig {
-                    process_corners: vec![ProcessCorner::FF],
-                    model_bindings: vec![CornerModelBinding {
-                        process: ProcessCorner::FF,
-                        source_label: "foundry.lib [FF]".to_owned(),
-                        section: Some("FF".to_owned()),
-                        materialized_model_cards: format!(
-                            ".subckt source out params: level=1\nV1 out 0 DC {{level}} {waveform}\n.ends\n"
-                        ),
-                    }],
-                    ..CornerRunConfig::default()
-                }),
-                ..SpecExecutionOptions::default()
-            },
-            analysis_line: ".corner".to_owned(),
-        };
-        let result = reject_deferred_corner_model_sources(&[task], root);
-        if file_backed {
-            let error = result.expect_err("corner-local data files must be sealed");
-            assert_eq!(error.stage(), PreparationStage::ModelBindings);
-            assert!(error.message().contains("reads a PWL file"), "{error}");
-        } else {
-            result.expect("inline corner waveforms may use root and instance parameters");
-        }
-    }
-}
-
-#[test]
-fn every_materialized_corner_binding_is_audited_before_dispatch() {
-    use rspice_model_library::CornerModelBinding;
-    use rspice_simulation::sweeps::CornerRunConfig;
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let task = QueuedAnalysis {
-        numeric_override: None,
-        spec: AnalysisSpec::Corner,
-        config: None,
-        spec_options: SpecExecutionOptions {
-            corner: Some(CornerRunConfig {
-                process_corners: vec![ProcessCorner::FF],
-                model_bindings: vec![CornerModelBinding {
-                    process: ProcessCorner::FF,
-                    source_label: "foundry.lib [FF]".to_owned(),
-                    section: Some("FF".to_owned()),
-                    materialized_model_cards:
-                        ".model external d_source (input_file\n+ = \"C:/late/stimulus.txt\")"
-                            .to_owned(),
-                }],
-                ..CornerRunConfig::default()
-            }),
-            ..SpecExecutionOptions::default()
-        },
-        analysis_line: ".corner".to_owned(),
-    };
-
-    let error = reject_deferred_corner_model_sources(&[task], "deck\n.op\n.end\n")
-        .expect_err("non-reference corner source must be sealed");
-    assert_eq!(error.stage(), PreparationStage::ModelBindings);
-    assert!(error.message().contains("foundry.lib [FF]"));
-    assert!(error.message().contains("not kept with the run"));
-}
-
-#[test]
 fn active_batch_reentry_preserves_prepared_authorization_and_batch_metadata() {
     let mut state = RunTestHost::default();
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
@@ -1614,27 +1536,6 @@ fn repeated_authorize_and_dispatch_cycles_never_expire_an_unchanged_run() {
     }
 }
 
-/// Insert an enabled analysis draft at the end of the state's stable plan.
-fn insert_enabled_draft(
-    state: &mut RunTestHost,
-    draft: crate::simulation::plan::AnalysisDraft,
-) -> crate::product::AnalysisInstanceId {
-    let plan = state
-        .model
-        .sim_setup
-        .stable_analysis_plan_mut()
-        .expect("test state owns a stable plan");
-    let position = plan.instances().len();
-    plan.insert_draft_with_id(
-        crate::product::AnalysisInstanceId::new(),
-        draft,
-        true,
-        position,
-    )
-    .expect("an appended analysis has no prerequisites")
-    .0
-}
-
 #[test]
 fn a_project_without_a_technology_prepares_its_run_set_against_the_plain_model_library() {
     let state = technology_free_runnable_state();
@@ -1663,10 +1564,10 @@ fn a_project_without_a_technology_prepares_its_run_set_against_the_plain_model_l
 }
 
 #[test]
-fn an_enabled_corner_analysis_without_a_technology_blocks_preparation() {
+fn a_run_set_naming_non_typical_sections_without_a_technology_blocks_preparation() {
     let mut state = technology_free_runnable_state();
-    // The sections are declared by the plan, which is the only place a run
-    // space is declared now. The corner instance reads them.
+    // The sections are declared by the plan's run set, the one place a run
+    // space is declared.
     state.model.sim_setup.run_set = rspice_simulation_contract::run_set::RunSetState::default();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         if dimension.kind == rspice_simulation_contract::run_set::RunSetDimensionKind::Supply {
@@ -1676,16 +1577,10 @@ fn an_enabled_corner_analysis_without_a_technology_blocks_preparation() {
             );
         }
     }
-    let corner = rspice_simulation_contract::corner_draft::CornerDialogState::default();
-    insert_enabled_draft(
-        &mut state,
-        crate::simulation::plan::AnalysisDraft::Corner(corner),
-    );
-
     let mut controller = SimulationController::new();
     let error = controller
         .preflight_run_set(&state)
-        .expect_err("non-typical corner sections demand an attached technology");
+        .expect_err("non-typical process sections demand an attached technology");
     assert_eq!(error.stage(), PreparationStage::ModelBindings);
     assert!(
         error
@@ -1693,10 +1588,7 @@ fn an_enabled_corner_analysis_without_a_technology_blocks_preparation() {
             .contains("requires an attached project technology"),
         "{error}"
     );
-    // The sections are named by the declaration that asks for them. They used
-    // to be attributed to the corner instance, back when the instance carried
-    // its own space; naming an instance now would attribute the plan's
-    // declaration to whichever analysis happened to read it first.
+    // The sections are named by the declaration that asks for them.
     assert!(
         error.message().contains("global Run Set requests SS, FF"),
         "{error}"

@@ -363,10 +363,6 @@ pub(super) fn analysis_editor(
     // into the state while the controller that reads it stays shared.
     let plan_statement = plan_statement_for(cx.model, cx.handles.run_controller, &draft);
     let mut participation_action = None;
-    // The run-space forms route to the page that owns the declaration rather
-    // than editing it in place. Collected here and applied below, for the same
-    // reason the participation action is: the frame is already borrowing `cx`.
-    let mut run_space_route = None;
     let mut option_fields = analysis_form::options::OptionFields::default();
     let mut checkpoint_action = None;
 
@@ -395,7 +391,6 @@ pub(super) fn analysis_editor(
             cx.wb,
             &mut draft,
             envelope_sources,
-            &mut run_space_route,
             selected.id,
             held_option
                 .as_ref()
@@ -408,9 +403,6 @@ pub(super) fn analysis_editor(
     let open_field = drafts::end_form(ui);
     if let Some(action) = checkpoint_action {
         checkpoint_exchange::apply(ui.ctx(), cx, action);
-    }
-    if let Some(page) = run_space_route {
-        cx.state.simulation_page = page;
     }
     let (form_anchor_y, rename_requested) = editor_response.inner;
     let form_anchor_content_y = content_space_anchor(form_anchor_y, scroll_content_origin_y);
@@ -739,9 +731,7 @@ fn analysis_icon(kind: AnalysisKind) -> WorkbenchIcon {
         | AnalysisKind::Optimization
         | AnalysisKind::Soa
         | AnalysisKind::DcMismatch => WorkbenchIcon::Target,
-        AnalysisKind::MonteCarlo | AnalysisKind::Temperature | AnalysisKind::Corner => {
-            WorkbenchIcon::Grid
-        }
+        AnalysisKind::MonteCarlo => WorkbenchIcon::Grid,
         AnalysisKind::Ac
         | AnalysisKind::AcData
         | AnalysisKind::DcSweep
@@ -822,7 +812,6 @@ fn analysis_form_body(
     wb: &WorkbenchSession,
     draft: &mut AnalysisDraft,
     envelope_sources: Option<&EnvelopeSourceCatalog>,
-    route: &mut Option<crate::state::SimulationPage>,
     // The analysis's advanced options are fields of this form, and an edit to
     // one is not part of the draft: it lands on the instance's own override
     // record, through the plan transaction, after this frame has closed.
@@ -848,26 +837,6 @@ fn analysis_form_body(
         previous_state,
         compatible_previous_state,
         soa_violations,
-    };
-    // Resolved from the plan, once, and handed to the form to read. The Corner
-    // and Temperature forms state the declared run space; they must state the
-    // plan's, and the only way to guarantee that is to give them no copy of
-    // their own to state instead.
-    let run_space = analysis_form::RunSpaceContext {
-        run_set: &model.sim_setup.run_set,
-        reference: model.sim_setup.reference_pvt,
-        // Borrowed, not `plan_payload`: that clones the whole payload, and
-        // this runs once per analysis form per frame for one Copy enum.
-        nominal_failure: model
-            .sim_setup
-            .stable_analysis_plan()
-            .ok()
-            .map(|plan| plan.id())
-            .and_then(|plan_id| model.workspace.content.plan_data(plan_id))
-            .map(|payload| payload.specification_policy.nominal_failure)
-            .unwrap_or_default(),
-        model_binding_count: model.sim_setup.model_bindings.len(),
-        parallelism: crate::simulation::execution::execution_target_parallelism(),
     };
     // The noise and transfer-function forms ask for the same two quantities —
     // one independent source, one measured expression — so they offer the one
@@ -899,10 +868,7 @@ fn analysis_form_body(
         .then(|| tf_inference_catalog(ui, model));
     let study_bases = if matches!(
         draft,
-        AnalysisDraft::MonteCarlo(_)
-            | AnalysisDraft::Optimization(_)
-            | AnalysisDraft::Temperature(_)
-            | AnalysisDraft::Corner(_)
+        AnalysisDraft::MonteCarlo(_) | AnalysisDraft::Optimization(_)
     ) {
         model
             .sim_setup
@@ -911,17 +877,7 @@ fn analysis_form_body(
             .map(|plan| {
                 plan.instances()
                     .iter()
-                    .filter(|instance| {
-                        instance.enabled()
-                            && if matches!(
-                                draft,
-                                AnalysisDraft::Temperature(_) | AnalysisDraft::Corner(_)
-                            ) {
-                                instance.kind().supports_pvt_base()
-                            } else {
-                                instance.kind().supports_study_base()
-                            }
-                    })
+                    .filter(|instance| instance.enabled() && instance.kind().supports_study_base())
                     .map(|instance| (instance.id(), instance.display_name().to_owned()))
                     .collect::<Vec<_>>()
             })
@@ -962,9 +918,7 @@ fn analysis_form_body(
                         .unwrap_or_default(),
                     tf_inference.as_ref().map(|catalog| &catalog.inference),
                     op_context,
-                    &run_space,
                     &study_bases,
-                    route,
                 );
                 // Under the analysis's own parameters, because that is what
                 // they are: a bound this analysis states, in the same grid and

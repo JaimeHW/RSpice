@@ -937,19 +937,6 @@ fn plan_preview_accepts_periodic_analysis_composition() {
 }
 
 #[test]
-fn plan_validation_rejects_nested_point_declarations_with_global_axes() {
-    let mut state = RunSetState::reference_only();
-    enable(&mut state, RunSetDimensionKind::Temperature, true);
-
-    let validation = validate_for_plan(&state, &[AnalysisKind::Corner], Some(3));
-
-    assert!(!validation.is_ready());
-    assert!(validation.errors.iter().any(|error| {
-        error.id == "RUNSET-ANALYSIS-COMPOSITION" && error.message.contains("internal point")
-    }));
-}
-
-#[test]
 fn nested_composition_enforces_its_declared_hierarchy_depth() {
     let mut state = bound_default();
     state.composition.mode = RunSetCompositionMode::Nested;

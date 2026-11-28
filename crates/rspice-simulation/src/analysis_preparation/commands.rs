@@ -18,18 +18,6 @@ pub fn analysis_spec_to_spice_line<R, A>(
             };
             build_monte_carlo_command(draft)
         }
-        AnalysisSpec::Parametric => {
-            let AnalysisDraft::Temperature(draft) = draft else {
-                return Err("Temperature specification requires its authored draft".into());
-            };
-            build_temperature_step_command(state, draft)
-        }
-        AnalysisSpec::Corner => {
-            let AnalysisDraft::Corner(draft) = draft else {
-                return Err("Corner specification requires its authored draft".into());
-            };
-            build_corner_temp_command(state, draft)
-        }
         AnalysisSpec::Pss { .. } => {
             let AnalysisDraft::Pss(draft) = draft else {
                 return Err("PSS specification requires its authored draft".into());
@@ -168,75 +156,6 @@ fn build_monte_carlo_command(
         cmd.push_str(&format!(" PARAMS {}", mc_cfg.params.join(" ")));
     }
     Ok(cmd)
-}
-
-/// A temperature as a directive spells it: the shortest decimal that reads
-/// back as the same value.
-///
-/// `{:.12e}` wrote `-4.000000000000e1` for minus forty. This card is
-/// emitted into a deck *and* shown to the reader as the instance's plan
-/// statement, and neither audience gains anything from twelve mantissa
-/// digits on a value the author typed as `-40`. Rust's default `f64`
-/// display is the shortest decimal that round-trips, so the card still
-/// names the exact value the configuration holds.
-fn directive_temperature(value: f64) -> String {
-    value.to_string()
-}
-
-fn build_temperature_step_command<R, A>(
-    state: &AnalysisInputs<'_, R, A>,
-    draft: &rspice_simulation_contract::temp_draft::TempDialogState,
-) -> Result<String, String> {
-    let mut temp_state = draft.clone();
-    temp_state.ensure_initialized();
-    if temp_state.base_analysis.is_some() {
-        temp_state.base_idx = state.sim_setup.temp.base_idx;
-    }
-    let temp_cfg = temp_state
-        .to_config(&state.sim_setup.run_set, state.sim_setup.reference_pvt)
-        .map_err(|e| format!("invalid temperature sweep settings: {}", e))?;
-
-    if !temp_cfg.specific_temps.is_empty() {
-        let values: Vec<String> = temp_cfg
-            .specific_temps
-            .iter()
-            .copied()
-            .map(directive_temperature)
-            .collect();
-        Ok(format!(".step temp list {}", values.join(" ")))
-    } else {
-        Ok(format!(
-            ".step temp {} {} {}",
-            directive_temperature(temp_cfg.temp_start),
-            directive_temperature(temp_cfg.temp_stop),
-            directive_temperature(temp_cfg.temp_step),
-        ))
-    }
-}
-
-fn build_corner_temp_command<R, A>(
-    state: &AnalysisInputs<'_, R, A>,
-    draft: &rspice_simulation_contract::corner_draft::CornerDialogState,
-) -> Result<String, String> {
-    let mut corner_state = draft.clone();
-    corner_state.ensure_initialized();
-    if corner_state.base_analysis.is_some() {
-        corner_state.base_analysis_idx = state.sim_setup.corner.base_analysis_idx;
-    }
-    let corner_cfg = corner_state
-        .to_config(&state.sim_setup.run_set, state.sim_setup.reference_pvt)
-        .map_err(|e| format!("invalid corner settings: {}", e))?;
-
-    if corner_cfg.temperatures.is_empty() {
-        return Err("corner analysis requires at least one temperature".to_string());
-    }
-    let temps: Vec<String> = corner_cfg
-        .temperatures
-        .iter()
-        .copied()
-        .map(directive_temperature)
-        .collect();
-    Ok(format!(".temp {}", temps.join(" ")))
 }
 
 fn build_pss_command(

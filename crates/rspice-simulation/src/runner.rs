@@ -1002,10 +1002,6 @@ fn initial_status_for_spec(
             },
             progress: 0.0,
         },
-        AnalysisSpec::Corner => SimulationStatus::DcSweep {
-            source: "CORNER".to_string(),
-            progress: 0.0,
-        },
         AnalysisSpec::Optimization { .. } => SimulationStatus::PostProcessing,
         AnalysisSpec::Soa { stop_time, .. } | AnalysisSpec::Envelope { stop_time, .. } => {
             SimulationStatus::Transient {

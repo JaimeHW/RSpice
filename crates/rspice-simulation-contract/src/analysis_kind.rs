@@ -38,8 +38,6 @@ pub enum AnalysisKind {
     Pss,
     #[serde(rename = "stb")]
     Stb,
-    #[serde(rename = "temp")]
-    Temperature,
     #[serde(rename = "hb")]
     HarmonicBalance,
     #[serde(rename = "sp")]
@@ -54,8 +52,6 @@ pub enum AnalysisKind {
     Pstb,
     #[serde(rename = "xf")]
     TransferFunction,
-    #[serde(rename = "corner")]
-    Corner,
     #[serde(rename = "envelope")]
     Envelope,
     #[serde(rename = "fourier")]
@@ -128,15 +124,8 @@ impl AnalysisKind {
         )
     }
 
-    pub fn supports_pvt_base(self) -> bool {
-        matches!(
-            self,
-            Self::OperatingPoint | Self::Transient | Self::Ac | Self::DcSweep
-        )
-    }
-
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 33] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -147,7 +136,6 @@ impl AnalysisKind {
         Self::MonteCarlo,
         Self::Pss,
         Self::Stb,
-        Self::Temperature,
         Self::HarmonicBalance,
         Self::SParameter,
         Self::Pac,
@@ -155,7 +143,6 @@ impl AnalysisKind {
         Self::Pxf,
         Self::Pstb,
         Self::TransferFunction,
-        Self::Corner,
         Self::Envelope,
         Self::Fourier,
         Self::Optimization,
@@ -176,7 +163,7 @@ impl AnalysisKind {
 
     /// Canonical display order from `product-manifest.js`. This is separate
     /// from [`Self::ALL`] so the historical singleton indices remain stable.
-    pub const MANIFEST_ORDER: [Self; 35] = [
+    pub const MANIFEST_ORDER: [Self; 33] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -206,8 +193,6 @@ impl AnalysisKind {
         Self::Qpxf,
         Self::TransientNoise,
         Self::MonteCarlo,
-        Self::Temperature,
-        Self::Corner,
         Self::DcMismatch,
         Self::Fourier,
         Self::Fft,
@@ -229,7 +214,6 @@ impl AnalysisKind {
             Self::MonteCarlo => "mc",
             Self::Pss => "pss",
             Self::Stb => "stb",
-            Self::Temperature => "temp",
             Self::HarmonicBalance => "hb",
             Self::SParameter => "sp",
             Self::Pac => "pac",
@@ -237,7 +221,6 @@ impl AnalysisKind {
             Self::Pxf => "pxf",
             Self::Pstb => "pstb",
             Self::TransferFunction => "xf",
-            Self::Corner => "corner",
             Self::Envelope => "envelope",
             Self::Fourier => "fourier",
             Self::Optimization => "opt",
@@ -271,31 +254,29 @@ impl AnalysisKind {
             Self::MonteCarlo => 7,
             Self::Pss => 8,
             Self::Stb => 9,
-            Self::Temperature => 10,
-            Self::HarmonicBalance => 11,
-            Self::SParameter => 12,
-            Self::Pac => 13,
-            Self::Pnoise => 14,
-            Self::Pxf => 15,
-            Self::Pstb => 16,
-            Self::TransferFunction => 17,
-            Self::Corner => 18,
-            Self::Envelope => 19,
-            Self::Fourier => 20,
-            Self::Optimization => 21,
-            Self::Soa => 22,
-            Self::Disto => 23,
-            Self::Qpss => 24,
-            Self::Hbsp => 25,
-            Self::Hbnoise => 26,
-            Self::Psp => 27,
-            Self::Qpac => 28,
-            Self::Qpnoise => 29,
-            Self::Qpxf => 30,
-            Self::TransientNoise => 31,
-            Self::DcMismatch => 32,
-            Self::AcData => 33,
-            Self::Fft => 34,
+            Self::HarmonicBalance => 10,
+            Self::SParameter => 11,
+            Self::Pac => 12,
+            Self::Pnoise => 13,
+            Self::Pxf => 14,
+            Self::Pstb => 15,
+            Self::TransferFunction => 16,
+            Self::Envelope => 17,
+            Self::Fourier => 18,
+            Self::Optimization => 19,
+            Self::Soa => 20,
+            Self::Disto => 21,
+            Self::Qpss => 22,
+            Self::Hbsp => 23,
+            Self::Hbnoise => 24,
+            Self::Psp => 25,
+            Self::Qpac => 26,
+            Self::Qpnoise => 27,
+            Self::Qpxf => 28,
+            Self::TransientNoise => 29,
+            Self::DcMismatch => 30,
+            Self::AcData => 31,
+            Self::Fft => 32,
         }
     }
 
@@ -312,7 +293,6 @@ impl AnalysisKind {
             Self::MonteCarlo => "Monte Carlo",
             Self::Pss => "Periodic steady state",
             Self::Stb => "Loop stability",
-            Self::Temperature => "Temperature sweep",
             Self::HarmonicBalance => "Harmonic balance",
             Self::SParameter => "S-parameters",
             Self::Pac => "Periodic AC",
@@ -320,7 +300,6 @@ impl AnalysisKind {
             Self::Pxf => "Periodic transfer",
             Self::Pstb => "Periodic stability",
             Self::TransferFunction => "Transfer function",
-            Self::Corner => "Process corners",
             Self::Envelope => "Envelope",
             Self::Fourier => "Fourier measurements",
             Self::Optimization => "Optimization",
@@ -368,8 +347,6 @@ impl AnalysisKind {
             Self::Qpxf => "QPXF",
             Self::TransientNoise => "TNOISE",
             Self::MonteCarlo => "MC",
-            Self::Temperature => "TEMP",
-            Self::Corner => "CORNER",
             Self::DcMismatch => "DCMATCH",
             Self::Fourier => "FOUR",
             Self::Disto => "DISTO",
@@ -393,8 +370,6 @@ impl AnalysisKind {
             Self::Pstb => "PST",
             Self::Qpnoise => "QPN",
             Self::TransientNoise => "TN",
-            Self::Temperature => "T",
-            Self::Corner => "CO",
             Self::DcMismatch => "DM",
             Self::Fourier => "FO",
             Self::Disto => "DI",
@@ -462,10 +437,6 @@ impl AnalysisKind {
                 "Sampled parameter variation about the nominal design, under one \
                  declared distribution, spread, and seed."
             }
-            Self::Temperature => {
-                "Temperature dimension by range or explicit list, over a chosen base analysis."
-            }
-            Self::Corner => "Explicit model sections crossed with supply and temperature axes.",
             Self::DcMismatch => {
                 "Linearized local mismatch variance, contribution ranking, and sigma estimates around a declared operating point."
             }
@@ -539,14 +510,12 @@ impl AnalysisKind {
                 glyph: "η",
                 detail: "Transient device-noise simulation",
             },
-            Self::MonteCarlo | Self::Temperature | Self::Corner | Self::DcMismatch => {
-                AnalysisCategory {
-                    id: "sweep",
-                    label: "Sweeps & variation",
-                    glyph: "σ",
-                    detail: "Monte Carlo, mismatch contribution, corners and temperature",
-                }
-            }
+            Self::MonteCarlo | Self::DcMismatch => AnalysisCategory {
+                id: "sweep",
+                label: "Sweeps & variation",
+                glyph: "σ",
+                detail: "Monte Carlo, mismatch contribution, corners and temperature",
+            },
             Self::Fourier | Self::Fft | Self::Disto => AnalysisCategory {
                 id: "measurement",
                 label: "Measurements",
@@ -571,12 +540,11 @@ impl AnalysisKind {
     /// The canonical execution-tag kind a task of this analysis carries.
     ///
     /// A plan kind and an execution specification are not the same vocabulary:
-    /// Temperature executes as a parametric sweep, and a PSS spectrum is a
-    /// projection of a PSS solve rather than a kind anyone catalogs. The
-    /// correspondence is therefore stated rather than assumed, and stating it
-    /// here — against the tag table instead of against a second list of
-    /// numbers — is what lets persisted receipt validation and live dispatch
-    /// agree on one tag per analysis.
+    /// a PSS spectrum is a projection of a PSS solve rather than a kind anyone
+    /// catalogs. The correspondence is therefore stated rather than assumed,
+    /// and stating it here — against the tag table instead of against a second
+    /// list of numbers — is what lets persisted receipt validation and live
+    /// dispatch agree on one tag per analysis.
     ///
     /// This is also why the table-driven AC sweep is its own catalog kind
     /// rather than a fourth mode on [`Self::Ac`]: this function is of the kind
@@ -604,8 +572,6 @@ impl AnalysisKind {
             Self::Pstb => CanonicalAnalysisKind::Pstb,
             Self::Stb => CanonicalAnalysisKind::Stb,
             Self::MonteCarlo => CanonicalAnalysisKind::MonteCarlo,
-            Self::Temperature => CanonicalAnalysisKind::Parametric,
-            Self::Corner => CanonicalAnalysisKind::Corner,
             Self::Optimization => CanonicalAnalysisKind::Optimization,
             Self::Soa => CanonicalAnalysisKind::Soa,
             Self::SParameter => CanonicalAnalysisKind::SParameter,
@@ -652,8 +618,6 @@ impl AnalysisKind {
                 | Self::TransientNoise
                 | Self::MonteCarlo
                 | Self::Optimization
-                | Self::Temperature
-                | Self::Corner
         )
     }
 
@@ -704,10 +668,8 @@ impl AnalysisKind {
             | Self::Sensitivity
             | Self::MonteCarlo
             | Self::Stb
-            | Self::Temperature
             | Self::SParameter
             | Self::TransferFunction
-            | Self::Corner
             | Self::Envelope
             | Self::Optimization
             | Self::Soa
@@ -822,7 +784,10 @@ mod tests {
             );
         }
         assert_eq!(ids.len(), AnalysisKind::ALL.len());
-        assert_eq!(AnalysisKind::from_singleton_index(35), None);
+        assert_eq!(AnalysisKind::from_singleton_index(33), None);
+        // Temperature and corners are run-set axes, never an analysis.
+        assert!(serde_json::from_str::<AnalysisKind>(r#""temp""#).is_err());
+        assert!(serde_json::from_str::<AnalysisKind>(r#""corner""#).is_err());
         assert_eq!(AnalysisKind::from_stable_id("AC"), None);
         assert_eq!(AnalysisKind::from_stable_id("reliability"), None);
         assert!(serde_json::from_str::<AnalysisKind>(r#""reliability""#).is_err());
@@ -890,13 +855,13 @@ mod tests {
     #[test]
     fn canonical_manifest_order_and_metadata_are_complete() {
         let manifest = AnalysisKind::MANIFEST_ORDER;
-        assert_eq!(manifest.len(), 35);
+        assert_eq!(manifest.len(), 33);
         assert_eq!(manifest[3], AnalysisKind::AcData);
         assert_eq!(manifest[11], AnalysisKind::Qpss);
         assert_eq!(manifest[14], AnalysisKind::Hbsp);
         assert_eq!(manifest[25], AnalysisKind::TransientNoise);
-        assert_eq!(manifest[29], AnalysisKind::DcMismatch);
-        assert_eq!(manifest[31], AnalysisKind::Fft);
+        assert_eq!(manifest[27], AnalysisKind::DcMismatch);
+        assert_eq!(manifest[29], AnalysisKind::Fft);
         let identities = manifest
             .into_iter()
             .map(AnalysisKind::stable_id)
@@ -924,9 +889,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             stepping,
-            [
-                "tran", "mc", "pss", "temp", "corner", "envelope", "opt", "soa", "tnoise"
-            ]
+            ["tran", "mc", "pss", "envelope", "opt", "soa", "tnoise"]
         );
     }
 

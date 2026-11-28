@@ -55,8 +55,6 @@ pub struct SimulationSetup {
     pub pss: crate::pss_draft::PssDialogState,
     /// Loop stability.
     pub stb: crate::stb_draft::StbDialogState,
-    /// Temperature sweep.
-    pub temp: crate::temp_draft::TempDialogState,
     /// Harmonic balance.
     pub hb: crate::hb_draft::HbDialogState,
     /// S-parameters.
@@ -71,8 +69,6 @@ pub struct SimulationSetup {
     pub pstb: crate::pstb_draft::PstbDialogState,
     /// Transfer function.
     pub xf: crate::xf_draft::XfDialogState,
-    /// Process corners.
-    pub corner: crate::corner_draft::CornerDialogState,
     /// Envelope transient.
     pub envelope: crate::envelope_draft::EnvelopeDialogState,
     /// Fourier.
@@ -179,7 +175,6 @@ impl SimulationSetup {
         self.mc.initialized = true;
         self.pss.initialized = true;
         self.stb.initialized = true;
-        self.temp.initialized = true;
         self.hb.initialized = true;
         self.sp.initialized = true;
         self.pac.initialized = true;
@@ -187,7 +182,6 @@ impl SimulationSetup {
         self.pxf.initialized = true;
         self.pstb.initialized = true;
         self.xf.prepare_after_restore();
-        self.corner.initialized = true;
         self.envelope.initialized = true;
         self.fourier.initialized = true;
         self.optimization.initialized = true;

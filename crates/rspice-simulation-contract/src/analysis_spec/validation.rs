@@ -60,8 +60,7 @@ impl AnalysisSpec {
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pstb
             | AnalysisSpec::MonteCarlo { .. }
-            | AnalysisSpec::Parametric
-            | AnalysisSpec::Corner => Ok(()),
+            | AnalysisSpec::Parametric => Ok(()),
         }
     }
 }

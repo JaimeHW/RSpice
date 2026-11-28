@@ -458,7 +458,6 @@ fn validate_choice_indices(plan: &SimulationSetup) -> Result<(), String> {
             plan.pss.integration_method_idx,
             plan.pss.last_integration_method_position(),
         ),
-        ("temp.base_idx", plan.temp.base_idx, 3),
         ("hb.solver_idx", plan.hb.solver_idx, 1),
         ("sp.sweep_type_idx", plan.sp.sweep_type_idx, 2),
         ("pac.sweep_type_idx", plan.pac.sweep_type_idx, 2),
@@ -468,7 +467,6 @@ fn validate_choice_indices(plan: &SimulationSetup) -> Result<(), String> {
         // The transfer function's sweep mode and the envelope's extraction
         // path are retired keys: they are read back from a saved project and
         // discarded, so there is no selection left for a bound to refuse.
-        ("corner.base_analysis_idx", plan.corner.base_analysis_idx, 3),
         (
             "envelope.initial_periodic_solve_idx",
             plan.envelope.initial_periodic_solve_idx,

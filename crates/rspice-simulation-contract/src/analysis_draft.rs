@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis_kind::AnalysisKind;
-use crate::corner_draft::CornerDialogState;
 use crate::drafts::{
     AcDataDraft, AcSetup, DcMismatchDraft, DcSetup, DistoDraft, FftDraft, NoiseDraft, TranSetup,
     TransientNoiseDraft, validate_dc_mismatch, validate_transient_noise,
@@ -33,7 +32,6 @@ use crate::sens_draft::SensDialogState;
 use crate::soa_draft::SoaDialogState;
 use crate::sp_draft::SpDialogState;
 use crate::stb_draft::StbDialogState;
-use crate::temp_draft::TempDialogState;
 use crate::xf_draft::XfDialogState;
 
 /// AC sweep draft shared structurally by AC and DISTO, but never shared by
@@ -69,8 +67,6 @@ pub enum AnalysisDraft {
     Pss(PssDialogState),
     #[serde(rename = "stb")]
     Stb(StbDialogState),
-    #[serde(rename = "temp")]
-    Temperature(TempDialogState),
     #[serde(rename = "hb")]
     HarmonicBalance(HbDialogState),
     #[serde(rename = "sp")]
@@ -85,8 +81,6 @@ pub enum AnalysisDraft {
     Pstb(PstbDialogState),
     #[serde(rename = "xf")]
     TransferFunction(XfDialogState),
-    #[serde(rename = "corner")]
-    Corner(CornerDialogState),
     #[serde(rename = "envelope")]
     Envelope(Box<EnvelopeDialogState>),
     #[serde(rename = "fourier")]
@@ -130,15 +124,6 @@ macro_rules! initialized_default {
 }
 
 impl AnalysisDraft {
-    /// Saved base used by a Temperature or Corner point expansion.
-    pub fn pvt_base_analysis(&self) -> Option<rspice_vocabulary::product::AnalysisInstanceId> {
-        match self {
-            Self::Temperature(state) => state.base_analysis,
-            Self::Corner(state) => state.base_analysis,
-            _ => None,
-        }
-    }
-
     /// Construct the semantic fresh-dialog default for a kind.
     #[must_use]
     pub fn for_kind(kind: AnalysisKind) -> Self {
@@ -155,7 +140,6 @@ impl AnalysisDraft {
             AnalysisKind::MonteCarlo => Self::MonteCarlo(initialized_default!(McDialogState)),
             AnalysisKind::Pss => Self::Pss(initialized_default!(PssDialogState)),
             AnalysisKind::Stb => Self::Stb(initialized_default!(StbDialogState)),
-            AnalysisKind::Temperature => Self::Temperature(initialized_default!(TempDialogState)),
             AnalysisKind::HarmonicBalance => {
                 Self::HarmonicBalance(initialized_default!(HbDialogState))
             }
@@ -167,7 +151,6 @@ impl AnalysisDraft {
             AnalysisKind::TransferFunction => {
                 Self::TransferFunction(initialized_default!(XfDialogState))
             }
-            AnalysisKind::Corner => Self::Corner(initialized_default!(CornerDialogState)),
             AnalysisKind::Envelope => {
                 Self::Envelope(Box::new(initialized_default!(EnvelopeDialogState)))
             }
@@ -215,17 +198,6 @@ impl AnalysisDraft {
             Self::TransferFunction(state) => SolverOwnership {
                 accuracy: AnalysisAccuracy::ALL.get(state.accuracy_idx).copied(),
                 homotopy: None,
-                ..SolverOwnership::NONE
-            },
-            Self::Temperature(state) if state.base_analysis.is_none() => SolverOwnership {
-                time_integration: Some(state.base_idx == 1),
-                ..SolverOwnership::NONE
-            },
-            Self::Corner(state) if state.base_analysis.is_none() => SolverOwnership {
-                time_integration: Some(matches!(
-                    state.base_analysis(),
-                    crate::corner_config::CornerBaseAnalysis::Transient
-                )),
                 ..SolverOwnership::NONE
             },
             Self::MonteCarlo(state) if state.base_analysis.is_none() => SolverOwnership {
@@ -284,7 +256,6 @@ impl AnalysisDraft {
             Self::MonteCarlo(_) => AnalysisKind::MonteCarlo,
             Self::Pss(_) => AnalysisKind::Pss,
             Self::Stb(_) => AnalysisKind::Stb,
-            Self::Temperature(_) => AnalysisKind::Temperature,
             Self::HarmonicBalance(_) => AnalysisKind::HarmonicBalance,
             Self::SParameter(_) => AnalysisKind::SParameter,
             Self::Pac(_) => AnalysisKind::Pac,
@@ -292,7 +263,6 @@ impl AnalysisDraft {
             Self::Pxf(_) => AnalysisKind::Pxf,
             Self::Pstb(_) => AnalysisKind::Pstb,
             Self::TransferFunction(_) => AnalysisKind::TransferFunction,
-            Self::Corner(_) => AnalysisKind::Corner,
             Self::Envelope(_) => AnalysisKind::Envelope,
             Self::Fourier(_) => AnalysisKind::Fourier,
             Self::Optimization(_) => AnalysisKind::Optimization,
@@ -439,7 +409,6 @@ impl AnalysisDraft {
             Self::MonteCarlo(state) => state.initialized = true,
             Self::Pss(state) => state.initialized = true,
             Self::Stb(state) => state.initialized = true,
-            Self::Temperature(state) => state.initialized = true,
             Self::HarmonicBalance(state) => state.initialized = true,
             Self::SParameter(state) => state.initialized = true,
             Self::Pac(state) => state.initialized = true,
@@ -447,7 +416,6 @@ impl AnalysisDraft {
             Self::Pxf(state) => state.initialized = true,
             Self::Pstb(state) => state.initialized = true,
             Self::TransferFunction(state) => state.prepare_after_restore(),
-            Self::Corner(state) => state.initialized = true,
             Self::Envelope(state) => state.initialized = true,
             Self::Fourier(state) => state.initialized = true,
             Self::Optimization(state) => state.initialized = true,

@@ -11,61 +11,6 @@ pub struct WorkerTempRunConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkerCornerRunConfig {
-    pub process_corners: Vec<WorkerCornerProcess>,
-    pub voltages: Vec<f64>,
-    #[serde(default)]
-    pub supply_source_names: Vec<String>,
-    pub temperatures_c: Vec<f64>,
-    pub full_matrix: bool,
-    pub nominal_voltage: Option<f64>,
-    pub base_mode: WorkerCornerBaseMode,
-    pub model_bindings: Vec<WorkerCornerModelBinding>,
-    /// The exact points to run, when the space is a filtered one. A worker that
-    /// received only the axes would expand the cross product and solve the
-    /// points the declaration removed.
-    #[serde(default)]
-    pub points: Vec<WorkerCornerPoint>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct WorkerCornerPoint {
-    pub process: WorkerCornerProcess,
-    pub voltage: f64,
-    pub temperature_c: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkerCornerModelBinding {
-    pub process: WorkerCornerProcess,
-    pub source_label: String,
-    pub section: Option<String>,
-    pub materialized_model_cards: String,
-}
-
-impl From<&rspice_model_library::CornerModelBinding> for WorkerCornerModelBinding {
-    fn from(value: &rspice_model_library::CornerModelBinding) -> Self {
-        Self {
-            process: WorkerCornerProcess::from(value.process),
-            source_label: value.source_label.clone(),
-            section: value.section.clone(),
-            materialized_model_cards: value.materialized_model_cards.clone(),
-        }
-    }
-}
-
-impl From<WorkerCornerModelBinding> for rspice_model_library::CornerModelBinding {
-    fn from(value: WorkerCornerModelBinding) -> Self {
-        Self {
-            process: rspice_vocabulary::product::ProcessCorner::from(value.process),
-            source_label: value.source_label,
-            section: value.section,
-            materialized_model_cards: value.materialized_model_cards,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WorkerCornerBaseMode {
     Op,
     ConfiguredOp(Box<crate::config::OpConfig>),
@@ -197,39 +142,6 @@ pub struct WorkerPstbRunConfig {
     pub max_harmonics: usize,
     pub stability_threshold: f64,
     pub detect_subharmonics: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorkerCornerProcess {
-    TT,
-    SS,
-    FF,
-    SF,
-    FS,
-}
-
-impl From<rspice_vocabulary::product::ProcessCorner> for WorkerCornerProcess {
-    fn from(value: rspice_vocabulary::product::ProcessCorner) -> Self {
-        match value {
-            rspice_vocabulary::product::ProcessCorner::TT => Self::TT,
-            rspice_vocabulary::product::ProcessCorner::SS => Self::SS,
-            rspice_vocabulary::product::ProcessCorner::FF => Self::FF,
-            rspice_vocabulary::product::ProcessCorner::SF => Self::SF,
-            rspice_vocabulary::product::ProcessCorner::FS => Self::FS,
-        }
-    }
-}
-
-impl From<WorkerCornerProcess> for rspice_vocabulary::product::ProcessCorner {
-    fn from(value: WorkerCornerProcess) -> Self {
-        match value {
-            WorkerCornerProcess::TT => Self::TT,
-            WorkerCornerProcess::SS => Self::SS,
-            WorkerCornerProcess::FF => Self::FF,
-            WorkerCornerProcess::SF => Self::SF,
-            WorkerCornerProcess::FS => Self::FS,
-        }
-    }
 }
 
 /// The carrier a periodic small-signal request names, on the wire.

@@ -27,7 +27,6 @@ impl AnalysisSpec {
             AnalysisSpec::Stb { .. } => AnalysisRunType::Stb,
             AnalysisSpec::MonteCarlo { .. } => AnalysisRunType::MonteCarlo,
             AnalysisSpec::Parametric => AnalysisRunType::Parametric,
-            AnalysisSpec::Corner => AnalysisRunType::Corner,
             AnalysisSpec::Optimization { .. } => AnalysisRunType::Optimization,
             AnalysisSpec::Soa { .. } => AnalysisRunType::Soa,
             AnalysisSpec::SParameter { .. } => AnalysisRunType::SParameter,
