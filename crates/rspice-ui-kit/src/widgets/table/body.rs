@@ -17,7 +17,7 @@ use crate::widgets::tree::{TREE_INDENT, TWIST_ROOM, paint_twist};
 use super::geometry::Columns;
 use super::{
     Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, RowDrag,
-    TABLE_EDGE_INSET, Tone, Twist, View, Words, paint_words,
+    TABLE_EDGE_INSET, Tone, Twist, View, Words, paint_runs, paint_words,
 };
 
 /// Side of the fold mark in front of a group's label.
@@ -508,20 +508,26 @@ impl DataTable<'_> {
                     Some(super::Mark::Outcome(outcome)),
                 ),
             };
-            let painted = paint_words(
-                ui,
-                cell_rect,
-                clip,
-                span,
-                Words {
-                    text: &cell.text,
-                    font: font.clone(),
-                    align: column.align,
-                    color,
-                    problem,
-                    slot: super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot),
-                },
-            );
+            // A dimmed row's words are faint throughout: what it names is
+            // switched off.
+            let (color, muted) = if cell.dimmed {
+                (t.color.text_faint, t.color.text_faint)
+            } else {
+                (color, t.color.text_dim)
+            };
+            let words = Words {
+                text: &cell.text,
+                font: font.clone(),
+                align: column.align,
+                color,
+                problem,
+                slot: super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot),
+            };
+            let painted = if cell.runs.is_empty() {
+                paint_words(ui, cell_rect, clip, span, words)
+            } else {
+                paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
+            };
             // A suffix follows whole words in what they leave of the span;
             // behind words cut short it is not shown, and the tip has it.
             let mut last = painted;

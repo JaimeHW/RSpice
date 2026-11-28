@@ -385,6 +385,24 @@ enum Ink {
     Outcome(crate::widgets::Outcome),
 }
 
+/// One run of a cell's words, for [`Cell::runs`]: a value the reader reads,
+/// or the unit, range mark or separator around values, which stands back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextRun {
+    /// A value, in the primary text.
+    Value(String),
+    /// A unit, a range mark or a separator, in the muted text.
+    Muted(String),
+}
+
+impl TextRun {
+    fn text(&self) -> &str {
+        match self {
+            Self::Value(text) | Self::Muted(text) => text,
+        }
+    }
+}
+
 /// The mark a cell's words stand behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
@@ -428,6 +446,11 @@ pub struct Cell {
     wash: Option<egui::Color32>,
     /// The words are a reading whose unit's prefix takes a fixed slot.
     prefix_slot: bool,
+    /// The words as values and the words around them, painted apart; empty
+    /// for words painted whole.
+    runs: Vec<TextRun>,
+    /// The row names something switched off: its words are faint.
+    dimmed: bool,
 }
 
 /// Whether a cell's row opens and closes in a tree.
@@ -462,6 +485,8 @@ impl Cell {
             unsaved: false,
             wash: None,
             prefix_slot: false,
+            runs: Vec::new(),
+            dimmed: false,
         }
     }
 
@@ -497,6 +522,26 @@ impl Cell {
     /// than holds, such as a view list it takes from above.
     pub fn faint(text: impl Into<String>) -> Self {
         Self::with(text, false, Ink::Faint)
+    }
+
+    /// Values and the words around them in sans, each value in the primary
+    /// text and its units, range marks and separators muted ("10 Hz – 10 GHz
+    /// · 20/dec"), so the eye finds the numbers. Built from the runs, never by
+    /// parsing words; the cell's text, which a sort, the filter and a copy
+    /// read, is the runs joined.
+    pub fn runs(runs: Vec<TextRun>) -> Self {
+        let text = runs.iter().map(TextRun::text).collect::<String>();
+        let mut cell = Self::with(text, false, Ink::Plain);
+        cell.runs = runs;
+        cell
+    }
+
+    /// The same words faint, values and the words around them alike: the row
+    /// names something switched off, such as an analysis a run leaves out.
+    /// A row is dimmed by dimming each of its cells.
+    pub fn dimmed(mut self) -> Self {
+        self.dimmed = true;
+        self
     }
 
     /// A value the run does not hold: an em dash in the faint register.
@@ -2407,6 +2452,63 @@ fn paint_words(
     let galley = ui
         .painter()
         .layout_job(reading_layout(&shown, font, color, slot, f32::INFINITY));
+    let landed = land(ui, (cell, clip), span, galley, (align, problem), color);
+    Some(Painted { landed, elided })
+}
+
+/// Paint a cell's runs on its line, its values in `words`' colour and the
+/// words around them in `muted`, cut with an ellipsis where they overflow
+/// `span`, and return where they landed.
+fn paint_runs(
+    ui: &Ui,
+    cell: Rect,
+    clip: Rect,
+    span: egui::Rangef,
+    words: Words<'_>,
+    runs: &[TextRun],
+    muted: egui::Color32,
+) -> Option<Painted> {
+    let Words {
+        text,
+        font,
+        align,
+        color,
+        problem,
+        ..
+    } = words;
+    if text.is_empty() {
+        return None;
+    }
+    let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = (span.span() - mark_room).max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('\u{2026}');
+    for run in runs {
+        let (words, ink) = match run {
+            TextRun::Value(words) => (words, color),
+            TextRun::Muted(words) => (words, muted),
+        };
+        job.append(words, 0.0, egui::TextFormat::simple(font.clone(), ink));
+    }
+    let galley = ui.painter().layout_job(job);
+    let elided = galley.elided;
+    let landed = land(ui, (cell, clip), span, galley, (align, problem), color);
+    Some(Painted { landed, elided })
+}
+
+/// Set laid-out words on a cell's line within `span`, behind their mark when
+/// they have one, clipped to the cell, and return where they landed.
+fn land(
+    ui: &Ui,
+    (cell, clip): (Rect, Rect),
+    span: egui::Rangef,
+    galley: std::sync::Arc<egui::Galley>,
+    (align, problem): (Align, Option<Mark>),
+    color: egui::Color32,
+) -> Rect {
+    let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };
     let text_width = galley.size().x;
     let left = match align {
         Align::Left => span.min + mark_room,
@@ -2428,5 +2530,5 @@ fn paint_words(
     }
     let landed = Rect::from_min_size(pos2(left, top), galley.size());
     painter.galley(landed.min, galley, color);
-    Some(Painted { landed, elided })
+    landed
 }
