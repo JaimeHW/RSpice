@@ -89,3 +89,30 @@ C1 out 0 {CLOAD}\n\
         );
     }
 }
+
+/// A corner whose value does not read stops the run before it is prepared,
+/// and the refusal names the corner.
+#[test]
+fn a_corner_whose_value_does_not_read_is_named_when_the_run_is_checked() {
+    let mut run = parts();
+    run.executable_netlist = "parameter axis\n\
+.param CLOAD=1p\n\
+V1 in 0 1\n\
+R1 in out 1k\n\
+C1 out 0 {CLOAD}\n\
+.op\n\
+.end\n"
+        .to_owned();
+    let mut run_set = big_load_corner();
+    let mut stored = serde_json::to_value(&run_set.state).expect("serializes");
+    stored["corners"][0]["values"][0]["value"] = "lots".into();
+    run_set.state = serde_json::from_value(stored).expect("reads back");
+    run.run_set = Some(run_set);
+
+    let error = PreparedRunSnapshot::new(run).expect_err("the run set does not run");
+    let message = error.to_string();
+    assert!(
+        message.contains("Run Set is not executable: big_load: "),
+        "{message}"
+    );
+}

@@ -527,3 +527,184 @@ fn a_section_only_a_corner_names_is_bound_for_the_run() {
     );
     assert_eq!(config.points.len(), 4);
 }
+
+/// `state` as its project file reads back after `edit` changed the file:
+/// how a corner the run set's own edits refuse reaches its checks.
+fn read_back_edited(state: &RunSetState, edit: impl FnOnce(&mut serde_json::Value)) -> RunSetState {
+    let mut stored = serde_json::to_value(state).expect("serializes");
+    edit(&mut stored);
+    serde_json::from_value(stored).expect("reads back")
+}
+
+/// The run set's refusals about the corner `id`, by code and message.
+fn errors_on(
+    state: &RunSetState,
+    targets: &RunSetTargets,
+    id: &str,
+) -> Vec<(&'static str, String)> {
+    validate_with_task_count(state, 1, None, targets)
+        .errors
+        .into_iter()
+        .filter(|error| error.corner_id.as_deref() == Some(id))
+        .map(|error| (error.id, error.message))
+        .collect()
+}
+
+#[test]
+fn a_corner_value_that_does_not_read_is_an_error_naming_the_corner() {
+    let mut state = RunSetState::pvt_fixture();
+    let hot = add_corner(&mut state, "hot");
+    let set = set_corner_value(&mut state, &hot, RunSetDimensionKind::ProcessSection, "SS");
+    assert!(set.was_adopted(), "{:?}", set.refusal);
+    let unchecked = RunSetTargets::unchecked();
+    assert_eq!(errors_on(&state, &unchecked, &hot), []);
+
+    let mut state = read_back_edited(&state, |stored| {
+        stored["corners"][0]["values"][0]["value"] = "SX".into();
+    });
+    let process = axis(&state, RunSetDimensionKind::ProcessSection);
+    let axis_name = state.dimension(&process).expect("the axis").name.clone();
+    let reason =
+        read_value("SX", RunSetDimensionKind::ProcessSection).expect_err("SX is no section");
+    let errors = errors_on(&state, &unchecked, &hot);
+    assert_eq!(
+        errors,
+        [("RUNSET-CORNER-VALUE", format!("hot: {axis_name}: {reason}"))]
+    );
+    assert!(!validate(&state, 1).is_ready(), "the run set does not run");
+
+    // Switched off, the corner makes no point, and its values are not read;
+    // on a switched-off axis, the value does nothing and is not read either.
+    state.corners[0].enabled = false;
+    assert_eq!(errors_on(&state, &unchecked, &hot), []);
+    state.corners[0].enabled = true;
+    state
+        .dimensions
+        .iter_mut()
+        .find(|axis| axis.id == process)
+        .expect("the axis")
+        .enabled = false;
+    assert_eq!(errors_on(&state, &unchecked, &hot), []);
+}
+
+/// A unit the corner writes is held to what its axis's target takes, as the
+/// axis's own values are: bound afterwards to a variable of another
+/// quantity, the corner's value is named in the run set's check.
+#[test]
+fn a_corner_value_its_retargeted_axis_does_not_take_is_an_error_naming_the_corner() {
+    use crate::design_variable_quantity::DesignVariableQuantity;
+
+    let targets = RunSetTargets {
+        variables: Some(vec!["RLOAD".to_owned(), "CLOAD".to_owned()]),
+        quantities: vec![
+            ("RLOAD".to_owned(), DesignVariableQuantity::Resistance),
+            ("CLOAD".to_owned(), DesignVariableQuantity::Capacitance),
+        ],
+        ..RunSetTargets::unchecked()
+    };
+    let mut load = RunSetDimension::new("dimension-load", RunSetDimensionKind::Parameter, &["1k"]);
+    load.name = "Load".to_owned();
+    load.target = AxisTarget::Variable {
+        name: Some("RLOAD".to_owned()),
+    };
+    let mut state = RunSetState::default();
+    state.dimensions.push(load);
+    let big = add_corner(&mut state, "big");
+    let set = dispatch_for_plan(
+        &mut state,
+        RunSetAction::SetCornerValue {
+            id: big.clone(),
+            dimension_id: "dimension-load".to_owned(),
+            text: "10kohm".to_owned(),
+        },
+        &targets,
+    );
+    assert!(set.was_adopted(), "{:?}", set.refusal);
+    assert_eq!(errors_on(&state, &targets, &big), []);
+
+    state.dimensions[0].target = AxisTarget::Variable {
+        name: Some("CLOAD".to_owned()),
+    };
+    assert_eq!(
+        errors_on(&state, &targets, &big),
+        [(
+            "RUNSET-CORNER-VALUE",
+            "big: Load: 10kohm is a resistance; the variable CLOAD takes a capacitance.".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_corner_value_on_an_axis_that_is_gone_is_an_error_naming_the_corner() {
+    let mut state = RunSetState::pvt_fixture();
+    let hot = add_corner(&mut state, "hot");
+    let set = set_corner_value(&mut state, &hot, RunSetDimensionKind::Temperature, "125");
+    assert!(set.was_adopted(), "{:?}", set.refusal);
+
+    let mut state = read_back_edited(&state, |stored| {
+        stored["corners"][0]["values"][0]["axis"] = "dimension-gone".into();
+    });
+    let unchecked = RunSetTargets::unchecked();
+    assert_eq!(
+        errors_on(&state, &unchecked, &hot),
+        [(
+            "RUNSET-CORNER-AXIS",
+            "hot gives 125 to an axis the run set no longer has; clear that value.".to_owned()
+        )]
+    );
+
+    // The value the error names is cleared through the corner, though its
+    // axis is gone.
+    let cleared = dispatch(
+        &mut state,
+        RunSetAction::SetCornerValue {
+            id: hot.clone(),
+            dimension_id: "dimension-gone".to_owned(),
+            text: String::new(),
+        },
+    );
+    assert!(cleared.was_adopted(), "{:?}", cleared.refusal);
+    assert_eq!(errors_on(&state, &unchecked, &hot), []);
+}
+
+#[test]
+fn a_corner_name_held_twice_or_missing_is_an_error_naming_the_corner() {
+    let mut state = RunSetState::pvt_fixture();
+    let hot = add_corner(&mut state, "hot");
+    let cold = add_corner(&mut state, "cold");
+    let blank = add_corner(&mut state, "blank");
+    let set_off = dispatch(
+        &mut state,
+        RunSetAction::SetCornerEnabled {
+            id: cold.clone(),
+            enabled: false,
+        },
+    );
+    assert!(set_off.was_adopted(), "{:?}", set_off.refusal);
+
+    let state = read_back_edited(&state, |stored| {
+        stored["corners"][1]["name"] = " HOT ".into();
+        stored["corners"][2]["name"] = "  ".into();
+    });
+    let unchecked = RunSetTargets::unchecked();
+    assert_eq!(
+        errors_on(&state, &unchecked, &hot),
+        [],
+        "the first corner keeps the name"
+    );
+    assert_eq!(
+        errors_on(&state, &unchecked, &cold),
+        [(
+            "RUNSET-CORNER-NAME",
+            "Two corners are named HOT; give each its own name.".to_owned()
+        )],
+        "a switched-off corner's name is still checked: it is still a corner's name"
+    );
+    assert_eq!(
+        errors_on(&state, &unchecked, &blank),
+        [(
+            "RUNSET-CORNER-NAME",
+            "A corner has no name; give it one.".to_owned()
+        )]
+    );
+}

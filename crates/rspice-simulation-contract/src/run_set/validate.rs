@@ -6,7 +6,10 @@
 
 use std::collections::HashSet;
 
-use super::{RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets};
+use super::{
+    RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets, WrittenValues,
+    read_value,
+};
 use crate::analysis_kind::AnalysisKind;
 
 /// One refusal, identified by a stable code.
@@ -318,6 +321,8 @@ pub fn validate_with_task_count(
         }
     }
 
+    corner_errors(state, targets, &mut errors);
+
     let lengths: Vec<usize> = axis_lengths(state);
 
     if state.composition.mode == RunSetCompositionMode::Zipped {
@@ -435,6 +440,82 @@ pub fn validate_with_task_count(
             enabled_analysis_count: analyses,
             task_count,
         },
+    }
+}
+
+/// What stops the corners from running, each refusal about its corner and
+/// naming it: a name missing, not one line, or held by an earlier corner;
+/// and, on a switched-on corner, a value given to an axis the run set no
+/// longer has, or one its switched-on axis does not read. A switched-off
+/// corner makes no point, so only its name is checked; a value on a
+/// switched-off axis does nothing until the axis is switched on, and is
+/// checked then.
+fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<RunSetError>) {
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for (index, corner) in state.corners.iter().enumerate() {
+        let refuse = |id, message: String| RunSetError::on_corner(id, &corner.id, message);
+        if corner.id.trim().is_empty() || !seen_ids.insert(corner.id.as_str()) {
+            errors.push(refuse(
+                "RUNSET-CORNER-ID",
+                "Corner identities must be present and unique.".to_owned(),
+            ));
+        }
+        let name = corner.name.trim();
+        if name.is_empty() {
+            errors.push(refuse(
+                "RUNSET-CORNER-NAME",
+                "A corner has no name; give it one.".to_owned(),
+            ));
+        } else if name.chars().any(char::is_control) {
+            errors.push(refuse(
+                "RUNSET-CORNER-NAME",
+                format!(
+                    "The corner {} has a name of more than one line; write it on one.",
+                    name.escape_debug()
+                ),
+            ));
+        } else if state.corners[..index]
+            .iter()
+            .any(|earlier| earlier.is_named(name))
+        {
+            errors.push(refuse(
+                "RUNSET-CORNER-NAME",
+                format!("Two corners are named {name}; give each its own name."),
+            ));
+        }
+        if !corner.enabled {
+            continue;
+        }
+        for (axis_id, value) in corner.values() {
+            let Some(dimension) = state.dimension(axis_id) else {
+                errors.push(refuse(
+                    "RUNSET-CORNER-AXIS",
+                    format!(
+                        "{name} gives {} to an axis the run set no longer has; clear that value.",
+                        value.lexical
+                    ),
+                ));
+                continue;
+            };
+            if !dimension.enabled {
+                continue;
+            }
+            let reason = read_value(&value.lexical, dimension.kind())
+                .err()
+                .or_else(|| {
+                    let (quantity, takes) = targets.takes(&dimension.target)?;
+                    WrittenValues::List {
+                        values: vec![value.lexical.clone()],
+                    }
+                    .disagreement(quantity, &takes)
+                });
+            if let Some(reason) = reason {
+                errors.push(refuse(
+                    "RUNSET-CORNER-VALUE",
+                    format!("{name}: {}: {reason}", dimension.name),
+                ));
+            }
+        }
     }
 }
 

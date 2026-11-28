@@ -133,6 +133,12 @@ impl RunSetCorner {
             .map(|value| &value.value)
     }
 
+    /// Whether the corner is named `name`, as the run set compares names:
+    /// trimmed, and ignoring case.
+    pub(super) fn is_named(&self, name: &str) -> bool {
+        self.name.trim().eq_ignore_ascii_case(name.trim())
+    }
+
     /// Every value the corner gives, with the identity of its axis.
     pub fn values(&self) -> impl Iterator<Item = (&str, &RunSetValue)> {
         self.values
@@ -232,7 +238,7 @@ pub(super) fn name_refusal(
         .corners
         .iter()
         .filter(|corner| Some(corner.id.as_str()) != renaming)
-        .any(|corner| corner.name.trim().eq_ignore_ascii_case(name))
+        .any(|corner| corner.is_named(name))
         .then(|| {
             format!("The run set already has a corner named {name}; give this one its own name.")
         })
