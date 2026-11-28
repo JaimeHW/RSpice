@@ -971,6 +971,9 @@ pub struct ProjectAnalysisResultPvtPoint {
     /// run set's declaration order. Absent for a point that swept neither.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub swept_values: Vec<AnalysisResultSweptValue>,
+    /// The name the run set gave the point, where a named corner made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner: Option<String>,
 }
 
 /// Bitwise, so a persisted point is `Eq` like the rest of the provenance wire
@@ -984,6 +987,7 @@ impl PartialEq for ProjectAnalysisResultPvtPoint {
             && self.corner_contract == other.corner_contract
             && self.nominal == other.nominal
             && self.swept_values == other.swept_values
+            && self.corner == other.corner
     }
 }
 
@@ -998,7 +1002,8 @@ impl ProjectAnalysisResultPvtPoint {
             self.corner_contract,
             self.nominal,
         )?
-        .with_swept_values(self.swept_values)
+        .with_swept_values(self.swept_values)?
+        .with_corner(self.corner)
     }
 }
 
@@ -1011,6 +1016,7 @@ impl From<&AnalysisResultPvtPoint> for ProjectAnalysisResultPvtPoint {
             corner_contract: point.corner_contract(),
             nominal: point.is_nominal(),
             swept_values: point.swept_values().to_vec(),
+            corner: point.corner().map(str::to_owned),
         }
     }
 }
@@ -1504,7 +1510,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 50;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 51;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {

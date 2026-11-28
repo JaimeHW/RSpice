@@ -50,6 +50,7 @@ fn coordinate(value: f64) -> String {
 /// `125 °C`, `rload = 2k`.
 pub(super) fn axis_value(point: &Point, axis: &PointAxis) -> Option<String> {
     match axis {
+        PointAxis::Corner => point.corner.clone(),
         PointAxis::Process => point.process.clone(),
         PointAxis::Supply => point
             .supply_voltage
@@ -70,13 +71,14 @@ fn axis_number(point: &Point, axis: &PointAxis) -> Option<f64> {
     match axis {
         PointAxis::Supply => point.supply_voltage,
         PointAxis::Temperature => point.temperature_celsius,
-        PointAxis::Process | PointAxis::Swept { .. } => None,
+        PointAxis::Corner | PointAxis::Process | PointAxis::Swept { .. } => None,
     }
 }
 
 /// An axis as a column head names it.
 fn axis_name(axis: &PointAxis) -> String {
     match axis {
+        PointAxis::Corner => "Corner".to_owned(),
         PointAxis::Process => "Process".to_owned(),
         PointAxis::Supply => "Supply".to_owned(),
         PointAxis::Temperature => "Temperature".to_owned(),
@@ -973,6 +975,16 @@ fn transposed_table(ui: &mut Ui, sheet: &Sheet, points: &[usize], state: &mut Ta
                     .map_or(0.0, |words| cell_text_width(ui, words));
                 match axis {
                     PointAxis::Process => Column::words(head, marked_w.max(96.0)),
+                    // As wide as the longest name, so no corner is cut.
+                    PointAxis::Corner => {
+                        let named_w = sheet
+                            .points
+                            .iter()
+                            .filter_map(|point| point.corner.as_deref())
+                            .map(|name| cell_text_width(ui, name))
+                            .fold(0.0, f32::max);
+                        Column::words(head, named_w.max(marked_w).max(96.0))
+                    }
                     _ => {
                         let width = value_column_width(ui, &head).max(marked_w);
                         Column::number(head, width)
@@ -1019,7 +1031,7 @@ fn transposed_table(ui: &mut Ui, sheet: &Sheet, points: &[usize], state: &mut Ta
                             words
                         };
                         let cell = match axis {
-                            PointAxis::Process => Cell::text(words),
+                            PointAxis::Corner | PointAxis::Process => Cell::text(words),
                             _ => Cell::number(words),
                         };
                         match axis_number(point, axis) {

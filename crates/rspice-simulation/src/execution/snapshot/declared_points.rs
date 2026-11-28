@@ -76,6 +76,7 @@ pub(super) fn expand_corner_run_point_tasks(
             parameter_overrides: Vec::new(),
             source_overrides: Vec::new(),
             run_set_point_key: None,
+            corner: None,
             corner_contract: Some(contract.clone()),
         };
         let (deck, nominal_supply_voltage) =

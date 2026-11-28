@@ -623,8 +623,8 @@ fn step_axes<W: AsRef<RetainedWaveform>>(points: &[&AnalysisResult<W>]) -> Vec<S
     axes
 }
 
-/// A PVT family's axes: the process corner, the temperature, the supply and
-/// each swept design value.
+/// A PVT family's axes: the named corner where a member has one, the
+/// process corner, the temperature, the supply and each swept design value.
 fn pvt_axes<W: AsRef<RetainedWaveform>>(members: &[&AnalysisResult<W>]) -> Vec<SweptAxis> {
     let points: Vec<Option<&AnalysisResultPvtPoint>> = members
         .iter()
@@ -634,9 +634,30 @@ fn pvt_axes<W: AsRef<RetainedWaveform>>(members: &[&AnalysisResult<W>]) -> Vec<S
                 .and_then(|provenance| provenance.pvt_point())
         })
         .collect();
-    let mut axes = vec![
-        SweptAxis {
+    let named = points
+        .iter()
+        .any(|point| point.is_some_and(|point| point.corner().is_some()));
+    let mut axes = Vec::new();
+    if named {
+        axes.push(SweptAxis {
             name: "corner".to_owned(),
+            unit: String::new(),
+            values: points
+                .iter()
+                .map(|point| {
+                    SweptValue::Text(
+                        point
+                            .and_then(AnalysisResultPvtPoint::corner)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )
+                })
+                .collect(),
+        });
+    }
+    axes.extend([
+        SweptAxis {
+            name: if named { "process" } else { "corner" }.to_owned(),
             unit: String::new(),
             values: points
                 .iter()
@@ -657,7 +678,7 @@ fn pvt_axes<W: AsRef<RetainedWaveform>>(members: &[&AnalysisResult<W>]) -> Vec<S
                 })
                 .collect(),
         },
-    ];
+    ]);
     if points
         .iter()
         .all(|point| point.is_some_and(|point| point.supply_voltage().is_some()))

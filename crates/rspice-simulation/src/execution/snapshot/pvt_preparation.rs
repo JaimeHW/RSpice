@@ -47,14 +47,16 @@ pub(super) fn temperature_point(
         source_overrides: Vec::new(),
         corner_contract: None,
         run_set_point_key: None,
+        corner: None,
     }
 }
 
 /// The attribution a point's results carry: the process, supply and
 /// temperature it was solved at, the corner contract that bound its models,
-/// whether it is the run's reference point, and the design-variable and
-/// source values it was solved at — parameters first, then sources, each in
-/// the run set's declaration order and exactly as the deck was given them.
+/// whether it is the run's reference point, the design-variable and source
+/// values it was solved at — parameters first, then sources, each in the run
+/// set's declaration order and exactly as the deck was given them — and the
+/// name of the named corner that made it.
 pub(super) fn attributed_pvt_point(
     point: &PreparedPvtPoint,
     nominal: bool,
@@ -85,7 +87,8 @@ pub(super) fn attributed_pvt_point(
         point.corner_contract.as_ref().map(corner_contract_digest),
         nominal,
     )?
-    .with_swept_values(swept_values)
+    .with_swept_values(swept_values)?
+    .with_corner(point.corner.clone())
 }
 
 /// Expand every task that is declared over the run set's PVT points into one

@@ -12,7 +12,9 @@ use rspice_app_state::state::SimulationRun;
 use rspice_results::run::SimulationRunLifecycle;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
-use rspice_simulation_contract::run_set::{RunSetDimension, RunSetDimensionKind};
+use rspice_simulation_contract::run_set::{
+    RunSetAction, RunSetDimension, RunSetDimensionKind, dispatch,
+};
 
 /// The divider fixture with an operating point its only analysis.
 fn divider() -> rspice_app_runs::simulation::controller::test_host::RunTestHost {
@@ -213,6 +215,36 @@ fn pvt_run() -> SimulationRun {
     run_generated_batch(state, SimulationRunLifecycle::Completed)
 }
 
+/// The divider's plan run across two supplies and two temperatures, with
+/// the named corner `hot` fixing 1.62 V and 85 °C.
+fn named_corner_run() -> SimulationRun {
+    let mut state = pvt::run_set_divider(
+        AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
+        &["-40", "125"],
+    );
+    let run_set = &mut state.model.sim_setup.run_set;
+    let added = dispatch(
+        run_set,
+        RunSetAction::AddCorner {
+            name: "hot".to_owned(),
+        },
+    );
+    assert!(added.was_adopted(), "{:?}", added.refusal);
+    let corner = run_set.corners[0].id.clone();
+    for (axis, value) in [("fixture-supply", "1.62"), ("fixture-temperature", "85")] {
+        let set = dispatch(
+            run_set,
+            RunSetAction::SetCornerValue {
+                id: corner.clone(),
+                dimension_id: axis.to_owned(),
+                text: value.to_owned(),
+            },
+        );
+        assert!(set.was_adopted(), "{:?}", set.refusal);
+    }
+    run_generated_batch(state, SimulationRunLifecycle::Completed)
+}
+
 /// The divider's plan run with its design variable `rload` stepped across
 /// two values.
 fn design_variable_sweep_run() -> SimulationRun {
@@ -398,4 +430,64 @@ fn a_pvt_run_states_its_supplies_and_names_each_row_by_its_point() {
             &format!("DC Operating Point \u{b7} {point} \u{b0}C"),
         );
     }
+}
+
+/// A run with a named corner names the corner's point by it: its task in
+/// the run's log, its row in Results' Run details, and its point in the
+/// sheet Verify's Corners view heads and names its columns by, with its
+/// coordinates beside the name.
+#[test]
+fn a_named_corner_names_its_task_its_result_row_and_its_verify_point() {
+    use rspice_results::verification::PointAxis;
+
+    let run = named_corner_run();
+    assert_eq!(
+        run.analyses.len(),
+        5,
+        "the corner's point and the four swept ones"
+    );
+    let started = run
+        .log
+        .lines()
+        .iter()
+        .filter_map(|line| line.message.strip_prefix("Starting "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        started.first(),
+        Some(&"Operating point \u{b7} point 1/5 \u{b7} hot (analysis 1 of 5)"),
+        "the corner's task is named by it in the run's log: {:#?}",
+        run.log.lines()
+    );
+    assert_eq!(
+        started.len(),
+        5,
+        "the corner's point and the four swept ones"
+    );
+
+    let shown = run_details_shown(run.clone());
+    names_a_row(&shown, "DC Operating Point \u{b7} hot");
+    names_a_row(
+        &shown,
+        "DC Operating Point \u{b7} 1.62 V, \u{2212}40 \u{b0}C",
+    );
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.simulation.retained.runs = vec![run].into();
+    app.state.model.simulation.view.active_run_idx = Some(0);
+    let model = &mut app.state.model;
+    model
+        .simulation
+        .refresh_verification(&model.sim_setup, &model.workspace.content);
+    let sheet = model
+        .simulation
+        .verification_sheet()
+        .expect("Verify reads the run");
+    assert_eq!(sheet.axes.first(), Some(&PointAxis::Corner));
+    let hot = sheet
+        .points
+        .iter()
+        .find(|point| point.corner.as_deref() == Some("hot"))
+        .expect("the corner's point is one of Verify's points");
+    assert_eq!(hot.label, "hot");
+    assert_eq!(hot.detail, "hot \u{b7} TT \u{b7} 1.62 V \u{b7} 85 \u{b0}C");
 }
