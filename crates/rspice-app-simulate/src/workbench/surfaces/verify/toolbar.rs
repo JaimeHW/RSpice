@@ -101,7 +101,8 @@ impl Summary {
 pub(super) struct ToolbarAction<'a> {
     label: &'a str,
     enabled: bool,
-    toggled: bool,
+    /// Whether the control latches, and whether it is on.
+    toggled: Option<bool>,
     disabled_reason: Option<&'a str>,
 }
 
@@ -110,7 +111,7 @@ impl<'a> ToolbarAction<'a> {
         Self {
             label,
             enabled: true,
-            toggled: false,
+            toggled: None,
             disabled_reason: None,
         }
     }
@@ -120,11 +121,17 @@ impl<'a> ToolbarAction<'a> {
         self
     }
 
-    /// A latched control: painted in the accent while on, and checked in
+    /// A latched control: the kit's neutral pressed fill while on, as a
+    /// toggle among buttons is, never the accent Run alone wears; checked in
     /// the More menu.
     pub(super) fn toggled(mut self, toggled: bool) -> Self {
-        self.toggled = toggled;
+        self.toggled = Some(toggled);
         self
+    }
+
+    /// Whether the control is a latched one that is on.
+    fn is_on(&self) -> bool {
+        self.toggled == Some(true)
     }
 
     /// Why a disabled action cannot be taken, shown on hover.
@@ -135,10 +142,9 @@ impl<'a> ToolbarAction<'a> {
 
     fn button(&self) -> Button<'a> {
         let button = Button::new(self.label).enabled(self.enabled);
-        if self.toggled {
-            button.accent()
-        } else {
-            button
+        match self.toggled {
+            Some(on) => button.selected(on),
+            None => button,
         }
     }
 }
@@ -561,7 +567,7 @@ fn overflow_row(ui: &mut Ui, action: &ToolbarAction<'_>, height: f32) -> egui::R
         egui::WidgetInfo::selected(
             egui::WidgetType::Button,
             action.enabled,
-            action.toggled,
+            action.is_on(),
             action.label,
         )
     });
@@ -573,7 +579,7 @@ fn overflow_row(ui: &mut Ui, action: &ToolbarAction<'_>, height: f32) -> egui::R
     } else {
         t.color.text_faint
     };
-    if action.toggled {
+    if action.is_on() {
         let check = Rect::from_center_size(
             pos2(rect.left() + CHECK_ROOM * 0.5, rect.center().y),
             egui::Vec2::splat(CHECK_SIDE),
