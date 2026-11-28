@@ -545,7 +545,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("ConnectRules", 2),
     ("Solver", 34),
     ("Save", 6),
-    ("analysis catalogue · Analyses", 34),
+    ("analysis catalogue · Analyses", 7),
     ("analysis catalogue · Excitations", 0),
     ("analysis catalogue · Variables", 0),
     ("analysis catalogue · Outputs", 0),
@@ -665,7 +665,12 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 ///
 /// SOA became a check of every transient, set up in Verify: the catalogue
 /// lost its row (301).
-const PRESSED_FLOOR: usize = 301;
+///
+/// The catalogue became one table: its thirty-one kinds are the rows of a kit
+/// table, which a reader selects and opens like every other table's rows and
+/// this sweep does not press, where they were card buttons; what it presses
+/// there is the search and the dialog's own controls (274).
+const PRESSED_FLOOR: usize = 274;
 
 /// Controls that are wired to nothing.
 ///
@@ -701,7 +706,11 @@ const DEAD_CONTROLS: &[&str] = &[];
 /// asserted by name below. Consistent temperature buffers make reselecting
 /// Balanced a true no-op; previously it needlessly rewrote the
 /// reference-temperature spelling.
-const HELD_SELECTION_CEILING: usize = 4;
+///
+/// Five since the operating point's temperature became three side-by-side
+/// choices: its selected "Follow run set" holds its selection like the solver
+/// preset does.
+const HELD_SELECTION_CEILING: usize = 5;
 
 /// Presses whose whole product leaves this process.
 ///
@@ -751,7 +760,7 @@ const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Solver", 1, 0),
     ("Variables", 0, 1),
     ("Save", 0, 1),
-    ("analysis options · Operating point", 1, 0),
+    ("analysis options · Operating point", 2, 0),
     ("plan manager", 1, 0),
 ];
 

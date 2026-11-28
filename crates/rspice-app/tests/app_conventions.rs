@@ -2606,7 +2606,6 @@ const UNPUBLISHED_PAINTED_ROWS: &[&str] = &[
     "rspice-app-simulate/src/workbench/surfaces/simulate/analysis_form/name_domain.rs::named_periodic_source_row",
     "rspice-app-simulate/src/workbench/surfaces/simulate/analysis_form/rows.rs::property_row",
     "rspice-app-simulate/src/workbench/surfaces/simulate/analysis_list.rs::analysis_group_header",
-    "rspice-app-simulate/src/workbench/surfaces/simulate/catalog.rs::analysis_catalog_window",
     "rspice-app-simulate/src/workbench/surfaces/simulate/page_kit.rs::card_head_row",
     "rspice-app-simulate/src/workbench/surfaces/simulate/page_runset.rs::value_chip",
     "rspice-app-simulate/src/workbench/surfaces/simulate/page_solver.rs::ladder_stage",
