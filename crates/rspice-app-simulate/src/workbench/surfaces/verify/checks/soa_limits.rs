@@ -543,6 +543,19 @@ fn set_check(setup: &mut SoaDialogState, row: usize, on: bool) {
     }
 }
 
+/// What a scoped rule is called where its terms are edited: what it scopes
+/// and the quantity it limits, "M1 \u{b7} Id", or the quantity alone for a
+/// rule that scopes every device.
+fn rule_title(rule: &SoaRuleDraft) -> String {
+    let scope = [rule.devices.trim(), rule.models.trim()]
+        .into_iter()
+        .find(|names| !names.is_empty());
+    match scope {
+        Some(names) => format!("{names} \u{b7} {}", rule_name(rule)),
+        None => rule_name(rule).to_owned(),
+    }
+}
+
 fn rule_name(rule: &SoaRuleDraft) -> &'static str {
     SoaRuleDraft::PARAMETER_LABELS
         .get(rule.parameter)
@@ -658,11 +671,7 @@ fn apply_cell(setup: &mut SoaDialogState, cell: &OpenCell) {
 /// intrinsic voltage, power derating and rated curves.
 fn rule_terms(ui: &mut Ui, index: usize, rule: &mut SoaRuleDraft) {
     ui.push_id(("soa-rule-terms", index), |ui| {
-        rspice_ui_kit::panels::section_header_words(
-            ui,
-            &format!("Rule {}", index + 1),
-            Some(rule_name(rule)),
-        );
+        rspice_ui_kit::panels::section_header_words(ui, &rule_title(rule), None);
         term_row(ui, "Quantity", |ui| {
             let options = SoaRuleDraft::PARAMETER_LABELS.map(str::to_owned);
             if let Some(picked) = select(
