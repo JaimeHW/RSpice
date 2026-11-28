@@ -47,6 +47,32 @@ pub struct SmithChart<'a> {
     pub sheet: &'a SmithSheetState,
     pub figures: Option<&'a TwoPortFigures>,
     pub circles: &'a [ChartCircle],
+    pub source: SmithSource,
+}
+
+/// What the active analysis gives the chart to read, so an empty chart names
+/// the bar control that fills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmithSource {
+    /// A network analysis: its coefficient loci.
+    Network,
+    /// An AC or harmonic-balance analysis: traces calculated with "+ Trace",
+    /// and the run's retained responses through "+ Response" when it kept any.
+    Responses { retained: bool },
+}
+
+impl SmithSource {
+    fn empty_hint(self) -> &'static str {
+        match self {
+            Self::Network => "This analysis kept no network coefficients",
+            Self::Responses { retained: true } => {
+                "No traces yet — use + Response to pick a response, or + Trace to plot an expression such as V(in)/I(Vin)"
+            }
+            Self::Responses { retained: false } => {
+                "No traces yet — use + Trace to plot an expression such as V(in)/I(Vin)"
+            }
+        }
+    }
 }
 
 /// What one frame of the chart reported back.
@@ -757,14 +783,12 @@ pub fn show(
         sheet,
         figures,
         circles,
+        source,
     } = *chart;
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     if traces.is_empty() && figures.is_none() && sheet.responses.is_empty() {
-        well_hint(
-            ui,
-            "No complex traces — run an SP, PSP, HBSP, AC or HB analysis",
-        );
+        well_hint(ui, source.empty_hint());
         return None;
     }
     let (x0, x1) = view.x.unwrap_or((-1.12, 1.12));
@@ -1025,6 +1049,7 @@ pub fn right_panel(
         sheet,
         figures,
         circles,
+        ..
     } = *chart;
     let grid = sheet.grid;
     let digits = significant_digits;
