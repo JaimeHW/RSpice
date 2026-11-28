@@ -169,6 +169,18 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
     }
 }
 
+/// An engine error's lead, before the detail its later clauses give: the
+/// first clause of two words or more, "Periodic steady state failed" of
+/// "Periodic steady state failed: Invalid configuration: …".
+fn error_lead(message: &str) -> &str {
+    let message = message.trim();
+    message
+        .match_indices(": ")
+        .map(|(at, _)| &message[..at])
+        .find(|lead| lead.contains(' '))
+        .unwrap_or(message)
+}
+
 /// Why Run cannot run, written as a clause, as the status bar's sentence.
 fn sentence(clause: &str) -> String {
     let clause = clause.trim().trim_end_matches('.');
@@ -238,7 +250,7 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
             .lines()
             .iter()
             .find(|line| line.severity == crate::diagnostics::LogSeverity::Error)
-            .map(|line| line.message.clone()),
+            .map(|line| error_lead(&line.message).to_owned()),
     }
 }
 

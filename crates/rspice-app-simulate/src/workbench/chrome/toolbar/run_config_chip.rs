@@ -128,7 +128,13 @@ struct RunConfigChipCopy {
     /// A press opens the popover, which the chevron says; a finding's press
     /// opens its row instead.
     opens_popover: bool,
+    /// The end of the second line that stays whole when the line is
+    /// shortened: where a failed run's error is told.
+    kept_tail: Option<&'static str>,
 }
+
+/// Where a failed run's chip sends the reader for the whole error.
+const SEE_TASK_LOG: &str = " \u{00b7} Task log";
 
 fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCopy {
     let test = model.sim_setup.active_plan_name().as_str().to_owned();
@@ -176,11 +182,12 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
             },
             why.as_deref().map_or_else(
                 || "See the Task log".to_owned(),
-                |why| format!("{} \u{00b7} see the Task log", sentence_words(why)),
+                |why| format!("{}{SEE_TASK_LOG}", sentence_words(why)),
             ),
         ),
     };
     let opens_popover = !matches!(state, ChipState::Finding(_));
+    let kept_tail = Some(SEE_TASK_LOG).filter(|tail| summary.ends_with(tail));
     let accessibility = match state {
         ChipState::Idle => format!("Test {title}, {summary}; {CHOOSE}"),
         ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
@@ -192,6 +199,7 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         summary,
         accessibility,
         opens_popover,
+        kept_tail,
     }
 }
 
@@ -403,7 +411,24 @@ pub(in crate::workbench) fn run_config_selector(
     ui.painter().text(
         egui::Pos2::new(rect.left() + 31.0, rect.center().y + 7.0),
         egui::Align2::LEFT_CENTER,
-        elide_text(ui, &copy.summary, &summary_font, room),
+        match copy
+            .kept_tail
+            .and_then(|tail| Some((copy.summary.strip_suffix(tail)?, tail)))
+        {
+            // The error shortens; where to read all of it stays.
+            Some((head, tail)) => {
+                let tail_width = ui
+                    .painter()
+                    .layout_no_wrap(tail.to_owned(), summary_font.clone(), t.color.text_faint)
+                    .size()
+                    .x;
+                format!(
+                    "{}{tail}",
+                    elide_text(ui, head, &summary_font, room - tail_width)
+                )
+            }
+            None => elide_text(ui, &copy.summary, &summary_font, room),
+        },
         summary_font,
         t.color.text_faint,
     );
@@ -1236,10 +1261,7 @@ mod tests {
             },
         );
         assert_eq!(failed.title, "Run 6 \u{00b7} 3 of 90 tasks failed");
-        assert_eq!(
-            failed.summary,
-            "Time step too small \u{00b7} see the Task log"
-        );
+        assert_eq!(failed.summary, "Time step too small \u{00b7} Task log");
     }
 
     /// The chip counts the analyses Run runs, a sweep's own operating point
