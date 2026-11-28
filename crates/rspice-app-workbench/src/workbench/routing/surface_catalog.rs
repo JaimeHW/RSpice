@@ -284,6 +284,14 @@ impl SurfaceId {
     pub const fn has_navigator(self) -> bool {
         !matches!(self, Self::Project)
     }
+
+    /// Whether the workspace keeps an inspector beside its page. Simulate
+    /// keeps none: each of its pages edits its selected row itself, and a
+    /// run's results are its bar's Open Run away.
+    #[must_use]
+    pub const fn has_inspector(self) -> bool {
+        !matches!(self, Self::Simulate)
+    }
 }
 
 /// A page of a workspace a link may open on, named after the workspace's

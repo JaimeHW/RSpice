@@ -47,7 +47,7 @@ impl SurfaceDocks {
         }
         Self {
             navigator: surface.has_navigator(),
-            inspector: true,
+            inspector: surface.has_inspector(),
         }
     }
 }

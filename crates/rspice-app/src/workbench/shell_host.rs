@@ -559,7 +559,7 @@ impl Host for RSpiceApp {
         let placeholder: std::borrow::Cow<'static, str> = match workspace {
             Workspace::Project => "".into(),
             Workspace::Design => "Find instance, net or port…".into(),
-            Workspace::Simulate => "Filter setup…".into(),
+            Workspace::Simulate => "".into(),
             Workspace::Stimulus => "Search definitions…".into(),
             Workspace::Results => "Find signal, expression or run…".into(),
             // The filter narrows the open view's rows, so it names them.
@@ -580,10 +580,10 @@ impl Host for RSpiceApp {
             // it, because the query and the kind/sort facets filter the tab
             // that is showing — a search above the tabs would read as
             // filtering all three at once.
-            // A deck project's Simulate page lists no setup to filter.
+            // Simulate's rail is its tests and a page list short enough to
+            // read whole, so it keeps no filter.
             container_draws_search: match workspace {
-                Workspace::Design | Workspace::Results => false,
-                Workspace::Simulate => !app.state.is_netlist_first_without_schematic(),
+                Workspace::Design | Workspace::Results | Workspace::Simulate => false,
                 _ => true,
             },
             pins_scroll_bar: match workspace {
@@ -1216,15 +1216,15 @@ impl DocumentHost for AppState {
         use rspice_app_models::workbench::chrome::document_bar::models::models_documents;
         use rspice_app_project::workbench::chrome::document_bar::project::project_documents;
         use rspice_app_results::workbench::chrome::document_bar::results::result_documents;
-        use rspice_app_simulate::workbench::chrome::document_bar::simulate::{
-            simulation_plan_documents, verification_documents,
-        };
+        use rspice_app_simulate::workbench::chrome::document_bar::simulate::verification_documents;
 
         let state = self;
         match workspace {
             Workspace::Project => project_documents(),
             Workspace::Design => design_documents(&state.model),
-            Workspace::Simulate => simulation_plan_documents(),
+            // Simulate's pages are its navigator's rows; a tab naming the
+            // test would be a document nothing opens or closes.
+            Workspace::Simulate => Vec::new(),
             // The library is one project-owned record, and the shell has no
             // document identity for it yet — the instrument that edits a
             // definition is what will open one. Naming a tab here before that

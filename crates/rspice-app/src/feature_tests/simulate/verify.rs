@@ -498,8 +498,8 @@ fn the_filter_field_names_the_rows_of_the_open_view() {
             "{page:?}"
         );
     }
-    assert_eq!(
-        app.navigator_section(Workspace::Simulate).placeholder,
-        "Filter setup\u{2026}"
-    );
+    // Simulate's rail is short enough to read whole: no filter, no words.
+    let simulate = app.navigator_section(Workspace::Simulate);
+    assert!(!simulate.container_draws_search);
+    assert_eq!(simulate.placeholder, "");
 }
