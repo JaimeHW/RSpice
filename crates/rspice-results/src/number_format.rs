@@ -476,13 +476,24 @@ pub fn fmt_measured(value: f64, symbol: Option<&str>, significant_digits: usize)
     }
 }
 
+/// Whether the engine's unit `symbol` names no unit at all: a count, a
+/// ratio, a dimensionless `1`, which a word printed after the number would
+/// misread as a unit.
+#[must_use]
+pub fn names_no_unit(symbol: &str) -> bool {
+    matches!(
+        symbol.trim(),
+        "1" | "ratio" | "unitless" | "dimensionless" | "count"
+    )
+}
+
 /// A measurement unit as the engine records it, as a reader reads it:
 /// `deg` is `°`, `degC` is `°C`, `ohm` is `Ω`, `V*s` is `V·s`, and a
 /// dimensionless `1` is no unit at all.
 #[must_use]
 pub fn measured_unit(symbol: &str) -> String {
     match symbol.trim() {
-        "1" | "ratio" | "unitless" | "dimensionless" | "count" => String::new(),
+        symbol if names_no_unit(symbol) => String::new(),
         "deg" | "degree" | "degrees" => "°".to_owned(),
         "degC" | "celsius" => "°C".to_owned(),
         "ohm" | "ohms" => "Ω".to_owned(),
