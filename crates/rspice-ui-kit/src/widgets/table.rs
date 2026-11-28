@@ -36,6 +36,8 @@
 mod body;
 #[cfg(test)]
 mod check_tests;
+#[cfg(test)]
+mod continue_tests;
 mod geometry;
 mod head;
 #[cfg(test)]
@@ -759,6 +761,24 @@ pub struct DataTable<'a> {
     revision: Option<u64>,
     /// What follows the table draws a rule along its bottom edge.
     ends_on_rule: bool,
+    /// The table drawn above this one this frame, whose columns this one
+    /// continues.
+    continues: Option<&'a str>,
+}
+
+/// Where a table's columns stood the frame it last drew, for a table that
+/// continues it.
+#[derive(Debug, Clone)]
+struct Continued {
+    widths: Vec<f32>,
+    frozen: usize,
+    scrolls_x: bool,
+    offset: f32,
+}
+
+/// Where the table built as `DataTable::new(table, ..)` leaves its columns.
+fn continued_id(table: &str) -> egui::Id {
+    egui::Id::new(("rspice.table.columns", table))
 }
 
 /// A row dragged out of a table: the table, by the name it was built with,
@@ -1036,7 +1056,18 @@ impl<'a> DataTable<'a> {
             reveal: false,
             revision: None,
             ends_on_rule: false,
+            continues: None,
         }
+    }
+
+    /// The same table continued under `first`, a table drawn above it this
+    /// frame with the same columns: no head of its own, and its columns
+    /// stand where `first`'s stand, at the widths `first` gave them, the
+    /// reader's sizing included, and scrolled sideways with it. Two blocks
+    /// of rows read as one table: a corner table's axes, then its points.
+    pub fn continues(mut self, first: &'a str) -> Self {
+        self.continues = Some(first);
+        self
     }
 
     /// The table ends on a rule of what follows it, as a dialog's body ends
@@ -1225,6 +1256,13 @@ impl<'a> DataTable<'a> {
         } else {
             self.bands = &[];
             LineHeights::list(&t)
+        };
+        // A table that continues another has no head of its own.
+        let head_h = if self.continues.is_some() {
+            self.bands = &[];
+            0.0
+        } else {
+            head_h
         };
         // Plain rows stand among a panel's fact rows, as tall as they are.
         let row_h = if self.plain_rows {
@@ -1434,11 +1472,27 @@ impl<'a> DataTable<'a> {
         } else {
             self.frozen
         };
-        let geometry = Columns::new(
-            column_widths(&self.columns, viewport_w.max(least)),
-            frozen,
-            viewport_w,
-        );
+        let continued = self
+            .continues
+            .and_then(|first| {
+                ui.ctx()
+                    .data(|data| data.get_temp::<std::sync::Arc<Continued>>(continued_id(first)))
+            })
+            .filter(|first| first.widths.len() == self.columns.len());
+        let (geometry, scrolls_x) = match &continued {
+            Some(first) => (
+                Columns::new(first.widths.clone(), first.frozen, viewport_w),
+                first.scrolls_x,
+            ),
+            None => (
+                Columns::new(
+                    column_widths(&self.columns, viewport_w.max(least)),
+                    frozen,
+                    viewport_w,
+                ),
+                scrolls_x,
+            ),
+        };
 
         // The keyboard, before anything is painted, so a move shows at once.
         let table_id = ui.id().with((self.id, "table"));
@@ -1653,6 +1707,8 @@ impl<'a> DataTable<'a> {
         let every_row = self.panel == PanelFit::EveryRow;
         if !scrolls_x {
             scroll = scroll.horizontal_scroll_offset(0.0);
+        } else if let Some(first) = &continued {
+            scroll = scroll.horizontal_scroll_offset(first.offset);
         } else if let Some(offset) = scroll_x {
             scroll = scroll.horizontal_scroll_offset(offset);
         }
@@ -1816,6 +1872,21 @@ impl<'a> DataTable<'a> {
         }
 
         if self.kind == Kind::Grid {
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    continued_id(self.id),
+                    std::sync::Arc::new(Continued {
+                        widths: (0..geometry.len())
+                            .map(|column| geometry.width(column))
+                            .collect(),
+                        frozen: geometry.frozen(),
+                        scrolls_x,
+                        offset: view.offset,
+                    }),
+                );
+            });
+        }
+        if self.kind == Kind::Grid && self.continues.is_none() {
             let answer = self.head(
                 ui,
                 head::HeadPlace {
