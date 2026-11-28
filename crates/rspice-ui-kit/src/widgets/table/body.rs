@@ -361,7 +361,7 @@ impl DataTable<'_> {
                 &format!("table.cell.{}", self.page_column(column_index)),
                 cell_rect,
             );
-            if column_index > 0 && !self.plain_rows {
+            if column_index > 0 && !self.plain_rows && !self.standard {
                 ui.painter().with_clip_rect(clip).vline(
                     cell_rect.left(),
                     cell_rect.y_range(),
@@ -384,7 +384,7 @@ impl DataTable<'_> {
                 );
                 span.max = (span.max - LEAD_ICON_SIDE - LEAD_ICON_GAP).max(span.min);
             }
-            let size = if self.plain_rows {
+            let size = if self.plain_rows || self.standard {
                 tokens::FS_1
             } else {
                 tokens::FS_0

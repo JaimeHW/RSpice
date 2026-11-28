@@ -141,6 +141,22 @@ impl LineHeights {
         }
     }
 
+    /// A standard table's: a head as tall as a form's section band, so a
+    /// head and a band that meet across a split read as one, over rows as
+    /// tall as a list row; under a coarse pointer both are the touch target.
+    pub fn standard(t: &Tokens) -> Self {
+        let row = Self::list(t).row;
+        Self {
+            head: if t.metrics.is_touch() {
+                row
+            } else {
+                crate::panels::PANEL_SECTION_H
+            },
+            row,
+            band: t.metrics.grid_row_h,
+        }
+    }
+
     /// A list's: no head, and each row as tall as a list row under the live
     /// metrics, which under a coarse pointer is the touch target.
     pub fn list(t: &Tokens) -> Self {
@@ -263,6 +279,16 @@ pub fn least_width(columns: &[Column]) -> f32 {
 /// rows change, not on every frame.
 pub fn fitted_width<'c>(ui: &Ui, head: &str, cells: impl IntoIterator<Item = &'c Cell>) -> f32 {
     fitted_width_at(ui, head, cells, crate::tokens::FS_0)
+}
+
+/// The width a column of a table drawn with [`DataTable::standard_rows`]
+/// takes to show each of `cells` whole, at its rows' size.
+pub fn fitted_standard_width<'c>(
+    ui: &Ui,
+    head: &str,
+    cells: impl IntoIterator<Item = &'c Cell>,
+) -> f32 {
+    fitted_width_at(ui, head, cells, crate::tokens::FS_1)
 }
 
 /// The width a column of a table drawn as [`DataTable::plain_rows`] takes
@@ -768,6 +794,10 @@ pub struct DataTable<'a> {
     /// its columns, its words at a fact row's size and its rows at their
     /// height.
     plain_rows: bool,
+    /// Drawn as a list a page reads on its own: standard rows under a head
+    /// in the section band's grey and height, its words a size up, and only
+    /// the head ruled between its columns.
+    standard: bool,
     /// The table takes the keyboard this frame.
     focus: bool,
     /// A row can be dragged out under a fine pointer.
@@ -1069,6 +1099,7 @@ impl<'a> DataTable<'a> {
             lead_gutter: 0.0,
             kind: Kind::Grid,
             plain_rows: false,
+            standard: false,
             focus: false,
             drags: false,
             drops: false,
@@ -1192,6 +1223,17 @@ impl<'a> DataTable<'a> {
         self
     }
 
+    /// Draw a grid's rows at the standard row height ([`LineHeights::standard`])
+    /// under a head as tall as a form's section band and in its grey: a list a
+    /// page reads on its own, beside a form, rather than a dense results grid.
+    /// Its words are a size up, so size its columns with
+    /// [`fitted_standard_width`], and only its head is ruled between columns.
+    /// Dense grids keep their height: this is an option, not the default.
+    pub fn standard_rows(mut self) -> Self {
+        self.standard = true;
+        self
+    }
+
     /// Take the keyboard this frame, as a column browser's list does when
     /// the reader moves into it from its neighbour. Only a table with state
     /// holds the keyboard.
@@ -1270,7 +1312,9 @@ impl<'a> DataTable<'a> {
             head: head_h,
             row: row_h,
             band: band_h,
-        } = if self.kind == Kind::Grid {
+        } = if self.kind == Kind::Grid && self.standard {
+            LineHeights::standard(&t)
+        } else if self.kind == Kind::Grid {
             LineHeights::grid(&t)
         } else {
             self.bands = &[];
@@ -1940,9 +1984,15 @@ impl<'a> DataTable<'a> {
             let rows_bottom = (output.inner_rect.top() + output.content_size.y
                 - output.state.offset.y)
                 .min(output.inner_rect.bottom());
+            // A standard table rules its columns in the head alone.
+            let bottom = if self.standard {
+                head_block.bottom()
+            } else {
+                rows_bottom
+            };
             ui.painter().vline(
                 edge,
-                head_block.top()..=rows_bottom,
+                head_block.top()..=bottom,
                 egui::Stroke::new(1.0, t.color.border_strong),
             );
         }

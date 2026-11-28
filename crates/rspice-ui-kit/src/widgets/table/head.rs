@@ -91,7 +91,14 @@ impl DataTable<'_> {
         if !ui.is_rect_visible(rect) {
             return HeadAnswer::default();
         }
-        ui.painter().rect_filled(rect, 0.0, t.color.bg_panel_2);
+        // A standard table's head is a section band's grey, the band it may
+        // meet across a split.
+        let fill = if self.standard {
+            crate::panels::section_band_fill(&t)
+        } else {
+            t.color.bg_panel_2
+        };
+        ui.painter().rect_filled(rect, 0.0, fill);
         let mut clicked = None;
         let mut check_all = None;
         let mut edges = Vec::new();
