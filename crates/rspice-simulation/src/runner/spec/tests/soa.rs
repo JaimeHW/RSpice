@@ -1,49 +1,100 @@
-//! SOA draft, worker, numerical and retained-evidence contracts.
+//! SOA limits a transient checks: draft, worker, numerical and retained
+//! evidence contracts.
 
 use super::*;
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
+use rspice_results::soa_evidence::SoaEvaluationEvidence;
 
 mod curves;
 
-fn execute(spec: AnalysisSpec, deck: &str) -> AnalysisResult {
+/// Run the transient a plan's SOA limits ride on, as a run does: the limits
+/// are prepared from the plan's draft over the transient's window, cross the
+/// worker wire with its task, and are judged on the transient's own solve.
+fn execute(
+    draft: &rspice_simulation_contract::soa_draft::SoaDialogState,
+    timing: &rspice_simulation_contract::soa_draft::SoaTiming,
+    deck: &str,
+) -> AnalysisResult {
+    use crate::execution_options::SpecExecutionOptions;
+    use crate::runner::worker_contract::WorkerSpecExecutionOptions;
+    let checks = crate::analysis_preparation::soa_checks(draft, timing).unwrap();
+    let options = SpecExecutionOptions {
+        soa_checks: Some(Box::new(checks)),
+        ..Default::default()
+    };
+    let wire = WorkerSpecExecutionOptions::from(&options);
+    let wire: WorkerSpecExecutionOptions =
+        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+    let restored = SpecExecutionOptions::from(wire);
+    assert_eq!(restored.soa_checks, options.soa_checks);
+    let spec = AnalysisSpec::Transient {
+        stop_time: timing.stop_time,
+        step_time: timing.step_time,
+        start_time: timing.start_time,
+        max_timestep: timing.max_step,
+        uic: timing.use_initial_conditions,
+    };
+    let bridge = EngineBridge::new().with_soa_checks(restored.soa_checks.as_deref());
     let result = run_spec_request(
-        &EngineBridge::new(),
+        &bridge,
         spec,
-        Default::default(),
+        restored,
         deck,
         None,
         &Default::default(),
         &rspice_core::NoAbort,
     )
     .unwrap();
-    crate::result_conversion::convert(result, AnalysisType::Soa, "SOA", || 0.0)
+    let retained =
+        crate::result_conversion::convert(result, AnalysisType::Transient, "TRAN", || 0.0);
+    assert!(retained.success, "{:?}", retained.error_message);
+    retained.validate_retained_evidence().unwrap();
+    SoaEvaluationEvidence::validate_all(&retained.checks.soa).unwrap();
+    retained
 }
 
-fn round_trip_payload(retained: &AnalysisResult) {
+/// The stress a checked rule reads, named as `SOA_VGS_POS(M1)`.
+fn stress_name(rule: &SoaEvaluationEvidence) -> String {
+    rspice_results::safety::soa_stress_waveform_name(
+        &rule.device_id,
+        rule.parameter.runtime_parameter(),
+    )
+}
+
+/// The worst stress the check found under the rule reading `name`. The decks
+/// these tests read it from hold a DC bias, so it is the stress at every
+/// sample, read as a one-sample series.
+fn worst(evaluations: &[SoaEvaluationEvidence], name: &str) -> [f64; 1] {
+    [evaluations
+        .iter()
+        .find(|rule| stress_name(rule) == name)
+        .unwrap_or_else(|| panic!("no SOA rule reads {name}"))
+        .worst_actual_value]
+}
+
+fn digest(retained: &AnalysisResult) -> rspice_vocabulary::product::ContentDigest {
+    retained
+        .result_data_ref()
+        .digest(rspice_results::result_digest::ResultDigestEncoding::CURRENT)
+}
+
+/// The verdicts a transient keeps survive a stored round trip, digest and all.
+fn round_trip_checks(retained: &AnalysisResult) {
     let mut restored = retained.clone();
-    restored.result_payload =
-        serde_json::from_slice(&serde_json::to_vec(&retained.result_payload).unwrap()).unwrap();
-    assert_eq!(restored.result_payload, retained.result_payload);
-    assert_eq!(
-        restored
-            .result_data_ref()
-            .digest(rspice_results::result_digest::ResultDigestEncoding::CURRENT),
-        retained
-            .result_data_ref()
-            .digest(rspice_results::result_digest::ResultDigestEncoding::CURRENT)
-    );
-    restored.validate_retained_evidence().unwrap();
+    restored.checks.soa =
+        serde_json::from_slice(&serde_json::to_vec(&retained.checks.soa).unwrap()).unwrap();
+    assert_eq!(restored.checks.soa, retained.checks.soa);
+    assert_eq!(digest(&restored), digest(retained));
+    SoaEvaluationEvidence::validate_all(&restored.checks.soa).unwrap();
 }
 
 #[test]
 fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_soa::WorkerSoAParameter;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let mut config = SoaConfig {
         stop_time: 1e-9,
         step_time: 1e-10,
@@ -85,10 +136,6 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
                 devices: vec![],
                 models: vec![],
             });
-            let wire = WorkerSoAParameter::from(parameter);
-            let wire: WorkerSoAParameter =
-                serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-            assert_eq!(SoAParameter::from(wire), parameter);
         }
     }
     config.rules.push(SoaRuleConfig {
@@ -103,35 +150,15 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
         models: vec![],
     });
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    let restored = AnalysisSpec::from(wire);
-    assert_eq!(restored, spec);
-    spec = restored;
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     // Both transistor polarities are driven at known signed terminal voltages.
     // Conduction flows into N-device drain/collector and out of P devices.
     let deck = "directional limits\nVd d 0 1\nVg g 0 2\nVs s 0 2\nVpg pg 0 0\nVpd pd 0 1\nVc c 0 1.5\nVb b 0 0.65\nVpc pc 0 0.5\nVpb pb 0 1.35\nMN d g 0 0 NM W=10u L=1u\nMP pd pg s s PM W=10u L=1u\nQN c b 0 NPN\nQP pc pb s PNP\n.model NM NMOS LEVEL=1 VTO=1 KP=1m\n.model PM PMOS LEVEL=1 VTO=-1 KP=1m\n.model NPN NPN IS=1e-14 BF=100\n.model PNP PNP IS=1e-14 BF=100\n.end\n";
     rspice_core::netlist::parse_netlist(deck).expect("the plan statement remains parseable");
-    let retained = &execute(spec.clone(), deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa { evaluations, .. }) =
-        &retained.result_payload
-    else {
-        panic!("SOA evidence");
-    };
+    let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+    let evaluations = &retained.checks.soa;
     assert_eq!(evaluations.len(), 76);
-    let trace = |name: &str| {
-        &retained
-            .waveforms
-            .iter()
-            .find(|w| w.name == name)
-            .unwrap()
-            .y
-    };
+    let trace = |name: &str| worst(evaluations, name);
     for (device, bases) in [
         ("MN", &parameters[..3]),
         ("MP", &parameters[..3]),
@@ -143,14 +170,8 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
             let positive = trace(&format!("SOA_{}_POS({device})", base.stress_code()));
             let negative = trace(&format!("SOA_{}_NEG({device})", base.stress_code()));
             for i in 0..magnitude.len() {
-                assert_eq!(
-                    positive.in_memory().unwrap()[i] + negative.in_memory().unwrap()[i],
-                    magnitude.in_memory().unwrap()[i]
-                );
-                assert!(
-                    positive.in_memory().unwrap()[i] == 0.0
-                        || negative.in_memory().unwrap()[i] == 0.0
-                );
+                assert_eq!(positive[i] + negative[i], magnitude[i]);
+                assert!(positive[i] == 0.0 || negative[i] == 0.0);
             }
         }
     }
@@ -162,14 +183,12 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
     ] {
         let conducting = trace(&format!("SOA_{code}_{sign}({device})"));
         assert!(
-            conducting.in_memory().unwrap().iter().all(|v| *v > 1e-5),
+            conducting.iter().all(|v| *v > 1e-5),
             "{device}: {conducting:?}"
         );
         let opposite = if sign == "POS" { "NEG" } else { "POS" };
         assert!(
             trace(&format!("SOA_{code}_{opposite}({device})"))
-                .in_memory()
-                .unwrap()
                 .iter()
                 .all(|v| *v == 0.0)
         );
@@ -183,12 +202,7 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
         let primary = trace(&format!("SOA_{incoming}({device})"));
         let returning = trace(&format!("SOA_{outgoing}_{polarity}({device})"));
         let factor = if device.starts_with('Q') { 1.01 } else { 1.0 };
-        for (incoming, outgoing) in primary
-            .in_memory()
-            .unwrap()
-            .iter()
-            .zip(returning.in_memory().unwrap().iter())
-        {
+        for (incoming, outgoing) in primary.iter().zip(returning.iter()) {
             assert!((outgoing - factor * incoming).abs() < 1e-10 + incoming * 1e-6);
         }
         if device.starts_with('Q') {
@@ -196,19 +210,12 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
                 "SOA_IB_{}({device})",
                 if device == "QN" { "POS" } else { "NEG" }
             ));
-            for (base, collector) in base
-                .in_memory()
-                .unwrap()
-                .iter()
-                .zip(primary.in_memory().unwrap().iter())
-            {
+            for (base, collector) in base.iter().zip(primary.iter()) {
                 assert!((base * 100.0 - collector).abs() < 1e-10 + collector * 1e-6);
             }
         } else {
             assert!(
                 trace(&format!("SOA_IG({device})"))
-                    .in_memory()
-                    .unwrap()
                     .iter()
                     .all(|i| i.abs() < 1e-10)
             );
@@ -220,13 +227,7 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
         ("SOA_VBC_NEG(QN)", 0.85),
         ("SOA_VBC_POS(QP)", 0.85),
     ] {
-        assert!(
-            trace(name)
-                .in_memory()
-                .unwrap()
-                .iter()
-                .all(|v| (*v - expected).abs() < 1e-12)
-        );
+        assert!(trace(name).iter().all(|v| (*v - expected).abs() < 1e-12));
     }
     for (device, current, factor) in [
         ("MN", "ID", 1.0),
@@ -236,26 +237,20 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
     ] {
         let power = trace(&format!("SOA_PDISS({device})"));
         let magnitude = trace(&format!("SOA_{current}({device})"));
-        for (power, current) in power
-            .in_memory()
-            .unwrap()
-            .iter()
-            .zip(magnitude.in_memory().unwrap().iter())
-        {
+        for (power, current) in power.iter().zip(magnitude.iter()) {
             assert!((*power - factor * current).abs() < 1e-10 + current * 1e-6);
             assert!(*power > 0.0);
         }
     }
-    round_trip_payload(retained);
+    round_trip_checks(retained);
 }
 
 #[test]
 fn soa_temperature_limits_survive_draft_worker_execution_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let config = SoaConfig {
         stop_time: 1e-9,
         step_time: 1e-10,
@@ -279,55 +274,34 @@ fn soa_temperature_limits_survive_draft_worker_execution_and_retained_results() 
     let mut draft = SoaDialogState::from_config(&config);
     assert_eq!(draft.rules[0].max_value, "-30");
     assert!(draft.rules[0].is_temperature());
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     draft.rules[0].max_value = "-273.15".into();
-    assert!(draft.to_config().unwrap_err().contains("-273.15"));
+    assert!(
+        draft
+            .to_config(&SoaTiming::of(&config))
+            .unwrap_err()
+            .contains("-273.15")
+    );
     draft.rules[0].max_value = "-30".into();
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let decoded: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    assert_eq!(AnalysisSpec::from(decoded.clone()), spec);
-    spec = AnalysisSpec::from(decoded);
     let deck = "temperature limits\nVd d 0 1\nVg g 0 2\nVb b 0 .5\nM1 d g 0 0 mm TEMP=-40\nQ1 d b 0 qm TEMP=85\n.model mm NMOS LEVEL=1 VTO=1 KP=1m\n.model qm NPN IS=1e-16 BF=100\n.end\n";
-    let retained = &execute(spec.clone(), deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa { evaluations, .. }) =
-        &retained.result_payload
-    else {
-        panic!("SOA evidence");
-    };
+    let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+    let evaluations = &retained.checks.soa;
     assert_eq!(evaluations.len(), 2);
     for (device, kelvin) in [("M1", 233.15), ("Q1", 358.15)] {
         let evaluation = evaluations.iter().find(|e| e.device_id == device).unwrap();
         assert_eq!(evaluation.unit, "K");
         assert_eq!(evaluation.limit_value, config.rules[0].max_value);
         assert!((evaluation.worst_actual_value - kelvin).abs() < 1e-10);
-        let trace = retained
-            .waveforms
-            .iter()
-            .find(|w| w.name == format!("SOA_TEMP({device})"))
-            .unwrap();
-        assert!(
-            trace
-                .y
-                .in_memory()
-                .unwrap()
-                .iter()
-                .all(|value| (value - kelvin).abs() < 1e-10)
-        );
     }
-    round_trip_payload(retained);
+    round_trip_checks(retained);
 }
 
 #[test]
 fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let parameters = [
         SoAParameter::Vbs,
         SoAParameter::Vbd,
@@ -365,14 +339,7 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
         }
     }
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    let restored = AnalysisSpec::from(wire);
-    assert_eq!(restored, spec);
-    spec = restored;
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     for level in [55, 56, 57] {
         // The fourth SOI pin is E=+0.2V; its fifth body contact is B=-0.1V.
         // A four-terminal floating-body instance has E but no external B.
@@ -380,27 +347,14 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
             "Body terminal roles\nVd d 0 1\nVg g 0 1\nVb b 0 -0.1\nVe e 0 0.2\nMN d g 0 b NM W=4u L=1u\nX1 d g b e CELL\n.subckt CELL d g b e\nMT d g 0 e b NS W=4u L=1u\nMF d g 0 e NS W=4u L=1u\n.model NS NMOS LEVEL={level} CAPMOD=2\n.ends CELL\n.model NM NMOS LEVEL=1 VTO=0.7 KP=100u\n.end\n"
         );
 
-        let retained = &execute(spec.clone(), &deck);
-        assert!(
-            retained.success,
-            "LEVEL={level}: {:?}",
-            retained.error_message
-        );
-        retained.validate_retained_evidence().unwrap();
-        let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa {
-            evaluations, ..
-        }) = &retained.result_payload
-        else {
-            panic!("SOA evidence")
-        };
+        let retained = &execute(&draft, &SoaTiming::of(&config), &deck);
+        let evaluations = &retained.checks.soa;
         assert_eq!(evaluations.len(), 51);
         let trace = |device: &str, parameter: SoAParameter| {
-            &retained
-                .waveforms
-                .iter()
-                .find(|w| w.name == format!("SOA_{}({device})", parameter.stress_code()))
-                .unwrap()
-                .y
+            worst(
+                evaluations,
+                &format!("SOA_{}({device})", parameter.stress_code()),
+            )
         };
         for (device, bases) in [
             ("MN", &parameters[..4]),
@@ -410,11 +364,9 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
             for base in bases {
                 let (positive, negative) = base.directional_pair().unwrap();
                 let magnitude = trace(device, *base);
-                for (index, value) in magnitude.in_memory().unwrap().iter().enumerate() {
+                for (index, value) in magnitude.iter().enumerate() {
                     assert!(
-                        (trace(device, positive).in_memory().unwrap()[index]
-                            + trace(device, negative).in_memory().unwrap()[index]
-                            - value)
+                        (trace(device, positive)[index] + trace(device, negative)[index] - value)
                             .abs()
                             < 1e-14
                     );
@@ -423,7 +375,9 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
                     evaluations
                         .iter()
                         .filter(|e| e.device_id == device)
-                        .all(|e| e.sample_count == magnitude.len() as u64)
+                        .all(
+                            |e| e.sample_count > 1 && e.sample_count == evaluations[0].sample_count
+                        )
                 );
             }
         }
@@ -442,30 +396,26 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
         ] {
             assert!(
                 trace(device, quantity)
-                    .in_memory()
-                    .unwrap()
                     .iter()
                     .all(|v| (v - expected).abs() < 1e-8),
                 "LEVEL={level} {device} {quantity:?}"
             );
         }
         assert!(
-            !retained
-                .waveforms
+            !evaluations
                 .iter()
-                .any(|w| w.name == "SOA_IBULK(X1.MF)")
+                .any(|rule| stress_name(rule) == "SOA_IBULK(X1.MF)")
         );
-        round_trip_payload(retained);
+        round_trip_checks(retained);
     }
 }
 
 #[test]
 fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let parameters = [
         SoAParameter::Vcsub,
         SoAParameter::Vbsub,
@@ -513,32 +463,17 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
         });
     }
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    let restored = AnalysisSpec::from(wire);
-    assert_eq!(restored, spec);
-    spec = restored;
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     let deck = "Diode and substrate rules\nVc c 0 1.5\nVb b 0 0.65\nVs sub 0 -0.2\nVa a 0 0.4\nVr r 0 -2\nQG c b 0 sub GP\nQV c b 0 sub VB\nQT c b 0 0 VT\nQ3 c b 0 GP\nD1 a 0 DM TEMP=85\nX1 r CELL\n.subckt CELL a\nD2 a 0 DM DTEMP=10\n.model DM D IS=1e-12 RS=10\n.ends CELL\n.model GP NPN IS=1e-14 BF=100\n.model VB NPN LEVEL=12 IS=1e-16 BF=100\n.model VT NPN LEVEL=11 IS=1e-16 BF=100\n.model DM D IS=1e-12 RS=10\n.end\n";
 
-    let retained = &execute(spec.clone(), deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa { evaluations, .. }) =
-        &retained.result_payload
-    else {
-        panic!("SOA evidence")
-    };
+    let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+    let evaluations = &retained.checks.soa;
     assert_eq!(evaluations.len(), 40);
     let trace = |device: &str, parameter: SoAParameter| {
-        &retained
-            .waveforms
-            .iter()
-            .find(|w| w.name == format!("SOA_{}({device})", parameter.stress_code()))
-            .unwrap()
-            .y
+        worst(
+            evaluations,
+            &format!("SOA_{}({device})", parameter.stress_code()),
+        )
     };
     for (device, bases) in [
         ("QG", &parameters[..4]),
@@ -549,12 +484,9 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
         for base in bases {
             let (positive, negative) = base.directional_pair().unwrap();
             let magnitude = trace(device, *base);
-            for (index, value) in magnitude.in_memory().unwrap().iter().enumerate() {
+            for (index, value) in magnitude.iter().enumerate() {
                 assert!(
-                    (trace(device, positive).in_memory().unwrap()[index]
-                        + trace(device, negative).in_memory().unwrap()[index]
-                        - value)
-                        .abs()
+                    (trace(device, positive)[index] + trace(device, negative)[index] - value).abs()
                         < 1e-14
                 );
             }
@@ -562,7 +494,7 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
                 evaluations
                     .iter()
                     .filter(|e| e.device_id == device)
-                    .all(|e| e.sample_count == magnitude.len() as u64)
+                    .all(|e| e.sample_count > 1 && e.sample_count == evaluations[0].sample_count)
             );
         }
     }
@@ -578,47 +510,40 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
     ] {
         assert!(
             trace(device, quantity)
-                .in_memory()
-                .unwrap()
                 .iter()
                 .all(|v| (v - expected).abs() < 1e-8),
             "{device} {quantity:?}"
         );
     }
-    assert!(
-        !retained
-            .waveforms
-            .iter()
-            .any(|w| w.name == "SOA_ISUB(QT)" || w.name == "SOA_ISUB(Q3)")
-    );
+    assert!(!evaluations.iter().any(|rule| {
+        let name = stress_name(rule);
+        name == "SOA_ISUB(QT)" || name == "SOA_ISUB(Q3)"
+    }));
     for (device, direction, voltage) in [
         ("D1", SoAParameter::IaPositive, 0.4),
         ("X1.D2", SoAParameter::IaNegative, 2.0),
     ] {
         let current = trace(device, direction);
-        assert!(current.in_memory().unwrap().iter().all(|v| *v > 0.0));
-        for (i, p) in current.in_memory().unwrap().iter().zip(
-            trace(device, SoAParameter::Pdiss)
-                .in_memory()
-                .unwrap()
-                .iter(),
-        ) {
+        assert!(current.iter().all(|v| *v > 0.0));
+        for (i, p) in current
+            .iter()
+            .zip(trace(device, SoAParameter::Pdiss).iter())
+        {
             assert!(
                 (p - voltage * i).abs() < 1e-12 + 1e-6 * p.abs(),
                 "{device}: P={p}, I={i}"
             );
         }
     }
-    round_trip_payload(retained);
+    round_trip_checks(retained);
 }
 
 #[test]
 fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
     use rspice_results::safety::{SoAParameter, SoaVoltageBasis};
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let mut config = SoaConfig {
         stop_time: 1e-9,
         step_time: 1e-10,
@@ -662,7 +587,7 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
         });
     }
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("basis=intrinsic"));
     let mut old_rule = serde_json::to_value(&config.rules[0]).unwrap();
     old_rule.as_object_mut().unwrap().remove("voltage_basis");
@@ -672,13 +597,6 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
             .voltage_basis,
         SoaVoltageBasis::ExternalTerminals
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    let restored = AnalysisSpec::from(wire);
-    assert_eq!(restored, spec);
-    spec = restored;
     let deck = "Intrinsic SOA\n\
         Vd d 0 -2\nVg g 0 -1.2\nM1 d g 0 0 PM W=10u L=1u NRD=1 NRS=1\n\
         .model PM PMOS LEVEL=54 VTH0=-0.4 TOXE=3n U0=0.02 RSH=100\n\
@@ -688,14 +606,8 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
         Ve e 0 0.2\nVn n 0 1\nMF n n 0 e SOI W=10u L=1u\n\
         .model SOI NMOS LEVEL=55 VTH0=0.4 U0=0.02 TOX=10n TSI=100n TBOX=300n\n.end\n";
 
-    let retained = &execute(spec.clone(), deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa { evaluations, .. }) =
-        &retained.result_payload
-    else {
-        panic!("SOA evidence")
-    };
+    let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+    let evaluations = &retained.checks.soa;
     assert_eq!(evaluations.len(), 7);
     assert_eq!(
         evaluations
@@ -707,12 +619,10 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
         4
     );
     let trace = |device: &str, parameter: SoAParameter| {
-        &retained
-            .waveforms
-            .iter()
-            .find(|wave| wave.name == format!("SOA_{}({device})", parameter.stress_code()))
-            .unwrap()
-            .y
+        worst(
+            evaluations,
+            &format!("SOA_{}({device})", parameter.stress_code()),
+        )
     };
     for (device, external, intrinsic, applied) in [
         ("M1", SoAParameter::Vgs, SoAParameter::VgsNegative, 1.2),
@@ -720,10 +630,8 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
         ("D1", SoAParameter::Vak, SoAParameter::VakPositive, 0.8),
     ] {
         for (outside, inside) in trace(device, external)
-            .in_memory()
-            .unwrap()
             .iter()
-            .zip(trace(device, intrinsic).in_memory().unwrap().iter())
+            .zip(trace(device, intrinsic).iter())
         {
             assert!((outside - applied).abs() < 1e-8);
             assert!(
@@ -734,21 +642,18 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
     }
     assert!(
         trace("MF", SoAParameter::Vbs)
-            .in_memory()
-            .unwrap()
             .iter()
             .all(|value| value.is_finite())
     );
-    round_trip_payload(retained);
+    round_trip_checks(retained);
 }
 
 #[test]
 fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let config = SoaConfig {
         import_model_voltage_ratings: true,
         stop_time: 1e-9,
@@ -772,7 +677,7 @@ fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
         ..Default::default()
     };
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("model_voltage_ratings=on"));
     let mut old = serde_json::to_value(&draft).unwrap();
     old.as_object_mut()
@@ -783,13 +688,6 @@ fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
             .unwrap()
             .import_model_voltage_ratings
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    let restored = AnalysisSpec::from(wire);
-    assert_eq!(restored, spec);
-    spec = restored;
     let deck = "Model rated SOA\nVd d 0 -2\nVg g 0 -1.2\n\
         .model PM.1 PMOS LEVEL=54 LMIN=0.5u LMAX=2u VTH0=-0.4 TOXE=3n U0=0.02 RSH=100 VGS_MAX=1 VGSR_MAX=0.5\n\
         .model PM.2 PMOS LEVEL=54 LMIN=2u LMAX=5u VTH0=-0.4 TOXE=3n U0=0.02 VGS_MAX=9\n\
@@ -803,14 +701,8 @@ fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
         .model NV NMOS LEVEL=18 VTO=2 VGS_MAX=1 VGSR_MAX=0.5\n\
         .model PV VDMOS PCHAN=1 VTO=-2 VGS_MAX=1 VGSR_MAX=0.5\n.end\n";
 
-    let retained = &execute(spec.clone(), deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa { evaluations, .. }) =
-        &retained.result_payload
-    else {
-        panic!("SOA evidence")
-    };
+    let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+    let evaluations = &retained.checks.soa;
     assert_eq!(evaluations.len(), 13);
     let find = |device: &str, parameter| {
         evaluations
@@ -882,16 +774,15 @@ fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
         assert_eq!(reverse.worst_actual_value, 0.0);
         assert_eq!(reverse.verdict, SoaRuleVerdictEvidence::Pass);
     }
-    round_trip_payload(retained);
+    round_trip_checks(retained);
 }
 
 #[test]
 fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
     use rspice_results::safety::{SoAParameter, SoaPowerDerating};
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let curve = SoaPowerDerating {
         reference_temperature_kelvin: 313.15,
         watts_per_kelvin: 0.001,
@@ -924,10 +815,10 @@ fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
         ..Default::default()
     };
     let mut draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("watts_per_k=0.001"));
     draft.rules[0].derating_temperature_celsius = "-273.15".into();
-    assert!(draft.to_config().is_err());
+    assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
     draft = SoaDialogState::from_config(&config);
     let mut old = serde_json::to_value(&config.rules[0]).unwrap();
     old.as_object_mut().unwrap().remove("power_derating");
@@ -937,80 +828,31 @@ fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
             .power_derating
             .is_none()
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    assert_eq!(AnalysisSpec::from(wire.clone()), spec);
-    spec = AnalysisSpec::from(wire);
     let deck = "Derating\nVc c 0 1.2\nVb b 0 .5\nVth th 0 PWL(0 0 1n 74)\nQ1 c b 0 th vm SW_ET=0\n.model vm NPN LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=0 RBI=0 RTH=1000 TMINCLIP=-50 TMAXCLIP=100\n.temp 27\n.end\n";
 
-    let retained = &execute(spec.clone(), deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa {
-        source_history: _,
-        evaluations,
-        violations,
-    }) = &retained.result_payload
-    else {
-        panic!("SOA evidence")
-    };
-    assert_eq!(evaluations[0].thresholds, config.observation.thresholds);
-    assert!(violations.iter().all(|event| event.severity
-        == rspice_results::soa_evidence::SoaViolationSeverityEvidence::Violation));
+    let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+    let evaluations = &retained.checks.soa;
     assert_eq!(evaluations.len(), 1);
-    assert_eq!(evaluations[0].derating.unwrap().curve, curve);
-    assert_eq!(evaluations[0].limit_value, 0.0);
-    let trace = |name: &str| retained.waveforms.iter().find(|w| w.name == name).unwrap();
-    let limits = trace("SOA_PDISS_LIMIT(Q1)");
-    let temps = trace("SOA_PDISS_TEMPERATURE(Q1)");
-    assert_eq!(temps.unit.as_deref(), Some("K"));
-    assert_eq!(limits.unit.as_deref(), Some("W"));
-    assert!(temps.y.in_memory().unwrap().last().unwrap() - temps.y.in_memory().unwrap()[0] > 70.0);
-    assert!(limits.y.in_memory().unwrap().contains(&0.05));
-    assert!(limits.y.in_memory().unwrap().contains(&0.0));
-    for (&temp, &limit) in temps
-        .y
-        .in_memory()
-        .unwrap()
-        .iter()
-        .zip(limits.y.in_memory().unwrap().iter())
-    {
-        assert_eq!(limit, curve.limit(0.05, temp));
-    }
-    for event in violations {
-        let i = limits
-            .x
-            .in_memory()
-            .unwrap()
-            .iter()
-            .position(|t| *t == event.time_s)
-            .unwrap();
-        assert_eq!(event.limit_value, limits.y.in_memory().unwrap()[i]);
-    }
-    let mut tampered = retained.clone();
-    let wave = tampered
-        .waveforms
-        .iter_mut()
-        .find(|w| w.name == "SOA_PDISS_LIMIT(Q1)")
-        .unwrap();
-    wave.y.make_mut()[0] += 0.001;
-    assert!(tampered.validate_retained_evidence().is_err());
-    let mut missing = retained.clone();
-    missing
-        .waveforms
-        .retain(|w| w.name != "SOA_PDISS_TEMPERATURE(Q1)");
-    assert!(missing.validate_retained_evidence().is_err());
-    round_trip_payload(retained);
+    let rule = &evaluations[0];
+    assert_eq!(rule.thresholds, config.observation.thresholds);
+    assert_eq!(rule.derating.unwrap().curve, curve);
+    assert_eq!(rule.derating.unwrap().rated_power_w, 0.05);
+    // The device heats past the curve's zero point, so the worst sample is one
+    // where the derated limit allows nothing, not the 50 mW rating it starts at.
+    assert_eq!(rule.limit_value, 0.0);
+    assert!(rule.worst_time_s > 0.0 && rule.worst_actual_value > 0.0);
+    assert_eq!(
+        rule.verdict,
+        rspice_results::soa_evidence::SoaRuleVerdictEvidence::Violation
+    );
+    round_trip_checks(retained);
 }
 
 #[test]
 fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_results::soa_evidence::SoaParameterEvidence as Parameter;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let config = SoaConfig {
         import_model_voltage_ratings: true,
         stop_time: 1e-9,
@@ -1022,12 +864,7 @@ fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
         ..Default::default()
     };
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    spec = AnalysisSpec::from(wire);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     let mut deck = String::from(
         "VBIC model ratings\nVcn cn 0 1.2\nVbn bn 0 .6\nVsn sn 0 1.4\nVcp cp 0 -1.2\nVbp bp 0 -.6\nVsp sp 0 -1.4\n",
     );
@@ -1055,14 +892,8 @@ fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
     // Parameter inference must use the same external convention without LEVEL.
     deck.push_str("QI cn bn 0 sn inferred\n.model inferred NPN IS=1e-16 RCI=5 VBE_MAX=.5 VBC_MAX=.4 VCE_MAX=1.1 VSUB_MAX=.15 VSUBFWD=.1\n.end\n");
 
-    let retained = &execute(spec.clone(), &deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa { evaluations, .. }) =
-        &retained.result_payload
-    else {
-        panic!("SOA evidence")
-    };
+    let retained = &execute(&draft, &SoaTiming::of(&config), &deck);
+    let evaluations = &retained.checks.soa;
     assert_eq!(evaluations.len(), 51);
     for evaluation in evaluations {
         assert!(evaluation.description.contains("authored terminals"));
@@ -1087,18 +918,15 @@ fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
             "{evaluation:?}"
         );
     }
-    round_trip_payload(retained);
+    round_trip_checks(retained);
 }
 
 #[test]
 fn soa_thresholds_survive_draft_worker_execution_and_retained_results() {
     use rspice_results::safety::SoaThresholds;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
-    use rspice_results::soa_evidence::{
-        SoaRuleVerdictEvidence as Verdict, SoaViolationSeverityEvidence as Severity,
-    };
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
+    use rspice_results::soa_evidence::SoaRuleVerdictEvidence as Verdict;
     for (warning, critical, verdict) in [
         (Some(0.5), Some(2.0), Verdict::Violation),
         (None, Some(1.4), Verdict::Critical),
@@ -1120,70 +948,39 @@ fn soa_thresholds_survive_draft_worker_execution_and_retained_results() {
         };
         config.observation.thresholds = thresholds;
         let mut draft = SoaDialogState::from_config(&config);
-        assert_eq!(draft.to_config().unwrap(), config);
+        assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
         draft.warning_percent = "101".into();
-        assert!(draft.to_config().is_err());
+        assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
         draft = SoaDialogState::from_config(&config);
         draft.critical_percent = "99".into();
-        assert!(draft.to_config().is_err());
+        assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
         draft = SoaDialogState::from_config(&config);
         let draft: SoaDialogState = ron::from_str(&ron::to_string(&draft).unwrap()).unwrap();
-        assert_eq!(draft.to_config().unwrap(), config);
+        assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
         let mut old = serde_json::to_value(&draft).unwrap();
         for name in ["warning_percent", "critical_percent"] {
             old.as_object_mut().unwrap().remove(name);
         }
         let old: SoaDialogState = serde_json::from_value(old).unwrap();
         assert_eq!(
-            old.to_config().unwrap().observation.thresholds,
+            old.to_config(&SoaTiming::of(&config))
+                .unwrap()
+                .observation
+                .thresholds,
             SoaThresholds::default()
         );
-        let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-        let wire = WorkerAnalysisSpec::from(&spec);
-        let wire: WorkerAnalysisSpec =
-            serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-        assert_eq!(AnalysisSpec::from(wire.clone()), spec);
-        spec = AnalysisSpec::from(wire);
         let deck = "SOA thresholds\nV1 a 0 PWL(0 .4 1n 1.5)\nD1 a 0 DM\n.model DM D IS=1e-30 FV_MAX=1\n.end\n";
 
-        let retained = &execute(spec.clone(), deck);
-        assert!(retained.success, "{:?}", retained.error_message);
-        retained.validate_retained_evidence().unwrap();
-        let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa {
-            source_history: _,
-            evaluations,
-            violations,
-        }) = &retained.result_payload
-        else {
-            panic!("SOA evidence")
-        };
+        let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+        let evaluations = &retained.checks.soa;
         assert_eq!(evaluations.len(), 1);
         assert_eq!(evaluations[0].thresholds, thresholds);
         assert_eq!(evaluations[0].verdict, verdict);
         assert!((evaluations[0].worst_actual_value - 1.5).abs() < 1e-8);
-        assert_eq!(
-            violations
-                .iter()
-                .any(|event| event.severity == Severity::Warning),
-            warning.is_some()
-        );
-        assert_eq!(
-            violations
-                .iter()
-                .any(|event| event.severity == Severity::Critical),
-            verdict == Verdict::Critical
-        );
-        assert!(violations.iter().any(|event| event.actual_value > 1.0));
-        let mut altered = retained.clone();
-        let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa {
-            evaluations, ..
-        }) = &mut altered.result_payload
-        else {
-            unreachable!()
-        };
-        evaluations[0].thresholds = SoaThresholds::default();
-        assert!(altered.validate_retained_evidence().is_err());
-        round_trip_payload(retained);
+        let mut altered = evaluations.clone();
+        altered[0].verdict = Verdict::Pass;
+        assert!(SoaEvaluationEvidence::validate_all(&altered).is_err());
+        round_trip_checks(retained);
     }
 }
 
@@ -1217,10 +1014,9 @@ fn check_soa_duration_round_trip(
     second_qualified: bool,
 ) {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
     let config = SoaConfig {
         stop_time: 6e-9,
         step_time: 0.25e-9,
@@ -1243,23 +1039,26 @@ fn check_soa_duration_round_trip(
     };
     let mut draft = SoaDialogState::from_config(&config);
     draft.rules[0].minimum_duration = format!("{}n", minimum * 1e9);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("min_duration=(VDS"));
     assert_eq!(
         config.to_spice().contains("cumulative_duration=(VDS"),
         !mode.is_default()
     );
     draft.rules[0].recovery_time = "0".into();
-    assert_eq!(draft.to_config().is_ok(), mode.is_default());
+    assert_eq!(
+        draft.to_config(&SoaTiming::of(&config)).is_ok(),
+        mode.is_default()
+    );
     // Inactive controls keep their authored buffers without preventing execution.
     draft.rules[0].minimum_duration.clear();
     assert!(
-        draft.to_config().unwrap().rules[0]
+        draft.to_config(&SoaTiming::of(&config)).unwrap().rules[0]
             .duration_mode
             .is_default()
     );
     draft.rules[0].minimum_duration = "0".into();
-    assert!(draft.to_config().is_err());
+    assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
     let draft = SoaDialogState::from_config(&config);
     let draft: SoaDialogState = ron::from_str(&ron::to_string(&draft).unwrap()).unwrap();
     let mut old = serde_json::to_value(&config.rules[0]).unwrap();
@@ -1271,25 +1070,10 @@ fn check_soa_duration_round_trip(
             .minimum_duration_s
             .is_none()
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
-    let wire = WorkerAnalysisSpec::from(&spec);
-    let wire: WorkerAnalysisSpec =
-        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-    assert_eq!(AnalysisSpec::from(wire.clone()), spec);
-    spec = AnalysisSpec::from(wire);
     let deck = "SOA durations\nV1 d 0 PWL(0 0 1n 4 2n 0 3n 2 5n 2 6n 0)\nM1 d 0 0 0 NM\n.model NM NMOS LEVEL=1 VTO=1\n.end\n";
 
-    let retained = &execute(spec.clone(), deck);
-    assert!(retained.success, "{:?}", retained.error_message);
-    retained.validate_retained_evidence().unwrap();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa {
-        source_history: _,
-        evaluations,
-        violations,
-    }) = &retained.result_payload
-    else {
-        panic!("SOA evidence")
-    };
+    let retained = &execute(&draft, &SoaTiming::of(&config), deck);
+    let evaluations = &retained.checks.soa;
     let evaluation = &evaluations[0];
     let duration = evaluation.duration.unwrap();
     assert_eq!(duration.mode(), mode);
@@ -1309,29 +1093,13 @@ fn check_soa_duration_round_trip(
             rspice_results::soa_evidence::SoaRuleVerdictEvidence::Warning
         }
     );
-    assert!(violations.iter().any(|event| event.actual_value > 3.9
-        && event.severity == rspice_results::soa_evidence::SoaViolationSeverityEvidence::Warning));
-    let count = retained
-        .waveforms
-        .iter()
-        .find(|wave| wave.name == "SOA_VIOLATION_COUNT")
-        .unwrap();
-    assert_eq!(
-        count.y.in_memory().unwrap().last().copied(),
-        Some(violations.len() as f64)
-    );
     let mut tampered = retained.clone();
-    let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa { evaluations, .. }) =
-        &mut tampered.result_payload
-    else {
-        unreachable!()
-    };
-    evaluations[0]
+    tampered.checks.soa[0]
         .duration
         .as_mut()
         .unwrap()
         .longest_excursion_s += 1e-9;
-    assert!(tampered.validate_retained_evidence().is_err());
+    assert_ne!(digest(&tampered), digest(retained));
     if let Some(cumulative) = duration.cumulative {
         let peak = cumulative
             .recovery_time_s
@@ -1343,14 +1111,7 @@ fn check_soa_duration_round_trip(
         assert!((cumulative.final_exposure_s - final_exposure).abs() < 1e-16);
         for field in 0..3 {
             let mut tampered = retained.clone();
-            let Some(rspice_results::analysis_payload::AnalysisResultPayload::Soa {
-                evaluations,
-                ..
-            }) = &mut tampered.result_payload
-            else {
-                unreachable!()
-            };
-            let cumulative = evaluations[0]
+            let cumulative = tampered.checks.soa[0]
                 .duration
                 .as_mut()
                 .unwrap()
@@ -1362,16 +1123,8 @@ fn check_soa_duration_round_trip(
                 1 => cumulative.peak_exposure_s *= 0.9,
                 _ => cumulative.final_exposure_s *= 0.9,
             }
-            assert_ne!(
-                tampered
-                    .result_data_ref()
-                    .digest(rspice_results::result_digest::ResultDigestEncoding::CURRENT),
-                retained
-                    .result_data_ref()
-                    .digest(rspice_results::result_digest::ResultDigestEncoding::CURRENT)
-            );
-            assert!(tampered.validate_retained_evidence().is_err());
+            assert_ne!(digest(&tampered), digest(retained));
         }
     }
-    round_trip_payload(retained);
+    round_trip_checks(retained);
 }

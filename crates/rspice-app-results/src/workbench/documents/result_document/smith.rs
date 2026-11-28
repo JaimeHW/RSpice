@@ -18,7 +18,7 @@ use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 
 use super::frame_work;
 use rspice_results_ui::smith_chart::circles::{ChartCircle, TwoPortFigures};
-use rspice_results_ui::smith_chart::view::{self, SmithBarOffer, SmithPlotTrace};
+use rspice_results_ui::smith_chart::view::{self, SmithBarOffer, SmithPlotTrace, SmithSource};
 
 /// Whether an analysis retains a complex AC or harmonic-balance response the
 /// Smith sheet can read against the pane's Z₀.
@@ -30,6 +30,20 @@ fn retains_response(analysis: &crate::state::AnalysisResult) -> bool {
         analysis.analysis_type,
         crate::state::AnalysisType::Ac | crate::state::AnalysisType::HarmonicBalance
     ) && rspice_results::renderability::retains_smith_response(analysis)
+}
+
+/// What the active analysis gives the chart to read.
+fn chart_source(
+    analysis: Option<&crate::state::AnalysisResult>,
+    smith: &rspice_results_ui::smith_chart::SmithChartState,
+) -> SmithSource {
+    if analysis.is_some_and(retains_response) {
+        SmithSource::Responses {
+            retained: smith.traces.iter().any(|trace| trace.response),
+        }
+    } else {
+        SmithSource::Network
+    }
 }
 
 pub(super) fn analysis_is_renderable(analysis: &crate::state::AnalysisResult) -> bool {
@@ -567,6 +581,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let stored = stored_markers(state.results_reads());
     let kind_tag = super::active_kind_tag(state.results_reads());
     let analysis = state.model.simulation.active_analysis();
+    let source = chart_source(analysis, &state.analysis.smith_chart_state);
     let session = &mut state.results.session;
     let prepared = prepare(
         &state.analysis.smith_chart_state,
@@ -584,6 +599,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         sheet: &session.smith,
         figures: prepared.figures.as_ref(),
         circles: &prepared.circles,
+        source,
     };
     let frame = view::show(
         ui,
@@ -649,6 +665,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let sweep = two_port(state, owner);
     let stored = stored_markers(state.results_reads());
     let analysis = state.model.simulation.active_analysis();
+    let source = chart_source(analysis, &state.analysis.smith_chart_state);
     let session = &mut state.results.session;
     let prepared = prepare(
         &state.analysis.smith_chart_state,
@@ -664,6 +681,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         sheet: &session.smith,
         figures: prepared.figures.as_ref(),
         circles: &prepared.circles,
+        source,
     };
     view::right_panel(ui, &chart, &prepared.markers, &quantity_policy, digits);
 }

@@ -826,7 +826,7 @@ fn nothing_plotted(ui: &mut Ui, host: &impl StackHost) {
 
 /// A complex expression is drawn as its magnitude, and says so.
 pub fn expression_label(expr: &ExprTrace, complex: bool) -> String {
-    if complex || expr.complex_policy.is_legacy() {
+    if complex || expr.complex_policy.reads_magnitudes() {
         format!("mag({})", elide(&expr.text, 24))
     } else {
         elide(&expr.text, 24)

@@ -35,9 +35,7 @@ use rspice_app_results::workbench::slots::results::ResultsState;
 use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_settings::workbench::slots::settings::SettingsState;
 use rspice_app_simulate::workbench::slots::simulate::SimulateState;
-use rspice_app_simulate::workbench::state::simulate_session::{
-    VerificationSessionState, default_analysis_index,
-};
+use rspice_app_simulate::workbench::state::simulate_session::VerificationSessionState;
 use rspice_app_state::state::{GridStyle, SchematicVisibilityPolicy, SchematicWireRoutingStyle};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::preferences::UserPreferences;
@@ -350,8 +348,6 @@ pub(crate) struct WorkbenchWire {
     models_page: rspice_app_state::state::ModelsPage,
     #[serde(default)]
     models_view: ModelsWorkbenchViewState,
-    #[serde(default = "default_analysis_index")]
-    active_analysis: usize,
     #[serde(default)]
     active_analysis_instance: Option<rspice_app_state::product::AnalysisInstanceId>,
     #[serde(default)]
@@ -453,8 +449,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     models_page: &'a rspice_app_state::state::ModelsPage,
     #[serde(default)]
     models_view: &'a ModelsWorkbenchViewState,
-    #[serde(default = "default_analysis_index")]
-    active_analysis: &'a usize,
     #[serde(default)]
     active_analysis_instance: &'a Option<rspice_app_state::product::AnalysisInstanceId>,
     #[serde(default)]
@@ -615,7 +609,6 @@ impl<'a> WorkbenchWireRef<'a> {
             verification: &simulate.verification,
             models_page: &models.models_page,
             models_view: &models.models_view,
-            active_analysis: &simulate.active_analysis,
             active_analysis_instance: &simulate.active_analysis_instance,
             selected_specification: &simulate.selected_specification,
             selected_design_variable: &simulate.selected_design_variable,
@@ -665,7 +658,6 @@ impl<'a> WorkbenchWireRef<'a> {
             verification: self.verification.clone(),
             models_page: *self.models_page,
             models_view: self.models_view.clone(),
-            active_analysis: *self.active_analysis,
             active_analysis_instance: *self.active_analysis_instance,
             selected_specification: self.selected_specification.clone(),
             selected_design_variable: self.selected_design_variable.clone(),
@@ -716,7 +708,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             verification: &wire.verification,
             models_page: &wire.models_page,
             models_view: &wire.models_view,
-            active_analysis: &wire.active_analysis,
             active_analysis_instance: &wire.active_analysis_instance,
             selected_specification: &wire.selected_specification,
             selected_design_variable: &wire.selected_design_variable,
@@ -846,7 +837,6 @@ impl WorkbenchWire {
         *state.simulate.verification = self.verification;
         state.models.models_page = self.models_page;
         state.models.models_view = self.models_view;
-        state.simulate.active_analysis = self.active_analysis;
         state.simulate.active_analysis_instance = self.active_analysis_instance;
         state.simulate.selected_specification = self.selected_specification;
         state.simulate.selected_design_variable = self.selected_design_variable;

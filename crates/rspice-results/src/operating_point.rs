@@ -46,10 +46,9 @@ macro_rules! op_evidence_enum {
 }
 
 op_evidence_enum!(OperatingPointTemperatureEvidence {
-    PvtRunSet,
-    Nominal27C,
-    Explicit,
-    ActiveRunSetAxis
+    RunSet,
+    Nominal,
+    Fixed
 });
 /// Identity of the accepted OP used only as the initial guess for this solve.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

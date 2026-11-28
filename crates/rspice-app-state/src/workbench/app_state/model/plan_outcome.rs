@@ -164,7 +164,6 @@ impl Model {
             return Err(error.to_string());
         }
         *plan = candidate;
-        self.sim_setup.refresh_legacy_analysis_projections();
         self.record_setup_change(crate::state::SimulationPage::Analyses.label(), step);
         let receipt = format!(
             "Added {} to the plan {}.",

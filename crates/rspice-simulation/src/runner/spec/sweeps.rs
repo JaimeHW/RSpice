@@ -46,10 +46,6 @@ pub(super) fn run_sweep_spec(
         AnalysisSpec::Parametric => {
             run_parametric(netlist, options, context.source_path, context.abort)
         }
-        // A corner declaration is expanded into one task per declared point
-        // before the run is authorized, and its plotting family is assembled
-        // from those results. Nothing solves the declaration itself, so a
-        // corner spec arriving here is a routing fault, not a request.
         other => Err(super::misrouted_spec_error("sweep", &other)),
     }
 }

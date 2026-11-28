@@ -78,7 +78,9 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             if !start_time.is_finite() || *start_time < 0.0 || start_time >= stop_time {
                 return Err("TNOISE start_time must be finite, >= 0, and < stop_time".to_owned());
             }
-            if !max_timestep.is_finite() || *max_timestep <= 0.0 || max_timestep > stop_time {
+            if let Some(max_timestep) = max_timestep
+                && (!max_timestep.is_finite() || *max_timestep <= 0.0 || max_timestep > stop_time)
+            {
                 return Err("TNOISE max_timestep must be finite, > 0, and <= stop_time".to_owned());
             }
             if !noise_fmax.is_finite() || *noise_fmax <= 0.0 || !scale.is_finite() || *scale < 0.0 {

@@ -85,7 +85,10 @@ pub struct SavedOutput {
     pub display_intent: SavedOutputDisplayIntent,
     pub name: String,
     pub source_expression: String,
-    #[serde(default, skip_serializing_if = "ComplexExpressionPolicy::is_legacy")]
+    #[serde(
+        default,
+        skip_serializing_if = "ComplexExpressionPolicy::reads_magnitudes"
+    )]
     pub complex_policy: ComplexExpressionPolicy,
     pub compatible_analyses: SavedOutputCompatibility,
     /// Stored at every point the analysis keeps, or, unticked, left as a
@@ -155,7 +158,7 @@ impl SavedOutput {
         if self.kind() == SavedOutputKind::DerivedExpression {
             self.complex_policy
         } else {
-            ComplexExpressionPolicy::LegacyMagnitude
+            ComplexExpressionPolicy::Magnitude
         }
     }
 
@@ -333,11 +336,11 @@ mod tests {
     #[test]
     fn complex_policy_keeps_its_wire_format() {
         let mut derived = raw_output("V(out)*2").unwrap();
-        derived.complex_policy = ComplexExpressionPolicy::LegacyMagnitude;
+        derived.complex_policy = ComplexExpressionPolicy::Magnitude;
         let mut json = serde_json::to_value(&derived).unwrap();
         assert!(json.get("complex_policy").is_none());
         let first: SavedOutput = serde_json::from_value(json.clone()).unwrap();
-        assert!(first.complex_policy.is_legacy());
+        assert!(first.complex_policy.reads_magnitudes());
         assert!(
             serde_json::to_value(&first)
                 .unwrap()

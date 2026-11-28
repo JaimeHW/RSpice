@@ -70,13 +70,7 @@ fn plan_with_bound_fft(with_fft: Option<Option<&str>>) -> RunTestHost {
 fn compile(state: &RunTestHost) -> Vec<crate::simulation::execution::PreparedTask> {
     let frozen =
         SimulationController::build_analysis_plan(&state.model.sim_setup).expect("plan freezes");
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .expect("model sources seal");
-    SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed)
-        .expect("plan compiles")
+    SimulationController::build_queue_from_plan(&state.model, &frozen).expect("plan compiles")
 }
 
 fn transient_digest(tasks: &[crate::simulation::execution::PreparedTask]) -> ContentDigest {

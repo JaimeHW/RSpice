@@ -73,7 +73,7 @@ mod tests {
                 instance_id: AnalysisInstanceId::new(),
                 source_revision: ObjectRevision::INITIAL,
                 config: OpConfig {
-                    temperature_mode: OpTemperatureMode::Explicit,
+                    temperature_mode: OpTemperatureMode::Fixed,
                     temperature_celsius: 37.0,
                     ..Default::default()
                 },
@@ -152,7 +152,7 @@ mod tests {
         let StudyAnalysis::Hb(config) = &mut base.analysis else {
             unreachable!()
         };
-        config.operating_point.config.temperature_mode = OpTemperatureMode::PvtRunSet;
+        config.operating_point.config.temperature_mode = OpTemperatureMode::RunSet;
         let StudyAnalysis::Hb(inherited) = analysis_for_environment(&base, Some(&environment))
         else {
             unreachable!()

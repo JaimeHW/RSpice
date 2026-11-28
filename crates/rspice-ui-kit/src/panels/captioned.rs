@@ -9,7 +9,7 @@
 use egui::{Color32, Galley, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 use std::sync::Arc;
 
-use super::{elide_text, row_label, row_slot};
+use super::{elide_text, field_slot, row_label, row_slot};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
@@ -79,7 +79,7 @@ pub fn property_row_input_captioned(
     caption: PropertyRowCaption<'_>,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     caption_label(ui, slot.label, label, caption.description);
     let value_rect = slot.field();
     let value_size = egui::TextStyle::Monospace.resolve(ui.style()).size;
@@ -224,7 +224,7 @@ pub fn property_row_flagged(
     action: &str,
 ) -> bool {
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     caption_label(ui, slot.label, label, None);
     let value_column = slot.value.width();
 

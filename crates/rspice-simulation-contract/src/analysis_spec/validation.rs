@@ -39,7 +39,6 @@ impl AnalysisSpec {
             AnalysisSpec::Fourier { .. } => post_process::validate(self),
             AnalysisSpec::Fft { .. } => post_process::validate(self),
             AnalysisSpec::Optimization { .. } => device::validate(self),
-            AnalysisSpec::Soa { .. } => device::validate(self),
             AnalysisSpec::Qpss { .. } => periodic::validate(self),
             AnalysisSpec::Hbsp { .. } => periodic::validate(self),
             AnalysisSpec::Psp { .. } => periodic::validate(self),
@@ -60,8 +59,7 @@ impl AnalysisSpec {
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pstb
             | AnalysisSpec::MonteCarlo { .. }
-            | AnalysisSpec::Parametric
-            | AnalysisSpec::Corner => Ok(()),
+            | AnalysisSpec::Parametric => Ok(()),
         }
     }
 }

@@ -13,12 +13,9 @@ pub(super) fn operating_point_payload(
     use rspice_simulation_contract::config::*;
     AnalysisResultPayload::OperatingPoint {
         temperature_mode: match config.temperature_mode {
-            OpTemperatureMode::PvtRunSet => OperatingPointTemperatureEvidence::PvtRunSet,
-            OpTemperatureMode::Nominal27C => OperatingPointTemperatureEvidence::Nominal27C,
-            OpTemperatureMode::Explicit => OperatingPointTemperatureEvidence::Explicit,
-            OpTemperatureMode::ActiveRunSetAxis => {
-                OperatingPointTemperatureEvidence::ActiveRunSetAxis
-            }
+            OpTemperatureMode::RunSet => OperatingPointTemperatureEvidence::RunSet,
+            OpTemperatureMode::Nominal => OperatingPointTemperatureEvidence::Nominal,
+            OpTemperatureMode::Fixed => OperatingPointTemperatureEvidence::Fixed,
         },
         temperature_celsius: config.temperature_celsius,
         initial_guess: match config.initial_guess {

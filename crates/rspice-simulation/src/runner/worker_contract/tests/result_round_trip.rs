@@ -9,132 +9,6 @@
 use super::*;
 
 #[test]
-fn soa_reporting_worker_detaches_source_and_rejects_changed_reports() {
-    let source = rspice_results::soa_source::SoaSourceHistory {
-        time: vec![0.0, 0.5, 1.0],
-        waveforms: vec![rspice_results::soa_source::SoaSourceWaveform {
-            name: "SOA_VGS(M1)".into(),
-            unit: "V".into(),
-            values: vec![0.0, 3.0, 0.0],
-        }],
-    };
-    let result = SimulationResult::Soa {
-        source_history: Some(Arc::new(source)),
-        convergence: None,
-        time: vec![0.25, 1.0],
-        waveforms: HashMap::from([(
-            "SOA_VGS(M1)".into(),
-            SampledWaveform::new_time_domain_in_unit(
-                "SOA_VGS(M1)",
-                vec![0.25, 1.0],
-                vec![1.5, 0.0],
-                "V",
-            ),
-        )]),
-        violations: vec![],
-        evaluations: vec![],
-    };
-    let expected = WorkerResponse::from_result_for_transfer(53, Ok(result));
-    let mut packet = WorkerResponseTransport::from_response(expected.clone()).unwrap();
-    let metadata = serde_json::to_value(&packet.response).unwrap();
-    let encoded = serde_json::to_string(&metadata).unwrap();
-    assert!(encoded.contains("source_history"));
-    assert_eq!(
-        packet.buffers.len(),
-        4,
-        "report axis (also the waveform's x values), y, source axis and values"
-    );
-    assert_eq!(packet.clone().into_response().unwrap(), expected);
-    let source_values = packet
-        .buffers
-        .iter_mut()
-        .find(|buffer| **buffer == vec![0.0, 3.0, 0.0])
-        .unwrap();
-    source_values[1] = 4.0;
-    assert!(packet.into_response().unwrap_err().contains("contradicts"));
-    let mut changed = expected;
-    let WorkerOutcome::Success(result) = &mut changed.outcome else {
-        unreachable!()
-    };
-    let WorkerSimulationResult::Soa { waveforms, .. } = result.as_mut() else {
-        unreachable!()
-    };
-    waveforms[0].y_values[0] = 2.0;
-    assert!(
-        WorkerResponseTransport::from_response(changed)
-            .unwrap_err()
-            .contains("contradicts")
-    );
-}
-
-#[test]
-fn soa_current_envelope_worker_buffers_preserve_curve_metadata() {
-    use rspice_results::safety::SoaCurrentEnvelopeEvidence;
-    use rspice_results::safety::*;
-    let curve = SoaCurrentEnvelope {
-        source: "Synthetic SOA fixture".into(),
-        conditions: "Synthetic fixed case temperature; single window".into(),
-        voltages_v: vec![0.0, 1.0, 10.0],
-        dc_currents_a: Some(vec![0.0, 0.01, 0.001]),
-        pulses: vec![
-            SoaPulseCurve {
-                duration_s: 1e-9,
-                currents_a: vec![0.0, 0.04, 0.004],
-            },
-            SoaPulseCurve {
-                duration_s: 100e-9,
-                currents_a: vec![0.0, 0.02, 0.002],
-            },
-        ],
-        pulse_width_s: Some(10e-9),
-        voltage_interpolation: SoaVoltageInterpolation::Logarithmic,
-        pulse_interpolation: SoaPulseInterpolation::Logarithmic,
-    };
-    let result = SimulationResult::Soa {
-        source_history: None,
-        convergence: None,
-        time: vec![0.0, 1e-9],
-        waveforms: HashMap::from([(
-            "SOA_ID_CURVE_VOLTAGE(M1)".into(),
-            SampledWaveform::new_time_domain(
-                "SOA_ID_CURVE_VOLTAGE(M1)",
-                vec![0.0, 1e-9],
-                vec![1.0, 2.0],
-            ),
-        )]),
-        violations: vec![],
-        evaluations: vec![SoAEvaluation {
-            envelope: Some(SoaCurrentEnvelopeEvidence {
-                maximum_current_a: 0.01,
-                curve,
-            }),
-            duration: None,
-            thresholds: Default::default(),
-            derating: None,
-            device_id: "M1".into(),
-            parameter: SoAParameter::Id,
-            limit_value: 0.01,
-            worst_actual_value: 0.001,
-            worst_time: 0.0,
-            sample_count: 2,
-            unit: "A".into(),
-            description: "Synthetic curve".into(),
-            verdict: SoARuleVerdict::Pass,
-        }],
-    };
-    let expected = WorkerResponse::from_result_for_transfer(53, Ok(result));
-    let transport = WorkerResponseTransport::from_response(expected.clone()).unwrap();
-    assert!(!transport.buffers.is_empty());
-    let metadata = serde_json::to_string(&transport.response).unwrap();
-    assert!(metadata.contains("Synthetic SOA fixture"));
-    let transport = WorkerResponseTransport {
-        response: serde_json::from_str(&metadata).unwrap(),
-        ..transport
-    };
-    assert_eq!(transport.into_response().unwrap(), expected);
-}
-
-#[test]
 fn transient_convergence_survives_worker_round_trip() {
     let mut convergence = rspice_core::diagnostics::ConvergenceQuality {
         total_iterations: 19,
@@ -314,6 +188,63 @@ fn checks_cross_the_worker_field_for_field() {
             }),
             message: Some("giving up".to_owned()),
         }),
+        soa: vec![
+            rspice_results::soa_evidence::SoaEvaluationEvidence {
+                envelope: None,
+                duration: None,
+                thresholds: Default::default(),
+                derating: None,
+                device_id: "M1".to_owned(),
+                parameter: rspice_results::soa_evidence::SoaParameterEvidence::GateSourceVoltage,
+                limit_value: 1.0,
+                worst_actual_value: 1.1,
+                worst_time_s: 2e-9,
+                sample_count: 101,
+                unit: "V".to_owned(),
+                description: "Vgs".to_owned(),
+                verdict: rspice_results::soa_evidence::SoaRuleVerdictEvidence::Violation,
+            },
+            {
+                // A current curve crosses whole, its source and conditions too.
+                use rspice_results::safety::*;
+                rspice_results::soa_evidence::SoaEvaluationEvidence {
+                    envelope: Some(SoaCurrentEnvelopeEvidence {
+                        maximum_current_a: 0.01,
+                        curve: SoaCurrentEnvelope {
+                            source: "Synthetic SOA fixture".into(),
+                            conditions: "Synthetic fixed case temperature; single window".into(),
+                            voltages_v: vec![0.0, 1.0, 10.0],
+                            dc_currents_a: Some(vec![0.0, 0.01, 0.001]),
+                            pulses: vec![
+                                SoaPulseCurve {
+                                    duration_s: 1e-9,
+                                    currents_a: vec![0.0, 0.04, 0.004],
+                                },
+                                SoaPulseCurve {
+                                    duration_s: 100e-9,
+                                    currents_a: vec![0.0, 0.02, 0.002],
+                                },
+                            ],
+                            pulse_width_s: Some(10e-9),
+                            voltage_interpolation: SoaVoltageInterpolation::Logarithmic,
+                            pulse_interpolation: SoaPulseInterpolation::Logarithmic,
+                        },
+                    }),
+                    duration: None,
+                    thresholds: Default::default(),
+                    derating: None,
+                    device_id: "M1".to_owned(),
+                    parameter: rspice_results::soa_evidence::SoaParameterEvidence::DrainCurrent,
+                    limit_value: 0.01,
+                    worst_actual_value: 0.001,
+                    worst_time_s: 0.0,
+                    sample_count: 101,
+                    unit: "A".to_owned(),
+                    description: "Synthetic curve".to_owned(),
+                    verdict: rspice_results::soa_evidence::SoaRuleVerdictEvidence::Pass,
+                }
+            },
+        ],
     };
 
     let expected = checks(AssertAnalysis::Op, HdlPoint::OperatingPoint);
@@ -603,69 +534,6 @@ fn worker_result_round_trip() {
         other => panic!("expected optimization result, got {other:?}"),
     }
 
-    let soa = SimulationResult::Soa {
-        source_history: None,
-        convergence: None,
-        time: vec![0.0, 1e-6],
-        waveforms: HashMap::from([(
-            "SOA_VIOLATION_COUNT".to_string(),
-            SampledWaveform::new_time_domain(
-                "SOA_VIOLATION_COUNT",
-                vec![0.0, 1e-6],
-                vec![0.0, 1.0],
-            ),
-        )]),
-        violations: vec![rspice_results::safety::SoAViolation {
-            device_id: "M1".to_string(),
-            parameter: rspice_results::safety::SoAParameter::Vgs,
-            limit_value: 1.2,
-            actual_value: 1.35,
-            time: 1e-6,
-            severity: rspice_results::safety::ViolationSeverity::Critical,
-        }],
-        evaluations: vec![rspice_results::safety::SoAEvaluation {
-            duration: None,
-            thresholds: Default::default(),
-            envelope: None,
-            derating: None,
-            device_id: "M1".to_string(),
-            parameter: rspice_results::safety::SoAParameter::Vgs,
-            limit_value: 1.2,
-            worst_actual_value: 1.35,
-            worst_time: 1e-6,
-            sample_count: 2,
-            unit: "V".to_string(),
-            description: "Maximum gate-source voltage".to_string(),
-            verdict: rspice_results::safety::SoARuleVerdict::Violation,
-        }],
-    };
-    let soa = round_trip_result(soa);
-    match soa {
-        SimulationResult::Soa {
-            source_history: _,
-            time,
-            waveforms,
-            violations,
-            evaluations,
-            convergence,
-        } => {
-            assert!(convergence.is_none());
-            assert_eq!(time, vec![0.0, 1e-6]);
-            assert_eq!(waveforms["SOA_VIOLATION_COUNT"].y_values, vec![0.0, 1.0]);
-            assert_eq!(violations[0].device_id, "M1");
-            assert_eq!(
-                violations[0].severity,
-                rspice_results::safety::ViolationSeverity::Critical
-            );
-            assert_eq!(evaluations[0].sample_count, 2);
-            assert_eq!(
-                evaluations[0].verdict,
-                rspice_results::safety::SoARuleVerdict::Violation
-            );
-        }
-        other => panic!("expected SOA result, got {other:?}"),
-    }
-
     let noise_summary = rspice_results::noise::NoiseSummary {
         input_quantity: None,
         conversion: Some(rspice_results::noise::PeriodicNoiseConversionEvidence {
@@ -918,14 +786,6 @@ fn convergence_source_evidence_survives_derived_worker_transports() {
             measurements: Vec::new(),
             reference_impedances_ohm: None,
             noise_reference_temperature_kelvin: None,
-            convergence: Some(quality.clone()),
-        },
-        SimulationResult::Soa {
-            source_history: None,
-            time: vec![0.6, 1.0],
-            waveforms: HashMap::new(),
-            violations: Vec::new(),
-            evaluations: Vec::new(),
             convergence: Some(quality.clone()),
         },
     ] {

@@ -796,7 +796,7 @@ fn deferred_output_app() -> RSpiceApp {
         contract_digest: rspice_app_state::product::ContentDigest::from_bytes([0x7a; 32]),
         name: "output_voltage".to_owned(),
         source_expression: "V(out)".to_owned(),
-        complex_policy: rspice_app_state::state::ComplexExpressionPolicy::LegacyMagnitude,
+        complex_policy: rspice_app_state::state::ComplexExpressionPolicy::Magnitude,
         output_kind: rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
         save: false,
         display_intent: rspice_app_state::state::SavedOutputDisplayIntent::Plot,

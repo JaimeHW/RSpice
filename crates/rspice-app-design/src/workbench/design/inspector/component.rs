@@ -2100,29 +2100,18 @@ pub(super) fn retained_component_soa(
     }
 
     let mut evaluations = Vec::new();
-    let mut violations = 0usize;
     for analysis in &run.analyses {
         if !analysis.success || analysis.provenance.is_none() {
             continue;
         }
-        let Some(AnalysisResultPayload::Soa {
-            source_history: _,
-            evaluations: retained,
-            violations: retained_violations,
-        }) = analysis.result_payload.as_ref()
-        else {
-            continue;
-        };
         evaluations.extend(
-            retained
+            analysis
+                .checks
+                .soa
                 .iter()
                 .filter(|evaluation| evaluation.device_id.eq_ignore_ascii_case(component_name)),
         );
-        violations += retained_violations
-            .iter()
-            .filter(|violation| violation.device_id.eq_ignore_ascii_case(component_name))
-            .count();
     }
 
-    component_soa_display(&evaluations, violations)
+    component_soa_display(&evaluations)
 }

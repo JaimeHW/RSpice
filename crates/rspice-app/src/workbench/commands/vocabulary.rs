@@ -764,10 +764,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     )
     .key(),
     ResultsCommand::ResultViewer(
-        rspice_app_results::workbench::documents::result_document::ResultViewer::Soa,
-    )
-    .key(),
-    ResultsCommand::ResultViewer(
         rspice_app_results::workbench::documents::result_document::ResultViewer::Optimization,
     )
     .key(),

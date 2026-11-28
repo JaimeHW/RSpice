@@ -95,24 +95,6 @@ pub(crate) fn run_hb_spec_with_op(deck: &str, spec: AnalysisSpec) -> super::Simu
     .unwrap()
 }
 
-/// Prepare, authorize and run a corner declaration, retaining every result the
-/// expansion produced.
-pub(crate) fn run_corner_declaration(
-    deck: &str,
-    contract: crate::sweeps::CornerRunConfig,
-    reference_temperature_celsius: f64,
-) -> Result<SimulationRun, String> {
-    run_prepared_declaration(
-        prepare_corner_declaration(
-            deck,
-            contract,
-            reference_temperature_celsius,
-            DeclarationVerilogA::default(),
-        )?,
-        SavePolicy::RetainEngineProducedResults,
-    )
-}
-
 /// The Verilog-A a declaration's decks name: the set the run's deck names,
 /// and the model-library runtimes a deck materialized for each process corner
 /// names in place of the reference sections'.
@@ -122,31 +104,51 @@ pub(crate) struct DeclarationVerilogA {
     pub(crate) corners: crate::execution::CornerVerilogARuntimes,
 }
 
-/// Prepare a corner declaration over `deck`, whose Verilog-A is `veriloga`,
-/// for a test to inspect before it runs it.
-pub(crate) fn prepare_corner_declaration(
+/// Prepare an operating point over `deck`, whose Verilog-A is `veriloga`, run
+/// at every process corner of `contract` by the plan's run set, for a test to
+/// inspect before it runs it.
+pub(crate) fn prepare_process_run_set(
     deck: &str,
     contract: crate::sweeps::CornerRunConfig,
     reference_temperature_celsius: f64,
     veriloga: DeclarationVerilogA,
 ) -> Result<PreparedRunSnapshot, String> {
+    use rspice_simulation_contract::run_set::{
+        RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets,
+    };
+
+    let sections = contract
+        .process_corners
+        .iter()
+        .map(|corner| corner.short_name())
+        .collect::<Vec<_>>();
+    let state = RunSetState {
+        dimensions: vec![RunSetDimension::new(
+            "dimension-process",
+            RunSetDimensionKind::ProcessSection,
+            &sections,
+        )],
+        ..RunSetState::default()
+    };
     prepare_declaration(
         deck,
-        "Corner",
+        "Operating point",
         QueuedAnalysis {
             numeric_override: None,
-            spec: AnalysisSpec::Corner,
-            config: None,
-            spec_options: crate::execution_options::SpecExecutionOptions {
-                corner: Some(contract),
-                ..crate::execution_options::SpecExecutionOptions::default()
-            },
-            analysis_line: ".corner".to_owned(),
+            spec: AnalysisSpec::dc_op(),
+            config: Some(rspice_simulation_contract::config::AnalysisConfig::dc_op()),
+            spec_options: crate::execution_options::SpecExecutionOptions::default(),
+            analysis_line: ".op".to_owned(),
         },
         reference_temperature_celsius,
         SavePolicy::RetainEngineProducedResults,
         &[],
         veriloga,
+        Some(crate::execution::PreparedRunSet::new(
+            state,
+            contract,
+            RunSetTargets::unchecked(),
+        )),
     )
 }
 
@@ -200,10 +202,12 @@ pub(crate) fn run_declaration(
         save_policy,
         outputs,
         DeclarationVerilogA::default(),
+        None,
     )?;
     run_prepared_declaration(snapshot, save_policy)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_declaration(
     deck: &str,
     label: &str,
@@ -212,6 +216,7 @@ fn prepare_declaration(
     save_policy: SavePolicy,
     outputs: &[rspice_simulation_contract::saved_output::SavedOutput],
     veriloga: DeclarationVerilogA,
+    run_set: Option<crate::execution::PreparedRunSet>,
 ) -> Result<PreparedRunSnapshot, String> {
     let instance = rspice_vocabulary::product::AnalysisInstanceId::from_namespace(
         TEST_NAMESPACE,
@@ -241,7 +246,7 @@ fn prepare_declaration(
         source_digest: ContentDigest::from_bytes([9; 32]),
         reference_process: ProcessCorner::TT,
         reference_temperature_celsius,
-        run_set: None,
+        run_set,
         tasks: vec![
             PreparedTask::new(
                 instance,

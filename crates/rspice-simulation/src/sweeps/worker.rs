@@ -1,9 +1,6 @@
 //! Lossless conversions between sweep configuration and the worker contract.
 
-use rspice_simulation_contract::worker_run_config::{
-    WorkerCornerBaseMode, WorkerCornerModelBinding, WorkerCornerPoint, WorkerCornerProcess,
-    WorkerCornerRunConfig, WorkerTempRunConfig,
-};
+use rspice_simulation_contract::worker_run_config::{WorkerCornerBaseMode, WorkerTempRunConfig};
 
 impl From<&super::TempRunConfig> for WorkerTempRunConfig {
     fn from(value: &super::TempRunConfig) -> Self {
@@ -19,71 +16,6 @@ impl From<WorkerTempRunConfig> for super::TempRunConfig {
         Self {
             temperatures_c: value.temperatures_c,
             base_mode: super::CornerBaseMode::from(value.base_mode),
-        }
-    }
-}
-
-impl From<&super::CornerRunConfig> for WorkerCornerRunConfig {
-    fn from(value: &super::CornerRunConfig) -> Self {
-        Self {
-            process_corners: value
-                .process_corners
-                .iter()
-                .copied()
-                .map(WorkerCornerProcess::from)
-                .collect(),
-            voltages: value.voltages.clone(),
-            supply_source_names: value.supply_source_names.clone(),
-            temperatures_c: value.temperatures_c.clone(),
-            full_matrix: value.full_matrix,
-            nominal_voltage: value.nominal_voltage,
-            base_mode: WorkerCornerBaseMode::from(&value.base_mode),
-            model_bindings: value
-                .model_bindings
-                .iter()
-                .map(WorkerCornerModelBinding::from)
-                .collect(),
-            points: value
-                .points
-                .iter()
-                .map(|point| WorkerCornerPoint {
-                    process: WorkerCornerProcess::from(point.process),
-                    voltage: point.voltage,
-                    temperature_c: point.temperature_c,
-                })
-                .collect(),
-        }
-    }
-}
-
-impl From<WorkerCornerRunConfig> for super::CornerRunConfig {
-    fn from(value: WorkerCornerRunConfig) -> Self {
-        Self {
-            process_corners: value
-                .process_corners
-                .into_iter()
-                .map(rspice_vocabulary::product::ProcessCorner::from)
-                .collect(),
-            voltages: value.voltages,
-            supply_source_names: value.supply_source_names,
-            temperatures_c: value.temperatures_c,
-            full_matrix: value.full_matrix,
-            nominal_voltage: value.nominal_voltage,
-            base_mode: super::CornerBaseMode::from(value.base_mode),
-            model_bindings: value
-                .model_bindings
-                .into_iter()
-                .map(rspice_model_library::CornerModelBinding::from)
-                .collect(),
-            points: value
-                .points
-                .into_iter()
-                .map(|point| super::CornerPoint {
-                    process: rspice_vocabulary::product::ProcessCorner::from(point.process),
-                    voltage: point.voltage,
-                    temperature_c: point.temperature_c,
-                })
-                .collect(),
         }
     }
 }

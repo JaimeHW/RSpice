@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::theme::{self, FontWeight, mix};
 use crate::tokens::{self, Tokens};
 
-use super::mark_response_disabled;
+use super::{PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, mark_response_disabled};
 
 fn trailing_shortcut(text: &str) -> Option<&str> {
     let (prefix, suffix) = text.rsplit_once('(')?;
@@ -36,6 +36,9 @@ pub struct Button<'a> {
     mono: bool,
     selected: Option<bool>,
     accessible_label: Option<&'a str>,
+    /// A problem's mark after the label: what pressing the button would
+    /// show the reader, such as a check's findings.
+    problem: Option<Problem>,
 }
 
 /// The least room a standard button keeps above and below its label, when
@@ -94,7 +97,16 @@ impl<'a> Button<'a> {
             mono: false,
             selected: None,
             accessible_label: None,
+            problem: None,
         }
+    }
+
+    /// The same button with `problem`'s mark after its label, when there is
+    /// one: the worst of what the button's action found, such as Check with
+    /// findings. A screen reader hears the severity before the label.
+    pub fn problem(mut self, problem: Option<Problem>) -> Self {
+        self.problem = problem;
+        self
     }
 
     /// Mark the button as opening a menu: a painted chevron follows the label
@@ -205,15 +217,21 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// The width the leading icon and the menu chevron add to the label.
+    /// The width the leading icon, the problem mark and the menu chevron add
+    /// to the label.
     fn icon_width(&self) -> f32 {
         let leading = if self.icon.is_some() { 13.0 + 6.0 } else { 0.0 };
+        let mark = if self.problem.is_some() {
+            PROBLEM_MARK_GAP + PROBLEM_MARK_SIDE
+        } else {
+            0.0
+        };
         let trailing = if self.menu {
             MENU_CHEVRON_GAP + MENU_CHEVRON
         } else {
             0.0
         };
-        leading + trailing
+        leading + mark + trailing
     }
 
     /// What `compact` gives up here, which is nothing in a touch shell.
@@ -335,6 +353,10 @@ impl<'a> Button<'a> {
         response.widget_info(|| {
             let enabled = self.enabled && ui.is_enabled();
             let label = self.accessible_label.unwrap_or(self.label);
+            let label = match self.problem {
+                Some(problem) => problem.announce(label),
+                None => label.to_owned(),
+            };
             match self.selected {
                 Some(selected) => {
                     WidgetInfo::selected(WidgetType::Button, enabled, selected, label)
@@ -403,8 +425,25 @@ impl<'a> Button<'a> {
         }
         let text_y = rect.center().y - galley.size().y * 0.5;
         painter.galley(egui::pos2(x, text_y), galley.clone(), fg);
+        x += galley.size().x;
+        if let Some(problem) = self.problem {
+            let mark = Rect::from_min_size(
+                egui::pos2(
+                    x + PROBLEM_MARK_GAP,
+                    rect.center().y - PROBLEM_MARK_SIDE * 0.5,
+                ),
+                vec2(PROBLEM_MARK_SIDE, PROBLEM_MARK_SIDE),
+            );
+            super::paint_status_mark(
+                painter,
+                mark,
+                problem.mark(),
+                problem.color(c).gamma_multiply(opacity),
+            );
+            x += PROBLEM_MARK_GAP + PROBLEM_MARK_SIDE;
+        }
         if self.menu {
-            let left = x + galley.size().x + MENU_CHEVRON_GAP;
+            let left = x + MENU_CHEVRON_GAP;
             let chevron = Rect::from_min_size(
                 egui::pos2(left, rect.center().y - MENU_CHEVRON * 0.5),
                 vec2(MENU_CHEVRON, MENU_CHEVRON),

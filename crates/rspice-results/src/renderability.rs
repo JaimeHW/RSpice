@@ -660,10 +660,6 @@ pub fn viewer_can_render(
                 }) if !digital_traces.is_empty() || !real_traces.is_empty() || current_impulses.is_some()
             ) || analysis.checks.has_messages()
         }
-        ResultViewer::Soa => matches!(
-            analysis.result_payload,
-            Some(AnalysisResultPayload::Soa { ref evaluations, .. }) if !evaluations.is_empty()
-        ),
         ResultViewer::Optimization => matches!(
             analysis.family_metadata,
             Some(AnalysisResultFamilyMetadata::Optimization { ref iterations, .. }) if !iterations.is_empty()

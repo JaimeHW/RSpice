@@ -1,6 +1,5 @@
 //! Runtime simulation results and projections over exact engine evidence.
 
-use rspice_results::safety::{SoAEvaluation, SoAViolation};
 use std::collections::HashMap;
 
 mod checks;
@@ -387,23 +386,6 @@ pub enum SimulationResult {
         converged: bool,
     },
 
-    /// Safety / SOA analysis result.
-    Soa {
-        /// Complete observation history when waveforms use a reporting grid.
-        source_history: Option<std::sync::Arc<rspice_results::soa_source::SoaSourceHistory>>,
-        convergence: Option<
-            std::sync::Arc<rspice_results::convergence_quality::TransientConvergenceEvidence>,
-        >,
-        /// Reporting time axis; source_history retains the full check axis when resampled.
-        time: Vec<f64>,
-        /// Waveforms indexed by signal name.
-        waveforms: HashMap<String, SampledWaveform>,
-        /// Collected SOA violations.
-        violations: Vec<SoAViolation>,
-        /// Complete evaluated-rule evidence, including passing rules.
-        evaluations: Vec<SoAEvaluation>,
-    },
-
     /// One recorded `.FFT` spectrum, selected from the transient that
     /// computed it. The analysis runs no solve of its own, so the numbers here
     /// are the bound transient's; its convergence evidence travels with them.
@@ -515,7 +497,6 @@ impl SimulationResult {
         match self {
             Self::Transient { convergence, .. }
             | Self::Ac { convergence, .. }
-            | Self::Soa { convergence, .. }
             // A recorded FFT runs no solve of its own, so the quality of the
             // transient that computed it is the only quality it has.
             | Self::Fft { convergence, .. } => convergence.as_ref(),

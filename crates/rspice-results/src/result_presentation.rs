@@ -71,8 +71,6 @@ pub enum ResultViewer {
     BoxViolin,
     /// Committed XSPICE digital and real-valued event history.
     Events,
-    /// Safe-operating-area rule evidence with per-rule stress history.
-    Soa,
     /// Optimizer cost convergence and the candidate history behind it.
     Optimization,
     /// A measured value of every point of a sweep, corner run or temperature
@@ -109,13 +107,12 @@ impl ResultViewer {
             ResultViewer::Scatter => "SCATTER",
             ResultViewer::BoxViolin => "DIST",
             ResultViewer::Events => "EVENTS",
-            ResultViewer::Soa => "SOA",
             ResultViewer::Optimization => "OPT",
             ResultViewer::Sweep => "SWEEP",
         }
     }
 
-    const PRIMARY: [ResultViewer; 26] = [
+    const PRIMARY: [ResultViewer; 25] = [
         ResultViewer::Waves,
         ResultViewer::DcSweep,
         ResultViewer::Bode,
@@ -144,7 +141,6 @@ impl ResultViewer {
         // sake of tabs that are usually dim.
         ResultViewer::Sweep,
         ResultViewer::Events,
-        ResultViewer::Soa,
         ResultViewer::Optimization,
     ];
     /// Every result presentation, in the established tab order.
@@ -178,7 +174,6 @@ impl ResultViewer {
             ResultViewer::Scatter => "Scatter",
             ResultViewer::BoxViolin => "Distribution",
             ResultViewer::Events => "Events",
-            ResultViewer::Soa => "SOA",
             ResultViewer::Optimization => "Optimization",
             ResultViewer::Sweep => "Sweep",
         }
@@ -215,7 +210,6 @@ impl ResultViewer {
             ResultViewer::Scatter => "viewer-scatter",
             ResultViewer::BoxViolin => "viewer-box-violin",
             ResultViewer::Events => "viewer-digital-events",
-            ResultViewer::Soa => "viewer-soa",
             ResultViewer::Optimization => "viewer-optimization",
         }
     }
@@ -247,7 +241,6 @@ impl ResultViewer {
             "viewer-contribution" => ResultViewer::Contribution,
             "viewer-transfer-function" => ResultViewer::TransferFunction,
             "viewer-digital-events" => ResultViewer::Events,
-            "viewer-soa" => ResultViewer::Soa,
             "viewer-optimization" => ResultViewer::Optimization,
             _ => return None,
         })
@@ -275,7 +268,6 @@ impl ResultViewer {
             // A steady state opens on its waveforms; its stability, where
             // the run computed it, is a sheet beside them.
             A::Pss => &[V::Waves, V::Floquet, V::Events, V::Table],
-            A::Soa => &[V::Soa, V::Waves, V::Table],
             A::Noise | A::Hbnoise | A::Qpnoise => &[V::NoiseContrib, V::PhaseNoise, V::Table],
             A::Pnoise => &[V::PhaseNoise, V::NoiseContrib, V::Table],
             A::PoleZero => &[V::PoleZero, V::Table],
@@ -741,7 +733,7 @@ pub struct ExprTrace {
     pub text: String,
     #[serde(
         default,
-        skip_serializing_if = "crate::saved_output::ComplexExpressionPolicy::is_legacy"
+        skip_serializing_if = "crate::saved_output::ComplexExpressionPolicy::reads_magnitudes"
     )]
     pub complex_policy: crate::saved_output::ComplexExpressionPolicy,
     /// Legend-chip visibility.
@@ -837,7 +829,7 @@ mod tests {
         assert!(trace.visible, "a trace written without visibility is shown");
     }
 
-    const EVERY_KIND: [AnalysisType; 32] = [
+    const EVERY_KIND: [AnalysisType; 31] = [
         AnalysisType::DcOp,
         AnalysisType::DcSweep,
         AnalysisType::Ac,
@@ -856,7 +848,6 @@ mod tests {
         AnalysisType::Parametric,
         AnalysisType::Corner,
         AnalysisType::Optimization,
-        AnalysisType::Soa,
         AnalysisType::SParameter,
         AnalysisType::Envelope,
         AnalysisType::Fourier,
@@ -928,10 +919,6 @@ mod tests {
         assert_eq!(
             opening_sheet(Some(AnalysisType::Sensitivity), everything),
             Some(ResultViewer::Contribution)
-        );
-        assert_eq!(
-            opening_sheet(Some(AnalysisType::Soa), everything),
-            Some(ResultViewer::Soa)
         );
         // A transient that kept only its event nodes opens on Events.
         assert_eq!(

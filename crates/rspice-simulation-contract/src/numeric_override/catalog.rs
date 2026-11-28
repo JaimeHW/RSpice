@@ -41,7 +41,7 @@
 //!   `config_resolver.rs` has no arm for either, and neither name occurs
 //!   anywhere under `rspice-core/src/engine/`. Condition 2 fails.
 //! - **`TEMP`** — a per-analysis temperature is already owned by the run
-//!   space's TEMP/Corner axis. A second owner is exactly the defect this
+//!   set's temperature axis. A second owner is exactly the defect this
 //!   record exists to avoid.
 //! - **`TNOM`** — the model-parameter reference temperature. It reaches
 //!   devices through `netlist::param_scope`, not through
@@ -341,7 +341,6 @@ pub(super) const ENVELOPE_HAS_NO_HB_INITIALIZER: &str =
 pub(super) const PSS_RETAINS_COMPLETE_ORBIT: &str = "PSS always retains every orbit signal for dependent analyses; reporting times only change display sampling";
 
 pub(super) const STUDY_DC_BASE: &str = "this study's built-in base runs only DC operating points; select a configured time-domain base analysis to use time-integration controls";
-const PVT_STATIC_BASE: &str = "the selected study base does not advance time; select Transient under Base to configure time integration and transient reporting";
 const STUDY_OPTION_NOT_INHERITED: &str = "the selected base and its active prerequisites do not inherit this study default; configure the option on the analysis that owns it";
 const HB_TRANSIENT_INITIALIZER: &str =
     "select Transient-assisted under Initial state to configure the HB startup integration";
@@ -740,13 +739,7 @@ impl NumericOverrideOption {
             _ if ownership.time_integration == Some(false)
                 && self.spec().reach == OptionReach::TimeStepped =>
             {
-                Some(
-                    if matches!(kind, AnalysisKind::Temperature | AnalysisKind::Corner) {
-                        PVT_STATIC_BASE
-                    } else {
-                        STUDY_DC_BASE
-                    },
-                )
+                Some(STUDY_DC_BASE)
             }
             Self::HbInitialState if ownership.hb_initializer == Some(false) => {
                 Some(ENVELOPE_HAS_NO_HB_INITIALIZER)

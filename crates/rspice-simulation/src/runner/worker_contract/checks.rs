@@ -1,5 +1,6 @@
-//! A run's checks on the worker wire: the HDL's severity records and the
-//! deck's `.ASSERT` reports, exactly as the engine published them.
+//! A run's checks on the worker wire: the HDL's severity records, the deck's
+//! `.ASSERT` reports and a transient's SOA verdicts, exactly as the engine
+//! published them.
 
 use rspice_core::analysis::{AssertViolation, AssertionReport};
 use rspice_core::config::{HdlOutputRecord, HdlPoint, HdlStream};
@@ -19,6 +20,8 @@ pub(crate) struct WorkerChecks {
     assertions: Vec<WorkerAssertionReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     finish: Option<rspice_core::ModelFinish>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    soa: Vec<rspice_results::soa_evidence::SoaEvaluationEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,7 +84,10 @@ struct WorkerAssertViolation {
 
 impl WorkerChecks {
     pub(crate) fn is_empty(&self) -> bool {
-        self.hdl.is_empty() && self.assertions.is_empty() && self.finish.is_none()
+        self.hdl.is_empty()
+            && self.assertions.is_empty()
+            && self.finish.is_none()
+            && self.soa.is_empty()
     }
 
     /// Refuse checks the JSON envelope cannot carry exactly: a non-finite
@@ -110,6 +116,17 @@ impl WorkerChecks {
             };
             if !point.is_finite() {
                 return Err("worker run finish has a non-finite point".into());
+            }
+        }
+        for (index, rule) in self.soa.iter().enumerate() {
+            if ![rule.limit_value, rule.worst_actual_value, rule.worst_time_s]
+                .iter()
+                .all(|value| value.is_finite())
+            {
+                return Err(format!(
+                    "worker SOA verdict {index} ({}) has a non-finite value",
+                    rule.device_id
+                ));
             }
         }
         for (index, report) in self.assertions.iter().enumerate() {
@@ -147,6 +164,7 @@ impl From<SimulationChecks> for WorkerChecks {
                 .map(WorkerAssertionReport::from)
                 .collect(),
             finish: checks.finish,
+            soa: checks.soa,
         }
     }
 }
@@ -161,6 +179,7 @@ impl From<WorkerChecks> for SimulationChecks {
                 .map(AssertionReport::from)
                 .collect(),
             finish: checks.finish,
+            soa: checks.soa,
         }
     }
 }

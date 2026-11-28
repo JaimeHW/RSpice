@@ -9,16 +9,13 @@ use crate::monte_carlo_checkpoint::preparation::resume_inputs_from_config;
 use crate::preparation::QueuedAnalysis;
 use crate::prepared_dependency::ExecutionArtifactKind;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
-use rspice_simulation_contract::config::AnalysisConfig;
 use rspice_simulation_contract::plan_model::FrozenSimulationPlan;
 use std::collections::{HashMap, HashSet};
 
 pub fn prepare_plan_tasks<'a, R, A, W>(
     inputs: AnalysisInputs<'a, R, A>,
     plan: &FrozenSimulationPlan,
-    sealed_model_sources: &crate::model_sources::SealedModelExecutionSources,
     imported_checkpoints: &'a rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints: &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     source_path: Option<&std::path::Path>,
@@ -32,17 +29,6 @@ where
     let mut errors = Vec::new();
 
     for instance in plan.instances() {
-        let projected_setup = match inputs.sim_setup.frozen_instance_projection(plan, instance) {
-            Ok(projection) => projection,
-            Err(error) => {
-                errors.push(format!("{}: {error}", instance.display_name()));
-                continue;
-            }
-        };
-        let projected_state = AnalysisInputs {
-            sim_setup: &projected_setup,
-            ..inputs
-        };
         let dependency_ids = instance
             .dependencies()
             .iter()
@@ -52,10 +38,8 @@ where
         // Resolve the same exact draft and contextual prerequisite closure
         // used by the displayed directive. The queue and preview must
         // agree on the spec that reaches the engine.
-        let spec = match crate::analysis_preparation::analysis_draft_spec(
-            &projected_state,
-            instance.draft(),
-        ) {
+        let spec = match crate::analysis_preparation::analysis_draft_spec(&inputs, instance.draft())
+        {
             Ok(spec) => spec,
             Err(error) => {
                 errors.push(format!("{}: {error}", instance.display_name()));
@@ -63,7 +47,7 @@ where
             }
         };
         let analysis_line = match crate::analysis_preparation::analysis_spec_to_spice_line(
-            &projected_state,
+            &inputs,
             instance.draft(),
             &spec,
         ) {
@@ -82,11 +66,10 @@ where
                 }
             };
         let mut spec_options = match crate::analysis_preparation::analysis_spec_execution_options(
-            projected_state.sim_setup,
+            inputs.sim_setup,
             instance.draft(),
             periodic_producer.map(|producer| producer.draft()),
             &spec,
-            sealed_model_sources,
         ) {
             Ok(opts) => opts,
             Err(e) => {
@@ -94,57 +77,6 @@ where
                 continue;
             }
         };
-
-        if instance.draft().pvt_base_analysis().is_some() {
-            let mode = spec_options
-                .temp
-                .as_mut()
-                .map(|config| &mut config.base_mode)
-                .or_else(|| {
-                    spec_options
-                        .corner
-                        .as_mut()
-                        .map(|config| &mut config.base_mode)
-                });
-            if let Some(mode @ crate::sweeps::CornerBaseMode::Op) = mode {
-                let config = instance
-                    .draft()
-                    .pvt_base_analysis()
-                    .and_then(|base_id| {
-                        plan.instances()
-                            .iter()
-                            .find(|candidate| candidate.id() == base_id)
-                    })
-                    .ok_or_else(|| {
-                        format!(
-                            "{} has no bound operating-point base",
-                            instance.display_name()
-                        )
-                    })
-                    .and_then(|base| match base.draft() {
-                        AnalysisDraft::OperatingPoint(draft) => {
-                            crate::analysis_preparation::build_op_spec(&projected_state, draft)
-                        }
-                        _ => Err(format!(
-                            "{} has a non-operating-point base while OP mode is selected",
-                            instance.display_name()
-                        )),
-                    })
-                    .and_then(|spec| crate::analysis_preparation::analysis_spec_to_config(&spec));
-                match config {
-                    Ok(AnalysisConfig::DcOp(config)) => {
-                        *mode = crate::sweeps::CornerBaseMode::ConfiguredOp(Box::new(config));
-                    }
-                    Ok(_) => {
-                        unreachable!("the operating-point builder returns an OP configuration")
-                    }
-                    Err(error) => {
-                        errors.push(format!("{}: {error}", instance.display_name()));
-                        continue;
-                    }
-                }
-            }
-        }
 
         if matches!(
             instance.draft(),
@@ -218,6 +150,36 @@ where
             _ => None,
         };
 
+        // A plan with SOA limits checks them on every transient it runs:
+        // the limits ride on the transient's own task and are judged over
+        // its own solve, so the transient solves once for both.
+        if let (
+            AnalysisSpec::Transient {
+                stop_time,
+                step_time,
+                start_time,
+                max_timestep,
+                uic,
+            },
+            Some(limits),
+        ) = (&spec, inputs.sim_setup.soa_checks.as_ref())
+        {
+            let timing = rspice_simulation_contract::soa_draft::SoaTiming {
+                stop_time: *stop_time,
+                step_time: *step_time,
+                start_time: *start_time,
+                max_step: *max_timestep,
+                use_initial_conditions: *uic,
+            };
+            match crate::analysis_preparation::soa_checks(limits, &timing) {
+                Ok(checks) => spec_options.soa_checks = Some(Box::new(checks)),
+                Err(error) => {
+                    errors.push(format!("{} SOA: {error}", instance.display_name()));
+                    continue;
+                }
+            }
+        }
+
         // The analysis's own numerics travel with the task rather than
         // being resolved here: snapshot preparation owns the seam where a
         // task's deck is written, and it is the only place that can splice
@@ -227,17 +189,6 @@ where
             // circuit, including every producer-local .OPTIONS package.
             // Consumer response controls travel separately in its spec.
             carrier.numeric_override().cloned()
-        } else if let Some(base_id) = instance.draft().pvt_base_analysis() {
-            let base = plan
-                .instances()
-                .iter()
-                .find(|base| base.id() == base_id)
-                .expect("PVT base was resolved by frozen_instance_projection");
-            let mut options = instance.numeric_override().cloned().unwrap_or_default();
-            if let Some(base_options) = base.numeric_override() {
-                options = options.with_base_options(base_options);
-            }
-            (!options.is_empty()).then_some(options)
         } else {
             instance.numeric_override().cloned()
         };
@@ -287,9 +238,9 @@ where
         .with_run_at(run_at.clone())
         .with_monte_carlo_resumes(monte_carlo_resumes)
         .with_transient_resumes(transient_resumes);
-        if instance.kind() == AnalysisKind::SParameter {
+        if let AnalysisDraft::SParameter(sp) = instance.draft() {
             match crate::preparation::touchstone::touchstone_export_policy_for_dialog(
-                &projected_state.sim_setup.sp,
+                sp,
                 inputs.schematic,
                 source_path,
             ) {
@@ -526,7 +477,6 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::Stb { .. }
             | AnalysisSpec::MonteCarlo { .. }
             | AnalysisSpec::Parametric
-            | AnalysisSpec::Corner
             | AnalysisSpec::Pss { .. }
             | AnalysisSpec::PssSpectrum { .. }
             | AnalysisSpec::HarmonicBalance { .. }
@@ -536,7 +486,6 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::Fourier { .. }
             | AnalysisSpec::Fft { .. }
             | AnalysisSpec::Optimization { .. }
-            | AnalysisSpec::Soa { .. }
             | AnalysisSpec::Qpss { .. }
             | AnalysisSpec::Hbsp { .. }
             | AnalysisSpec::Hbnoise { .. }

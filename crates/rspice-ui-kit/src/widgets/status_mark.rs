@@ -78,6 +78,71 @@ impl Problem {
     }
 }
 
+/// How a piece of work last ended, as the mark a row sets before the words
+/// that say more: "6.2 s", "failed", "not run".
+///
+/// A pass is a neutral tick in the secondary text tone, never green: only a
+/// problem is coloured, so a column of passes reads quiet and a failure
+/// stands out of it. A failure is the failure's own cross in its colour.
+/// Work that has not run is a faint dash, and its words are faint too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    Failed,
+    NotRun,
+}
+
+impl Outcome {
+    /// What assistive technology says in front of the words, in place of
+    /// the mark it cannot see.
+    pub fn announcement(self) -> &'static str {
+        match self {
+            Self::Passed => "Passed",
+            Self::Failed => "Failed",
+            Self::NotRun => "Not run",
+        }
+    }
+
+    /// `text` as a screen reader is told it: the outcome, then the words.
+    pub fn announce(self, text: &str) -> String {
+        format!("{}: {text}", self.announcement())
+    }
+}
+
+/// Paint an outcome's mark, sized to the shorter side of `rect` at a
+/// problem mark's weight, so a column of outcomes and a column of problems
+/// set their marks alike.
+pub fn paint_outcome_mark(painter: &egui::Painter, rect: Rect, outcome: Outcome) {
+    let palette = Tokens::get(painter.ctx()).color;
+    let side = rect.width().min(rect.height()).max(1.0);
+    let center = rect.center();
+    let half = side * 0.42;
+    match outcome {
+        Outcome::Failed => {
+            paint_status_mark(painter, rect, StatusMark::Failure, palette.err);
+        }
+        Outcome::Passed => {
+            painter.add(Shape::line(
+                vec![
+                    Pos2::new(center.x - half, center.y),
+                    Pos2::new(center.x - half * 0.3, center.y + half * 0.7),
+                    Pos2::new(center.x + half, center.y - half * 0.75),
+                ],
+                Stroke::new((side * 0.11).max(1.0), palette.text_dim),
+            ));
+        }
+        Outcome::NotRun => {
+            painter.line_segment(
+                [
+                    Pos2::new(center.x - half * 0.8, center.y),
+                    Pos2::new(center.x + half * 0.8, center.y),
+                ],
+                Stroke::new((side * 0.11).max(1.0), palette.text_faint),
+            );
+        }
+    }
+}
+
 /// Side of a problem mark set in front of a line of text.
 ///
 /// Exported because a surface that paints its own marked line — a toolbar
@@ -166,6 +231,40 @@ pub fn busy_mark(ui: &mut Ui, size: f32) -> Response {
         ));
     }
     response
+}
+
+/// Work under way in a row or on a control, painted in `rect`: an arc a
+/// quarter short of a ring at the workbench icons' stroke, in the secondary
+/// text tone, turning once a second.
+///
+/// A row or a bar paints it where a mark or an icon would stand, so it is a
+/// painter call rather than a widget. It asks for the next frame only while
+/// `rect` is on screen, so a run going on in a scrolled-away row or a closed
+/// dock costs nothing, and it stands still when reduced motion has stopped
+/// animation.
+pub fn paint_busy_mark(painter: &egui::Painter, rect: Rect) {
+    let ctx = painter.ctx();
+    if !painter.clip_rect().intersects(rect) {
+        return;
+    }
+    let t = Tokens::get(ctx);
+    let moving = ctx.global_style().animation_time > 0.0;
+    let turn = if moving {
+        ctx.request_repaint();
+        (ctx.input(|input| input.time) % 1.0) as f32 * std::f32::consts::TAU
+    } else {
+        0.0
+    };
+    let side = rect.width().min(rect.height());
+    let radius = (side * 0.5 - 2.0).max(1.0);
+    let start = turn - 1.2;
+    let points = (0..=18)
+        .map(|step| {
+            let angle = start + step as f32 * (4.7 / 18.0);
+            rect.center() + radius * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(Shape::line(points, Stroke::new(1.6, t.color.text_dim)));
 }
 
 /// Paint a problem's mark, in the problem's own colour from the active theme.

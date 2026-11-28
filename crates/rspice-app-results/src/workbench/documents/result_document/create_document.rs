@@ -500,7 +500,6 @@ pub(super) const fn analysis_manifest_id(analysis: AnalysisType) -> &'static str
         AnalysisType::MonteCarlo => "mc",
         AnalysisType::Corner => "corner",
         AnalysisType::Optimization => "opt",
-        AnalysisType::Soa => "soa",
         AnalysisType::SParameter => "sp",
         AnalysisType::Envelope => "envelope",
         AnalysisType::Fourier => "fourier",
@@ -737,7 +736,6 @@ pub(super) fn pane_kind(art: ViewerArt) -> PaneKind {
         | ViewerArt::Bathtub
         | ViewerArt::Margin
         | ViewerArt::DigitalEvents
-        | ViewerArt::Soa
         | ViewerArt::Optimization
         | ViewerArt::PoleZero
         | ViewerArt::Thermal
@@ -1109,7 +1107,6 @@ mod tests {
             A::MonteCarlo,
             A::Corner,
             A::Optimization,
-            A::Soa,
             A::SParameter,
             A::Envelope,
             A::Fourier,

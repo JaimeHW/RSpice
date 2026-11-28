@@ -749,7 +749,7 @@ pub(super) fn nondefault_op_config() -> rspice_simulation_contract::config::OpCo
     use rspice_simulation_contract::config::*;
 
     OpConfig {
-        temperature_mode: OpTemperatureMode::Explicit,
+        temperature_mode: OpTemperatureMode::Fixed,
         temperature_celsius: 85.0,
         initial_guess: OpInitialGuess::PreviousConverged,
         node_initialization: OpNodeInitialization::IgnoreIcAndNodeset,
@@ -950,7 +950,7 @@ fn a_wire_request_written_before_the_noise_floor_field_restores_without_one() {
         stop_time: 1.0e-6,
         step_time: 1.0e-9,
         start_time: 0.0,
-        max_timestep: 1.0e-9,
+        max_timestep: Some(1.0e-9),
         seed: Some(97),
         noise_fmax: 5.0e8,
         noise_fmin,

@@ -310,10 +310,6 @@ pub fn prepare_headless_run(
     )?;
     let tasks =
         super::task_preparation::attach_saved_output_contracts(tasks, &input.saved_outputs)?;
-    super::preparation::reject_deferred_corner_model_sources(
-        tasks.iter().map(PreparedTask::queued_analysis),
-        &expanded,
-    )?;
     crate::preparation::validate_prepared_periodic_sources(
         tasks
             .iter()

@@ -370,12 +370,12 @@ fn the_plan_ceiling_and_an_analysis_step_ceiling_bound_the_step_separately() {
     let mut record = crate::simulation::plan::AnalysisNumericOverride::default();
     record
         .set_for_instance(
-            crate::simulation::plan::AnalysisKind::Soa,
+            crate::simulation::plan::AnalysisKind::Pss,
             crate::simulation::plan::SolverOwnership::NONE,
             crate::simulation::plan::NumericOverrideOption::MaximumTimestep,
             "700p",
         )
-        .expect("SOA runs a stress transient");
+        .expect("a PSS shoots its orbit with a transient integration");
 
     let deck = format!(
         "two ceilings\nV1 1 0 1\nR1 1 0 1k\n{}\n{}\n.op\n.end\n",
@@ -451,8 +451,9 @@ fn an_authored_option_wins_over_the_plan_block_that_states_the_same_key() {
         ..SimulationOptions::default()
     };
 
-    // SOA runs its own stress transient and uses the shared numeric controls.
-    let kind = AnalysisKind::Soa;
+    // A PSS shoots its orbit with a transient integration of its own and
+    // reads the shared numeric controls.
+    let kind = AnalysisKind::Pss;
     let mut record = AnalysisNumericOverride::default();
     for option in NumericOverrideOption::applicable_to_instance(
         kind,

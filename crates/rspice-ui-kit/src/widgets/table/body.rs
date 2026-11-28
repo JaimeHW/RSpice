@@ -17,7 +17,7 @@ use crate::widgets::tree::{TREE_INDENT, TWIST_ROOM, paint_twist};
 use super::geometry::Columns;
 use super::{
     Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, RowDrag,
-    TABLE_EDGE_INSET, Tone, Twist, View, Words, paint_words,
+    TABLE_EDGE_INSET, Tone, Twist, View, Words, paint_runs, paint_words,
 };
 
 /// Side of the fold mark in front of a group's label.
@@ -34,6 +34,28 @@ const UNSAVED_GAP: f32 = 5.0;
 const UNSAVED_ROOM: f32 = UNSAVED_GAP + 2.0 * UNSAVED_RADIUS;
 /// The least gap between a cell's words and the state at its right end.
 const STATE_GAP: f32 = 12.0;
+/// The air a hung row's line keeps from the leads it joins.
+const HANG_AIR: f32 = 3.0;
+
+/// The line a hung row is joined to the row above by: down from under the
+/// lead of the row above, at `from`, to this row's middle, and on to its foot
+/// while more rows hang below, then in to this row's lead at `to`. The row
+/// above is as tall as this one, so its lead's middle is a row up.
+fn paint_hang(ui: &Ui, (rect, clip): (Rect, Rect), (from, to): (f32, f32), more: bool) {
+    let t = Tokens::get(ui.ctx());
+    let stroke = egui::Stroke::new(1.0, t.color.border_strong);
+    let x = (from + LEAD_ICON_SIDE * 0.5).round() + 0.5;
+    let middle = rect.center().y.round() + 0.5;
+    let top = rect.center().y - rect.height() + LEAD_ICON_SIDE * 0.5 + HANG_AIR;
+    let bottom = if more { rect.bottom() } else { middle };
+    // The line reaches up into the row above, still inside the body.
+    let reach = clip
+        .with_min_y(clip.min.y - rect.height())
+        .intersect(ui.clip_rect());
+    let painter = ui.painter().with_clip_rect(reach);
+    painter.vline(x, top..=bottom, stroke);
+    painter.hline(x..=to - HANG_AIR, middle, stroke);
+}
 
 /// The width `cell` shows whole in between two columns, as its row lays it
 /// out: its icon, its words behind any problem mark, its suffix, its state
@@ -60,9 +82,12 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
         }
     };
     let mut words = width(cell.text.clone())
-        + mark(matches!(cell.ink, Ink::Problem(_)))
+        + mark(matches!(cell.ink, Ink::Problem(_) | Ink::Outcome(_)))
         + super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot);
     if cell.icon.is_some() {
+        words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+    }
+    if cell.glyph.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
     }
     if cell.check.is_some() {
@@ -117,9 +142,9 @@ pub(super) struct RowResponse {
     /// The reader clicked the row's twist: whether the row should now be
     /// open.
     pub(super) twist: Option<bool>,
-    /// The reader clicked the row's check box: whether it should now be
-    /// ticked.
-    pub(super) check: Option<bool>,
+    /// The reader clicked a check box in the row: its column, in the shown
+    /// order, and whether it should now be ticked.
+    pub(super) check: Option<(usize, bool)>,
     /// A press held still on the row past the longest click, under a coarse
     /// pointer: when it began and where.
     pub(super) held: Option<(f64, Pos2)>,
@@ -204,6 +229,7 @@ impl DataTable<'_> {
                 .map(|(column, cell)| {
                     let mut words = match cell.ink {
                         Ink::Problem(problem) => problem.announce(&cell.text),
+                        Ink::Outcome(outcome) => outcome.announce(&cell.text),
                         _ => cell.text.clone(),
                     };
                     if let Some(suffix) = &cell.suffix {
@@ -360,7 +386,7 @@ impl DataTable<'_> {
                 &format!("table.cell.{}", self.page_column(column_index)),
                 cell_rect,
             );
-            if column_index > 0 && !self.plain_rows {
+            if column_index > 0 && !self.plain_rows && !self.standard {
                 ui.painter().with_clip_rect(clip).vline(
                     cell_rect.left(),
                     cell_rect.y_range(),
@@ -383,7 +409,7 @@ impl DataTable<'_> {
                 );
                 span.max = (span.max - LEAD_ICON_SIDE - LEAD_ICON_GAP).max(span.min);
             }
-            let size = if self.plain_rows {
+            let size = if self.plain_rows || self.standard {
                 tokens::FS_1
             } else {
                 tokens::FS_0
@@ -421,16 +447,23 @@ impl DataTable<'_> {
                         font: font.clone(),
                         align: Align::Left,
                         color: t.color.text_dim,
-                        problem: *problem,
+                        problem: problem.map(super::Mark::Problem),
                         slot: 0.0,
                     },
                 )
                 .is_some_and(|painted| painted.elided);
                 span.max = (span.max - width - STATE_GAP).max(span.min);
             }
-            let (twist, check) = self.lead_in(ui, index, cell, cell_rect, clip, &mut span);
+            let (twist, check) = self.lead_in(
+                ui,
+                (index, column_index),
+                (cell, column.align),
+                cell_rect,
+                clip,
+                &mut span,
+            );
             answered.twist = answered.twist.or(twist);
-            answered.check = answered.check.or(check);
+            answered.check = answered.check.or(check.map(|on| (column_index, on)));
             // The cell after what stands before its words: where a click
             // opens it, and where its field goes.
             let after_lead = cell_rect.with_min_x(cell_rect.min.x + span.min - words_start);
@@ -490,22 +523,36 @@ impl DataTable<'_> {
                 Ink::Faint => (t.color.text_faint, None),
                 Ink::Toned(Tone::Caution) => (t.color.warn, None),
                 Ink::Toned(Tone::Error) => (t.color.err, None),
-                Ink::Problem(problem) => (t.color.text_dim, Some(problem)),
+                Ink::Problem(problem) => (t.color.text_dim, Some(super::Mark::Problem(problem))),
+                Ink::Outcome(outcome) => (
+                    match outcome {
+                        crate::widgets::Outcome::Passed => t.color.text,
+                        crate::widgets::Outcome::Failed => t.color.text_dim,
+                        crate::widgets::Outcome::NotRun => t.color.text_faint,
+                    },
+                    Some(super::Mark::Outcome(outcome)),
+                ),
             };
-            let painted = paint_words(
-                ui,
-                cell_rect,
-                clip,
-                span,
-                Words {
-                    text: &cell.text,
-                    font: font.clone(),
-                    align: column.align,
-                    color,
-                    problem,
-                    slot: super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot),
-                },
-            );
+            // A dimmed row's words are faint throughout: what it names is
+            // switched off.
+            let (color, muted) = if cell.dimmed {
+                (t.color.text_faint, t.color.text_faint)
+            } else {
+                (color, t.color.text_dim)
+            };
+            let words = Words {
+                text: &cell.text,
+                font: font.clone(),
+                align: column.align,
+                color,
+                problem,
+                slot: super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot),
+            };
+            let painted = if cell.runs.is_empty() {
+                paint_words(ui, cell_rect, clip, span, words)
+            } else {
+                paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
+            };
             // A suffix follows whole words in what they leave of the span;
             // behind words cut short it is not shown, and the tip has it.
             let mut last = painted;
@@ -647,16 +694,30 @@ impl DataTable<'_> {
     /// a check box and an icon, and move `span` past them. Returns, when the
     /// reader clicked the twist, whether the row should now be open, and,
     /// when they clicked the check box, whether it should now be ticked.
+    ///
+    /// Every cell's box is a target of its own, so a row with a box in
+    /// several columns reports which one was pressed. A box with no words
+    /// beside it is the whole cell's target, and stands on its column's
+    /// edge: the left of a column of words, the right of one of numbers.
     fn lead_in(
         &self,
         ui: &Ui,
-        index: usize,
-        cell: &Cell,
+        (index, column): (usize, usize),
+        (cell, align): (&Cell, Align),
         rect: Rect,
         clip: Rect,
         span: &mut egui::Rangef,
     ) -> (Option<bool>, Option<bool>) {
         let t = Tokens::get(ui.ctx());
+        if let Some(more) = cell.hang {
+            let level = |indent: u8| span.min + f32::from(indent) * TREE_INDENT;
+            paint_hang(
+                ui,
+                (rect, clip),
+                (level(cell.indent.saturating_sub(1)), level(cell.indent)),
+                more,
+            );
+        }
         span.min += f32::from(cell.indent) * TREE_INDENT;
         let mut toggled = None;
         if cell.twist != Twist::None {
@@ -702,55 +763,87 @@ impl DataTable<'_> {
         }
         let mut checked = None;
         if let Some(on) = cell.check {
+            let alone = cell.text.is_empty() && cell.icon.is_none() && cell.glyph.is_none();
+            let left = if alone && align == Align::Right {
+                (span.max - LEAD_ICON_SIDE).max(span.min)
+            } else {
+                span.min
+            };
             // The box stands where a leading icon would, and the box and the
-            // air to the words are its target.
-            let target = Rect::from_x_y_ranges(
-                span.min..=span.min + LEAD_ICON_SIDE + LEAD_ICON_GAP,
-                rect.y_range(),
-            )
+            // air to the words are its target; a box alone takes its cell.
+            let target = if alone {
+                rect
+            } else {
+                Rect::from_x_y_ranges(
+                    span.min..=span.min + LEAD_ICON_SIDE + LEAD_ICON_GAP,
+                    rect.y_range(),
+                )
+            }
             .intersect(clip);
             let check = ui.interact(
                 target,
-                ui.id().with((self.id, "check", index)),
+                ui.id().with((self.id, "check", index, column)),
                 Sense::CLICK,
             );
+            let name = if alone {
+                self.columns
+                    .get(column)
+                    .map_or_else(String::new, |column| column.head.clone())
+            } else {
+                cell.text.clone()
+            };
             check.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    ui.is_enabled(),
-                    on,
-                    cell.text.clone(),
-                )
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, &name)
             });
             #[cfg(any(test, feature = "test-support"))]
-            crate::probe::probe(ui, &format!("table.check.{index}"), target);
-            crate::widgets::command_form::paint_check_box(
+            crate::probe::probe(
+                ui,
+                &format!("table.check.{index}.{}", self.page_column(column)),
+                target,
+            );
+            crate::widgets::paint_check_box(
                 &ui.painter().with_clip_rect(clip),
-                &t,
                 Rect::from_center_size(
-                    pos2(span.min + LEAD_ICON_SIDE * 0.5, rect.center().y),
+                    pos2(left + LEAD_ICON_SIDE * 0.5, rect.center().y),
                     egui::Vec2::splat(LEAD_ICON_SIDE),
                 ),
-                on,
-                if check.hovered() {
-                    t.color.border_strong
-                } else {
-                    t.color.border
-                },
+                crate::widgets::CheckState::from(on),
+                true,
+                check.hovered(),
             );
+            if theme::focus_is_visible(ui.ctx(), &check) {
+                theme::paint_focus_ring(ui, &check, target);
+            }
             if check.clicked() {
                 checked = Some(!on);
             }
             span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
         }
+        // A dimmed row's lead is as faint as its words.
+        let lead_ink = if cell.dimmed {
+            t.color.text_faint
+        } else {
+            t.color.text_dim
+        };
+        let lead_rect = |left: f32| {
+            Rect::from_center_size(
+                pos2(left + LEAD_ICON_SIDE * 0.5, rect.center().y),
+                egui::Vec2::splat(LEAD_ICON_SIDE),
+            )
+        };
         if let Some(icon) = cell.icon {
             icon.paint(
                 &ui.painter().with_clip_rect(clip),
-                Rect::from_center_size(
-                    pos2(span.min + LEAD_ICON_SIDE * 0.5, rect.center().y),
-                    egui::Vec2::splat(LEAD_ICON_SIDE),
-                ),
-                t.color.text_dim,
+                lead_rect(span.min),
+                lead_ink,
+            );
+            span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+        }
+        if let Some(glyph) = cell.glyph {
+            glyph.paint(
+                &ui.painter().with_clip_rect(clip),
+                lead_rect(span.min),
+                lead_ink,
             );
             span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
         }
@@ -860,6 +953,10 @@ impl DataTable<'_> {
                     Align::Left => egui::Align::LEFT,
                     Align::Right => egui::Align::RIGHT,
                 })
+                // The field fills its cell, so on a row taller than a line
+                // the text sits on the cell's middle, where the row's own
+                // words sit, rather than at the field's top.
+                .vertical_align(egui::Align::Center)
                 // One point under the cell's padding, which the field's own
                 // inset takes up.
                 .margin(egui::Margin::symmetric(7, 2))

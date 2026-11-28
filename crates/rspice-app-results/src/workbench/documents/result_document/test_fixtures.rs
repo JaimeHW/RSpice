@@ -17,65 +17,6 @@ use crate::state::{
 };
 use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
 
-pub fn soa_analysis() -> AnalysisResult {
-    use crate::state::{
-        AnalysisResultFamilyMetadata, SoaEvaluationEvidence, SoaParameterEvidence,
-        SoaRuleVerdictEvidence, SoaViolationEvidence, SoaViolationSeverityEvidence,
-    };
-    let time = vec![0.0, 1.0e-9];
-    AnalysisResult::new(1, AnalysisType::Soa, "SOA")
-        .with_family_metadata(AnalysisResultFamilyMetadata::Soa { time: time.clone() })
-        .with_waveforms(vec![
-            RetainedTrace::new(
-                "SOA_VIOLATION_COUNT",
-                time.clone(),
-                vec![0.0, 0.0],
-                "#ffbd2e",
-            ),
-            // The stress history the producer now retains, named exactly as
-            // the sheet addresses it.
-            RetainedTrace::new(
-                crate::results::safety::soa_stress_waveform_name(
-                    "M1",
-                    crate::results::safety::SoAParameter::Vds,
-                ),
-                time,
-                vec![2.0, 3.0],
-                "#00aaff",
-            ),
-        ])
-        .with_result_payload(AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations: vec![SoaEvaluationEvidence {
-                duration: None,
-                thresholds: Default::default(),
-                envelope: None,
-                derating: None,
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                worst_actual_value: 3.0,
-                worst_time_s: 1.0e-9,
-                sample_count: 2,
-                unit: "V".to_owned(),
-                description: "Maximum drain-source voltage".to_owned(),
-                // 3.0 V against a 3.3 V limit is inside the warning band,
-                // which the payload validator derives rather than trusts.
-                verdict: SoaRuleVerdictEvidence::Warning,
-            }],
-            // A non-passing rule must carry the exact event at its worst
-            // point; the validator refuses a verdict with nothing behind it.
-            violations: vec![SoaViolationEvidence {
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                actual_value: 3.0,
-                time_s: 1.0e-9,
-                severity: SoaViolationSeverityEvidence::Warning,
-            }],
-        })
-}
-
 pub fn optimization_analysis() -> AnalysisResult {
     use crate::state::AnalysisResultFamilyMetadata;
     AnalysisResult::new(1, AnalysisType::Optimization, "Optimization")

@@ -414,7 +414,6 @@ fn in_analysis_members<W: AsRef<RetainedWaveform>>(
             )
         }
         AnalysisResultFamilyMetadata::Optimization { .. }
-        | AnalysisResultFamilyMetadata::Soa { .. }
         | AnalysisResultFamilyMetadata::PeriodicNoise { .. }
         | AnalysisResultFamilyMetadata::SParameter { .. } => None,
     }

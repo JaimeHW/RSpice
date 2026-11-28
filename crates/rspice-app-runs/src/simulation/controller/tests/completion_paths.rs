@@ -42,8 +42,23 @@ fn touchstone_auto_export_uses_export_workflow_io() {
     let mut changed = rspice_simulation_contract::sp_config::SpConfig::default();
     changed.touchstone_export = false;
     changed.touchstone_version = 1;
-    state.model.sim_setup.sp =
-        rspice_simulation_contract::sp_draft::SpDialogState::from_config(&changed);
+    {
+        let plan = state
+            .model
+            .sim_setup
+            .analysis_plan
+            .as_mut()
+            .expect("the test host holds a plan");
+        let (sp, _) = plan
+            .insert(crate::simulation::plan::AnalysisKind::SParameter)
+            .expect("the plan takes an S-parameter analysis");
+        plan.edit(sp, |draft| {
+            *draft = crate::simulation::plan::AnalysisDraft::SParameter(
+                rspice_simulation_contract::sp_draft::SpDialogState::from_config(&changed),
+            );
+        })
+        .expect("the S-parameter analysis takes its edit");
+    }
 
     let export_io = MockExportWorkflowIo::default();
     let prepared = controller
@@ -406,47 +421,6 @@ fn advanced_result_conversion_retains_exact_family_metadata() {
             converged: true,
         })
     );
-
-    let soa = controller.convert_to_analysis_result_with_metadata_owned(
-        crate::simulation::SimulationResult::Soa {
-            source_history: None,
-            convergence: None,
-            time: vec![0.0, 1.0e-9],
-            waveforms: empty_waveforms(),
-            violations: Vec::new(),
-            evaluations: vec![crate::results::safety::SoAEvaluation {
-                duration: None,
-                thresholds: Default::default(),
-                envelope: None,
-                derating: None,
-                device_id: "M1".to_owned(),
-                parameter: crate::results::safety::SoAParameter::Vgs,
-                limit_value: 1.8,
-                worst_actual_value: 1.0,
-                worst_time: 1.0e-9,
-                sample_count: 2,
-                unit: "V".to_owned(),
-                description: "Maximum gate-source voltage".to_owned(),
-                verdict: crate::results::safety::SoARuleVerdict::Pass,
-            }],
-        },
-        AnalysisType::Soa,
-        "SOA",
-    );
-    assert_eq!(
-        soa.family_metadata,
-        Some(AnalysisResultFamilyMetadata::Soa {
-            time: vec![0.0, 1.0e-9],
-        })
-    );
-    assert!(matches!(
-        soa.result_payload,
-        Some(AnalysisResultPayload::Soa {
-            source_history: None,
-            ref evaluations,
-            ref violations,
-        }) if evaluations.len() == 1 && violations.is_empty()
-    ));
 }
 
 #[test]
@@ -640,63 +614,26 @@ fn dc_mismatch_evidence() -> crate::state::DcMismatchEvidence {
 }
 
 #[test]
-fn incomplete_soa_results_fail_closed_without_retained_payloads() {
-    let controller = SimulationController::new();
-    let soa = controller.convert_to_analysis_result_with_metadata_owned(
-        crate::simulation::SimulationResult::Soa {
-            source_history: None,
-            convergence: None,
-            time: vec![0.0, 1.0],
-            waveforms: std::collections::HashMap::new(),
-            violations: Vec::new(),
-            evaluations: Vec::new(),
-        },
-        AnalysisType::Soa,
-        "SOA",
-    );
-    assert!(!soa.success);
-    assert!(soa.result_payload.is_none());
-    assert!(
-        soa.error_message
-            .as_deref()
-            .is_some_and(|message| message.contains("no evaluated rules"))
-    );
-}
-
-#[test]
 fn sensitivity_spec_projects_frequency_only_in_ac_mode() {
-    let mut state = RunTestHost::default();
-    state.model.sim_setup.sens =
-        rspice_simulation_contract::sens_draft::SensDialogState::from_config(
-            &rspice_simulation_contract::sens_draft::SensConfig::default(),
-        );
-    state.model.sim_setup.sens.ac_freq = "invalid".to_owned();
+    let mut sens = rspice_simulation_contract::sens_draft::SensDialogState::from_config(
+        &rspice_simulation_contract::sens_draft::SensConfig::default(),
+    );
+    sens.ac_freq = "invalid".to_owned();
     assert!(matches!(
-        rspice_simulation::analysis_preparation::build_sensitivity_spec(
-            &state.model.sim_setup.sens
-        )
-        .unwrap(),
+        rspice_simulation::analysis_preparation::build_sensitivity_spec(&sens).unwrap(),
         crate::simulation::multi_run::AnalysisSpec::Sensitivity {
             ac_mode: false,
             frequency: None,
             ..
         }
     ));
-    state.model.sim_setup.sens.sens_type_idx = 1;
-    assert!(
-        rspice_simulation::analysis_preparation::build_sensitivity_spec(
-            &state.model.sim_setup.sens
-        )
-        .is_err()
-    );
+    sens.sens_type_idx = 1;
+    assert!(rspice_simulation::analysis_preparation::build_sensitivity_spec(&sens).is_err());
     for (text, expected) in [("2k", 2_000.0), ("3Meg", 3_000_000.0)] {
-        state.model.sim_setup.sens.ac_freq = text.to_owned();
+        sens.ac_freq = text.to_owned();
         let crate::simulation::multi_run::AnalysisSpec::Sensitivity {
             ac_mode, frequency, ..
-        } = rspice_simulation::analysis_preparation::build_sensitivity_spec(
-            &state.model.sim_setup.sens,
-        )
-        .unwrap()
+        } = rspice_simulation::analysis_preparation::build_sensitivity_spec(&sens).unwrap()
         else {
             panic!("sensitivity spec")
         };
@@ -1753,105 +1690,6 @@ fn ui_progress_fraction_uses_runner_fraction_or_running_floor() {
         SimulationController::ui_progress_fraction(Some(1.2), true),
         1.0
     );
-}
-
-/// A corner declaration keeps a task so the run's receipt has an entry for it,
-/// but its turn must not reach the runner: the points are the solve. If it were
-/// dispatched, the declared space would be solved a second time.
-#[test]
-fn a_corner_declarations_turn_assembles_its_family_without_reaching_the_runner() {
-    use crate::simulation::plan::AnalysisDraft;
-
-    let mut state = super::super::test_execution::pvt::divider();
-    let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
-    let (corner, _) = plan.insert(AnalysisKind::Corner).unwrap();
-    plan.edit(corner, |draft| {
-        let AnalysisDraft::Corner(draft) = draft else {
-            unreachable!()
-        };
-        draft.base_analysis_idx = 3;
-    })
-    .unwrap();
-    state.sync_active_schematic_to_workspace();
-    assert!(!state.run_active_design_checks().unwrap().has_errors());
-    let mut preparer = SimulationController::new();
-    preparer
-        .preflight_run_set(&state)
-        .expect("prepare the generated corner plan");
-    let dispatch = preparer
-        .consume_snapshot_for_dispatch(&state)
-        .expect("authorize the unchanged corner plan");
-    let receipt = dispatch
-        .prepared_run_receipt(AnalysisResultSourceDomain::SimulationPlan)
-        .unwrap();
-
-    let mut controller = SimulationController::new();
-    for task in dispatch.tasks() {
-        controller.point_families.register(task);
-    }
-    let mut tasks = dispatch.into_tasks();
-    assert_eq!(tasks.len(), 2, "the reference point and the assembly");
-
-    // The reference point did not converge. The declaration must retain that
-    // failure in its own position
-    // rather than being dispatched to find out.
-    let run = state.model.simulation.start_run();
-    run.restore_provenance(SimulationRunProvenance::Prepared(Box::new(receipt)))
-        .unwrap();
-    let run_sequence = run.id;
-    let point = tasks.pop_front().expect("a declared point");
-    let provenance = AnalysisResultProvenance::new_with_authored_source_domain(
-        AnalysisResultSourceDomain::SimulationPlan,
-        point.instance_id(),
-        point.authored_instance_id(),
-        point.source_revision(),
-        point.snapshot_digest(),
-        point.dependencies().to_vec(),
-    )
-    .expect("point provenance")
-    .with_pvt_point(point.pvt_point().cloned());
-    state
-        .model
-        .simulation
-        .retained
-        .run_by_sequence_mut(run_sequence)
-        .expect("active run")
-        .add_analysis(
-            AnalysisResult::failed(1, AnalysisType::DcOp, point.label(), "solver failed")
-                .with_provenance(provenance),
-        );
-
-    let declaration = tasks.front().expect("the assembly is last").instance_id();
-
-    controller.current_run_id = Some(run_sequence);
-    controller.current_analysis_idx = 1;
-    controller.total_analyses = 2;
-    controller.pending_analyses = tasks;
-    controller.start_next_analysis(&mut state);
-
-    assert!(
-        !controller.is_running(),
-        "the assembly must never be handed to the runner"
-    );
-    assert_eq!(
-        controller.total_analyses, 0,
-        "the batch finished in the same call, so nothing is awaiting an engine"
-    );
-    let run = state
-        .model
-        .simulation
-        .retained
-        .run_by_sequence(run_sequence)
-        .expect("completed run remains");
-    assert_eq!(run.analyses.len(), 2);
-    let family = run
-        .find_analysis_by_source_instance(declaration)
-        .expect("the declaration retained a result in its own position");
-    assert_eq!(family.analysis_type, AnalysisType::Corner);
-    assert!(!family.success, "no corner converged, so the family failed");
-    assert_eq!(run.analyses[1].id, family.id, "and it is retained last");
-    run.validate_provenance()
-        .expect("the failed point and family answer their own tasks");
 }
 
 #[test]

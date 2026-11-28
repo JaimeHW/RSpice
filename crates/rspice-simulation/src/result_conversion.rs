@@ -12,10 +12,6 @@ use rspice_results::floquet::PstbFloquetModeEvidence;
 use rspice_results::operating_point::DcOpResult;
 use rspice_results::operating_point::OperatingPointValue;
 use rspice_results::simulation_values::ComplexResultValue;
-use rspice_results::soa_evidence::SoaEvaluationEvidence;
-use rspice_results::soa_evidence::SoaRuleVerdictEvidence;
-use rspice_results::soa_evidence::SoaViolationEvidence;
-use rspice_results::soa_evidence::SoaViolationSeverityEvidence;
 use rspice_results::transfer_function::TransferFunctionAccuracyEvidence;
 use rspice_results::transfer_function::TransferFunctionNormalizationEvidence;
 use rspice_results::transfer_function::TransferFunctionQuantityEvidence;
@@ -37,7 +33,7 @@ use floquet::{
 use operating_point::operating_point_payload;
 pub use periodic_noise::retain_periodic_noise_metadata;
 pub use recorded_fft::incomplete_history_notice;
-use soa::retain_soa_parameter;
+pub(crate) use soa::soa_evaluation_evidence;
 
 /// Retain one completed engine result without selecting or mutating an app document.
 pub fn convert(
@@ -743,117 +739,6 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                         best_constraints,
                         converged,
                     })
-            }
-
-            SimulationResult::Soa {
-                source_history,
-                time,
-                waveforms,
-                violations,
-                evaluations,
-                convergence: _,
-            } => {
-                let retained_time = source_history
-                    .as_ref()
-                    .map_or_else(|| time.clone(), |source| source.time.clone());
-                let retained_waveforms =
-                    self.build_waveforms_with_shared_x_owned(time.into(), waveforms);
-                let mut violations = violations
-                    .into_iter()
-                    .map(|violation| SoaViolationEvidence {
-                        device_id: violation.device_id,
-                        parameter: retain_soa_parameter(violation.parameter),
-                        limit_value: violation.limit_value,
-                        actual_value: violation.actual_value,
-                        time_s: violation.time,
-                        severity: match violation.severity {
-                            rspice_results::safety::ViolationSeverity::Warning => {
-                                SoaViolationSeverityEvidence::Warning
-                            }
-                            rspice_results::safety::ViolationSeverity::Violation => {
-                                SoaViolationSeverityEvidence::Violation
-                            }
-                            rspice_results::safety::ViolationSeverity::Critical => {
-                                SoaViolationSeverityEvidence::Critical
-                            }
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                violations.sort_by(|left, right| {
-                    left.device_id
-                        .cmp(&right.device_id)
-                        .then_with(|| left.time_s.total_cmp(&right.time_s))
-                        .then_with(|| left.parameter.cmp(&right.parameter))
-                        .then_with(|| left.severity.cmp(&right.severity))
-                        .then_with(|| left.limit_value.total_cmp(&right.limit_value))
-                        .then_with(|| left.actual_value.total_cmp(&right.actual_value))
-                });
-                let mut evaluations = evaluations
-                    .into_iter()
-                    .map(|evaluation| SoaEvaluationEvidence {
-                        duration: evaluation.duration,
-                        thresholds: evaluation.thresholds,
-                        envelope: evaluation.envelope,
-                        derating: evaluation.derating,
-                        device_id: evaluation.device_id,
-                        parameter: retain_soa_parameter(evaluation.parameter),
-                        limit_value: evaluation.limit_value,
-                        worst_actual_value: evaluation.worst_actual_value,
-                        worst_time_s: evaluation.worst_time,
-                        sample_count: evaluation.sample_count,
-                        unit: evaluation.unit,
-                        description: evaluation.description,
-                        verdict: match evaluation.verdict {
-                            rspice_results::safety::SoARuleVerdict::Pass => {
-                                SoaRuleVerdictEvidence::Pass
-                            }
-                            rspice_results::safety::SoARuleVerdict::Warning => {
-                                SoaRuleVerdictEvidence::Warning
-                            }
-                            rspice_results::safety::SoARuleVerdict::Violation => {
-                                SoaRuleVerdictEvidence::Violation
-                            }
-                            rspice_results::safety::SoARuleVerdict::Critical => {
-                                SoaRuleVerdictEvidence::Critical
-                            }
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                evaluations.sort_by(|left, right| {
-                    left.device_id
-                        .cmp(&right.device_id)
-                        .then_with(|| left.parameter.cmp(&right.parameter))
-                });
-                let payload = AnalysisResultPayload::Soa {
-                    source_history,
-                    evaluations,
-                    violations,
-                };
-                if let Err(error) = payload.validate_for(analysis_type) {
-                    return AnalysisResult::failed(
-                        1,
-                        analysis_type,
-                        label.to_string(),
-                        format!("Invalid retained SOA payload: {error}"),
-                        (self.now)(),
-                    );
-                }
-                let result = AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
-                    .with_waveforms(retained_waveforms)
-                    .with_family_metadata(AnalysisResultFamilyMetadata::Soa {
-                        time: retained_time,
-                    })
-                    .with_result_payload(payload);
-                match result.validate_retained_evidence() {
-                    Ok(()) => result,
-                    Err(error) => AnalysisResult::failed(
-                        1,
-                        analysis_type,
-                        label.to_string(),
-                        format!("Invalid retained SOA payload: {error}"),
-                        (self.now)(),
-                    ),
-                }
             }
 
             SimulationResult::Fft { spectrum, .. } => recorded_fft::analysis_result(

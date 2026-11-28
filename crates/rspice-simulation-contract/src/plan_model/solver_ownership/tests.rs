@@ -17,8 +17,6 @@ fn select(plan: &mut SimulationPlan, id: AnalysisInstanceId, base: AnalysisInsta
     plan.edit(id, |draft| match draft {
         AnalysisDraft::MonteCarlo(state) => state.base_analysis = Some(base),
         AnalysisDraft::Optimization(state) => state.base_analysis = Some(base),
-        AnalysisDraft::Temperature(state) => state.base_analysis = Some(base),
-        AnalysisDraft::Corner(state) => state.base_analysis = Some(base),
         _ => unreachable!(),
     })
     .unwrap();
@@ -109,12 +107,7 @@ fn multirate_envelope_owns_numerics_and_keeps_reporting_and_dc_guess_options() {
 #[test]
 fn configured_study_defaults_follow_base_ownership_and_restore_without_history_edits() {
     assert!(O::all().count() <= 64);
-    for kind in [
-        AnalysisKind::MonteCarlo,
-        AnalysisKind::Optimization,
-        AnalysisKind::Temperature,
-        AnalysisKind::Corner,
-    ] {
+    for kind in [AnalysisKind::MonteCarlo, AnalysisKind::Optimization] {
         let mut plan = SimulationPlan::empty();
         let ac = plan.insert(AnalysisKind::Ac).unwrap().0;
         let tran = plan.insert(AnalysisKind::Transient).unwrap().0;

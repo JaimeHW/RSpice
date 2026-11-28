@@ -70,6 +70,7 @@ impl SimulationSetupDocument {
                 design_configuration: self.design_configuration,
                 save_policy: self.save_policy,
                 options: self.options.clone(),
+                soa_checks: self.soa_checks.clone(),
             });
         }
         let stored = self
@@ -111,6 +112,7 @@ impl SimulationSetupDocument {
         candidate.design_configuration = DesignConfiguration::UsedForRuns;
         candidate.save_policy = crate::output_policy::SimulationSavePolicy::default();
         candidate.options = SimulationOptions::default();
+        candidate.soa_checks = None;
         candidate.validate_plan_catalog()?;
         *self = candidate;
         Ok(id)
@@ -234,6 +236,7 @@ impl SimulationSetupDocument {
         candidate.design_configuration = document.design_configuration;
         candidate.save_policy = document.save_policy;
         candidate.options = document.options;
+        candidate.soa_checks = document.soa_checks;
         candidate.validate_plan_catalog()?;
         *self = candidate;
         Ok(SimulationPlanCloneOutcome {
@@ -329,6 +332,8 @@ impl SimulationSetupDocument {
         candidate.design_configuration = self.design_configuration;
         candidate.save_policy = cloned_save_policy;
         candidate.options = cloned_options;
+        // A clone checks its design against the same limits.
+        candidate.soa_checks = self.soa_checks.clone();
         candidate.validate_plan_catalog()?;
         *self = candidate;
         Ok(SimulationPlanCloneOutcome {
@@ -387,6 +392,7 @@ impl SimulationSetupDocument {
         candidate.design_configuration = target.design_configuration;
         candidate.save_policy = target.save_policy;
         candidate.options = target.options;
+        candidate.soa_checks = target.soa_checks;
         candidate.validate_plan_catalog()?;
         *self = candidate;
         Ok(())
@@ -513,6 +519,7 @@ fn take_active_plan_for_storage(
         design_configuration: setup.design_configuration,
         save_policy: setup.save_policy,
         options: setup.options.clone(),
+        soa_checks: setup.soa_checks.clone(),
     };
     Ok(StoredSimulationPlan::from_document(
         document,

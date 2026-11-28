@@ -281,9 +281,7 @@ fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunTyp
                 | AnalysisRunType::Noise
                 | AnalysisRunType::MonteCarlo
                 | AnalysisRunType::Parametric
-                | AnalysisRunType::Corner
                 | AnalysisRunType::Optimization
-                | AnalysisRunType::Soa
                 | AnalysisRunType::SParameter
                 | AnalysisRunType::Pac
                 | AnalysisRunType::Pnoise
@@ -419,7 +417,7 @@ fn output_contract_digest(
     });
     // Historical contracts retain their exact digest. The new domain binds
     // rectangular evaluation without reinterpreting an old receipt.
-    let domain = if output.complex_policy_in_effect().is_legacy() {
+    let domain = if output.complex_policy_in_effect().reads_magnitudes() {
         "rspice.prepared-saved-output/v1"
     } else {
         "rspice.prepared-saved-output/rectangular-v2"

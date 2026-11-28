@@ -1,10 +1,74 @@
-//! The way out of a filter field.
+//! The one search and filter field, and the way out of it.
+//!
+//! A search or filter is the compact standard field wherever it stands: one
+//! control tall, as wide as its place gives it, a magnifier in its left inset
+//! that says what the field is for, and the mark that empties it once it
+//! holds a query. Never a full-width tall box.
 
-use egui::{Key, Modifiers, Response, Sense, Ui};
+use egui::{Id, Key, Modifiers, Rect, Response, Sense, TextEdit, Ui, Vec2, pos2};
 
+use super::{name_control, text_field};
 use crate::panels::WorkbenchIcon;
 use crate::theme;
 use crate::tokens::Tokens;
+
+/// From a search field's left edge to its text: the magnifier's room.
+const SEARCH_TEXT_LEFT: i8 = 29;
+/// The magnifier's centre from the field's left edge, and its side.
+const SEARCH_MARK_LEFT: f32 = 15.0;
+const SEARCH_MARK_SIDE: f32 = 16.0;
+/// The right inset of a search field with nothing to clear.
+const SEARCH_TEXT_RIGHT: i8 = 8;
+
+/// The search and filter field: `width` wide and one control tall, the
+/// magnifier in its left inset, `hint` in the faint tone while it is empty,
+/// and [`filter_field_clear`]'s mark once it holds a query. `name` is what
+/// assistive technology calls it.
+pub fn search_field(
+    ui: &mut Ui,
+    id: Id,
+    name: &str,
+    hint: &str,
+    width: f32,
+    query: &mut String,
+) -> Response {
+    let t = Tokens::get(ui.ctx());
+    // egui fades the body tone for a hint; the palette's tertiary text keeps
+    // its contrast on the field.
+    let restored = ui.visuals_mut().weak_text_color.replace(t.color.text_faint);
+    // The text gives way to the clear mark rather than running under it.
+    let right = if query.is_empty() {
+        SEARCH_TEXT_RIGHT
+    } else {
+        FILTER_CLEAR_INSET
+    };
+    let field = text_field(
+        ui,
+        TextEdit::singleline(query)
+            .id(id)
+            .hint_text(hint)
+            .font(theme::field_sans())
+            .margin(egui::Margin {
+                left: SEARCH_TEXT_LEFT,
+                right,
+                top: 2,
+                bottom: 2,
+            }),
+        width,
+    );
+    ui.visuals_mut().weak_text_color = restored;
+    name_control(ui, &field, name);
+    WorkbenchIcon::Search.paint(
+        ui.painter(),
+        Rect::from_center_size(
+            pos2(field.rect.left() + SEARCH_MARK_LEFT, field.rect.center().y),
+            Vec2::splat(SEARCH_MARK_SIDE),
+        ),
+        t.color.text_faint,
+    );
+    filter_field_clear(ui, &field, query);
+    field
+}
 
 /// The right inset a field keeps for [`filter_field_clear`], so its text ends
 /// before the control that empties it.

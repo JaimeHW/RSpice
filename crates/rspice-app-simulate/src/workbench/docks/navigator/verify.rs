@@ -152,7 +152,7 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
 /// leads with when it failed or its acceptance is blocked.
 fn run_outcome(run: &crate::state::SimulationRun) -> (String, Option<Problem>) {
     let (word, problem) = match run.lifecycle {
-        SimulationRunLifecycle::Completed | SimulationRunLifecycle::LegacyUnknown => {
+        SimulationRunLifecycle::Completed | SimulationRunLifecycle::Imported => {
             match run.specification_verdicts() {
                 None => ("completed", None),
                 Some(_) if run.specification_acceptance_is_blocked() => {

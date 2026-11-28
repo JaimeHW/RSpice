@@ -17,13 +17,12 @@ use super::{DatasetWalk, FrameSampleRead, WorkCounts};
 // already holds, and does not reach for the session aggregate on its own.
 use super::super::{
     ResultViewer, ResultsTestHost, bode, events, eye, fft, noise_contrib, nyquist, op_inspector,
-    optimization, sensitivity, soa, table, waves,
+    optimization, sensitivity, table, waves,
 };
 use crate::state::{
     AnalysisResult, AnalysisResultFamilyMetadata, AnalysisResultPayload, AnalysisType, DcOpResult,
     DigitalEventPointEvidence, DigitalEventTraceEvidence, OperatingPointValue, RetainedTrace,
-    SimulationRun, SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
-    SoaViolationEvidence, SoaViolationSeverityEvidence,
+    SimulationRun,
 };
 
 /// Retained samples per transient waveform.
@@ -64,10 +63,6 @@ const SPARAMETER_POINTS: usize = 20_000;
 const OP_NODES: usize = 20_000;
 /// Retained per-device rows on the operating point.
 const OP_DEVICES: usize = 20_000;
-/// Evaluated SOA rules, each with its own retained stress history.
-const SOA_RULES: usize = 400;
-/// Retained samples in each SOA stress history.
-const SOA_SAMPLES: usize = 2_500;
 /// Folded eye acquisitions.
 const EYE_TRACES: usize = 500;
 /// Samples per folded acquisition.
@@ -326,65 +321,6 @@ fn operating_point_analysis() -> AnalysisResult {
         .with_device_op(report)
 }
 
-fn soa_analysis() -> AnalysisResult {
-    let time: Vec<f64> = (0..SOA_SAMPLES)
-        .map(|index| index as f64 * 1.0e-12)
-        .collect();
-    let mut waveforms = Vec::with_capacity(SOA_RULES);
-    let mut evaluations = Vec::with_capacity(SOA_RULES);
-    let mut violations = Vec::with_capacity(SOA_RULES);
-    for rule in 0..SOA_RULES {
-        let device_id = format!("M{rule:04}");
-        // The worst sample is the last one, and every other sample sits below
-        // it, which is what the stress-history verifier checks for.
-        let y: Vec<f64> = (0..SOA_SAMPLES)
-            .map(|index| 3.0 * (index as f64 + 1.0) / SOA_SAMPLES as f64)
-            .collect();
-        let worst_actual_value = y[SOA_SAMPLES - 1];
-        let worst_time_s = time[SOA_SAMPLES - 1];
-        waveforms.push(RetainedTrace::new(
-            crate::results::safety::soa_stress_waveform_name(
-                &device_id,
-                crate::results::safety::SoAParameter::Vds,
-            ),
-            time.clone(),
-            y,
-            "#00aaff",
-        ));
-        evaluations.push(SoaEvaluationEvidence {
-            duration: None,
-            thresholds: Default::default(),
-            envelope: None,
-            derating: None,
-            device_id: device_id.clone(),
-            parameter: SoaParameterEvidence::DrainSourceVoltage,
-            limit_value: 3.3,
-            worst_actual_value,
-            worst_time_s,
-            sample_count: SOA_SAMPLES as u64,
-            unit: "V".to_owned(),
-            description: "Maximum drain-source voltage".to_owned(),
-            verdict: SoaRuleVerdictEvidence::Warning,
-        });
-        violations.push(SoaViolationEvidence {
-            device_id,
-            parameter: SoaParameterEvidence::DrainSourceVoltage,
-            limit_value: 3.3,
-            actual_value: worst_actual_value,
-            time_s: worst_time_s,
-            severity: SoaViolationSeverityEvidence::Warning,
-        });
-    }
-    AnalysisResult::new(3, AnalysisType::Soa, "SOA")
-        .with_family_metadata(AnalysisResultFamilyMetadata::Soa { time })
-        .with_waveforms(waveforms)
-        .with_result_payload(AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations,
-            violations,
-        })
-}
-
 fn sensitivity_analysis() -> AnalysisResult {
     AnalysisResult::new(4, AnalysisType::Sensitivity, "SENS").with_result_payload(
         AnalysisResultPayload::Sensitivity {
@@ -468,7 +404,6 @@ fn large_state() -> ResultsTestHost {
     let mut run = SimulationRun::new(1);
     run.add_analysis(transient_analysis());
     run.add_analysis(operating_point_analysis());
-    run.add_analysis(soa_analysis());
     run.add_analysis(sensitivity_analysis());
     run.add_analysis(optimization_analysis());
     run.add_analysis(distortion_analysis());
@@ -594,7 +529,6 @@ fn surfaces() -> Vec<(&'static str, ResultViewer)> {
     vec![
         ("OP inspector", ResultViewer::Op),
         ("Table", ResultViewer::Table),
-        ("SOA", ResultViewer::Soa),
         ("Waves", ResultViewer::Waves),
         ("Eye", ResultViewer::Eye),
         ("Sensitivity", ResultViewer::Contribution),
@@ -634,7 +568,6 @@ fn show_surface(viewer: ResultViewer, ui: &mut egui::Ui, state: &mut ResultsTest
     match viewer {
         ResultViewer::Op => op_inspector::show(ui, &mut state.results_parts()),
         ResultViewer::Table => table::show(ui, &mut state.results_parts()),
-        ResultViewer::Soa => soa::show(ui, &mut state.results_parts()),
         ResultViewer::Waves => waves::show(ui, &mut state.results_parts()),
         ResultViewer::Eye => eye::show(ui, &mut state.results_parts()),
         ResultViewer::Contribution => {
@@ -673,7 +606,6 @@ fn state_for(viewer: ResultViewer) -> ResultsTestHost {
     let mut state = large_state();
     match viewer {
         ResultViewer::Op => select_analysis(&mut state, AnalysisType::DcOp),
-        ResultViewer::Soa => select_analysis(&mut state, AnalysisType::Soa),
         ResultViewer::Contribution => select_analysis(&mut state, AnalysisType::Sensitivity),
         ResultViewer::Optimization => select_analysis(&mut state, AnalysisType::Optimization),
         ResultViewer::Bode => select_analysis(&mut state, AnalysisType::Ac),
@@ -816,13 +748,12 @@ fn the_table_maps_a_cursor_without_scanning_the_grid() {
 /// The retained-evidence verdict is a memo, not a snapshot.
 ///
 /// Corrupting the evidence and declaring a new dataset generation has to
-/// close every gate that reads it — the sheet bar's caution and the SOA
-/// availability gate both come from the one memo, so both must move.
+/// close every gate that reads it: the sheet bar's caution comes from the
+/// memo, so it must move.
 #[test]
 fn corrupted_evidence_closes_the_gates_that_read_the_memo() {
-    let mut state = state_for(ResultViewer::Soa);
-    state.results.results.session.viewer = ResultViewer::Soa;
-    assert!(soa::active_payload_is_valid(state.results_reads()));
+    let mut state = state_for(ResultViewer::Optimization);
+    state.results.results.session.viewer = ResultViewer::Optimization;
     let purpose = super::super::sheet_purpose(state.results_reads());
     assert!(
         !purpose.contains("failed validation"),
@@ -834,18 +765,14 @@ fn corrupted_evidence_closes_the_gates_that_read_the_memo() {
     let analysis = state.model.simulation.retained.runs[0]
         .analyses
         .iter_mut()
-        .find(|analysis| analysis.analysis_type == AnalysisType::Soa)
-        .expect("the fixture retains an SOA analysis");
+        .find(|analysis| analysis.analysis_type == AnalysisType::Optimization)
+        .expect("the fixture retains an optimization");
     let mut shortened = analysis.waveforms[0].y.read_whole().unwrap().into_owned();
     shortened.pop();
     analysis.waveforms[0].y = shortened.into();
     state.model.simulation.view.data_version =
         state.model.simulation.view.data_version.wrapping_add(1);
 
-    assert!(
-        !soa::active_payload_is_valid(state.results_reads()),
-        "the SOA gate served a verdict from the previous dataset generation"
-    );
     let purpose = super::super::sheet_purpose(state.results_reads());
     assert!(
         purpose.contains("the saved results failed validation"),

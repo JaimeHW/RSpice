@@ -910,7 +910,7 @@ fn analysis_words(
             SimulationRunLifecycle::Failed
             | SimulationRunLifecycle::Aborted
             | SimulationRunLifecycle::Interrupted => "Not produced",
-            SimulationRunLifecycle::Completed | SimulationRunLifecycle::LegacyUnknown => "Not kept",
+            SimulationRunLifecycle::Completed | SimulationRunLifecycle::Imported => "Not kept",
         };
         return AnalysisWords {
             name: task.to_owned(),

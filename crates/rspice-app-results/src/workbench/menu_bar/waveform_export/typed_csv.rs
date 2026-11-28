@@ -88,16 +88,6 @@ pub(super) fn prepare_typed_result_csv(
             "transfer-function.csv",
             format!("{value_count} transfer-function values"),
         ),
-        TypedCsvSummary::Soa {
-            rule_count,
-            event_count,
-        } => (
-            "soa-evidence.csv",
-            format!(
-                "{} evaluated rules, {} warning/violation events",
-                rule_count, event_count
-            ),
-        ),
         TypedCsvSummary::Events {
             node_count,
             event_count,

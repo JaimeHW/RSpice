@@ -62,24 +62,6 @@ fn named_design_variable_draft() -> DesignVariableDraft {
 }
 
 #[test]
-fn run_set_workload_counts_analysis_owned_temperature_points_and_assembly() {
-    let mut harness = SimulateTestHost::harness();
-    let before = page_runset::exact_plan_task_count(&harness.model)
-        .unwrap()
-        .expect("baseline workload");
-    insert_analysis_instance(&mut harness.cx(), AnalysisKind::Temperature)
-        .expect("a temperature controller inserts");
-
-    let tasks = page_runset::exact_plan_task_count(&harness.model)
-        .expect("workload is valid")
-        .expect("reference-only Run Set has an exact workload");
-
-    // Default temperature range: -40 through 110 in 25-degree steps, plus
-    // one family-assembly task. The stop at 125 is not a step point.
-    assert_eq!(tasks - before, 8);
-}
-
-#[test]
 fn run_set_workload_counts_generated_pss_spectrum_task() {
     let mut harness = SimulateTestHost::harness();
     let before = page_runset::exact_plan_task_count(&harness.model)
@@ -1080,18 +1062,34 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
     assert!(preview.iter().all(|kind| all.contains(kind)));
     assert_eq!(all.first(), Some(&AnalysisKind::OperatingPoint));
     assert_eq!(all, AnalysisKind::MANIFEST_ORDER.to_vec());
-    assert!(
-        all.iter()
-            .position(|kind| *kind == AnalysisKind::MonteCarlo)
-            < all.iter().position(|kind| *kind == AnalysisKind::Soa)
-    );
     assert_eq!(
         filtered_catalog_kinds("periodic noise"),
         vec![AnalysisKind::Pnoise, AnalysisKind::Qpnoise]
     );
     assert_eq!(
-        filtered_catalog_kinds("spectral lattice"),
-        vec![AnalysisKind::Qpss, AnalysisKind::Qpnoise]
+        filtered_catalog_kinds("sign-off"),
+        vec![
+            AnalysisKind::DcMismatch,
+            AnalysisKind::Psp,
+            AnalysisKind::Hbsp,
+            AnalysisKind::Hbnoise,
+            AnalysisKind::Envelope,
+            AnalysisKind::Qpss,
+            AnalysisKind::Qpac,
+            AnalysisKind::Qpnoise,
+            AnalysisKind::Qpxf,
+        ],
+        "a preview kind is found by what it limits"
+    );
+    assert_eq!(
+        filtered_catalog_kinds("preview"),
+        filtered_catalog_kinds("sign-off"),
+        "and by the word its name cell ends on"
+    );
+    assert_eq!(
+        filtered_catalog_kinds(".tran"),
+        vec![AnalysisKind::Transient],
+        "a kind is found by its card"
     );
 }
 

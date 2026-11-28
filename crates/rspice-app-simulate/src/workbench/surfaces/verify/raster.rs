@@ -407,7 +407,6 @@ pub fn seed_monte_carlo(model: &mut Model) {
         .insert(AnalysisKind::MonteCarlo)
         .expect("the plan takes a Monte Carlo analysis");
     let (plan_id, revision) = (plan.id(), plan.revision());
-    model.sim_setup.refresh_legacy_analysis_projections();
     let samples = (0..40)
         .map(|index| match index {
             7 => 39.2,
@@ -655,15 +654,13 @@ pub(super) fn set_limits(model: &mut Model, specs: Vec<SpecEntry>) {
     }
 }
 
-/// An SOA run of five checks on four devices: two violations, one check near
-/// its limit, two clean. Its transient checked two `.ASSERT` cards, one broken
-/// twice, and reported an HDL `$warning`. The run is the model's one run, and
-/// its checks are read as the frame reads them.
+/// A transient that checked the plan's SOA limits, five rules on four
+/// devices: two violations, one rule near its limit, two clean. It also
+/// checked two `.ASSERT` cards, one broken twice, and reported an HDL
+/// `$warning`. The run is the model's one run, and its checks are read as the
+/// frame reads them.
 pub fn seed_soa(model: &mut Model) {
-    use crate::state::{
-        SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence, SoaViolationEvidence,
-        SoaViolationSeverityEvidence,
-    };
+    use crate::state::{SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence};
 
     const SAMPLES: usize = 64;
     let time: Vec<f64> = (0..SAMPLES).map(|index| index as f64 * 1.0e-9).collect();
@@ -704,9 +701,7 @@ pub fn seed_soa(model: &mut Model) {
             "A",
         ),
     ];
-    let mut waveforms = Vec::new();
     let mut evaluations = Vec::new();
-    let mut violations = Vec::new();
     for (device, parameter, limit_value, worst, unit) in checks {
         let verdict = match crate::results::safety::SoaThresholds::default()
             .verdict(worst, limit_value)
@@ -717,20 +712,6 @@ pub fn seed_soa(model: &mut Model) {
             crate::results::safety::SoARuleVerdict::Critical => SoaRuleVerdictEvidence::Critical,
         };
         let worst_time_s = time[SAMPLES - 1];
-        waveforms.push(
-            RetainedTrace::new(
-                crate::results::safety::soa_stress_waveform_name(
-                    device,
-                    parameter.runtime_parameter(),
-                ),
-                time.clone(),
-                (0..SAMPLES)
-                    .map(|index| worst * (index as f64 + 1.0) / SAMPLES as f64)
-                    .collect::<Vec<_>>(),
-                "#00aaff",
-            )
-            .with_unit(unit),
-        );
         evaluations.push(SoaEvaluationEvidence {
             duration: None,
             thresholds: Default::default(),
@@ -749,41 +730,16 @@ pub fn seed_soa(model: &mut Model) {
             ),
             verdict,
         });
-        let severity = match verdict {
-            SoaRuleVerdictEvidence::Pass => None,
-            SoaRuleVerdictEvidence::Warning => Some(SoaViolationSeverityEvidence::Warning),
-            SoaRuleVerdictEvidence::Violation => Some(SoaViolationSeverityEvidence::Violation),
-            SoaRuleVerdictEvidence::Critical => Some(SoaViolationSeverityEvidence::Critical),
-        };
-        if let Some(severity) = severity {
-            violations.push(SoaViolationEvidence {
-                device_id: device.to_owned(),
-                parameter,
-                limit_value,
-                actual_value: worst,
-                time_s: worst_time_s,
-                severity,
-            });
-        }
     }
-    seed_run(
-        model,
-        AnalysisResult::new(1, AnalysisType::Soa, "SOA")
-            .with_family_metadata(AnalysisResultFamilyMetadata::Soa { time })
-            .with_waveforms(waveforms)
-            .with_result_payload(crate::state::AnalysisResultPayload::Soa {
-                source_history: None,
-                evaluations,
-                violations,
-            }),
-    );
-    model.simulation.retained.runs[0].add_analysis(attributed(checked_transient()));
+    let mut transient = checked_transient();
+    transient.checks.soa = evaluations;
+    seed_run(model, transient);
     model
         .simulation
         .refresh_verification(&model.sim_setup, &model.workspace.content);
 }
 
-/// The SOA fixture's transient: an `.ASSERT` at error level that `V(out)`
+/// The checked transient: an `.ASSERT` at error level that `V(out)`
 /// broke twice, one that held, and an HDL `$warning`.
 fn checked_transient() -> AnalysisResult {
     use rspice_core::analysis::{AssertViolation, AssertionReport};
@@ -943,7 +899,6 @@ pub fn seed_reference(model: &mut Model) {
         .insert(AnalysisKind::Transient)
         .expect("the plan takes a transient");
     let (plan_id, revision) = (plan.id(), plan.revision());
-    model.sim_setup.refresh_legacy_analysis_projections();
     let run = |number: u64, damping: f64, natural: f64, values: [f64; 4]| {
         let mut run = sealed_run_at(
             number,

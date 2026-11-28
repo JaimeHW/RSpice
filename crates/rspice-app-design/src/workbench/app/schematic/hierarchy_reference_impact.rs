@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::product::SimulationPlanId;
-use crate::simulation::plan::{AnalysisKind, SimulationPlan};
+use crate::simulation::plan::{AnalysisDraft, AnalysisKind, SimulationPlan};
 use crate::state::{
     AnalysisResultSourceDomain, HierarchyExtractionPlan, RegressionTargetKind,
     RegressionTargetSelector, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
@@ -257,7 +257,11 @@ fn saved_output_aliases_target(
     }) else {
         return false;
     };
-    if !saved_output_kind_supports_analysis(output.kind(), instance.kind()) {
+    // A transient with its noise block on reports noise contributors as a
+    // noise analysis does.
+    let noisy_transient = output.kind() == SavedOutputKind::NoiseContributor
+        && matches!(instance.draft(), AnalysisDraft::Transient(draft) if draft.noise.enabled);
+    if !noisy_transient && !saved_output_kind_supports_analysis(output.kind(), instance.kind()) {
         return false;
     }
     match &output.compatible_analyses {
@@ -282,19 +286,15 @@ const fn saved_output_kind_supports_analysis(
                 | AnalysisKind::Noise
                 | AnalysisKind::MonteCarlo
                 | AnalysisKind::Pss
-                | AnalysisKind::Temperature
                 | AnalysisKind::HarmonicBalance
                 | AnalysisKind::SParameter
                 | AnalysisKind::Pac
                 | AnalysisKind::Pnoise
                 | AnalysisKind::Pxf
-                | AnalysisKind::Corner
                 | AnalysisKind::Envelope
                 | AnalysisKind::Fourier
                 | AnalysisKind::Optimization
-                | AnalysisKind::Soa
                 | AnalysisKind::Qpss
-                | AnalysisKind::TransientNoise
         ),
         SavedOutputKind::DeviceOperatingPointQuantity => {
             matches!(analysis, AnalysisKind::OperatingPoint)
@@ -305,7 +305,6 @@ const fn saved_output_kind_supports_analysis(
                 | AnalysisKind::Pnoise
                 | AnalysisKind::Qpnoise
                 | AnalysisKind::Hbnoise
-                | AnalysisKind::TransientNoise
         ),
         SavedOutputKind::RfPortQuantity => matches!(
             analysis,

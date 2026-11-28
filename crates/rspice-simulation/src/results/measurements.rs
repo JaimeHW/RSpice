@@ -348,8 +348,7 @@ impl SimulationResult {
             }
             SimulationResult::Parametric { waveforms, .. }
             | SimulationResult::Corner { waveforms, .. }
-            | SimulationResult::Optimization { waveforms, .. }
-            | SimulationResult::Soa { waveforms, .. } => {
+            | SimulationResult::Optimization { waveforms, .. } => {
                 waveform_last_value_by_name(waveforms, key)
             }
             SimulationResult::Noise {

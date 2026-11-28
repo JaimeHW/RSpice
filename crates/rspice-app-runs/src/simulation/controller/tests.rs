@@ -147,7 +147,12 @@ fn failed_result_retention_never_satisfies_prepared_dependencies() {
     let run_sequence = state.model.simulation.start_run().id;
     let provenance = synthetic_result_provenance();
     let instance = provenance.source_instance_id();
-    let failed = AnalysisResult::failed(1, AnalysisType::Soa, "SOA", "invalid retained evidence");
+    let failed = AnalysisResult::failed(
+        1,
+        AnalysisType::Transient,
+        "TRAN",
+        "invalid retained evidence",
+    );
     let mut controller = SimulationController::new();
 
     assert!(

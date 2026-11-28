@@ -6,6 +6,10 @@
 //! carry at the trailing edge — metadata, a problem's mark, one action — ends
 //! on the inset on the right. Every helper here paints that one header; they
 //! differ only in what they put at the trailing edge.
+//!
+//! A header leaves nothing under its band itself, so a section with nothing
+//! in it is the band alone; the first control under it keeps
+//! [`crate::tokens::FORM_ROW_GAP`] clear of the band.
 
 use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
@@ -18,6 +22,16 @@ use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_pro
 /// A header whose title and metadata cannot share a line: the title over the
 /// metadata, both from the inset.
 pub(super) const PANEL_SECTION_WRAPPED_H: f32 = 42.0;
+
+/// The grey of a section header's band: the panel's second surface tone at
+/// four fifths over the panel. A table head that meets a section band across
+/// a split is painted in it too, at the band's height, so the two read as one
+/// band and their words sit on one line.
+#[must_use]
+pub fn section_band_fill(t: &Tokens) -> Color32 {
+    let fill = t.color.bg_panel_2;
+    Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 204)
+}
 /// Least space between a header's title and what follows it on the line.
 pub(super) const SECTION_HEADER_COLUMN_GAP: f32 = 8.0;
 /// How far a header action's hover fill reaches past its words.
@@ -304,12 +318,7 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
     );
 
     let band = panel_bleed(ui, rect);
-    let fill = t.color.bg_panel_2;
-    ui.painter().rect_filled(
-        band,
-        0.0,
-        Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 204),
-    );
+    ui.painter().rect_filled(band, 0.0, section_band_fill(&t));
     ui.painter()
         .hline(band.x_range(), band.top(), Stroke::new(1.0, t.color.border));
 

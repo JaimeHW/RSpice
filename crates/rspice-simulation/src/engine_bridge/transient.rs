@@ -14,6 +14,7 @@ use rspice_simulation_contract::config::TransientAnalysisConfig;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod live;
+mod soa_checks;
 #[cfg(not(target_arch = "wasm32"))]
 mod stored;
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,7 +110,24 @@ impl EngineBridge {
             .resolved_maximum_step(netlist.parse_dialect())
             .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?;
         let prepared_netlist = netlist_for_transient_config(netlist, config, abort)?;
-        let netlist = prepared_netlist.as_ref();
+        let limits = self.resource_limits();
+        // The plan's SOA limits are judged on this solve: the check adds
+        // what it reads to the deck before it solves.
+        let mut observed = None;
+        let soa = match self.soa_checks.as_deref() {
+            Some(checks) => {
+                let mut deck = prepared_netlist.as_ref().clone();
+                let engine = self.engine_for_netlist(&deck);
+                let check =
+                    soa_checks::SoaCheck::observe(checks, &mut deck, &engine, limits, abort)?;
+                if check.is_some() {
+                    observed = Some(deck);
+                }
+                check
+            }
+            None => None,
+        };
+        let netlist = observed.as_ref().unwrap_or(prepared_netlist.as_ref());
         // Collect what the deck's HDL designs print for the result.
         let (engine, hdl_output) = self.capturing_hdl_output(&self.engine_for_netlist(netlist))?;
         // A design's `$finish`, `$stop` or `$fatal` ends the run at its
@@ -195,14 +213,16 @@ impl EngineBridge {
                 match outcome {
                     stored::StoredOutcome::ReadBack(result) => result,
                     stored::StoredOutcome::Stored(run) => {
-                        let (mut converted, convergence, assertions) = convert_stored_transient(
-                            &engine,
-                            netlist,
-                            run,
-                            config.start_time,
-                            abort,
-                            &|error| self.translate_error(error),
-                        )?;
+                        let (mut converted, convergence, assertions, verdicts) =
+                            convert_stored_transient(
+                                &engine,
+                                netlist,
+                                run,
+                                config.start_time,
+                                soa,
+                                abort,
+                                &|error| self.translate_error(error),
+                            )?;
                         finish_transient(
                             &mut converted,
                             convergence,
@@ -210,6 +230,9 @@ impl EngineBridge {
                             assertions,
                             model_scope.finish(),
                         );
+                        if let Some(verdicts) = verdicts {
+                            verdicts.record(&mut converted);
+                        }
                         return Ok(converted);
                     }
                 }
@@ -246,6 +269,10 @@ impl EngineBridge {
         let assertions =
             rspice_core::analysis::evaluate_tran_assertions(netlist, &tran_result, abort)
                 .map_err(|error| self.translate_error(error))?;
+        // The SOA check reads the same whole trajectory.
+        let verdicts = soa
+            .map(|check| check.judge(&tran_result, netlist, abort))
+            .transpose()?;
 
         let mut converted =
             convert_transient_result(netlist, tran_result, config.start_time, abort)?;
@@ -256,6 +283,9 @@ impl EngineBridge {
             assertions,
             model_scope.finish(),
         );
+        if let Some(verdicts) = verdicts {
+            verdicts.record(&mut converted);
+        }
         Ok(converted)
     }
 }
@@ -552,6 +582,7 @@ fn convert_stored_transient(
     netlist: &rspice_core::Netlist,
     mut stored: stored::StoredTransient,
     start_time: f64,
+    soa: Option<soa_checks::SoaCheck<'_>>,
     abort: &dyn AbortSignal,
     translate: &dyn Fn(rspice_core::SimulationError) -> SimulationError,
 ) -> Result<
@@ -559,6 +590,7 @@ fn convert_stored_transient(
         SimulationResult,
         rspice_results::convergence_quality::TransientConvergenceEvidence,
         Vec<rspice_core::analysis::AssertionReport>,
+        Option<soa_checks::SoaVerdicts>,
     ),
     SimulationError,
 > {
@@ -678,6 +710,19 @@ fn convert_stored_transient(
             (measurements, assertions)
         }
     };
+    // The SOA check reads the whole run: it is read back for it, a chunk of
+    // the store at a time, then dropped.
+    let verdicts = match soa {
+        Some(check) => {
+            stored.drop_rows(device_traces);
+            stored.read_rows(abort)?;
+            let verdicts = check.judge(&stored.shell, netlist, abort)?;
+            stored.drop_rows(device_traces);
+            stored.read_span(abort)?;
+            Some(verdicts)
+        }
+        None => None,
+    };
     let events = collect_event_history(&stored.shell, start_time, Some(&stored), abort)?;
     let spectra = super::recorded_fft::recorded_spectra(netlist, &stored.shell.fft_results, abort)?;
     let (time, waveforms) = stored.waveforms(&window, abort)?;
@@ -693,7 +738,7 @@ fn convert_stored_transient(
         checks: Default::default(),
         store: Some(stored.receipt),
     };
-    Ok((result, convergence, assertions))
+    Ok((result, convergence, assertions, verdicts))
 }
 
 fn validate_transient_result_shape(

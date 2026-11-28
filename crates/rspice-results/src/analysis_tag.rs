@@ -83,7 +83,6 @@ pub enum CanonicalAnalysisKind {
     Parametric,
     Corner,
     Optimization,
-    Soa,
     SParameter,
     Envelope,
     Fourier,
@@ -107,7 +106,7 @@ impl CanonicalAnalysisKind {
     /// This is what makes the protocol closed without a second literal:
     /// [`Self::from_tag`] searches this array, so a tag is acceptable exactly
     /// when some kind claims it.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 35] = [
         Self::DcOp,
         Self::DcSweep,
         Self::Ac,
@@ -129,7 +128,6 @@ impl CanonicalAnalysisKind {
         Self::Parametric,
         Self::Corner,
         Self::Optimization,
-        Self::Soa,
         Self::SParameter,
         Self::Envelope,
         Self::Fourier,
@@ -175,7 +173,6 @@ impl CanonicalAnalysisKind {
             Self::Parametric => 18,
             Self::Corner => 19,
             Self::Optimization => 21,
-            Self::Soa => 22,
             Self::SParameter => 23,
             Self::Envelope => 24,
             Self::Fourier => 25,
@@ -281,7 +278,6 @@ impl CanonicalAnalysisKind {
             Self::Parametric => AnalysisType::Parametric,
             Self::Corner => AnalysisType::Corner,
             Self::Optimization => AnalysisType::Optimization,
-            Self::Soa => AnalysisType::Soa,
             Self::SParameter => AnalysisType::SParameter,
             Self::Envelope => AnalysisType::Envelope,
             Self::Fourier => AnalysisType::Fourier,
@@ -322,7 +318,9 @@ mod tests {
 
     #[test]
     fn the_protocol_rejects_removed_and_unknown_tags() {
-        assert!(CanonicalAnalysisKind::from_tag(20).is_none());
+        for removed in [20, 22] {
+            assert!(CanonicalAnalysisKind::from_tag(removed).is_none());
+        }
         let highest = CanonicalAnalysisKind::ALL[CanonicalAnalysisKind::ALL.len() - 1].tag();
         assert_eq!(highest, 36);
         assert!(CanonicalAnalysisKind::from_tag(highest + 1).is_none());

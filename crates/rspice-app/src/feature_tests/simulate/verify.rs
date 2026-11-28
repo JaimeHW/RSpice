@@ -136,7 +136,7 @@ fn an_soa_limit_line_selects_its_check_in_verify() {
     use super::verify_fixtures::soa_app;
     use rspice_app_simulate::workbench::surfaces::verify::raster::VerifyStage as _;
     use rspice_app_simulate::workbench::surfaces::verify::raster::{page_input, page_pass};
-    use rspice_app_state::state::{AnalysisResultPayload, SoaParameterEvidence};
+    use rspice_app_state::state::SoaParameterEvidence;
     use rspice_app_state::workbench::workspace::Workspace;
     use rspice_app_workbench::workbench::framework::requests::{OpenInVerify, SoaCheckRef};
 
@@ -151,13 +151,8 @@ fn an_soa_limit_line_selects_its_check_in_verify() {
         .expect("the SOA run")
         .analyses
         .iter()
-        .position(|analysis| {
-            matches!(
-                analysis.result_payload,
-                Some(AnalysisResultPayload::Soa { .. })
-            )
-        })
-        .expect("an SOA analysis");
+        .position(|analysis| !analysis.checks.soa.is_empty())
+        .expect("a transient with SOA verdicts");
     let follow = |app: &mut RSpiceApp, device: &str| {
         app.state.workbench.outbox.push(OpenInVerify {
             page: VerificationPage::Checks,
@@ -212,6 +207,152 @@ fn an_soa_limit_line_selects_its_check_in_verify() {
     assert!(
         matches!(selected.as_slice(), [row] if row.contains("M4")),
         "and the selection stays: {selected:?}"
+    );
+}
+
+/// The divider's 1.8 V supply drives the gate of a transistor the plan's SOA
+/// limits allow 1 V, under one transient per window, run once.
+fn gate_limited_transients(
+    windows: &[(&str, &str)],
+) -> rspice_app_runs::simulation::controller::test_host::RunTestHost {
+    use rspice_app_runs::simulation::controller::test_execution::{pvt, run_generated_batches};
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_app_state::state::{ComponentType, DesignNote, DesignNoteKind, Point};
+    use rspice_simulation_contract::drafts::TranSetup;
+    use rspice_simulation_contract::soa_draft::SoaDialogState;
+
+    let mut state = pvt::divider();
+    let id = state
+        .model
+        .schematic
+        .add_component(ComponentType::Nmos, Point::new(1100, 100));
+    let component = state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == id)
+        .expect("the placed transistor");
+    component.name = "M1".into();
+    component.value = "nsoa".into();
+    let terminals = rspice_design::schematic::component_edit::legacy_terminal_points(component);
+    for (terminal, node) in terminals.into_iter().zip(["out", "vdd", "0", "0"]) {
+        let end = Point::new(
+            terminal.x,
+            terminal.y + if terminal.y < 100 { -20 } else { 20 },
+        );
+        state
+            .model
+            .schematic
+            .add_wire(vec![terminal, end])
+            .expect("a wire");
+        state.model.schematic.add_net_label(end, node.into());
+    }
+    state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes
+        .push(
+            DesignNote::new(
+                9_101,
+                Point::new(100, 400),
+                DesignNoteKind::SpiceDirective,
+                ".model nsoa NMOS LEVEL=1 VTO=0.5 KP=1m",
+            )
+            .expect("a model card the netlist takes"),
+        );
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    for &(stop, step) in windows {
+        let (transient, _) = plan.insert(AnalysisKind::Transient).expect("a transient");
+        plan.edit(transient, |draft| {
+            *draft = AnalysisDraft::Transient(TranSetup {
+                stop: stop.into(),
+                step: step.into(),
+                ..Default::default()
+            });
+        })
+        .expect("its window");
+    }
+    let mut limits = SoaDialogState::default();
+    limits.ensure_initialized();
+    limits.max_vgs = "1".into();
+    state.model.sim_setup.soa_checks = Some(limits);
+
+    let mut host = run_generated_batches(state, 1);
+    let model = &mut host.model;
+    model
+        .simulation
+        .refresh_verification(&model.sim_setup, &model.workspace.content);
+    host
+}
+
+/// An SOA limit a transient exceeds is a failed check in Verify: the plan's
+/// limits ride on its transient, and the check's verdict is a row of the
+/// Checks view.
+#[test]
+fn an_soa_limit_a_transient_exceeds_is_a_failed_check_in_verify() {
+    use rspice_results::verification::{Check, CheckStatus};
+
+    let host = gate_limited_transients(&[("100n", "1n")]);
+    let checks = host.model.simulation.verification_checks();
+    let gate = checks
+        .rows
+        .iter()
+        .find(|row| {
+            matches!(&row.check, Check::Soa(check)
+                if check.device.eq_ignore_ascii_case("M1") && check.limit == 1.0)
+        })
+        .unwrap_or_else(|| panic!("the transient's SOA check states the gate: {checks:?}"));
+    assert_eq!(gate.status, CheckStatus::Fail, "{gate:?}");
+    let Check::Soa(check) = &gate.check else {
+        unreachable!("the row found is an SOA check")
+    };
+    assert!(check.observed > 1.0, "{check:?}");
+}
+
+/// The SOA limits are judged on each transient's own solve: a plan with
+/// limits and two transients runs two transients, no third or fourth solve,
+/// and each transient's verdict is a failed Checks row of its own.
+#[test]
+fn soa_limits_on_two_transients_solve_each_once_and_judge_each() {
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_results::verification::{Check, CheckStatus};
+
+    let host = gate_limited_transients(&[("100n", "1n"), ("50n", "1n")]);
+    let run = host
+        .model
+        .simulation
+        .active_run()
+        .expect("the run is selected");
+    let kinds = run
+        .analyses
+        .iter()
+        .map(|analysis| analysis.analysis_type)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [AnalysisType::Transient, AnalysisType::Transient],
+        "two transients solve twice, and nothing else solves"
+    );
+    let checks = host.model.simulation.verification_checks();
+    let failed = |analysis: usize| {
+        checks.rows.iter().any(|row| {
+            row.analysis == analysis
+                && row.status == CheckStatus::Fail
+                && matches!(&row.check, Check::Soa(check)
+                    if check.device.eq_ignore_ascii_case("M1") && check.limit == 1.0)
+        })
+    };
+    assert!(
+        failed(0) && failed(1),
+        "each transient fails its own gate check: {checks:?}"
     );
 }
 

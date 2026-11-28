@@ -1,7 +1,7 @@
 //! Persisted run checks, introduced in result schema v45: the HDL's
 //! severity-task records and the deck's `.ASSERT` reports, saved with the
-//! analysis they were reported after, and the `$finish`, `$stop` or
-//! `$fatal` that ended the run.
+//! analysis they were reported after, the `$finish`, `$stop` or `$fatal`
+//! that ended the run, and a transient's verdicts on the plan's SOA limits.
 
 use super::*;
 use rspice_core::analysis::{AssertViolation, AssertionReport, SamplesAfterStop};
@@ -19,6 +19,9 @@ pub struct ProjectRunChecks {
     /// point; absent for a run that reached its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<rspice_core::ModelFinish>,
+    /// A transient's verdict on each rule of the plan's SOA limits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub soa: Vec<rspice_results::soa_evidence::SoaEvaluationEvidence>,
 }
 
 /// One `.ASSERT` report for one checked instance.
@@ -88,6 +91,7 @@ impl From<&RunChecks> for ProjectRunChecks {
                 .map(ProjectAssertionReport::from)
                 .collect(),
             finish: checks.finish.clone(),
+            soa: checks.soa.clone(),
         }
     }
 }
@@ -137,11 +141,16 @@ impl ProjectRunChecks {
                 .map(ProjectAssertionReport::into_report)
                 .collect::<Result<_, _>>()?,
             finish: self.finish,
+            soa: self.soa,
         })
     }
 
     pub(super) fn validate(&self, prefix: &str) -> Result<(), String> {
-        if self.hdl.is_empty() && self.assertions.is_empty() && self.finish.is_none() {
+        if self.hdl.is_empty()
+            && self.assertions.is_empty()
+            && self.finish.is_none()
+            && self.soa.is_empty()
+        {
             return Err(format!(
                 "{prefix} is empty; a result without checks omits the field"
             ));
@@ -159,6 +168,10 @@ impl ProjectRunChecks {
                 | rspice_core::config::HdlPoint::OperatingPoint => {}
             }
         }
+        // The SOA verdicts are a transient's alone now, so the stored checks
+        // hold them to everything an evaluation must satisfy.
+        rspice_results::soa_evidence::SoaEvaluationEvidence::validate_all(&self.soa)
+            .map_err(|error| format!("{prefix}.soa: {error}"))?;
         if let Some(finish) = &self.finish {
             let at = format!("{prefix}.finish");
             match finish.point {

@@ -39,16 +39,13 @@ mod pxf;
 mod quasi_periodic;
 mod recorded_fft;
 mod rows;
-mod run_space;
 mod s_parameter;
 mod sensitivity;
-mod soa;
 mod stb;
 mod stb_probe;
 mod sweep_point_label;
 mod transfer_function;
 mod transient;
-mod transient_noise;
 
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
@@ -56,7 +53,6 @@ use prerequisites::study_base_row;
 #[cfg(test)]
 pub(super) use prerequisites::uses_field;
 pub(crate) use rows::*;
-pub(super) use run_space::RunSpaceContext;
 use sweep_point_label::{
     SWEEP_KINDS, SWEEP_POINT_NEUTRAL_LABEL, noise_point_field_label, sweep_point_field_label,
 };
@@ -113,9 +109,7 @@ pub(super) fn form(
     // `None` for every analysis that is not a transfer function.
     tf_inference: Option<&Result<TfRunConfig, String>>,
     op_context: OpContextAvailability,
-    run_space: &run_space::RunSpaceContext<'_>,
     study_bases: &[(crate::product::AnalysisInstanceId, String)],
-    route: &mut Option<crate::state::SimulationPage>,
 ) {
     clear_pending_cell(ui);
     ui.spacing_mut().item_spacing.y = FIELD_ROW_GAP;
@@ -132,13 +126,6 @@ pub(super) fn form(
             pss::fields(ui, setup, envelope_modulation_sources, policy, locale)
         }
         AnalysisDraft::Stb(setup) => stb::fields(ui, setup, placed_loop_probes, policy, locale),
-        // The plan may already declare a temperature axis. This instance
-        // either reads it or states its own, and says which in place —
-        // because two temperature declarations that silently disagree is
-        // the same defect the corner form above was built to stop.
-        AnalysisDraft::Temperature(setup) => {
-            run_space::temperature_form(ui, setup, run_space, route, policy, locale, study_bases)
-        }
         AnalysisDraft::HarmonicBalance(setup) => {
             harmonic_balance::fields(ui, setup, policy, locale)
         }
@@ -152,20 +139,11 @@ pub(super) fn form(
         AnalysisDraft::TransferFunction(setup) => {
             transfer_function::fields(ui, setup, noise_domain, tf_inference)
         }
-        // The run space has one editor — PVT, sweeps & variation — and one
-        // owner, the plan. This form reads that declaration; it does not
-        // keep one. A second set of axis controls here, or a second copy
-        // behind them, would be a second owner of the same fact, and the
-        // two would eventually disagree about how many points run.
-        AnalysisDraft::Corner(setup) => {
-            run_space::corner_form(ui, setup, run_space, route, study_bases, policy)
-        }
         AnalysisDraft::Envelope(setup) => {
             envelope::fields(ui, setup, envelope_modulation_sources, policy, locale)
         }
         AnalysisDraft::Fourier(setup) => fourier::fields(ui, setup, policy, locale),
         AnalysisDraft::Optimization(setup) => optimization::fields(ui, setup, study_bases),
-        AnalysisDraft::Soa(setup) => soa::fields(ui, setup, policy, locale),
         AnalysisDraft::Disto(setup) => disto::fields(ui, setup, policy, locale),
         AnalysisDraft::Qpss(setup) => quasi_periodic::shooting_fields(ui, setup),
         AnalysisDraft::Hbsp(setup) => periodic_network::fields(ui, setup, policy, locale),
@@ -174,7 +152,6 @@ pub(super) fn form(
         AnalysisDraft::Qpac(setup) => quasi_periodic::ac_fields(ui, setup, policy, locale),
         AnalysisDraft::Qpnoise(setup) => quasi_periodic::noise_fields(ui, setup, policy, locale),
         AnalysisDraft::Qpxf(setup) => quasi_periodic::transfer_fields(ui, setup, policy, locale),
-        AnalysisDraft::TransientNoise(setup) => transient_noise::fields(ui, setup, policy, locale),
         AnalysisDraft::DcMismatch(setup) => dc_mismatch::fields(ui, setup),
         AnalysisDraft::AcData(setup) => ac_data::fields(ui, setup),
         AnalysisDraft::Fft(setup) => recorded_fft::fields(ui, setup, policy, locale),

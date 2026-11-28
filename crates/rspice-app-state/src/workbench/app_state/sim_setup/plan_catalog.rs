@@ -103,7 +103,6 @@ mod tests {
         setup.session.palette_query = "keep this draft".to_owned();
         setup.session.palette_active = 3;
         setup.session.palette_scroll_to_active = true;
-        setup.ac.points = "uncommitted draft".to_owned();
         let before = serde_json::to_value(&setup).unwrap();
         let active_id = setup.analysis_plan.as_ref().unwrap().id();
         setup
@@ -118,7 +117,6 @@ mod tests {
         assert_eq!(setup.session.palette_query, "keep this draft");
         assert_eq!(setup.session.palette_active, 3);
         assert!(setup.session.palette_scroll_to_active);
-        assert_eq!(setup.ac.points, "uncommitted draft");
     }
 
     #[test]
