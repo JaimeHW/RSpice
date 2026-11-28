@@ -1,7 +1,7 @@
 //! Current-envelope execution preserves exact limits and retained evidence.
 use super::*;
 use rspice_results::safety::*;
-use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 use rspice_simulation_contract::soa_rule::SoaRuleConfig;
 use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
 
@@ -54,11 +54,12 @@ fn soa_current_envelope_draft_dispatch_retains_limits_and_retained_configuration
         let draft = SoaDialogState::from_config(&config);
         let encoded = ron::to_string(&draft).unwrap();
         let draft: SoaDialogState = ron::from_str(&encoded).unwrap();
-        assert_eq!(draft.to_config().unwrap(), config);
+        assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
         let mut short = draft.clone();
         short.rules[0].current_envelope.pulse_width = "0.5n".into();
-        assert!(short.to_config().is_err());
-        let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+        assert!(short.to_config(&SoaTiming::of(&config)).is_err());
+        let mut spec =
+            crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
         let wire = WorkerAnalysisSpec::from(&spec);
         let wire: WorkerAnalysisSpec =
             serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();

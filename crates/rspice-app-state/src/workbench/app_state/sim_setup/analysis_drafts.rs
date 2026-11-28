@@ -142,24 +142,6 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
             optimization.objective_node,
             ["gradient", "pattern", "anneal"][optimization.algorithm.min(2)]
         ),
-        AnalysisDraft::Soa(soa) => {
-            let flags = [
-                (soa.check_vgs_max, "vgs"),
-                (soa.check_vds_max, "vds"),
-                (soa.check_vbe_max, "vbe"),
-                (soa.check_vce_max, "vce"),
-            ];
-            let on: Vec<&str> = flags.iter().filter(|(f, _)| *f).map(|(_, n)| *n).collect();
-            format!(
-                "to {} · {}",
-                soa.stop_time,
-                if on.is_empty() {
-                    "no checks".to_owned()
-                } else {
-                    on.join(" ")
-                }
-            )
-        }
         AnalysisDraft::Disto(disto) => {
             let ratio = disto.f2_over_f1.trim();
             if ratio.is_empty() {
@@ -262,7 +244,6 @@ fn draft_validation_error(draft: &AnalysisDraft, reference_celsius: f64) -> Opti
         AnalysisDraft::Envelope(envelope) => envelope.to_config().err(),
         AnalysisDraft::Fourier(fourier) => fourier.to_config().err(),
         AnalysisDraft::Optimization(optimization) => optimization.to_config().err(),
-        AnalysisDraft::Soa(soa) => soa.to_config().err(),
         AnalysisDraft::Disto(disto) => {
             if let Some(error) = sweep_error(&disto.sweep) {
                 return Some(error);

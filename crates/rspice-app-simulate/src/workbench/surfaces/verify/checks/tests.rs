@@ -312,3 +312,33 @@ fn soa_cross_probe_selects_the_exact_schematic_device() {
     );
     assert!(cross_probe_soa_device(&mut harness.cx(), "M404").is_err());
 }
+
+/// The SOA limits set up on this view are one plan change, which Undo takes
+/// back; limits that do not read are refused and change nothing.
+#[test]
+fn the_soa_limits_set_up_here_are_one_plan_change() {
+    let mut harness = SimulateTestHost::harness();
+    let revision = |harness: &FeatureHarness<SimulateFeature>| {
+        harness
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("the default plan")
+            .revision()
+    };
+    let before = revision(&harness);
+    let mut limits = crate::simulation::dialog::SoaDialogState::default();
+    limits.ensure_initialized();
+
+    super::soa_limits::commit(&mut harness.cx(), Some(limits.clone())).expect("the limits read");
+    assert_eq!(harness.model.sim_setup.soa_checks, Some(limits.clone()));
+    assert_eq!(Some(revision(&harness)), before.next().ok());
+
+    let mut unread = limits.clone();
+    unread.max_vgs = "a volt or so".into();
+    assert!(super::soa_limits::commit(&mut harness.cx(), Some(unread)).is_err());
+    assert_eq!(harness.model.sim_setup.soa_checks, Some(limits));
+
+    assert!(matches!(harness.model.undo_simulation_setup(), Some(Ok(_))));
+    assert_eq!(harness.model.sim_setup.soa_checks, None);
+}

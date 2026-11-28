@@ -32,10 +32,11 @@ use rspice_simulation_contract::plan_payload::{
     SimulationPlanPayload, SimulationPlanPayloadRecord,
 };
 use rspice_simulation_contract::run_set::{ReferencePoint, RunSetSnapshot};
+use rspice_simulation_contract::soa_draft::SoaDialogState;
 
 /// Which parts of the setup a step holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SetupParts(u8);
+pub struct SetupParts(u16);
 
 impl SetupParts {
     /// The solver options, connect rules among them.
@@ -56,6 +57,8 @@ impl SetupParts {
     pub const REFERENCE_PVT: Self = Self(1 << 6);
     /// The hierarchy configuration the plan's design elaborates under.
     pub const DESIGN_CONFIGURATION: Self = Self(1 << 7);
+    /// The safe-operating-area limits the plan checks its transients against.
+    pub const SOA_CHECKS: Self = Self(1 << 8);
 
     #[must_use]
     pub const fn and(self, other: Self) -> Self {
@@ -81,6 +84,8 @@ pub struct SetupSnapshot {
     run_set: Option<Box<RunSetSnapshot>>,
     reference_pvt: Option<ReferencePoint>,
     design_configuration: Option<DesignConfiguration>,
+    /// The plan's SOA limits, `None` inside when it checks none.
+    soa_checks: Option<Option<Box<SoaDialogState>>>,
 }
 
 /// One committed setup edit.
@@ -219,6 +224,7 @@ impl SetupSnapshot {
             + self.model_bindings.as_ref().map_or(0, held_bytes)
             + self.plan_data.as_ref().map_or(0, held_bytes)
             + self.analyses.as_deref().map_or(0, held_bytes)
+            + self.soa_checks.as_ref().map_or(0, held_bytes)
             + run_set
     }
 }
@@ -258,6 +264,9 @@ impl Model {
             design_configuration: parts
                 .has(SetupParts::DESIGN_CONFIGURATION)
                 .then_some(setup.design_configuration),
+            soa_checks: parts
+                .has(SetupParts::SOA_CHECKS)
+                .then(|| setup.soa_checks.clone().map(Box::new)),
         }
     }
 
@@ -460,6 +469,9 @@ fn restore(
     }
     if let Some(design) = side.design_configuration {
         setup.design_configuration = design;
+    }
+    if let Some(limits) = &side.soa_checks {
+        setup.soa_checks = limits.as_deref().cloned();
     }
     let workspace = match &side.plan_data {
         Some(payload) => {
@@ -683,6 +695,7 @@ mod tests {
             run_set: None,
             reference_pvt: None,
             design_configuration: None,
+            soa_checks: None,
         };
         SimulationSetupRecord {
             description: String::new(),

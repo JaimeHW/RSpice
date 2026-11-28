@@ -939,11 +939,8 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         }
         AnalysisDraft::Transient(draft) if draft.noise.enabled => Some("noise-transient drive"),
         // A transient re-evaluates every source at every accepted timestep,
-        // and Fourier, FFT and SOA runs are transients with a projection or a
-        // check on top.
-        AnalysisDraft::Transient(_) | AnalysisDraft::Fft(_) | AnalysisDraft::Soa(_) => {
-            Some("transient drive")
-        }
+        // and Fourier and FFT runs are transients with a projection on top.
+        AnalysisDraft::Transient(_) | AnalysisDraft::Fft(_) => Some("transient drive"),
         AnalysisDraft::Fourier(_) => Some("Fourier transient drive"),
         // Both shapes at once: the envelope run is a transient, and the sources
         // it names are the ones whose modulation it tracks. The named role wins

@@ -62,7 +62,7 @@ mod run_receipt;
 mod saved_outputs;
 
 use declared_points::expand_temperature_run_point_tasks;
-pub use derived_identity::PSS_SPECTRUM_ROLE;
+pub use derived_identity::{PSS_SPECTRUM_ROLE, SOA_CHECK_ROLE};
 use derived_identity::{global_run_set_point_role, operating_point_run_point_role};
 use participation::{expand_global_run_set_tasks, run_set_point_task_label};
 use pvt_preparation::{

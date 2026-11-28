@@ -61,10 +61,7 @@ pub fn analysis_spec_to_spice_line<R, A>(
             build_optimization_command(draft)
         }
         AnalysisSpec::Soa { .. } => {
-            let AnalysisDraft::Soa(draft) = draft else {
-                return Err("SOA specification requires its authored draft".into());
-            };
-            build_soa_command(draft)
+            Err("an SOA check rides on a transient and is not authored as an analysis".into())
         }
         AnalysisSpec::Disto { .. } => build_disto_command(spec),
         AnalysisSpec::Pac => {
@@ -269,17 +266,6 @@ fn build_optimization_command(
         .to_config()
         .map_err(|e| format!("invalid optimization settings: {}", e))?;
     Ok(optimization_cfg.to_spice())
-}
-
-fn build_soa_command(
-    draft: &rspice_simulation_contract::soa_draft::SoaDialogState,
-) -> Result<String, String> {
-    let mut soa_state = draft.clone();
-    soa_state.ensure_initialized();
-    let soa_cfg = soa_state
-        .to_config()
-        .map_err(|e| format!("invalid SOA settings: {}", e))?;
-    Ok(soa_cfg.to_spice())
 }
 
 fn build_pac_command(

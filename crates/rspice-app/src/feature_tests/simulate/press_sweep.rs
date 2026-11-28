@@ -542,7 +542,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("ConnectRules", 2),
     ("Solver", 34),
     ("Save", 6),
-    ("analysis catalogue · Analyses", 35),
+    ("analysis catalogue · Analyses", 34),
     ("analysis catalogue · Excitations", 0),
     ("analysis catalogue · Variables", 0),
     ("analysis catalogue · Outputs", 0),
@@ -647,7 +647,10 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 ///
 /// Transient noise became a block of the transient: the catalogue lost its
 /// row and the transient form gained the block's switch (310).
-const PRESSED_FLOOR: usize = 310;
+///
+/// SOA became a check of every transient, set up in Verify: the catalogue
+/// lost its row (309).
+const PRESSED_FLOOR: usize = 309;
 
 /// Controls that are wired to nothing.
 ///

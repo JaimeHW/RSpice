@@ -41,7 +41,6 @@ mod recorded_fft;
 mod rows;
 mod s_parameter;
 mod sensitivity;
-mod soa;
 mod stb;
 mod stb_probe;
 mod sweep_point_label;
@@ -145,7 +144,6 @@ pub(super) fn form(
         }
         AnalysisDraft::Fourier(setup) => fourier::fields(ui, setup, policy, locale),
         AnalysisDraft::Optimization(setup) => optimization::fields(ui, setup, study_bases),
-        AnalysisDraft::Soa(setup) => soa::fields(ui, setup, policy, locale),
         AnalysisDraft::Disto(setup) => disto::fields(ui, setup, policy, locale),
         AnalysisDraft::Qpss(setup) => quasi_periodic::shooting_fields(ui, setup),
         AnalysisDraft::Hbsp(setup) => periodic_network::fields(ui, setup, policy, locale),

@@ -150,6 +150,50 @@ where
             _ => None,
         };
 
+        // A plan with SOA limits checks them over every transient it runs.
+        // The check is a task of its own beside the transient, derived
+        // from it as the spectrum is from its PSS, and it reads the
+        // transient's window so the two judge the same interval.
+        let soa_seed = match (&spec, inputs.sim_setup.soa_checks.as_ref()) {
+            (
+                AnalysisSpec::Transient {
+                    stop_time,
+                    step_time,
+                    start_time,
+                    max_timestep,
+                    uic,
+                },
+                Some(limits),
+            ) => {
+                let timing = rspice_simulation_contract::soa_draft::SoaTiming {
+                    stop_time: *stop_time,
+                    step_time: *step_time,
+                    start_time: *start_time,
+                    max_step: *max_timestep,
+                    use_initial_conditions: *uic,
+                };
+                let check = crate::analysis_preparation::soa_check(limits, &timing).and_then(
+                    |(soa_spec, card)| {
+                        crate::analysis_preparation::analysis_spec_execution_options(
+                            inputs.sim_setup,
+                            instance.draft(),
+                            None,
+                            &soa_spec,
+                        )
+                        .map(|options| (soa_spec, card, options))
+                    },
+                );
+                match check {
+                    Ok(check) => Some(check),
+                    Err(error) => {
+                        errors.push(format!("{} SOA: {error}", instance.display_name()));
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
+
         // The analysis's own numerics travel with the task rather than
         // being resolved here: snapshot preparation owns the seam where a
         // task's deck is written, and it is the only place that can splice
@@ -254,6 +298,28 @@ where
                 // And at the same points. A spectrum that ran everywhere while
                 // the PSS it reads ran at one point would be asking for
                 // harmonics of solves that were never dispatched.
+                .with_run_at(run_at.clone()),
+            );
+        }
+
+        if let Some((soa_spec, card, soa_options)) = soa_seed {
+            queue.push(
+                PreparedTask::derived(
+                    instance.id(),
+                    super::SOA_CHECK_ROLE,
+                    plan.revision(),
+                    // The check solves its own transient over the same
+                    // window, so it waits on nothing.
+                    Vec::new(),
+                    format!("{} SOA", instance.display_name()),
+                    QueuedAnalysis {
+                        spec: soa_spec,
+                        config: None,
+                        spec_options: soa_options,
+                        analysis_line: card,
+                        numeric_override: instance.numeric_override().cloned(),
+                    },
+                )
                 .with_run_at(run_at),
             );
         }

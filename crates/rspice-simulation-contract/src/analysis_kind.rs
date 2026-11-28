@@ -58,8 +58,6 @@ pub enum AnalysisKind {
     Fourier,
     #[serde(rename = "opt")]
     Optimization,
-    #[serde(rename = "soa")]
-    Soa,
     #[serde(rename = "disto")]
     Disto,
     #[serde(rename = "qpss")]
@@ -123,7 +121,7 @@ impl AnalysisKind {
     }
 
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 31] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -144,7 +142,6 @@ impl AnalysisKind {
         Self::Envelope,
         Self::Fourier,
         Self::Optimization,
-        Self::Soa,
         Self::Disto,
         Self::Qpss,
         Self::Hbsp,
@@ -160,7 +157,7 @@ impl AnalysisKind {
 
     /// Canonical display order from `product-manifest.js`. This is separate
     /// from [`Self::ALL`] so the historical singleton indices remain stable.
-    pub const MANIFEST_ORDER: [Self; 32] = [
+    pub const MANIFEST_ORDER: [Self; 31] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -193,7 +190,6 @@ impl AnalysisKind {
         Self::Fourier,
         Self::Fft,
         Self::Disto,
-        Self::Soa,
         Self::Optimization,
     ];
 
@@ -220,7 +216,6 @@ impl AnalysisKind {
             Self::Envelope => "envelope",
             Self::Fourier => "fourier",
             Self::Optimization => "opt",
-            Self::Soa => "soa",
             Self::Disto => "disto",
             Self::Qpss => "qpss",
             Self::Hbsp => "hbsp",
@@ -259,18 +254,17 @@ impl AnalysisKind {
             Self::Envelope => 17,
             Self::Fourier => 18,
             Self::Optimization => 19,
-            Self::Soa => 20,
-            Self::Disto => 21,
-            Self::Qpss => 22,
-            Self::Hbsp => 23,
-            Self::Hbnoise => 24,
-            Self::Psp => 25,
-            Self::Qpac => 26,
-            Self::Qpnoise => 27,
-            Self::Qpxf => 28,
-            Self::DcMismatch => 29,
-            Self::AcData => 30,
-            Self::Fft => 31,
+            Self::Disto => 20,
+            Self::Qpss => 21,
+            Self::Hbsp => 22,
+            Self::Hbnoise => 23,
+            Self::Psp => 24,
+            Self::Qpac => 25,
+            Self::Qpnoise => 26,
+            Self::Qpxf => 27,
+            Self::DcMismatch => 28,
+            Self::AcData => 29,
+            Self::Fft => 30,
         }
     }
 
@@ -297,7 +291,6 @@ impl AnalysisKind {
             Self::Envelope => "Envelope",
             Self::Fourier => "Fourier measurements",
             Self::Optimization => "Optimization",
-            Self::Soa => "Safe operating area",
             Self::Disto => "Distortion compatibility",
             Self::Qpss => "Quasi-periodic steady state",
             Self::Hbsp => "Large-signal S-parameters",
@@ -342,7 +335,6 @@ impl AnalysisKind {
             Self::DcMismatch => "DCMATCH",
             Self::Fourier => "FOUR",
             Self::Disto => "DISTO",
-            Self::Soa => "SOA",
             Self::Optimization => "OPT",
             Self::AcData => "ACTAB",
             Self::Fft => "FFT",
@@ -364,7 +356,6 @@ impl AnalysisKind {
             Self::DcMismatch => "DM",
             Self::Fourier => "FO",
             Self::Disto => "DI",
-            Self::Soa => "SOA",
             Self::Optimization => "OPT",
             Self::AcData => "ACT",
             Self::Fft => "FFT",
@@ -441,7 +432,6 @@ impl AnalysisKind {
             Self::Disto => {
                 "Circuit-wide second- and third-order Volterra distortion from declared DISTOF1 and DISTOF2 source excitations."
             }
-            Self::Soa => "Sampled MOS/JFET/MESFET and BJT terminal-voltage magnitude limit checks.",
             Self::Optimization => {
                 "Bounded variables driven against one scalar objective, with a \
                  selectable algorithm and an explicit convergence contract."
@@ -506,12 +496,6 @@ impl AnalysisKind {
                 glyph: "Σ",
                 detail: "Fourier, FFT and compatibility post-processing",
             },
-            Self::Soa => AnalysisCategory {
-                id: "verification",
-                label: "Verification checks",
-                glyph: "✓",
-                detail: "Electrical safe operating area",
-            },
             Self::Optimization => AnalysisCategory {
                 id: "optimization",
                 label: "Optimization workflow",
@@ -557,7 +541,6 @@ impl AnalysisKind {
             Self::Stb => CanonicalAnalysisKind::Stb,
             Self::MonteCarlo => CanonicalAnalysisKind::MonteCarlo,
             Self::Optimization => CanonicalAnalysisKind::Optimization,
-            Self::Soa => CanonicalAnalysisKind::Soa,
             Self::SParameter => CanonicalAnalysisKind::SParameter,
             Self::Envelope => CanonicalAnalysisKind::Envelope,
             Self::Fourier => CanonicalAnalysisKind::Fourier,
@@ -605,12 +588,7 @@ impl AnalysisKind {
     pub const fn advances_time(self) -> bool {
         matches!(
             self,
-            Self::Transient
-                | Self::Pss
-                | Self::Envelope
-                | Self::Soa
-                | Self::MonteCarlo
-                | Self::Optimization
+            Self::Transient | Self::Pss | Self::Envelope | Self::MonteCarlo | Self::Optimization
         )
     }
 
@@ -665,7 +643,6 @@ impl AnalysisKind {
             | Self::TransferFunction
             | Self::Envelope
             | Self::Optimization
-            | Self::Soa
             | Self::Disto
             | Self::DcMismatch
             | Self::Pss
@@ -775,7 +752,10 @@ mod tests {
             );
         }
         assert_eq!(ids.len(), AnalysisKind::ALL.len());
-        assert_eq!(AnalysisKind::from_singleton_index(33), None);
+        assert_eq!(
+            AnalysisKind::from_singleton_index(AnalysisKind::ALL.len()),
+            None
+        );
         // Temperature and corners are run-set axes, never an analysis.
         assert!(serde_json::from_str::<AnalysisKind>(r#""temp""#).is_err());
         assert!(serde_json::from_str::<AnalysisKind>(r#""corner""#).is_err());
@@ -845,7 +825,7 @@ mod tests {
     #[test]
     fn canonical_manifest_order_and_metadata_are_complete() {
         let manifest = AnalysisKind::MANIFEST_ORDER;
-        assert_eq!(manifest.len(), 32);
+        assert_eq!(manifest.len(), AnalysisKind::ALL.len());
         assert_eq!(manifest[3], AnalysisKind::AcData);
         assert_eq!(manifest[11], AnalysisKind::Qpss);
         assert_eq!(manifest[14], AnalysisKind::Hbsp);
@@ -876,7 +856,7 @@ mod tests {
             .filter(|kind| kind.advances_time())
             .map(AnalysisKind::stable_id)
             .collect::<Vec<_>>();
-        assert_eq!(stepping, ["tran", "mc", "pss", "envelope", "opt", "soa"]);
+        assert_eq!(stepping, ["tran", "mc", "pss", "envelope", "opt"]);
     }
 
     /// A catalog entry is a promise the reader will go looking for.

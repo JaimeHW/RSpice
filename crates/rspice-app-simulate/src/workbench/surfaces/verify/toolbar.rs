@@ -133,6 +133,11 @@ impl<'a> ToolbarAction<'a> {
         self
     }
 
+    /// What the action is called.
+    pub(super) const fn label(&self) -> &'a str {
+        self.label
+    }
+
     fn button(&self) -> Button<'a> {
         let button = Button::new(self.label).enabled(self.enabled);
         if self.toggled {

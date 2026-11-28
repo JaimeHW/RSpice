@@ -588,22 +588,55 @@ mod manifest_tests {
         );
     }
 
+    /// A plan with SOA limits checks each transient over that transient's
+    /// own window, in a task beside it; a plan without them checks nothing.
     #[test]
-    fn soa_spec_and_command_use_frozen_draft() {
-        let state = RunTestHost::default();
-        let mut soa = rspice_simulation_contract::soa_draft::SoaDialogState::default();
-        soa.ensure_initialized();
-        soa.stop_time = "2m".into();
-        soa.step_time = "2u".into();
-        let draft = AnalysisDraft::Soa(soa.clone());
+    fn an_soa_check_rides_on_each_transient_over_its_window() {
+        use crate::simulation::controller::SimulationController;
+        use crate::simulation::plan::AnalysisKind;
 
-        let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
-            &analysis_inputs(&state.model),
-            &draft,
-        )
+        let mut state = RunTestHost::default();
+        let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
+        for id in plan
+            .instances()
+            .iter()
+            .map(|instance| instance.id())
+            .collect::<Vec<_>>()
+        {
+            plan.set_enabled(id, false).unwrap();
+        }
+        let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
+        plan.edit(transient, |draft| {
+            *draft = AnalysisDraft::Transient(rspice_simulation_contract::drafts::TranSetup {
+                stop: "2m".into(),
+                step: "2u".into(),
+                ..Default::default()
+            });
+        })
         .unwrap();
+        let soa_tasks = |state: &RunTestHost| {
+            let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)
+                .unwrap_or_else(|errors| panic!("the plan compiles: {}", errors.join("; ")));
+            SimulationController::build_queue_from_plan(&state.model, &plan)
+                .unwrap_or_else(|errors| panic!("the queue builds: {}", errors.join("; ")))
+                .into_iter()
+                .filter(|task| matches!(task.queued_analysis().spec, AnalysisSpec::Soa { .. }))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            soa_tasks(&state).is_empty(),
+            "a plan without limits checks nothing"
+        );
+
+        let mut limits = rspice_simulation_contract::soa_draft::SoaDialogState::default();
+        limits.ensure_initialized();
+        state.model.sim_setup.soa_checks = Some(limits);
+        let tasks = soa_tasks(&state);
+        let [check] = tasks.as_slice() else {
+            panic!("the one transient earns one check: {}", tasks.len());
+        };
         assert!(matches!(
-            &spec,
+            &check.queued_analysis().spec,
             AnalysisSpec::Soa {
                 stop_time,
                 step_time,
@@ -611,13 +644,12 @@ mod manifest_tests {
             } if *stop_time == 2e-3 && *step_time == 2e-6
         ));
         assert!(
-            rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
-                &analysis_inputs(&state.model),
-                &draft,
-                &spec
-            )
-            .unwrap()
-            .starts_with(".soa stop=0.002 step=0.000002 ")
+            check
+                .queued_analysis()
+                .analysis_line
+                .starts_with(".soa stop=0.002 step=0.000002 "),
+            "{}",
+            check.queued_analysis().analysis_line
         );
     }
 

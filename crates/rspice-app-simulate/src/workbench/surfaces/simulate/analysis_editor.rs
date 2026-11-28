@@ -729,7 +729,6 @@ fn analysis_icon(kind: AnalysisKind) -> WorkbenchIcon {
         | AnalysisKind::Hbsp
         | AnalysisKind::Psp
         | AnalysisKind::Optimization
-        | AnalysisKind::Soa
         | AnalysisKind::DcMismatch => WorkbenchIcon::Target,
         AnalysisKind::MonteCarlo => WorkbenchIcon::Grid,
         AnalysisKind::Ac

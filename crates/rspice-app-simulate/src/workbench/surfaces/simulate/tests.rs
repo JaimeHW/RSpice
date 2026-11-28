@@ -1062,11 +1062,6 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
     assert!(preview.iter().all(|kind| all.contains(kind)));
     assert_eq!(all.first(), Some(&AnalysisKind::OperatingPoint));
     assert_eq!(all, AnalysisKind::MANIFEST_ORDER.to_vec());
-    assert!(
-        all.iter()
-            .position(|kind| *kind == AnalysisKind::MonteCarlo)
-            < all.iter().position(|kind| *kind == AnalysisKind::Soa)
-    );
     assert_eq!(
         filtered_catalog_kinds("periodic noise"),
         vec![AnalysisKind::Pnoise, AnalysisKind::Qpnoise]

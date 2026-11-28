@@ -1,7 +1,7 @@
-//! App-facing aliases for portable SOA analysis authoring.
+//! App-facing names for the safe-operating-area limits a plan checks.
 
 #[cfg(test)]
-pub use rspice_simulation_contract::soa_draft::SoaConfig;
+pub use rspice_simulation_contract::soa_draft::{SoaConfig, SoaTiming};
 pub use rspice_simulation_contract::soa_draft::{SoaDialogState, SoaEnvelopeDraft, SoaRuleDraft};
 #[cfg(test)]
 use rspice_simulation_contract::soa_observation::SoaObservationConfig;
@@ -14,12 +14,13 @@ mod tests {
 
     #[test]
     fn soa_disabled_limits_do_not_block_another_enabled_rule() {
+        let timing = SoaTiming::of(&SoaConfig::default());
         let mut draft = SoaDialogState::from_config(&SoaConfig::default());
         draft.check_vgs_max = false;
         draft.max_vgs = "unfinished edit".into();
-        assert!(draft.to_config().is_ok());
+        assert!(draft.to_config(&timing).is_ok());
         draft.check_vgs_max = true;
-        assert!(draft.to_config().is_err());
+        assert!(draft.to_config(&timing).is_err());
     }
 
     #[test]
@@ -53,7 +54,7 @@ mod tests {
         let mut ron: SoaDialogState = ron::from_str(&ron::to_string(&draft).unwrap()).unwrap();
         for restored in [&mut json, &mut ron] {
             restored.ensure_initialized();
-            assert_eq!(restored.to_config().unwrap(), config);
+            assert_eq!(restored.to_config(&SoaTiming::of(&config)).unwrap(), config);
         }
         let card = config.to_spice();
         for value in [
@@ -65,24 +66,5 @@ mod tests {
             assert!(card.contains(&value.to_string()));
         }
         assert!(card.contains("devices=(X1:M1) models=(NM)"));
-        let mut legacy = serde_json::to_value(&draft).unwrap();
-        for key in [
-            "rules",
-            "start_time",
-            "max_step",
-            "use_initial_conditions",
-            "devices",
-            "models",
-        ] {
-            legacy.as_object_mut().unwrap().remove(key);
-        }
-        let mut restored: SoaDialogState = serde_json::from_value(legacy).unwrap();
-        restored.ensure_initialized();
-        assert_eq!(
-            restored.to_config().unwrap().observation,
-            SoaObservationConfig::default()
-        );
-        assert!(restored.to_config().unwrap().rules.is_empty());
-        assert_eq!(restored.to_config().unwrap().stop_time, config.stop_time);
     }
 }

@@ -39,7 +39,7 @@ fn round_trip_payload(retained: &AnalysisResult) {
 #[test]
 fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_soa::WorkerSoAParameter;
@@ -103,8 +103,9 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
         models: vec![],
     });
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -252,7 +253,7 @@ fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained
 #[test]
 fn soa_temperature_limits_survive_draft_worker_execution_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -279,11 +280,17 @@ fn soa_temperature_limits_survive_draft_worker_execution_and_retained_results() 
     let mut draft = SoaDialogState::from_config(&config);
     assert_eq!(draft.rules[0].max_value, "-30");
     assert!(draft.rules[0].is_temperature());
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     draft.rules[0].max_value = "-273.15".into();
-    assert!(draft.to_config().unwrap_err().contains("-273.15"));
+    assert!(
+        draft
+            .to_config(&SoaTiming::of(&config))
+            .unwrap_err()
+            .contains("-273.15")
+    );
     draft.rules[0].max_value = "-30".into();
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let decoded: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -324,7 +331,7 @@ fn soa_temperature_limits_survive_draft_worker_execution_and_retained_results() 
 #[test]
 fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -365,8 +372,9 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
         }
     }
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -462,7 +470,7 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
 #[test]
 fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -513,8 +521,9 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
         });
     }
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -615,7 +624,7 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
 #[test]
 fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
     use rspice_results::safety::{SoAParameter, SoaVoltageBasis};
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -662,7 +671,7 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
         });
     }
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("basis=intrinsic"));
     let mut old_rule = serde_json::to_value(&config.rules[0]).unwrap();
     old_rule.as_object_mut().unwrap().remove("voltage_basis");
@@ -672,7 +681,8 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
             .voltage_basis,
         SoaVoltageBasis::ExternalTerminals
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -745,7 +755,7 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
 #[test]
 fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -772,7 +782,7 @@ fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
         ..Default::default()
     };
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("model_voltage_ratings=on"));
     let mut old = serde_json::to_value(&draft).unwrap();
     old.as_object_mut()
@@ -783,7 +793,8 @@ fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
             .unwrap()
             .import_model_voltage_ratings
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -888,7 +899,7 @@ fn soa_model_voltage_ratings_survive_draft_worker_and_retained_results() {
 #[test]
 fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
     use rspice_results::safety::{SoAParameter, SoaPowerDerating};
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -924,10 +935,10 @@ fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
         ..Default::default()
     };
     let mut draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("watts_per_k=0.001"));
     draft.rules[0].derating_temperature_celsius = "-273.15".into();
-    assert!(draft.to_config().is_err());
+    assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
     draft = SoaDialogState::from_config(&config);
     let mut old = serde_json::to_value(&config.rules[0]).unwrap();
     old.as_object_mut().unwrap().remove("power_derating");
@@ -937,7 +948,8 @@ fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
             .power_derating
             .is_none()
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -1007,7 +1019,7 @@ fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
 
 #[test]
 fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_results::soa_evidence::SoaParameterEvidence as Parameter;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -1022,8 +1034,9 @@ fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
         ..Default::default()
     };
     let draft = SoaDialogState::from_config(&config);
-    assert_eq!(draft.to_config().unwrap(), config);
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -1093,7 +1106,7 @@ fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
 #[test]
 fn soa_thresholds_survive_draft_worker_execution_and_retained_results() {
     use rspice_results::safety::SoaThresholds;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_results::soa_evidence::{
         SoaRuleVerdictEvidence as Verdict, SoaViolationSeverityEvidence as Severity,
@@ -1120,25 +1133,29 @@ fn soa_thresholds_survive_draft_worker_execution_and_retained_results() {
         };
         config.observation.thresholds = thresholds;
         let mut draft = SoaDialogState::from_config(&config);
-        assert_eq!(draft.to_config().unwrap(), config);
+        assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
         draft.warning_percent = "101".into();
-        assert!(draft.to_config().is_err());
+        assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
         draft = SoaDialogState::from_config(&config);
         draft.critical_percent = "99".into();
-        assert!(draft.to_config().is_err());
+        assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
         draft = SoaDialogState::from_config(&config);
         let draft: SoaDialogState = ron::from_str(&ron::to_string(&draft).unwrap()).unwrap();
-        assert_eq!(draft.to_config().unwrap(), config);
+        assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
         let mut old = serde_json::to_value(&draft).unwrap();
         for name in ["warning_percent", "critical_percent"] {
             old.as_object_mut().unwrap().remove(name);
         }
         let old: SoaDialogState = serde_json::from_value(old).unwrap();
         assert_eq!(
-            old.to_config().unwrap().observation.thresholds,
+            old.to_config(&SoaTiming::of(&config))
+                .unwrap()
+                .observation
+                .thresholds,
             SoaThresholds::default()
         );
-        let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+        let mut spec =
+            crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
         let wire = WorkerAnalysisSpec::from(&spec);
         let wire: WorkerAnalysisSpec =
             serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
@@ -1217,7 +1234,7 @@ fn check_soa_duration_round_trip(
     second_qualified: bool,
 ) {
     use rspice_results::safety::SoAParameter;
-    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
 
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
@@ -1243,23 +1260,26 @@ fn check_soa_duration_round_trip(
     };
     let mut draft = SoaDialogState::from_config(&config);
     draft.rules[0].minimum_duration = format!("{}n", minimum * 1e9);
-    assert_eq!(draft.to_config().unwrap(), config);
+    assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
     assert!(config.to_spice().contains("min_duration=(VDS"));
     assert_eq!(
         config.to_spice().contains("cumulative_duration=(VDS"),
         !mode.is_default()
     );
     draft.rules[0].recovery_time = "0".into();
-    assert_eq!(draft.to_config().is_ok(), mode.is_default());
+    assert_eq!(
+        draft.to_config(&SoaTiming::of(&config)).is_ok(),
+        mode.is_default()
+    );
     // Inactive controls keep their authored buffers without preventing execution.
     draft.rules[0].minimum_duration.clear();
     assert!(
-        draft.to_config().unwrap().rules[0]
+        draft.to_config(&SoaTiming::of(&config)).unwrap().rules[0]
             .duration_mode
             .is_default()
     );
     draft.rules[0].minimum_duration = "0".into();
-    assert!(draft.to_config().is_err());
+    assert!(draft.to_config(&SoaTiming::of(&config)).is_err());
     let draft = SoaDialogState::from_config(&config);
     let draft: SoaDialogState = ron::from_str(&ron::to_string(&draft).unwrap()).unwrap();
     let mut old = serde_json::to_value(&config.rules[0]).unwrap();
@@ -1271,7 +1291,8 @@ fn check_soa_duration_round_trip(
             .minimum_duration_s
             .is_none()
     );
-    let mut spec = crate::analysis_preparation::build_soa_spec(&draft).unwrap();
+    let mut spec =
+        crate::analysis_preparation::build_soa_spec(&draft, &SoaTiming::of(&config)).unwrap();
     let wire = WorkerAnalysisSpec::from(&spec);
     let wire: WorkerAnalysisSpec =
         serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();

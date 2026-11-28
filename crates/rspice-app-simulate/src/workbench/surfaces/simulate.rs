@@ -2,7 +2,7 @@
 
 mod advanced_options;
 mod analysis_editor;
-mod analysis_form;
+pub(in crate::workbench::surfaces) mod analysis_form;
 mod analysis_list;
 pub mod catalog;
 pub mod checkpoint_exchange;

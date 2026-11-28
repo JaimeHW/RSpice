@@ -158,11 +158,6 @@ const ENUM_CANDIDATES: &[&str] = &[
 /// projection on its own merit.
 const ARRAY_SEEDS: &[(AnalysisKind, &str, &str)] = &[
     (
-        AnalysisKind::Soa,
-        "rules",
-        r#"{"parameter":6,"max_value":"1m","devices":"M1","models":""}"#,
-    ),
-    (
         AnalysisKind::HarmonicBalance,
         "additional_tones",
         r#"{"frequency": "2G", "harmonics": "3", "name": "tone2", "source": ""}"#,
@@ -868,7 +863,8 @@ fn every_authored_advanced_option_moves_the_prepared_task_identity() {
 /// plausible number, produced by a plausible run, that nothing would report as
 /// wrong.
 ///
-/// SOA runs its own transient stress solve and can author this ceiling.
+/// A PSS shoots its orbit with a transient integration of its own and can
+/// author this ceiling.
 #[test]
 fn the_step_ceiling_a_transient_cannot_carry_is_judged_through_a_kind_that_can() {
     use crate::simulation::plan::{
@@ -877,7 +873,7 @@ fn the_step_ceiling_a_transient_cannot_carry_is_judged_through_a_kind_that_can()
 
     const CEILING: NumericOverrideOption = NumericOverrideOption::MaximumTimestep;
 
-    let mut state = super::prepared_run::fixtures::runnable_state();
+    let mut state = engine_facing_state();
     // The premise, stated before it is worked around: the option is refused to
     // the kind the sweep above uses, and refused by name.
     let refusal = CEILING
@@ -889,21 +885,17 @@ fn the_step_ceiling_a_transient_cannot_carry_is_judged_through_a_kind_that_can()
     );
     assert!(
         CEILING
-            .refusal_for_instance(AnalysisKind::Soa, SolverOwnership::NONE)
+            .refusal_for_instance(AnalysisKind::Pss, SolverOwnership::NONE)
             .is_none(),
-        "SOA advances its own stress trajectory"
+        "a PSS advances its own orbit"
     );
 
-    let soa = {
-        let plan = state
-            .model
-            .sim_setup
-            .analysis_plan
-            .as_mut()
-            .expect("stable plan");
-        let (soa, _) = plan.insert(AnalysisKind::Soa).expect("Soa inserts");
-        soa
-    };
+    let pss = state
+        .model
+        .sim_setup
+        .first_enabled_instance_of(AnalysisKind::Pss)
+        .map(|instance| instance.id())
+        .expect("the fixture holds a PSS");
 
     let digest_of = |state: &RunTestHost| -> Vec<u8> {
         let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)
@@ -918,15 +910,15 @@ fn the_step_ceiling_a_transient_cannot_carry_is_judged_through_a_kind_that_can()
     let baseline = digest_of(&state);
     let mut record = AnalysisNumericOverride::default();
     record
-        .set_for_instance(AnalysisKind::Soa, SolverOwnership::NONE, CEILING, "700p")
-        .expect("SOA may author a step ceiling");
+        .set_for_instance(AnalysisKind::Pss, SolverOwnership::NONE, CEILING, "700p")
+        .expect("a PSS may author a step ceiling");
     state
         .model
         .sim_setup
         .analysis_plan
         .as_mut()
         .expect("stable plan")
-        .set_numeric_override(soa, Some(record))
+        .set_numeric_override(pss, Some(record))
         .expect("the override commits");
 
     assert_ne!(

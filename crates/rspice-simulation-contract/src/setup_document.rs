@@ -1,7 +1,7 @@
 //! Stable persisted simulation setup document.
 //!
-//! Only these ten plan fields are written to a project, and only they are read
-//! back.
+//! Only these eleven plan fields are written to a project, and only they are
+//! read back.
 
 mod catalog;
 
@@ -48,4 +48,8 @@ pub struct SimulationSetupDocument {
     pub analysis_plan: Option<SimulationPlan>,
     /// Effective engine options (validated).
     pub options: crate::options::SimulationOptions,
+    /// The safe-operating-area limits every transient in the plan is checked
+    /// against; none while the plan checks none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soa_checks: Option<crate::soa_draft::SoaDialogState>,
 }

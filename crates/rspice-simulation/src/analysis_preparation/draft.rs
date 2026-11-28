@@ -115,7 +115,6 @@ where
             state.plan_payloads,
             draft,
         )?,
-        AnalysisDraft::Soa(draft) => crate::analysis_preparation::build_soa_spec(draft)?,
         AnalysisDraft::PoleZero(draft) => crate::analysis_preparation::build_pole_zero_spec(draft)?,
         AnalysisDraft::Sensitivity(draft) => {
             crate::analysis_preparation::build_sensitivity_spec(draft)?

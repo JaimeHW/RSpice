@@ -154,7 +154,11 @@ pub(super) fn inspector_input_row(ui: &mut Ui, label: &str, value: &mut String) 
     })
 }
 
-pub(super) fn input_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
+pub(in crate::workbench::surfaces) fn input_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+) -> Response {
     if !uses_two_column_fields(ui) {
         return inspector_input_row(ui, label, value);
     }
@@ -163,7 +167,7 @@ pub(super) fn input_row(ui: &mut Ui, label: &str, value: &mut String) -> Respons
     })
 }
 
-pub(super) fn input_row_enabled(
+pub(in crate::workbench::surfaces) fn input_row_enabled(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
@@ -225,7 +229,7 @@ pub(super) fn hinted_input_row_enabled(
     })
 }
 
-pub(super) fn quantity_input_row(
+pub(in crate::workbench::surfaces) fn quantity_input_row(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
@@ -331,7 +335,12 @@ pub(super) fn quantity_input_row_enabled(
     response
 }
 
-pub(super) fn choice_row(ui: &mut Ui, label: &str, options: &[&str], value: &mut usize) -> bool {
+pub(in crate::workbench::surfaces) fn choice_row(
+    ui: &mut Ui,
+    label: &str,
+    options: &[&str],
+    value: &mut usize,
+) -> bool {
     if !uses_two_column_fields(ui) {
         return inspector_choice_row(ui, label, options, value);
     }
@@ -597,7 +606,11 @@ fn schema_reads(text: &str, schema_value: f64) -> bool {
         && crate::simulation::dialog::parse_si_value(text).is_ok_and(agrees)
 }
 
-pub(super) fn switch_row(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
+pub(in crate::workbench::surfaces) fn switch_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut bool,
+) -> bool {
     if !uses_two_column_fields(ui) {
         return inspector_switch_row(ui, label, value);
     }
@@ -666,7 +679,7 @@ pub(super) fn property_row(ui: &mut Ui, label: &str, value: &str) {
 }
 
 /// Mono sub-header inside a form ("Tone 2", "Port 1"), as written.
-pub(super) fn sub_header(ui: &mut Ui, text: &str) {
+pub(in crate::workbench::surfaces) fn sub_header(ui: &mut Ui, text: &str) {
     clear_pending_cell(ui);
     let t = Tokens::get(ui.ctx());
     ui.add_space(6.0);
@@ -708,12 +721,12 @@ pub(super) fn field_advisory(ui: &mut Ui, text: &str) {
 ///
 /// Not [`field_advisory`], and the colour is the difference. Painting a fact in
 /// the warning colour teaches a reader to stop believing the warning colour.
-pub(super) fn field_note(ui: &mut Ui, text: &str) {
+pub(in crate::workbench::surfaces) fn field_note(ui: &mut Ui, text: &str) {
     field_prose(ui, text, Tokens::get(ui.ctx()).color.text_dim);
 }
 
 /// A full-width ghost add/remove action line. Returns `true` on click.
-pub(super) fn action_line(ui: &mut Ui, label: &str) -> bool {
+pub(in crate::workbench::surfaces) fn action_line(ui: &mut Ui, label: &str) -> bool {
     action_line_enabled(ui, label, true)
 }
 

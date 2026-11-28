@@ -250,6 +250,13 @@ pub struct VerificationSessionState {
     /// The Checks view's rows in the order it shows them.
     #[serde(skip)]
     pub checks_rows: CheckRowOrder,
+    /// The Checks view shows the plan's SOA limits in place of its rows.
+    #[serde(skip)]
+    pub checks_soa_limits: bool,
+    /// The SOA limits as typed while one of their fields holds the keyboard,
+    /// or as last refused.
+    #[serde(skip)]
+    pub checks_soa_draft: Option<SoaLimitsDraft>,
     /// The Reference view's table: its selection, sort and sideways scroll.
     #[serde(skip)]
     pub reference_table: crate::ui::widgets::table::TableState,
@@ -261,6 +268,15 @@ pub struct VerificationSessionState {
     /// its reference or the plan's tolerances change.
     #[serde(skip)]
     pub(crate) reference: crate::workbench::surfaces::verify::reference::ReferenceComparison,
+}
+
+/// The plan's SOA limits as the Checks view holds them before they commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoaLimitsDraft {
+    /// `None` checks nothing.
+    pub limits: Option<rspice_simulation_contract::soa_draft::SoaDialogState>,
+    /// Why these limits were refused; `None` while they are still typed.
+    pub refusal: Option<String>,
 }
 
 /// The Checks view's rows in the order it shows them: worst first, and only

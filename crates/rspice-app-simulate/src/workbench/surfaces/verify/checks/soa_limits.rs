@@ -1,66 +1,126 @@
-//! The safe-operating-area form: the transient window the checks are run
-//! over, default voltage limits, and scoped voltage/current/power/temperature rules.
+//! The plan's safe-operating-area limits, set up where their checks are read.
 //!
-//! Each bound is greyed by the check that reads it, so a limit can never be
-//! typed into a check that is off.
+//! The limits are the plan's, not an analysis's: every transient in the plan
+//! is checked against them over its own window, and each check's rows come
+//! back to this view. An edit commits as one plan change, by the same rule as
+//! an analysis form: a typed field commits when it lets go, a switch at once,
+//! and text that does not read stays in its field with the reason.
 
 use egui::Ui;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::{QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale};
 use crate::simulation::dialog::SoaDialogState;
-
-use super::{
-    QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row, field_note, input_row,
-    input_row_enabled, quantity_input_row, sub_header, switch_row,
+use crate::simulation::dialog::soa::{SoaEnvelopeDraft, SoaRuleDraft};
+use crate::state::VerificationPage;
+use crate::workbench::app_state::design_history::SetupParts;
+use crate::workbench::framework::feature::Cx;
+use crate::workbench::simulate::{SimulateFeature, invalidate_preflight};
+use crate::workbench::state::SoaLimitsDraft;
+use crate::workbench::surfaces::simulate::analysis_form::{
+    action_line, choice_row, field_note, input_row, input_row_enabled, quantity_input_row,
+    sub_header, switch_row,
 };
 
-/// Render the safe-operating-area fields.
-pub(super) fn fields(
+/// Draw the limits and commit what they hold once a field lets go.
+pub(super) fn editor(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let committed = cx.model.sim_setup.soa_checks.clone();
+    let held = cx.state.verification.checks_soa_draft.take();
+    let mut working = held
+        .as_ref()
+        .map_or_else(|| committed.clone(), |draft| draft.limits.clone());
+    let policy = cx.model.preferences.quantity_presentation_policy();
+    let locale = cx.wb.number_locale;
+    if let Some(refusal) = held.as_ref().and_then(|draft| draft.refusal.as_deref()) {
+        let _ = crate::ui::widgets::problem_line(ui, crate::ui::widgets::Problem::Failure, refusal);
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("verify.checks.soa_limits")
+        .auto_shrink([false, false])
+        .show(ui, |ui| fields(ui, &mut working, policy, locale));
+
+    // A field holds the keyboard: what is typed stays here until it lets go.
+    if ui.ctx().memory(|memory| memory.focused().is_some()) {
+        let refusal = held
+            .filter(|draft| draft.limits == working)
+            .and_then(|draft| draft.refusal);
+        cx.state.verification.checks_soa_draft = Some(SoaLimitsDraft {
+            limits: working,
+            refusal,
+        });
+        return;
+    }
+    // Refused once, and not changed since: not refused again every frame.
+    if let Some(draft) = held.filter(|draft| draft.refusal.is_some() && draft.limits == working) {
+        cx.state.verification.checks_soa_draft = Some(draft);
+        return;
+    }
+    if working == committed {
+        return;
+    }
+    if let Err(refusal) = commit(cx, working.clone()) {
+        cx.state.verification.checks_soa_draft = Some(SoaLimitsDraft {
+            limits: working,
+            refusal: Some(refusal),
+        });
+    }
+}
+
+/// Make `limits` the plan's SOA limits, as one plan change: one revision,
+/// one receipt, one step of the setup's history. Limits that do not read are
+/// refused and change nothing.
+pub(crate) fn commit(
+    cx: &mut Cx<'_, SimulateFeature>,
+    limits: Option<SoaDialogState>,
+) -> Result<(), String> {
+    if let Some(problem) = limits.as_ref().and_then(SoaDialogState::limits_problem) {
+        return Err(problem);
+    }
+    let mut candidate = cx.model.sim_setup.clone();
+    let detail = if limits.is_some() {
+        "Updated the SOA limits every transient is checked against."
+    } else {
+        "Stopped checking transients against SOA limits."
+    };
+    candidate.soa_checks = limits;
+    let receipt = candidate
+        .commit_active_plan_configuration_change(detail)
+        .map_err(|error| error.to_string())?;
+    let before = cx.model.setup_snapshot(SetupParts::SOA_CHECKS);
+    cx.model.sim_setup = candidate;
+    cx.model
+        .record_setup_change(VerificationPage::Checks.label(), before);
+    invalidate_preflight(cx);
+    cx.model.record_plan_receipt(receipt.status_line());
+    Ok(())
+}
+
+/// The limits' fields: whether transients are checked, then the default
+/// voltage limits and the scoped rules. Each bound is greyed by the check
+/// that reads it, so a limit can never be typed into a check that is off.
+fn fields(
     ui: &mut Ui,
-    setup: &mut SoaDialogState,
+    limits: &mut Option<SoaDialogState>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    quantity_input_row(
-        ui,
-        "Stop time",
-        &mut setup.stop_time,
-        QuantityInputKind::Time,
-        policy,
-        locale,
-    );
-    quantity_input_row(
-        ui,
-        "Step time",
-        &mut setup.step_time,
-        QuantityInputKind::Time,
-        policy,
-        locale,
-    );
-    quantity_input_row(
-        ui,
-        "Start checks at",
-        &mut setup.start_time,
-        QuantityInputKind::Time,
-        policy,
-        locale,
-    );
-    quantity_input_row(
-        ui,
-        "Maximum step",
-        &mut setup.max_step,
-        QuantityInputKind::Time,
-        policy,
-        locale,
-    );
-    switch_row(
-        ui,
-        "Use initial conditions",
-        &mut setup.use_initial_conditions,
-    );
+    let mut on = limits.is_some();
+    if switch_row(ui, "Check each transient", &mut on) {
+        *limits = on.then(|| {
+            let mut limits = SoaDialogState::default();
+            limits.ensure_initialized();
+            limits
+        });
+    }
+    let Some(setup) = limits else {
+        field_note(
+            ui,
+            "On, every transient in the plan is checked against these limits over its own window, and each check is a row of this view.",
+        );
+        return;
+    };
     field_note(
         ui,
-        "Output reporting times affect waveform plots and export. SOA checks and the detailed stress history retain every solver sample.",
+        "Each transient is checked over its own window. Output reporting times affect waveform plots and export; the checks and the detailed stress history retain every solver sample.",
     );
     input_row(ui, "Devices", &mut setup.devices);
     input_row(ui, "Models", &mut setup.models);
@@ -120,15 +180,33 @@ pub(super) fn fields(
             choice_row(
                 ui,
                 "Parameter",
-                &crate::simulation::dialog::soa::SoaRuleDraft::PARAMETER_LABELS,
+                &SoaRuleDraft::PARAMETER_LABELS,
                 &mut rule.parameter,
             );
-            quantity_input_row(ui, "Duration threshold", &mut rule.minimum_duration, QuantityInputKind::Time, policy, locale);
+            quantity_input_row(
+                ui,
+                "Duration threshold",
+                &mut rule.minimum_duration,
+                QuantityInputKind::Time,
+                policy,
+                locale,
+            );
             field_note(ui, "Blank reports every exceedance. With a threshold, unqualified excursions remain warnings when warnings are enabled. Crossings are linearly interpolated within the checked time window; each complete excursion is classified after the run.");
             ui.add_enabled_ui(!rule.minimum_duration.trim().is_empty(), |ui| {
-                switch_row(ui, "Accumulate repeated excursions", &mut rule.cumulative_duration);
+                switch_row(
+                    ui,
+                    "Accumulate repeated excursions",
+                    &mut rule.cumulative_duration,
+                );
                 if rule.cumulative_duration {
-                    quantity_input_row(ui, "Recovery time constant", &mut rule.recovery_time, QuantityInputKind::Time, policy, locale);
+                    quantity_input_row(
+                        ui,
+                        "Recovery time constant",
+                        &mut rule.recovery_time,
+                        QuantityInputKind::Time,
+                        policy,
+                        locale,
+                    );
                     field_note(ui, "Exposure starts at zero and adds time above the limit. Blank recovery retains all exposure; a time constant makes it decay exponentially between excursions. An excursion qualifies when its ending exposure reaches the threshold. Earlier excursions keep their own verdicts. This is a screening rule, not a device lifetime prediction.");
                 } else {
                     field_note(ui, "Each excursion must last at least the duration threshold to qualify as a violation or critical event.");
@@ -154,13 +232,20 @@ pub(super) fn fields(
             if rule.is_power() {
                 switch_row(ui, "Derate power with temperature", &mut rule.derate_power);
                 if rule.derate_power {
-                    input_row(ui, "Reference temperature (°C)", &mut rule.derating_temperature_celsius);
-                    input_row(ui, "Power reduction (W/°C)", &mut rule.derating_watts_per_kelvin);
+                    input_row(
+                        ui,
+                        "Reference temperature (°C)",
+                        &mut rule.derating_temperature_celsius,
+                    );
+                    input_row(
+                        ui,
+                        "Power reduction (W/°C)",
+                        &mut rule.derating_watts_per_kelvin,
+                    );
                     field_note(ui, "Full rated power applies through the reference temperature. Above it, the allowed power decreases at this rate, down to zero. Uses the model's accepted device temperature, including supported self-heating.");
                 }
             }
-            field_note(ui, "Output reporting times affect waveform plots and export. SOA checks and the detailed stress history retain every solver sample.");
-    input_row(ui, "Devices", &mut rule.devices);
+            input_row(ui, "Devices", &mut rule.devices);
             if rule.supports_current_envelope() {
                 current_envelope_fields(ui, &mut rule.current_envelope);
             }
@@ -178,10 +263,7 @@ pub(super) fn fields(
     }
 }
 
-fn current_envelope_fields(
-    ui: &mut Ui,
-    draft: &mut crate::simulation::dialog::soa::SoaEnvelopeDraft,
-) {
+fn current_envelope_fields(ui: &mut Ui, draft: &mut SoaEnvelopeDraft) {
     switch_row(ui, "Use current/voltage SOA curves", &mut draft.enabled);
     if !draft.enabled {
         return;

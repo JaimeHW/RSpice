@@ -29,7 +29,6 @@ use crate::quasi_periodic_draft::{
     validate_qpss,
 };
 use crate::sens_draft::SensDialogState;
-use crate::soa_draft::SoaDialogState;
 use crate::sp_draft::SpDialogState;
 use crate::stb_draft::StbDialogState;
 use crate::xf_draft::XfDialogState;
@@ -87,8 +86,6 @@ pub enum AnalysisDraft {
     Fourier(FourierDialogState),
     #[serde(rename = "opt")]
     Optimization(OptimizationDialogState),
-    #[serde(rename = "soa")]
-    Soa(SoaDialogState),
     #[serde(rename = "disto")]
     Disto(DistoDraft),
     #[serde(rename = "qpss")]
@@ -156,7 +153,6 @@ impl AnalysisDraft {
             AnalysisKind::Optimization => {
                 Self::Optimization(initialized_default!(OptimizationDialogState))
             }
-            AnalysisKind::Soa => Self::Soa(initialized_default!(SoaDialogState)),
             AnalysisKind::Disto => Self::Disto(DistoDraft::default()),
             AnalysisKind::Qpss => Self::Qpss(QpssDraft::default()),
             AnalysisKind::Hbsp => Self::Hbsp(PeriodicNetworkDraft::default()),
@@ -263,7 +259,6 @@ impl AnalysisDraft {
             Self::Envelope(_) => AnalysisKind::Envelope,
             Self::Fourier(_) => AnalysisKind::Fourier,
             Self::Optimization(_) => AnalysisKind::Optimization,
-            Self::Soa(_) => AnalysisKind::Soa,
             Self::Disto(_) => AnalysisKind::Disto,
             Self::Qpss(_) => AnalysisKind::Qpss,
             Self::Hbsp(_) => AnalysisKind::Hbsp,
@@ -415,7 +410,6 @@ impl AnalysisDraft {
             Self::Envelope(state) => state.initialized = true,
             Self::Fourier(state) => state.initialized = true,
             Self::Optimization(state) => state.initialized = true,
-            Self::Soa(state) => state.initialized = true,
             Self::Transient(_)
             | Self::Ac(_)
             | Self::DcSweep(_)

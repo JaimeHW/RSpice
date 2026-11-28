@@ -215,6 +215,103 @@ fn an_soa_limit_line_selects_its_check_in_verify() {
     );
 }
 
+/// An SOA limit a transient exceeds is a failed check in Verify: the plan's
+/// limits ride on its transient, and the check's verdict is a row of the
+/// Checks view.
+#[test]
+fn an_soa_limit_a_transient_exceeds_is_a_failed_check_in_verify() {
+    use rspice_app_runs::simulation::controller::test_execution::{pvt, run_generated_batches};
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_app_state::state::{ComponentType, DesignNote, DesignNoteKind, Point};
+    use rspice_results::verification::{Check, CheckStatus};
+    use rspice_simulation_contract::drafts::TranSetup;
+    use rspice_simulation_contract::soa_draft::SoaDialogState;
+
+    // The divider's 1.8 V supply drives a transistor's gate that the limits
+    // allow 1 V.
+    let mut state = pvt::divider();
+    let id = state
+        .model
+        .schematic
+        .add_component(ComponentType::Nmos, Point::new(1100, 100));
+    let component = state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == id)
+        .expect("the placed transistor");
+    component.name = "M1".into();
+    component.value = "nsoa".into();
+    let terminals = rspice_design::schematic::component_edit::legacy_terminal_points(component);
+    for (terminal, node) in terminals.into_iter().zip(["out", "vdd", "0", "0"]) {
+        let end = Point::new(
+            terminal.x,
+            terminal.y + if terminal.y < 100 { -20 } else { 20 },
+        );
+        state
+            .model
+            .schematic
+            .add_wire(vec![terminal, end])
+            .expect("a wire");
+        state.model.schematic.add_net_label(end, node.into());
+    }
+    state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes
+        .push(
+            DesignNote::new(
+                9_101,
+                Point::new(100, 400),
+                DesignNoteKind::SpiceDirective,
+                ".model nsoa NMOS LEVEL=1 VTO=0.5 KP=1m",
+            )
+            .expect("a model card the netlist takes"),
+        );
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let (transient, _) = plan.insert(AnalysisKind::Transient).expect("a transient");
+    plan.edit(transient, |draft| {
+        *draft = AnalysisDraft::Transient(TranSetup {
+            stop: "100n".into(),
+            step: "1n".into(),
+            ..Default::default()
+        });
+    })
+    .expect("its window");
+    let mut limits = SoaDialogState::default();
+    limits.ensure_initialized();
+    limits.max_vgs = "1".into();
+    state.model.sim_setup.soa_checks = Some(limits);
+
+    let mut host = run_generated_batches(state, 1);
+    let model = &mut host.model;
+    model
+        .simulation
+        .refresh_verification(&model.sim_setup, &model.workspace.content);
+    let checks = model.simulation.verification_checks();
+    let gate = checks
+        .rows
+        .iter()
+        .find(|row| {
+            matches!(&row.check, Check::Soa(check)
+                if check.device.eq_ignore_ascii_case("M1") && check.limit == 1.0)
+        })
+        .unwrap_or_else(|| panic!("the transient's SOA check states the gate: {checks:?}"));
+    assert_eq!(gate.status, CheckStatus::Fail, "{gate:?}");
+    let Check::Soa(check) = &gate.check else {
+        unreachable!("the row found is an SOA check")
+    };
+    assert!(check.observed > 1.0, "{check:?}");
+}
+
 /// The console's Measurements tab spells a corner run's numbers as Verify
 /// does, each in its specification's unit, and names the point the sheet
 /// solved each row at, so the gain of one corner reads apart from the next.

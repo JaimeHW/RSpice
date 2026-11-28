@@ -22,7 +22,7 @@ pub use spec::{
     AnalysisInputs, analysis_spec_to_config, build_envelope_spec, build_fourier_spec,
     build_harmonic_balance_spec, build_op_spec, build_optimization_spec, build_pole_zero_spec,
     build_pss_spec, build_sensitivity_spec, build_soa_spec, build_sp_spec, build_stb_spec,
-    build_tf_spec,
+    build_tf_spec, soa_check,
 };
 
 mod execution_options;

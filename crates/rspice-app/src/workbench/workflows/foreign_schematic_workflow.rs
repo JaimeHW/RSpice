@@ -1290,6 +1290,7 @@ fn commit_plan_document(
             ..rspice_app_state::workbench::app_state::sim_setup::SimulationSavePolicy::default()
         },
         options,
+        soa_checks: None,
     };
     let mut setup = app.state.model.sim_setup.clone();
     let mut workspace = app.state.model.workspace.clone();

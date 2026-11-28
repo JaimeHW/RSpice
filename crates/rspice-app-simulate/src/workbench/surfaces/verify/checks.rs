@@ -7,6 +7,9 @@
 //! what it observed against what limit, when it broke and for how long; the
 //! inspector states the rest of the selected one. Only the status is
 //! coloured, and only when it is not a pass.
+//!
+//! The plan's SOA limits are set up here too, in place of the rows: every
+//! transient is checked against them, and their verdicts are these rows.
 
 use rspice_core::ModelFinishPoint;
 use rspice_core::config::{HdlPoint, HdlSeverity};
@@ -21,8 +24,9 @@ use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::{RevealExecutedDeck, SoaCheckRef};
 use crate::workbench::state::CheckRowOrder;
 
-/// The toolbar's one action.
+/// The toolbar's actions.
 const VIOLATIONS_ONLY: &str = "Violations only";
+const SOA_LIMITS: &str = "SOA limits";
 
 /// Where a row's menu or a double-click takes the reader.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,15 +50,29 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         session.checks_violations_only,
     );
     let total = checks.rows.len();
-    let actions = [ToolbarAction::new(VIOLATIONS_ONLY).toggled(session.checks_violations_only)];
+    let actions = [
+        ToolbarAction::new(VIOLATIONS_ONLY).toggled(session.checks_violations_only),
+        ToolbarAction::new(SOA_LIMITS).toggled(session.checks_soa_limits),
+    ];
+    // The filter has nothing to filter before a run; the limits are always
+    // there to set up.
+    let shown = if total > 0 {
+        &actions[..]
+    } else {
+        &actions[1..]
+    };
     let output = PageToolbar {
         title: VerificationPage::Checks.label(),
         runs: &RunChoice::default(),
         summary: (total > 0).then(|| checks_summary(checks)),
-        actions: if total > 0 { &actions } else { &[] },
+        actions: shown,
     }
     .show(ui);
-    if output.action == Some(0) {
+    let clicked = output.action.and_then(|index| shown.get(index));
+    if clicked.is_some_and(|action| action.label() == SOA_LIMITS) {
+        session.checks_soa_limits = !session.checks_soa_limits;
+    }
+    if clicked.is_some_and(|action| action.label() == VIOLATIONS_ONLY) {
         session.checks_violations_only = !session.checks_violations_only;
         ordered |= order_rows(
             &mut session.checks_rows,
@@ -64,6 +82,10 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         );
     }
     action_problem_line(ui, cx.model, cx.state);
+    if cx.state.verification.checks_soa_limits {
+        soa_limits::editor(ui, cx);
+        return;
+    }
     let session = &mut cx.state.verification;
 
     if total == 0 {
@@ -72,11 +94,8 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         } else {
             "No run yet. Run the plan to evaluate its checks."
         };
-        if empty_line(ui, text, Some("Edit SOA checks")) {
-            let result =
-                open_analysis_configuration(cx, crate::simulation::plan::AnalysisKind::Soa);
-            record_action(&mut cx.state.verification, result);
-        }
+        // The toolbar carries the limits' action already.
+        let _ = empty_line(ui, text, None);
         return;
     }
     if session.checks_rows.rows.is_empty() {
@@ -745,6 +764,8 @@ pub(crate) fn soa_parameter_display(parameter: crate::state::SoaParameterEvidenc
         }
     }
 }
+
+mod soa_limits;
 
 #[cfg(test)]
 mod tests;
