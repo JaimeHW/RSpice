@@ -195,7 +195,7 @@ fn measurement_verification_fields_are_content_identity() {
 fn operating_point_result() -> AnalysisResult {
     AnalysisResult::new(1, AnalysisType::DcOp, "OP").with_result_payload(
         AnalysisResultPayload::OperatingPoint {
-            temperature_mode: OperatingPointTemperatureEvidence::PvtRunSet,
+            temperature_mode: OperatingPointTemperatureEvidence::RunSet,
             temperature_celsius: 27.0,
             initial_guess: OperatingPointInitialGuessEvidence::Automatic,
             node_initialization: OperatingPointNodeInitializationEvidence::UseIcAndNodeset,

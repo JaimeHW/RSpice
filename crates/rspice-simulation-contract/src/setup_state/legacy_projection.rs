@@ -306,7 +306,7 @@ impl SimulationSetup {
             )?;
         }
         projection.apply_analysis_draft_projection(instance.draft());
-        if matches!(instance.draft(), AnalysisDraft::OperatingPoint(state) if matches!(state.temperature_mode_idx, 0 | 3))
+        if matches!(instance.draft(), AnalysisDraft::OperatingPoint(state) if state.follows_run_set())
         {
             projection.op.temperature = self.reference_pvt.temperature_celsius.to_string();
         }

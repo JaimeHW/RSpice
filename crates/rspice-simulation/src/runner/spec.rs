@@ -636,7 +636,7 @@ pub(in crate::runner) mod tests {
             netlist,
             netlist,
             rspice_simulation_contract::config::OpConfig {
-                temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Explicit,
+                temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Fixed,
                 temperature_celsius: temperature,
                 ..Default::default()
             },

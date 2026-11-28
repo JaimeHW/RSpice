@@ -1347,7 +1347,7 @@ mod tests {
             OperatingPointTemperatureEvidence,
         };
         AnalysisResultPayload::OperatingPoint {
-            temperature_mode: OperatingPointTemperatureEvidence::Nominal27C,
+            temperature_mode: OperatingPointTemperatureEvidence::Nominal,
             temperature_celsius: 27.0,
             initial_guess: OperatingPointInitialGuessEvidence::Automatic,
             node_initialization: OperatingPointNodeInitializationEvidence::UseIcAndNodeset,

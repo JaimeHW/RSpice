@@ -752,10 +752,9 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
         } => {
             writer.u8(6);
             writer.u8(match temperature_mode {
-                OperatingPointTemperatureEvidence::PvtRunSet => 0,
-                OperatingPointTemperatureEvidence::Nominal27C => 1,
-                OperatingPointTemperatureEvidence::Explicit => 2,
-                OperatingPointTemperatureEvidence::ActiveRunSetAxis => 3,
+                OperatingPointTemperatureEvidence::RunSet => 0,
+                OperatingPointTemperatureEvidence::Nominal => 1,
+                OperatingPointTemperatureEvidence::Fixed => 2,
             });
             writer.f64(*temperature_celsius);
             writer.u8(match initial_guess {

@@ -57,7 +57,7 @@ impl ConsoleText for ProjectIoError {
 
 fn operating_point_payload_fixture() -> AnalysisResultPayload {
     AnalysisResultPayload::OperatingPoint {
-        temperature_mode: crate::state::OperatingPointTemperatureEvidence::PvtRunSet,
+        temperature_mode: crate::state::OperatingPointTemperatureEvidence::RunSet,
         temperature_celsius: 27.0,
         initial_guess: crate::state::OperatingPointInitialGuessEvidence::Automatic,
         node_initialization:
@@ -1170,7 +1170,7 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
     run.add_analysis(
         AnalysisResult::new(6, AnalysisType::DcOp, "OP").with_result_payload(
             AnalysisResultPayload::OperatingPoint {
-                temperature_mode: crate::state::OperatingPointTemperatureEvidence::PvtRunSet,
+                temperature_mode: crate::state::OperatingPointTemperatureEvidence::RunSet,
                 temperature_celsius: 27.0,
                 initial_guess: crate::state::OperatingPointInitialGuessEvidence::PreviousCompatible,
                 node_initialization:

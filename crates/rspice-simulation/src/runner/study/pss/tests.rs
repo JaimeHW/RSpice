@@ -48,8 +48,7 @@ fn base() -> StudyRunConfig {
                 instance_id: AnalysisInstanceId::new(),
                 source_revision: ObjectRevision::INITIAL,
                 config: OpConfig {
-                    temperature_mode:
-                        rspice_simulation_contract::config::OpTemperatureMode::Explicit,
+                    temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Fixed,
                     temperature_celsius: 37.0,
                     initial_guess: rspice_simulation_contract::config::OpInitialGuess::ZeroState,
                     node_initialization:

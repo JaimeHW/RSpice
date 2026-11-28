@@ -446,10 +446,9 @@ fn encode_op_fields(
     run_point: OpRunPointContext,
 ) {
     writer.u8(match temperature_mode {
-        OpTemperatureMode::PvtRunSet => 0,
-        OpTemperatureMode::Nominal27C => 1,
-        OpTemperatureMode::Explicit => 2,
-        OpTemperatureMode::ActiveRunSetAxis => 3,
+        OpTemperatureMode::RunSet => 0,
+        OpTemperatureMode::Nominal => 1,
+        OpTemperatureMode::Fixed => 2,
     });
     writer.f64(temperature_celsius);
     writer.u8(match initial_guess {

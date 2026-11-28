@@ -778,7 +778,7 @@ fn operating_point_digest_is_sensitive_to_every_contract_field() {
             variants.push(spec);
         }};
     }
-    changed!(temperature_mode, OpTemperatureMode::Explicit);
+    changed!(temperature_mode, OpTemperatureMode::Fixed);
     changed!(temperature_celsius, 91.25);
     changed!(initial_guess, OpInitialGuess::ZeroState);
     changed!(initial_guess, OpInitialGuess::PreviousCompatible);

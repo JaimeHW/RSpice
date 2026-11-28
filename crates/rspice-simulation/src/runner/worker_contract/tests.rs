@@ -749,7 +749,7 @@ pub(super) fn nondefault_op_config() -> rspice_simulation_contract::config::OpCo
     use rspice_simulation_contract::config::*;
 
     OpConfig {
-        temperature_mode: OpTemperatureMode::Explicit,
+        temperature_mode: OpTemperatureMode::Fixed,
         temperature_celsius: 85.0,
         initial_guess: OpInitialGuess::PreviousConverged,
         node_initialization: OpNodeInitialization::IgnoreIcAndNodeset,

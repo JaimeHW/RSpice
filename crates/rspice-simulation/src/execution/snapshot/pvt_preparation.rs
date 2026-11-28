@@ -255,10 +255,7 @@ pub(super) fn expand_pvt_point_tasks(
             expanded.push(prepared);
             continue;
         };
-        if !matches!(
-            base_config.temperature_mode,
-            OpTemperatureMode::PvtRunSet | OpTemperatureMode::ActiveRunSetAxis
-        ) {
+        if !matches!(base_config.temperature_mode, OpTemperatureMode::RunSet) {
             final_task.insert(
                 original_identity,
                 (

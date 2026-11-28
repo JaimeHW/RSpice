@@ -27,11 +27,10 @@ pub(super) const OP_FIELD_LABELS: [&str; 8] = [
     "Accuracy preset",
 ];
 
-pub(super) const OP_TEMPERATURE_CHOICES: [&str; 4] = [
-    "PVT run set",
-    "Nominal temperature \u{00b7} 27 \u{00b0}C",
-    "Explicit temperature\u{2026}",
-    "Inherit active run-set axis",
+pub(super) const OP_TEMPERATURE_CHOICES: [&str; 3] = [
+    "Follow run set",
+    "Nominal \u{00b7} 27 \u{00b0}C",
+    "Fixed temperature",
 ];
 
 pub(super) const OP_INITIAL_GUESS_CHOICES: [&str; 5] = [

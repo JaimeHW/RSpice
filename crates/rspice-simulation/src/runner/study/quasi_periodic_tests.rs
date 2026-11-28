@@ -107,8 +107,7 @@ fn base(kind: usize) -> StudyRunConfig {
                 instance_id: AnalysisInstanceId::new(),
                 source_revision: ObjectRevision::INITIAL,
                 config: rspice_simulation_contract::config::OpConfig {
-                    temperature_mode:
-                        rspice_simulation_contract::config::OpTemperatureMode::Explicit,
+                    temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Fixed,
                     temperature_celsius: 37.0,
                     initial_guess: rspice_simulation_contract::config::OpInitialGuess::ZeroState,
                     node_initialization:
@@ -499,7 +498,7 @@ fn qp_study_uses_exact_dc_seed_and_preserves_zero_start_and_supply_environment()
         unreachable!()
     };
     qpss.operating_point.config.temperature_mode =
-        rspice_simulation_contract::config::OpTemperatureMode::PvtRunSet;
+        rspice_simulation_contract::config::OpTemperatureMode::RunSet;
     let StudyAnalysis::Qpss(inherited) = analysis_for_environment(&base, Some(&environment)) else {
         unreachable!()
     };

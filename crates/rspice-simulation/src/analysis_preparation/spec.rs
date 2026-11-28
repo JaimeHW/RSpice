@@ -659,7 +659,7 @@ where
     W: AsRef<rspice_results::waveform::RetainedWaveform> + 'a,
 {
     let mut op = draft.clone();
-    if matches!(op.temperature_mode_idx, 0 | 3) {
+    if op.follows_run_set() {
         op.temperature = state
             .sim_setup
             .reference_pvt

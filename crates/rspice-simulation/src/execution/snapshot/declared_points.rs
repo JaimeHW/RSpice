@@ -230,7 +230,7 @@ fn point_base_analysis_request(
     match base_mode {
         CornerBaseMode::Op | CornerBaseMode::ConfiguredOp(_) => {
             let config = OpConfig {
-                temperature_mode: OpTemperatureMode::Explicit,
+                temperature_mode: OpTemperatureMode::Fixed,
                 temperature_celsius: point.temperature_celsius,
                 run_point: OpRunPointContext {
                     index,

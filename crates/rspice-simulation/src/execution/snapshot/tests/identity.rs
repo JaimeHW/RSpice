@@ -123,7 +123,7 @@ fn periodic_op_handoff_snapshot_preserves_source_basis_and_distinct_numerics() {
             Some(options)
         };
         let mut op = configured_op_task(rspice_simulation_contract::config::OpConfig {
-            temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Explicit,
+            temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Fixed,
             temperature_celsius: 37.0,
             ..Default::default()
         });
