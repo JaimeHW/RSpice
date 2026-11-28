@@ -131,6 +131,33 @@ fn every_emitted_analysis_directive_parses_as_the_engine_reads_it() {
     );
 }
 
+/// The catalogue names each kind's card before any draft exists, so it
+/// states the word rather than emitting it; this holds that word to the card
+/// the kind actually writes, so the catalogue cannot name a card the deck
+/// never carries. A kind that writes no card of its own writes a comment.
+#[test]
+fn every_directive_opens_with_the_card_the_catalogue_names() {
+    let mut wrong = Vec::new();
+    for kind in AnalysisKind::ALL {
+        let Ok(directive) = directive_for(kind) else {
+            continue;
+        };
+        let first = directive.split_whitespace().next().unwrap_or_default();
+        let matches = match kind.card() {
+            Some(card) => first.eq_ignore_ascii_case(card),
+            None => first == "*",
+        };
+        if !matches {
+            wrong.push(format!(
+                "{} names {:?} and writes `{directive}`",
+                kind.label(),
+                kind.card()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn the_harmonic_balance_directive_carries_the_tones_it_was_given() {
     // The specific case that was broken, pinned end to end: what the dialog

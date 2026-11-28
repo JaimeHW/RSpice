@@ -689,7 +689,7 @@ pub(super) const fn availability_label(kind: AnalysisKind) -> &'static str {
 }
 
 pub const fn analysis_catalog_group(kind: AnalysisKind) -> &'static str {
-    kind.category().label
+    kind.group()
 }
 
 pub(super) fn issue_applies_to(issue: &AnalysisPlanIssue, id: AnalysisInstanceId) -> bool {

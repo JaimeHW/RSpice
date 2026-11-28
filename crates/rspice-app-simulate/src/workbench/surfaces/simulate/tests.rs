@@ -1067,8 +1067,24 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
         vec![AnalysisKind::Pnoise, AnalysisKind::Qpnoise]
     );
     assert_eq!(
-        filtered_catalog_kinds("spectral lattice"),
-        vec![AnalysisKind::Qpss, AnalysisKind::Qpnoise]
+        filtered_catalog_kinds("sign-off"),
+        vec![
+            AnalysisKind::DcMismatch,
+            AnalysisKind::Psp,
+            AnalysisKind::Hbsp,
+            AnalysisKind::Hbnoise,
+            AnalysisKind::Envelope,
+            AnalysisKind::Qpss,
+            AnalysisKind::Qpac,
+            AnalysisKind::Qpnoise,
+            AnalysisKind::Qpxf,
+        ],
+        "a preview kind is found by what it limits"
+    );
+    assert_eq!(
+        filtered_catalog_kinds(".tran"),
+        vec![AnalysisKind::Transient],
+        "a kind is found by its card"
     );
 }
 

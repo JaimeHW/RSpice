@@ -1,42 +1,29 @@
-//! Choosing an analysis to add: the catalog window and its search.
+//! Choosing an analysis to add: the catalogue and its search.
 //!
-//! The catalog lists every analysis kind the plan could take, and each row
-//! states its disposition against the current stack rather than being silently
-//! hidden — an engineer looking for an analysis that is already configured, or
-//! not applicable here, gets told which, not an empty list.
+//! One table of every kind a plan can take, grouped the way a designer reaches
+//! for them: the kind's name, the card it writes into the deck, and what it
+//! gives. A kind whose engine is still a preview says so in its name cell,
+//! because its runs cannot be cited for sign-off.
 
 use super::*;
+use crate::ui::widgets::table::{
+    Cell, Column, DataTable, Group, LineHeights, RowKey, TABLE_EDGE_INSET, TableState,
+};
+use crate::ui::widgets::{DIALOG_SEARCH_WIDTH, dialog_band, search_field};
 
-const ANALYSIS_CATALOG_GROUP_HEIGHT: f32 = 29.0;
-const ANALYSIS_CATALOG_ROW_HEIGHT: f32 = 57.0;
-/// The action column: as wide as its longest line, "Add another · 9 in plan",
-/// set on one line.
-const ANALYSIS_CATALOG_READINESS_WIDTH: f32 = 160.0;
+/// The catalogue table's id, and the key its state is kept under while the
+/// catalogue is open.
+const CATALOG_TABLE: &str = "workbench.simulate.analysis_catalog";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct AnalysisCatalogRowLayout {
-    height: f32,
-    draw_bottom_border: bool,
-    draw_right_border: bool,
-}
+/// What a preview kind's name cell says is limited about it.
+const PREVIEW_LIMIT: &str = "Preview: not for sign-off";
 
 /// Host the analysis catalogue, and act on the kind it chose.
-///
-/// The rows are resolved here rather than lent from the rail that used to draw
-/// it. On eight of the nine setup routes, and on every other workspace,
-/// nothing has resolved the plan by the time this runs, and a plan that does
-/// not resolve at all yields none — so the window opens on an empty slice and
-/// every row reads "Add instance", which is the honest disposition when
-/// nothing can be said about what is already configured. Refusing to open
-/// would be the worse answer: the reader pressed a control, and an insert
-/// against a broken plan refuses in its own words rather than in silence.
 pub(super) fn analysis_catalog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     if !cx.model.sim_setup.session.palette_open {
         return;
     }
-    let participation = participation::PlanParticipation::resolve(cx.model);
-    let rows = analysis_stack_rows(cx.model, &participation).unwrap_or_default();
-    let Some(kind) = analysis_catalog_window(ctx, &mut cx.model.sim_setup, &rows) else {
+    let Some(kind) = analysis_catalog_window(ctx, &mut cx.model.sim_setup) else {
         return;
     };
     let Some(id) = insert_analysis_instance(cx, kind) else {
@@ -45,259 +32,174 @@ pub(super) fn analysis_catalog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeat
     // Whoever adds an analysis means to configure it, and the catalogue can be
     // opened from anywhere. Carrying the reader to the one route that edits the
     // new instance is the same move `page_excitations::reveal` makes towards
-    // Design: the insert alone would leave a receipt on a page nobody is on.
+    // Design: the insert alone would leave the new row on a page nobody is on.
     cx.state.active_analysis_instance = Some(id);
     cx.state.simulation_page = SimulationPage::Analyses;
     cx.wb.activate(Workspace::Simulate);
 }
 
-/// Draw the catalogue and report the kind it chose, if any.
+/// Draw the catalogue and report the kind it chose, if any: the selected row
+/// on Add or Enter, or a row double-clicked.
 ///
-/// The choice comes back as a value rather than as a stack action written
-/// through an out-parameter: adding an instance is the only thing this window
-/// can ask for, and the rail that used to collect its action is no longer the
-/// caller. The frame is, on whichever workspace the reader is standing on.
-///
-/// Whether it is open at all is the host's question, not this function's — the
-/// host has to resolve the plan before it can lend the rows, and paying for
-/// that on every frame of every workspace to then draw nothing is exactly the
-/// cost the guard exists to avoid.
-///
-/// It takes the setup state rather than the application because the four
-/// palette fields are the whole of what it owns. What is done with the kind it
-/// returns is the host's business, and the host is the only thing here that
-/// needs to reach the plan.
+/// The search field keeps the keyboard, and Up and Down move the selection
+/// while it does: searching and choosing are one gesture.
 pub(super) fn analysis_catalog_window(
     ctx: &egui::Context,
     setup: &mut SimSetupState,
-    rows: &[AnalysisStackRow],
 ) -> Option<AnalysisKind> {
     let mut query = setup.session.palette_query.clone();
     let mut active = setup.session.palette_active;
+    // The opener asks for the selection to be shown; it is the one frame that
+    // does, so it is also the one that starts the table afresh.
+    let opening = setup.session.palette_scroll_to_active;
+    let mut reveal = opening;
+    let memory = egui::Id::new(CATALOG_TABLE);
+    let mut state = if opening {
+        TableState::default()
+    } else {
+        ctx.data(|data| data.get_temp::<TableState>(memory))
+            .unwrap_or_default()
+    };
     let mut chosen = None;
-    let mut request_close = false;
-    let mut scroll_to_active = setup.session.palette_scroll_to_active;
-    let choice = Dialog::new("Add analysis or workflow", "Close")
-        .description(
-            "Search and add an explicitly classified solver, run-set controller, measurement, check, or optimization workflow.",
-        )
-        .size(DialogSize::AnalysisCatalog)
+    let choice = Dialog::new("Add analysis", "Add")
+        .size(DialogSize::WideWorkflow)
         .initial_focus(DialogInitialFocus::BodyControl)
-        .primary_on_enter(false)
+        .primary_enabled(!filtered_catalog_kinds(&query).is_empty())
         .flush_body()
         .manual_body_scroll()
         .show_with_initial_body_focus(ctx, |ui| {
-            let t = Tokens::get(ui.ctx());
-            // How many columns there are is the body's question, not the
-            // window's. The catalogue's surface is inset from the viewport and
-            // its rows give up more to the scrollbar, so a count taken from
-            // the viewport is taken from a width nothing is drawn in: at 1199
-            // it read one column and left the room for a second one standing
-            // empty. It is asked once, here, because the travel below and the
-            // rows it moves through have to agree about the shape of the grid
-            // within the same frame.
-            let catalog_columns = analysis_catalog_column_count(analysis_catalog_row_space(ui));
-            let mut search_id = None;
-            egui::Frame::NONE
-                .fill(t.color.bg_inset)
-                .show(ui, |ui| {
-                    let width = ui.available_width();
-                    ui.allocate_ui_with_layout(
-                        vec2(width, 48.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 9.0;
-                            ui.add_space(12.0);
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            WorkbenchIcon::Search.paint(
-                                ui.painter(),
-                                icon_rect,
-                                t.color.text_dim,
-                            );
-                            let keycap_font = theme::mono(tokens::FS_0, FontWeight::Regular);
-                            let keycap_width = (ui
-                                .painter()
-                                .layout_no_wrap(
-                                    "Esc".to_owned(),
-                                    keycap_font.clone(),
-                                    t.color.text_dim,
-                                )
-                                .size()
-                                .x
-                                + 10.0)
-                                .max(19.0);
-                            let input_width =
-                                (ui.available_width() - keycap_width - 21.0).max(1.0);
-                            let search = ui.add_sized(
-                                vec2(input_width, 48.0),
-                                analysis_catalog_search_field(&mut query),
-                            );
-                            // The hint text is published as a placeholder, not
-                            // as a name: the first control of the overlay a
-                            // keystroke opens announced nothing at all.
-                            crate::ui::widgets::name_control(
-                                ui,
-                                &search,
-                                ANALYSIS_CATALOG_SEARCH_LABEL,
-                            );
-                            search_id = Some(search.id);
-                            if search.changed() {
-                                active = 0;
-                            }
-                            let (keycap_rect, _) = ui.allocate_exact_size(
-                                vec2(keycap_width, 18.0),
-                                Sense::hover(),
-                            );
-                            ui.painter().rect_filled(
-                                keycap_rect,
-                                3.0,
-                                t.color.bg_panel_2,
-                            );
-                            ui.painter().rect_stroke(
-                                keycap_rect,
-                                3.0,
-                                Stroke::new(1.0, t.color.border_strong),
-                                egui::StrokeKind::Inside,
-                            );
-                            ui.painter().text(
-                                keycap_rect.center(),
-                                Align2::CENTER_CENTER,
-                                "Esc",
-                                keycap_font,
-                                t.color.text_dim,
-                            );
-                            ui.add_space(12.0);
-                        },
-                    );
-                });
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                ui.cursor().top(),
-                Stroke::new(1.0, t.color.border),
-            );
-
-            // Where the keyboard is decides what half of the arrows mean, so
-            // it is read from the field that was just drawn rather than
-            // assumed.
-            let search_focused =
-                search_id.is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
-
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let search = dialog_band(ui, |ui| {
+                search_field(
+                    ui,
+                    memory.with("search"),
+                    ANALYSIS_CATALOG_SEARCH_LABEL,
+                    "Search analyses…",
+                    DIALOG_SEARCH_WIDTH,
+                    &mut query,
+                )
+            });
+            if search.changed() {
+                active = 0;
+                reveal = true;
+            }
             let filtered = filtered_catalog_kinds(&query);
             if filtered.is_empty() {
                 active = 0;
-            } else {
-                active = active.min(filtered.len() - 1);
-                // Travel is over the grid the rows are drawn in, not over the
-                // flat list behind it. At two columns a step of one is a step
-                // sideways, so Down used to leave the reader one cell along
-                // the same row and Up used to undo it; nothing moved the
-                // selection across a column at all.
-                for (key, step) in [
-                    (egui::Key::ArrowUp, GridStep::Up),
-                    (egui::Key::ArrowDown, GridStep::Down),
-                    (egui::Key::ArrowLeft, GridStep::Left),
-                    (egui::Key::ArrowRight, GridStep::Right),
-                ] {
-                    // Left and Right are the caret's while the search field
-                    // has the keyboard, which is where it starts and mostly
-                    // stays. A palette that took them would move the
-                    // selection into the next column every time a reader went
-                    // back to fix a typo in the query. Up and Down stay the
-                    // list's throughout: that is the palette idiom, and a
-                    // single-line field has nothing to do with them.
-                    if search_focused && matches!(step, GridStep::Left | GridStep::Right) {
-                        continue;
-                    }
-                    if ui.input(|input| input.key_pressed(key)) {
-                        let stepped = catalog_grid_step(&filtered, catalog_columns, active, step);
-                        if stepped != active {
-                            active = stepped;
-                            // Travel the reader cannot see is not travel: the
-                            // rows below reveal the selection when this is
-                            // set, and the write at the end of the frame
-                            // clears it again, so it stays the one-shot it
-                            // already was.
-                            scroll_to_active = true;
-                        }
-                    }
+                empty_line(ui, "No analysis matches");
+                return Some(search.id);
+            }
+            active = active.min(filtered.len() - 1);
+            if search.has_focus() {
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
+                    active = (active + 1).min(filtered.len() - 1);
+                    reveal = true;
                 }
-                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                    chosen = filtered.get(active).copied();
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowUp)) {
+                    active = active.saturating_sub(1);
+                    reveal = true;
                 }
             }
-
-            let results_height = ui.available_height().max(1.0);
-            // The rows' track, with the scrollbar's gutter withheld from it
-            // whether or not a bar is showing — the same width
-            // [`analysis_catalog_row_space`] hands the column count, read out
-            // here for the same reason: inside the scroll area the available
-            // width answers to the bar's animated reveal, and rows laid out
-            // against it narrow half a point a pass for ten passes every time
-            // the result list outgrows the window.
-            let row_space = analysis_catalog_row_space(ui).max(1.0);
-            egui::Frame::NONE.fill(t.color.bg_app).show(ui, |ui| {
-                ui.set_min_height(results_height);
-                ScrollArea::vertical()
-                    .id_salt("workbench.simulate.analysis_catalog.rows")
-                    .auto_shrink([false, false])
-                    .max_height(results_height)
-                    .min_scrolled_height(results_height)
-                    .show(ui, |ui| {
-                        ui.set_width(row_space);
-                        if filtered.is_empty() {
-                            ui.add_space(12.0);
-                            super::page_kit::note_line(
-                                ui,
-                                "No analysis matches this search.",
-                                super::page_kit::Tone::Dim,
-                            );
-                            return;
-                        }
-                        let mut rendered_groups = 0;
-                        for group in ANALYSIS_CATEGORY_ORDER {
-                            let members = filtered
-                                .iter()
-                                .copied()
-                                .enumerate()
-                                .filter(|(_, kind)| analysis_catalog_group(*kind) == group)
-                                .collect::<Vec<_>>();
-                            if members.is_empty() {
-                                continue;
-                            }
-                            analysis_catalog_group_header(
-                                ui,
-                                group,
-                                members.len(),
-                                rendered_groups > 0,
-                            );
-                            rendered_groups += 1;
-                            if let Some(kind) = analysis_catalog_group_rows(
-                                ui,
-                                &members,
-                                rows,
-                                active,
-                                scroll_to_active,
-                                catalog_columns,
-                            ) {
-                                chosen = Some(kind);
-                            }
-                        }
-                    });
-            });
-            search_id
+            let keys = filtered
+                .iter()
+                .map(|kind| RowKey::from(kind.stable_id()))
+                .collect::<Vec<_>>();
+            state.select(active, keys.get(active).cloned());
+            // A search result is one short list; the groups are for reading
+            // the whole catalogue.
+            let groups = if query.trim().is_empty() {
+                catalog_groups(&filtered)
+            } else {
+                Vec::new()
+            };
+            let columns = [
+                Column::name("Analysis", 190.0).unsortable(),
+                Column::words("Netlist", 80.0)
+                    .unsortable()
+                    .tooltip("The card the analysis writes into the deck"),
+                Column::name("What it gives", 300.0).unsortable(),
+            ];
+            let response = DataTable::new(CATALOG_TABLE, &columns, filtered.len())
+                .state(&mut state)
+                .keys(&keys)
+                .groups(&groups)
+                .ends_on_rule()
+                .reveal_selection(reveal)
+                .max_height(ui.available_height())
+                .show(ui, |index| catalog_cells(filtered[index]));
+            if let Some(row) = state.selected_row() {
+                active = row;
+            }
+            if let Some(row) = response.activate {
+                chosen = filtered.get(row).copied();
+            }
+            Some(search.id)
         });
 
-    if choice == DialogChoice::Cancelled || chosen.is_some() {
-        request_close = true;
+    if choice == DialogChoice::Primary && chosen.is_none() {
+        chosen = filtered_catalog_kinds(&query).get(active).copied();
     }
-    if request_close {
+    if choice == DialogChoice::Cancelled || chosen.is_some() {
         setup.session.palette_open = false;
+        ctx.data_mut(|data| data.remove::<TableState>(memory));
+    } else {
+        ctx.data_mut(|data| data.insert_temp(memory, state));
     }
     setup.session.palette_query = query;
     setup.session.palette_active = active;
     setup.session.palette_scroll_to_active = false;
     chosen
+}
+
+/// One kind's row: its name, with what a preview limits; its card; what it
+/// gives.
+fn catalog_cells(kind: AnalysisKind) -> Vec<Cell> {
+    let name = Cell::text(kind.label());
+    let name = match preview_limit(kind) {
+        Some(limit) => name.state(limit, None),
+        None => name,
+    };
+    let card = kind.card().map_or_else(Cell::empty, Cell::code);
+    vec![name, card, Cell::faint(kind.detail())]
+}
+
+/// Each group's head over the first of its kinds in `filtered`, which runs
+/// group by group because the manifest does.
+fn catalog_groups(filtered: &[AnalysisKind]) -> Vec<Group> {
+    ANALYSIS_CATEGORY_ORDER
+        .into_iter()
+        .filter_map(|group| {
+            filtered
+                .iter()
+                .position(|kind| analysis_catalog_group(*kind) == group)
+                .map(|first| Group::new(group, first))
+        })
+        .collect()
+}
+
+/// What is limited about `kind`, when its engine is still a preview.
+const fn preview_limit(kind: AnalysisKind) -> Option<&'static str> {
+    match kind.availability() {
+        crate::simulation::plan::AnalysisAvailability::Production => None,
+        crate::simulation::plan::AnalysisAvailability::Preview => Some(PREVIEW_LIMIT),
+    }
+}
+
+/// One faint line where the search left no rows, a row tall and ruled as one.
+fn empty_line(ui: &mut Ui, text: &str) {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), LineHeights::grid(&t).row),
+        Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    ui.painter().text(
+        egui::pos2(rect.left() + TABLE_EDGE_INSET, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        t.color.text_faint,
+    );
 }
 
 /// What the catalogue's search field is called.
@@ -308,550 +210,27 @@ pub(super) fn analysis_catalog_window(
 /// announces no name at all.
 pub const ANALYSIS_CATALOG_SEARCH_LABEL: &str = "Search the analysis catalogue";
 
-pub(super) fn analysis_catalog_search_field(query: &mut String) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(query)
-        .id_source("workbench.simulate.analysis_catalog.search")
-        .font(theme::field_sans())
-        .hint_text("Search solvers, sweeps, measurements, checks…")
-        .vertical_align(Align::Center)
-        .frame(egui::Frame::NONE)
-}
-
-/// The width the catalogue's rows are laid out in, inside the body `ui`.
-///
-/// The rows sit in a vertical scroll area, and this theme's scrollbar is a
-/// solid one: it takes its width out of the space the rows get rather than
-/// floating over them. Subtracting it on every frame — including the ones
-/// where the bar has not appeared yet, or is animating in — is what keeps the
-/// count still. Measured against a width the bar is halfway through taking
-/// away, the layout would flip columns mid-animation.
-fn analysis_catalog_row_space(ui: &Ui) -> f32 {
-    (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0)
-}
-
-/// The narrowest one catalogue column may be.
-///
-/// Two floors bear on it, and the wider one decides.
-///
-/// The row's own blocks are the first. A wide row is laid out as `code gutter
-/// (70) | 12 | copy | 12 | readiness ([`ANALYSIS_CATALOG_READINESS_WIDTH`],
-/// 142) | 12`, and [`analysis_catalog_row`] refuses to push the readiness
-/// block left of `copy_left + 96`, which leaves the copy 84 points of text.
-/// Those terms are 70 + 12 + 84 + 12 + 142 + 12 = 332 points of row.
-///
-/// The width at which the row abandons that layout is the second, and it is
-/// the wider: at or below [`TITLE_ACTION_STACK_BREAKPOINT`] both
-/// [`analysis_catalog_row_height`] and [`analysis_catalog_row`] stack the
-/// readiness block under the copy instead. Two columns that each draw a
-/// stacked row spend the width the split was meant to buy and hand back a
-/// taller list, so the second column is worth taking only when both columns
-/// clear that breakpoint.
-pub const ANALYSIS_CATALOG_COLUMN_MIN_WIDTH: f32 = TITLE_ACTION_STACK_BREAKPOINT;
-
-/// How many columns of rows fit in `row_space` points.
-///
-/// The argument is the width the rows themselves are given — see
-/// [`analysis_catalog_row_space`] — and not the viewport's, which is wider
-/// than that by the dialog's inset, its border and the scrollbar: 39 points
-/// of a window whose catalogue turns over at 1160 of them.
-///
-/// Strictly wider than twice the minimum, because the row's own stacking test
-/// is `row_width <= TITLE_ACTION_STACK_BREAKPOINT`: a column drawn at exactly
-/// the minimum is already the stacked layout.
-pub(super) const fn analysis_catalog_column_count(row_space: f32) -> usize {
-    if row_space > 2.0 * ANALYSIS_CATALOG_COLUMN_MIN_WIDTH {
-        2
-    } else {
-        1
-    }
-}
-
-/// Which way a keystroke moves the catalogue's selection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum GridStep {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
-/// The cells the catalogue draws, row by row, as indices into `filtered`.
-///
-/// [`analysis_catalog_group_rows`] chunks each category's members into rows of
-/// `columns`, so a category with an odd count leaves a short row at its end
-/// and the next category starts a fresh one. Keyboard travel has to be shaped
-/// against the same chunking, or a keystroke lands somewhere the reader is not
-/// looking.
-fn analysis_catalog_grid(filtered: &[AnalysisKind], columns: usize) -> Vec<Vec<usize>> {
-    let columns = columns.max(1);
-    let mut grid = Vec::new();
-    for group in ANALYSIS_CATEGORY_ORDER {
-        let members = filtered
-            .iter()
-            .enumerate()
-            .filter(|(_, kind)| analysis_catalog_group(**kind) == group)
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        for chunk in members.chunks(columns) {
-            grid.push(chunk.to_vec());
-        }
-    }
-    grid
-}
-
-/// Where `direction` takes the selection from `active`.
-///
-/// Up and Down hold the column and change the row, crossing group boundaries
-/// into whichever cell of the next row is nearest: a short row — the tail of a
-/// category with an odd count — is entered at its last cell rather than
-/// skipped. Left and Right move within the row and do not wrap, so the ends of
-/// a row are ends rather than a way into the neighbouring category. At one
-/// column every row holds a single cell, which makes Left and Right no-ops and
-/// Down the flat step it has always been.
-pub(super) fn catalog_grid_step(
-    filtered: &[AnalysisKind],
-    columns: usize,
-    active: usize,
-    direction: GridStep,
-) -> usize {
-    if filtered.is_empty() {
-        return 0;
-    }
-    let active = active.min(filtered.len() - 1);
-    let grid = analysis_catalog_grid(filtered, columns);
-    let Some((row, column)) = grid.iter().enumerate().find_map(|(row, cells)| {
-        cells
-            .iter()
-            .position(|cell| *cell == active)
-            .map(|column| (row, column))
-    }) else {
-        return active;
-    };
-    let vertical = |target: Option<usize>| {
-        target
-            .and_then(|target| grid.get(target))
-            .and_then(|cells| cells.get(column).or_else(|| cells.last()))
-            .copied()
-            .unwrap_or(active)
-    };
-    match direction {
-        GridStep::Up => vertical(row.checked_sub(1)),
-        GridStep::Down => vertical(Some(row + 1)),
-        GridStep::Left => column
-            .checked_sub(1)
-            .and_then(|column| grid[row].get(column))
-            .copied()
-            .unwrap_or(active),
-        GridStep::Right => grid[row].get(column + 1).copied().unwrap_or(active),
-    }
-}
-
-pub(super) fn analysis_catalog_group_rows(
-    ui: &mut Ui,
-    members: &[(usize, AnalysisKind)],
-    rows: &[AnalysisStackRow],
-    active: usize,
-    scroll_to_active: bool,
-    columns: usize,
-) -> Option<AnalysisKind> {
-    let mut chosen = None;
-    let chunk_count = members.len().div_ceil(columns);
-    for (chunk_index, chunk) in members.chunks(columns).enumerate() {
-        let draw_bottom_border = chunk_index + 1 < chunk_count;
-        if columns == 1 {
-            let (index, kind) = chunk[0];
-            let disposition = analysis_catalog_disposition(rows, kind);
-            let row_height =
-                analysis_catalog_row_height(ui, kind, &disposition, ui.available_width());
-            if analysis_catalog_row(
-                ui,
-                kind,
-                &disposition,
-                index == active,
-                scroll_to_active,
-                AnalysisCatalogRowLayout {
-                    height: row_height,
-                    draw_bottom_border,
-                    draw_right_border: false,
-                },
-            ) {
-                chosen = Some(kind);
-            }
-            continue;
-        }
-
-        let gap = 0.0;
-        let column_width = ((ui.available_width() - gap) / 2.0).max(1.0);
-        let row_height = chunk
-            .iter()
-            .map(|&(_, kind)| {
-                let disposition = analysis_catalog_disposition(rows, kind);
-                analysis_catalog_row_height(ui, kind, &disposition, column_width)
-            })
-            .fold(ANALYSIS_CATALOG_ROW_HEIGHT, f32::max);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (column, &(index, kind)) in chunk.iter().enumerate() {
-                let disposition = analysis_catalog_disposition(rows, kind);
-                ui.allocate_ui_with_layout(
-                    vec2(column_width, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(column_width);
-                        if analysis_catalog_row(
-                            ui,
-                            kind,
-                            &disposition,
-                            index == active,
-                            scroll_to_active,
-                            AnalysisCatalogRowLayout {
-                                height: row_height,
-                                draw_bottom_border,
-                                draw_right_border: column == 0,
-                            },
-                        ) {
-                            chosen = Some(kind);
-                        }
-                    },
-                );
-            }
-            if chunk.len() == 1 {
-                ui.allocate_exact_size(vec2(column_width, row_height), Sense::hover());
-            }
-        });
-    }
-    chosen
-}
-
-pub(super) fn analysis_catalog_disposition(
-    rows: &[AnalysisStackRow],
-    kind: AnalysisKind,
-) -> String {
-    // One line in the action column, whatever the plan holds: a quoted
-    // instance name wrapped the column onto a second line beside rows that
-    // took one.
-    match rows.iter().filter(|row| row.kind == kind).count() {
-        0 => "Add instance".to_owned(),
-        count => format!("Add another · {count} in plan"),
-    }
-}
-
-pub(super) fn analysis_catalog_group_header(
-    ui: &mut Ui,
-    group: &str,
-    count: usize,
-    has_predecessor: bool,
-) {
-    let t = Tokens::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ANALYSIS_CATALOG_GROUP_HEIGHT),
-        Sense::hover(),
-    );
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.rect_filled(rect, 0.0, t.color.bg_panel_2);
-    if has_predecessor {
-        painter.hline(
-            rect.x_range(),
-            rect.top(),
-            Stroke::new(1.0, t.color.border_strong),
-        );
-    }
-    painter.hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0, t.color.border),
-    );
-    painter.text(
-        rect.left_center() + vec2(12.0, 0.0),
-        Align2::LEFT_CENTER,
-        group.to_uppercase(),
-        theme::sans(tokens::FS_0, FontWeight::SemiBold),
-        t.color.text_dim,
-    );
-    painter.text(
-        rect.right_center() - vec2(12.0, 0.0),
-        Align2::RIGHT_CENTER,
-        count,
-        theme::mono(tokens::FS_0, FontWeight::Medium),
-        t.color.text_faint,
-    );
-}
-
-/// The row's title, with a preview engine's readiness after it in the faint
-/// tone: the action column beside it says only what pressing the row does.
-pub(super) fn analysis_catalog_title_galley(
-    ui: &Ui,
-    kind: AnalysisKind,
-    width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let t = Tokens::get(ui.ctx());
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width.max(1.0);
-    job.append(
-        kind.label(),
-        0.0,
-        egui::TextFormat {
-            font_id: theme::sans(tokens::FS_0, FontWeight::Medium),
-            color: t.color.text,
-            ..Default::default()
-        },
-    );
-    if let Some(readiness) = analysis_catalog_readiness(kind) {
-        job.append(
-            readiness,
-            8.0,
-            egui::TextFormat {
-                font_id: theme::sans(tokens::FS_0, FontWeight::Regular),
-                color: t.color.text_faint,
-                ..Default::default()
-            },
-        );
-    }
-    ui.painter().layout_job(job)
-}
-
-/// The disposition in the action column: the body face, on one line.
-fn analysis_catalog_action_galley(
-    ui: &Ui,
-    disposition: &str,
-    color: egui::Color32,
-) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(
-        disposition.to_owned(),
-        theme::sans(tokens::FS_0, FontWeight::Medium),
-        color,
-    )
-}
-
-pub(super) fn analysis_catalog_detail_galley(
-    ui: &Ui,
-    kind: AnalysisKind,
-    width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    // The description alone, wrapped to the lines it needs. Every row used to
-    // open with its kind in mono capitals, "NUMERICAL SOLVER" on row after
-    // row under a group header that already classifies them, and the
-    // description was cut at two lines to make room for it.
-    let t = Tokens::get(ui.ctx());
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width.max(1.0);
-    job.append(
-        kind.detail(),
-        0.0,
-        egui::TextFormat {
-            font_id: theme::sans(tokens::FS_0, FontWeight::Regular),
-            color: t.color.text_dim,
-            ..Default::default()
-        },
-    );
-    ui.painter().layout_job(job)
-}
-
-pub(super) fn analysis_catalog_row_height(
-    ui: &Ui,
-    kind: AnalysisKind,
-    disposition: &str,
-    row_width: f32,
-) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let compact = row_width <= TITLE_ACTION_STACK_BREAKPOINT;
-    let code_right = if compact { 54.0 } else { 70.0 };
-    let copy_left = code_right + if compact { 9.0 } else { 12.0 };
-    let copy_width = if compact {
-        (row_width - 10.0 - copy_left).max(1.0)
-    } else {
-        let readiness_left =
-            (row_width - 12.0 - ANALYSIS_CATALOG_READINESS_WIDTH).max(copy_left + 96.0);
-        (readiness_left - 12.0 - copy_left).max(1.0)
-    };
-    let title = analysis_catalog_title_galley(ui, kind, copy_width);
-    let detail = analysis_catalog_detail_galley(ui, kind, copy_width);
-    let copy_height = title.size().y + 3.0 + detail.size().y;
-    let readiness_height = analysis_catalog_action_galley(ui, disposition, t.color.text)
-        .size()
-        .y;
-    if compact {
-        (16.0 + copy_height + 5.0 + readiness_height)
-            .max(ANALYSIS_CATALOG_ROW_HEIGHT)
-            .ceil()
-    } else {
-        (14.0 + copy_height.max(readiness_height))
-            .max(ANALYSIS_CATALOG_ROW_HEIGHT)
-            .ceil()
-    }
-}
-
-pub(super) fn analysis_catalog_row(
-    ui: &mut Ui,
-    kind: AnalysisKind,
-    disposition: &str,
-    selected: bool,
-    scroll_to_active: bool,
-    layout: AnalysisCatalogRowLayout,
-) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let compact = ui.available_width() <= TITLE_ACTION_STACK_BREAKPOINT;
-    let enabled = ui.is_enabled();
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), layout.height), sense);
-    if selected && scroll_to_active {
-        let reveal = Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() - ANALYSIS_CATALOG_GROUP_HEIGHT),
-            rect.max,
-        );
-        ui.scroll_to_rect(reveal, Some(Align::Min));
-    }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            enabled,
-            selected,
-            format!("Add {} analysis instance", kind.label()),
-        )
-    });
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.rect_filled(
-        rect,
-        0.0,
-        if selected {
-            t.color.bg_panel
-        } else if response.hovered() {
-            t.color.bg_hover
-        } else {
-            t.color.bg_app
-        },
-    );
-    if layout.draw_bottom_border {
-        painter.hline(
-            rect.x_range(),
-            rect.bottom() - 0.5,
-            Stroke::new(1.0, t.color.border),
-        );
-    }
-    if layout.draw_right_border {
-        painter.vline(
-            rect.right() - 0.5,
-            rect.y_range(),
-            Stroke::new(1.0, t.color.border),
-        );
-    }
-    if selected {
-        painter.vline(
-            rect.left() + 1.0,
-            rect.y_range(),
-            Stroke::new(2.0, t.color.accent),
-        );
-    }
-
-    let code_right = rect.left() + if compact { 54.0 } else { 70.0 };
-    painter.vline(
-        code_right,
-        rect.y_range().shrink(7.0),
-        Stroke::new(1.0, t.color.border),
-    );
-    painter.text(
-        rect.left_center() + vec2(12.0, 0.0),
-        Align2::LEFT_CENTER,
-        kind.code(),
-        theme::mono(tokens::FS_0, FontWeight::SemiBold),
-        t.color.text_dim,
-    );
-
-    let copy_left = code_right + if compact { 9.0 } else { 12.0 };
-    let (copy_right, readiness_left) = if compact {
-        (rect.right() - 10.0, copy_left)
-    } else {
-        let readiness_left =
-            (rect.right() - 12.0 - ANALYSIS_CATALOG_READINESS_WIDTH).max(copy_left + 96.0);
-        (readiness_left - 12.0, readiness_left)
-    };
-    let copy_width = (copy_right - copy_left).max(1.0);
-    let title_galley = analysis_catalog_title_galley(ui, kind, copy_width);
-    let detail_galley = analysis_catalog_detail_galley(ui, kind, copy_width);
-    let copy_top = rect.top() + if compact { 8.0 } else { 7.0 };
-    let copy_clip = Rect::from_min_max(
-        egui::pos2(copy_left, copy_top),
-        egui::pos2(copy_right, rect.bottom() - if compact { 8.0 } else { 7.0 }),
-    );
-    let copy_painter = painter.with_clip_rect(copy_clip);
-    copy_painter.galley(
-        egui::pos2(copy_left, copy_top),
-        title_galley.clone(),
-        t.color.text,
-    );
-    copy_painter.galley(
-        egui::pos2(copy_left, copy_top + title_galley.size().y + 3.0),
-        detail_galley.clone(),
-        t.color.text_dim,
-    );
-
-    if !compact {
-        painter.vline(
-            readiness_left,
-            rect.y_range().shrink(7.0),
-            Stroke::new(1.0, t.color.border),
-        );
-    }
-    let copy_height = title_galley.size().y + 3.0 + detail_galley.size().y;
-    let readiness_top = if compact {
-        copy_top + copy_height + 5.0
-    } else {
-        rect.top() + 8.0
-    };
-    let readiness_text_left = if compact {
-        readiness_left
-    } else {
-        readiness_left + 12.0
-    };
-    let action_color = if enabled {
-        t.color.text
-    } else {
-        t.color.text_dim
-    };
-    let action_galley = analysis_catalog_action_galley(ui, disposition, action_color);
-    painter.galley(
-        egui::pos2(readiness_text_left, readiness_top),
-        action_galley,
-        action_color,
-    );
-    theme::paint_focus_ring_outset(ui, &response, rect);
-    response
-        .on_hover_text(format!("Add {} analysis instance", kind.label()))
-        .clicked()
-        && enabled
-}
-
-pub(super) const fn analysis_catalog_readiness(kind: AnalysisKind) -> Option<&'static str> {
-    match kind.availability() {
-        crate::simulation::plan::AnalysisAvailability::Production => None,
-        crate::simulation::plan::AnalysisAvailability::Preview => {
-            Some("Preview engine · non-sign-off")
-        }
-    }
-}
-
+/// The kinds whose name, card, detail, group or preview limit holds `query`,
+/// ignoring case, in manifest order.
 pub(super) fn filtered_catalog_kinds(query: &str) -> Vec<AnalysisKind> {
-    let query = query.trim().to_ascii_lowercase();
+    let query = query.trim().to_lowercase();
     AnalysisKind::MANIFEST_ORDER
         .into_iter()
         .filter(|kind| {
+            // One field to a line, so a query never matches across the seam
+            // between two of them.
             query.is_empty()
-                || format!(
-                    "{} {} {} {} {} {} {} {}",
+                || [
                     kind.stable_id(),
                     kind.code(),
-                    kind.glyph(),
                     kind.label(),
+                    kind.card().unwrap_or_default(),
                     kind.detail(),
                     analysis_catalog_group(*kind),
-                    kind.category().detail,
-                    availability_label(*kind),
-                )
-                .to_ascii_lowercase()
+                    preview_limit(*kind).unwrap_or_default(),
+                ]
+                .join("\n")
+                .to_lowercase()
                 .contains(&query)
         })
         .collect()
@@ -861,134 +240,31 @@ pub(super) fn filtered_catalog_kinds(query: &str) -> Vec<AnalysisKind> {
 mod tests {
     use super::*;
 
-    /// A five-member category ahead of a three-member one.
-    ///
-    /// At two columns that is every shape the catalogue's chunking can make:
-    /// two full rows, a short row at the end of a group, the group boundary
-    /// after it, and a short row at the end of the list.
-    const TWO_GROUPS: [AnalysisKind; 8] = [
-        AnalysisKind::OperatingPoint,
-        AnalysisKind::Transient,
-        AnalysisKind::Ac,
-        AnalysisKind::DcSweep,
-        AnalysisKind::Noise,
-        AnalysisKind::Qpac,
-        AnalysisKind::Qpnoise,
-        AnalysisKind::Qpxf,
-    ];
-
-    /// An arrow key moves the selection by a row, not by a cell.
-    ///
-    /// Stepping the flat index by one is a step sideways in a two-column
-    /// layout: Down left the reader on the same row and Up put them back, and
-    /// nothing crossed a column at all. Every cell of the fixture is stepped
-    /// in every direction here, because the interesting cases are the ones at
-    /// the edges — the short row `[4]` that a step from either column of the
-    /// row above has to land in, the group boundary under it, and the two ends
-    /// of a row, which are ends rather than a way into the next category.
-    #[test]
-    fn catalogue_arrow_travel_moves_by_a_row_and_clamps_into_short_rows() {
-        /// `(cell, [up, down, left, right])`.
-        const TRAVEL: [(usize, [usize; 4]); 8] = [
-            (0, [0, 2, 0, 1]),
-            (1, [1, 3, 0, 1]),
-            (2, [0, 4, 2, 3]),
-            (3, [1, 4, 2, 3]),
-            (4, [2, 5, 4, 4]),
-            (5, [4, 7, 5, 6]),
-            (6, [4, 7, 5, 6]),
-            (7, [5, 7, 7, 7]),
-        ];
-
-        for (cell, expected) in TRAVEL {
-            for (direction, expected) in [
-                (GridStep::Up, expected[0]),
-                (GridStep::Down, expected[1]),
-                (GridStep::Left, expected[2]),
-                (GridStep::Right, expected[3]),
-            ] {
-                assert_eq!(
-                    catalog_grid_step(&TWO_GROUPS, 2, cell, direction),
-                    expected,
-                    "{direction:?} from cell {cell}"
-                );
-            }
-        }
-    }
-
-    /// At one column the grid is the list, and travel is the flat step.
-    ///
-    /// Which is a claim about the manifest as much as about the helper: the
-    /// rows are drawn category by category, so a Down that is `+1` everywhere
-    /// — across group boundaries included — is only true while
-    /// `MANIFEST_ORDER` runs contiguously in `ANALYSIS_CATEGORY_ORDER`. Left
-    /// and Right have nowhere to go in a single-cell row and say so.
-    #[test]
-    fn single_column_catalogue_travel_is_the_flat_order() {
-        let all = filtered_catalog_kinds("");
-        assert_eq!(all.len(), AnalysisKind::MANIFEST_ORDER.len());
-        let last = all.len() - 1;
-        for cell in 0..all.len() {
-            assert_eq!(
-                catalog_grid_step(&all, 1, cell, GridStep::Down),
-                (cell + 1).min(last),
-                "down from {cell}"
-            );
-            assert_eq!(
-                catalog_grid_step(&all, 1, cell, GridStep::Up),
-                cell.saturating_sub(1),
-                "up from {cell}"
-            );
-            for direction in [GridStep::Left, GridStep::Right] {
-                assert_eq!(
-                    catalog_grid_step(&all, 1, cell, direction),
-                    cell,
-                    "{direction:?} from {cell}"
-                );
-            }
-        }
-    }
-
-    /// Nothing to step through, and nothing to step to.
-    #[test]
-    fn catalogue_travel_over_an_empty_search_result_stays_at_the_top() {
-        for direction in [
-            GridStep::Up,
-            GridStep::Down,
-            GridStep::Left,
-            GridStep::Right,
-        ] {
-            assert_eq!(catalog_grid_step(&[], 2, 7, direction), 0);
-        }
-    }
-
     /// The catalogue window itself, driven one frame per keystroke.
-    ///
-    /// The travel helper is pure and proved on its own; what this reaches is
-    /// everything around it — which arrows the window listens to, where the
-    /// keyboard has to be for it to listen, and whether the row it moves to
-    /// ends up somewhere the reader can see.
     struct Catalogue {
         ctx: egui::Context,
         setup: SimSetupState,
-        viewport: f32,
         shapes: Vec<egui::epaint::ClippedShape>,
+        chosen: Option<AnalysisKind>,
     }
 
     impl Catalogue {
-        /// Open the window on a `viewport`-wide screen, settled.
+        /// Open the window as the command does, settled.
         ///
         /// Twice, because a content-height surface lays out against its
         /// previous measurement, and because the field the dialog focuses
         /// takes that focus at the end of the opening pass.
-        fn open(viewport: f32) -> Self {
+        fn open() -> Self {
             let ctx = egui::Context::default();
             crate::ui::Theme::default().apply(&ctx);
+            let mut setup = SimSetupState::default();
+            setup.session.palette_open = true;
+            setup.session.palette_scroll_to_active = true;
             let mut catalogue = Self {
                 ctx,
-                setup: SimSetupState::default(),
-                viewport,
+                setup,
                 shapes: Vec::new(),
+                chosen: None,
             };
             catalogue.frame(Vec::new());
             catalogue.frame(Vec::new());
@@ -999,20 +275,19 @@ mod tests {
             let Self {
                 ctx,
                 setup,
-                viewport,
                 shapes,
+                chosen,
             } = self;
             let output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        vec2(*viewport, 900.0),
-                    )),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1_400.0, 900.0))),
                     events,
                     ..egui::RawInput::default()
                 },
                 |ctx| {
-                    let _ = analysis_catalog_window(ctx, setup, &[]);
+                    if let Some(kind) = analysis_catalog_window(ctx, setup) {
+                        *chosen = Some(kind);
+                    }
                 },
             );
             *shapes = output.shapes;
@@ -1028,19 +303,14 @@ mod tests {
             }]);
         }
 
-        /// Take the keyboard off the search field, as a Tab out of it would.
-        fn leave_the_search_field(&mut self) {
-            self.ctx.memory_mut(egui::Memory::stop_text_input);
-        }
-
-        /// The analysis codes the reader can actually see.
+        /// The kinds' names the reader can actually see.
         ///
         /// A row scrolled out of the viewport is still laid out and still
         /// paints — into a clip rectangle that holds none of it. Asking
-        /// whether the code's origin is inside the rectangle it was painted
+        /// whether the name's origin is inside the rectangle it was painted
         /// into is what separates a row that is on screen from one that is
         /// merely drawn.
-        fn visible_codes(&mut self) -> Vec<String> {
+        fn visible_names(&mut self) -> Vec<String> {
             fn collect(shape: &egui::epaint::Shape, clip: Rect, out: &mut Vec<(String, f32)>) {
                 match shape {
                     egui::epaint::Shape::Text(text) if clip.contains(text.pos) => {
@@ -1061,68 +331,32 @@ mod tests {
                 collect(&clipped.shape, clipped.clip_rect, &mut painted);
             }
             painted.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let codes = AnalysisKind::MANIFEST_ORDER.map(AnalysisKind::code);
+            let names = AnalysisKind::MANIFEST_ORDER.map(AnalysisKind::label);
             painted
                 .into_iter()
                 .map(|(text, _)| text)
-                .filter(|text| codes.contains(&text.as_str()))
+                .filter(|text| names.contains(&text.as_str()))
                 .collect()
         }
     }
 
-    /// Left and Right belong to the caret while the reader is typing.
-    ///
-    /// The search field is what the catalogue focuses when it opens, and a
-    /// query is edited far more often than a column is crossed: a reader who
-    /// goes back a character to fix a typo must not find the selection has
-    /// moved with them. Off the field, the same key is grid travel, which is
-    /// the whole reason the binding exists.
-    #[test]
-    fn the_catalogue_leaves_left_and_right_to_the_search_caret() {
-        let mut catalogue = Catalogue::open(1_400.0);
-        assert_eq!(catalogue.setup.session.palette_active, 0);
-
-        catalogue.press(egui::Key::ArrowRight);
-        assert_eq!(
-            catalogue.setup.session.palette_active, 0,
-            "the field has the keyboard, so Right moved a caret and nothing else"
-        );
-
-        catalogue.leave_the_search_field();
-        catalogue.press(egui::Key::ArrowRight);
-        assert_eq!(
-            catalogue.setup.session.palette_active, 1,
-            "off the field, Right crosses to the second column"
-        );
-    }
-
-    /// Up and Down stay the list's, field or no field.
-    ///
-    /// That is the shipped behaviour and the palette idiom both — searching
-    /// and choosing are one gesture — and a single-line field has no use for
-    /// them. At two columns Down is a row, so from the first cell it lands on
-    /// the third analysis rather than the second.
+    /// Up and Down move the selection while the reader is still typing.
     #[test]
     fn the_catalogue_steps_rows_while_the_reader_is_still_typing() {
-        let mut catalogue = Catalogue::open(1_400.0);
+        let mut catalogue = Catalogue::open();
+        assert_eq!(catalogue.setup.session.palette_active, 0);
         catalogue.press(egui::Key::ArrowDown);
-        assert_eq!(catalogue.setup.session.palette_active, 2);
+        assert_eq!(catalogue.setup.session.palette_active, 1);
         catalogue.press(egui::Key::ArrowUp);
         assert_eq!(catalogue.setup.session.palette_active, 0);
     }
 
     /// A step that moves the selection brings it into view; one that cannot
     /// move leaves the list alone.
-    ///
-    /// Keyboard travel that scrolls nothing is travel a reader loses on the
-    /// second keystroke: the selection walks off the bottom of the viewport
-    /// and the list stays where it was. Fourteen rows is past the fold of a
-    /// 900-point screen, so the code of the row that ends up active is only
-    /// visible if the list followed it there.
     #[test]
     fn catalogue_travel_keeps_the_selection_in_view() {
-        let mut catalogue = Catalogue::open(1_100.0);
-        let opened = catalogue.visible_codes();
+        let mut catalogue = Catalogue::open();
+        let opened = catalogue.visible_names();
         assert!(
             opened.len() > 4,
             "the catalogue is showing rows to begin with: {opened:?}"
@@ -1131,24 +365,58 @@ mod tests {
         catalogue.press(egui::Key::ArrowUp);
         assert_eq!(catalogue.setup.session.palette_active, 0);
         assert_eq!(
-            catalogue.visible_codes(),
+            catalogue.visible_names(),
             opened,
             "a step that cannot move the selection does not move the list"
         );
 
-        for _ in 0..14 {
+        let last = AnalysisKind::MANIFEST_ORDER.len() - 1;
+        for _ in 0..=last {
             catalogue.press(egui::Key::ArrowDown);
         }
-        assert_eq!(catalogue.setup.session.palette_active, 14);
-        let active_code = filtered_catalog_kinds("")[14].code();
-        let travelled = catalogue.visible_codes();
+        assert_eq!(catalogue.setup.session.palette_active, last);
+        let active = AnalysisKind::MANIFEST_ORDER[last].label();
+        let travelled = catalogue.visible_names();
         assert!(
-            travelled.iter().any(|code| code == active_code),
-            "the row the arrows landed on is on screen: {active_code} in {travelled:?}"
+            travelled.iter().any(|name| name == active),
+            "the row the arrows landed on is on screen: {active} in {travelled:?}"
         );
         assert_ne!(
             travelled, opened,
             "the list moved to keep the selection in view"
         );
+    }
+
+    /// Typing narrows the table, and Enter adds the row it leaves selected:
+    /// "noise" finds Transient first, by its noise block.
+    #[test]
+    fn enter_adds_the_first_kind_the_search_finds() {
+        let mut catalogue = Catalogue::open();
+        catalogue.frame(vec![egui::Event::Text("noise".to_owned())]);
+        assert_eq!(catalogue.setup.session.palette_query, "noise");
+        assert_eq!(catalogue.chosen, None);
+        catalogue.press(egui::Key::Enter);
+        assert_eq!(catalogue.chosen, Some(AnalysisKind::Transient));
+        assert!(
+            !catalogue.setup.session.palette_open,
+            "adding closes the catalogue"
+        );
+    }
+
+    /// The groups head the kinds they name, and a search shows none.
+    #[test]
+    fn every_group_heads_its_first_kind() {
+        let all = filtered_catalog_kinds("");
+        let groups = catalog_groups(&all);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| group.label.as_str())
+                .collect::<Vec<_>>(),
+            AnalysisKind::GROUPS
+        );
+        for group in &groups {
+            assert_eq!(analysis_catalog_group(all[group.first_row]), group.label);
+        }
     }
 }
