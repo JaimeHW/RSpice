@@ -23,8 +23,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
     let active_strip = waves::active_strip_name(state, &t);
     // A sheet of strips carries the active strip's own tools on its bar.
-    let strip_tools = super::viewer_uses_wave_stack(state.results.session.viewer)
-        .then(|| waves::active_strip_tools(state, &t));
+    let wave_stack = super::viewer_uses_wave_stack(state.results.session.viewer);
+    let strip_tools = wave_stack.then(|| waves::active_strip_tools(state, &t));
+    let strip_field = wave_stack
+        .then(|| waves::active_strip_field_width(state, ui, &t))
+        .flatten();
 
     instrument::show(
         ui,
@@ -39,6 +42,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             ctx: ui.ctx().clone(),
             active_strip,
             strip_tools,
+            strip_field,
         },
     );
 }
@@ -57,6 +61,7 @@ pub(super) fn show_plot_tools(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             ctx: ui.ctx().clone(),
             active_strip,
             strip_tools: None,
+            strip_field: None,
         },
     );
 }
@@ -72,6 +77,8 @@ struct Host<'a, 'p> {
     ctx: egui::Context,
     active_strip: Option<String>,
     strip_tools: Option<StripTools>,
+    /// The width of the active strip's own field, when it has one.
+    strip_field: Option<f32>,
 }
 
 impl WaveInstrumentHost for Host<'_, '_> {
@@ -153,5 +160,11 @@ impl WaveInstrumentHost for Host<'_, '_> {
     }
     fn strip_tools(&self) -> Option<StripTools> {
         self.strip_tools.clone()
+    }
+    fn strip_field_width(&self) -> Option<f32> {
+        self.strip_field
+    }
+    fn strip_field(&mut self, ui: &mut Ui) {
+        waves::active_strip_field(ui, self.state, self.tokens);
     }
 }

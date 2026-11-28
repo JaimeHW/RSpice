@@ -1,13 +1,11 @@
-//! Waveform pane legend, visibility controls and Y-axis actions.
+//! Waveform pane legend rows and their visibility controls.
 
 use super::pane::SwatchStyle;
 use super::{ReadoutPolicy, StripModel, StripTrace, TraceKind, UnitPane, cursor_interpolation};
 use crate::strip::{self, HEADER_PADDING_X, header_button, header_button_width};
 use egui::Ui;
 use rspice_results::visualization_document::{Abscissa, Strip};
-use rspice_ui_kit::{
-    icons::Icon, plot::paint_trace_swatch, theme, tokens::Tokens, widgets::IconButton,
-};
+use rspice_ui_kit::{plot::paint_trace_swatch, theme, tokens::Tokens};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 use std::borrow::Cow;
 
@@ -23,10 +21,17 @@ const TRACE_LIST_HEIGHT: f32 = 320.0;
 const TAG_GAP: f32 = 8.0;
 
 /// Write `model`'s analysis tag at the start of `within`, on the row that
-/// spans `row`; the width it takes. On a page of panes the tag of the pane a
-/// reader works in reads in full ink and reports itself selected, the
+/// spans `row`, and after it what a strip drawn against a signal plots its
+/// curves `against`; the width they take. On a page of panes the tag of the
+/// pane a reader works in reads in full ink and reports itself selected, the
 /// others' dim; its hover follows it with what the strip shows of the run.
-fn strip_tag(ui: &mut Ui, model: &StripModel, row: egui::Rect, within: egui::Rect) -> f32 {
+fn strip_tag(
+    ui: &mut Ui,
+    model: &StripModel,
+    row: egui::Rect,
+    within: egui::Rect,
+    against: Option<&str>,
+) -> f32 {
     let mark = strip::header_row_mark(ui.ctx(), row);
     let kind = strip::KindTag::new(ui, &model.kind_tag, model.incomplete, mark)
         .described(super::stack::strip_subtitle(model));
@@ -37,7 +42,38 @@ fn strip_tag(ui: &mut Ui, model: &StripModel, row: egui::Rect, within: egui::Rec
         ui.ctx()
             .accesskit_node_builder(written.id, |node| node.set_selected(true));
     }
-    width
+    let Some(against) = against else {
+        return width;
+    };
+    // In the header's words, as the strip's subtitle was, cut where the row
+    // is narrower.
+    let words = format!("vs {against}");
+    let left = (within.left() + width + TAG_GAP).min(within.right());
+    let natural = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(words.clone(), strip::header_font(), egui::Color32::WHITE)
+            .size()
+            .x
+    });
+    let room = egui::Rect::from_min_max(
+        egui::pos2(left, within.top()),
+        egui::pos2((left + natural).min(within.right()), within.bottom()),
+    );
+    if room.width() > 0.0 {
+        let t = Tokens::get(ui.ctx());
+        let mut slot = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(room)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        slot.set_clip_rect(room);
+        slot.add(
+            egui::Label::new(strip::header_words(&words, &t))
+                .truncate()
+                .selectable(false),
+        );
+    }
+    room.right() - within.left()
 }
 
 /// The row a strip with no pane to draw stands its analysis tag on, where a
@@ -45,13 +81,39 @@ fn strip_tag(ui: &mut Ui, model: &StripModel, row: egui::Rect, within: egui::Rec
 /// otherwise. It is a strip header row, so whatever holds the strip, a
 /// document's pane, gives it its menu.
 pub(crate) fn tag_row(ui: &mut Ui, model: &StripModel) {
+    let row = bare_tag_row(ui, model, None);
+    strip::note_header_row(ui.ctx(), row.id, row.rect);
+}
+
+/// The row a strip drawn against a signal stands its analysis tag and what
+/// it is drawn `against` on when it has no pane to draw, whose menu closes
+/// it while it is `closable`. True when the reader closed it. Its analysis'
+/// strip above carries the document pane's menu.
+pub(crate) fn against_tag_row(
+    ui: &mut Ui,
+    model: &StripModel,
+    against: &str,
+    closable: bool,
+) -> bool {
+    let row = bare_tag_row(ui, model, Some(against));
+    let mut closed = false;
+    if closable {
+        crate::context_menu::context_menu(&row, |ui| {
+            closed = close_item(ui, true);
+        });
+    }
+    closed
+}
+
+/// A pane header row with nothing on it but the strip's tag, and what the
+/// strip is drawn `against` after it.
+fn bare_tag_row(ui: &mut Ui, model: &StripModel, against: Option<&str>) -> egui::Response {
     let c = Tokens::get(ui.ctx()).color;
     let height = WAVE_PANE_HEADER_HEIGHT.min(ui.available_height());
     let (rect, row) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
     );
-    strip::note_header_row(ui.ctx(), row.id, rect);
     ui.painter().rect_filled(rect, 0.0, c.bg_panel);
     ui.painter().hline(
         rect.x_range(),
@@ -63,7 +125,26 @@ pub(crate) fn tag_row(ui: &mut Ui, model: &StripModel) {
         model,
         rect,
         legend_region(strip::header_band(rect), 0.0),
+        against,
     );
+    row
+}
+
+/// The rows' menu's "Close strip", in a menu already open: a strip drawn
+/// `against` a signal is taken away, which its pane's menu makes again; any
+/// other is hidden, which the bar's "N hidden" brings back. Whether it was
+/// chosen.
+fn close_item(ui: &mut Ui, against: bool) -> bool {
+    let hover = if against {
+        "Take the strip away; the pane's menu plots its curves against the signal again"
+    } else {
+        "Close the strip; the bar's \"hidden\" brings it back"
+    };
+    let close = ui.button("Close strip").on_hover_text(hover).clicked();
+    if close {
+        ui.close();
+    }
+    close
 }
 
 /// Source-qualified actions applied immediately in legend order.
@@ -146,6 +227,10 @@ impl PaneExpression {
 }
 
 /// Display state qualified by the host for this pane and its own cursor domain.
+///
+/// The row is the pane's legend alone, the row's whole width: the pane's Y
+/// scale and fit are on its plot's menu, and the strip's own tools stand on
+/// the sheet's bar, where they act on the active strip.
 pub struct PaneHeader {
     pub height: f32,
     pub active: bool,
@@ -153,21 +238,12 @@ pub struct PaneHeader {
     /// several strips, every strip but the active one, so the strip the
     /// instrument bar acts on is the one whose names read at full contrast.
     pub dimmed: bool,
-    pub log_y: bool,
-    pub log_y_available: bool,
     pub cursor_a: Option<(f64, ReadoutPolicy, QuantityPresentationPolicy)>,
     /// The strip's expressions on this pane, drawn ones first.
     pub expressions: Vec<PaneExpression>,
-    /// Whether the pane draws anything. A pane with nothing to draw is its
-    /// header alone, which offers no autoscale and no log toggle for an axis
-    /// it does not draw.
-    pub plotted: bool,
     /// What the pane's curves may be plotted against, when the host offers
     /// a choice.
     pub abscissa: Option<AbscissaMenu>,
-    /// How many window controls the strip header above keeps: the row's fit
-    /// icon stands under the leftmost, its scale chip on the same rule.
-    pub window_slots: usize,
     /// Whether the row arranges the stack: its band drags the strip up or
     /// down and its menu splits and merges strips; a legend entry drags onto
     /// another strip and its menu moves the curve.
@@ -175,15 +251,15 @@ pub struct PaneHeader {
     /// The strip's axes there is no room to draw beside its plot, each
     /// named by its unit and its curves: the trace list names them.
     pub folded_axes: Vec<String>,
-    /// Whether the row is the pane's legend alone: the legend has the row's
-    /// whole width, and the pane's Y scale is on its plot's menu rather than
-    /// on a button of the row. The strip's own tools stand on the bar.
-    pub legend_row: bool,
     /// Whether the row starts with the strip's analysis tag: the strip's top
     /// pane's row, as no row of the strip's own stands over its panes.
     pub tag: bool,
+    /// What a strip drawn against a signal or an expression plots its
+    /// curves against, which its row names after the tag ("vs V(in)").
+    pub against: Option<String>,
     /// Whether the row's menu offers to close the strip: while several
-    /// strips are shown and none is maximized.
+    /// strips are shown and none is maximized, or, drawn against a signal,
+    /// on the Results sheet.
     pub closable: bool,
 }
 
@@ -272,8 +348,6 @@ pub use rspice_ui_kit::panels::elide_chars as elide;
 
 #[derive(Default)]
 pub struct UnitPaneHeaderResponse {
-    pub autoscale_y: bool,
-    pub toggle_log_y: bool,
     /// The expression, by its place in the strip's list, whose entry was
     /// hidden or shown.
     pub toggle_expression: Option<usize>,
@@ -323,17 +397,13 @@ pub fn show_header(
         height,
         active,
         dimmed,
-        log_y,
-        log_y_available,
         cursor_a: cursor_a_value,
         expressions,
-        plotted,
         abscissa,
-        window_slots,
         arrange,
         folded_axes,
-        legend_row,
         tag,
+        against,
         closable,
     } = input;
     let t = Tokens::get(ui.ctx());
@@ -390,74 +460,18 @@ pub fn show_header(
     // The pane's unit is its Y axis' caption, not a tag repeated here: the
     // row starts with the legend.
     let mut output = UnitPaneHeaderResponse::default();
-    // The right-hand controls are laid out first and take the width they
-    // need, so the legend is measured against what is left of the row and no
-    // chip of it runs under them.
-    let action_width = if legend_row {
-        // The strip's tools stand on the bar: the row is the legend's alone.
-        0.0
-    } else if plotted {
-        // The row ends as the strip header above it does: the fit icon in
-        // the place of the strip's maximize control, and the axis' scale
-        // chip on the rule the strip's "log X" ends on, so every scale
-        // toggle of the strip stands in one right-hand column.
-        let band = strip::header_band(rect);
-        let icon = strip::window_control_rect(band, window_slots.max(1) - 1);
-        let chip_right = strip::scale_chip_right(rect, window_slots);
-        let chip_width = header_button_width(ui, "log Y");
-        let centred = |left: f32, width: f32| {
-            egui::Rect::from_min_max(
-                egui::pos2(left, band.top()),
-                egui::pos2(left + width, band.bottom()),
-            )
-        };
-        let side = strip::header_control_side(ui);
-        let fit = ui
-            .scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(centred(icon.left(), icon.width()))
-                    .layout(egui::Layout::right_to_left(egui::Align::Center))
-                    .id_salt("pane-fit-y"),
-                |ui| {
-                    IconButton::new(Icon::ZoomFit)
-                        .side(side)
-                        .tooltip("Fit Y to the traces in view")
-                        .show(ui)
-                },
-            )
-            .inner;
-        if fit.clicked() {
-            output.autoscale_y = true;
-        }
-        let log = ui
-            .scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(centred(chip_right - chip_width, chip_width))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .id_salt("pane-log-y"),
-                |ui| log_y_button(ui, log_y, log_y_available),
-            )
-            .inner;
-        if log.clicked() {
-            output.toggle_log_y = true;
-        }
-        (rect.right() - HEADER_PADDING_X) - (chip_right - chip_width)
-    } else {
-        // A pane with nothing plotted draws no axis controls, and its legend
-        // has the row.
-        0.0
-    };
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, c.border),
     );
-    // The legend starts at the row's inset and runs to the row's controls or
-    // its end; on the strip's top pane, after the strip's analysis tag, which
-    // its hover follows with what the strip shows of the run.
-    let legend_rect = legend_region(strip::header_band(rect), action_width);
+    // The legend starts at the row's inset and runs to its end; on the
+    // strip's top pane, after the strip's analysis tag, which its hover
+    // follows with what the strip shows of the run, and after what a strip
+    // drawn against a signal plots its curves against.
+    let legend_rect = legend_region(strip::header_band(rect), 0.0);
     let legend_rect = if tag {
-        let width = strip_tag(ui, model, rect, legend_rect);
+        let width = strip_tag(ui, model, rect, legend_rect, against.as_deref());
         legend_rect.with_min_x((legend_rect.left() + width + TAG_GAP).min(legend_rect.right()))
     } else {
         legend_rect
@@ -532,8 +546,7 @@ pub fn show_header(
 
     // Whatever the row cannot name waits behind one control, the pane's
     // trace list, right after the last entry that fits: the drawn curves
-    // there is no room for, and the ones not drawn. The far right of the row
-    // is the strip's column of scale and window controls, not the legend's.
+    // there is no room for, and the ones not drawn.
     let hidden_count = order.hidden.len() + hidden_expressions.len();
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -568,9 +581,9 @@ pub fn show_header(
             let Some(label) = trace_list_label(entry_count - fitted, hidden_count, folded) else {
                 return;
             };
-            // Centred on the band as the scale chip and the icon are, and
-            // under its own id, so the list stays open while a toggle in it
-            // moves an entry onto or off the row in front of it.
+            // Centred on the band as the entries are, and under its own id,
+            // so the list stays open while a toggle in it moves an entry onto
+            // or off the row in front of it.
             let width = header_button_width(ui, &label);
             let slot = egui::Rect::from_min_max(
                 egui::pos2(ui.cursor().left(), legend_rect.top()),
@@ -680,14 +693,7 @@ pub fn show_header(
                 if arrange || abscissa.is_some() || pane_entries {
                     ui.separator();
                 }
-                let close = ui
-                    .button("Close strip")
-                    .on_hover_text("Close the strip; the bar's \"hidden\" brings it back")
-                    .clicked();
-                if close {
-                    ui.close();
-                }
-                close
+                close_item(ui, against.is_some())
             };
             (strips, chosen, close)
         })
@@ -699,18 +705,6 @@ pub fn show_header(
         }
     }
     output
-}
-
-/// A pane's Y scale toggle: the header's button reading "log Y", lit while
-/// the axis is logarithmic, and refused, with the reason on hover, where no
-/// value of the pane is positive.
-fn log_y_button(ui: &mut Ui, log_y: bool, available: bool) -> egui::Response {
-    header_button("log Y")
-        .selected(log_y)
-        .enabled(available)
-        .show(ui)
-        .on_hover_text("Toggle logarithmic Y axis")
-        .on_disabled_hover_text("Logarithmic Y needs a positive value to draw")
 }
 
 /// How the row names its pane to a reader: by its unit, or as the pane of an

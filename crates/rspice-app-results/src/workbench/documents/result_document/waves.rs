@@ -444,10 +444,10 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 
 /// Render the same retained strips on the dock's Plot page: `analysis`'
 /// strip alone, or the first strip the sheet draws when it draws none of
-/// it, fitted to the page. Each pane keeps its own controls (log Y, fit) on
-/// its legend row, and trace selection and swatch visibility remain fully
-/// interactive, while the strip headers and the expression controls stay on
-/// the Results sheet.
+/// it, fitted to the page. Each pane keeps its legend row alone: zoom and
+/// fit stand on the page's band, log Y on the plot's menu, and trace
+/// selection and swatch visibility remain fully interactive, while the
+/// strip's tag and the expression controls stay on the Results sheet.
 pub fn show_compact(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,
