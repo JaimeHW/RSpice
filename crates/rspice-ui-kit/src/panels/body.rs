@@ -10,15 +10,20 @@
 //!
 //! The rhythm is owned the same way. Inside a body a section header leaves
 //! [`PANEL_SECTION_GAP`] above itself unless it opens the body or stands
-//! right under another header, and nothing below: its first row sits on its
-//! band, at the pitch rows stack at. Rows are [`PANEL_ROW_H`] tall and stack
-//! with no spacing between them, so a section with no rows is its header's
-//! band alone. The body closes with one more section gap unless it ends on a
+//! right under another header, and nothing below, so a section with no rows
+//! is its header's band alone. Rows are [`PANEL_ROW_H`] tall. A row that holds
+//! a field keeps [`FORM_ROW_GAP`] clear between its field and the field or the
+//! band right above it, and so does any other block right under a header: no
+//! control touches another or the band over it. Read-only rows stack with no
+//! space between them, the first on its header's band, their words clear of
+//! it already. The body closes with one more section gap unless it ends on a
 //! header. A band that rules its own edges, a table, sits flush: right under
 //! a header its top rule lies on the header's band, and a header right under
 //! it leaves none.
 
 use egui::{Rect, Ui, UiBuilder, UiStackInfo, Vec2};
+
+use crate::tokens::FORM_ROW_GAP;
 
 /// Where every element in a panel starts, measured from the panel's left edge,
 /// and where it stops short of the right one.
@@ -104,6 +109,7 @@ pub fn panel_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             ui.data_mut(|data| {
                 data.remove_temp::<f32>(header_bottom_id(body));
                 data.remove_temp::<f32>(flush_bottom_id(body));
+                data.remove_temp::<f32>(row_bottom_id(body));
             });
             inner
         },
@@ -171,6 +177,44 @@ fn flush_bottom_id(body: egui::Id) -> egui::Id {
     body.with("rspice.panel-body.flush-bottom")
 }
 
+/// Where the last one-line row in the body around `ui` ended.
+fn row_bottom_id(body: egui::Id) -> egui::Id {
+    body.with("rspice.panel-body.row-bottom")
+}
+
+/// Space a row that holds a field leaves above itself, in the body around
+/// `ui`: right under a header or another row, enough that its field stands
+/// [`FORM_ROW_GAP`] clear of the band or the field above, each field standing
+/// [`PANEL_FIELD_INSET_Y`] in from its row. Under anything else it leaves
+/// none; that block keeps its own space.
+pub(crate) fn before_field_row(ui: &mut Ui) {
+    let Some((_, _, body)) = enclosing_body(ui) else {
+        return;
+    };
+    let top = ui.cursor().top();
+    let ends_at = |id: egui::Id| {
+        ui.data(|data| data.get_temp::<f32>(id))
+            .is_some_and(|bottom| (top - bottom).abs() < 0.5)
+    };
+    let (on_header, on_row) = (
+        ends_at(header_bottom_id(body)),
+        ends_at(row_bottom_id(body)),
+    );
+    if on_header {
+        ui.add_space(FORM_ROW_GAP - PANEL_FIELD_INSET_Y);
+    } else if on_row {
+        ui.add_space(FORM_ROW_GAP - 2.0 * PANEL_FIELD_INSET_Y);
+    }
+}
+
+/// Where a one-line row ends, recorded so a field row right under it keeps
+/// its gap.
+pub(crate) fn after_row(ui: &mut Ui, bottom: f32) {
+    if let Some((_, _, body)) = enclosing_body(ui) {
+        ui.data_mut(|data| data.insert_temp(row_bottom_id(body), bottom));
+    }
+}
+
 /// Space a section header leaves above itself: one section gap, unless it is
 /// the first thing in its body, stands right under a header whose section
 /// has no rows, whose band it then sits on, or stands right under a flush
@@ -220,11 +264,13 @@ pub(super) fn after_header(ui: &mut Ui) {
 
 /// One section gap between two blocks of the same section body — a list of
 /// rows and the button row under it, say. The block right under a header
-/// takes none: it sits on the header's band, as a row does.
+/// keeps [`FORM_ROW_GAP`] clear of its band instead, as a field row does.
 pub fn section_block_gap(ui: &mut Ui) {
-    if !under_header(ui) {
-        ui.add_space(PANEL_SECTION_GAP);
-    }
+    ui.add_space(if under_header(ui) {
+        FORM_ROW_GAP
+    } else {
+        PANEL_SECTION_GAP
+    });
 }
 
 /// The rect a field takes in a row: the row's value column, a pixel in from

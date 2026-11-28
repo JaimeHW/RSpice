@@ -6,6 +6,10 @@
 //! carry at the trailing edge — metadata, a problem's mark, one action — ends
 //! on the inset on the right. Every helper here paints that one header; they
 //! differ only in what they put at the trailing edge.
+//!
+//! A header leaves nothing under its band itself, so a section with nothing
+//! in it is the band alone; the first control under it keeps
+//! [`crate::tokens::FORM_ROW_GAP`] clear of the band.
 
 use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 

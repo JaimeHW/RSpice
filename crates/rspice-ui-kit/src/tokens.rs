@@ -28,6 +28,16 @@ pub const SP_4: f32 = 8.0;
 pub const SP_5: f32 = 12.0;
 
 // ============================================================================
+// Form rhythm
+// ============================================================================
+
+/// 6 px — the clear gap between one form control and the next, and between a
+/// section header's band and the first control under it: no control touches
+/// another or the band over it, and a column of fields, segmented groups and
+/// switches stands at one pitch.
+pub const FORM_ROW_GAP: f32 = SP_3;
+
+// ============================================================================
 // Type scale (13 px UI base — dense professional tool)
 // ============================================================================
 

@@ -1605,7 +1605,16 @@ impl RowColumns {
 /// A one-line row's slot, `property_row_height` tall.
 fn row_slot(ui: &mut Ui, label_width: Option<f32>, sense: Sense) -> (RowSlot, Response) {
     let height = property_row_height(ui);
-    RowColumns::of(ui, label_width).allocate(ui, height, sense)
+    let (slot, response) = RowColumns::of(ui, label_width).allocate(ui, height, sense);
+    body::after_row(ui, slot.rect.bottom());
+    (slot, response)
+}
+
+/// [`row_slot`] for a row that holds a field: the field keeps
+/// [`tokens::FORM_ROW_GAP`] clear of the field or the header band above it.
+fn field_slot(ui: &mut Ui, label_width: Option<f32>, sense: Sense) -> (RowSlot, Response) {
+    body::before_field_row(ui);
+    row_slot(ui, label_width, sense)
 }
 
 /// Publish a row's bounds and words for assistive technology: the row is
@@ -1970,7 +1979,7 @@ fn property_row_text_edit_in<'t>(
     stand_in: Option<StandIn>,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
-    let (slot, row) = row_slot(ui, label_width, Sense::hover());
+    let (slot, row) = field_slot(ui, label_width, Sense::hover());
     row_label(ui, slot.label, label);
     let value_rect = slot.field();
     let ink = if invalid { t.color.err } else { t.color.text };
@@ -2134,7 +2143,7 @@ fn input_action_row(
         disabled_reason: action_disabled_reason,
     } = action;
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
 
     // The action is a square as tall as the field beside it, ending on the
@@ -2340,7 +2349,7 @@ pub fn property_row_pair_input(
     action: Option<PropertyRowAction<'_>>,
 ) -> PropertyRowPair {
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
     let field = slot.field();
     let gap = 4.0;
@@ -2462,7 +2471,7 @@ pub fn property_row_pair_input(
 /// out in the field the row's value column gives it, so the row lines up
 /// with the typed and chosen rows around it.
 pub fn property_row_control<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
     let field = slot.field();
     let inner = ui
@@ -2470,7 +2479,12 @@ pub fn property_row_control<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&m
             egui::UiBuilder::new()
                 .max_rect(field)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            control,
+            |ui| {
+                // A control is a field tall: a segmented group or a button
+                // in the row keeps the gap a field keeps to its neighbours.
+                ui.spacing_mut().interact_size.y = field.height();
+                control(ui)
+            },
         )
         .inner;
     slot.close(ui);
@@ -2679,7 +2693,7 @@ fn property_row_dropdown_in(
     menu: impl FnOnce(&mut Ui),
 ) {
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, row.label_width, Sense::hover());
+    let (slot, _) = field_slot(ui, row.label_width, Sense::hover());
     row_label(ui, slot.label, row.label);
     let value_rect = slot.field();
     ui.scope_builder(
