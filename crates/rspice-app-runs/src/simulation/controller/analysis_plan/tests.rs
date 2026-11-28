@@ -8,12 +8,10 @@ use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
 fn study_options_and_commands_read_the_exact_authored_draft() {
     let mut state = RunTestHost::default();
 
-    let mut mc = state.model.sim_setup.mc.clone();
+    let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
     mc.ensure_initialized();
     mc.histogram_bins = "31".into();
     mc.num_runs = "17".into();
-    state.model.sim_setup.mc.histogram_bins = "99".into();
-    state.model.sim_setup.mc.num_runs = "99".into();
     let draft = AnalysisDraft::MonteCarlo(mc);
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
@@ -38,12 +36,27 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
     .unwrap();
     assert_eq!(options.mc_histogram_bins, Some(31));
 
-    state.model.sim_setup.pss.ensure_initialized();
-    state.model.sim_setup.pss.tone_sources = "VIN".into();
-    let mut pac = state.model.sim_setup.pac.clone();
+    // A PAC previewed alone reads its carrier from the plan's PSS analysis.
+    {
+        let plan = state
+            .model
+            .sim_setup
+            .analysis_plan
+            .as_mut()
+            .expect("stable plan");
+        let (pss, _) = plan.insert(AnalysisKind::Pss).expect("PSS inserts");
+        plan.edit(pss, |draft| {
+            let AnalysisDraft::Pss(pss) = draft else {
+                unreachable!("a PSS instance holds a PSS draft")
+            };
+            pss.ensure_initialized();
+            pss.tone_sources = "VIN".into();
+        })
+        .expect("the PSS analysis takes its tone");
+    }
+    let mut pac = rspice_simulation_contract::pac_draft::PacDialogState::default();
     pac.ensure_initialized();
     pac.pac_magnitude = "2.5".into();
-    state.model.sim_setup.pac.pac_magnitude = "9".into();
     let draft = AnalysisDraft::Pac(pac);
     let options = rspice_simulation::analysis_preparation::analysis_spec_execution_options(
         &state.model.sim_setup,
@@ -53,7 +66,6 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
     )
     .unwrap();
     assert_eq!(options.pac.unwrap().pac_magnitude, 2.5);
-    state.model.sim_setup.pac.pac_magnitude = "unfinished(".into();
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
         &draft,
@@ -70,12 +82,10 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
         .contains("pacmag=2.5")
     );
 
-    let mut pss = state.model.sim_setup.pss.clone();
+    let mut pss = rspice_simulation_contract::pss_draft::PssDialogState::default();
     pss.ensure_initialized();
     pss.tone_sources = "VIN".into();
     pss.fund_freq = "1k".into();
-    state.model.sim_setup.pss = pss.clone();
-    state.model.sim_setup.pss.fund_freq = "2k".into();
     let draft = AnalysisDraft::Pss(pss);
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
@@ -95,11 +105,9 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
         .starts_with(".pss fund=1k ")
     );
 
-    let mut hb = state.model.sim_setup.hb.clone();
+    let mut hb = rspice_simulation_contract::hb_draft::HbDialogState::default();
     hb.ensure_initialized();
     hb.fundamental = "1meg".into();
-    state.model.sim_setup.hb = hb.clone();
-    state.model.sim_setup.hb.fundamental = "2meg".into();
     let draft = AnalysisDraft::HarmonicBalance(hb);
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
@@ -1349,8 +1357,6 @@ fn configured_optimization_base_persists_and_freezes_before_live_edits() {
 fn frozen_noise_task_keeps_exact_draft_and_reference_pvt() {
     let mut state = RunTestHost::default();
     state.model.sim_setup.reference_pvt.temperature_celsius = -40.0;
-    state.model.sim_setup.noise.output = "singleton_must_not_leak".to_owned();
-    state.model.sim_setup.ac.points = "777".to_owned();
     let plan = state
         .model
         .sim_setup

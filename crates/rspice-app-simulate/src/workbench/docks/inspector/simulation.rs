@@ -88,7 +88,6 @@ fn run_outcome(
 /// the analysis it inspects, which it keeps selected by identity.
 pub(in crate::workbench) struct SimulateInspector<'a> {
     pub(in crate::workbench) model: &'a mut Model,
-    pub(in crate::workbench) active_analysis: &'a mut usize,
     pub(in crate::workbench) active_analysis_instance: &'a mut Option<AnalysisInstanceId>,
 }
 
@@ -102,35 +101,23 @@ pub(in crate::workbench) fn simulate(ui: &mut Ui, inspector: &mut SimulateInspec
         .stable_analysis_plan()
         .ok()
         .and_then(|plan| {
-            let legacy_kind = crate::simulation::plan::AnalysisKind::from_singleton_index(
-                *inspector.active_analysis,
-            );
             plan.instances()
                 .iter()
                 .find(|instance| Some(instance.id()) == *inspector.active_analysis_instance)
-                .or_else(|| {
-                    legacy_kind.and_then(|kind| {
-                        plan.instances()
-                            .iter()
-                            .find(|instance| instance.kind() == kind)
-                    })
-                })
                 .or_else(|| plan.instances().first())
                 .map(|instance| {
                     (
                         instance.id(),
-                        instance.kind(),
                         instance.display_name().to_owned(),
                         instance.draft().clone(),
                     )
                 })
         });
-    let Some((id, kind, name, draft)) = selected else {
+    let Some((id, name, draft)) = selected else {
         muted_inspector_copy(ui, "Add an analysis to start.");
         return false;
     };
     *inspector.active_analysis_instance = Some(id);
-    *inspector.active_analysis = kind.singleton_index();
 
     let validation_error = inspector
         .model

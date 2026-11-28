@@ -59,13 +59,8 @@ fn every_configured_analysis_survives_save_prepare_and_dispatch() {
                     .iter()
                     .find(|task| task.instance_id() == instance.id())
                     .ok_or("an enabled analysis disappeared from the queue")?;
-                let mut projected = state.clone();
-                projected
-                    .model
-                    .sim_setup
-                    .apply_analysis_draft_projection(instance.draft());
                 let displayed =
-                    controller.analysis_draft_directive(&projected.model, instance.draft())?;
+                    controller.analysis_draft_directive(&state.model, instance.draft())?;
                 assert_eq!(task.queued_analysis().analysis_line, displayed, "{kind:?}");
             }
 

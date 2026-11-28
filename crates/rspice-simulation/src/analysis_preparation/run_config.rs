@@ -6,6 +6,7 @@
 
 use super::helpers::spell_as_the_deck;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
 /// The large-signal basis a periodic small-signal request states, read from
@@ -53,12 +54,25 @@ impl PeriodicCarrierBasis {
             }
             None => {}
         }
-        // Standalone draft previews have no frozen plan. Executable queue and
-        // nested study paths always supply their exact bound producer above.
+        // Standalone draft previews have no frozen plan, so they read the
+        // plan's first enabled carrier analysis, or its defaults. Executable
+        // queue and nested study paths always supply their exact bound
+        // producer above.
+        let planned = |kind| {
+            state
+                .first_enabled_instance_of(kind)
+                .map(|instance| instance.draft())
+        };
         if matches!(carrier, PeriodicCarrier::Hb) {
-            return Self::from_hb(&state.hb, consumer);
+            return match planned(AnalysisKind::HarmonicBalance) {
+                Some(AnalysisDraft::HarmonicBalance(draft)) => Self::from_hb(draft, consumer),
+                _ => Self::from_hb(&Default::default(), consumer),
+            };
         }
-        Self::from_pss(&state.pss, consumer)
+        match planned(AnalysisKind::Pss) {
+            Some(AnalysisDraft::Pss(draft)) => Self::from_pss(draft, consumer),
+            _ => Self::from_pss(&Default::default(), consumer),
+        }
     }
 
     fn from_hb(

@@ -1394,12 +1394,13 @@ pub fn design_inspection_input_digest(model: &Model) -> crate::product::ContentD
 
 #[cfg(test)]
 fn touchstone_export_policy<'a>(
+    dialog: &rspice_simulation_contract::sp_draft::SpDialogState,
     model: &Model,
     tasks: impl IntoIterator<Item = &'a QueuedAnalysis>,
     source_path: Option<&Path>,
 ) -> Result<TouchstoneExportPolicy, PreparationError> {
     crate::simulation::execution::preparation::touchstone_export_policy(
-        &model.sim_setup.sp,
+        dialog,
         model.schematic.document(),
         tasks,
         source_path,

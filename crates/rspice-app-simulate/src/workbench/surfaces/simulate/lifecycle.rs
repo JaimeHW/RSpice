@@ -29,20 +29,11 @@ pub(super) fn resolve_active_analysis_instance(
     state: &mut SimulateState,
 ) -> Result<(), String> {
     let current = state.active_analysis_instance;
-    let index = state.active_analysis;
     let resolved = {
         let plan = model.sim_setup.stable_analysis_plan()?;
         match current {
             Some(id) if plan.instance(id).is_some() => Some(id),
-            Some(_) => plan.instances().first().map(|instance| instance.id()),
-            None => AnalysisKind::from_singleton_index(index)
-                .and_then(|kind| {
-                    plan.instances()
-                        .iter()
-                        .find(|instance| instance.kind() == kind)
-                })
-                .or_else(|| plan.instances().first())
-                .map(|instance| instance.id()),
+            _ => plan.instances().first().map(|instance| instance.id()),
         }
     };
     state.active_analysis_instance = resolved;
@@ -253,7 +244,7 @@ pub fn apply_analysis_action(
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
                 Ok((clone_id, receipt)) => {
-                    refresh_analysis_projections(cx);
+                    invalidate_after_analysis_edit(cx);
                     cx.state.active_analysis_instance = Some(clone_id);
                     record_receipt(cx, &receipt);
                 }
@@ -272,7 +263,7 @@ pub fn apply_analysis_action(
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
                 Ok(receipt) => {
-                    refresh_analysis_projections(cx);
+                    invalidate_after_analysis_edit(cx);
                     record_receipt(cx, &receipt);
                 }
                 Err(error) => record_failure(cx, "Reorder", &error),
@@ -293,7 +284,7 @@ pub fn apply_analysis_action(
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
                 Ok(receipt) => {
-                    refresh_analysis_projections(cx);
+                    invalidate_after_analysis_edit(cx);
                     record_receipt(cx, &receipt);
                 }
                 Err(error) => record_failure(cx, "Bind prerequisite", &error),
@@ -310,7 +301,7 @@ pub fn apply_analysis_action(
             cx.model
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
-                Ok(()) => refresh_analysis_projections(cx),
+                Ok(()) => invalidate_after_analysis_edit(cx),
                 Err(error) => record_failure(cx, "Start from its own DC solve", &error),
             }
         }
@@ -328,7 +319,7 @@ pub fn apply_analysis_action(
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
                 Ok(_) => {
-                    refresh_analysis_projections(cx);
+                    invalidate_after_analysis_edit(cx);
                     let line = cx
                         .model
                         .sim_setup
@@ -388,7 +379,7 @@ pub fn apply_analysis_action(
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
                 Ok((pss_id, _)) => {
-                    refresh_analysis_projections(cx);
+                    invalidate_after_analysis_edit(cx);
                     cx.state.active_analysis_instance = Some(pss_id);
                     let line = cx
                         .model
@@ -421,7 +412,7 @@ pub fn apply_analysis_action(
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
                 Ok(receipt) => {
-                    refresh_analysis_projections(cx);
+                    invalidate_after_analysis_edit(cx);
                     record_receipt(cx, &receipt);
                 }
                 Err(error) => record_failure(cx, "Enable state", &error),
@@ -652,7 +643,7 @@ fn commit_analysis_removal(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanc
         .record_setup_change(SimulationPage::Analyses.label(), step);
     match result {
         Ok(receipt) => {
-            refresh_analysis_projections(cx);
+            invalidate_after_analysis_edit(cx);
             let next = cx
                 .model
                 .sim_setup
@@ -688,10 +679,8 @@ enum RemovalFailure {
     Unavailable(String),
 }
 
-/// Refresh the plan's legacy projections and drop what preflight authorised,
-/// after any edit to the analysis stack.
-pub(super) fn refresh_analysis_projections(cx: &mut Cx<'_, SimulateFeature>) {
-    cx.model.sim_setup.refresh_legacy_analysis_projections();
+/// Drop what preflight authorised, after any edit to the analysis stack.
+pub(super) fn invalidate_after_analysis_edit(cx: &mut Cx<'_, SimulateFeature>) {
     crate::workbench::simulate::invalidate_preflight(cx);
 }
 

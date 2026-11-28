@@ -689,20 +689,18 @@ mod tests {
     #[test]
     fn monte_carlo_trial_range_persists_and_reaches_the_generated_card() {
         use rspice_simulation_contract::mc_draft::{McConfig, McDialogState};
-        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
-        setup.mc = McDialogState::from_config(&McConfig {
+        let mut mc = McDialogState::from_config(&McConfig {
             first_trial: 37,
             num_runs: 5,
             ..Default::default()
         });
         for restored in [
-            serde_json::from_str::<McDialogState>(&serde_json::to_string(&setup.mc).unwrap())
-                .unwrap(),
-            ron::from_str::<McDialogState>(&ron::to_string(&setup.mc).unwrap()).unwrap(),
+            serde_json::from_str::<McDialogState>(&serde_json::to_string(&mc).unwrap()).unwrap(),
+            ron::from_str::<McDialogState>(&ron::to_string(&mc).unwrap()).unwrap(),
         ] {
             assert_eq!(restored.to_config().unwrap().first_trial, 37);
         }
-        let command = build_monte_carlo_command(&setup.mc).unwrap();
+        let command = build_monte_carlo_command(&mc).unwrap();
         let parsed = rspice_core::Netlist::parse(&format!("range\n{command}\n.end\n")).unwrap();
         let rspice_core::netlist::AnalysisCommand::MonteCarlo(card) = &parsed.analyses[0] else {
             panic!("MC");
@@ -710,8 +708,8 @@ mod tests {
         assert_eq!((card.first_trial, card.runs), (37, 5));
         let legacy: McDialogState = serde_json::from_str(r#"{"num_runs":"5"}"#).unwrap();
         assert_eq!(legacy.first_trial, "0");
-        setup.mc.first_trial = u32::MAX.to_string();
-        assert!(setup.mc.to_config().is_err());
+        mc.first_trial = u32::MAX.to_string();
+        assert!(mc.to_config().is_err());
     }
 
     #[test]
@@ -723,11 +721,10 @@ mod tests {
             u64::MAX - 1,
             u64::MAX,
         ] {
-            let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
-            setup.mc.ensure_initialized();
-            setup.mc.seed = seed.to_string();
-            let command =
-                build_monte_carlo_command(&setup.mc).expect("all u64 seeds are authorable");
+            let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
+            mc.ensure_initialized();
+            mc.seed = seed.to_string();
+            let command = build_monte_carlo_command(&mc).expect("all u64 seeds are authorable");
             let netlist =
                 rspice_core::netlist::Netlist::parse(&format!("MC seed\n{command}\n.end\n"))
                     .unwrap();
@@ -750,14 +747,13 @@ mod tests {
                 seed: u64::MAX,
             },
         ] {
-            let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
-            setup.mc = McDialogState::from_config(&McConfig {
+            let mc = McDialogState::from_config(&McConfig {
                 confidence_pct: 90.12345678912345,
                 confidence_method: method,
                 params: vec!["rload".into()],
                 ..Default::default()
             });
-            let command = build_monte_carlo_command(&setup.mc).unwrap();
+            let command = build_monte_carlo_command(&mc).unwrap();
             let parsed =
                 rspice_core::Netlist::parse(&format!("MC confidence\n{command}\n.end\n")).unwrap();
             let rspice_core::netlist::AnalysisCommand::MonteCarlo(card) = &parsed.analyses[0]
@@ -788,10 +784,10 @@ mod tests {
 
     #[test]
     fn monte_carlo_spread_preserves_the_computed_engine_value() {
-        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
-        setup.mc.ensure_initialized();
-        setup.mc.variation_pct = "1.234567891234567".to_owned();
-        let command = build_monte_carlo_command(&setup.mc).unwrap();
+        let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
+        mc.ensure_initialized();
+        mc.variation_pct = "1.234567891234567".to_owned();
+        let command = build_monte_carlo_command(&mc).unwrap();
         let netlist =
             rspice_core::netlist::Netlist::parse(&format!("MC spread\n{command}\n.end\n")).unwrap();
         let rspice_core::netlist::AnalysisCommand::MonteCarlo(mc) = &netlist.analyses[0] else {
@@ -806,19 +802,19 @@ mod tests {
 
     #[test]
     fn monte_carlo_deck_statistics_preserve_inactive_buffers_without_emitting_them() {
-        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
-        setup.mc.ensure_initialized();
-        setup.mc.variation_source_idx = 1;
-        setup.mc.variation_pct = "unfinished(".to_owned();
-        setup.mc.distribution_idx = usize::MAX;
-        let command = build_monte_carlo_command(&setup.mc).unwrap();
+        let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
+        mc.ensure_initialized();
+        mc.variation_source_idx = 1;
+        mc.variation_pct = "unfinished(".to_owned();
+        mc.distribution_idx = usize::MAX;
+        let command = build_monte_carlo_command(&mc).unwrap();
         assert!(!command.contains("DIST"), "{command}");
         assert!(!command.contains("SPREAD"), "{command}");
         assert!(!command.contains("SEED"), "{command}");
-        assert_eq!(setup.mc.variation_pct, "unfinished(");
-        assert_eq!(setup.mc.distribution_idx, usize::MAX);
-        setup.mc.variation_source_idx = 0;
-        assert!(build_monte_carlo_command(&setup.mc).is_err());
+        assert_eq!(mc.variation_pct, "unfinished(");
+        assert_eq!(mc.distribution_idx, usize::MAX);
+        mc.variation_source_idx = 0;
+        assert!(build_monte_carlo_command(&mc).is_err());
     }
 
     /// The directive builder is the one path every surface takes, so it is
@@ -831,18 +827,18 @@ mod tests {
         use rspice_design_model::primitives::Point;
         use rspice_simulation_contract::stb_draft::StbProbeReference;
 
-        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
+        let mut stb = rspice_simulation_contract::stb_draft::StbDialogState::default();
         let mut schematic = rspice_design::schematic::document::SchematicDocument::default();
-        setup.stb.ensure_initialized();
-        setup.stb.probe_source = "VLOOP1".to_owned();
-        setup.stb.probe_reference = StbProbeReference::Placed;
+        stb.ensure_initialized();
+        stb.probe_source = "VLOOP1".to_owned();
+        stb.probe_reference = StbProbeReference::Placed;
         // Another probe is drawn, so the remedy has something to offer.
         schematic.components.push(
             Component::new(1, ComponentType::LoopProbe, Point::new(0, 0))
                 .with_name_value("VLOOP2", ""),
         );
 
-        let error = build_stb_command(&schematic, &setup.stb)
+        let error = build_stb_command(&schematic, &stb)
             .expect_err("a probe that is not on the schematic is refused");
 
         assert!(error.contains("VLOOP1"), "{error}");
@@ -856,18 +852,18 @@ mod tests {
         use rspice_design_model::primitives::Point;
         use rspice_simulation_contract::stb_draft::StbProbeReference;
 
-        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
+        let mut stb = rspice_simulation_contract::stb_draft::StbDialogState::default();
         let mut schematic = rspice_design::schematic::document::SchematicDocument::default();
-        setup.stb.ensure_initialized();
-        setup.stb.probe_source = "VLOOP1".to_owned();
-        setup.stb.probe_reference = StbProbeReference::Placed;
+        stb.ensure_initialized();
+        stb.probe_source = "VLOOP1".to_owned();
+        stb.probe_reference = StbProbeReference::Placed;
         schematic.components.push(
             Component::new(1, ComponentType::LoopProbe, Point::new(0, 0))
                 .with_name_value("VLOOP1", ""),
         );
 
         let directive =
-            build_stb_command(&schematic, &setup.stb).expect("a placed probe reaches the deck");
+            build_stb_command(&schematic, &stb).expect("a placed probe reaches the deck");
 
         assert!(directive.contains("probe=VLOOP1"), "{directive}");
     }
@@ -882,24 +878,25 @@ mod tests {
         use rspice_design_model::primitives::Point;
         use rspice_simulation_contract::stb_draft::StbProbeReference;
 
-        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
+        let mut stb = rspice_simulation_contract::stb_draft::StbDialogState::default();
+        let mut pstb = rspice_simulation_contract::pstb_draft::PstbDialogState::default();
         let mut schematic = rspice_design::schematic::document::SchematicDocument::default();
         schematic.components.push(
             Component::new(1, ComponentType::LoopProbe, Point::new(0, 0))
                 .with_name_value("LOOP2", ""),
         );
-        setup.stb.ensure_initialized();
-        setup.stb.probe_source = "LOOP2".to_owned();
-        setup.stb.probe_reference = StbProbeReference::Placed;
-        setup.pstb.ensure_initialized();
-        setup.pstb.probe = "loop2".to_owned();
-        setup.pstb.probe_reference = StbProbeReference::Placed;
+        stb.ensure_initialized();
+        stb.probe_source = "LOOP2".to_owned();
+        stb.probe_reference = StbProbeReference::Placed;
+        pstb.ensure_initialized();
+        pstb.probe = "loop2".to_owned();
+        pstb.probe_reference = StbProbeReference::Placed;
 
         let directive =
-            build_stb_command(&schematic, &setup.stb).expect("the drawn name names the probe");
+            build_stb_command(&schematic, &stb).expect("the drawn name names the probe");
         assert!(directive.contains("probe=VLOOP2"), "{directive}");
         let directive =
-            build_pstb_command(&schematic, &setup.pstb).expect("the drawn name names the probe");
+            build_pstb_command(&schematic, &pstb).expect("the drawn name names the probe");
         assert!(directive.contains("probe=VLOOP2"), "{directive}");
     }
 
@@ -917,30 +914,30 @@ mod tests {
         use rspice_design_model::primitives::Point;
         use rspice_simulation_contract::stb_draft::StbProbeReference;
 
-        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
+        let mut pstb = rspice_simulation_contract::pstb_draft::PstbDialogState::default();
         let mut schematic = rspice_design::schematic::document::SchematicDocument::default();
-        setup.pstb.ensure_initialized();
-        setup.pstb.probe = "VLOOP1".to_owned();
-        setup.pstb.probe_reference = StbProbeReference::Placed;
+        pstb.ensure_initialized();
+        pstb.probe = "VLOOP1".to_owned();
+        pstb.probe_reference = StbProbeReference::Placed;
         schematic.components.push(
             Component::new(1, ComponentType::LoopProbe, Point::new(0, 0))
                 .with_name_value("VLOOP2", ""),
         );
 
-        let error = build_pstb_command(&schematic, &setup.pstb)
+        let error = build_pstb_command(&schematic, &pstb)
             .expect_err("a probe that is not on the schematic is refused");
         assert!(error.contains("VLOOP1"), "{error}");
         assert!(error.contains("VLOOP2"), "{error}");
 
-        setup.pstb.probe_reference = StbProbeReference::Entered;
-        let directive = build_pstb_command(&schematic, &setup.pstb)
+        pstb.probe_reference = StbProbeReference::Entered;
+        let directive = build_pstb_command(&schematic, &pstb)
             .expect("a name entered by hand is the deck's claim, not this design's");
         assert!(directive.contains("probe=VLOOP1"), "{directive}");
 
-        setup.pstb.probe = "VLOOP2".to_owned();
-        setup.pstb.probe_reference = StbProbeReference::Placed;
+        pstb.probe = "VLOOP2".to_owned();
+        pstb.probe_reference = StbProbeReference::Placed;
         let directive =
-            build_pstb_command(&schematic, &setup.pstb).expect("a placed probe reaches the deck");
+            build_pstb_command(&schematic, &pstb).expect("a placed probe reaches the deck");
         assert!(directive.contains("probe=VLOOP2"), "{directive}");
     }
     #[test]

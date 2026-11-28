@@ -9,7 +9,7 @@ pub mod parse;
 mod statistical;
 
 pub use ac_data::{AcDataDraft, AcDataParameterDraft};
-pub use core::{AcSetup, DcSetup, DistoDraft, NoiseSetup, TranNoise, TranSetup};
+pub use core::{AcSetup, DcSetup, DistoDraft, TranNoise, TranSetup};
 pub use fft::FftDraft;
 pub use frequency_sweep::FrequencySweepDraft;
 pub use noise::NoiseDraft;

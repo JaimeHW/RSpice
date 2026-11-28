@@ -461,7 +461,7 @@ fn prepared_snapshot_authenticates_plan_owned_saved_outputs() {
 #[test]
 fn automatic_touchstone_export_policy_captures_live_dialog_and_path_once() {
     let mut state = RunTestHost::default();
-    state.model.sim_setup.sp = rspice_simulation_contract::sp_draft::SpDialogState::from_config(
+    let dialog = rspice_simulation_contract::sp_draft::SpDialogState::from_config(
         &rspice_simulation_contract::sp_config::SpConfig::default(),
     );
     state.model.schematic.session.current_file = Some(PathBuf::from("designs").join("amp.rsch"));
@@ -486,6 +486,7 @@ fn automatic_touchstone_export_policy_captures_live_dialog_and_path_once() {
     }];
 
     let prepared = touchstone_export_policy(
+        &dialog,
         &state.model,
         &tasks,
         state.model.schematic.session.current_file.as_deref(),
@@ -497,9 +498,9 @@ fn automatic_touchstone_export_policy_captures_live_dialog_and_path_once() {
         Some(PathBuf::from("redirect").join("changed.rsch"));
     let mut disabled = rspice_simulation_contract::sp_config::SpConfig::default();
     disabled.touchstone_export = false;
-    state.model.sim_setup.sp =
-        rspice_simulation_contract::sp_draft::SpDialogState::from_config(&disabled);
+    let disabled = rspice_simulation_contract::sp_draft::SpDialogState::from_config(&disabled);
     let current = touchstone_export_policy(
+        &disabled,
         &state.model,
         &tasks,
         state.model.schematic.session.current_file.as_deref(),
@@ -518,9 +519,6 @@ fn manual_touchstone_export_uses_imported_deck_origin_not_stale_schematic_path()
         Some(PathBuf::from("stale").join("schematic.rsch"));
     state.manual_deck = Some(crate::simulation::ManualDeckCopy::new(PathBuf::from("imported").join("rf_fixture.cir"), "deck\nV2 out 0 dc 0 ac 1 portnum 2 z0 75\nV1 in 0 dc 0 ac 1 portnum 1 z0 50\nR1 in out 100\n.sp lin 3 1Meg 3Meg\n.end\n"
                 .to_owned()));
-    state.model.sim_setup.sp = rspice_simulation_contract::sp_draft::SpDialogState::from_config(
-        &rspice_simulation_contract::sp_config::SpConfig::default(),
-    );
 
     let mut controller = SimulationController::new();
     let snapshot =
@@ -766,21 +764,6 @@ fn an_unedited_rule_deck_and_waivers_never_refuse_the_dispatch() {
         .expect("nothing was edited between the check and the dispatch");
 }
 
-/// The setup a run was checked under is compared by what it holds: a set the
-/// session rebuilds with the same members, as restoring a plan's legacy
-/// projections does, leaves the run dispatchable.
-#[test]
-fn an_equal_setup_rebuilt_before_dispatch_does_not_refuse_it() {
-    let mut state = runnable_state();
-    state.model.sim_setup.listed = (0..24).collect();
-    let mut controller = SimulationController::new();
-    controller.preflight_run_set(&state).expect("preflight");
-    state.model.sim_setup.listed = (0..24).rev().collect();
-    controller
-        .consume_snapshot_for_dispatch(&state)
-        .expect("the setup holds what it held");
-}
-
 #[test]
 fn manual_include_without_a_deck_file_fails_closed() {
     let mut state = RunTestHost::default();
@@ -927,7 +910,6 @@ fn an_unchanged_setup_cloned_and_refreshed_after_its_check_still_dispatches() {
                 .expect("a listed analysis can be disabled");
         }
     }
-    state.model.sim_setup.refresh_legacy_analysis_projections();
     let mut controller = SimulationController::new();
     let snapshot =
         SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
@@ -937,7 +919,6 @@ fn an_unchanged_setup_cloned_and_refreshed_after_its_check_still_dispatches() {
         .expect("the run is authorized");
 
     state.model.sim_setup = state.model.sim_setup.clone();
-    state.model.sim_setup.refresh_legacy_analysis_projections();
 
     controller
         .consume_snapshot_for_dispatch(&state)

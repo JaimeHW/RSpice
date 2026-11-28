@@ -854,11 +854,6 @@ fn an_operating_point_run_opens_on_its_operating_point() {
     }
     plan.insert(rspice_app_state::simulation::plan::AnalysisKind::OperatingPoint)
         .expect("an operating point can be planned");
-    user.app
-        .state
-        .model
-        .sim_setup
-        .refresh_legacy_analysis_projections();
     user.settle();
 
     run_to_its_end(&mut user);

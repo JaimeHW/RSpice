@@ -281,7 +281,7 @@ pub(super) fn commit_run_at(
     };
     match result {
         Ok(receipt) => {
-            super::lifecycle::refresh_analysis_projections(cx);
+            super::lifecycle::invalidate_after_analysis_edit(cx);
             cx.model
                 .record_plan_receipt(super::lifecycle::receipt_line(&receipt));
             Ok(())

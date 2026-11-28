@@ -498,7 +498,6 @@ fn restore(
                 .stable_analysis_plan_mut()?
                 .restore_analyses(analyses, detail)
                 .map_err(|error| error.to_string())?;
-            setup.refresh_legacy_analysis_projections();
             receipt
         }
         None => setup
@@ -562,7 +561,6 @@ mod tests {
             }
         })
         .expect("the transient takes its stop time");
-        model.sim_setup.refresh_legacy_analysis_projections();
         model.record_setup_change("Analyses", step);
     }
 

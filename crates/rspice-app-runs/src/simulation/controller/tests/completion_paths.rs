@@ -42,8 +42,23 @@ fn touchstone_auto_export_uses_export_workflow_io() {
     let mut changed = rspice_simulation_contract::sp_config::SpConfig::default();
     changed.touchstone_export = false;
     changed.touchstone_version = 1;
-    state.model.sim_setup.sp =
-        rspice_simulation_contract::sp_draft::SpDialogState::from_config(&changed);
+    {
+        let plan = state
+            .model
+            .sim_setup
+            .analysis_plan
+            .as_mut()
+            .expect("the test host holds a plan");
+        let (sp, _) = plan
+            .insert(crate::simulation::plan::AnalysisKind::SParameter)
+            .expect("the plan takes an S-parameter analysis");
+        plan.edit(sp, |draft| {
+            *draft = crate::simulation::plan::AnalysisDraft::SParameter(
+                rspice_simulation_contract::sp_draft::SpDialogState::from_config(&changed),
+            );
+        })
+        .expect("the S-parameter analysis takes its edit");
+    }
 
     let export_io = MockExportWorkflowIo::default();
     let prepared = controller
@@ -665,38 +680,25 @@ fn incomplete_soa_results_fail_closed_without_retained_payloads() {
 
 #[test]
 fn sensitivity_spec_projects_frequency_only_in_ac_mode() {
-    let mut state = RunTestHost::default();
-    state.model.sim_setup.sens =
-        rspice_simulation_contract::sens_draft::SensDialogState::from_config(
-            &rspice_simulation_contract::sens_draft::SensConfig::default(),
-        );
-    state.model.sim_setup.sens.ac_freq = "invalid".to_owned();
+    let mut sens = rspice_simulation_contract::sens_draft::SensDialogState::from_config(
+        &rspice_simulation_contract::sens_draft::SensConfig::default(),
+    );
+    sens.ac_freq = "invalid".to_owned();
     assert!(matches!(
-        rspice_simulation::analysis_preparation::build_sensitivity_spec(
-            &state.model.sim_setup.sens
-        )
-        .unwrap(),
+        rspice_simulation::analysis_preparation::build_sensitivity_spec(&sens).unwrap(),
         crate::simulation::multi_run::AnalysisSpec::Sensitivity {
             ac_mode: false,
             frequency: None,
             ..
         }
     ));
-    state.model.sim_setup.sens.sens_type_idx = 1;
-    assert!(
-        rspice_simulation::analysis_preparation::build_sensitivity_spec(
-            &state.model.sim_setup.sens
-        )
-        .is_err()
-    );
+    sens.sens_type_idx = 1;
+    assert!(rspice_simulation::analysis_preparation::build_sensitivity_spec(&sens).is_err());
     for (text, expected) in [("2k", 2_000.0), ("3Meg", 3_000_000.0)] {
-        state.model.sim_setup.sens.ac_freq = text.to_owned();
+        sens.ac_freq = text.to_owned();
         let crate::simulation::multi_run::AnalysisSpec::Sensitivity {
             ac_mode, frequency, ..
-        } = rspice_simulation::analysis_preparation::build_sensitivity_spec(
-            &state.model.sim_setup.sens,
-        )
-        .unwrap()
+        } = rspice_simulation::analysis_preparation::build_sensitivity_spec(&sens).unwrap()
         else {
             panic!("sensitivity spec")
         };

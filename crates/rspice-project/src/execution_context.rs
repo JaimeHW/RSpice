@@ -19,6 +19,7 @@ use rspice_model_library::{
     ProcessCorner as LibraryProcessCorner, ProjectModelDefinition, ProjectModelRevisionDefinition,
     RetainedClosure, first_unreachable_source, is_portable_absolute_path, subcircuit_interface_key,
 };
+use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
 pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 21;
@@ -83,10 +84,10 @@ impl ProjectExecutionContext {
         model_resolution_records: Vec<ModelResolutionRecord>,
         model_validation_receipt: Option<ModelValidationReceipt>,
     ) -> Result<Self, String> {
-        simulation_plan.analysis_plan.as_ref().ok_or_else(|| {
-            "current simulation state has no stable analysis plan; legacy singleton migration is load-only"
-                .to_owned()
-        })?;
+        simulation_plan
+            .analysis_plan
+            .as_ref()
+            .ok_or_else(|| "the simulation state holds no analysis plan".to_owned())?;
         simulation_plan.prepare_after_restore();
 
         let mut context = Self {
@@ -366,9 +367,7 @@ fn validate_active_simulation_plan(plan: &SimulationSetup) -> Result<(), String>
     validate_reference_pvt(plan)?;
     validate_solver_options(plan)?;
     for instance in stable_plan.instances() {
-        let mut projection = plan.clone();
-        projection.apply_analysis_draft_projection(instance.draft());
-        validate_choice_indices(&projection).map_err(|error| {
+        validate_choice_indices(instance.draft()).map_err(|error| {
             format!(
                 "simulation_plan.analysis_plan instance {} ({}) is invalid: {error}",
                 instance.id(),
@@ -443,46 +442,52 @@ fn validate_solver_options(plan: &SimulationSetup) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_choice_indices(plan: &SimulationSetup) -> Result<(), String> {
-    let choices = [
-        ("ac.sweep", plan.ac.sweep, 2),
-        ("pz.transfer_idx", plan.pz.transfer_idx, 1),
-        ("pz.analysis_idx", plan.pz.analysis_idx, 2),
-        ("sens.sens_type_idx", plan.sens.sens_type_idx, 1),
-        ("mc.distribution_idx", plan.mc.distribution_idx, 2),
+fn validate_choice_indices(draft: &AnalysisDraft) -> Result<(), String> {
+    let choices: Vec<(&str, usize, usize)> = match draft {
+        AnalysisDraft::Ac(ac) => vec![("sweep", ac.sweep, 2)],
+        AnalysisDraft::Disto(disto) => vec![("sweep", disto.sweep.sweep, 2)],
+        AnalysisDraft::PoleZero(pz) => vec![
+            ("transfer_idx", pz.transfer_idx, 1),
+            ("analysis_idx", pz.analysis_idx, 2),
+        ],
+        AnalysisDraft::Sensitivity(sens) => vec![("sens_type_idx", sens.sens_type_idx, 1)],
+        AnalysisDraft::MonteCarlo(mc) => vec![("distribution_idx", mc.distribution_idx, 2)],
         // The chooser's positions are the engine's methods plus the leading
         // "engine default", so the bound is the draft's own answer rather than
         // a number written down beside it.
-        (
-            "pss.integration_method_idx",
-            plan.pss.integration_method_idx,
-            plan.pss.last_integration_method_position(),
-        ),
-        ("hb.solver_idx", plan.hb.solver_idx, 1),
-        ("sp.sweep_type_idx", plan.sp.sweep_type_idx, 2),
-        ("pac.sweep_type_idx", plan.pac.sweep_type_idx, 2),
-        ("pnoise.sweep_type_idx", plan.pnoise.sweep_type_idx, 2),
-        ("pnoise.noise_ref_idx", plan.pnoise.noise_ref_idx, 2),
-        ("pxf.sweep_type_idx", plan.pxf.sweep_type_idx, 2),
+        AnalysisDraft::Pss(pss) => vec![(
+            "integration_method_idx",
+            pss.integration_method_idx,
+            pss.last_integration_method_position(),
+        )],
+        AnalysisDraft::HarmonicBalance(hb) => vec![("solver_idx", hb.solver_idx, 1)],
+        AnalysisDraft::SParameter(sp) => vec![("sweep_type_idx", sp.sweep_type_idx, 2)],
+        AnalysisDraft::Pac(pac) => vec![("sweep_type_idx", pac.sweep_type_idx, 2)],
+        AnalysisDraft::Pnoise(pnoise) => vec![
+            ("sweep_type_idx", pnoise.sweep_type_idx, 2),
+            ("noise_ref_idx", pnoise.noise_ref_idx, 2),
+        ],
+        AnalysisDraft::Pxf(pxf) => vec![("sweep_type_idx", pxf.sweep_type_idx, 2)],
         // The transfer function's sweep mode and the envelope's extraction
         // path are retired keys: they are read back from a saved project and
         // discarded, so there is no selection left for a bound to refuse.
-        (
-            "envelope.initial_periodic_solve_idx",
-            plan.envelope.initial_periodic_solve_idx,
-            2,
-        ),
-        (
-            "envelope.adaptive_mode_idx",
-            plan.envelope.adaptive_mode_idx,
-            2,
-        ),
-        ("optimization.goal_mode", plan.optimization.goal_mode, 2),
-        ("optimization.algorithm", plan.optimization.algorithm, 2),
-    ];
+        AnalysisDraft::Envelope(envelope) => vec![
+            (
+                "initial_periodic_solve_idx",
+                envelope.initial_periodic_solve_idx,
+                2,
+            ),
+            ("adaptive_mode_idx", envelope.adaptive_mode_idx, 2),
+        ],
+        AnalysisDraft::Optimization(optimization) => vec![
+            ("goal_mode", optimization.goal_mode, 2),
+            ("algorithm", optimization.algorithm, 2),
+        ],
+        _ => Vec::new(),
+    };
     if let Some((field, value, max)) = choices.into_iter().find(|(_, value, max)| value > max) {
         return Err(format!(
-            "simulation_plan.{field} has invalid choice index {value}; maximum is {max}"
+            "{field} has invalid choice index {value}; maximum is {max}"
         ));
     }
     Ok(())

@@ -82,11 +82,6 @@ fn a_spice_export_moved_whole_runs_as_the_application_runs_the_design() {
         }
     })
     .expect("the transient takes its stop time");
-    user.app
-        .state
-        .model
-        .sim_setup
-        .refresh_legacy_analysis_projections();
     let outcome = run_plan(&mut user, &device);
     let folder = std::env::temp_dir().join(format!("rspice_spice_export_{}", std::process::id()));
     let moved = folder.with_extension("moved");

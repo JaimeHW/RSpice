@@ -9,7 +9,6 @@ use crate::monte_carlo_checkpoint::preparation::resume_inputs_from_config;
 use crate::preparation::QueuedAnalysis;
 use crate::prepared_dependency::ExecutionArtifactKind;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::plan_model::FrozenSimulationPlan;
 use std::collections::{HashMap, HashSet};
@@ -30,17 +29,6 @@ where
     let mut errors = Vec::new();
 
     for instance in plan.instances() {
-        let projected_setup = match inputs.sim_setup.frozen_instance_projection(plan, instance) {
-            Ok(projection) => projection,
-            Err(error) => {
-                errors.push(format!("{}: {error}", instance.display_name()));
-                continue;
-            }
-        };
-        let projected_state = AnalysisInputs {
-            sim_setup: &projected_setup,
-            ..inputs
-        };
         let dependency_ids = instance
             .dependencies()
             .iter()
@@ -50,10 +38,8 @@ where
         // Resolve the same exact draft and contextual prerequisite closure
         // used by the displayed directive. The queue and preview must
         // agree on the spec that reaches the engine.
-        let spec = match crate::analysis_preparation::analysis_draft_spec(
-            &projected_state,
-            instance.draft(),
-        ) {
+        let spec = match crate::analysis_preparation::analysis_draft_spec(&inputs, instance.draft())
+        {
             Ok(spec) => spec,
             Err(error) => {
                 errors.push(format!("{}: {error}", instance.display_name()));
@@ -61,7 +47,7 @@ where
             }
         };
         let analysis_line = match crate::analysis_preparation::analysis_spec_to_spice_line(
-            &projected_state,
+            &inputs,
             instance.draft(),
             &spec,
         ) {
@@ -80,7 +66,7 @@ where
                 }
             };
         let mut spec_options = match crate::analysis_preparation::analysis_spec_execution_options(
-            projected_state.sim_setup,
+            inputs.sim_setup,
             instance.draft(),
             periodic_producer.map(|producer| producer.draft()),
             &spec,
@@ -222,9 +208,9 @@ where
         .with_run_at(run_at.clone())
         .with_monte_carlo_resumes(monte_carlo_resumes)
         .with_transient_resumes(transient_resumes);
-        if instance.kind() == AnalysisKind::SParameter {
+        if let AnalysisDraft::SParameter(sp) = instance.draft() {
             match crate::preparation::touchstone::touchstone_export_policy_for_dialog(
-                &projected_state.sim_setup.sp,
+                sp,
                 inputs.schematic,
                 source_path,
             ) {

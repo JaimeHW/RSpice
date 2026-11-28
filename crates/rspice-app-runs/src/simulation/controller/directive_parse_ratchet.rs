@@ -81,7 +81,7 @@ const KINDS_THAT_STATE_NO_DIRECTIVE: &[&str] = &[];
 fn directive_for(kind: AnalysisKind) -> Result<String, String> {
     let controller = SimulationController::new();
     let draft = fixture_draft(kind);
-    let state = engine_facing_state(&draft);
+    let state = engine_facing_state();
     controller.analysis_draft_directive(&state.model, &draft)
 }
 
@@ -172,7 +172,7 @@ fn transient_drafts_preserve_start_maximum_step_and_uic_in_the_engine_card() {
                 tran.max_step =
                     max_timestep.map_or_else(String::new, |value: f64| value.to_string());
                 tran.uic = uic;
-                let state = engine_facing_state(&draft);
+                let state = engine_facing_state();
                 let directive = controller
                     .analysis_draft_directive(&state.model, &draft)
                     .unwrap();
@@ -234,11 +234,11 @@ fn the_periodic_small_signal_options_round_trip_through_the_deck_reader() {
     pnoise.noise_summary = false;
 
     let controller = SimulationController::new();
-    let pac_state = engine_facing_state(&pac_draft);
+    let pac_state = engine_facing_state();
     let pac_directive = controller
         .analysis_draft_directive(&pac_state.model, &pac_draft)
         .expect("a PAC draft emits a card");
-    let pnoise_state = engine_facing_state(&pnoise_draft);
+    let pnoise_state = engine_facing_state();
     let pnoise_directive = controller
         .analysis_draft_directive(&pnoise_state.model, &pnoise_draft)
         .expect("a PNoise draft emits a card");
@@ -246,7 +246,7 @@ fn the_periodic_small_signal_options_round_trip_through_the_deck_reader() {
     // A dependent card binds to the deck's one `.PSS`, so the seed is written
     // by the same emitter rather than spelled here.
     let pss_draft = fixture_draft(AnalysisKind::Pss);
-    let pss_state = engine_facing_state(&pss_draft);
+    let pss_state = engine_facing_state();
     let pss_directive = controller
         .analysis_draft_directive(&pss_state.model, &pss_draft)
         .expect("a PSS draft emits a card");
@@ -342,19 +342,19 @@ fn the_periodic_transfer_and_stability_controls_reach_the_engines_own_card() {
     pstb.detect_subharmonics = false;
 
     let controller = SimulationController::new();
-    let pxf_state = engine_facing_state(&pxf_draft);
+    let pxf_state = engine_facing_state();
     let pxf_directive = controller
         .analysis_draft_directive(&pxf_state.model, &pxf_draft)
         .expect("a PXF draft emits a card");
     let pstb_directive = controller
-        .analysis_draft_directive(&engine_facing_state(&pstb_draft).model, &pstb_draft)
+        .analysis_draft_directive(&engine_facing_state().model, &pstb_draft)
         .expect("a PSTB draft emits a card");
 
     // Both are dependent cards, so the deck carries the `.PSS` they bind to,
     // written by the same emitter rather than spelled here.
     let pss_draft = fixture_draft(AnalysisKind::Pss);
     let pss_directive = controller
-        .analysis_draft_directive(&engine_facing_state(&pss_draft).model, &pss_draft)
+        .analysis_draft_directive(&engine_facing_state().model, &pss_draft)
         .expect("a PSS draft emits a card");
 
     let deck = format!("{FIXTURE_DECK}{pss_directive}\n{pxf_directive}\n{pstb_directive}\n.end\n");
@@ -481,11 +481,11 @@ fn a_periodic_small_signal_card_names_the_carrier_it_linearizes_around() {
     let pss_draft = fixture_draft(AnalysisKind::Pss);
 
     let controller = SimulationController::new();
-    let pac_state = engine_facing_state(&pac_draft);
+    let pac_state = engine_facing_state();
     let mut deck = FIXTURE_DECK.to_owned();
     for draft in [&pss_draft, &pac_draft, &pxf_draft, &pnoise_draft] {
         let directive = controller
-            .analysis_draft_directive(&engine_facing_state(draft).model, draft)
+            .analysis_draft_directive(&engine_facing_state().model, draft)
             .unwrap_or_else(|error| panic!("the draft emits a card: {error}"));
         deck.push_str(&directive);
         deck.push('\n');
@@ -556,7 +556,7 @@ fn the_pss_directive_carries_every_shooting_control_it_was_given() {
         .position(|method| *method == IntegrationMethod::Gear2)
         .expect("Gear-2 is an offered method");
 
-    let state = engine_facing_state(&draft);
+    let state = engine_facing_state();
     let directive = SimulationController::new()
         .analysis_draft_directive(&state.model, &draft)
         .expect("a fully configured PSS draft emits a card");
@@ -651,7 +651,7 @@ fn an_autonomous_pss_round_trips_through_the_deck_reader_as_autonomous() {
             pss.osc_node = String::new();
             pss.tone_sources = "VSRC".to_owned();
         }
-        let state = engine_facing_state(&draft);
+        let state = engine_facing_state();
         let directive = SimulationController::new()
             .analysis_draft_directive(&state.model, &draft)
             .expect("a PSS draft emits a card");
@@ -738,7 +738,7 @@ fn the_monte_carlo_directive_carries_only_the_parameters_it_was_given() {
             panic!("the Monte Carlo kind carries a Monte Carlo draft");
         };
         mc.vary_only = vary_only.to_owned();
-        let state = engine_facing_state(&draft);
+        let state = engine_facing_state();
         SimulationController::new()
             .analysis_draft_directive(&state.model, &draft)
             .expect("a Monte Carlo draft emits a card")
@@ -793,7 +793,7 @@ fn a_swept_sensitivity_card_carries_its_sweep() {
             panic!("the sensitivity kind carries a sensitivity draft");
         };
         edit(sens);
-        let state = engine_facing_state(&draft);
+        let state = engine_facing_state();
         let directive = SimulationController::new()
             .analysis_draft_directive(&state.model, &draft)
             .expect("a sensitivity draft emits a card");
@@ -869,7 +869,7 @@ fn qpss_card_studio_and_manual_deck_resolve_the_same_complete_configuration() {
         dc_initialization: true,
         ..Default::default()
     });
-    let state = engine_facing_state(&draft);
+    let state = engine_facing_state();
     let controller = SimulationController::new();
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),

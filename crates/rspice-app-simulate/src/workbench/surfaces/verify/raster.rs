@@ -407,7 +407,6 @@ pub fn seed_monte_carlo(model: &mut Model) {
         .insert(AnalysisKind::MonteCarlo)
         .expect("the plan takes a Monte Carlo analysis");
     let (plan_id, revision) = (plan.id(), plan.revision());
-    model.sim_setup.refresh_legacy_analysis_projections();
     let samples = (0..40)
         .map(|index| match index {
             7 => 39.2,
@@ -943,7 +942,6 @@ pub fn seed_reference(model: &mut Model) {
         .insert(AnalysisKind::Transient)
         .expect("the plan takes a transient");
     let (plan_id, revision) = (plan.id(), plan.revision());
-    model.sim_setup.refresh_legacy_analysis_projections();
     let run = |number: u64, damping: f64, natural: f64, values: [f64; 4]| {
         let mut run = sealed_run_at(
             number,

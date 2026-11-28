@@ -640,9 +640,17 @@ fn variation_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .sim_setup
         .has_enabled_analysis_kind(AnalysisKind::MonteCarlo);
     let sample_count = if active {
-        let mut setup = cx.model.sim_setup.mc.clone();
-        setup.ensure_initialized();
-        setup.to_config().ok().map(|config| config.num_runs)
+        cx.model
+            .sim_setup
+            .first_enabled_instance_of(AnalysisKind::MonteCarlo)
+            .and_then(|instance| match instance.draft() {
+                crate::simulation::plan::AnalysisDraft::MonteCarlo(draft) => {
+                    let mut draft = draft.clone();
+                    draft.ensure_initialized();
+                    draft.to_config().ok().map(|config| config.num_runs)
+                }
+                _ => None,
+            })
     } else {
         None
     };

@@ -434,8 +434,8 @@ impl AnalysisDraft {
         }
     }
 
-    /// Validate drafts whose engines are not yet available without projecting
-    /// them through the retired singleton configuration model.
+    /// Validate, from the draft alone, the drafts whose engines are not yet
+    /// available and the transient's noise block.
     pub fn manifest_configuration_error(&self) -> Option<String> {
         match self {
             Self::Noise(draft) => draft.to_config().err(),

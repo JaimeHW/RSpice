@@ -37,7 +37,6 @@ use serde_json::{Map, Value};
 
 use crate::simulation::controller::test_host::RunTestHost;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
-use rspice_app_state::workbench::app_state::sim_setup::SimSetupState;
 
 use super::{SimulationController, analysis_inputs};
 
@@ -253,24 +252,32 @@ const STUDY_BASE: &str = r#""6f2b1c34-0d5e-4a7b-9c18-3e4f5a6b7c8d""#;
 /// no draft-shaped builder.
 /// The run host a draft is projected against.
 ///
-/// A periodic consumer reads its prerequisite PSS out of the legacy singleton
-/// slot, which opens without a tone because only the design can name one. Left
-/// that way, every PAC/PNOISE/PXF/PSTB field projects as the same missing-tone
-/// refusal and the whole form reads as dead. This is the prerequisite's
-/// configuration, not a field under test. A Pss draft overwrites it, so a
-/// perturbation of the tone list itself is still judged.
-pub(super) fn engine_facing_state(draft: &AnalysisDraft) -> RunTestHost {
+/// A periodic consumer previewed alone reads its carrier from the plan's PSS
+/// analysis, which opens without a tone because only the design can name one.
+/// Left that way, every PAC/PNOISE/PXF/PSTB field projects as the same
+/// missing-tone refusal and the whole form reads as dead. This is the
+/// prerequisite's configuration, not a field under test; a Pss draft is
+/// judged on its own tone list.
+pub(super) fn engine_facing_state() -> RunTestHost {
     let mut state = RunTestHost::default();
-    state.model.sim_setup.pss.ensure_initialized();
-    apply_fixture_draft(&mut state, draft);
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("the test host holds a plan");
+    let (pss, _) = plan
+        .insert(AnalysisKind::Pss)
+        .expect("the plan takes a PSS analysis");
+    plan.edit(pss, |draft| {
+        let AnalysisDraft::Pss(pss) = draft else {
+            unreachable!("a PSS instance holds a PSS draft")
+        };
+        pss.ensure_initialized();
+        pss.tone_sources = "VSRC".to_owned();
+    })
+    .expect("the PSS analysis takes its tone");
     state
-}
-
-fn apply_fixture_draft(state: &mut RunTestHost, draft: &AnalysisDraft) {
-    if state.model.sim_setup.pss.tone_sources.trim().is_empty() {
-        state.model.sim_setup.pss.tone_sources = "VSRC".to_owned();
-    }
-    state.model.sim_setup.apply_analysis_draft_projection(draft);
 }
 
 /// The default draft body for `kind`, with the fixture context an empty
@@ -297,21 +304,13 @@ fn projection(draft: &AnalysisDraft) -> String {
 
     thread_local! {
         // The project and catalogs are read-only inputs to projection. Keep
-        // their identities stable and restore the complete setup for each
-        // trial instead of recompiling the bootstrapped workspaces each time.
-        static FIXTURE: RefCell<(RunTestHost, SimSetupState)> = {
-            let mut state = RunTestHost::default();
-            state.model.sim_setup.pss.ensure_initialized();
-            let setup = state.model.sim_setup.clone();
-            RefCell::new((state, setup))
-        };
+        // their identities stable and build the host once instead of
+        // recompiling the bootstrapped workspaces for each trial.
+        static FIXTURE: RefCell<RunTestHost> = RefCell::new(engine_facing_state());
     }
 
     FIXTURE.with(|fixture| {
-        let mut fixture = fixture.borrow_mut();
-        let (state, setup) = &mut *fixture;
-        state.model.sim_setup.clone_from(setup);
-        apply_fixture_draft(state, draft);
+        let state = fixture.borrow();
         let spec = match rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
             draft,
@@ -1208,7 +1207,7 @@ fn hbnoise_spot_and_zero_sideband_authoring_reach_a_valid_spec() {
         let draft = AnalysisDraft::Hbnoise(setup.clone());
         assert_eq!(draft.manifest_configuration_error(), None);
         let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
-            &analysis_inputs(&engine_facing_state(&draft).model),
+            &analysis_inputs(&engine_facing_state().model),
             &draft,
         )
         .unwrap();

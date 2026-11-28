@@ -84,7 +84,6 @@ fn as_the_reader_left_the_plan(state: &mut AppState) {
         }
     })
     .expect("the transient takes its stop time");
-    state.model.sim_setup.refresh_legacy_analysis_projections();
 }
 
 fn disable_global_process_axis(state: &mut AppState) {

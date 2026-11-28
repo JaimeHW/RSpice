@@ -853,14 +853,12 @@ mod tests {
             let restored: SensDialogState = serde_json::from_value(json.clone()).unwrap();
             let mut restored = AnalysisDraft::Sensitivity(restored);
             restored.prepare_after_restore();
-            let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::default();
-            setup.apply_analysis_draft_projection(&restored);
             let AnalysisDraft::Sensitivity(draft) = &restored else {
                 unreachable!()
             };
             let spec = crate::analysis_preparation::build_sensitivity_spec(draft).unwrap();
             spec.validate().unwrap();
-            assert_eq!(serde_json::to_value(&setup.sens).unwrap(), json);
+            assert_eq!(serde_json::to_value(draft).unwrap(), json);
             let wire = WorkerAnalysisSpec::from(&spec);
             let restored: WorkerAnalysisSpec =
                 serde_json::from_value(serde_json::to_value(&wire).unwrap()).unwrap();

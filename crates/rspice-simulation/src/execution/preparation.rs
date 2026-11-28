@@ -194,9 +194,10 @@ fn execution_limits_for(
 pub fn build_analysis_plan(
     state: &rspice_simulation_contract::setup_state::SimulationSetup,
 ) -> Result<rspice_simulation_contract::plan_model::FrozenSimulationPlan, Vec<String>> {
-    let plan = state.analysis_plan.as_ref().ok_or_else(|| {
-        vec!["The simulation plan has not been migrated to stable analysis instances".to_owned()]
-    })?;
+    let plan = state
+        .analysis_plan
+        .as_ref()
+        .ok_or_else(|| vec!["The setup holds no simulation plan".to_owned()])?;
     plan.freeze().map_err(|error| vec![error.to_string()])
 }
 
@@ -627,7 +628,7 @@ where
             .map(|violation| format!("{} · {}", violation.message, violation.location.display())),
     );
     let touchstone_export = touchstone_export_policy(
-        &inputs.analysis.sim_setup.sp,
+        &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.schematic,
         tasks.iter().map(PreparedTask::queued_analysis),
         root_schematic.current_file(),
@@ -1135,7 +1136,7 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
     }
     append_pdk_model_identity(&sealed_models, &mut model_identities);
     let touchstone_export = touchstone_export_policy(
-        &inputs.analysis.sim_setup.sp,
+        &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.schematic,
         tasks.iter().map(PreparedTask::queued_analysis),
         origin,
@@ -1750,5 +1751,23 @@ mod tests {
         let refused = build_prepared_manual_deck(&fixture.inputs(), manual(&deck, &path))
             .expect_err("the shipped count does not hold the design");
         assert!(refused.resource_limit().is_some(), "{refused}");
+    }
+}
+
+/// The S-parameter settings a run's Touchstone export follows: the plan's
+/// first enabled S-parameter analysis, or the defaults when it has none.
+fn plan_sparameter_draft(
+    setup: &rspice_simulation_contract::setup_state::SimulationSetup,
+) -> rspice_simulation_contract::sp_draft::SpDialogState {
+    match setup
+        .first_enabled_instance_of(
+            rspice_simulation_contract::analysis_kind::AnalysisKind::SParameter,
+        )
+        .map(|instance| instance.draft())
+    {
+        Some(rspice_simulation_contract::analysis_draft::AnalysisDraft::SParameter(draft)) => {
+            draft.clone()
+        }
+        _ => rspice_simulation_contract::sp_draft::SpDialogState::default(),
     }
 }

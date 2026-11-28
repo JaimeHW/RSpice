@@ -73,10 +73,6 @@ pub struct RunSetBudgetDrafts {
     pub bytes_per_point: String,
 }
 
-pub const fn default_analysis_index() -> usize {
-    rspice_simulation_contract::analysis_kind::AnalysisKind::Transient.singleton_index()
-}
-
 /// The receipt of comparing a run against its reference: kept with the
 /// Reference view's comparison and quoted by its CI export. The runs and
 /// their datasets remain the evidence it describes.
