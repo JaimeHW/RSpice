@@ -47,12 +47,18 @@ pub(super) fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     );
 }
 
-/// The Plot page's tools on its band: the cursor tools, zoom and fit, over
-/// the same active pane the Results instrument acts on.
-pub(super) fn show_plot_tools(ui: &mut Ui, state: &mut ResultsParts<'_>) {
+/// The Plot page's tools on its band: the cursor tools, box zoom and pan,
+/// zoom and fit, + Trace and log X, the Results instrument's own, acting on
+/// the strip the page draws of `shown`, the analysis it shows.
+pub(super) fn show_plot_tools(
+    ui: &mut Ui,
+    state: &mut ResultsParts<'_>,
+    shown: Option<super::AnalysisPresentationKey>,
+) {
     let t = Tokens::get(ui.ctx());
-    waves::reconcile_active_pane(state, &t);
+    waves::reconcile_plot_page_pane(state, &t, shown);
     let active_strip = waves::active_strip_name(state, &t);
+    let strip_tools = Some(waves::active_strip_tools(state, &t));
     instrument::show_plot_tools(
         ui,
         &mut Host {
@@ -60,7 +66,7 @@ pub(super) fn show_plot_tools(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             tokens: &t,
             ctx: ui.ctx().clone(),
             active_strip,
-            strip_tools: None,
+            strip_tools,
             strip_field: None,
         },
     );
