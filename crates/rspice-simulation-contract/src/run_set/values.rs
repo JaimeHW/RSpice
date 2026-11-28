@@ -6,6 +6,9 @@
 //! points it expands to. Every number is read the way a variable's value is
 //! read, through [`read_number`], so `1kohm` means the same on both pages.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use serde::{Deserialize, Serialize};
 
 use super::{PROCESS_SECTIONS, RunSetDimensionKind, process_section_index};
@@ -157,6 +160,53 @@ impl WrittenValues {
                 .filter(|written| *written != quantity)
                 .map(|written| format!("{} is {}; {takes}.", text.trim(), written.noun()))
         })
+    }
+
+    /// The first value these values make twice, said as a reason, or `None`
+    /// when each is made once. A list is passed over once, each value read
+    /// as the run reads it, so `1k` and `1000` are one value. A range is
+    /// read, never expanded: its points step away from one another, and only
+    /// points counted between two ends of one value repeat it.
+    #[must_use]
+    pub fn repeat(&self, kind: RunSetDimensionKind) -> Option<String> {
+        match self {
+            Self::List { values } => {
+                let mut seen: HashMap<u64, &str> = HashMap::with_capacity(values.len());
+                values.iter().find_map(|value| {
+                    let later = value.trim();
+                    let number = read_value(later, kind).ok()?;
+                    // `-0` and `0` are one value.
+                    let number = if number == 0.0 { 0.0 } else { number };
+                    match seen.entry(number.to_bits()) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(later);
+                            None
+                        }
+                        Entry::Occupied(earlier) if *earlier.get() == later => {
+                            Some(format!("{later} is written twice; write each value once."))
+                        }
+                        Entry::Occupied(earlier) => Some(format!(
+                            "{} and {later} are the same value; write each value once.",
+                            earlier.get()
+                        )),
+                    }
+                })
+            }
+            Self::Range {
+                spacing: RangeSpacing::Count { count },
+                ..
+            } if *count > 1 => {
+                let range = self.read_range(kind).ok()?;
+                (range.first == range.last).then(|| {
+                    format!(
+                        "{} makes {count} points of one value; write the value once, or widen \
+                         the range.",
+                        self.text()
+                    )
+                })
+            }
+            Self::Range { .. } => None,
+        }
     }
 
     /// How many points these values make, reckoned from the values as
