@@ -218,14 +218,36 @@ const fn severity(status: CellStatus) -> Option<u8> {
     }
 }
 
-/// A point's status: the worst of its cells.
+/// What `cell` says of its point, as the status bar's count would: its
+/// status where its row has a limit the run answers and no waiver settles
+/// it, and a failed measurement wherever the count counts one; `None` for a
+/// value a specification only tracks, which judges nothing.
+fn judged_status(row: &Row, cell: &SheetCell) -> Option<CellStatus> {
+    let counted = matches!(
+        row.status,
+        Some(
+            RowStatus::Pass
+                | RowStatus::Near
+                | RowStatus::Fail
+                | RowStatus::Error
+                | RowStatus::NotMeasured
+        )
+    );
+    let limited = !matches!(
+        row.comparison,
+        rspice_results::specification::SpecificationComparison::Tracked
+    );
+    (counted && (limited || cell.status == CellStatus::Error) && severity(cell.status).is_some())
+        .then_some(cell.status)
+}
+
+/// A point's status: the worst of its judged cells; `None`, a blank
+/// Status, for a point none of whose specifications has a limit.
 pub(super) fn point_status(sheet: &Sheet, point: usize) -> Option<CellStatus> {
     sheet
         .rows
         .iter()
-        .filter_map(|row| row.cells.get(point))
-        .map(|cell| cell.status)
-        .filter(|status| severity(*status).is_some())
+        .filter_map(|row| judged_status(row, row.cells.get(point)?))
         .max_by_key(|status| severity(*status))
 }
 
@@ -700,8 +722,8 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         if !limit.is_empty() {
             rows.push(("Limit".to_owned(), limit));
         }
-        if sheet.is_judged() {
-            rows.push(("Status".to_owned(), status_word(cell.status).to_owned()));
+        if let Some(status) = judged_status(row, cell) {
+            rows.push(("Status".to_owned(), status_word(status).to_owned()));
         }
         if let Some(analysis) = model.simulation.active_run().and_then(|run| {
             let evidence = evidence_at(run, sheet, row_index, selected.point)?;

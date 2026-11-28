@@ -780,3 +780,59 @@ fn a_selected_point_states_its_coordinates_and_every_value() {
     assert_eq!(facts[1].rows, expected);
     assert_eq!(facts[1].rows[0], ("gain".to_owned(), "39.4 dB".to_owned()));
 }
+
+/// A point is judged by the specifications the status bar counts and by
+/// nothing else: points fail where a counted specification fails, and a
+/// point none of whose specifications has a limit has a blank Status, as
+/// the status bar counts none of them.
+#[test]
+fn a_point_is_judged_by_the_specifications_the_status_bar_counts() {
+    let mut harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    let statuses = |sheet: &Sheet| {
+        (0..sheet.points.len())
+            .map(|point| point_status(sheet, point))
+            .collect::<Vec<_>>()
+    };
+    let judged = sheet(&harness);
+    assert!(
+        judged.summary.counts.fail > 0,
+        "{:?}",
+        judged.summary.counts
+    );
+    let limited = statuses(judged);
+    assert!(limited.iter().all(Option::is_some), "{limited:?}");
+    assert!(limited.contains(&Some(CellStatus::Fail)));
+
+    let plan_id = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("default plan")
+        .id();
+    harness.model.workspace.content.replace_active_specs(
+        plan_id,
+        vec![
+            super::super::raster::limit("gain", None, None, "dB"),
+            super::super::raster::limit("idd", None, None, "A"),
+        ],
+    );
+    refresh_verification(&mut harness.model);
+    let tracked = sheet(&harness);
+    assert_eq!(
+        tracked.summary.counts.judged(),
+        0,
+        "the status bar counts no specification"
+    );
+    assert!(statuses(tracked).iter().all(Option::is_none));
+
+    harness.state.verification.corners_transposed = true;
+    let ctx = context();
+    let (output, _) = settled(&ctx, &mut harness);
+    let painted = painted(&output);
+    assert!(
+        !painted
+            .iter()
+            .any(|(words, _)| words == "Pass" || words == "Fail"),
+        "nothing judged, nothing marked: {painted:?}"
+    );
+}
