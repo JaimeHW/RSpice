@@ -6,8 +6,9 @@ use rspice_core::config::{HdlOutputRecord, HdlStream};
 use rspice_results::analysis_result::{HdlDiagnostic, RunChecks};
 
 /// What a run's checks reported beside an operating point, a DC sweep or a
-/// transient: the HDL's severity-task records and the deck's `.ASSERT`
-/// reports. Both are observations of the run; neither changes its result.
+/// transient: the HDL's severity-task records, the deck's `.ASSERT` reports
+/// and a transient's verdicts on the plan's SOA limits. Each is an
+/// observation of the run; none changes its result.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SimulationChecks {
     /// The HDL's `$info`, `$warning`, `$error` and `$fatal` records, in
@@ -20,6 +21,9 @@ pub struct SimulationChecks {
     /// stop point, with its source line, its time and a `$fatal`'s message.
     /// `None` for a run that reached its end.
     pub finish: Option<ModelFinish>,
+    /// A transient's verdict on each rule of the plan's SOA limits, judged
+    /// over its own solve, by device then parameter.
+    pub soa: Vec<rspice_results::soa_evidence::SoaEvaluationEvidence>,
 }
 
 impl SimulationChecks {
@@ -34,6 +38,7 @@ impl SimulationChecks {
                 .collect(),
             assertions,
             finish: None,
+            soa: Vec::new(),
         }
     }
 
@@ -45,7 +50,10 @@ impl SimulationChecks {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.hdl.is_empty() && self.assertions.is_empty() && self.finish.is_none()
+        self.hdl.is_empty()
+            && self.assertions.is_empty()
+            && self.finish.is_none()
+            && self.soa.is_empty()
     }
 
     /// The checks as a retained analysis result keeps them.
@@ -66,6 +74,7 @@ impl SimulationChecks {
                 .collect(),
             assertions: self.assertions,
             finish: self.finish,
+            soa: self.soa,
         }
     }
 }

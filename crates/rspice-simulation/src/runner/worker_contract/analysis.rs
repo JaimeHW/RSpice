@@ -67,6 +67,97 @@ pub(crate) struct WorkerSpecExecutionOptions {
     pub member: Option<crate::execution_options::FamilyMember>,
     #[serde(default)]
     pub resume_at: Option<f64>,
+    #[serde(default)]
+    pub soa_checks: Option<Box<WorkerSoaChecks>>,
+}
+
+/// The plan's SOA limits a transient checks on its own solve.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkerSoaChecks {
+    pub import_model_voltage_ratings: bool,
+    pub observation: rspice_simulation_contract::soa_observation::SoaObservationConfig,
+    pub rules: Vec<rspice_simulation_contract::soa_rule::SoaRuleConfig>,
+    pub stop_time: f64,
+    pub step_time: f64,
+    pub check_vgs_max: bool,
+    pub max_vgs: f64,
+    pub check_vds_max: bool,
+    pub max_vds: f64,
+    pub check_vbe_max: bool,
+    pub max_vbe: f64,
+    pub check_vce_max: bool,
+    pub max_vce: f64,
+}
+
+impl From<&rspice_simulation_contract::soa_draft::SoaConfig> for WorkerSoaChecks {
+    fn from(value: &rspice_simulation_contract::soa_draft::SoaConfig) -> Self {
+        let rspice_simulation_contract::soa_draft::SoaConfig {
+            import_model_voltage_ratings,
+            observation,
+            rules,
+            stop_time,
+            step_time,
+            check_vgs_max,
+            max_vgs,
+            check_vds_max,
+            max_vds,
+            check_vbe_max,
+            max_vbe,
+            check_vce_max,
+            max_vce,
+        } = value.clone();
+        Self {
+            import_model_voltage_ratings,
+            observation,
+            rules,
+            stop_time,
+            step_time,
+            check_vgs_max,
+            max_vgs,
+            check_vds_max,
+            max_vds,
+            check_vbe_max,
+            max_vbe,
+            check_vce_max,
+            max_vce,
+        }
+    }
+}
+
+impl From<WorkerSoaChecks> for rspice_simulation_contract::soa_draft::SoaConfig {
+    fn from(value: WorkerSoaChecks) -> Self {
+        let WorkerSoaChecks {
+            import_model_voltage_ratings,
+            observation,
+            rules,
+            stop_time,
+            step_time,
+            check_vgs_max,
+            max_vgs,
+            check_vds_max,
+            max_vds,
+            check_vbe_max,
+            max_vbe,
+            check_vce_max,
+            max_vce,
+        } = value;
+        Self {
+            import_model_voltage_ratings,
+            observation,
+            rules,
+            stop_time,
+            step_time,
+            check_vgs_max,
+            max_vgs,
+            check_vds_max,
+            max_vds,
+            check_vbe_max,
+            max_vbe,
+            check_vce_max,
+            max_vce,
+        }
+    }
 }
 
 impl From<&SpecExecutionOptions> for WorkerSpecExecutionOptions {
@@ -88,6 +179,10 @@ impl From<&SpecExecutionOptions> for WorkerSpecExecutionOptions {
             pstb: value.pstb.as_ref().map(WorkerPstbRunConfig::from),
             member: value.member,
             resume_at: value.resume_at,
+            soa_checks: value
+                .soa_checks
+                .as_deref()
+                .map(|checks| Box::new(WorkerSoaChecks::from(checks))),
         }
     }
 }
@@ -110,6 +205,7 @@ impl From<WorkerSpecExecutionOptions> for SpecExecutionOptions {
             pstb: value.pstb.map(crate::periodic::PstbRunConfig::from),
             member: value.member,
             resume_at: value.resume_at,
+            soa_checks: value.soa_checks.map(|checks| Box::new((*checks).into())),
         }
     }
 }

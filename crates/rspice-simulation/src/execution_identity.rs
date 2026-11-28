@@ -796,6 +796,15 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         writer.domain("transient-resume-at/v1");
         writer.f64(time);
     }
+    if let Some(checks) = &options.soa_checks {
+        // The limits a transient checks are stated as the SOA request over
+        // its window, so they are authenticated field for field as one.
+        writer.domain("transient-soa-checks/v1");
+        encode_analysis_spec(
+            writer,
+            &crate::analysis_preparation::soa_spec(checks.as_ref().clone()),
+        );
+    }
     writer.domain("spec-execution-options");
     writer.option(options.temp.as_ref(), |writer, config| {
         encode_f64_slice(writer, &config.temperatures_c);

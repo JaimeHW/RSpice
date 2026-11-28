@@ -106,13 +106,17 @@ fn soa_rule(ui: &mut Ui, model: &Model, row: &CheckRow, soa: &SoaCheck) {
     }
     property_row(ui, "Limit", &value(soa.limit, &soa.unit));
     let thresholds = analysis_of(model, row).and_then(|analysis| {
-        let Some(crate::state::AnalysisResultPayload::Soa { evaluations, .. }) =
-            &analysis.result_payload
-        else {
-            return None;
+        // An SOA analysis's rules, or a transient's verdicts on the plan's
+        // limits.
+        let evaluations = match &analysis.result_payload {
+            Some(crate::state::AnalysisResultPayload::Soa { evaluations, .. }) => {
+                evaluations.as_slice()
+            }
+            _ => &[],
         };
         evaluations
             .iter()
+            .chain(&analysis.checks.soa)
             .find(|evaluation| {
                 evaluation.device_id == soa.device && evaluation.parameter == soa.parameter
             })

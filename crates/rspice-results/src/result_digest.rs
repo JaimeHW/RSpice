@@ -519,6 +519,11 @@ where
             writer.string("run-finish/v1");
             encode_model_finish(&mut writer, finish);
         }
+        if !self.checks.soa.is_empty() {
+            writer.string("run-soa-checks/v1");
+            encode_soa_evaluation_verdicts(&mut writer, &self.checks.soa);
+            encode_soa_evaluation_evidence(&mut writer, &self.checks.soa);
+        }
         writer
     }
 }
@@ -557,6 +562,139 @@ fn encode_model_finish(writer: &mut ResultDigestWriter, finish: &rspice_core::Mo
     writer.option(finish.message.as_deref(), |writer, message| {
         writer.string(message);
     });
+}
+
+/// Each SOA rule's verdict: device, parameter, limit, worst point, samples,
+/// unit, description and verdict. A retained SOA result and a transient's
+/// checks digest their rules alike.
+fn encode_soa_evaluation_verdicts(
+    writer: &mut ResultDigestWriter,
+    evaluations: &[crate::soa_evidence::SoaEvaluationEvidence],
+) {
+    writer.sequence(evaluations.len());
+    for evaluation in evaluations {
+        writer.string(&evaluation.device_id);
+        writer.u8(soa_parameter_tag(evaluation.parameter));
+        writer.f64(evaluation.limit_value);
+        writer.f64(evaluation.worst_actual_value);
+        writer.f64(evaluation.worst_time_s);
+        writer.u64(evaluation.sample_count);
+        writer.string(&evaluation.unit);
+        writer.string(&evaluation.description);
+        writer.u8(soa_rule_verdict_tag(evaluation.verdict));
+    }
+}
+
+/// The evidence behind each SOA rule's verdict beyond its worst point:
+/// derating, current envelope, thresholds and excursion durations, each block
+/// present only when a rule states it.
+fn encode_soa_evaluation_evidence(
+    writer: &mut ResultDigestWriter,
+    evaluations: &[crate::soa_evidence::SoaEvaluationEvidence],
+) {
+    if evaluations
+        .iter()
+        .any(|evaluation| evaluation.derating.is_some())
+    {
+        writer.string("soa-power-derating-evidence-v1");
+        writer.sequence(evaluations.len());
+        for evaluation in evaluations {
+            writer.option(evaluation.derating.as_ref(), |writer, derating| {
+                writer.f64(derating.rated_power_w);
+                writer.f64(derating.curve.reference_temperature_kelvin);
+                writer.f64(derating.curve.watts_per_kelvin);
+            });
+        }
+    }
+    if evaluations.iter().any(|e| e.envelope.is_some()) {
+        writer.string("soa-current-voltage-evidence-v1");
+        writer.sequence(evaluations.len());
+        for evaluation in evaluations {
+            writer.option(evaluation.envelope.as_ref(), |writer, envelope| {
+                writer.f64(envelope.maximum_current_a);
+                let curve = &envelope.curve;
+                writer.string(&curve.source);
+                writer.string(&curve.conditions);
+                writer.f64_slice(&curve.voltages_v);
+                writer.option(curve.dc_currents_a.as_ref(), |writer, row| {
+                    writer.f64_slice(row)
+                });
+                writer.option(curve.pulse_width_s.as_ref(), |writer, width| {
+                    writer.f64(*width)
+                });
+                writer.bool(
+                    curve.voltage_interpolation
+                        == crate::safety::SoaVoltageInterpolation::Logarithmic,
+                );
+                writer.bool(
+                    curve.pulse_interpolation == crate::safety::SoaPulseInterpolation::Logarithmic,
+                );
+                writer.sequence(curve.pulses.len());
+                for pulse in &curve.pulses {
+                    writer.f64(pulse.duration_s);
+                    writer.f64_slice(&pulse.currents_a);
+                }
+            });
+        }
+    }
+    if evaluations
+        .iter()
+        .any(|evaluation| !evaluation.thresholds.is_default())
+    {
+        writer.string("soa-severity-thresholds-evidence-v1");
+        writer.sequence(evaluations.len());
+        for evaluation in evaluations {
+            writer.option(
+                evaluation.thresholds.warning_fraction.as_ref(),
+                |writer, value| writer.f64(*value),
+            );
+            writer.option(
+                evaluation.thresholds.critical_fraction.as_ref(),
+                |writer, value| writer.f64(*value),
+            );
+        }
+    }
+    if evaluations
+        .iter()
+        .any(|evaluation| evaluation.duration.is_some())
+    {
+        writer.string("soa-excursion-duration-evidence-v1");
+        writer.sequence(evaluations.len());
+        for evaluation in evaluations {
+            writer.option(evaluation.duration.as_ref(), |writer, duration| {
+                writer.f64(duration.minimum_duration_s);
+                writer.f64(duration.total_exceedance_s);
+                writer.f64(duration.longest_excursion_s);
+                writer.u64(duration.qualified_excursions);
+                writer.u64(duration.rejected_excursions);
+                writer.u64(duration.clipped_excursions);
+            });
+        }
+    }
+    if evaluations.iter().any(|evaluation| {
+        evaluation
+            .duration
+            .and_then(|duration| duration.cumulative)
+            .is_some()
+    }) {
+        writer.string("soa-cumulative-duration-evidence-v1");
+        writer.sequence(evaluations.len());
+        for evaluation in evaluations {
+            writer.option(
+                evaluation
+                    .duration
+                    .and_then(|duration| duration.cumulative)
+                    .as_ref(),
+                |writer, cumulative| {
+                    writer.option(cumulative.recovery_time_s.as_ref(), |writer, value| {
+                        writer.f64(*value)
+                    });
+                    writer.f64(cumulative.peak_exposure_s);
+                    writer.f64(cumulative.final_exposure_s);
+                },
+            );
+        }
+    }
 }
 
 fn encode_run_checks(writer: &mut ResultDigestWriter, checks: &crate::analysis_result::RunChecks) {
@@ -1071,18 +1209,7 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                     writer.f64_slice(&wave.values);
                 }
             }
-            writer.sequence(evaluations.len());
-            for evaluation in evaluations {
-                writer.string(&evaluation.device_id);
-                writer.u8(soa_parameter_tag(evaluation.parameter));
-                writer.f64(evaluation.limit_value);
-                writer.f64(evaluation.worst_actual_value);
-                writer.f64(evaluation.worst_time_s);
-                writer.u64(evaluation.sample_count);
-                writer.string(&evaluation.unit);
-                writer.string(&evaluation.description);
-                writer.u8(soa_rule_verdict_tag(evaluation.verdict));
-            }
+            encode_soa_evaluation_verdicts(writer, evaluations);
             writer.sequence(violations.len());
             for violation in violations {
                 writer.string(&violation.device_id);
@@ -1092,110 +1219,7 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                 writer.f64(violation.time_s);
                 writer.u8(soa_violation_severity_tag(violation.severity));
             }
-            if evaluations
-                .iter()
-                .any(|evaluation| evaluation.derating.is_some())
-            {
-                writer.string("soa-power-derating-evidence-v1");
-                writer.sequence(evaluations.len());
-                for evaluation in evaluations {
-                    writer.option(evaluation.derating.as_ref(), |writer, derating| {
-                        writer.f64(derating.rated_power_w);
-                        writer.f64(derating.curve.reference_temperature_kelvin);
-                        writer.f64(derating.curve.watts_per_kelvin);
-                    });
-                }
-            }
-            if evaluations.iter().any(|e| e.envelope.is_some()) {
-                writer.string("soa-current-voltage-evidence-v1");
-                writer.sequence(evaluations.len());
-                for evaluation in evaluations {
-                    writer.option(evaluation.envelope.as_ref(), |writer, envelope| {
-                        writer.f64(envelope.maximum_current_a);
-                        let curve = &envelope.curve;
-                        writer.string(&curve.source);
-                        writer.string(&curve.conditions);
-                        writer.f64_slice(&curve.voltages_v);
-                        writer.option(curve.dc_currents_a.as_ref(), |writer, row| {
-                            writer.f64_slice(row)
-                        });
-                        writer.option(curve.pulse_width_s.as_ref(), |writer, width| {
-                            writer.f64(*width)
-                        });
-                        writer.bool(
-                            curve.voltage_interpolation
-                                == crate::safety::SoaVoltageInterpolation::Logarithmic,
-                        );
-                        writer.bool(
-                            curve.pulse_interpolation
-                                == crate::safety::SoaPulseInterpolation::Logarithmic,
-                        );
-                        writer.sequence(curve.pulses.len());
-                        for pulse in &curve.pulses {
-                            writer.f64(pulse.duration_s);
-                            writer.f64_slice(&pulse.currents_a);
-                        }
-                    });
-                }
-            }
-            if evaluations
-                .iter()
-                .any(|evaluation| !evaluation.thresholds.is_default())
-            {
-                writer.string("soa-severity-thresholds-evidence-v1");
-                writer.sequence(evaluations.len());
-                for evaluation in evaluations {
-                    writer.option(
-                        evaluation.thresholds.warning_fraction.as_ref(),
-                        |writer, value| writer.f64(*value),
-                    );
-                    writer.option(
-                        evaluation.thresholds.critical_fraction.as_ref(),
-                        |writer, value| writer.f64(*value),
-                    );
-                }
-            }
-            if evaluations
-                .iter()
-                .any(|evaluation| evaluation.duration.is_some())
-            {
-                writer.string("soa-excursion-duration-evidence-v1");
-                writer.sequence(evaluations.len());
-                for evaluation in evaluations {
-                    writer.option(evaluation.duration.as_ref(), |writer, duration| {
-                        writer.f64(duration.minimum_duration_s);
-                        writer.f64(duration.total_exceedance_s);
-                        writer.f64(duration.longest_excursion_s);
-                        writer.u64(duration.qualified_excursions);
-                        writer.u64(duration.rejected_excursions);
-                        writer.u64(duration.clipped_excursions);
-                    });
-                }
-            }
-            if evaluations.iter().any(|evaluation| {
-                evaluation
-                    .duration
-                    .and_then(|duration| duration.cumulative)
-                    .is_some()
-            }) {
-                writer.string("soa-cumulative-duration-evidence-v1");
-                writer.sequence(evaluations.len());
-                for evaluation in evaluations {
-                    writer.option(
-                        evaluation
-                            .duration
-                            .and_then(|duration| duration.cumulative)
-                            .as_ref(),
-                        |writer, cumulative| {
-                            writer.option(cumulative.recovery_time_s.as_ref(), |writer, value| {
-                                writer.f64(*value)
-                            });
-                            writer.f64(cumulative.peak_exposure_s);
-                            writer.f64(cumulative.final_exposure_s);
-                        },
-                    );
-                }
-            }
+            encode_soa_evaluation_evidence(writer, evaluations);
         }
         // Tag 12: DC mismatch evidence holds 11. Appended, never reused: these
         // bytes identify every retained result already on disk, and two

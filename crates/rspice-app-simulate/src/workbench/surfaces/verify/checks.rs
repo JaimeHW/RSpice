@@ -573,9 +573,10 @@ fn show_in_deck(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     Ok(())
 }
 
-/// Open a check's evidence in Results: an SOA rule in the safe-operating-area
-/// viewer, an assertion's checked waveform in the waveform viewer, and an HDL
-/// record's analysis there too.
+/// Open a check's evidence in Results: an SOA analysis's rule in the
+/// safe-operating-area viewer, an assertion's checked waveform in the
+/// waveform viewer, and the analysis of a transient's SOA verdict or an HDL
+/// record there too.
 fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(), String> {
     let row = cx
         .model
@@ -585,8 +586,19 @@ fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(),
         .get(index)
         .ok_or("That check is no longer in the run.")?;
     let analysis = row.analysis;
+    let soa_analysis = cx
+        .model
+        .simulation
+        .active_run()
+        .and_then(|run| run.analyses.get(analysis))
+        .is_some_and(|result| {
+            matches!(
+                result.result_payload,
+                Some(crate::state::AnalysisResultPayload::Soa { .. })
+            )
+        });
     let waveform = match &row.check {
-        Check::Soa(_) => {
+        Check::Soa(_) if soa_analysis => {
             if !cx.model.simulation.select_analysis(analysis) {
                 return Err("The run no longer holds that analysis.".to_owned());
             }
@@ -604,7 +616,7 @@ fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(),
                     .iter()
                     .position(|waveform| waveform.name.eq_ignore_ascii_case(&assertion.target))
             }),
-        Check::Hdl { .. } | Check::Finish(_) => None,
+        Check::Soa(_) | Check::Hdl { .. } | Check::Finish(_) => None,
     };
     match waveform {
         Some(waveform) => {

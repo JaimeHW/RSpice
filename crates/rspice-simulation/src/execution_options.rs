@@ -23,6 +23,9 @@ pub struct SpecExecutionOptions {
     /// That transient is the same request on the same circuit with this time
     /// in its checkpoint schedule; the image is the one it captured there.
     pub resume_at: Option<f64>,
+    /// The plan's SOA limits, checked on this transient's own solve over its
+    /// own window. `None` checks nothing.
+    pub soa_checks: Option<Box<rspice_simulation_contract::soa_draft::SoaConfig>>,
 }
 
 /// One member of a statistical study or a parameter sweep, solved as an

@@ -12,8 +12,6 @@ use rspice_results::floquet::PstbFloquetModeEvidence;
 use rspice_results::operating_point::DcOpResult;
 use rspice_results::operating_point::OperatingPointValue;
 use rspice_results::simulation_values::ComplexResultValue;
-use rspice_results::soa_evidence::SoaEvaluationEvidence;
-use rspice_results::soa_evidence::SoaRuleVerdictEvidence;
 use rspice_results::soa_evidence::SoaViolationEvidence;
 use rspice_results::soa_evidence::SoaViolationSeverityEvidence;
 use rspice_results::transfer_function::TransferFunctionAccuracyEvidence;
@@ -38,6 +36,7 @@ use operating_point::operating_point_payload;
 pub use periodic_noise::retain_periodic_noise_metadata;
 pub use recorded_fft::incomplete_history_notice;
 use soa::retain_soa_parameter;
+pub(crate) use soa::soa_evaluation_evidence;
 
 /// Retain one completed engine result without selecting or mutating an app document.
 pub fn convert(
@@ -784,42 +783,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                         .then_with(|| left.limit_value.total_cmp(&right.limit_value))
                         .then_with(|| left.actual_value.total_cmp(&right.actual_value))
                 });
-                let mut evaluations = evaluations
-                    .into_iter()
-                    .map(|evaluation| SoaEvaluationEvidence {
-                        duration: evaluation.duration,
-                        thresholds: evaluation.thresholds,
-                        envelope: evaluation.envelope,
-                        derating: evaluation.derating,
-                        device_id: evaluation.device_id,
-                        parameter: retain_soa_parameter(evaluation.parameter),
-                        limit_value: evaluation.limit_value,
-                        worst_actual_value: evaluation.worst_actual_value,
-                        worst_time_s: evaluation.worst_time,
-                        sample_count: evaluation.sample_count,
-                        unit: evaluation.unit,
-                        description: evaluation.description,
-                        verdict: match evaluation.verdict {
-                            rspice_results::safety::SoARuleVerdict::Pass => {
-                                SoaRuleVerdictEvidence::Pass
-                            }
-                            rspice_results::safety::SoARuleVerdict::Warning => {
-                                SoaRuleVerdictEvidence::Warning
-                            }
-                            rspice_results::safety::SoARuleVerdict::Violation => {
-                                SoaRuleVerdictEvidence::Violation
-                            }
-                            rspice_results::safety::SoARuleVerdict::Critical => {
-                                SoaRuleVerdictEvidence::Critical
-                            }
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                evaluations.sort_by(|left, right| {
-                    left.device_id
-                        .cmp(&right.device_id)
-                        .then_with(|| left.parameter.cmp(&right.parameter))
-                });
+                let evaluations = soa_evaluation_evidence(evaluations);
                 let payload = AnalysisResultPayload::Soa {
                     source_history,
                     evaluations,

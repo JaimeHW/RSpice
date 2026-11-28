@@ -79,6 +79,21 @@ fn checks() -> RunChecks {
             },
         ],
         finish: None,
+        soa: vec![rspice_results::soa_evidence::SoaEvaluationEvidence {
+            envelope: None,
+            duration: None,
+            thresholds: Default::default(),
+            derating: None,
+            device_id: "M1".into(),
+            parameter: rspice_results::soa_evidence::SoaParameterEvidence::GateSourceVoltage,
+            limit_value: 1.0,
+            worst_actual_value: 1.8,
+            worst_time_s: 2e-9,
+            sample_count: 101,
+            unit: "V".into(),
+            description: "Vgs".into(),
+            verdict: rspice_results::soa_evidence::SoaRuleVerdictEvidence::Violation,
+        }],
     }
 }
 
@@ -102,6 +117,14 @@ fn run_checks_survive_the_project_file_and_are_sealed_into_the_result_digest() {
     assert_ne!(
         with.analyses[0].result_data_digest, without.analyses[0].result_data_digest,
         "the checks are part of the result's identity"
+    );
+    let judged = persisted(RunChecks {
+        soa: checks().soa,
+        ..RunChecks::default()
+    });
+    assert_ne!(
+        judged.analyses[0].result_data_digest, without.analyses[0].result_data_digest,
+        "a transient's SOA verdicts are part of its identity"
     );
     let current = ProjectSimulationResults::from(ProjectSimulationResultsData {
         runs: vec![with],

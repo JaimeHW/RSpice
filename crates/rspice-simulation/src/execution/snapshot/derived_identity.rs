@@ -24,10 +24,6 @@ use super::{PreparedPvtPoint, PreparedTask, QueuedAnalysis, corner_contract_dige
 /// renaming one renames every identity already derived through it.
 pub const PSS_SPECTRUM_ROLE: &str = "pss-spectrum";
 
-/// The role the SOA check of a plan's limits plays for the transient it is
-/// evaluated over.
-pub const SOA_CHECK_ROLE: &str = "soa-check";
-
 /// The role one point of the Studio's global Run Set plays for the analysis
 /// declared over it.
 ///

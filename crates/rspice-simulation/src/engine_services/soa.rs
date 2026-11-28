@@ -77,7 +77,7 @@ impl Default for SoaRunConfig {
 }
 
 impl SoaRunConfig {
-    pub(super) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         self.observation.validate(self.stop_time)?;
         for rule in &self.rules {
             rule.validate()?;
@@ -116,6 +116,41 @@ impl SoaRunConfig {
             return Err("SOA max_vce must be finite and > 0 when enabled".to_string());
         }
         Ok(())
+    }
+}
+
+impl From<rspice_simulation_contract::soa_draft::SoaConfig> for SoaRunConfig {
+    fn from(config: rspice_simulation_contract::soa_draft::SoaConfig) -> Self {
+        let rspice_simulation_contract::soa_draft::SoaConfig {
+            import_model_voltage_ratings,
+            observation,
+            rules,
+            stop_time,
+            step_time,
+            check_vgs_max,
+            max_vgs,
+            check_vds_max,
+            max_vds,
+            check_vbe_max,
+            max_vbe,
+            check_vce_max,
+            max_vce,
+        } = config;
+        Self {
+            import_model_voltage_ratings,
+            observation,
+            rules,
+            stop_time,
+            step_time,
+            check_vgs_max,
+            max_vgs,
+            check_vds_max,
+            max_vds,
+            check_vbe_max,
+            max_vbe,
+            check_vce_max,
+            max_vce,
+        }
     }
 }
 
@@ -165,95 +200,15 @@ pub fn run_soa_analysis_with_context(
     ensure_not_aborted(abort)?;
     config.validate().map_err(ServiceRunError::Failure)?;
     let mut netlist = context.parse(netlist_text)?;
-    // The solver evaluates the expanded hierarchy. Register and observe those
-    // same concrete instances, including devices inside PDK subcircuits.
-    let flattened = rspice_core::netlist::flatten_netlist_with_models_config_with_abort(
-        &netlist,
-        rspice_core::netlist::FlattenerConfig {
-            max_depth: context.limits.max_hierarchy_depth,
-            max_elements: context.limits.max_flattened_elements,
-            ..Default::default()
-        },
-        abort,
-    )
-    .map_err(|error| match error {
-        rspice_core::netlist::ParseWithAbortError::Aborted => ServiceRunError::Aborted,
-        rspice_core::netlist::ParseWithAbortError::Parse(
-            rspice_core::netlist::ParseError::ResourceLimit(error),
-        ) => ServiceRunError::ResourceLimit(error),
-        rspice_core::netlist::ParseWithAbortError::Parse(error) => {
-            ServiceRunError::Failure(format!("SOA hierarchy error: {error}"))
-        }
-    })?;
-    config
-        .observation
-        .validate_selection(&flattened.elements)
-        .map_err(ServiceRunError::Failure)?;
     let engine = rspice_core::engine::Engine::new(context.engine_config(&netlist));
-    let (layouts, model_limits) =
-        terminals::resolve(&netlist, &flattened.elements, config, &engine, abort)?;
-    let mut manager = SoAManager::with_thresholds(config.observation.thresholds)
-        .map_err(ServiceRunError::Failure)?;
-    let resolved = rules::resolve(&flattened.elements, config, &layouts, &model_limits, abort)?;
-    let registered_rules: usize = resolved
-        .iter()
-        .map(|(_, definition)| definition.limits.len())
-        .sum();
-    for (element_index, definition) in &resolved {
-        manager
-            .register_device(
-                flattened.elements[*element_index].name.clone(),
-                definition.clone(),
-            )
-            .map_err(ServiceRunError::Failure)?;
-    }
-    if registered_rules == 0 {
+    let Some(mut watch) = SoaWatch::resolve(&netlist, config, context.limits, &engine, abort)?
+    else {
         return Err(ServiceRunError::Failure(
             "SOA analysis found no semiconductor device with an applicable enabled rule"
                 .to_string(),
         ));
-    }
-
-    // Checking a device requires its terminal observations even if a separate
-    // output selection was authored for the visible transient analysis.
-    netlist.saves.signals = flattened
-        .elements
-        .iter()
-        .filter(|element| config.observation.includes(element))
-        .flat_map(|element| {
-            element
-                .nodes
-                .iter()
-                .cloned()
-                .map(rspice_core::netlist::SaveSignal::Voltage)
-        })
-        .collect();
-    for (index, definition) in &resolved {
-        for limit in &definition.limits {
-            for parameter in [
-                rules::observation_parameter(limit),
-                limit.power_derating.map(|_| "temp"),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                let signal = rspice_core::netlist::SaveSignal::DeviceParam {
-                    device: flattened.elements[*index].name.clone(),
-                    param: parameter.into(),
-                };
-                if !netlist.saves.signals.contains(&signal) {
-                    netlist.saves.signals.push(signal);
-                }
-            }
-        }
-    }
-    let current_probes = probes::register(
-        &mut netlist,
-        &flattened.elements,
-        &resolved,
-        &layouts,
-        abort,
-    )?;
+    };
+    watch.observe(&mut netlist, config, SoaSaves::Own, abort)?;
 
     // The outer SOA analysis owns reporting. Its internal transient must retain
     // every accepted sample and must not require an authored .TRAN directive.
@@ -274,27 +229,6 @@ pub fn run_soa_analysis_with_context(
             abort,
         )
         .map_err(|error| ServiceRunError::from_core("SOA transient error", error))?;
-    // Stress traces and violation records can outnumber the transient's own
-    // outputs. Reserve their worst-case scalar footprint before constructing
-    // any per-rule histories, including the axes used by retained waveforms.
-    let channels = resolved
-        .iter()
-        .flat_map(|(_, definition)| &definition.limits)
-        .fold(1usize, |count, limit| {
-            count.saturating_add(
-                1 + 2 * usize::from(limit.current_envelope.is_some())
-                    + 2 * usize::from(limit.power_derating.is_some()),
-            )
-        });
-    let first = result
-        .time
-        .partition_point(|time| *time < config.observation.start_time);
-    let history_budget = reporting::HistoryBudget::reserve(
-        result.time.len() - first,
-        channels,
-        registered_rules,
-        context.limits,
-    )?;
     // Solver quality describes the full source solve, including startup.
     let convergence = rspice_results::convergence_quality::TransientConvergenceEvidence::capture(
         engine.convergence_quality(),
@@ -302,326 +236,584 @@ pub fn run_soa_analysis_with_context(
         abort,
     )
     .map_err(ServiceRunError::from)?;
-    let mut observations = HashMap::new();
-    for (element_index, definition) in &resolved {
-        let element = &flattened.elements[*element_index];
-        let requests = definition
-            .limits
-            .iter()
-            .map(|limit| {
-                (
-                    limit.parameter,
-                    limit.voltage_basis,
-                    rules::observation_parameter(limit),
-                )
-            })
-            .chain(
-                definition
-                    .limits
-                    .iter()
-                    .any(|limit| limit.power_derating.is_some())
-                    .then_some((
-                        SoAParameter::Temp,
-                        SoaVoltageBasis::ExternalTerminals,
-                        Some("temp"),
-                    )),
-            );
-        for (parameter, basis, device_parameter) in requests {
-            let key = (*element_index, parameter.base_parameter(), basis);
-            if observations.contains_key(&key) {
-                continue;
+    let mut data = watch.evaluate(
+        &result,
+        config,
+        netlist.ground_policy(),
+        &reporting_options,
+        engine.config().resource_limits,
+        abort,
+    )?;
+    data.convergence = Some(std::sync::Arc::new(convergence));
+    Ok(data)
+}
+
+/// What an SOA check keeps of the deck's own output selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoaSaves {
+    /// The analysis of its own: the check's observations are all it keeps.
+    Own,
+    /// A check riding on a transient: the transient keeps what it saves.
+    Alongside,
+}
+
+/// The devices one SOA check judges, resolved against the deck it reads.
+///
+/// The check is resolved before its transient solves, adds what it reads to
+/// that deck, and judges the transient's accepted samples once it has
+/// solved, so a transient carrying limits solves once for both.
+pub(crate) struct SoaWatch {
+    elements: Vec<Element>,
+    resolved: Vec<(usize, SoADefinition)>,
+    layouts: terminals::TerminalLayouts,
+    manager: SoAManager,
+    registered_rules: usize,
+    current_probes: probes::CurrentProbes,
+    /// The probes' nodes and currents, which name no signal of the deck.
+    probe_signals: Vec<String>,
+}
+
+impl SoaWatch {
+    /// Resolve `config`'s rules against the devices of `netlist`'s expanded
+    /// hierarchy. `None` when no device in it has a rule that applies.
+    pub(crate) fn resolve(
+        netlist: &rspice_core::Netlist,
+        config: &SoaRunConfig,
+        limits: rspice_core::ResourceLimits,
+        engine: &rspice_core::engine::Engine,
+        abort: &dyn AbortSignal,
+    ) -> ServiceRunResult<Option<Self>> {
+        // The solver evaluates the expanded hierarchy. Register and observe those
+        // same concrete instances, including devices inside PDK subcircuits.
+        let flattened = rspice_core::netlist::flatten_netlist_with_models_config_with_abort(
+            netlist,
+            rspice_core::netlist::FlattenerConfig {
+                max_depth: limits.max_hierarchy_depth,
+                max_elements: limits.max_flattened_elements,
+                ..Default::default()
+            },
+            abort,
+        )
+        .map_err(|error| match error {
+            rspice_core::netlist::ParseWithAbortError::Aborted => ServiceRunError::Aborted,
+            rspice_core::netlist::ParseWithAbortError::Parse(
+                rspice_core::netlist::ParseError::ResourceLimit(error),
+            ) => ServiceRunError::ResourceLimit(error),
+            rspice_core::netlist::ParseWithAbortError::Parse(error) => {
+                ServiceRunError::Failure(format!("SOA hierarchy error: {error}"))
             }
-            let samples = if let Some(source) =
-                current_probes.get(&(*element_index, parameter.base_parameter()))
+        })?;
+        config
+            .observation
+            .validate_selection(&flattened.elements)
+            .map_err(ServiceRunError::Failure)?;
+        let (layouts, model_limits) =
+            terminals::resolve(netlist, &flattened.elements, config, engine, abort)?;
+        let mut manager = SoAManager::with_thresholds(config.observation.thresholds)
+            .map_err(ServiceRunError::Failure)?;
+        let resolved = rules::resolve(&flattened.elements, config, &layouts, &model_limits, abort)?;
+        let registered_rules: usize = resolved
+            .iter()
+            .map(|(_, definition)| definition.limits.len())
+            .sum();
+        for (element_index, definition) in &resolved {
+            manager
+                .register_device(
+                    flattened.elements[*element_index].name.clone(),
+                    definition.clone(),
+                )
+                .map_err(ServiceRunError::Failure)?;
+        }
+        if registered_rules == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            elements: flattened.elements,
+            resolved,
+            layouts,
+            manager,
+            registered_rules,
+            current_probes: HashMap::new(),
+            probe_signals: Vec::new(),
+        }))
+    }
+
+    /// Add to `netlist` what the check reads: each checked device's terminal
+    /// voltages, the device quantities its rules observe, and a probe on each
+    /// terminal whose current a rule limits.
+    pub(crate) fn observe(
+        &mut self,
+        netlist: &mut rspice_core::Netlist,
+        config: &SoaRunConfig,
+        saves: SoaSaves,
+        abort: &dyn AbortSignal,
+    ) -> ServiceRunResult<()> {
+        // Checking a device requires its terminal observations. The analysis of
+        // its own keeps nothing else; a transient keeps what it saves, and a
+        // transient that keeps everything already keeps every terminal.
+        let keeps_everything = match saves {
+            SoaSaves::Own => {
+                netlist.saves.signals.clear();
+                false
+            }
+            SoaSaves::Alongside => netlist.saves.keeps_everything(),
+        };
+        let authored = netlist.saves.signals.len();
+        if !keeps_everything {
+            for node in self
+                .elements
+                .iter()
+                .filter(|element| config.observation.includes(element))
+                .flat_map(|element| element.nodes.iter())
             {
-                Some(result.try_branch_current_waveform_named(source).ok_or_else(||
-                    ServiceRunError::Failure(format!(
-                        "SOA requires total terminal current {}({}); the solver returned no trace",
-                        parameter.stress_code(), element.name
-                    ))
-                )?)
-            } else if let Some(parameter) = device_parameter {
-                Some(result.try_device_op_waveform_named(&element.name, parameter)
-                    .ok_or_else(|| ServiceRunError::Failure(format!(
-                        "SOA requires accepted device observation {}({}); the device returned no trace",
-                        parameter, element.name
-                    )))?)
-            } else {
-                None
-            };
-            if let Some(samples) = samples {
-                ensure_not_aborted(abort)?;
-                if samples.len() != result.time.len() {
-                    return Err(ServiceRunError::Failure(format!(
-                        "SOA device observation for '{}' has incomplete sample coverage",
-                        element.name
-                    )));
+                if matches!(saves, SoaSaves::Own) || !netlist.saves.retains_voltage_operand(node) {
+                    netlist
+                        .saves
+                        .signals
+                        .push(rspice_core::netlist::SaveSignal::Voltage(node.clone()));
                 }
-                let mut values = Vec::with_capacity(samples.len());
-                for (index, sample) in samples.iter().copied().enumerate() {
-                    poll_periodically(abort, index)?;
-                    if !sample.is_finite() {
+            }
+        }
+        for (index, definition) in &self.resolved {
+            for limit in &definition.limits {
+                for parameter in [
+                    rules::observation_parameter(limit),
+                    limit.power_derating.map(|_| "temp"),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let signal = rspice_core::netlist::SaveSignal::DeviceParam {
+                        device: self.elements[*index].name.clone(),
+                        param: parameter.into(),
+                    };
+                    if !netlist.saves.signals.contains(&signal) {
+                        netlist.saves.signals.push(signal);
+                    }
+                }
+            }
+        }
+        let (current_probes, probe_signals) = probes::register(
+            netlist,
+            &self.elements,
+            &self.resolved,
+            &self.layouts,
+            abort,
+        )?;
+        // A transient that kept everything still does once it names what the
+        // check reads.
+        if keeps_everything && authored == 0 && !netlist.saves.signals.is_empty() {
+            netlist
+                .saves
+                .signals
+                .insert(0, rspice_core::netlist::SaveSignal::All);
+        }
+        self.probe_signals = probe_signals;
+        self.current_probes = current_probes;
+        Ok(())
+    }
+
+    /// The signals the check's probes add, which a transient's own result
+    /// does not show.
+    pub(crate) fn probe_signals(&self) -> &[String] {
+        &self.probe_signals
+    }
+
+    /// Judge every rule over `result`'s accepted samples from the observation
+    /// start on.
+    pub(crate) fn evaluate(
+        self,
+        result: &rspice_core::engine::TransientResult,
+        config: &SoaRunConfig,
+        ground: rspice_core::netlist::GroundPolicy,
+        reporting_options: &rspice_core::netlist::SimulationOptions,
+        limits: rspice_core::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> ServiceRunResult<SoaData> {
+        let SoaWatch {
+            elements,
+            resolved,
+            layouts,
+            mut manager,
+            registered_rules,
+            current_probes,
+            probe_signals: _,
+        } = self;
+        if result.time.is_empty()
+            || result.node_names.len() != result.voltages.len()
+            || result.time.iter().enumerate().any(|(index, time)| {
+                !time.is_finite() || (index > 0 && *time <= result.time[index - 1])
+            })
+        {
+            return Err(ServiceRunError::Failure(
+                "Transient engine returned an empty, non-finite, or non-increasing time axis"
+                    .to_owned(),
+            ));
+        }
+        // Stress traces and violation records can outnumber the transient's own
+        // outputs. Reserve their worst-case scalar footprint before constructing
+        // any per-rule histories, including the axes used by retained waveforms.
+        let channels = resolved
+            .iter()
+            .flat_map(|(_, definition)| &definition.limits)
+            .fold(1usize, |count, limit| {
+                count.saturating_add(
+                    1 + 2 * usize::from(limit.current_envelope.is_some())
+                        + 2 * usize::from(limit.power_derating.is_some()),
+                )
+            });
+        let first = result
+            .time
+            .partition_point(|time| *time < config.observation.start_time);
+        let history_budget = reporting::HistoryBudget::reserve(
+            result.time.len() - first,
+            channels,
+            registered_rules,
+            limits,
+        )?;
+        if first == result.time.len() {
+            return Err(ServiceRunError::Failure(
+                "SOA observation window contains no accepted samples".into(),
+            ));
+        }
+        let mut observations = HashMap::new();
+        for (element_index, definition) in &resolved {
+            let element = &elements[*element_index];
+            let requests = definition
+                .limits
+                .iter()
+                .map(|limit| {
+                    (
+                        limit.parameter,
+                        limit.voltage_basis,
+                        rules::observation_parameter(limit),
+                    )
+                })
+                .chain(
+                    definition
+                        .limits
+                        .iter()
+                        .any(|limit| limit.power_derating.is_some())
+                        .then_some((
+                            SoAParameter::Temp,
+                            SoaVoltageBasis::ExternalTerminals,
+                            Some("temp"),
+                        )),
+                );
+            for (parameter, basis, device_parameter) in requests {
+                let key = (*element_index, parameter.base_parameter(), basis);
+                if observations.contains_key(&key) {
+                    continue;
+                }
+                let samples = if let Some(source) =
+                    current_probes.get(&(*element_index, parameter.base_parameter()))
+                {
+                    Some(result.try_branch_current_waveform_named(source).ok_or_else(||
+                        ServiceRunError::Failure(format!(
+                            "SOA requires total terminal current {}({}); the solver returned no trace",
+                            parameter.stress_code(), element.name
+                        ))
+                    )?)
+                } else if let Some(parameter) = device_parameter {
+                    Some(result.try_device_op_waveform_named(&element.name, parameter)
+                        .ok_or_else(|| ServiceRunError::Failure(format!(
+                            "SOA requires accepted device observation {}({}); the device returned no trace",
+                            parameter, element.name
+                        )))?)
+                } else {
+                    None
+                };
+                if let Some(samples) = samples {
+                    ensure_not_aborted(abort)?;
+                    if samples.len() != result.time.len() {
                         return Err(ServiceRunError::Failure(format!(
-                            "SOA device observation for '{}' contains a non-finite sample",
+                            "SOA device observation for '{}' has incomplete sample coverage",
                             element.name
                         )));
                     }
-                    let sample = if parameter == SoAParameter::Temp {
-                        let kelvin = rspice_core::constants::celsius_to_kelvin(sample);
-                        if !kelvin.is_finite() || kelvin <= 0.0 {
+                    let mut values = Vec::with_capacity(samples.len());
+                    for (index, sample) in samples.iter().copied().enumerate() {
+                        poll_periodically(abort, index)?;
+                        if !sample.is_finite() {
                             return Err(ServiceRunError::Failure(format!(
-                                "SOA temperature for '{}' must be above absolute zero",
+                                "SOA device observation for '{}' contains a non-finite sample",
                                 element.name
                             )));
                         }
-                        kelvin
-                    } else {
-                        sample
-                    };
-                    values.push(sample);
+                        let sample = if parameter == SoAParameter::Temp {
+                            let kelvin = rspice_core::constants::celsius_to_kelvin(sample);
+                            if !kelvin.is_finite() || kelvin <= 0.0 {
+                                return Err(ServiceRunError::Failure(format!(
+                                    "SOA temperature for '{}' must be above absolute zero",
+                                    element.name
+                                )));
+                            }
+                            kelvin
+                        } else {
+                            sample
+                        };
+                        values.push(sample);
+                    }
+                    observations.insert(key, values);
                 }
-                observations.insert(key, values);
             }
         }
-    }
-    let names = result.node_names.clone();
-    let mut transient =
-        super::TransientData::from_retained_voltage_history_with_abort(result, &names, abort)?;
-    transient.convergence = Some(std::sync::Arc::new(convergence));
-    let first = transient
-        .time
-        .partition_point(|time| *time < config.observation.start_time);
-    if first == transient.time.len() {
-        return Err(ServiceRunError::Failure(
-            "SOA observation window contains no accepted samples".into(),
-        ));
-    }
-    transient.time.drain(..first);
-    for (_, values) in &mut transient.voltages {
-        if !values.is_empty() {
-            values.drain(..first);
+        let mut seen_names = std::collections::HashSet::with_capacity(result.node_names.len());
+        let mut voltages = Vec::with_capacity(result.node_names.len());
+        for (name, samples) in result.node_names.iter().zip(&result.voltages) {
+            ensure_not_aborted(abort)?;
+            let normalized = name.trim().to_ascii_lowercase();
+            if normalized.is_empty() || !seen_names.insert(normalized) {
+                return Err(ServiceRunError::Failure(
+                    "Transient engine returned an empty or duplicate node identity".to_owned(),
+                ));
+            }
+            if samples.is_empty() {
+                continue;
+            }
+            if samples.len() != result.time.len() {
+                return Err(ServiceRunError::Failure(format!(
+                    "Transient node '{name}' returned an invalid sample vector"
+                )));
+            }
+            if name == "0" || name.eq_ignore_ascii_case("gnd") {
+                continue;
+            }
+            voltages.push((format!("V({name})"), &samples[first..]));
         }
-    }
+        let window = result.time[first..].to_vec();
+        let node_waveforms = build_transient_node_lookup(
+            voltages
+                .iter()
+                .map(|(name, values)| (name.as_str(), *values)),
+            window.len(),
+            abort,
+        )?;
+        let mut violation_count = Vec::with_capacity(window.len());
 
-    let node_waveforms =
-        build_transient_node_lookup(&transient.voltages, transient.time.len(), abort)?;
-    let ground = netlist.ground_policy();
-    let mut violation_count = Vec::with_capacity(transient.time.len());
+        for (idx, &time) in window.iter().enumerate() {
+            poll_periodically(abort, idx)?;
+            let mut values: HashMap<String, HashMap<SoAParameter, Value>> = HashMap::new();
+            let mut curve_voltages = HashMap::new();
 
-    for (idx, &time) in transient.time.iter().enumerate() {
-        poll_periodically(abort, idx)?;
-        let mut values: HashMap<String, HashMap<SoAParameter, Value>> = HashMap::new();
-        let mut curve_voltages = HashMap::new();
-
-        for (element_index, definition) in &resolved {
-            poll_periodically(abort, *element_index)?;
-            let element = &flattened.elements[*element_index];
-            let mut device_values = HashMap::new();
-            for limit in &definition.limits {
-                let value = if limit.voltage_basis == SoaVoltageBasis::ExternalTerminals
-                    && let Some((positive, reference)) =
-                        rules::terminal_pair(limit.parameter, layouts.get(&element.name).copied())
-                {
-                    if element.nodes.len() <= positive.max(reference) {
-                        return Err(ServiceRunError::Failure(format!(
-                            "SOA device '{}' has an incomplete terminal basis",
-                            element.name
-                        )));
-                    }
-                    sample_node_waveform(&node_waveforms, ground, &element.nodes[positive], idx)?
-                        - sample_node_waveform(
+            for (element_index, definition) in &resolved {
+                poll_periodically(abort, *element_index)?;
+                let element = &elements[*element_index];
+                let mut device_values = HashMap::new();
+                for limit in &definition.limits {
+                    let value = if limit.voltage_basis == SoaVoltageBasis::ExternalTerminals
+                        && let Some((positive, reference)) = rules::terminal_pair(
+                            limit.parameter,
+                            layouts.get(&element.name).copied(),
+                        ) {
+                        if element.nodes.len() <= positive.max(reference) {
+                            return Err(ServiceRunError::Failure(format!(
+                                "SOA device '{}' has an incomplete terminal basis",
+                                element.name
+                            )));
+                        }
+                        sample_node_waveform(
+                            &node_waveforms,
+                            ground,
+                            &element.nodes[positive],
+                            idx,
+                        )? - sample_node_waveform(
                             &node_waveforms,
                             ground,
                             &element.nodes[reference],
                             idx,
                         )?
-                } else {
-                    observations
+                    } else {
+                        observations
+                            .get(&(
+                                *element_index,
+                                limit.parameter.base_parameter(),
+                                limit.voltage_basis,
+                            ))
+                            .and_then(|trace| trace.get(idx + first))
+                            .copied()
+                            .ok_or_else(|| {
+                                ServiceRunError::Failure(format!(
+                                    "SOA device rule for '{}' is missing an accepted sample",
+                                    element.name
+                                ))
+                            })?
+                    };
+                    if !value.is_finite() {
+                        return Err(ServiceRunError::Failure(format!(
+                            "SOA {}({}) is non-finite",
+                            limit.parameter.stress_code(),
+                            element.name
+                        )));
+                    }
+                    device_values.insert(limit.parameter, limit.parameter.measured_stress(value));
+                }
+                for limit in &definition.limits {
+                    if limit.current_envelope.is_some() {
+                        let parameter =
+                            rspice_results::safety::SoaCurrentEnvelope::voltage_parameter(
+                                limit.parameter,
+                            )
+                            .ok_or_else(|| {
+                                ServiceRunError::Failure("Invalid SOA curve current".into())
+                            })?;
+                        let (positive, negative) =
+                            rules::terminal_pair(parameter, layouts.get(&element.name).copied())
+                                .ok_or_else(|| {
+                                    ServiceRunError::Failure(
+                                        "SOA current curve has no voltage terminal pair".into(),
+                                    )
+                                })?;
+                        let voltage = sample_node_waveform(
+                            &node_waveforms,
+                            ground,
+                            &element.nodes[positive],
+                            idx,
+                        )? - sample_node_waveform(
+                            &node_waveforms,
+                            ground,
+                            &element.nodes[negative],
+                            idx,
+                        )?;
+                        curve_voltages
+                            .insert((element.name.clone(), limit.parameter), voltage.abs());
+                    }
+                }
+                if definition
+                    .limits
+                    .iter()
+                    .any(|limit| limit.power_derating.is_some())
+                {
+                    let temperature = observations
                         .get(&(
                             *element_index,
-                            limit.parameter.base_parameter(),
-                            limit.voltage_basis,
+                            SoAParameter::Temp,
+                            SoaVoltageBasis::ExternalTerminals,
                         ))
                         .and_then(|trace| trace.get(idx + first))
                         .copied()
                         .ok_or_else(|| {
                             ServiceRunError::Failure(format!(
-                                "SOA device rule for '{}' is missing an accepted sample",
+                                "SOA derating for '{}' is missing an accepted temperature",
                                 element.name
                             ))
-                        })?
-                };
-                if !value.is_finite() {
-                    return Err(ServiceRunError::Failure(format!(
-                        "SOA {}({}) is non-finite",
-                        limit.parameter.stress_code(),
-                        element.name
-                    )));
+                        })?;
+                    device_values.insert(SoAParameter::Temp, temperature);
                 }
-                device_values.insert(limit.parameter, limit.parameter.measured_stress(value));
+                values.insert(element.name.clone(), device_values);
             }
-            for limit in &definition.limits {
-                if limit.current_envelope.is_some() {
-                    let parameter = rspice_results::safety::SoaCurrentEnvelope::voltage_parameter(
-                        limit.parameter,
-                    )
-                    .ok_or_else(|| ServiceRunError::Failure("Invalid SOA curve current".into()))?;
-                    let (positive, negative) =
-                        rules::terminal_pair(parameter, layouts.get(&element.name).copied())
-                            .ok_or_else(|| {
-                                ServiceRunError::Failure(
-                                    "SOA current curve has no voltage terminal pair".into(),
-                                )
-                            })?;
-                    let voltage = sample_node_waveform(
-                        &node_waveforms,
-                        ground,
-                        &element.nodes[positive],
-                        idx,
-                    )? - sample_node_waveform(
-                        &node_waveforms,
-                        ground,
-                        &element.nodes[negative],
-                        idx,
-                    )?;
-                    curve_voltages.insert((element.name.clone(), limit.parameter), voltage.abs());
-                }
-            }
-            if definition
-                .limits
-                .iter()
-                .any(|limit| limit.power_derating.is_some())
-            {
-                let temperature = observations
-                    .get(&(
-                        *element_index,
-                        SoAParameter::Temp,
-                        SoaVoltageBasis::ExternalTerminals,
-                    ))
-                    .and_then(|trace| trace.get(idx + first))
-                    .copied()
-                    .ok_or_else(|| {
-                        ServiceRunError::Failure(format!(
-                            "SOA derating for '{}' is missing an accepted temperature",
-                            element.name
-                        ))
+
+            manager
+                .check_point_with_curve_voltages(time, &values, &curve_voltages)
+                .map_err(ServiceRunError::Failure)?;
+            violation_count.push(manager.violations().len() as Value);
+        }
+
+        if finalize_soa_durations(&mut manager, &window, abort)
+            .map_err(|error| ServiceRunError::from_core("SOA duration qualification", error))?
+        {
+            violation_count.fill(0.0);
+            for (index, event) in manager.violations().iter().enumerate() {
+                poll_periodically(abort, index)?;
+                let sample = window
+                    .binary_search_by(|value| value.total_cmp(&event.time))
+                    .map_err(|_| {
+                        ServiceRunError::Failure("SOA event has no exact sampled time".into())
                     })?;
-                device_values.insert(SoAParameter::Temp, temperature);
+                violation_count[sample] += 1.0;
             }
-            values.insert(element.name.clone(), device_values);
+            for index in 1..violation_count.len() {
+                poll_periodically(abort, index)?;
+                violation_count[index] += violation_count[index - 1];
+            }
         }
-
-        manager
-            .check_point_with_curve_voltages(time, &values, &curve_voltages)
-            .map_err(ServiceRunError::Failure)?;
-        violation_count.push(manager.violations().len() as Value);
-    }
-
-    if finalize_soa_durations(&mut manager, &transient.time, abort)
-        .map_err(|error| ServiceRunError::from_core("SOA duration qualification", error))?
-    {
-        violation_count.fill(0.0);
-        for (index, event) in manager.violations().iter().enumerate() {
-            poll_periodically(abort, index)?;
-            let sample = transient
-                .time
-                .binary_search_by(|value| value.total_cmp(&event.time))
-                .map_err(|_| {
-                    ServiceRunError::Failure("SOA event has no exact sampled time".into())
-                })?;
-            violation_count[sample] += 1.0;
+        let mut violations = Vec::with_capacity(manager.violations().len());
+        for (violation_index, violation) in manager.violations().iter().enumerate() {
+            poll_periodically(abort, violation_index)?;
+            violations.push(violation.clone());
         }
-        for index in 1..violation_count.len() {
-            poll_periodically(abort, index)?;
-            violation_count[index] += violation_count[index - 1];
-        }
-    }
-    let mut violations = Vec::with_capacity(manager.violations().len());
-    for (violation_index, violation) in manager.violations().iter().enumerate() {
-        poll_periodically(abort, violation_index)?;
-        violations.push(violation.clone());
-    }
-    let mut evaluations = manager.evaluations().cloned().collect::<Vec<_>>();
-    evaluations.sort_by(|left, right| {
-        left.device_id
-            .cmp(&right.device_id)
-            .then_with(|| left.parameter.cmp(&right.parameter))
-    });
-    if evaluations.len() != registered_rules {
-        return Err(ServiceRunError::Failure(format!(
-            "SOA evaluated {} rules after registering {registered_rules}",
-            evaluations.len()
-        )));
-    }
-    let sample_count = transient.time.len();
-    let mut stress_history = Vec::with_capacity(evaluations.len());
-    for (evaluation_index, evaluation) in evaluations.iter().enumerate() {
-        poll_periodically(abort, evaluation_index)?;
-        let values = manager
-            .stress_history(&evaluation.device_id, evaluation.parameter)
-            .ok_or_else(|| {
-                ServiceRunError::Failure(format!(
-                    "SOA is missing stress history for '{}:{:?}'",
-                    evaluation.device_id, evaluation.parameter
-                ))
-            })?;
-        if values.len() != sample_count {
+        let mut evaluations = manager.evaluations().cloned().collect::<Vec<_>>();
+        evaluations.sort_by(|left, right| {
+            left.device_id
+                .cmp(&right.device_id)
+                .then_with(|| left.parameter.cmp(&right.parameter))
+        });
+        if evaluations.len() != registered_rules {
             return Err(ServiceRunError::Failure(format!(
-                "SOA stress history for '{}:{:?}' has {} samples; expected {sample_count}",
-                evaluation.device_id,
-                evaluation.parameter,
-                values.len()
+                "SOA evaluated {} rules after registering {registered_rules}",
+                evaluations.len()
             )));
         }
-        let derating = manager
-            .derating_history(&evaluation.device_id, evaluation.parameter)
-            .cloned();
-        if derating.as_ref().is_some_and(|history| {
-            history.limits_w.len() != sample_count
-                || history.temperatures_kelvin.len() != sample_count
-        }) {
-            return Err(ServiceRunError::Failure(
-                "SOA derating history has incomplete sample coverage".into(),
-            ));
+        let sample_count = window.len();
+        let mut stress_history = Vec::with_capacity(evaluations.len());
+        for (evaluation_index, evaluation) in evaluations.iter().enumerate() {
+            poll_periodically(abort, evaluation_index)?;
+            let values = manager
+                .stress_history(&evaluation.device_id, evaluation.parameter)
+                .ok_or_else(|| {
+                    ServiceRunError::Failure(format!(
+                        "SOA is missing stress history for '{}:{:?}'",
+                        evaluation.device_id, evaluation.parameter
+                    ))
+                })?;
+            if values.len() != sample_count {
+                return Err(ServiceRunError::Failure(format!(
+                    "SOA stress history for '{}:{:?}' has {} samples; expected {sample_count}",
+                    evaluation.device_id,
+                    evaluation.parameter,
+                    values.len()
+                )));
+            }
+            let derating = manager
+                .derating_history(&evaluation.device_id, evaluation.parameter)
+                .cloned();
+            if derating.as_ref().is_some_and(|history| {
+                history.limits_w.len() != sample_count
+                    || history.temperatures_kelvin.len() != sample_count
+            }) {
+                return Err(ServiceRunError::Failure(
+                    "SOA derating history has incomplete sample coverage".into(),
+                ));
+            }
+            stress_history.push(SoaStressTrace {
+                envelope: manager
+                    .envelope_history(&evaluation.device_id, evaluation.parameter)
+                    .cloned(),
+                derating,
+                device_id: evaluation.device_id.clone(),
+                parameter: evaluation.parameter,
+                values: values.to_vec(),
+                unit: evaluation.unit.clone(),
+            });
         }
-        stress_history.push(SoaStressTrace {
-            envelope: manager
-                .envelope_history(&evaluation.device_id, evaluation.parameter)
-                .cloned(),
-            derating,
-            device_id: evaluation.device_id.clone(),
-            parameter: evaluation.parameter,
-            values: values.to_vec(),
-            unit: evaluation.unit.clone(),
-        });
+        ensure_not_aborted(abort)?;
+        let reporting = reporting::projection(
+            &window,
+            reporting_options,
+            config.observation.start_time,
+            limits,
+            history_budget,
+            abort,
+        )?;
+        Ok(SoaData {
+            reporting,
+            convergence: None,
+            time: window,
+            violation_count,
+            violations,
+            evaluations,
+            stress_history,
+        })
     }
-    ensure_not_aborted(abort)?;
-    let reporting = reporting::projection(
-        &transient.time,
-        &reporting_options,
-        config.observation.start_time,
-        engine.config().resource_limits,
-        history_budget,
-        abort,
-    )?;
-    Ok(SoaData {
-        reporting,
-        convergence: transient.convergence,
-        time: transient.time,
-        violation_count,
-        violations,
-        evaluations,
-        stress_history,
-    })
 }
 
-fn build_transient_node_lookup(
-    voltages: &[(String, Vec<Value>)],
+fn build_transient_node_lookup<'a>(
+    voltages: impl ExactSizeIterator<Item = (&'a str, &'a [Value])>,
     expected_samples: usize,
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<HashMap<String, Vec<Value>>> {
     let mut map = HashMap::with_capacity(voltages.len() + 2);
-    for (trace_index, (name, values)) in voltages.iter().enumerate() {
+    for (trace_index, (name, values)) in voltages.enumerate() {
         poll_periodically(abort, trace_index)?;
         if values.len() != expected_samples {
             return Err(ServiceRunError::Failure(format!(
@@ -924,11 +1116,19 @@ mod tests {
         assert!((gate(true) - 2.5).abs() < 1e-6);
     }
 
+    fn traces(
+        voltages: &[(String, Vec<Value>)],
+    ) -> impl ExactSizeIterator<Item = (&str, &[Value])> {
+        voltages
+            .iter()
+            .map(|(name, values)| (name.as_str(), values.as_slice()))
+    }
+
     #[test]
     fn soa_honors_abort_inside_waveform_sample_conversion() {
         let voltages = vec![("V(out)".to_string(), vec![1.0; 512])];
         let abort = AbortOnPoll::new(3);
-        let result = build_transient_node_lookup(&voltages, 512, &abort);
+        let result = build_transient_node_lookup(traces(&voltages), 512, &abort);
 
         assert!(matches!(result, Err(ServiceRunError::Aborted)));
         assert!(abort.polls.load(Ordering::Relaxed) >= 3);
@@ -939,7 +1139,7 @@ mod tests {
         let abort = NoAbort;
         let short = vec![("V(out)".to_owned(), vec![0.0])];
         assert!(
-            build_transient_node_lookup(&short, 2, &abort)
+            build_transient_node_lookup(traces(&short), 2, &abort)
                 .expect_err("short trace must fail closed")
                 .to_string()
                 .contains("expected 2")
@@ -972,7 +1172,7 @@ mod tests {
             ("V(GND!)".to_owned(), vec![0.5, 0.75]),
             ("V(GND)".to_owned(), vec![0.25, 0.125]),
         ];
-        let traces = build_transient_node_lookup(&voltages, 2, &NoAbort).unwrap();
+        let traces = build_transient_node_lookup(traces(&voltages), 2, &NoAbort).unwrap();
         let sample = |ground, node| sample_node_waveform(&traces, ground, node, 1).unwrap();
 
         assert_eq!(sample(GroundPolicy::NgspiceGnd, "gnd!"), 0.75);

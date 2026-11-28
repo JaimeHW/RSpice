@@ -109,6 +109,7 @@ pub fn analysis_spec_execution_options(
             pstb: None,
             member: None,
             resume_at: None,
+            soa_checks: None,
         }),
     }
 }

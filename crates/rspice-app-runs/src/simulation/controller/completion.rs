@@ -1198,6 +1198,7 @@ mod tests {
                 }),
                 message: Some("giving up".into()),
             }),
+            soa: Vec::new(),
         };
         let (state, run_sequence) = complete_with_checks(checks);
 
@@ -1299,6 +1300,7 @@ mod tests {
                 source: None,
                 message: None,
             }),
+            soa: Vec::new(),
         };
         let (state, run_sequence) = complete_with_checks(checks);
         let rows = check_rows(&state, run_sequence);

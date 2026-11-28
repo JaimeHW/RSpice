@@ -1,6 +1,48 @@
 //! Canonical safety quantities retained from the engine report.
 
-use rspice_results::soa_evidence::SoaParameterEvidence;
+use rspice_results::soa_evidence::{
+    SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
+};
+
+/// Each rule's verdict as a retained result keeps it, by device then
+/// parameter.
+pub(crate) fn soa_evaluation_evidence(
+    evaluations: Vec<rspice_results::safety::SoAEvaluation>,
+) -> Vec<SoaEvaluationEvidence> {
+    let mut evidence = evaluations
+        .into_iter()
+        .map(|evaluation| SoaEvaluationEvidence {
+            duration: evaluation.duration,
+            thresholds: evaluation.thresholds,
+            envelope: evaluation.envelope,
+            derating: evaluation.derating,
+            device_id: evaluation.device_id,
+            parameter: retain_soa_parameter(evaluation.parameter),
+            limit_value: evaluation.limit_value,
+            worst_actual_value: evaluation.worst_actual_value,
+            worst_time_s: evaluation.worst_time,
+            sample_count: evaluation.sample_count,
+            unit: evaluation.unit,
+            description: evaluation.description,
+            verdict: match evaluation.verdict {
+                rspice_results::safety::SoARuleVerdict::Pass => SoaRuleVerdictEvidence::Pass,
+                rspice_results::safety::SoARuleVerdict::Warning => SoaRuleVerdictEvidence::Warning,
+                rspice_results::safety::SoARuleVerdict::Violation => {
+                    SoaRuleVerdictEvidence::Violation
+                }
+                rspice_results::safety::SoARuleVerdict::Critical => {
+                    SoaRuleVerdictEvidence::Critical
+                }
+            },
+        })
+        .collect::<Vec<_>>();
+    evidence.sort_by(|left, right| {
+        left.device_id
+            .cmp(&right.device_id)
+            .then_with(|| left.parameter.cmp(&right.parameter))
+    });
+    evidence
+}
 
 pub(super) fn retain_soa_parameter(
     parameter: rspice_results::safety::SoAParameter,

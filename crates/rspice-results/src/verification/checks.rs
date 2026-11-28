@@ -167,13 +167,17 @@ impl Checks {
                     check,
                 });
             };
-            if let Some(AnalysisResultPayload::Soa { evaluations, .. }) = &analysis.result_payload {
-                for evaluation in evaluations {
-                    push(
-                        soa_status(evaluation.verdict),
-                        Check::Soa(soa_check(evaluation)),
-                    );
-                }
+            // An SOA analysis's rules, or the plan's SOA limits as the
+            // transient that carried them judged them.
+            let soa = match &analysis.result_payload {
+                Some(AnalysisResultPayload::Soa { evaluations, .. }) => evaluations.as_slice(),
+                _ => &[],
+            };
+            for evaluation in soa.iter().chain(&analysis.checks.soa) {
+                push(
+                    soa_status(evaluation.verdict),
+                    Check::Soa(soa_check(evaluation)),
+                );
             }
             for report in &analysis.checks.assertions {
                 for (status, check) in assertion_rows(report) {

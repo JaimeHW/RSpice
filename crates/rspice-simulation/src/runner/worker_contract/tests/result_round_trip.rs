@@ -314,6 +314,21 @@ fn checks_cross_the_worker_field_for_field() {
             }),
             message: Some("giving up".to_owned()),
         }),
+        soa: vec![rspice_results::soa_evidence::SoaEvaluationEvidence {
+            envelope: None,
+            duration: None,
+            thresholds: Default::default(),
+            derating: None,
+            device_id: "M1".to_owned(),
+            parameter: rspice_results::soa_evidence::SoaParameterEvidence::GateSourceVoltage,
+            limit_value: 1.0,
+            worst_actual_value: 1.8,
+            worst_time_s: 2e-9,
+            sample_count: 101,
+            unit: "V".to_owned(),
+            description: "Vgs".to_owned(),
+            verdict: rspice_results::soa_evidence::SoaRuleVerdictEvidence::Violation,
+        }],
     };
 
     let expected = checks(AssertAnalysis::Op, HdlPoint::OperatingPoint);

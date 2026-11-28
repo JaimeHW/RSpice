@@ -666,14 +666,15 @@ pub(crate) fn prepared_request(
         environment,
         execution_limits,
     } = dispatch.into_runner_parts();
-    // A configuration-only request has no checkpoint policy and no
-    // member. Preserve the sealed options even when this transient also
-    // has a basic config.
+    // A configuration-only request has no checkpoint policy, no member
+    // and no SOA limits. Preserve the sealed options even when this
+    // transient also has a basic config.
     let request = match task.config {
         Some(config)
             if task.spec_options.tran_checkpoint.is_none()
                 && task.spec_options.member.is_none()
-                && task.spec_options.resume_at.is_none() =>
+                && task.spec_options.resume_at.is_none()
+                && task.spec_options.soa_checks.is_none() =>
         {
             SimulationRequest::Config(Box::new(config))
         }
@@ -1228,7 +1229,12 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
         .with_resource_limits(limits)
         .with_hdl_run(hdl_run_files, input.hdl_deck_directory.clone())
         .with_run_log()
-        .with_measurement_references(input.measurement_references.clone());
+        .with_measurement_references(input.measurement_references.clone())
+        // A transient carrying the plan's SOA limits judges them on its solve.
+        .with_soa_checks(match &request {
+            SimulationRequest::Spec { options, .. } => options.soa_checks.as_deref(),
+            SimulationRequest::Config(_) => None,
+        });
 
     // The run reads its deck until the engine names the stage it has reached: flattening,
     // preparing its devices, an operating point, then the analysis, whose status it keeps here.

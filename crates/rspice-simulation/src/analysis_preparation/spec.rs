@@ -504,27 +504,29 @@ fn reject_optimization_of_untunable_design_variables(
     ))
 }
 
-/// The SOA check of `limits` evaluated over the window of one transient.
+/// The SOA analysis of `limits` over the window of one transient.
 pub fn build_soa_spec(
     limits: &rspice_simulation_contract::soa_draft::SoaDialogState,
     timing: &rspice_simulation_contract::soa_draft::SoaTiming,
 ) -> Result<AnalysisSpec, String> {
-    soa_check(limits, timing).map(|(spec, _)| spec)
+    soa_checks(limits, timing).map(soa_spec)
 }
 
-/// The SOA check of `limits` over one transient's window, with the card that
-/// states it.
-pub fn soa_check(
+/// The SOA limits of `limits` as one transient checks them, over its window.
+pub fn soa_checks(
     limits: &rspice_simulation_contract::soa_draft::SoaDialogState,
     timing: &rspice_simulation_contract::soa_draft::SoaTiming,
-) -> Result<(AnalysisSpec, String), String> {
+) -> Result<rspice_simulation_contract::soa_draft::SoaConfig, String> {
     let mut soa_state = limits.clone();
     soa_state.ensure_initialized();
-    let cfg = soa_state
+    soa_state
         .to_config(timing)
-        .map_err(|e| format!("invalid SOA limits: {}", e))?;
-    let card = cfg.to_spice();
-    let spec = AnalysisSpec::Soa {
+        .map_err(|e| format!("invalid SOA limits: {}", e))
+}
+
+/// The SOA analysis that checks `cfg`.
+pub fn soa_spec(cfg: rspice_simulation_contract::soa_draft::SoaConfig) -> AnalysisSpec {
+    AnalysisSpec::Soa {
         import_model_voltage_ratings: cfg.import_model_voltage_ratings,
         observation: cfg.observation,
         rules: cfg.rules,
@@ -538,8 +540,7 @@ pub fn soa_check(
         max_vbe: cfg.max_vbe,
         check_vce_max: cfg.check_vce_max,
         max_vce: cfg.max_vce,
-    };
-    Ok((spec, card))
+    }
 }
 
 pub fn build_tf_spec(

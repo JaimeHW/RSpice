@@ -215,20 +215,17 @@ fn an_soa_limit_line_selects_its_check_in_verify() {
     );
 }
 
-/// An SOA limit a transient exceeds is a failed check in Verify: the plan's
-/// limits ride on its transient, and the check's verdict is a row of the
-/// Checks view.
-#[test]
-fn an_soa_limit_a_transient_exceeds_is_a_failed_check_in_verify() {
+/// The divider's 1.8 V supply drives the gate of a transistor the plan's SOA
+/// limits allow 1 V, under one transient per window, run once.
+fn gate_limited_transients(
+    windows: &[(&str, &str)],
+) -> rspice_app_runs::simulation::controller::test_host::RunTestHost {
     use rspice_app_runs::simulation::controller::test_execution::{pvt, run_generated_batches};
     use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
     use rspice_app_state::state::{ComponentType, DesignNote, DesignNoteKind, Point};
-    use rspice_results::verification::{Check, CheckStatus};
     use rspice_simulation_contract::drafts::TranSetup;
     use rspice_simulation_contract::soa_draft::SoaDialogState;
 
-    // The divider's 1.8 V supply drives a transistor's gate that the limits
-    // allow 1 V.
     let mut state = pvt::divider();
     let id = state
         .model
@@ -277,15 +274,17 @@ fn an_soa_limit_a_transient_exceeds_is_a_failed_check_in_verify() {
         .analysis_plan
         .as_mut()
         .expect("a plan");
-    let (transient, _) = plan.insert(AnalysisKind::Transient).expect("a transient");
-    plan.edit(transient, |draft| {
-        *draft = AnalysisDraft::Transient(TranSetup {
-            stop: "100n".into(),
-            step: "1n".into(),
-            ..Default::default()
-        });
-    })
-    .expect("its window");
+    for &(stop, step) in windows {
+        let (transient, _) = plan.insert(AnalysisKind::Transient).expect("a transient");
+        plan.edit(transient, |draft| {
+            *draft = AnalysisDraft::Transient(TranSetup {
+                stop: stop.into(),
+                step: step.into(),
+                ..Default::default()
+            });
+        })
+        .expect("its window");
+    }
     let mut limits = SoaDialogState::default();
     limits.ensure_initialized();
     limits.max_vgs = "1".into();
@@ -296,7 +295,18 @@ fn an_soa_limit_a_transient_exceeds_is_a_failed_check_in_verify() {
     model
         .simulation
         .refresh_verification(&model.sim_setup, &model.workspace.content);
-    let checks = model.simulation.verification_checks();
+    host
+}
+
+/// An SOA limit a transient exceeds is a failed check in Verify: the plan's
+/// limits ride on its transient, and the check's verdict is a row of the
+/// Checks view.
+#[test]
+fn an_soa_limit_a_transient_exceeds_is_a_failed_check_in_verify() {
+    use rspice_results::verification::{Check, CheckStatus};
+
+    let host = gate_limited_transients(&[("100n", "1n")]);
+    let checks = host.model.simulation.verification_checks();
     let gate = checks
         .rows
         .iter()
@@ -310,6 +320,45 @@ fn an_soa_limit_a_transient_exceeds_is_a_failed_check_in_verify() {
         unreachable!("the row found is an SOA check")
     };
     assert!(check.observed > 1.0, "{check:?}");
+}
+
+/// The SOA limits are judged on each transient's own solve: a plan with
+/// limits and two transients runs two transients, no third or fourth solve,
+/// and each transient's verdict is a failed Checks row of its own.
+#[test]
+fn soa_limits_on_two_transients_solve_each_once_and_judge_each() {
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_results::verification::{Check, CheckStatus};
+
+    let host = gate_limited_transients(&[("100n", "1n"), ("50n", "1n")]);
+    let run = host
+        .model
+        .simulation
+        .active_run()
+        .expect("the run is selected");
+    let kinds = run
+        .analyses
+        .iter()
+        .map(|analysis| analysis.analysis_type)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [AnalysisType::Transient, AnalysisType::Transient],
+        "two transients solve twice, and nothing else solves"
+    );
+    let checks = host.model.simulation.verification_checks();
+    let failed = |analysis: usize| {
+        checks.rows.iter().any(|row| {
+            row.analysis == analysis
+                && row.status == CheckStatus::Fail
+                && matches!(&row.check, Check::Soa(check)
+                    if check.device.eq_ignore_ascii_case("M1") && check.limit == 1.0)
+        })
+    };
+    assert!(
+        failed(0) && failed(1),
+        "each transient fails its own gate check: {checks:?}"
+    );
 }
 
 /// The console's Measurements tab spells a corner run's numbers as Verify

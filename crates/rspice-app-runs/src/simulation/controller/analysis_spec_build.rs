@@ -588,10 +588,12 @@ mod manifest_tests {
         );
     }
 
-    /// A plan with SOA limits checks each transient over that transient's
-    /// own window, in a task beside it; a plan without them checks nothing.
+    /// A plan with SOA limits checks each transient on its own task, over
+    /// that transient's own window: two transients are two tasks, each
+    /// carrying the limits, and no task of their own. A plan without limits
+    /// checks nothing.
     #[test]
-    fn an_soa_check_rides_on_each_transient_over_its_window() {
+    fn the_soa_limits_ride_on_each_transient_task_over_its_window() {
         use crate::simulation::controller::SimulationController;
         use crate::simulation::plan::AnalysisKind;
 
@@ -605,51 +607,57 @@ mod manifest_tests {
         {
             plan.set_enabled(id, false).unwrap();
         }
-        let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
-        plan.edit(transient, |draft| {
-            *draft = AnalysisDraft::Transient(rspice_simulation_contract::drafts::TranSetup {
-                stop: "2m".into(),
-                step: "2u".into(),
-                ..Default::default()
-            });
-        })
-        .unwrap();
-        let soa_tasks = |state: &RunTestHost| {
+        for (stop, step) in [("2m", "2u"), ("1m", "1u")] {
+            let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
+            plan.edit(transient, |draft| {
+                *draft = AnalysisDraft::Transient(rspice_simulation_contract::drafts::TranSetup {
+                    stop: stop.into(),
+                    step: step.into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+        }
+        let tasks = |state: &RunTestHost| {
             let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)
                 .unwrap_or_else(|errors| panic!("the plan compiles: {}", errors.join("; ")));
             SimulationController::build_queue_from_plan(&state.model, &plan)
                 .unwrap_or_else(|errors| panic!("the queue builds: {}", errors.join("; ")))
-                .into_iter()
-                .filter(|task| matches!(task.queued_analysis().spec, AnalysisSpec::Soa { .. }))
-                .collect::<Vec<_>>()
         };
+        let unchecked = tasks(&state);
+        assert_eq!(unchecked.len(), 2, "two transients are two tasks");
         assert!(
-            soa_tasks(&state).is_empty(),
+            unchecked
+                .iter()
+                .all(|task| task.queued_analysis().spec_options.soa_checks.is_none()),
             "a plan without limits checks nothing"
         );
 
         let mut limits = rspice_simulation_contract::soa_draft::SoaDialogState::default();
         limits.ensure_initialized();
         state.model.sim_setup.soa_checks = Some(limits);
-        let tasks = soa_tasks(&state);
-        let [check] = tasks.as_slice() else {
-            panic!("the one transient earns one check: {}", tasks.len());
-        };
-        assert!(matches!(
-            &check.queued_analysis().spec,
-            AnalysisSpec::Soa {
-                stop_time,
-                step_time,
-                ..
-            } if *stop_time == 2e-3 && *step_time == 2e-6
-        ));
-        assert!(
-            check
-                .queued_analysis()
-                .analysis_line
-                .starts_with(".soa stop=0.002 step=0.000002 "),
-            "{}",
-            check.queued_analysis().analysis_line
+        let checked = tasks(&state);
+        let windows = checked
+            .iter()
+            .map(|task| {
+                assert!(
+                    matches!(task.queued_analysis().spec, AnalysisSpec::Transient { .. }),
+                    "every task is a transient: {:?}",
+                    task.queued_analysis().spec
+                );
+                let checks = task
+                    .queued_analysis()
+                    .spec_options
+                    .soa_checks
+                    .as_deref()
+                    .expect("each transient carries the limits");
+                (checks.stop_time, checks.step_time)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            windows,
+            [(2e-3, 2e-6), (1e-3, 1e-6)],
+            "the limits are checked over each transient's own window, on its own task"
         );
     }
 
