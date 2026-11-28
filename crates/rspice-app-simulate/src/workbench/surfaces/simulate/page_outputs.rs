@@ -1013,7 +1013,7 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                         }),
                         None,
                     );
-                    if output.complex_policy.is_legacy() {
+                    if output.complex_policy.reads_magnitudes() {
                         card_note(
                             ui,
                             "This expression uses the magnitudes of complex source signals. Select rectangular arithmetic to include phase in future evaluations. Existing retained results stay unchanged.",

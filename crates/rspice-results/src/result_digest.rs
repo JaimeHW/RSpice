@@ -405,7 +405,7 @@ where
             writer.string(&receipt.name);
             writer.string(&receipt.source_expression);
             writer.u8(match receipt.complex_policy {
-                ComplexExpressionPolicy::LegacyMagnitude => 0,
+                ComplexExpressionPolicy::Magnitude => 0,
                 ComplexExpressionPolicy::Rectangular => 1,
             });
             writer.u8(receipt.output_kind.digest_tag());

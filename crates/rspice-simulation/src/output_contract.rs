@@ -495,9 +495,9 @@ fn output_contract_digest(
     } else {
         bytes.push(0);
     }
-    // Historical contracts retain their exact digest. The new domain binds
-    // rectangular evaluation without reinterpreting an old receipt.
-    let domain = if output.complex_policy.is_legacy() {
+    // A magnitude contract keeps the first domain, and so its digest; the
+    // second binds rectangular evaluation, so no receipt is reinterpreted.
+    let domain = if output.complex_policy.reads_magnitudes() {
         "rspice.prepared-saved-output/v1"
     } else {
         "rspice.prepared-saved-output/rectangular-v2"

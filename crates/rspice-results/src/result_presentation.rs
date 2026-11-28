@@ -741,7 +741,7 @@ pub struct ExprTrace {
     pub text: String,
     #[serde(
         default,
-        skip_serializing_if = "crate::saved_output::ComplexExpressionPolicy::is_legacy"
+        skip_serializing_if = "crate::saved_output::ComplexExpressionPolicy::reads_magnitudes"
     )]
     pub complex_policy: crate::saved_output::ComplexExpressionPolicy,
     /// Legend-chip visibility.

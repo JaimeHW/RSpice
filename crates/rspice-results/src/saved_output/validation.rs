@@ -51,7 +51,7 @@ where
         let mut raw_dc_axis: Option<crate::dc_sweep::DcAxis<'_>> = None;
         for receipt in self.saved_output_receipts {
             if receipt.output_kind != SavedOutputKind::DerivedExpression
-                && !receipt.complex_policy.is_legacy()
+                && !receipt.complex_policy.reads_magnitudes()
             {
                 return Err(
                     "complex expression policy applies only to derived-output receipts".to_owned(),
