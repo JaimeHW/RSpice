@@ -72,17 +72,20 @@ pub fn project_with_execution_context() -> ProjectSnapshot {
     setup
         .set_reference_pvt(crate::product::ProcessCorner::FF, -40.0)
         .expect("fixture PVT is valid");
-    let mut tran = rspice_simulation_contract::drafts::TranSetup::default();
-    tran.stop = "25u".to_owned();
-    tran.step = "2n".to_owned();
-    tran.start = "1u".to_owned();
-    tran.max_step = "100n".to_owned();
-    tran.uic = true;
-    let mut ac = rspice_simulation_contract::drafts::AcSetup::default();
-    ac.fstart = "10".to_owned();
-    ac.fstop = "8G".to_owned();
-    ac.points = "77".to_owned();
-    ac.sweep = 1;
+    let tran = rspice_simulation_contract::drafts::TranSetup {
+        stop: "25u".to_owned(),
+        step: "2n".to_owned(),
+        start: "1u".to_owned(),
+        max_step: "100n".to_owned(),
+        uic: true,
+        ..Default::default()
+    };
+    let ac = rspice_simulation_contract::drafts::AcSetup {
+        fstart: "10".to_owned(),
+        fstop: "8G".to_owned(),
+        points: "77".to_owned(),
+        sweep: 1,
+    };
     let noise = rspice_simulation_contract::drafts::NoiseDraft {
         output: "vout".to_owned(),
         reference: "vref".to_owned(),
