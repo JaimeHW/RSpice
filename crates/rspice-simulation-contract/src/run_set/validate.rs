@@ -222,6 +222,13 @@ pub fn validate_with_task_count(
                 format!("{}: {reason}", dimension.name),
             ));
         }
+        if let Some(reason) = dimension.written().repeat(dimension.kind()) {
+            errors.push(RunSetError::about(
+                "RUNSET-VALUE-REPEAT",
+                &dimension.id,
+                format!("{}: {reason}", dimension.name),
+            ));
+        }
         if dimension.values.is_empty() {
             errors.push(RunSetError::about(
                 "RUNSET-EMPTY-DIMENSION",

@@ -453,6 +453,46 @@ fn a_range_as_long_as_the_machine_holds_validates_at_once() {
     );
 }
 
+/// A value written twice on one axis would run its points twice; the run
+/// set's check names it, however the second was spelled, and a range that
+/// counts its points between two ends of one value repeats that value.
+#[test]
+fn a_value_written_twice_on_an_axis_is_named() {
+    let validated = |text: &str| {
+        let mut dimension =
+            RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &[]);
+        dimension.name = "Load".to_owned();
+        dimension.target = AxisTarget::Variable {
+            name: Some("RLOAD".to_owned()),
+        };
+        dimension.set_values(text).expect("each value reads");
+        dimension.enabled = true;
+        let mut state = RunSetState::default();
+        state.dimensions.push(dimension);
+        validate(&state, 1)
+            .errors
+            .into_iter()
+            .filter(|error| error.id == "RUNSET-VALUE-REPEAT")
+            .map(|error| error.message)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        validated("1k\n2k\n1k"),
+        ["Load: 1k is written twice; write each value once."]
+    );
+    assert_eq!(
+        validated("1k\n2k\n1000"),
+        ["Load: 1k and 1000 are the same value; write each value once."]
+    );
+    assert_eq!(
+        validated("1k:1k:n=3"),
+        ["Load: 1k:1k:n=3 makes 3 points of one value; write the value once, or widen the range."]
+    );
+    assert!(validated("1k\n2k\n3k").is_empty());
+    assert!(validated("1k:3k:1k").is_empty());
+}
+
 #[test]
 fn a_refused_command_changes_nothing_and_still_leaves_a_receipt() {
     let mut state = RunSetState::pvt_fixture();
