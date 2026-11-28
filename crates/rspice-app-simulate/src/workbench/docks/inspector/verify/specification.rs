@@ -532,6 +532,11 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
             let _ = property_row_wrapped(ui, "Verdict", words);
         }
     }
+    // A point with no value fails the limit; the reason it has none is what
+    // the reader needs to act on.
+    if let Some(why) = &row.failure {
+        let _ = property_row_wrapped(ui, "Why", why);
+    }
 }
 
 /// How many of the run's points judged the row: all of them, or how many of

@@ -270,7 +270,11 @@ pub(super) fn value_cell(cell: &SheetCell, unit: &str) -> Cell {
             value.map_or_else(|| "Error".to_owned(), |value| format_value(value, unit)),
             Problem::Failure,
         )
-        .hint("The measurement failed at this point.")
+        .hint(
+            cell.failure
+                .as_deref()
+                .unwrap_or("The measurement failed at this point."),
+        )
         .sort_by(SortKey::Missing),
         (CellStatus::Excluded, _) => {
             let mut cell = Cell::absent().hint("Outside this specification's scope.");

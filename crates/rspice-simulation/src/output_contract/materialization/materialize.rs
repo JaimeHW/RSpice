@@ -239,18 +239,22 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
                 reason: reason.clone(),
             }
         } else if !contract.save() {
-            // An expression that reads one number is evaluated now even when
-            // the output waits to be asked for, so Verify can judge it after
-            // every task; samples wait.
-            let value = (contract.kind() == SavedOutputKind::DerivedExpression)
-                .then(|| resolve_output(contract, analysis, &source, family.as_ref(), bound))
-                .and_then(|output| match output.ok()? {
-                    ResolvedOutput::Value(value) => Some(value),
-                    ResolvedOutput::Single(_) | ResolvedOutput::DcFamily(_) => None,
-                });
-            value.map_or(SavedOutputMaterializationStatus::Deferred, |value| {
-                SavedOutputMaterializationStatus::Evaluated { value }
-            })
+            // An expression is evaluated now even when the output waits to be
+            // asked for: one that reads one number keeps it, so Verify can
+            // judge it after every task, and one that gives nothing says why,
+            // since asking later cannot do better on the same data. Samples
+            // wait.
+            let evaluated = (contract.kind() == SavedOutputKind::DerivedExpression)
+                .then(|| resolve_output(contract, analysis, &source, family.as_ref(), bound));
+            match evaluated {
+                Some(Ok(ResolvedOutput::Value(value))) => {
+                    SavedOutputMaterializationStatus::Evaluated { value }
+                }
+                Some(Err(reason)) => SavedOutputMaterializationStatus::Unavailable { reason },
+                Some(Ok(ResolvedOutput::Single(_) | ResolvedOutput::DcFamily(_))) | None => {
+                    SavedOutputMaterializationStatus::Deferred
+                }
+            }
         } else {
             match prepare_output(
                 contract,

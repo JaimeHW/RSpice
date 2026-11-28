@@ -48,6 +48,8 @@ pub struct ScalarEvidenceCandidate {
     pub unit: Option<rspice_core::analysis::MeasurementUnit>,
     pub value: Option<f64>,
     pub passed: bool,
+    /// Why it holds no value, in its producer's words, when it holds none.
+    pub failure: Option<String>,
 }
 
 impl ScalarEvidenceCandidate {
@@ -449,6 +451,7 @@ impl AnalysisResultPayload {
             unit: None,
             value: Some(value),
             passed: true,
+            failure: None,
         })
     }
 

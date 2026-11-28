@@ -158,6 +158,9 @@ impl SpecificationVerdict {
 pub(crate) struct Candidate {
     pub(crate) value: Option<f64>,
     pub(crate) measurement_passed: bool,
+    /// Why a candidate that was not measured holds no value, when its
+    /// producer said.
+    pub(crate) failure: Option<String>,
     pub(crate) signed_margin: Option<f64>,
     source_instance_id: AnalysisInstanceId,
     pub(crate) is_monte_carlo: bool,
@@ -328,6 +331,7 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
             let make = move |value: Option<f64>,
                              unit: Option<&rspice_core::analysis::MeasurementUnit>,
                              measured: bool,
+                             failure: Option<String>,
                              member: Option<FamilyMemberId>| {
                 let value = if !spec.unit.trim().is_empty() {
                     value.and_then(|value| {
@@ -338,9 +342,11 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
                     value
                 };
                 let value = value.filter(|value| value.is_finite());
+                let measurement_passed = analysis.success && value.is_some() && measured;
                 Candidate {
                     value,
-                    measurement_passed: analysis.success && value.is_some() && measured,
+                    measurement_passed,
+                    failure: failure.filter(|_| !measurement_passed),
                     signed_margin: value.and_then(|value| specification.signed_margin(value)),
                     source_instance_id,
                     is_monte_carlo,
@@ -362,6 +368,7 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
                         evidence.value,
                         evidence.unit.as_ref(),
                         evidence.passed,
+                        evidence.failure,
                         None,
                     )
                 });
@@ -381,6 +388,7 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
                         evidence.value,
                         evidence.unit.as_ref(),
                         evidence.passed,
+                        None,
                         Some(member.member.clone()),
                     ))
                 });

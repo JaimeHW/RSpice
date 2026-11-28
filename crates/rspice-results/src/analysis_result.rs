@@ -452,6 +452,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                 unit: measurement.units.as_ref().map(|units| units.value.clone()),
                 value: measurement.value.filter(|value| value.is_finite()),
                 passed: measurement.passed && measurement.error.is_none(),
+                failure: measurement.error.clone(),
             })
             .collect::<Vec<_>>();
         if !measurements.is_empty() {
@@ -471,8 +472,8 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
 
     /// The value the run kept for the plan output `output` on this analysis,
     /// as specification evidence: one candidate for each time the output was
-    /// written here, without a value where its expression evaluated to no one
-    /// number.
+    /// written here, without a value, and with the reason, where its
+    /// expression evaluated to no one number.
     pub fn saved_output_evidence(
         &self,
         output: rspice_vocabulary::product::SavedOutputId,
@@ -486,6 +487,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                     .value()
                     .map(crate::saved_output::ScalarOutputValue::value),
                 passed: receipt.value().is_some(),
+                failure: no_value_reason(receipt),
             })
             .collect()
     }
@@ -678,6 +680,34 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             monte_carlo_checkpoint: self.monte_carlo_checkpoint.as_ref(),
             transient_checkpoint: self.transient_checkpoint.as_ref(),
             native_scalar_units: self.native_scalar_units.as_ref(),
+        }
+    }
+}
+
+/// Why an output kept no number on an analysis, in the words of the measure
+/// that gave none (`phaseMargin finds no frequency in the sweep at which the
+/// loop gain crosses 0 dB`), without the layers that carried them; `None`
+/// when it kept one.
+fn no_value_reason(receipt: &crate::saved_output::SavedOutputReceipt) -> Option<String> {
+    use crate::saved_output::SavedOutputMaterializationStatus;
+    match &receipt.status {
+        SavedOutputMaterializationStatus::Evaluated { .. } => None,
+        SavedOutputMaterializationStatus::Unavailable { reason } => {
+            let words = reason.trim();
+            let words = words
+                .strip_prefix("expression evaluation failed: ")
+                .unwrap_or(words);
+            Some(
+                words
+                    .strip_prefix("Math error: ")
+                    .unwrap_or(words)
+                    .to_owned(),
+            )
+        }
+        SavedOutputMaterializationStatus::Materialized { .. }
+        | SavedOutputMaterializationStatus::MaterializedDcFamily { .. }
+        | SavedOutputMaterializationStatus::Deferred => {
+            Some(format!("{} is a waveform, not one number", receipt.name))
         }
     }
 }

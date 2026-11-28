@@ -1311,7 +1311,11 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, open: bool) -> Cell {
         Col::Status => row.status.map_or_else(Cell::absent, |status| {
             let cell = Cell::text(status_word(status));
             let cell = match status {
-                RowStatus::Fail | RowStatus::Error => cell.judged(Verdict::Fail),
+                RowStatus::Error => match &row.failure {
+                    Some(why) => cell.judged(Verdict::Fail).hint(why.clone()),
+                    None => cell.judged(Verdict::Fail),
+                },
+                RowStatus::Fail => cell.judged(Verdict::Fail),
                 RowStatus::Near => cell.judged(Verdict::Near),
                 RowStatus::Waived => match &row.waiver {
                     Some(waiver) => cell.hint(format!("Waived under {}", waiver.reference)),

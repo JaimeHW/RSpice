@@ -752,6 +752,53 @@ fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
     );
 }
 
+/// A point whose output has no value fails the limit on it, and Verify says
+/// why. With a 50 Ω load the amplifier's loop gain is 0.5 at every
+/// frequency, so its phase margin is undefined there: that point fails, with
+/// the measure's own reason, while the 1 kΩ point's 95.74° holds.
+#[test]
+fn a_point_with_no_value_fails_its_limit_and_says_why() {
+    use rspice_results::verification::{CellStatus, RowStatus};
+
+    let mut engineer = Engineer::new_project("no crossing");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["50", "1000"]);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
+    limit_output(e, "pm", "85");
+
+    e.run();
+    assert_eq!(judged(e, "pm"), (Some(RowStatus::Error), 1));
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    let row = sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement == "pm")
+        .expect("the pm row");
+    let why = row.failure.as_deref().unwrap_or_default();
+    assert!(
+        why.contains("crosses 0 dB"),
+        "the row says why the point has no value: {why:?}"
+    );
+    let failed = row
+        .cells
+        .iter()
+        .filter(|cell| cell.status == CellStatus::Error)
+        .collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1, "only the 50 Ω point fails");
+    assert_eq!(
+        failed[0].failure.as_deref(),
+        Some(why),
+        "and its cell says so"
+    );
+}
+
 /// The status Verify gives the specification of `measurement`, and how many
 /// points judged it.
 fn judged(
