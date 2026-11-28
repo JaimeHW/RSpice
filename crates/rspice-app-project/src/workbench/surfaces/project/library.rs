@@ -353,6 +353,17 @@ fn library_browser(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> (Option<Libr
                 let view = columns::view_column(ui, read, &mut browser, find, view_width, height);
                 intent = library.or(cell).or(view);
             });
+            // Each column's right rule is drawn once every column is, over
+            // their heads and rows, so the wash of a selected row in the next
+            // column never hides where one column ends.
+            let t = Tokens::get(ui.ctx());
+            for right in [library_width, library_width + cell_width, width] {
+                ui.painter().vline(
+                    top.x + right,
+                    top.y..=top.y + browser_height,
+                    Stroke::new(1.0, t.color.border_strong),
+                );
+            }
             let rules = [library_width, library_width + cell_width];
             resize_columns(ui, &mut browser.split, top, rules, width, browser_height);
         });
@@ -877,7 +888,8 @@ fn first_found(manager: &LibraryManager, find: &columns::Find) -> Option<(String
 }
 
 /// A column: its head with the title and the row count, then whatever
-/// `body` draws under it, and the rule on its right.
+/// `body` draws under it. The browser draws the rule on its right after
+/// every column, so no column's fill covers it.
 fn column_frame<R>(
     ui: &mut Ui,
     title: &str,
@@ -924,11 +936,6 @@ fn column_frame<R>(
             );
             body(ui)
         });
-    ui.painter().vline(
-        shown.response.rect.right(),
-        shown.response.rect.y_range(),
-        Stroke::new(1.0, t.color.border_strong),
-    );
     shown.inner
 }
 

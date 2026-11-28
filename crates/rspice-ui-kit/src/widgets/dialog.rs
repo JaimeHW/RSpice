@@ -2329,6 +2329,44 @@ fn restore_dialog_focus(
 /// is inset by it; a flush body insets its own rows by it.
 pub const DIALOG_BODY_INSET: f32 = 12.0;
 
+/// The margin a dialog's band keeps above and below its controls: the
+/// footer's, so the dialog opens and closes on one measure.
+const DIALOG_BAND_PAD: f32 = WORKFLOW_FOOTER_VERTICAL_MARGIN as f32;
+/// A search field's width in a dialog's band.
+pub const DIALOG_SEARCH_WIDTH: f32 = 280.0;
+
+/// The band under a dialog's title row, opening a flush body: what the whole
+/// dialog is narrowed by or acts on, such as its search field or the two
+/// things it compares, or a line of words standing for a subtitle. One
+/// control tall with the footer's margin above and below and a rule under
+/// it, its controls laid left to right from [`DIALOG_BODY_INSET`] and centred
+/// on one line. Under the dialog's own title and close, every dialog's top
+/// reads the same. Returns what `controls` returned.
+pub fn dialog_band<R>(ui: &mut Ui, controls: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = Tokens::get(ui.ctx());
+    let rule = 1.0;
+    let height = t.metrics.ctl_h + 2.0 * DIALOG_BAND_PAD + rule;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - rule * 0.5,
+        Stroke::new(rule, t.color.border),
+    );
+    // Above the rule's own row, so the gaps over and under a control match.
+    let inner = Rect::from_min_max(
+        egui::pos2(rect.left() + DIALOG_BODY_INSET, rect.top()),
+        egui::pos2(rect.right() - DIALOG_BODY_INSET, rect.bottom() - rule),
+    );
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row.set_clip_rect(inner.intersect(ui.clip_rect()));
+    row.spacing_mut().item_spacing.x = crate::widgets::PAGE_BAR_GAP;
+    controls(&mut row)
+}
+
 /// A section's band across a flush dialog body or one pane of it: its title
 /// on the body's left edge, an optional count at its right. A dialog wears
 /// this one header style for every section it has.

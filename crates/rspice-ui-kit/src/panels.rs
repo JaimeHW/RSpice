@@ -18,8 +18,8 @@ pub use captioned::{
     PropertyRowCaption, property_row_captioned, property_row_flagged, property_row_input_captioned,
 };
 pub use section::{
-    code_inspector_section, section_header, section_header_action, section_header_explained,
-    section_header_words, subsection_header,
+    code_inspector_section, section_band_fill, section_header, section_header_action,
+    section_header_explained, section_header_words, subsection_header,
 };
 
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
@@ -159,6 +159,19 @@ pub enum WorkbenchIcon {
     RegularExpression,
     /// A calendar page: fill in today's date.
     Calendar,
+    /// An analysis of the circuit at rest, an operating point or a DC
+    /// sweep: the supply's bars.
+    AnalysisDc,
+    /// A small-signal analysis, AC, noise or stability: a source with a
+    /// small wave in it.
+    AnalysisSmallSignal,
+    /// An analysis in time, a transient: a clock face.
+    AnalysisTime,
+    /// A periodic analysis, a steady state and the small-signal analyses
+    /// run on it: two arcs chasing each other round, with angled heads that
+    /// read as a cycle at a row's icon size, where [`Self::Refresh`]'s flat
+    /// tails read as a minus.
+    AnalysisPeriodic,
 }
 
 /// The kit's status marks, under the name every workbench surface already
@@ -268,7 +281,7 @@ impl WorkbenchIcon {
                 (17.0, 11.0),
                 (21.0, 11.0),
             ]),
-            Self::Source => {
+            Self::Source | Self::AnalysisSmallSignal => {
                 painter.circle_stroke(p(12.0, 12.0), 8.5 * scale, stroke);
                 line(&[
                     (8.0, 12.0),
@@ -623,7 +636,7 @@ impl WorkbenchIcon {
                 closed(&[(8.0, 4.0), (16.0, 4.0), (16.0, 10.0), (8.0, 10.0)]);
                 closed(&[(8.0, 14.0), (16.0, 14.0), (16.0, 20.0), (8.0, 20.0)]);
             }
-            Self::History => {
+            Self::History | Self::AnalysisTime => {
                 painter.circle_stroke(p(12.0, 12.0), 8.0 * scale, stroke);
                 line(&[(12.0, 7.0), (12.0, 12.0), (16.0, 14.0)]);
             }
@@ -683,7 +696,7 @@ impl WorkbenchIcon {
                 line(&[(5.0, 11.0), (12.0, 4.0), (19.0, 11.0)]);
                 line(&[(12.0, 4.0), (12.0, 20.0)]);
             }
-            Self::Supply => {
+            Self::Supply | Self::AnalysisDc => {
                 line(&[(4.0, 8.0), (20.0, 8.0)]);
                 line(&[(6.5, 12.0), (17.5, 12.0)]);
                 line(&[(9.0, 16.0), (15.0, 16.0)]);
@@ -792,6 +805,23 @@ impl WorkbenchIcon {
                 line(&[(11.1, 6.25), (18.9, 10.75)]);
                 line(&[(11.1, 10.75), (18.9, 6.25)]);
                 painter.circle_filled(p(7.0, 17.5), 2.0 * scale, color);
+            }
+            Self::AnalysisPeriodic => {
+                for (start, heads) in [
+                    (-50.0_f32, [(5.1, 12.8), (4.3, 17.1), (8.6, 16.5)]),
+                    (130.0_f32, [(18.9, 11.2), (19.7, 6.9), (15.4, 7.5)]),
+                ] {
+                    painter.add(Shape::line(
+                        (0..=16)
+                            .map(|step| {
+                                let angle = (start + 205.0 * step as f32 / 16.0).to_radians();
+                                p(12.0 + 7.0 * angle.cos(), 12.0 + 7.0 * angle.sin())
+                            })
+                            .collect(),
+                        stroke,
+                    ));
+                    line(&heads);
+                }
             }
             Self::Calendar => {
                 closed(&[(4.0, 6.0), (20.0, 6.0), (20.0, 20.0), (4.0, 20.0)]);
@@ -1575,7 +1605,16 @@ impl RowColumns {
 /// A one-line row's slot, `property_row_height` tall.
 fn row_slot(ui: &mut Ui, label_width: Option<f32>, sense: Sense) -> (RowSlot, Response) {
     let height = property_row_height(ui);
-    RowColumns::of(ui, label_width).allocate(ui, height, sense)
+    let (slot, response) = RowColumns::of(ui, label_width).allocate(ui, height, sense);
+    body::after_row(ui, slot.rect.bottom());
+    (slot, response)
+}
+
+/// [`row_slot`] for a row that holds a field: the field keeps
+/// [`tokens::FORM_ROW_GAP`] clear of the field or the header band above it.
+fn field_slot(ui: &mut Ui, label_width: Option<f32>, sense: Sense) -> (RowSlot, Response) {
+    body::before_field_row(ui);
+    row_slot(ui, label_width, sense)
 }
 
 /// Publish a row's bounds and words for assistive technology: the row is
@@ -1595,8 +1634,8 @@ pub(crate) fn announce_row(ui: &Ui, response: &Response, label: &str, value: &st
 }
 
 /// How far a property field's text stands in from the field's left edge,
-/// typed or chosen.
-const FIELD_TEXT_INSET: i8 = 8;
+/// typed or chosen, as egui's margins count.
+const FIELD_TEXT_INSET: i8 = tokens::FIELD_TEXT_INSET as i8;
 
 /// The margin a single-line field takes so its text sits centred in `field`.
 fn field_margin(ui: &Ui, field: Rect, horizontal: i8) -> egui::Margin {
@@ -1940,7 +1979,7 @@ fn property_row_text_edit_in<'t>(
     stand_in: Option<StandIn>,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
-    let (slot, row) = row_slot(ui, label_width, Sense::hover());
+    let (slot, row) = field_slot(ui, label_width, Sense::hover());
     row_label(ui, slot.label, label);
     let value_rect = slot.field();
     let ink = if invalid { t.color.err } else { t.color.text };
@@ -2104,7 +2143,7 @@ fn input_action_row(
         disabled_reason: action_disabled_reason,
     } = action;
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
 
     // The action is a square as tall as the field beside it, ending on the
@@ -2310,7 +2349,7 @@ pub fn property_row_pair_input(
     action: Option<PropertyRowAction<'_>>,
 ) -> PropertyRowPair {
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
     let field = slot.field();
     let gap = 4.0;
@@ -2432,7 +2471,7 @@ pub fn property_row_pair_input(
 /// out in the field the row's value column gives it, so the row lines up
 /// with the typed and chosen rows around it.
 pub fn property_row_control<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-    let (slot, _) = row_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
     let field = slot.field();
     let inner = ui
@@ -2440,7 +2479,12 @@ pub fn property_row_control<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&m
             egui::UiBuilder::new()
                 .max_rect(field)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            control,
+            |ui| {
+                // A control is a field tall: a segmented group or a button
+                // in the row keeps the gap a field keeps to its neighbours.
+                ui.spacing_mut().interact_size.y = field.height();
+                control(ui)
+            },
         )
         .inner;
     slot.close(ui);
@@ -2649,7 +2693,7 @@ fn property_row_dropdown_in(
     menu: impl FnOnce(&mut Ui),
 ) {
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, row.label_width, Sense::hover());
+    let (slot, _) = field_slot(ui, row.label_width, Sense::hover());
     row_label(ui, slot.label, row.label);
     let value_rect = slot.field();
     ui.scope_builder(

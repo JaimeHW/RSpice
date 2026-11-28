@@ -34,6 +34,10 @@
 //! twist and an indent; Left and Right close, open and walk a tree.
 
 mod body;
+#[cfg(test)]
+mod check_tests;
+#[cfg(test)]
+mod continue_tests;
 mod geometry;
 mod head;
 #[cfg(test)]
@@ -137,6 +141,22 @@ impl LineHeights {
         }
     }
 
+    /// A standard table's: a head as tall as a form's section band, so a
+    /// head and a band that meet across a split read as one, over rows as
+    /// tall as a list row; under a coarse pointer both are the touch target.
+    pub fn standard(t: &Tokens) -> Self {
+        let row = Self::list(t).row;
+        Self {
+            head: if t.metrics.is_touch() {
+                row
+            } else {
+                crate::panels::PANEL_SECTION_H
+            },
+            row,
+            band: t.metrics.grid_row_h,
+        }
+    }
+
     /// A list's: no head, and each row as tall as a list row under the live
     /// metrics, which under a coarse pointer is the touch target.
     pub fn list(t: &Tokens) -> Self {
@@ -173,6 +193,9 @@ pub struct Column {
     align: Align,
     /// A head click sorts by this column.
     sortable: bool,
+    /// The column is a column of check boxes, and its head holds a box
+    /// showing this.
+    check: Option<crate::widgets::CheckState>,
 }
 
 impl Column {
@@ -184,6 +207,7 @@ impl Column {
             flex,
             align,
             sortable: true,
+            check: None,
         }
     }
 
@@ -225,6 +249,15 @@ impl Column {
         self.sortable = false;
         self
     }
+
+    /// The same column as a column of check boxes, whose head holds one
+    /// more box showing `state`, what its rows hold between them. A press
+    /// on that box, or Space on it, asks to tick every row when they are
+    /// not all ticked and to clear every row when they are.
+    pub fn checks(mut self, state: crate::widgets::CheckState) -> Self {
+        self.check = Some(state);
+        self
+    }
 }
 
 /// The least width a table of `columns` shows whole in: every column at its
@@ -246,6 +279,16 @@ pub fn least_width(columns: &[Column]) -> f32 {
 /// rows change, not on every frame.
 pub fn fitted_width<'c>(ui: &Ui, head: &str, cells: impl IntoIterator<Item = &'c Cell>) -> f32 {
     fitted_width_at(ui, head, cells, crate::tokens::FS_0)
+}
+
+/// The width a column of a table drawn with [`DataTable::standard_rows`]
+/// takes to show each of `cells` whole, at its rows' size.
+pub fn fitted_standard_width<'c>(
+    ui: &Ui,
+    head: &str,
+    cells: impl IntoIterator<Item = &'c Cell>,
+) -> f32 {
+    fitted_width_at(ui, head, cells, crate::tokens::FS_1)
 }
 
 /// The width a column of a table drawn as [`DataTable::plain_rows`] takes
@@ -337,6 +380,34 @@ enum Ink {
     Toned(Tone),
     /// A problem's mark in front of neutral words.
     Problem(Problem),
+    /// How the work the row names last ended, as a mark in front of its
+    /// words: a neutral tick, the failure's cross, or a faint dash.
+    Outcome(crate::widgets::Outcome),
+}
+
+/// One run of a cell's words, for [`Cell::runs`]: a value the reader reads,
+/// or the unit, range mark or separator around values, which stands back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextRun {
+    /// A value, in the primary text.
+    Value(String),
+    /// A unit, a range mark or a separator, in the muted text.
+    Muted(String),
+}
+
+impl TextRun {
+    fn text(&self) -> &str {
+        match self {
+            Self::Value(text) | Self::Muted(text) => text,
+        }
+    }
+}
+
+/// The mark a cell's words stand behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Problem(Problem),
+    Outcome(crate::widgets::Outcome),
 }
 
 /// One cell's words and how they are set.
@@ -355,6 +426,9 @@ pub struct Cell {
     icon: Option<Icon>,
     /// A mark at the cell's right end, after the words.
     trailing: Option<Icon>,
+    /// A workbench glyph before the words, after any icon: what kind of
+    /// thing the row names.
+    glyph: Option<crate::panels::WorkbenchIcon>,
     /// Faint words after the cell's own: what the row is besides its name.
     suffix: Option<String>,
     /// Words at the cell's right end: a state the row is in, behind a
@@ -365,6 +439,9 @@ pub struct Cell {
     says_hint: bool,
     /// How many levels of a tree the words step in.
     indent: u8,
+    /// The row hangs from the row above, joined to it by a line; true while
+    /// the next row hangs from the same row.
+    hang: Option<bool>,
     twist: Twist,
     /// A check box before the words, after any twist, ticked while true.
     check: Option<bool>,
@@ -375,6 +452,11 @@ pub struct Cell {
     wash: Option<egui::Color32>,
     /// The words are a reading whose unit's prefix takes a fixed slot.
     prefix_slot: bool,
+    /// The words as values and the words around them, painted apart; empty
+    /// for words painted whole.
+    runs: Vec<TextRun>,
+    /// The row names something switched off: its words are faint.
+    dimmed: bool,
 }
 
 /// Whether a cell's row opens and closes in a tree.
@@ -400,15 +482,19 @@ impl Cell {
             sort: None,
             icon: None,
             trailing: None,
+            glyph: None,
             suffix: None,
             state: None,
             says_hint: false,
             indent: 0,
+            hang: None,
             twist: Twist::None,
             check: None,
             unsaved: false,
             wash: None,
             prefix_slot: false,
+            runs: Vec::new(),
+            dimmed: false,
         }
     }
 
@@ -446,6 +532,26 @@ impl Cell {
         Self::with(text, false, Ink::Faint)
     }
 
+    /// Values and the words around them in sans, each value in the primary
+    /// text and its units, range marks and separators muted ("10 Hz – 10 GHz
+    /// · 20/dec"), so the eye finds the numbers. Built from the runs, never by
+    /// parsing words; the cell's text, which a sort, the filter and a copy
+    /// read, is the runs joined.
+    pub fn runs(runs: Vec<TextRun>) -> Self {
+        let text = runs.iter().map(TextRun::text).collect::<String>();
+        let mut cell = Self::with(text, false, Ink::Plain);
+        cell.runs = runs;
+        cell
+    }
+
+    /// The same words faint, values and the words around them alike: the row
+    /// names something switched off, such as an analysis a run leaves out.
+    /// A row is dimmed by dimming each of its cells.
+    pub fn dimmed(mut self) -> Self {
+        self.dimmed = true;
+        self
+    }
+
     /// A value the run does not hold: an em dash in the faint register.
     pub fn absent() -> Self {
         Self::with("\u{2014}", true, Ink::Faint)
@@ -475,6 +581,15 @@ impl Cell {
     pub fn marked(mut self, problem: Problem) -> Self {
         self.ink = Ink::Problem(problem);
         self.says_hint = true;
+        self
+    }
+
+    /// The same words behind `outcome`'s mark: how the work the row names
+    /// last ended, "6.2 s" behind a neutral tick, "failed" behind the
+    /// failure's cross, "not run" behind a faint dash. A pass is never
+    /// green, and the words of work not run are faint.
+    pub fn outcome(mut self, outcome: crate::widgets::Outcome) -> Self {
+        self.ink = Ink::Outcome(outcome);
         self
     }
 
@@ -527,6 +642,13 @@ impl Cell {
         self
     }
 
+    /// The same words behind a workbench glyph, such as an analysis
+    /// family's: what kind of thing the row names, where a lead icon stands.
+    pub fn glyph(mut self, glyph: crate::panels::WorkbenchIcon) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
     /// The same words stepped in `level` levels, as a tree's child is.
     pub fn indent(mut self, level: u8) -> Self {
         self.indent = level;
@@ -545,6 +667,17 @@ impl Cell {
     /// children whose words line up with its siblings that have them.
     pub fn leaf(mut self) -> Self {
         self.twist = Twist::Leaf;
+        self
+    }
+
+    /// The same words hung one level in under the row above, which the row
+    /// depends on, and joined to it by a thin line: down from under the row
+    /// above's lead, then in to this row's. `more` while the next row hangs
+    /// from the same row, so the line runs on past this one. The keys and the
+    /// selection treat the row as any other.
+    pub fn hung(mut self, more: bool) -> Self {
+        self.indent = self.indent.saturating_add(1);
+        self.hang = Some(more);
         self
     }
 
@@ -673,6 +806,12 @@ pub struct TableResponse {
     /// The row whose check box a click or Space asked to tick (true) or
     /// clear (false); the page changes what the row names.
     pub checked: Option<(usize, bool)>,
+    /// The column, in the page's order, of the box [`Self::checked`]
+    /// reports: a row may hold a box in several columns.
+    pub checked_column: Option<usize>,
+    /// The column, in the page's order, whose head box asked to tick (true)
+    /// or clear (false) every row; the page changes them all.
+    pub checked_all: Option<(usize, bool)>,
     /// Left (-1) or Right (1) while the table has the keyboard, when the key
     /// neither opens, closes nor moves within it: a page whose lists stand
     /// side by side, as a column browser's do, moves to the neighbouring one.
@@ -726,6 +865,10 @@ pub struct DataTable<'a> {
     /// its columns, its words at a fact row's size and its rows at their
     /// height.
     plain_rows: bool,
+    /// Drawn as a list a page reads on its own: standard rows under a head
+    /// in the section band's grey and height, its words a size up, and only
+    /// the head ruled between its columns.
+    standard: bool,
     /// The table takes the keyboard this frame.
     focus: bool,
     /// A row can be dragged out under a fine pointer.
@@ -738,6 +881,24 @@ pub struct DataTable<'a> {
     revision: Option<u64>,
     /// What follows the table draws a rule along its bottom edge.
     ends_on_rule: bool,
+    /// The table drawn above this one this frame, whose columns this one
+    /// continues.
+    continues: Option<&'a str>,
+}
+
+/// Where a table's columns stood the frame it last drew, for a table that
+/// continues it.
+#[derive(Debug, Clone)]
+struct Continued {
+    widths: Vec<f32>,
+    frozen: usize,
+    scrolls_x: bool,
+    offset: f32,
+}
+
+/// Where the table built as `DataTable::new(table, ..)` leaves its columns.
+fn continued_id(table: &str) -> egui::Id {
+    egui::Id::new(("rspice.table.columns", table))
 }
 
 /// A row dragged out of a table: the table, by the name it was built with,
@@ -1009,13 +1170,25 @@ impl<'a> DataTable<'a> {
             lead_gutter: 0.0,
             kind: Kind::Grid,
             plain_rows: false,
+            standard: false,
             focus: false,
             drags: false,
             drops: false,
             reveal: false,
             revision: None,
             ends_on_rule: false,
+            continues: None,
         }
+    }
+
+    /// The same table continued under `first`, a table drawn above it this
+    /// frame with the same columns: no head of its own, and its columns
+    /// stand where `first`'s stand, at the widths `first` gave them, the
+    /// reader's sizing included, and scrolled sideways with it. Two blocks
+    /// of rows read as one table: a corner table's axes, then its points.
+    pub fn continues(mut self, first: &'a str) -> Self {
+        self.continues = Some(first);
+        self
     }
 
     /// The table ends on a rule of what follows it, as a dialog's body ends
@@ -1121,6 +1294,17 @@ impl<'a> DataTable<'a> {
         self
     }
 
+    /// Draw a grid's rows at the standard row height ([`LineHeights::standard`])
+    /// under a head as tall as a form's section band and in its grey: a list a
+    /// page reads on its own, beside a form, rather than a dense results grid.
+    /// Its words are a size up, so size its columns with
+    /// [`fitted_standard_width`], and only its head is ruled between columns.
+    /// Dense grids keep their height: this is an option, not the default.
+    pub fn standard_rows(mut self) -> Self {
+        self.standard = true;
+        self
+    }
+
     /// Take the keyboard this frame, as a column browser's list does when
     /// the reader moves into it from its neighbour. Only a table with state
     /// holds the keyboard.
@@ -1199,11 +1383,20 @@ impl<'a> DataTable<'a> {
             head: head_h,
             row: row_h,
             band: band_h,
-        } = if self.kind == Kind::Grid {
+        } = if self.kind == Kind::Grid && self.standard {
+            LineHeights::standard(&t)
+        } else if self.kind == Kind::Grid {
             LineHeights::grid(&t)
         } else {
             self.bands = &[];
             LineHeights::list(&t)
+        };
+        // A table that continues another has no head of its own.
+        let head_h = if self.continues.is_some() {
+            self.bands = &[];
+            0.0
+        } else {
+            head_h
         };
         // Plain rows stand among a panel's fact rows, as tall as they are.
         let row_h = if self.plain_rows {
@@ -1413,11 +1606,27 @@ impl<'a> DataTable<'a> {
         } else {
             self.frozen
         };
-        let geometry = Columns::new(
-            column_widths(&self.columns, viewport_w.max(least)),
-            frozen,
-            viewport_w,
-        );
+        let continued = self
+            .continues
+            .and_then(|first| {
+                ui.ctx()
+                    .data(|data| data.get_temp::<std::sync::Arc<Continued>>(continued_id(first)))
+            })
+            .filter(|first| first.widths.len() == self.columns.len());
+        let (geometry, scrolls_x) = match &continued {
+            Some(first) => (
+                Columns::new(first.widths.clone(), first.frozen, viewport_w),
+                first.scrolls_x,
+            ),
+            None => (
+                Columns::new(
+                    column_widths(&self.columns, viewport_w.max(least)),
+                    frozen,
+                    viewport_w,
+                ),
+                scrolls_x,
+            ),
+        };
 
         // The keyboard, before anything is painted, so a move shows at once.
         let table_id = ui.id().with((self.id, "table"));
@@ -1448,12 +1657,27 @@ impl<'a> DataTable<'a> {
             // part-way through typing a name, where it is one more letter.
             let typing = !memory.typed.trim().is_empty()
                 && ui.input(|input| input.time) - memory.typed_at <= TYPE_AHEAD_PAUSE;
+            // With a cell selected, it is that cell's box; else the row's
+            // first.
             if keys.space
                 && !typing
                 && let Some(row) = state.selected_row().filter(|row| shown.contains(row))
-                && let Some(on) = rows.get(row).iter().find_map(|cell| cell.check)
+                && let Some((column, on)) = {
+                    let cells = rows.get(row);
+                    let in_column = |column: usize| {
+                        cells
+                            .get(column)
+                            .and_then(|cell| cell.check)
+                            .map(|on| (column, on))
+                    };
+                    state
+                        .selected_column()
+                        .and_then(in_column)
+                        .or_else(|| (0..cells.len()).find_map(in_column))
+                }
             {
                 response.checked = Some((row, !on));
+                response.checked_column = Some(column);
                 keys.typed = keys.typed.replacen(' ', "", 1);
                 ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
             }
@@ -1617,6 +1841,8 @@ impl<'a> DataTable<'a> {
         let every_row = self.panel == PanelFit::EveryRow;
         if !scrolls_x {
             scroll = scroll.horizontal_scroll_offset(0.0);
+        } else if let Some(first) = &continued {
+            scroll = scroll.horizontal_scroll_offset(first.offset);
         } else if let Some(offset) = scroll_x {
             scroll = scroll.horizontal_scroll_offset(offset);
         }
@@ -1780,6 +2006,21 @@ impl<'a> DataTable<'a> {
         }
 
         if self.kind == Kind::Grid {
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    continued_id(self.id),
+                    std::sync::Arc::new(Continued {
+                        widths: (0..geometry.len())
+                            .map(|column| geometry.width(column))
+                            .collect(),
+                        frozen: geometry.frozen(),
+                        scrolls_x,
+                        offset: view.offset,
+                    }),
+                );
+            });
+        }
+        if self.kind == Kind::Grid && self.continues.is_none() {
             let answer = self.head(
                 ui,
                 head::HeadPlace {
@@ -1793,6 +2034,7 @@ impl<'a> DataTable<'a> {
                     sortable: state.is_some(),
                 },
             );
+            response.checked_all = answer.check_all;
             if let Some(state) = state.as_deref_mut() {
                 if let Some(column) = answer.sort {
                     state.cycle_sort(column);
@@ -1813,9 +2055,15 @@ impl<'a> DataTable<'a> {
             let rows_bottom = (output.inner_rect.top() + output.content_size.y
                 - output.state.offset.y)
                 .min(output.inner_rect.bottom());
+            // A standard table rules its columns in the head alone.
+            let bottom = if self.standard {
+                head_block.bottom()
+            } else {
+                rows_bottom
+            };
             ui.painter().vline(
                 edge,
-                head_block.top()..=rows_bottom,
+                head_block.top()..=bottom,
                 egui::Stroke::new(1.0, t.color.border_strong),
             );
         }
@@ -1825,6 +2073,10 @@ impl<'a> DataTable<'a> {
                 state.remap_columns(|column| Some(page(column)));
             }
             if let Some((_, column)) = response.edit.as_mut() {
+                *column = page(*column);
+            }
+            response.checked_column = response.checked_column.map(page);
+            if let Some((column, _)) = response.checked_all.as_mut() {
                 *column = page(*column);
             }
             for cell in [
@@ -1919,8 +2171,9 @@ impl<'a> DataTable<'a> {
         if let Some(open) = row.twist {
             response.expand = Some((index, open));
         }
-        if let Some(on) = row.check {
+        if let Some((column, on)) = row.check {
             response.checked = Some((index, on));
+            response.checked_column = Some(column);
         }
         if row.double_clicked {
             response.double_clicked = Some(CellRef {
@@ -2116,7 +2369,7 @@ struct Words<'a> {
     font: egui::FontId,
     align: Align,
     color: egui::Color32,
-    problem: Option<Problem>,
+    problem: Option<Mark>,
     /// Room kept blank before the words' unit: a blank prefix slot.
     slot: f32,
 }
@@ -2225,6 +2478,63 @@ fn paint_words(
     let galley = ui
         .painter()
         .layout_job(reading_layout(&shown, font, color, slot, f32::INFINITY));
+    let landed = land(ui, (cell, clip), span, galley, (align, problem), color);
+    Some(Painted { landed, elided })
+}
+
+/// Paint a cell's runs on its line, its values in `words`' colour and the
+/// words around them in `muted`, cut with an ellipsis where they overflow
+/// `span`, and return where they landed.
+fn paint_runs(
+    ui: &Ui,
+    cell: Rect,
+    clip: Rect,
+    span: egui::Rangef,
+    words: Words<'_>,
+    runs: &[TextRun],
+    muted: egui::Color32,
+) -> Option<Painted> {
+    let Words {
+        text,
+        font,
+        align,
+        color,
+        problem,
+        ..
+    } = words;
+    if text.is_empty() {
+        return None;
+    }
+    let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = (span.span() - mark_room).max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('\u{2026}');
+    for run in runs {
+        let (words, ink) = match run {
+            TextRun::Value(words) => (words, color),
+            TextRun::Muted(words) => (words, muted),
+        };
+        job.append(words, 0.0, egui::TextFormat::simple(font.clone(), ink));
+    }
+    let galley = ui.painter().layout_job(job);
+    let elided = galley.elided;
+    let landed = land(ui, (cell, clip), span, galley, (align, problem), color);
+    Some(Painted { landed, elided })
+}
+
+/// Set laid-out words on a cell's line within `span`, behind their mark when
+/// they have one, clipped to the cell, and return where they landed.
+fn land(
+    ui: &Ui,
+    (cell, clip): (Rect, Rect),
+    span: egui::Rangef,
+    galley: std::sync::Arc<egui::Galley>,
+    (align, problem): (Align, Option<Mark>),
+    color: egui::Color32,
+) -> Rect {
+    let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };
     let text_width = galley.size().x;
     let left = match align {
         Align::Left => span.min + mark_room,
@@ -2234,17 +2544,17 @@ fn paint_words(
     let painter = ui
         .painter()
         .with_clip_rect(cell.intersect(clip).intersect(ui.clip_rect()));
-    if let Some(problem) = problem {
-        paint_problem_mark(
-            &painter,
-            Rect::from_center_size(
-                pos2(left - mark_room + MARK_SIDE * 0.5, cell.center().y),
-                egui::Vec2::splat(MARK_SIDE),
-            ),
-            problem,
+    if let Some(mark) = problem {
+        let rect = Rect::from_center_size(
+            pos2(left - mark_room + MARK_SIDE * 0.5, cell.center().y),
+            egui::Vec2::splat(MARK_SIDE),
         );
+        match mark {
+            Mark::Problem(problem) => paint_problem_mark(&painter, rect, problem),
+            Mark::Outcome(outcome) => crate::widgets::paint_outcome_mark(&painter, rect, outcome),
+        }
     }
     let landed = Rect::from_min_size(pos2(left, top), galley.size());
     painter.galley(landed.min, galley, color);
-    Some(Painted { landed, elided })
+    landed
 }

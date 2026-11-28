@@ -42,7 +42,7 @@ pub fn mono_input(ui: &mut Ui, label: &str, value: &mut String, width: f32) -> R
         TextEdit::singleline(value)
             .font(theme::field_mono())
             .vertical_align(egui::Align::Center)
-            .margin(egui::Margin::symmetric(8, 4)),
+            .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 4)),
     );
     name_control(ui, &response, label);
     response
@@ -94,7 +94,7 @@ pub fn mono_input_with_unit(
     );
     let trailing = (UNIT_INSET + unit_galley.size().x + UNIT_GAP).min(f32::from(i8::MAX));
     let margin = egui::Margin {
-        left: 8,
+        left: tokens::FIELD_TEXT_INSET as i8,
         right: trailing as i8,
         top: 4,
         bottom: 4,

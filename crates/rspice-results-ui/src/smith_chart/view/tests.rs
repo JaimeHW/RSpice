@@ -141,6 +141,7 @@ fn render_chart(
             sheet,
             figures,
             circles: &circles,
+            source: SmithSource::Network,
         };
         if let Some(frame) = show(
             ui,

@@ -5,7 +5,9 @@
 //! count, a state) stands at the right end in neutral dim words, behind a
 //! problem's mark when it is one. The report gives way first: it drops its
 //! leading facts, then elides, into whatever the controls leave, its whole
-//! text on hover, and a control is never shortened for it. A 1-pt rule closes the bar on its last pixel row.
+//! text on hover, and a control is never shortened for it. A 1-pt rule closes
+//! the bar on a pixel row of its own, under the padding, so every control and
+//! the report stand centred on one line with equal gaps above and below.
 
 use std::hash::Hash;
 
@@ -15,8 +17,8 @@ use crate::panels::{PANEL_INSET, elide_text};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{
-    FILTER_CLEAR_INSET, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, filter_field_clear,
-    paint_problem_mark, select, select_width,
+    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark, search_field, select,
+    select_width,
 };
 
 /// The gap between two controls, and between the last control and the report.
@@ -26,13 +28,17 @@ const FILTER_WIDTH: f32 = 200.0;
 /// The least a filter is made, whatever the bar leaves it.
 const FILTER_MIN_WIDTH: f32 = 120.0;
 
+/// The rule that closes a bar, on its own pixel row under the padding.
+const RULE: f32 = 1.0;
+
 /// A page bar's height: a control with a bar's padding above and below it,
-/// as every bar in the app keeps, so its controls stand clear of the tabs
-/// over it and the rule under it, under a finger too.
+/// as every bar in the app keeps, then the rule's own row, so its controls
+/// stand clear of the tabs over it and of the rule by the same gap, under a
+/// finger too.
 #[must_use]
 pub fn page_bar_height(ui: &Ui) -> f32 {
     let t = Tokens::get(ui.ctx());
-    t.metrics.ctl_h + 2.0 * t.metrics.bar_pad
+    t.metrics.ctl_h + 2.0 * t.metrics.bar_pad + RULE
 }
 
 /// A page's bar: its controls, and what it reports at the right end.
@@ -71,10 +77,17 @@ impl PageBar {
         ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
         ui.painter().hline(
             rect.x_range(),
-            rect.bottom() - 0.5,
-            Stroke::new(1.0, t.color.border_strong),
+            rect.bottom() - RULE * 0.5,
+            Stroke::new(RULE, t.color.border_strong),
         );
-        let inner = rect.shrink2(vec2(PANEL_INSET, 0.0));
+        // Above the rule's row: a left-to-right child centres each control
+        // in its whole height, whatever the control's own height, where a
+        // `horizontal` row would centre it in one control's height and hang
+        // a taller one off its middle.
+        let inner = Rect::from_min_max(
+            pos2(rect.left() + PANEL_INSET, rect.top()),
+            pos2(rect.right() - PANEL_INSET, rect.bottom() - RULE),
+        );
         let mut row = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(inner)
@@ -90,7 +103,7 @@ impl PageBar {
             } else {
                 inner.left()
             };
-            let line = Rect::from_x_y_ranges(left..=inner.right().max(left), rect.y_range());
+            let line = Rect::from_x_y_ranges(left..=inner.right().max(left), inner.y_range());
             paint_report(ui, line, text, *problem);
         }
         shown
@@ -182,8 +195,8 @@ fn paint_report(ui: &mut Ui, line: Rect, text: &str, problem: Option<Problem>) {
     ui.painter().galley(last_at, last, t.color.text_dim);
 }
 
-/// A page bar's filter: the field that keeps only the rows whose words hold
-/// what it holds. Its mark, or Escape, empties it.
+/// A page bar's filter: the kit's [`search_field`], keeping only the rows
+/// whose words hold what it holds. Its mark, or Escape, empties it.
 #[derive(Debug, Clone, Copy)]
 pub struct PageBarFilter<'a> {
     id: Id,
@@ -210,34 +223,11 @@ impl<'a> PageBarFilter<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, query: &mut String) -> Response {
-        let t = Tokens::get(ui.ctx());
-        // egui fades the body tone for a hint; the palette's tertiary text
-        // keeps its contrast on the field.
-        let restored = ui.visuals_mut().weak_text_color.replace(t.color.text_faint);
         let width = FILTER_WIDTH
             .min(ui.available_width() * 0.4)
             .max(FILTER_MIN_WIDTH.min(ui.available_width()))
             .max(1.0);
-        let field = ui.add_sized(
-            [width, t.metrics.ctl_h],
-            egui::TextEdit::singleline(query)
-                .id(self.id)
-                .hint_text(self.hint)
-                .font(theme::field_sans())
-                .vertical_align(Align::Center)
-                .margin(egui::Margin {
-                    left: 6,
-                    right: FILTER_CLEAR_INSET,
-                    top: 2,
-                    bottom: 2,
-                }),
-        );
-        ui.visuals_mut().weak_text_color = restored;
-        let name = self.name.to_owned();
-        ui.ctx()
-            .accesskit_node_builder(field.id, |node| node.set_label(name));
-        filter_field_clear(ui, &field, query);
-        field
+        search_field(ui, self.id, self.name, self.hint, width, query)
     }
 }
 

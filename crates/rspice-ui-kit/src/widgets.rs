@@ -22,6 +22,7 @@ pub fn mark_response_disabled(response: &mut egui::Response) {
 mod advisory_band;
 mod button;
 mod canvas_entry;
+mod check_box;
 mod chip;
 mod combo;
 mod command_form;
@@ -29,10 +30,13 @@ mod context_menu;
 mod dialog;
 mod dialog_tabs;
 mod docbar;
+mod dock_strip;
 mod filter_clear;
 mod form;
+mod list_row;
 mod measurement_table;
 mod menu_button;
+mod menu_row;
 pub mod notice;
 mod ordered_chips;
 mod page_bar;
@@ -54,25 +58,30 @@ pub use advisory_band::{
 };
 pub use button::{Button, IconButton, compact_height, control_height};
 pub use canvas_entry::{CanvasEntry, CanvasEntryChoice, CanvasEntryRows};
+pub use check_box::{CHECK_BOX_SIDE, CheckState, paint_check_box, paint_radio_mark};
 pub use chip::{chip, chip_width, compact_chip};
 pub use combo::Combo;
 pub(crate) use command_form::middle_elided;
 pub use command_form::{CommandForm, FieldLine, FormRows, ListEdit, ListWords, TableColumn};
 pub use context_menu::{context_menu_popup, raise_context_menu};
 pub use dialog::{
-    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogResponse,
-    DialogSize, DialogTransactionTone, band_header, focus_is_within_modal,
+    DIALOG_BODY_INSET, DIALOG_SEARCH_WIDTH, Dialog, DialogChoice, DialogHintTone,
+    DialogInitialFocus, DialogResponse, DialogSize, DialogTransactionTone, band_header,
+    dialog_band, focus_is_within_modal,
 };
 pub use dialog_tabs::dialog_tabs;
 pub use docbar::docbar_at_height;
-pub use filter_clear::{FILTER_CLEAR_INSET, filter_field_clear};
+pub use dock_strip::{DockAction, DockStrip, DockStripResponse, StripTab, dock_strip_height};
+pub use filter_clear::{FILTER_CLEAR_INSET, filter_field_clear, search_field};
 pub use form::name_control;
 pub use form::{
     choice_row, field_label, input_row, kv_row, mono_input, mono_input_with_unit, switch_row,
     text_field, value_row,
 };
+pub use list_row::{ListLead, ListRow, ListRowResponse};
 pub use measurement_table::measurement_table;
 pub use menu_button::menu_button;
+pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};
 pub use ordered_chips::{
     OrderedChipsEdit, ordered_chips, ordered_chips_width, required_ordered_chips,
 };
@@ -91,8 +100,9 @@ pub use select::{
 };
 pub use select::{SelectOutput, select};
 pub use status_mark::{
-    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark, busy_mark,
-    paint_problem_mark, paint_status_mark, problem_line,
+    Outcome, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark,
+    busy_mark, paint_busy_mark, paint_outcome_mark, paint_problem_mark, paint_status_mark,
+    problem_line,
 };
 pub use switch::{SWITCH_WIDTH, paint_switch};
 pub use toast::{
