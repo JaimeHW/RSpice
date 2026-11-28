@@ -22,6 +22,7 @@ pub fn mark_response_disabled(response: &mut egui::Response) {
 mod advisory_band;
 mod button;
 mod canvas_entry;
+mod check_box;
 mod chip;
 mod combo;
 mod command_form;
@@ -54,6 +55,7 @@ pub use advisory_band::{
 };
 pub use button::{Button, IconButton, compact_height, control_height};
 pub use canvas_entry::{CanvasEntry, CanvasEntryChoice, CanvasEntryRows};
+pub use check_box::{CHECK_BOX_SIDE, CheckState, paint_check_box, paint_radio_mark};
 pub use chip::{chip, chip_width, compact_chip};
 pub use combo::Combo;
 pub(crate) use command_form::middle_elided;

@@ -724,19 +724,15 @@ impl DataTable<'_> {
             });
             #[cfg(any(test, feature = "test-support"))]
             crate::probe::probe(ui, &format!("table.check.{index}"), target);
-            crate::widgets::command_form::paint_check_box(
+            crate::widgets::paint_check_box(
                 &ui.painter().with_clip_rect(clip),
-                &t,
                 Rect::from_center_size(
                     pos2(span.min + LEAD_ICON_SIDE * 0.5, rect.center().y),
                     egui::Vec2::splat(LEAD_ICON_SIDE),
                 ),
-                on,
-                if check.hovered() {
-                    t.color.border_strong
-                } else {
-                    t.color.border
-                },
+                crate::widgets::CheckState::from(on),
+                true,
+                check.hovered(),
             );
             if check.clicked() {
                 checked = Some(!on);
