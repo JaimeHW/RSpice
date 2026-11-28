@@ -22,6 +22,18 @@ use rspice_simulation_contract::setup_state::SimulationSetup;
 /// What one task holds in memory beside its point's deck: its record.
 const TASK_RECORD_BYTES: u64 = std::mem::size_of::<PreparedTask>() as u64;
 
+/// The disk free where results are kept; a browser tab keeps none of its own.
+fn free_disk() -> Option<u64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::results_store::stores_free_space()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
 /// The machine a run set is prepared on, and what the run's results take of
 /// its disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +57,7 @@ impl RunSetRoom {
     ) -> Option<Self> {
         memory.map(|memory| Self {
             installed_memory: memory.installed_bytes,
-            free_disk: crate::results_store::stores_free_space(),
+            free_disk: free_disk(),
             results_bytes: results_bytes(),
         })
     }
