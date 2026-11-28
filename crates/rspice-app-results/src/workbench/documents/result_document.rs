@@ -46,7 +46,6 @@ mod sensitivity;
 mod sheet_settings;
 pub(crate) mod signal_sets;
 pub mod smith;
-mod soa;
 mod sweep;
 mod table;
 pub(crate) mod trace_statistics;
@@ -219,7 +218,6 @@ use rspice_results_ui::session::{
     AxisExtent, DocumentMarker, MarkerSelector, OptimizationSelection, PaneAxis,
     PlotPresentationKey, ViewGesture,
 };
-use rspice_results_ui::soa::SoaRuleSelection;
 
 pub(crate) type ExpressionSeriesResult = Result<Vec<ExpressionWaveform>, String>;
 
@@ -2873,7 +2871,6 @@ fn show_viewer_well(
             }
         }
         ResultViewer::Events => events::show(ui, state),
-        ResultViewer::Soa => soa::show(ui, state),
         ResultViewer::Optimization => optimization::show(ui, state),
         ResultViewer::Sweep => sweep::show(ui, &mut SheetContext::of(state)),
     }
@@ -3140,7 +3137,6 @@ fn sheet_domain_controls(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
         ResultViewer::Fft => return fft::domain_bar(ui, state),
         ResultViewer::Eye => return eye::domain_bar(ui, state),
         ResultViewer::HarmonicBalance => return harmonic_balance::domain_bar(ui, state),
-        ResultViewer::Soa => return soa::domain_bar(ui, state),
         ResultViewer::Events => return events::domain_bar(ui, state),
         ResultViewer::Nyquist => return nyquist::domain_bar(ui, state),
         ResultViewer::PoleZero => return pz::domain_bar(ui, state),
@@ -3615,17 +3611,6 @@ fn run_viewer_availability(state: ResultsReads<'_>, viewer: ResultViewer) -> Vie
                 )
             }
         }
-        ResultViewer::Soa => {
-            if soa::active_payload_is_valid(state) {
-                ViewerAvailability::available(
-                    "Safe-operating-area results are available for the active analysis",
-                )
-            } else {
-                ViewerAvailability::unavailable(
-                    "Requires the active analysis to contain a valid retained SOA payload",
-                )
-            }
-        }
         ResultViewer::Optimization => {
             if optimization::active_metadata_is_valid(state) {
                 ViewerAvailability::available(
@@ -3780,7 +3765,6 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         ResultViewer::Scatter => scatter::right_panel(ui, &mut SheetContext::of(state)),
         ResultViewer::BoxViolin => box_violin::right_panel(ui, &mut SheetContext::of(state)),
         ResultViewer::Events => events::right_panel(ui, state),
-        ResultViewer::Soa => soa::right_panel(ui, state),
         ResultViewer::Optimization => optimization::right_panel(ui, state),
         // The points' table on the sheet states every value the panel could.
         ResultViewer::Sweep => {}

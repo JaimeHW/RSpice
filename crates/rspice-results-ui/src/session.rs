@@ -7,7 +7,6 @@ use crate::{
     fft::view::FftSeries,
     presentation::PlotView,
     selection::{ResultBrowserSelectionKey, SelectedResultTrace},
-    soa::{SoaRuleFilter, SoaRuleSelection},
 };
 use rspice_results::{
     events::projection::BusRadix,
@@ -1275,14 +1274,6 @@ pub struct ResultViewerState {
     /// only moves on commit, so a half-typed bound never rescales the plot
     /// under the reader's hands. Transient.
     pub axis_limit_draft: Option<(ResultViewer, PaneAxis, String)>,
-    /// SOA rule whose evidence the inspector reports. Transient.
-    pub selected_soa_rule: Option<SoaRuleSelection>,
-    /// Verdict filter applied to the SOA rule table. Transient.
-    pub soa_rule_filter: SoaRuleFilter,
-    /// Whether the selected SOA rule's stress history is drawn above the
-    /// table. Off by default: the table is the evidence, the trace is the
-    /// follow-up question.
-    pub soa_stress_trace_open: bool,
     /// Optimizer candidate whose retained cost and variables the inspector
     /// reports. Transient.
     pub selected_optimization: Option<OptimizationSelection>,

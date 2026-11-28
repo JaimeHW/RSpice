@@ -382,25 +382,6 @@ pub enum AnalysisSpec {
         initial_step: f64,
         min_step: f64,
     },
-    /// Safety / SOA analysis.
-    Soa {
-        #[serde(default)]
-        import_model_voltage_ratings: bool,
-        #[serde(default)]
-        observation: crate::soa_observation::SoaObservationConfig,
-        #[serde(default)]
-        rules: Vec<crate::soa_rule::SoaRuleConfig>,
-        stop_time: f64,
-        step_time: f64,
-        check_vgs_max: bool,
-        max_vgs: f64,
-        check_vds_max: bool,
-        max_vds: f64,
-        check_vbe_max: bool,
-        max_vbe: f64,
-        check_vce_max: bool,
-        max_vce: f64,
-    },
     /// S-parameter analysis
     SParameter {
         start_freq: f64,

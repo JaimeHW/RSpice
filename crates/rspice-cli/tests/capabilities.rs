@@ -48,7 +48,7 @@ fn discovery_includes_unexposed_analyses_and_separates_control_support() {
     let expected = rspice_core::execution::AnalysisKind::ALL.map(|kind| kind.tag());
     assert_eq!(entries.len(), expected.len());
     assert_eq!(ids, expected.into_iter().collect());
-    for id in ["soa", "optimize", "psp", "hbsp", "hbnoise"] {
+    for id in ["optimize", "psp", "hbsp", "hbnoise"] {
         let entry = row(&document, id);
         assert_eq!(entry["execution"]["status"], "partial");
         assert!(

@@ -4,7 +4,7 @@
 use rspice_core::abort_signal::AbortSignal;
 use rspice_results::soa_evidence::SoaEvaluationEvidence;
 
-use crate::engine_services::{SoaRunConfig, SoaSaves, SoaWatch};
+use crate::engine_services::{SoaRunConfig, SoaWatch};
 use crate::error::SimulationError;
 use crate::results::SimulationResult;
 
@@ -30,7 +30,7 @@ impl<'a> SoaCheck<'a> {
         let Some(mut watch) = SoaWatch::resolve(netlist, config, limits, engine, abort)? else {
             return Ok(None);
         };
-        watch.observe(netlist, config, SoaSaves::Alongside, abort)?;
+        watch.observe(netlist, config, abort)?;
         Ok(Some(Self { config, watch }))
     }
 
@@ -39,20 +39,14 @@ impl<'a> SoaCheck<'a> {
         self,
         result: &rspice_core::engine::TransientResult,
         netlist: &rspice_core::Netlist,
-        limits: rspice_core::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<SoaVerdicts, SimulationError> {
         let probes = self.watch.probe_signals().to_vec();
-        let judged = self.watch.evaluate(
-            result,
-            self.config,
-            netlist.ground_policy(),
-            &netlist.options,
-            limits,
-            abort,
-        )?;
+        let judged = self
+            .watch
+            .evaluate(result, self.config, netlist.ground_policy(), abort)?;
         Ok(SoaVerdicts {
-            evaluations: crate::result_conversion::soa_evaluation_evidence(judged.evaluations),
+            evaluations: crate::result_conversion::soa_evaluation_evidence(judged),
             probes,
         })
     }

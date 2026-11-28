@@ -421,47 +421,6 @@ fn advanced_result_conversion_retains_exact_family_metadata() {
             converged: true,
         })
     );
-
-    let soa = controller.convert_to_analysis_result_with_metadata_owned(
-        crate::simulation::SimulationResult::Soa {
-            source_history: None,
-            convergence: None,
-            time: vec![0.0, 1.0e-9],
-            waveforms: empty_waveforms(),
-            violations: Vec::new(),
-            evaluations: vec![crate::results::safety::SoAEvaluation {
-                duration: None,
-                thresholds: Default::default(),
-                envelope: None,
-                derating: None,
-                device_id: "M1".to_owned(),
-                parameter: crate::results::safety::SoAParameter::Vgs,
-                limit_value: 1.8,
-                worst_actual_value: 1.0,
-                worst_time: 1.0e-9,
-                sample_count: 2,
-                unit: "V".to_owned(),
-                description: "Maximum gate-source voltage".to_owned(),
-                verdict: crate::results::safety::SoARuleVerdict::Pass,
-            }],
-        },
-        AnalysisType::Soa,
-        "SOA",
-    );
-    assert_eq!(
-        soa.family_metadata,
-        Some(AnalysisResultFamilyMetadata::Soa {
-            time: vec![0.0, 1.0e-9],
-        })
-    );
-    assert!(matches!(
-        soa.result_payload,
-        Some(AnalysisResultPayload::Soa {
-            source_history: None,
-            ref evaluations,
-            ref violations,
-        }) if evaluations.len() == 1 && violations.is_empty()
-    ));
 }
 
 #[test]
@@ -652,30 +611,6 @@ fn dc_mismatch_evidence() -> crate::state::DcMismatchEvidence {
             },
         ],
     }
-}
-
-#[test]
-fn incomplete_soa_results_fail_closed_without_retained_payloads() {
-    let controller = SimulationController::new();
-    let soa = controller.convert_to_analysis_result_with_metadata_owned(
-        crate::simulation::SimulationResult::Soa {
-            source_history: None,
-            convergence: None,
-            time: vec![0.0, 1.0],
-            waveforms: std::collections::HashMap::new(),
-            violations: Vec::new(),
-            evaluations: Vec::new(),
-        },
-        AnalysisType::Soa,
-        "SOA",
-    );
-    assert!(!soa.success);
-    assert!(soa.result_payload.is_none());
-    assert!(
-        soa.error_message
-            .as_deref()
-            .is_some_and(|message| message.contains("no evaluated rules"))
-    );
 }
 
 #[test]

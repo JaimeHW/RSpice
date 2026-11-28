@@ -1004,12 +1004,10 @@ fn initial_status_for_spec(
             progress: 0.0,
         },
         AnalysisSpec::Optimization { .. } => SimulationStatus::PostProcessing,
-        AnalysisSpec::Soa { stop_time, .. } | AnalysisSpec::Envelope { stop_time, .. } => {
-            SimulationStatus::Transient {
-                time: 0.0,
-                stop_time: *stop_time,
-            }
-        }
+        AnalysisSpec::Envelope { stop_time, .. } => SimulationStatus::Transient {
+            time: 0.0,
+            stop_time: *stop_time,
+        },
         AnalysisSpec::Fourier {
             fundamental_freq,
             num_harmonics,

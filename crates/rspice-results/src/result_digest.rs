@@ -40,9 +40,7 @@ use crate::sensitivity::{
     SensitivityBasisEvidence, SensitivityResultMode, SensitivityStudyEvidence,
 };
 use crate::simulation_values::ComplexResultValue;
-use crate::soa_evidence::{
-    SoaParameterEvidence, SoaRuleVerdictEvidence, SoaViolationSeverityEvidence,
-};
+use crate::soa_evidence::{SoaParameterEvidence, SoaRuleVerdictEvidence};
 use crate::transfer_function::{
     TransferFunctionAccuracyEvidence, TransferFunctionNormalizationEvidence,
     TransferFunctionQuantityEvidence, TransferFunctionScalarEvidence,
@@ -565,8 +563,7 @@ fn encode_model_finish(writer: &mut ResultDigestWriter, finish: &rspice_core::Mo
 }
 
 /// Each SOA rule's verdict: device, parameter, limit, worst point, samples,
-/// unit, description and verdict. A retained SOA result and a transient's
-/// checks digest their rules alike.
+/// unit, description and verdict.
 fn encode_soa_evaluation_verdicts(
     writer: &mut ResultDigestWriter,
     evaluations: &[crate::soa_evidence::SoaEvaluationEvidence],
@@ -1193,34 +1190,6 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
             writer.option(nominal_input.as_ref(), |writer, value| writer.f64(*value));
             writer.option(nominal_output.as_ref(), |writer, value| writer.f64(*value));
         }
-        AnalysisResultPayload::Soa {
-            source_history,
-            evaluations,
-            violations,
-        } => {
-            writer.u8(4);
-            if let Some(source) = source_history {
-                writer.string("soa-complete-observation-history-v1");
-                writer.f64_slice(&source.time);
-                writer.sequence(source.waveforms.len());
-                for wave in &source.waveforms {
-                    writer.string(&wave.name);
-                    writer.string(&wave.unit);
-                    writer.f64_slice(&wave.values);
-                }
-            }
-            encode_soa_evaluation_verdicts(writer, evaluations);
-            writer.sequence(violations.len());
-            for violation in violations {
-                writer.string(&violation.device_id);
-                writer.u8(soa_parameter_tag(violation.parameter));
-                writer.f64(violation.limit_value);
-                writer.f64(violation.actual_value);
-                writer.f64(violation.time_s);
-                writer.u8(soa_violation_severity_tag(violation.severity));
-            }
-            encode_soa_evaluation_evidence(writer, evaluations);
-        }
         // Tag 12: DC mismatch evidence holds 11. Appended, never reused: these
         // bytes identify every retained result already on disk, and two
         // payloads under one tag would let a spectrum and a contributor table
@@ -1675,14 +1644,6 @@ const fn soa_rule_verdict_tag(verdict: SoaRuleVerdictEvidence) -> u8 {
     }
 }
 
-const fn soa_violation_severity_tag(severity: SoaViolationSeverityEvidence) -> u8 {
-    match severity {
-        SoaViolationSeverityEvidence::Warning => 0,
-        SoaViolationSeverityEvidence::Violation => 1,
-        SoaViolationSeverityEvidence::Critical => 2,
-    }
-}
-
 /// Every field of a sensitivity study, in declaration order, unconditionally.
 ///
 /// Nothing here is skipped when it is empty or defaulted: the filter that
@@ -2133,10 +2094,6 @@ fn encode_family_metadata(
                 }
             }
         }
-        AnalysisResultFamilyMetadata::Soa { time } => {
-            writer.u8(5);
-            writer.f64_slice(time);
-        }
         AnalysisResultFamilyMetadata::PeriodicNoise {
             output_quantity,
             carrier_frequency_hz,
@@ -2280,7 +2237,6 @@ const fn analysis_type_tag(analysis_type: AnalysisType) -> u8 {
         AnalysisType::Parametric => 15,
         AnalysisType::Corner => 16,
         AnalysisType::Optimization => 18,
-        AnalysisType::Soa => 19,
         AnalysisType::SParameter => 20,
         AnalysisType::Envelope => 21,
         AnalysisType::Fourier => 22,

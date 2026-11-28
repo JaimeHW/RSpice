@@ -271,7 +271,7 @@ impl EngineBridge {
                 .map_err(|error| self.translate_error(error))?;
         // The SOA check reads the same whole trajectory.
         let verdicts = soa
-            .map(|check| check.judge(&tran_result, netlist, limits, abort))
+            .map(|check| check.judge(&tran_result, netlist, abort))
             .transpose()?;
 
         let mut converted =
@@ -716,12 +716,7 @@ fn convert_stored_transient(
         Some(check) => {
             stored.drop_rows(device_traces);
             stored.read_rows(abort)?;
-            let verdicts = check.judge(
-                &stored.shell,
-                netlist,
-                engine.config().resource_limits,
-                abort,
-            )?;
+            let verdicts = check.judge(&stored.shell, netlist, abort)?;
             stored.drop_rows(device_traces);
             stored.read_span(abort)?;
             Some(verdicts)

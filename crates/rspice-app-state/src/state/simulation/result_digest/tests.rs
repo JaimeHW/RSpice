@@ -808,35 +808,23 @@ fn transfer_function_evidence_is_field_sensitive_v4_content_identity() {
 }
 
 #[test]
-fn soa_evidence_are_field_sensitive_v4_content_identity() {
-    let soa = AnalysisResult::new(1, AnalysisType::Soa, "SOA").with_result_payload(
-        AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations: vec![SoaEvaluationEvidence {
-                duration: None,
-                thresholds: Default::default(),
-                envelope: None,
-                derating: None,
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                worst_actual_value: 3.2,
-                worst_time_s: 1.0e-6,
-                sample_count: 1_001,
-                unit: "V".to_owned(),
-                description: "Maximum drain-source voltage".to_owned(),
-                verdict: SoaRuleVerdictEvidence::Warning,
-            }],
-            violations: vec![SoaViolationEvidence {
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                actual_value: 3.2,
-                time_s: 1.0e-6,
-                severity: SoaViolationSeverityEvidence::Warning,
-            }],
-        },
-    );
+fn transient_soa_checks_are_field_sensitive_content_identity() {
+    let mut soa = AnalysisResult::new(1, AnalysisType::Transient, "TRAN");
+    soa.checks.soa = vec![SoaEvaluationEvidence {
+        duration: None,
+        thresholds: Default::default(),
+        envelope: None,
+        derating: None,
+        device_id: "M1".to_owned(),
+        parameter: SoaParameterEvidence::DrainSourceVoltage,
+        limit_value: 3.3,
+        worst_actual_value: 3.2,
+        worst_time_s: 1.0e-6,
+        sample_count: 1_001,
+        unit: "V".to_owned(),
+        description: "Maximum drain-source voltage".to_owned(),
+        verdict: SoaRuleVerdictEvidence::Warning,
+    }];
     for (warning_fraction, critical_fraction) in [
         (Some(0.8), Some(1.2)),
         (None, Some(1.2)),
@@ -844,10 +832,7 @@ fn soa_evidence_are_field_sensitive_v4_content_identity() {
         (Some(0.9), None),
     ] {
         let mut changed = soa.clone();
-        let Some(AnalysisResultPayload::Soa { evaluations, .. }) = &mut changed.result_payload
-        else {
-            unreachable!()
-        };
+        let evaluations = &mut changed.checks.soa;
         evaluations[0].thresholds = crate::results::safety::SoaThresholds {
             warning_fraction,
             critical_fraction,
@@ -855,9 +840,7 @@ fn soa_evidence_are_field_sensitive_v4_content_identity() {
         assert_ne!(soa.result_data_digest(), changed.result_data_digest());
     }
     let mut timed = soa.clone();
-    let Some(AnalysisResultPayload::Soa { evaluations, .. }) = &mut timed.result_payload else {
-        unreachable!()
-    };
+    let evaluations = &mut timed.checks.soa;
     evaluations[0].duration = Some(crate::results::safety::SoaDurationEvidence {
         cumulative: None,
         minimum_duration_s: 1e-9,
@@ -870,10 +853,7 @@ fn soa_evidence_are_field_sensitive_v4_content_identity() {
     assert_ne!(soa.result_data_digest(), timed.result_data_digest());
     for field in 0..6 {
         let mut changed = timed.clone();
-        let Some(AnalysisResultPayload::Soa { evaluations, .. }) = &mut changed.result_payload
-        else {
-            unreachable!()
-        };
+        let evaluations = &mut changed.checks.soa;
         let duration = evaluations[0].duration.as_mut().unwrap();
         match field {
             0 => duration.minimum_duration_s *= 2.,
@@ -886,18 +866,12 @@ fn soa_evidence_are_field_sensitive_v4_content_identity() {
         assert_ne!(timed.result_data_digest(), changed.result_data_digest());
     }
     let mut changed_soa = soa.clone();
-    let Some(AnalysisResultPayload::Soa { evaluations, .. }) = changed_soa.result_payload.as_mut()
-    else {
-        panic!("SOA payload")
-    };
+    let evaluations = &mut changed_soa.checks.soa;
     evaluations[0].sample_count = 1_002;
     assert_ne!(soa.result_data_digest(), changed_soa.result_data_digest());
     assert_eq!(soa.result_data_digest(), soa.clone().result_data_digest());
     let mut derated = soa.clone();
-    let Some(AnalysisResultPayload::Soa { evaluations, .. }) = derated.result_payload.as_mut()
-    else {
-        unreachable!()
-    };
+    let evaluations = &mut derated.checks.soa;
     evaluations[0].parameter = SoaParameterEvidence::PowerDissipation;
     evaluations[0].unit = "W".into();
     evaluations[0].derating = Some(rspice_results::safety::SoaPowerDeratingEvidence {
@@ -909,10 +883,7 @@ fn soa_evidence_are_field_sensitive_v4_content_identity() {
     });
     for field in 0..3 {
         let mut changed = derated.clone();
-        let Some(AnalysisResultPayload::Soa { evaluations, .. }) = changed.result_payload.as_mut()
-        else {
-            unreachable!()
-        };
+        let evaluations = &mut changed.checks.soa;
         let derating = evaluations[0].derating.as_mut().unwrap();
         match field {
             0 => derating.rated_power_w = 2.0,
@@ -922,10 +893,7 @@ fn soa_evidence_are_field_sensitive_v4_content_identity() {
         assert_ne!(derated.result_data_digest(), changed.result_data_digest());
     }
     let mut curved = soa.clone();
-    let Some(AnalysisResultPayload::Soa { evaluations, .. }) = curved.result_payload.as_mut()
-    else {
-        unreachable!()
-    };
+    let evaluations = &mut curved.checks.soa;
     evaluations[0].envelope = Some(rspice_results::safety::SoaCurrentEnvelopeEvidence {
         maximum_current_a: 1.0,
         curve: crate::results::safety::soa_current_envelope_test_fixture(),
@@ -933,10 +901,7 @@ fn soa_evidence_are_field_sensitive_v4_content_identity() {
     assert_ne!(soa.result_data_digest(), curved.result_data_digest());
     for field in 0..10 {
         let mut changed = curved.clone();
-        let Some(AnalysisResultPayload::Soa { evaluations, .. }) = changed.result_payload.as_mut()
-        else {
-            unreachable!()
-        };
+        let evaluations = &mut changed.checks.soa;
         let e = evaluations[0].envelope.as_mut().unwrap();
         match field {
             0 => e.maximum_current_a *= 2.0,

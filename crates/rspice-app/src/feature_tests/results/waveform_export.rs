@@ -33,7 +33,6 @@ fn state_with_typed_result(analysis: AnalysisResult) -> AppState {
         AnalysisType::PoleZero => rspice_app_results::workbench::documents::result_document::ResultViewer::PoleZero,
         AnalysisType::Sensitivity => rspice_app_results::workbench::documents::result_document::ResultViewer::Contribution,
         AnalysisType::Tf => rspice_app_results::workbench::documents::result_document::ResultViewer::TransferFunction,
-        AnalysisType::Soa => rspice_app_results::workbench::documents::result_document::ResultViewer::Soa,
         AnalysisType::Optimization => rspice_app_results::workbench::documents::result_document::ResultViewer::Optimization,
         kind if kind.is_time_domain() => rspice_app_results::workbench::documents::result_document::ResultViewer::Waves,
         kind if kind.is_bode_response() || kind.is_raw_frequency_curve() => {

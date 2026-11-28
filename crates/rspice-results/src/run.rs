@@ -7,7 +7,6 @@
 mod evidence_domain;
 pub use evidence_domain::EvidenceDomain;
 
-use crate::analysis_payload::AnalysisResultPayload;
 use crate::analysis_result::AnalysisResult;
 use crate::provenance::AnalysisResultSourceDomain;
 use crate::result_digest::ResultDigestEncoding;
@@ -866,7 +865,8 @@ impl<A> SimulationRun<A> {
         Ok(())
     }
 
-    /// Canonical SOA warning/violation devices for an exact project revision.
+    /// The devices an SOA limit warned or failed on in this run, canonical, for
+    /// an exact project revision.
     pub fn soa_violation_context<W: AsRef<RetainedWaveform>>(
         &self,
         project_revision: rspice_vocabulary::product::ObjectRevision,
@@ -881,13 +881,9 @@ impl<A> SimulationRun<A> {
         let mut devices = self
             .analyses
             .iter()
-            .flat_map(|analysis| match analysis.as_ref().result_payload.as_ref() {
-                Some(AnalysisResultPayload::Soa { violations, .. }) => violations
-                    .iter()
-                    .map(|violation| violation.device_id.clone())
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
-            })
+            .flat_map(|analysis| &analysis.as_ref().checks.soa)
+            .filter(|rule| rule.verdict != crate::soa_evidence::SoaRuleVerdictEvidence::Pass)
+            .map(|rule| rule.device_id.clone())
             .collect::<Vec<_>>();
         devices.sort();
         devices.dedup();

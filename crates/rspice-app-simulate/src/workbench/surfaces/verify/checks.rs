@@ -586,25 +586,7 @@ fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(),
         .get(index)
         .ok_or("That check is no longer in the run.")?;
     let analysis = row.analysis;
-    let soa_analysis = cx
-        .model
-        .simulation
-        .active_run()
-        .and_then(|run| run.analyses.get(analysis))
-        .is_some_and(|result| {
-            matches!(
-                result.result_payload,
-                Some(crate::state::AnalysisResultPayload::Soa { .. })
-            )
-        });
     let waveform = match &row.check {
-        Check::Soa(_) if soa_analysis => {
-            if !cx.model.simulation.select_analysis(analysis) {
-                return Err("The run no longer holds that analysis.".to_owned());
-            }
-            cx.execute(ids::RESULT_SAFE_OPERATING_AREA);
-            return Ok(());
-        }
         Check::Assertion(assertion) => cx
             .model
             .simulation

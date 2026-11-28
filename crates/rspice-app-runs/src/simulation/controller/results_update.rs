@@ -120,7 +120,6 @@ impl SimulationController {
             | SimulationResult::Parametric { .. }
             | SimulationResult::Corner { .. }
             | SimulationResult::Optimization { .. }
-            | SimulationResult::Soa { .. }
             | SimulationResult::Fft { .. }
             | SimulationResult::MeasurementsOnly { .. } => {}
         }

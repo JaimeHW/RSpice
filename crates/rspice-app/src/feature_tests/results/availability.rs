@@ -3,12 +3,11 @@
 //! evidence tables cost their viewport, not their dataset.
 
 use rspice_results_ui::session::PaneAxis;
-use rspice_results_ui::soa::SoaRuleSelection;
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_results::workbench::documents::result_document::ResultViewer;
 use rspice_app_results::workbench::documents::result_document::test_fixtures::{
-    events_analysis, network_matrix_analysis, optimization_analysis, pstb_analysis, soa_analysis,
+    events_analysis, network_matrix_analysis, optimization_analysis, pstb_analysis,
 };
 use rspice_app_results::workbench::documents::result_document::{
     ActivePaneFacts, AnalysisPresentationKey, WavePanePresentationKey, active_axis_is_pinned,
@@ -222,22 +221,11 @@ fn active_analysis_key(state: &AppState) -> AnalysisPresentationKey {
 #[test]
 fn every_newly_reachable_sheet_draws_and_meshes() {
     for (analysis, viewer) in [
-        (soa_analysis(), ResultViewer::Soa),
         (optimization_analysis(), ResultViewer::Optimization),
         (events_analysis(), ResultViewer::Events),
     ] {
         let mut state = state_with_analysis(analysis);
         state.results.results.session.viewer = viewer;
-        if viewer == ResultViewer::Soa {
-            // The stress trace is the sheet's only plot; a card that never
-            // opens is a card this test never covers.
-            state.results.results.session.soa_stress_trace_open = true;
-            state.results.results.session.selected_soa_rule = Some(SoaRuleSelection {
-                analysis: active_analysis_key(&state),
-                device_id: "M1".to_owned(),
-                parameter: rspice_app_state::state::SoaParameterEvidence::DrainSourceVoltage,
-            });
-        }
         let mut app = RSpiceApp::test_instance();
         app.state = state;
         draw_sheet_and_tessellate(&mut app, viewer);
@@ -716,7 +704,6 @@ pub(super) fn app_showing(viewer: ResultViewer) -> RSpiceApp {
             }),
         ResultViewer::Floquet => pstb_analysis(),
         ResultViewer::Events => events_analysis(),
-        ResultViewer::Soa => soa_analysis(),
         ResultViewer::Optimization => optimization_analysis(),
         // A `.STEP` over an operating point keeps one value per point.
         ResultViewer::Sweep => AnalysisResult::new(1, AnalysisType::Parametric, "STEP")
@@ -753,16 +740,6 @@ pub(super) fn app_showing(viewer: ResultViewer) -> RSpiceApp {
         ));
     }
 
-    if viewer == ResultViewer::Soa {
-        // The stress trace is the sheet's only plot; a card that never
-        // opens is a card this test never covers.
-        app.state.results.results.session.soa_stress_trace_open = true;
-        app.state.results.results.session.selected_soa_rule = Some(SoaRuleSelection {
-            analysis: active_analysis_key(&app.state),
-            device_id: "M1".to_owned(),
-            parameter: rspice_app_state::state::SoaParameterEvidence::DrainSourceVoltage,
-        });
-    }
     app
 }
 

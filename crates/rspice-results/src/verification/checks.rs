@@ -10,7 +10,6 @@ use rspice_core::config::{HdlOrigin, HdlPoint, HdlSeverity};
 use rspice_core::netlist::{AssertAnalysis, AssertLevel};
 
 use super::points::{Point, RunPoints};
-use crate::analysis_payload::AnalysisResultPayload;
 use crate::analysis_result::{AnalysisResult, HdlDiagnostic, samples_after_stop};
 use crate::run::SimulationRun;
 use crate::safety::{SoaDurationEvidence, SoaPowerDeratingEvidence};
@@ -167,13 +166,9 @@ impl Checks {
                     check,
                 });
             };
-            // An SOA analysis's rules, or the plan's SOA limits as the
-            // transient that carried them judged them.
-            let soa = match &analysis.result_payload {
-                Some(AnalysisResultPayload::Soa { evaluations, .. }) => evaluations.as_slice(),
-                _ => &[],
-            };
-            for evaluation in soa.iter().chain(&analysis.checks.soa) {
+            // The plan's SOA limits as the transient that carried them
+            // judged them.
+            for evaluation in &analysis.checks.soa {
                 push(
                     soa_status(evaluation.verdict),
                     Check::Soa(soa_check(evaluation)),

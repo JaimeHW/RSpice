@@ -319,10 +319,6 @@ const fn domain_meta(analysis: AnalysisType) -> DomainMeta {
             axis: "iteration / candidate",
             precision: "f64",
         },
-        A::Soa => DomainMeta {
-            axis: "device / rule",
-            precision: "f64",
-        },
         A::SParameter | A::Hbsp | A::Psp => DomainMeta {
             axis: "frequency",
             precision: "complex128",
@@ -450,9 +446,6 @@ fn family_values_label(family: &AnalysisResultFamilyMetadata) -> String {
         } => format!("{runs_completed} samples / {} variables", variables.len()),
         AnalysisResultFamilyMetadata::Optimization { iterations, .. } => {
             format!("{} iterations", iterations.len())
-        }
-        AnalysisResultFamilyMetadata::Soa { time } => {
-            format!("{} SOA time points", time.len())
         }
         AnalysisResultFamilyMetadata::PeriodicNoise {
             output_quantity,
@@ -611,15 +604,6 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             format!("{} scalar values", values.len())
         }
         AnalysisResultPayload::TransferFunction { .. } => "transfer / impedance scalars".to_owned(),
-        AnalysisResultPayload::Soa {
-            source_history: _,
-            evaluations,
-            violations,
-        } => format!(
-            "{} SOA evaluations / {} violations",
-            evaluations.len(),
-            violations.len()
-        ),
         AnalysisResultPayload::FftSpectrum { spectrum } => format!(
             "{} one-sided coefficients / {} window / {} points",
             spectrum.bin_count(),
@@ -1048,7 +1032,6 @@ mod tests {
             AnalysisType::Parametric,
             AnalysisType::Corner,
             AnalysisType::Optimization,
-            AnalysisType::Soa,
             AnalysisType::SParameter,
             AnalysisType::Envelope,
             AnalysisType::Fourier,

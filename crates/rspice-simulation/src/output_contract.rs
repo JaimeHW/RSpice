@@ -331,7 +331,6 @@ fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunTyp
                 | AnalysisRunType::MonteCarlo
                 | AnalysisRunType::Parametric
                 | AnalysisRunType::Optimization
-                | AnalysisRunType::Soa
                 | AnalysisRunType::SParameter
                 | AnalysisRunType::Pac
                 | AnalysisRunType::Pnoise

@@ -504,14 +504,6 @@ fn reject_optimization_of_untunable_design_variables(
     ))
 }
 
-/// The SOA analysis of `limits` over the window of one transient.
-pub fn build_soa_spec(
-    limits: &rspice_simulation_contract::soa_draft::SoaDialogState,
-    timing: &rspice_simulation_contract::soa_draft::SoaTiming,
-) -> Result<AnalysisSpec, String> {
-    soa_checks(limits, timing).map(soa_spec)
-}
-
 /// The SOA limits of `limits` as one transient checks them, over its window.
 pub fn soa_checks(
     limits: &rspice_simulation_contract::soa_draft::SoaDialogState,
@@ -522,25 +514,6 @@ pub fn soa_checks(
     soa_state
         .to_config(timing)
         .map_err(|e| format!("invalid SOA limits: {}", e))
-}
-
-/// The SOA analysis that checks `cfg`.
-pub fn soa_spec(cfg: rspice_simulation_contract::soa_draft::SoaConfig) -> AnalysisSpec {
-    AnalysisSpec::Soa {
-        import_model_voltage_ratings: cfg.import_model_voltage_ratings,
-        observation: cfg.observation,
-        rules: cfg.rules,
-        stop_time: cfg.stop_time,
-        step_time: cfg.step_time,
-        check_vgs_max: cfg.check_vgs_max,
-        max_vgs: cfg.max_vgs,
-        check_vds_max: cfg.check_vds_max,
-        max_vds: cfg.max_vds,
-        check_vbe_max: cfg.check_vbe_max,
-        max_vbe: cfg.max_vbe,
-        check_vce_max: cfg.check_vce_max,
-        max_vce: cfg.max_vce,
-    }
 }
 
 pub fn build_tf_spec(

@@ -38,8 +38,6 @@
 // named them by.
 #[cfg(any(test, feature = "test-support"))]
 use rspice_app_services::io;
-#[cfg(test)]
-use rspice_app_state::results;
 use rspice_app_state::{diagnostics, product, quantity, state, time_compat};
 
 /// Locating the production half of a source file that inspects itself, for the

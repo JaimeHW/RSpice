@@ -241,10 +241,10 @@ fn optimization_units_and_expression_are_authenticated_without_changing_legacy_i
 
 #[cfg(test)]
 #[test]
-fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated() {
+fn soa_checks_keep_their_plain_bytes_and_authenticate_every_scoped_rule_field() {
     use rspice_results::safety::SoAParameter;
     use rspice_simulation_contract::soa_rule::SoaRuleConfig;
-    let spec = AnalysisSpec::Soa {
+    let spec = rspice_simulation_contract::soa_draft::SoaConfig {
         import_model_voltage_ratings: false,
         observation: Default::default(),
         rules: vec![],
@@ -259,21 +259,19 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
         check_vce_max: true,
         max_vce: 5.0,
     };
-    let digest = |spec: &AnalysisSpec| {
+    let digest = |spec: &rspice_simulation_contract::soa_draft::SoaConfig| {
         let mut writer = CanonicalWriter::new("test");
-        encode_analysis_spec(&mut writer, spec);
+        encode_soa_checks(&mut writer, spec);
         writer.finish()
     };
-    let mut legacy = CanonicalWriter::new("test");
-    legacy.domain("analysis-spec");
-    legacy.u8(analysis_kind_tag(&spec));
-    legacy.f64(1e-6);
-    legacy.f64(1e-9);
+    let mut plain = CanonicalWriter::new("test");
+    plain.f64(1e-6);
+    plain.f64(1e-9);
     for value in [1.8, 3.3, 0.9, 5.0] {
-        legacy.bool(true);
-        legacy.f64(value);
+        plain.bool(true);
+        plain.f64(value);
     }
-    assert_eq!(digest(&spec), legacy.finish());
+    assert_eq!(digest(&spec), plain.finish());
     for (warning_fraction, critical_fraction) in [
         (Some(0.8), Some(1.2)),
         (None, Some(1.2)),
@@ -281,9 +279,7 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
         (Some(0.9), None),
     ] {
         let mut changed = spec.clone();
-        let AnalysisSpec::Soa { observation, .. } = &mut changed else {
-            unreachable!()
-        };
+        let observation = &mut changed.observation;
         observation.thresholds = rspice_results::safety::SoaThresholds {
             warning_fraction,
             critical_fraction,
@@ -291,19 +287,11 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
         assert_ne!(digest(&spec), digest(&changed));
     }
     let mut imported = spec.clone();
-    let AnalysisSpec::Soa {
-        import_model_voltage_ratings,
-        ..
-    } = &mut imported
-    else {
-        unreachable!()
-    };
+    let import_model_voltage_ratings = &mut imported.import_model_voltage_ratings;
     *import_model_voltage_ratings = true;
     assert_ne!(digest(&spec), digest(&imported));
     let mut configured = spec.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut configured else {
-        unreachable!()
-    };
+    let rules = &mut configured.rules;
     rules.push(SoaRuleConfig {
         duration_mode: Default::default(),
         minimum_duration_s: None,
@@ -318,9 +306,7 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
     assert_ne!(digest(&spec), digest(&configured));
     for field in 0..5 {
         let mut changed = configured.clone();
-        let AnalysisSpec::Soa { rules, .. } = &mut changed else {
-            unreachable!()
-        };
+        let rules = &mut changed.rules;
         match field {
             0 => rules[0].parameter = SoAParameter::Vgd,
             1 => rules[0].max_value = 2e-3,
@@ -332,45 +318,33 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
     }
 
     let mut timed = configured.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut timed else {
-        unreachable!()
-    };
+    let rules = &mut timed.rules;
     rules[0].minimum_duration_s = Some(1e-9);
     assert_ne!(digest(&timed), digest(&configured));
     let mut longer = timed.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut longer else {
-        unreachable!()
-    };
+    let rules = &mut longer.rules;
     rules[0].minimum_duration_s = Some(2e-9);
     assert_ne!(digest(&timed), digest(&longer));
     let mut cumulative = timed.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut cumulative else {
-        unreachable!()
-    };
+    let rules = &mut cumulative.rules;
     rules[0].duration_mode = rspice_results::safety::SoaDurationMode::Cumulative {
         recovery_time_s: None,
     };
     assert_ne!(digest(&timed), digest(&cumulative));
     let mut recovering = cumulative.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut recovering else {
-        unreachable!()
-    };
+    let rules = &mut recovering.rules;
     rules[0].duration_mode = rspice_results::safety::SoaDurationMode::Cumulative {
         recovery_time_s: Some(1e-9),
     };
     assert_ne!(digest(&cumulative), digest(&recovering));
     let mut faster = recovering.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut faster else {
-        unreachable!()
-    };
+    let rules = &mut faster.rules;
     rules[0].duration_mode = rspice_results::safety::SoaDurationMode::Cumulative {
         recovery_time_s: Some(0.5e-9),
     };
     assert_ne!(digest(&recovering), digest(&faster));
     let mut derated = configured.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut derated else {
-        unreachable!()
-    };
+    let rules = &mut derated.rules;
     rules[0].parameter = SoAParameter::Pdiss;
     rules[0].power_derating = Some(rspice_results::safety::SoaPowerDerating {
         reference_temperature_kelvin: 300.0,
@@ -378,9 +352,7 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
     });
     for reference in [true, false] {
         let mut changed = derated.clone();
-        let AnalysisSpec::Soa { rules, .. } = &mut changed else {
-            unreachable!()
-        };
+        let rules = &mut changed.rules;
         let curve = rules[0].power_derating.as_mut().unwrap();
         if reference {
             curve.reference_temperature_kelvin = 320.0;
@@ -390,9 +362,7 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
         assert_ne!(digest(&changed), digest(&derated));
     }
     let mut curves = configured.clone();
-    let AnalysisSpec::Soa { rules, .. } = &mut curves else {
-        unreachable!()
-    };
+    let rules = &mut curves.rules;
     rules[0].parameter = SoAParameter::Id;
     rules[0].current_envelope = Some(rspice_results::safety::SoaCurrentEnvelope {
         source: "Synthetic SOA fixture".into(),
@@ -416,9 +386,7 @@ fn soa_legacy_identity_is_preserved_and_every_scoped_rule_field_is_authenticated
     assert_ne!(digest(&curves), digest(&configured));
     for field in 0..10 {
         let mut changed = curves.clone();
-        let AnalysisSpec::Soa { rules, .. } = &mut changed else {
-            unreachable!()
-        };
+        let rules = &mut changed.rules;
         let c = rules[0].current_envelope.as_mut().unwrap();
         match field {
             0 => c.source.push('x'),
@@ -858,157 +826,6 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             if let Some(expression) = objective_expression {
                 writer.string("optimization-expression-v1");
                 writer.string(expression);
-            }
-        }
-        AnalysisSpec::Soa {
-            import_model_voltage_ratings,
-            observation,
-            rules,
-            stop_time,
-            step_time,
-            check_vgs_max,
-            max_vgs,
-            check_vds_max,
-            max_vds,
-            check_vbe_max,
-            max_vbe,
-            check_vce_max,
-            max_vce,
-        } => {
-            writer.f64(*stop_time);
-            writer.f64(*step_time);
-            writer.bool(*check_vgs_max);
-            writer.f64(*max_vgs);
-            writer.bool(*check_vds_max);
-            writer.f64(*max_vds);
-            writer.bool(*check_vbe_max);
-            writer.f64(*max_vbe);
-            writer.bool(*check_vce_max);
-            writer.f64(*max_vce);
-            if *import_model_voltage_ratings {
-                writer.string("soa-model-voltage-ratings-v1");
-            }
-            if *observation
-                != rspice_simulation_contract::soa_observation::SoaObservationConfig::default()
-            {
-                writer.string("soa-observation-v1");
-                writer.f64(observation.start_time);
-                writer.option(observation.max_step.as_ref(), |writer, value| {
-                    writer.f64(*value)
-                });
-                writer.bool(observation.use_initial_conditions);
-                writer.sequence(observation.devices.len());
-                for name in &observation.devices {
-                    writer.string(name);
-                }
-                writer.sequence(observation.models.len());
-                for name in &observation.models {
-                    writer.string(name);
-                }
-            }
-            if !rules.is_empty() {
-                writer.string("soa-scoped-rules-v1");
-                writer.sequence(rules.len());
-                for rule in rules {
-                    writer.string(rule.parameter.stress_code());
-                    writer.f64(rule.max_value);
-                    writer.sequence(rule.devices.len());
-                    for name in &rule.devices {
-                        writer.string(name);
-                    }
-                    writer.sequence(rule.models.len());
-                    for name in &rule.models {
-                        writer.string(name);
-                    }
-                }
-            }
-            if rules
-                .iter()
-                .any(|rule| rule.voltage_basis != Default::default())
-            {
-                writer.string("soa-voltage-bases-v1");
-                writer.sequence(rules.len());
-                for rule in rules {
-                    writer.bool(
-                        rule.voltage_basis
-                            == rspice_results::safety::SoaVoltageBasis::IntrinsicNodes,
-                    );
-                }
-            }
-            if !observation.thresholds.is_default() {
-                writer.string("soa-severity-thresholds-v1");
-                writer.option(
-                    observation.thresholds.warning_fraction.as_ref(),
-                    |writer, value| writer.f64(*value),
-                );
-                writer.option(
-                    observation.thresholds.critical_fraction.as_ref(),
-                    |writer, value| writer.f64(*value),
-                );
-            }
-            if rules.iter().any(|rule| rule.minimum_duration_s.is_some()) {
-                writer.string("soa-minimum-excursion-duration-v1");
-                writer.sequence(rules.len());
-                for rule in rules {
-                    writer.option(rule.minimum_duration_s.as_ref(), |writer, value| {
-                        writer.f64(*value)
-                    });
-                }
-            }
-            if rules.iter().any(|rule| !rule.duration_mode.is_default()) {
-                writer.string("soa-cumulative-duration-v1");
-                writer.sequence(rules.len());
-                for rule in rules {
-                    match rule.duration_mode {
-                        rspice_results::safety::SoaDurationMode::PerExcursion => writer.bool(false),
-                        rspice_results::safety::SoaDurationMode::Cumulative { recovery_time_s } => {
-                            writer.bool(true);
-                            writer.option(recovery_time_s.as_ref(), |writer, value| {
-                                writer.f64(*value)
-                            });
-                        }
-                    }
-                }
-            }
-            if rules.iter().any(|rule| rule.power_derating.is_some()) {
-                writer.string("soa-power-derating-v1");
-                writer.sequence(rules.len());
-                for rule in rules {
-                    writer.option(rule.power_derating.as_ref(), |writer, curve| {
-                        writer.f64(curve.reference_temperature_kelvin);
-                        writer.f64(curve.watts_per_kelvin);
-                    });
-                }
-            }
-            if rules.iter().any(|rule| rule.current_envelope.is_some()) {
-                writer.string("soa-current-voltage-curves-v1");
-                writer.sequence(rules.len());
-                for rule in rules {
-                    writer.option(rule.current_envelope.as_ref(), |writer, curve| {
-                        writer.string(&curve.source);
-                        writer.string(&curve.conditions);
-                        encode_f64_slice(writer, &curve.voltages_v);
-                        writer.option(curve.dc_currents_a.as_ref(), |writer, row| {
-                            encode_f64_slice(writer, row)
-                        });
-                        writer.option(curve.pulse_width_s.as_ref(), |writer, width| {
-                            writer.f64(*width)
-                        });
-                        writer.bool(
-                            curve.voltage_interpolation
-                                == rspice_results::safety::SoaVoltageInterpolation::Logarithmic,
-                        );
-                        writer.bool(
-                            curve.pulse_interpolation
-                                == rspice_results::safety::SoaPulseInterpolation::Logarithmic,
-                        );
-                        writer.sequence(curve.pulses.len());
-                        for pulse in &curve.pulses {
-                            writer.f64(pulse.duration_s);
-                            encode_f64_slice(writer, &pulse.currents_a);
-                        }
-                    });
-                }
             }
         }
         AnalysisSpec::SParameter {
@@ -1883,4 +1700,157 @@ fn encode_qpnoise_controls(
     w.usize(c.solver.restart);
     w.usize(c.solver.max_cycles);
     w.f64(c.solver.relative_tolerance);
+}
+
+/// The SOA limits a transient checks, over its window, every field.
+pub(super) fn encode_soa_checks(
+    writer: &mut CanonicalWriter,
+    checks: &rspice_simulation_contract::soa_draft::SoaConfig,
+) {
+    let rspice_simulation_contract::soa_draft::SoaConfig {
+        import_model_voltage_ratings,
+        observation,
+        rules,
+        stop_time,
+        step_time,
+        check_vgs_max,
+        max_vgs,
+        check_vds_max,
+        max_vds,
+        check_vbe_max,
+        max_vbe,
+        check_vce_max,
+        max_vce,
+    } = checks;
+    writer.f64(*stop_time);
+    writer.f64(*step_time);
+    writer.bool(*check_vgs_max);
+    writer.f64(*max_vgs);
+    writer.bool(*check_vds_max);
+    writer.f64(*max_vds);
+    writer.bool(*check_vbe_max);
+    writer.f64(*max_vbe);
+    writer.bool(*check_vce_max);
+    writer.f64(*max_vce);
+    if *import_model_voltage_ratings {
+        writer.string("soa-model-voltage-ratings-v1");
+    }
+    if *observation != rspice_simulation_contract::soa_observation::SoaObservationConfig::default()
+    {
+        writer.string("soa-observation-v1");
+        writer.f64(observation.start_time);
+        writer.option(observation.max_step.as_ref(), |writer, value| {
+            writer.f64(*value)
+        });
+        writer.bool(observation.use_initial_conditions);
+        writer.sequence(observation.devices.len());
+        for name in &observation.devices {
+            writer.string(name);
+        }
+        writer.sequence(observation.models.len());
+        for name in &observation.models {
+            writer.string(name);
+        }
+    }
+    if !rules.is_empty() {
+        writer.string("soa-scoped-rules-v1");
+        writer.sequence(rules.len());
+        for rule in rules {
+            writer.string(rule.parameter.stress_code());
+            writer.f64(rule.max_value);
+            writer.sequence(rule.devices.len());
+            for name in &rule.devices {
+                writer.string(name);
+            }
+            writer.sequence(rule.models.len());
+            for name in &rule.models {
+                writer.string(name);
+            }
+        }
+    }
+    if rules
+        .iter()
+        .any(|rule| rule.voltage_basis != Default::default())
+    {
+        writer.string("soa-voltage-bases-v1");
+        writer.sequence(rules.len());
+        for rule in rules {
+            writer.bool(
+                rule.voltage_basis == rspice_results::safety::SoaVoltageBasis::IntrinsicNodes,
+            );
+        }
+    }
+    if !observation.thresholds.is_default() {
+        writer.string("soa-severity-thresholds-v1");
+        writer.option(
+            observation.thresholds.warning_fraction.as_ref(),
+            |writer, value| writer.f64(*value),
+        );
+        writer.option(
+            observation.thresholds.critical_fraction.as_ref(),
+            |writer, value| writer.f64(*value),
+        );
+    }
+    if rules.iter().any(|rule| rule.minimum_duration_s.is_some()) {
+        writer.string("soa-minimum-excursion-duration-v1");
+        writer.sequence(rules.len());
+        for rule in rules {
+            writer.option(rule.minimum_duration_s.as_ref(), |writer, value| {
+                writer.f64(*value)
+            });
+        }
+    }
+    if rules.iter().any(|rule| !rule.duration_mode.is_default()) {
+        writer.string("soa-cumulative-duration-v1");
+        writer.sequence(rules.len());
+        for rule in rules {
+            match rule.duration_mode {
+                rspice_results::safety::SoaDurationMode::PerExcursion => writer.bool(false),
+                rspice_results::safety::SoaDurationMode::Cumulative { recovery_time_s } => {
+                    writer.bool(true);
+                    writer.option(recovery_time_s.as_ref(), |writer, value| writer.f64(*value));
+                }
+            }
+        }
+    }
+    if rules.iter().any(|rule| rule.power_derating.is_some()) {
+        writer.string("soa-power-derating-v1");
+        writer.sequence(rules.len());
+        for rule in rules {
+            writer.option(rule.power_derating.as_ref(), |writer, curve| {
+                writer.f64(curve.reference_temperature_kelvin);
+                writer.f64(curve.watts_per_kelvin);
+            });
+        }
+    }
+    if rules.iter().any(|rule| rule.current_envelope.is_some()) {
+        writer.string("soa-current-voltage-curves-v1");
+        writer.sequence(rules.len());
+        for rule in rules {
+            writer.option(rule.current_envelope.as_ref(), |writer, curve| {
+                writer.string(&curve.source);
+                writer.string(&curve.conditions);
+                encode_f64_slice(writer, &curve.voltages_v);
+                writer.option(curve.dc_currents_a.as_ref(), |writer, row| {
+                    encode_f64_slice(writer, row)
+                });
+                writer.option(curve.pulse_width_s.as_ref(), |writer, width| {
+                    writer.f64(*width)
+                });
+                writer.bool(
+                    curve.voltage_interpolation
+                        == rspice_results::safety::SoaVoltageInterpolation::Logarithmic,
+                );
+                writer.bool(
+                    curve.pulse_interpolation
+                        == rspice_results::safety::SoaPulseInterpolation::Logarithmic,
+                );
+                writer.sequence(curve.pulses.len());
+                for pulse in &curve.pulses {
+                    writer.f64(pulse.duration_s);
+                    encode_f64_slice(writer, &pulse.currents_a);
+                }
+            });
+        }
+    }
 }

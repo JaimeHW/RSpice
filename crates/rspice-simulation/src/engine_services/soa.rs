@@ -12,14 +12,13 @@ use rspice_core::abort_signal::AbortSignal;
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::netlist::{Element, ElementKind};
 use rspice_results::safety::{
-    SoADefinition, SoAEvaluation, SoALimit, SoAManager, SoAParameter, SoAViolation, SoaVoltageBasis,
+    SoADefinition, SoAEvaluation, SoALimit, SoAManager, SoAParameter, SoaVoltageBasis,
 };
 use std::collections::HashMap;
 
 mod model_ratings;
 mod observation;
 mod probes;
-mod reporting;
 mod rules;
 #[cfg(test)]
 mod rules_tests;
@@ -154,48 +153,24 @@ impl From<rspice_simulation_contract::soa_draft::SoaConfig> for SoaRunConfig {
     }
 }
 
-/// The complete sampled stress magnitude behind one evaluated rule.
-#[derive(Debug, Clone)]
-pub struct SoaStressTrace {
-    pub envelope: Option<rspice_results::safety::SoaEnvelopeSamples>,
-    pub derating: Option<rspice_results::safety::SoaDeratingSamples>,
-    /// Device the rule constrains.
-    pub device_id: String,
-    /// Stressed parameter.
-    pub parameter: SoAParameter,
-    /// One magnitude per transient sample, aligned with [`SoaData::time`].
-    pub values: Vec<Value>,
-    /// Unit the rule is expressed in.
-    pub unit: String,
-}
-
-/// SOA analysis output.
-#[derive(Debug, Clone)]
-pub struct SoaData {
-    pub reporting: Option<rspice_core::analysis::transient::TransientOutputProjection>,
-    pub convergence:
-        Option<std::sync::Arc<rspice_results::convergence_quality::TransientConvergenceEvidence>>,
-    /// Transient time vector.
+/// The accepted samples of a check's own transient and its verdicts.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SoaRun {
+    /// The transient's accepted times from the observation start on.
     pub time: Vec<Value>,
-    /// Cumulative violation count over time.
-    pub violation_count: Vec<Value>,
-    /// Collected violations.
-    pub violations: Vec<SoAViolation>,
-    /// Complete worst-point evidence for every evaluated device rule.
+    /// Every evaluated device rule, by device then parameter.
     pub evaluations: Vec<SoAEvaluation>,
-    /// Retained stress history per rule, in `evaluations` order.
-    ///
-    /// A rule appears here only when it was sampled at every retained time
-    /// point, so a trace can always be drawn against the full time axis.
-    pub stress_history: Vec<SoaStressTrace>,
 }
 
-/// Execute SOA under the caller's source, cancellation, and resource policy.
-pub fn run_soa_analysis_with_context(
+/// Check `config` over a transient of its own window, as a transient carrying
+/// the limits does: the engine's evaluation, reached without a run.
+#[cfg(test)]
+pub(crate) fn run_soa_analysis_with_context(
     netlist_text: &str,
     config: &SoaRunConfig,
     context: super::ServiceContext<'_>,
-) -> ServiceRunResult<SoaData> {
+) -> ServiceRunResult<SoaRun> {
     let abort = context.abort;
     ensure_not_aborted(abort)?;
     config.validate().map_err(ServiceRunError::Failure)?;
@@ -208,11 +183,10 @@ pub fn run_soa_analysis_with_context(
                 .to_string(),
         ));
     };
-    watch.observe(&mut netlist, config, SoaSaves::Own, abort)?;
+    watch.observe(&mut netlist, config, abort)?;
 
-    // The outer SOA analysis owns reporting. Its internal transient must retain
-    // every accepted sample and must not require an authored .TRAN directive.
-    let reporting_options = netlist.options.clone();
+    // The check reads every accepted sample, and its transient needs no
+    // authored .TRAN directive.
     netlist.options.output_interval_schedule = None;
     netlist.options.output_time_points.clear();
     let result = engine
@@ -229,34 +203,16 @@ pub fn run_soa_analysis_with_context(
             abort,
         )
         .map_err(|error| ServiceRunError::from_core("SOA transient error", error))?;
-    // Solver quality describes the full source solve, including startup.
-    let convergence = rspice_results::convergence_quality::TransientConvergenceEvidence::capture(
-        engine.convergence_quality(),
-        &result.time,
-        abort,
-    )
-    .map_err(ServiceRunError::from)?;
-    let mut data = watch.evaluate(
-        &result,
-        config,
-        netlist.ground_policy(),
-        &reporting_options,
-        engine.config().resource_limits,
-        abort,
-    )?;
-    data.convergence = Some(std::sync::Arc::new(convergence));
-    Ok(data)
+    let first = result
+        .time
+        .partition_point(|time| *time < config.observation.start_time);
+    Ok(SoaRun {
+        time: result.time[first..].to_vec(),
+        evaluations: watch.evaluate(&result, config, netlist.ground_policy(), abort)?,
+    })
 }
 
 /// What an SOA check keeps of the deck's own output selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SoaSaves {
-    /// The analysis of its own: the check's observations are all it keeps.
-    Own,
-    /// A check riding on a transient: the transient keeps what it saves.
-    Alongside,
-}
-
 /// The devices one SOA check judges, resolved against the deck it reads.
 ///
 /// The check is resolved before its transient solves, adds what it reads to
@@ -345,19 +301,12 @@ impl SoaWatch {
         &mut self,
         netlist: &mut rspice_core::Netlist,
         config: &SoaRunConfig,
-        saves: SoaSaves,
         abort: &dyn AbortSignal,
     ) -> ServiceRunResult<()> {
-        // Checking a device requires its terminal observations. The analysis of
-        // its own keeps nothing else; a transient keeps what it saves, and a
-        // transient that keeps everything already keeps every terminal.
-        let keeps_everything = match saves {
-            SoaSaves::Own => {
-                netlist.saves.signals.clear();
-                false
-            }
-            SoaSaves::Alongside => netlist.saves.keeps_everything(),
-        };
+        // Checking a device requires its terminal observations. The transient
+        // keeps what it saves, and one that keeps everything already keeps
+        // every terminal.
+        let keeps_everything = netlist.saves.keeps_everything();
         let authored = netlist.saves.signals.len();
         if !keeps_everything {
             for node in self
@@ -366,7 +315,7 @@ impl SoaWatch {
                 .filter(|element| config.observation.includes(element))
                 .flat_map(|element| element.nodes.iter())
             {
-                if matches!(saves, SoaSaves::Own) || !netlist.saves.retains_voltage_operand(node) {
+                if !netlist.saves.retains_voltage_operand(node) {
                     netlist
                         .saves
                         .signals
@@ -426,10 +375,8 @@ impl SoaWatch {
         result: &rspice_core::engine::TransientResult,
         config: &SoaRunConfig,
         ground: rspice_core::netlist::GroundPolicy,
-        reporting_options: &rspice_core::netlist::SimulationOptions,
-        limits: rspice_core::ResourceLimits,
         abort: &dyn AbortSignal,
-    ) -> ServiceRunResult<SoaData> {
+    ) -> ServiceRunResult<Vec<SoAEvaluation>> {
         let SoaWatch {
             elements,
             resolved,
@@ -450,27 +397,9 @@ impl SoaWatch {
                     .to_owned(),
             ));
         }
-        // Stress traces and violation records can outnumber the transient's own
-        // outputs. Reserve their worst-case scalar footprint before constructing
-        // any per-rule histories, including the axes used by retained waveforms.
-        let channels = resolved
-            .iter()
-            .flat_map(|(_, definition)| &definition.limits)
-            .fold(1usize, |count, limit| {
-                count.saturating_add(
-                    1 + 2 * usize::from(limit.current_envelope.is_some())
-                        + 2 * usize::from(limit.power_derating.is_some()),
-                )
-            });
         let first = result
             .time
             .partition_point(|time| *time < config.observation.start_time);
-        let history_budget = reporting::HistoryBudget::reserve(
-            result.time.len() - first,
-            channels,
-            registered_rules,
-            limits,
-        )?;
         if first == result.time.len() {
             return Err(ServiceRunError::Failure(
                 "SOA observation window contains no accepted samples".into(),
@@ -589,7 +518,6 @@ impl SoaWatch {
             window.len(),
             abort,
         )?;
-        let mut violation_count = Vec::with_capacity(window.len());
 
         for (idx, &time) in window.iter().enumerate() {
             poll_periodically(abort, idx)?;
@@ -706,32 +634,10 @@ impl SoaWatch {
             manager
                 .check_point_with_curve_voltages(time, &values, &curve_voltages)
                 .map_err(ServiceRunError::Failure)?;
-            violation_count.push(manager.violations().len() as Value);
         }
 
-        if finalize_soa_durations(&mut manager, &window, abort)
-            .map_err(|error| ServiceRunError::from_core("SOA duration qualification", error))?
-        {
-            violation_count.fill(0.0);
-            for (index, event) in manager.violations().iter().enumerate() {
-                poll_periodically(abort, index)?;
-                let sample = window
-                    .binary_search_by(|value| value.total_cmp(&event.time))
-                    .map_err(|_| {
-                        ServiceRunError::Failure("SOA event has no exact sampled time".into())
-                    })?;
-                violation_count[sample] += 1.0;
-            }
-            for index in 1..violation_count.len() {
-                poll_periodically(abort, index)?;
-                violation_count[index] += violation_count[index - 1];
-            }
-        }
-        let mut violations = Vec::with_capacity(manager.violations().len());
-        for (violation_index, violation) in manager.violations().iter().enumerate() {
-            poll_periodically(abort, violation_index)?;
-            violations.push(violation.clone());
-        }
+        finalize_soa_durations(&mut manager, &window, abort)
+            .map_err(|error| ServiceRunError::from_core("SOA duration qualification", error))?;
         let mut evaluations = manager.evaluations().cloned().collect::<Vec<_>>();
         evaluations.sort_by(|left, right| {
             left.device_id
@@ -744,66 +650,8 @@ impl SoaWatch {
                 evaluations.len()
             )));
         }
-        let sample_count = window.len();
-        let mut stress_history = Vec::with_capacity(evaluations.len());
-        for (evaluation_index, evaluation) in evaluations.iter().enumerate() {
-            poll_periodically(abort, evaluation_index)?;
-            let values = manager
-                .stress_history(&evaluation.device_id, evaluation.parameter)
-                .ok_or_else(|| {
-                    ServiceRunError::Failure(format!(
-                        "SOA is missing stress history for '{}:{:?}'",
-                        evaluation.device_id, evaluation.parameter
-                    ))
-                })?;
-            if values.len() != sample_count {
-                return Err(ServiceRunError::Failure(format!(
-                    "SOA stress history for '{}:{:?}' has {} samples; expected {sample_count}",
-                    evaluation.device_id,
-                    evaluation.parameter,
-                    values.len()
-                )));
-            }
-            let derating = manager
-                .derating_history(&evaluation.device_id, evaluation.parameter)
-                .cloned();
-            if derating.as_ref().is_some_and(|history| {
-                history.limits_w.len() != sample_count
-                    || history.temperatures_kelvin.len() != sample_count
-            }) {
-                return Err(ServiceRunError::Failure(
-                    "SOA derating history has incomplete sample coverage".into(),
-                ));
-            }
-            stress_history.push(SoaStressTrace {
-                envelope: manager
-                    .envelope_history(&evaluation.device_id, evaluation.parameter)
-                    .cloned(),
-                derating,
-                device_id: evaluation.device_id.clone(),
-                parameter: evaluation.parameter,
-                values: values.to_vec(),
-                unit: evaluation.unit.clone(),
-            });
-        }
         ensure_not_aborted(abort)?;
-        let reporting = reporting::projection(
-            &window,
-            reporting_options,
-            config.observation.start_time,
-            limits,
-            history_budget,
-            abort,
-        )?;
-        Ok(SoaData {
-            reporting,
-            convergence: None,
-            time: window,
-            violation_count,
-            violations,
-            evaluations,
-            stress_history,
-        })
+        Ok(evaluations)
     }
 }
 
@@ -903,60 +751,6 @@ mod tests {
     }
 
     #[test]
-    fn soa_reserves_derived_histories_before_the_checker_allocates_them() {
-        let deck = "SOA budget\nVg g 0 1\nVd d 0 1\nM1 d g 0 0 NM\n.model NM NMOS LEVEL=1\n.end\n";
-        let config = SoaRunConfig {
-            stop_time: 1e-6,
-            step_time: 1e-7,
-            ..Default::default()
-        };
-        let context = ctx(&NoAbort);
-        let full = run_soa_analysis_with_context(deck, &config, context).unwrap();
-        assert_eq!(full.stress_history.len(), 2);
-        // Two stress columns plus the count column need two scalars apiece
-        // for their retained time/value pairs, one common axis, and up to
-        // two three-scalar event records per sample: 13 values per point.
-        let mut limits = context.limits;
-        limits.max_result_values = full.time.len() * 12;
-        let error = run_soa_analysis_with_context(
-            deck,
-            &config,
-            super::super::ServiceContext { limits, ..context },
-        )
-        .unwrap_err();
-        let ServiceRunError::ResourceLimit(error) = error else {
-            panic!("expected derived history budget refusal, got {error:?}");
-        };
-        assert_eq!(error.resource, rspice_core::ResourceKind::ResultValues);
-        assert_eq!(error.requested, full.time.len() * 13);
-        assert_eq!(error.limit, limits.max_result_values);
-    }
-
-    #[test]
-    fn convergence_soa_retains_the_underlying_transient_quality() {
-        let result = run_soa_analysis_with_context(
-            "SOA convergence\nVg g 0 1\nVd d 0 1\nM1 d g 0 0 NM\n.model NM NMOS LEVEL=1\n.end\n",
-            &SoaRunConfig {
-                stop_time: 1e-6,
-                step_time: 1e-7,
-                ..Default::default()
-            },
-            ctx(&NoAbort),
-        )
-        .unwrap();
-        let quality = result
-            .convergence
-            .as_ref()
-            .expect("SOA retains solver quality");
-        quality.validate().unwrap();
-        let basis = quality.transient.time_basis.as_ref().unwrap();
-        assert_eq!(basis.sample_count, result.time.len() as u64);
-        assert_eq!(basis.start_s, result.time[0]);
-        assert_eq!(basis.stop_s, *result.time.last().unwrap());
-        assert!(!result.evaluations.is_empty());
-    }
-
-    #[test]
     fn soa_evaluates_each_concrete_device_inside_nested_subcircuits() {
         let deck = "Nested SOA\nVd d 0 1.5\nVlow low 0 0.5\nVhigh high 0 2.5\nXlow d low cell\nXhigh d high cell\n.subckt cell drain gate\nXinner drain gate inner\n.ends cell\n.subckt inner d g\nM1 d g 0 0 NM\n.model NM NMOS LEVEL=1\n.ends inner\n.end\n";
         let result = run_soa_analysis_with_context(
@@ -1035,18 +829,6 @@ mod tests {
                 .evaluations
                 .iter()
                 .all(|rule| rule.worst_actual_value < 1.01)
-        );
-        assert_eq!(
-            selected
-                .convergence
-                .as_ref()
-                .unwrap()
-                .transient
-                .time_basis
-                .as_ref()
-                .unwrap()
-                .start_s,
-            0.0
         );
     }
 

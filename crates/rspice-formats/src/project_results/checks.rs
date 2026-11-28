@@ -168,23 +168,10 @@ impl ProjectRunChecks {
                 | rspice_core::config::HdlPoint::OperatingPoint => {}
             }
         }
-        for (index, rule) in self.soa.iter().enumerate() {
-            let at = format!("{prefix}.soa[{index}]");
-            if rule.device_id.trim().is_empty() || rule.unit.trim().is_empty() {
-                return Err(format!("{at}: an SOA rule names its device and unit"));
-            }
-            require_finite(rule.limit_value, &format!("{at}.limit_value"))?;
-            require_finite(rule.worst_actual_value, &format!("{at}.worst_actual_value"))?;
-            require_finite(rule.worst_time_s, &format!("{at}.worst_time_s"))?;
-            rule.thresholds
-                .validate()
-                .map_err(|error| format!("{at}.thresholds: {error}"))?;
-            if let Some(duration) = rule.duration {
-                duration
-                    .validate()
-                    .map_err(|error| format!("{at}.duration: {error}"))?;
-            }
-        }
+        // The SOA verdicts are a transient's alone now, so the stored checks
+        // hold them to everything an evaluation must satisfy.
+        rspice_results::soa_evidence::SoaEvaluationEvidence::validate_all(&self.soa)
+            .map_err(|error| format!("{prefix}.soa: {error}"))?;
         if let Some(finish) = &self.finish {
             let at = format!("{prefix}.finish");
             match finish.point {

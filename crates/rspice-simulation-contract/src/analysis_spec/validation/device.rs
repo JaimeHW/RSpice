@@ -105,60 +105,6 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             }
             Ok(())
         }
-        AnalysisSpec::Soa {
-            import_model_voltage_ratings,
-            observation,
-            rules,
-            stop_time,
-            step_time,
-            check_vgs_max,
-            max_vgs,
-            check_vds_max,
-            max_vds,
-            check_vbe_max,
-            max_vbe,
-            check_vce_max,
-            max_vce,
-        } => {
-            observation.validate(*stop_time)?;
-            for rule in rules {
-                rule.validate()?;
-                if let Some(curve) = &rule.current_envelope {
-                    curve.validate_window(observation.start_time, *stop_time)?;
-                }
-            }
-            if !stop_time.is_finite() || *stop_time <= 0.0 {
-                return Err("SOA stop_time must be finite and > 0".to_string());
-            }
-            if !step_time.is_finite() || *step_time <= 0.0 {
-                return Err("SOA step_time must be finite and > 0".to_string());
-            }
-            if step_time > stop_time {
-                return Err("SOA step_time must be <= stop_time".to_string());
-            }
-            if !import_model_voltage_ratings
-                && rules.is_empty()
-                && !check_vgs_max
-                && !check_vds_max
-                && !check_vbe_max
-                && !check_vce_max
-            {
-                return Err("SOA requires at least one enabled check".to_string());
-            }
-            if *check_vgs_max && (!max_vgs.is_finite() || *max_vgs <= 0.0) {
-                return Err("SOA max_vgs must be finite and > 0 when enabled".to_string());
-            }
-            if *check_vds_max && (!max_vds.is_finite() || *max_vds <= 0.0) {
-                return Err("SOA max_vds must be finite and > 0 when enabled".to_string());
-            }
-            if *check_vbe_max && (!max_vbe.is_finite() || *max_vbe <= 0.0) {
-                return Err("SOA max_vbe must be finite and > 0 when enabled".to_string());
-            }
-            if *check_vce_max && (!max_vce.is_finite() || *max_vce <= 0.0) {
-                return Err("SOA max_vce must be finite and > 0 when enabled".to_string());
-            }
-            Ok(())
-        }
         AnalysisSpec::DcMismatch {
             moment_options,
             output_expression,

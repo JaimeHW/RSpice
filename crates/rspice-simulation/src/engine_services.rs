@@ -114,8 +114,8 @@ pub(crate) use pstb::{PstbData, run_pstb_analysis_on_materialized_with_context};
 // through `simulation::engine_bridge`, dispatched from `AnalysisConfig`. This
 // module is the RF and advanced layer. Duplicates of all four once sat here
 // unreachable; adding a fifth would mean the same thing again.
-pub use soa::{SoaRunConfig, run_soa_analysis_with_context};
-pub(crate) use soa::{SoaSaves, SoaWatch};
+pub use soa::SoaRunConfig;
+pub(crate) use soa::SoaWatch;
 pub use sparameter::{SParameterPort, SParameterRunConfig};
 pub use sweeps::{
     run_parametric_analysis_with_base_and_source_path_and_abort,

@@ -461,38 +461,6 @@ fn analysis_spec_round_trips_supported_variants() {
             initial_step: 0.2,
             min_step: 1e-7,
         },
-        AnalysisSpec::Soa {
-            import_model_voltage_ratings: false,
-            rules: vec![rspice_simulation_contract::soa_rule::SoaRuleConfig {
-                duration_mode: Default::default(),
-                minimum_duration_s: None,
-                current_envelope: None,
-                power_derating: None,
-                voltage_basis: Default::default(),
-                parameter: rspice_results::safety::SoAParameter::Id,
-                max_value: 0.0123456789012345,
-                devices: vec!["X1:M1".into()],
-                models: vec![],
-            }],
-            observation: rspice_simulation_contract::soa_observation::SoaObservationConfig {
-                thresholds: Default::default(),
-                start_time: 2e-6,
-                max_step: Some(1e-9),
-                use_initial_conditions: true,
-                devices: vec!["X1:M1".into()],
-                models: vec!["NM".into()],
-            },
-            stop_time: 10e-6,
-            step_time: 10e-9,
-            check_vgs_max: true,
-            max_vgs: 1.2,
-            check_vds_max: true,
-            max_vds: 1.8,
-            check_vbe_max: true,
-            max_vbe: 0.8,
-            check_vce_max: true,
-            max_vce: 2.0,
-        },
     ];
 
     for spec in specs {
@@ -1408,4 +1376,55 @@ fn worker_resource_policy_round_trip_is_required_and_enforced() {
         .unwrap()
         .remove("max_result_values");
     assert!(serde_json::from_value::<WorkerRequest>(incomplete).is_err());
+}
+
+/// The SOA limits a transient carries cross the worker wire whole, every
+/// scoped rule and observation field and every limit to the last digit.
+#[test]
+fn soa_limits_riding_on_a_transient_survive_the_worker_wire() {
+    let checks = rspice_simulation_contract::soa_draft::SoaConfig {
+        import_model_voltage_ratings: false,
+        rules: vec![rspice_simulation_contract::soa_rule::SoaRuleConfig {
+            duration_mode: Default::default(),
+            minimum_duration_s: None,
+            current_envelope: None,
+            power_derating: None,
+            voltage_basis: Default::default(),
+            parameter: rspice_results::safety::SoAParameter::Id,
+            max_value: 0.0123456789012345,
+            devices: vec!["X1:M1".into()],
+            models: vec![],
+        }],
+        observation: rspice_simulation_contract::soa_observation::SoaObservationConfig {
+            thresholds: Default::default(),
+            start_time: 2e-6,
+            max_step: Some(1e-9),
+            use_initial_conditions: true,
+            devices: vec!["X1:M1".into()],
+            models: vec!["NM".into()],
+        },
+        stop_time: 10e-6,
+        step_time: 10e-9,
+        check_vgs_max: true,
+        max_vgs: 1.2,
+        check_vds_max: true,
+        max_vds: 1.8,
+        check_vbe_max: true,
+        max_vbe: 0.8,
+        check_vce_max: true,
+        max_vce: 2.0,
+    };
+    let options = SpecExecutionOptions {
+        soa_checks: Some(Box::new(checks)),
+        ..Default::default()
+    };
+    let worker = WorkerSpecExecutionOptions::from(&options);
+    let encoded = serde_json::to_string(&worker).expect("options serialize");
+    let decoded: WorkerSpecExecutionOptions =
+        serde_json::from_str(&encoded).expect("options deserialize");
+    assert_eq!(decoded, worker);
+    assert_eq!(
+        SpecExecutionOptions::from(decoded).soa_checks,
+        options.soa_checks
+    );
 }

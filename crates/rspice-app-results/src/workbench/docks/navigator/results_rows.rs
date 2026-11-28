@@ -412,18 +412,6 @@ pub fn retained_result_artifacts(
                 None,
                 ResultViewer::TransferFunction,
             ),
-            AnalysisResultPayload::Soa {
-                source_history: _,
-                evaluations,
-                violations,
-            } => (
-                "payload/safe-operating-area",
-                "Safe-operating-area checks",
-                ResultArtifactKind::Contribution,
-                evaluations.len() + violations.len(),
-                None,
-                ResultViewer::Soa,
-            ),
             AnalysisResultPayload::FftSpectrum { spectrum } => (
                 "payload/recorded-fft",
                 "Recorded FFT spectrum",
@@ -544,9 +532,6 @@ pub fn retained_result_artifacts(
                 iterations.len(),
                 ResultViewer::Optimization,
             ),
-            AnalysisResultFamilyMetadata::Soa { time } => {
-                ("SOA time coordinates", time.len(), ResultViewer::Soa)
-            }
             AnalysisResultFamilyMetadata::PeriodicNoise { .. } => {
                 ("Periodic noise", 1, ResultViewer::PhaseNoise)
             }

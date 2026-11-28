@@ -38,7 +38,6 @@ pub enum AnalysisKind {
     MonteCarlo,
     Fourier,
     Fft,
-    Soa,
     Optimize,
     Psp,
     Hbsp,
@@ -53,7 +52,7 @@ pub enum AnalysisKind {
 impl AnalysisKind {
     /// Canonical inventory for capability discovery and persisted plan inspection.
     /// Entries retain their identity even when a frontend cannot execute them.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 31] = [
         Self::ImplicitOp,
         Self::Op,
         Self::Dc,
@@ -76,7 +75,6 @@ impl AnalysisKind {
         Self::MonteCarlo,
         Self::Fourier,
         Self::Fft,
-        Self::Soa,
         Self::Optimize,
         Self::Psp,
         Self::Hbsp,
@@ -120,7 +118,6 @@ impl AnalysisKind {
             | Self::MonteCarlo
             | Self::Fourier
             | Self::Fft
-            | Self::Soa
             | Self::Optimize
             | Self::Psp
             | Self::Hbsp
@@ -172,7 +169,7 @@ impl AnalysisKind {
             Self::Qpxf => AnalysisResultKind::Qpxf,
             Self::Qpnoise => AnalysisResultKind::Qpnoise,
             // No shared result-document projection is implemented for these kinds.
-            Self::Soa | Self::Optimize | Self::Psp | Self::Hbsp | Self::HbNoise => return None,
+            Self::Optimize | Self::Psp | Self::Hbsp | Self::HbNoise => return None,
         })
     }
 }
@@ -226,7 +223,6 @@ analysis_kind_tags! {
     MonteCarlo => "mc",
     Fourier => "four",
     Fft => "fft",
-    Soa => "soa",
     Optimize => "optimize",
     Psp => "psp",
     Hbsp => "hbsp",
@@ -459,7 +455,6 @@ mod tests {
             AnalysisKind::MonteCarlo,
             AnalysisKind::Fourier,
             AnalysisKind::Fft,
-            AnalysisKind::Soa,
             AnalysisKind::Optimize,
             AnalysisKind::Psp,
             AnalysisKind::Hbsp,
@@ -491,7 +486,7 @@ mod tests {
         }
     }
 
-    /// The ten kinds this release names for the surfaces above it.
+    /// The nine kinds this release names for the surfaces above it.
     ///
     /// They exist so a plan, a project and a result document can carry the
     /// kind while the engine learns to run it. Pinned by tag because the tag
@@ -501,7 +496,6 @@ mod tests {
     fn the_newly_named_kinds_keep_the_tags_they_were_declared_with() {
         assert_eq!(
             [
-                AnalysisKind::Soa,
                 AnalysisKind::Optimize,
                 AnalysisKind::Psp,
                 AnalysisKind::Hbsp,
@@ -514,8 +508,7 @@ mod tests {
             ]
             .map(AnalysisKind::tag),
             [
-                "soa", "optimize", "psp", "hbsp", "hbnoise", "qpss", "qpac", "qpnoise", "qpxf",
-                "dcmatch",
+                "optimize", "psp", "hbsp", "hbnoise", "qpss", "qpac", "qpnoise", "qpxf", "dcmatch",
             ]
         );
     }

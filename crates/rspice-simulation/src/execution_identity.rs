@@ -797,13 +797,10 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         writer.f64(time);
     }
     if let Some(checks) = &options.soa_checks {
-        // The limits a transient checks are stated as the SOA request over
-        // its window, so they are authenticated field for field as one.
+        // The limits a transient checks, over its window, are authenticated
+        // field for field.
         writer.domain("transient-soa-checks/v1");
-        encode_analysis_spec(
-            writer,
-            &crate::analysis_preparation::soa_spec(checks.as_ref().clone()),
-        );
+        analysis_spec::encode_soa_checks(writer, checks);
     }
     writer.domain("spec-execution-options");
     writer.option(options.temp.as_ref(), |writer, config| {
@@ -1200,7 +1197,6 @@ pub const fn canonical_analysis_kind(spec: &AnalysisSpec) -> CanonicalAnalysisKi
         AnalysisSpec::MonteCarlo { .. } => CanonicalAnalysisKind::MonteCarlo,
         AnalysisSpec::Parametric => CanonicalAnalysisKind::Parametric,
         AnalysisSpec::Optimization { .. } => CanonicalAnalysisKind::Optimization,
-        AnalysisSpec::Soa { .. } => CanonicalAnalysisKind::Soa,
         AnalysisSpec::SParameter { .. } => CanonicalAnalysisKind::SParameter,
         AnalysisSpec::Envelope { .. } => CanonicalAnalysisKind::Envelope,
         AnalysisSpec::Fourier { .. } => CanonicalAnalysisKind::Fourier,

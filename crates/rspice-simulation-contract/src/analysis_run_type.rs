@@ -43,8 +43,6 @@ pub enum AnalysisRunType {
     Parametric,
     /// Optimization analysis
     Optimization,
-    /// Safety/SOA analysis
-    Soa,
     /// S-parameter analysis
     SParameter,
     /// Envelope transient analysis
@@ -89,7 +87,6 @@ impl AnalysisRunType {
             AnalysisRunType::MonteCarlo => "Monte Carlo",
             AnalysisRunType::Parametric => "Parametric",
             AnalysisRunType::Optimization => "Optimization",
-            AnalysisRunType::Soa => "Safety (SOA)",
             AnalysisRunType::SParameter => "S-Parameter",
             AnalysisRunType::Envelope => "Envelope",
             AnalysisRunType::Fourier => "Fourier",

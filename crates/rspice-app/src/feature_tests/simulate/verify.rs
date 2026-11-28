@@ -136,7 +136,7 @@ fn an_soa_limit_line_selects_its_check_in_verify() {
     use super::verify_fixtures::soa_app;
     use rspice_app_simulate::workbench::surfaces::verify::raster::VerifyStage as _;
     use rspice_app_simulate::workbench::surfaces::verify::raster::{page_input, page_pass};
-    use rspice_app_state::state::{AnalysisResultPayload, SoaParameterEvidence};
+    use rspice_app_state::state::SoaParameterEvidence;
     use rspice_app_state::workbench::workspace::Workspace;
     use rspice_app_workbench::workbench::framework::requests::{OpenInVerify, SoaCheckRef};
 
@@ -151,13 +151,8 @@ fn an_soa_limit_line_selects_its_check_in_verify() {
         .expect("the SOA run")
         .analyses
         .iter()
-        .position(|analysis| {
-            matches!(
-                analysis.result_payload,
-                Some(AnalysisResultPayload::Soa { .. })
-            )
-        })
-        .expect("an SOA analysis");
+        .position(|analysis| !analysis.checks.soa.is_empty())
+        .expect("a transient with SOA verdicts");
     let follow = |app: &mut RSpiceApp, device: &str| {
         app.state.workbench.outbox.push(OpenInVerify {
             page: VerificationPage::Checks,

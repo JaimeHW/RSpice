@@ -384,15 +384,15 @@ pub(super) fn run_spec_request_in_context(
             &table_options,
             abort_flag,
         ),
-        AnalysisSpec::Optimization { .. }
-        | AnalysisSpec::Soa { .. }
-        | AnalysisSpec::DcMismatch { .. } => device::run_device_spec(
-            spec,
-            netlist,
-            options.study_base.as_ref(),
-            environment,
-            service_context,
-        ),
+        AnalysisSpec::Optimization { .. } | AnalysisSpec::DcMismatch { .. } => {
+            device::run_device_spec(
+                spec,
+                netlist,
+                options.study_base.as_ref(),
+                environment,
+                service_context,
+            )
+        }
         AnalysisSpec::Pss { .. }
         | AnalysisSpec::PssSpectrum { .. }
         | AnalysisSpec::HarmonicBalance { .. }
@@ -502,7 +502,6 @@ fn spec_variant_name(spec: &AnalysisSpec) -> &'static str {
         AnalysisSpec::MonteCarlo { .. } => "AnalysisSpec::MonteCarlo",
         AnalysisSpec::Parametric => "AnalysisSpec::Parametric",
         AnalysisSpec::Optimization { .. } => "AnalysisSpec::Optimization",
-        AnalysisSpec::Soa { .. } => "AnalysisSpec::Soa",
         AnalysisSpec::Pss { .. } => "AnalysisSpec::Pss",
         AnalysisSpec::PssSpectrum { .. } => "AnalysisSpec::PssSpectrum",
         AnalysisSpec::HarmonicBalance { .. } => "AnalysisSpec::HarmonicBalance",
@@ -1955,20 +1954,15 @@ R2 out 0 1k\n\
             ),
             (
                 "device",
-                AnalysisSpec::Soa {
-                    import_model_voltage_ratings: false,
-                    rules: Vec::new(),
-                    observation: Default::default(),
-                    stop_time: 1.0e-6,
-                    step_time: 1.0e-9,
-                    check_vgs_max: true,
-                    max_vgs: 1.2,
-                    check_vds_max: false,
-                    max_vds: 1.2,
-                    check_vbe_max: false,
-                    max_vbe: 0.8,
-                    check_vce_max: false,
-                    max_vce: 1.2,
+                AnalysisSpec::DcMismatch {
+                    moment_options: Default::default(),
+                    output_expression: "V(out)".to_owned(),
+                    sigma_multiplier: 1.0,
+                    contributor_limit: 0,
+                    include_process: false,
+                    include_mismatch: true,
+                    normalized_contributions: true,
+                    contribution_threshold: None,
                 },
             ),
             (

@@ -486,7 +486,6 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::Fourier { .. }
             | AnalysisSpec::Fft { .. }
             | AnalysisSpec::Optimization { .. }
-            | AnalysisSpec::Soa { .. }
             | AnalysisSpec::Qpss { .. }
             | AnalysisSpec::Hbsp { .. }
             | AnalysisSpec::Hbnoise { .. }

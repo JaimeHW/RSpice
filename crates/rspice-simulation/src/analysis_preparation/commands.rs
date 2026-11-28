@@ -60,9 +60,6 @@ pub fn analysis_spec_to_spice_line<R, A>(
             };
             build_optimization_command(draft)
         }
-        AnalysisSpec::Soa { .. } => {
-            Err("an SOA check rides on a transient and is not authored as an analysis".into())
-        }
         AnalysisSpec::Disto { .. } => build_disto_command(spec),
         AnalysisSpec::Pac => {
             let AnalysisDraft::Pac(draft) = draft else {

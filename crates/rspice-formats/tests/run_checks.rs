@@ -87,7 +87,7 @@ fn checks() -> RunChecks {
             device_id: "M1".into(),
             parameter: rspice_results::soa_evidence::SoaParameterEvidence::GateSourceVoltage,
             limit_value: 1.0,
-            worst_actual_value: 1.8,
+            worst_actual_value: 1.1,
             worst_time_s: 2e-9,
             sample_count: 101,
             unit: "V".into(),
@@ -132,7 +132,7 @@ fn run_checks_survive_the_project_file_and_are_sealed_into_the_result_digest() {
         ..Default::default()
     });
     current.validate().unwrap();
-    assert_eq!(current.schema_version, 50);
+    assert_eq!(current.schema_version, 51);
     let json = serde_json::to_string(&current).unwrap();
     assert!(json.contains("\"checks\":"), "{json}");
     let restored: ProjectSimulationResults = serde_json::from_str(&json).unwrap();
