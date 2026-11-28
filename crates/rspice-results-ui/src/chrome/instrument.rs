@@ -108,6 +108,16 @@ pub trait WaveInstrumentHost {
     fn strip_tools(&self) -> Option<StripTools> {
         None
     }
+    /// The width the active strip's own field takes on the bar: the span of
+    /// the sweep a strip drawn against a signal draws, and the toggle that
+    /// has it follow its analysis' strip. `None` while the active strip has
+    /// none.
+    fn strip_field_width(&self) -> Option<f32> {
+        None
+    }
+    /// Draw the active strip's own field, left to right at the bar's
+    /// control height.
+    fn strip_field(&mut self, _ui: &mut Ui) {}
 }
 
 pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl WaveInstrumentHost) {
@@ -139,7 +149,17 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
                 }
                 let room = remaining.x - (ui.cursor().left() - left);
                 let controls = bar_controls(&availability, host);
-                let (shown, folded) = fold(ui, &controls, room);
+                // The active strip's own field comes last, after the
+                // window controls, so nothing moves when it comes. Where
+                // the bar has no room for it, it waits behind "More" with
+                // the controls that fold.
+                let field = host.strip_field_width();
+                let field_on_bar = field.is_some_and(|width| {
+                    needed_widths(ui, &controls).iter().sum::<f32>() + SEPARATOR_WIDTH + width
+                        <= room
+                });
+                let field_folded = field.is_some() && !field_on_bar;
+                let (shown, folded) = fold(ui, &controls, room, field_folded);
                 let mut group = None;
                 for control in &controls[..shown] {
                     if group.is_some_and(|group| group != control.group) {
@@ -151,6 +171,10 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
                     {
                         host.request(action);
                     }
+                }
+                if field_on_bar {
+                    instrument_separator(ui);
+                    host.strip_field(ui);
                 }
                 if folded {
                     instrument_separator(ui);
@@ -171,6 +195,12 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
                                 host.request(action);
                                 ui.close();
                             }
+                        }
+                        if field_folded {
+                            if shown < controls.len() {
+                                ui.separator();
+                            }
+                            ui.horizontal(|ui| host.strip_field(ui));
                         }
                     });
                 }
@@ -594,37 +624,32 @@ fn capitalized(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// How many of `controls` the bar draws in `width`, and whether the rest
-/// fold behind "More": the controls in order while they fit, with room
-/// kept for "More" whenever any is left out.
-fn fold(ui: &Ui, controls: &[BarControl], width: f32) -> (usize, bool) {
-    let widths: Vec<f32> = controls.iter().map(|control| control.width(ui)).collect();
-    let separated = |index: usize| index > 0 && controls[index - 1].group != controls[index].group;
-    let total: f32 = widths
+/// The width each of `controls` takes in the bar, its gap and the separator
+/// before it included.
+fn needed_widths(ui: &Ui, controls: &[BarControl]) -> Vec<f32> {
+    controls
         .iter()
         .enumerate()
-        .map(|(index, width)| {
-            width
-                + if separated(index) {
-                    SEPARATOR_WIDTH
-                } else {
-                    0.0
-                }
+        .map(|(index, control)| {
+            let separated = index > 0 && controls[index - 1].group != control.group;
+            control.width(ui) + if separated { SEPARATOR_WIDTH } else { 0.0 }
         })
-        .sum();
-    if total <= width {
+        .collect()
+}
+
+/// How many of `controls` the bar draws in `width`, and whether the rest
+/// fold behind "More": the controls in order while they fit, with room
+/// kept for "More" whenever any is left out, or whenever something else
+/// waits behind it already (`more_anyway`).
+fn fold(ui: &Ui, controls: &[BarControl], width: f32, more_anyway: bool) -> (usize, bool) {
+    let widths = needed_widths(ui, controls);
+    if !more_anyway && widths.iter().sum::<f32>() <= width {
         return (controls.len(), false);
     }
     let more = Button::new(MORE).menu().measured_width(ui) + CONTROL_GAP + SEPARATOR_WIDTH;
     let mut used = 0.0;
     let mut shown = 0;
-    for (index, control_width) in widths.iter().enumerate() {
-        let needed = control_width
-            + if separated(index) {
-                SEPARATOR_WIDTH
-            } else {
-                0.0
-            };
+    for (index, needed) in widths.iter().enumerate() {
         if used + needed + more > width {
             break;
         }
