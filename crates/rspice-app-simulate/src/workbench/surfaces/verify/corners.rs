@@ -283,12 +283,22 @@ pub(super) fn value_cell(cell: &SheetCell, unit: &str) -> Cell {
     }
 }
 
-/// A point's status as a word, coloured as its worst cell is.
+/// A point's status as a word behind the kit's mark for it: a pass behind
+/// the neutral tick, a failure behind the failure's cross, a near miss
+/// behind the warning's triangle; sorted worst first.
 fn status_cell(status: Option<CellStatus>) -> Cell {
+    use rspice_ui_kit::widgets::Outcome;
+
     match status {
-        Some(CellStatus::Pass) => Cell::verdict(Verdict::Pass),
-        Some(CellStatus::Near) => Cell::verdict(Verdict::Near),
-        Some(CellStatus::Fail) => Cell::verdict(Verdict::Fail),
+        Some(CellStatus::Pass) => Cell::text(Verdict::Pass.label())
+            .outcome(Outcome::Passed)
+            .sort_by(SortKey::Status(0)),
+        Some(CellStatus::Near) => {
+            Cell::problem(Verdict::Near.label(), Problem::Warning).sort_by(SortKey::Status(1))
+        }
+        Some(CellStatus::Fail) => Cell::text(Verdict::Fail.label())
+            .outcome(Outcome::Failed)
+            .sort_by(SortKey::Status(3)),
         Some(CellStatus::Error) => {
             Cell::problem("Error", Problem::Failure).sort_by(SortKey::Status(4))
         }
