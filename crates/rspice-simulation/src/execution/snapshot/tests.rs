@@ -408,6 +408,119 @@ fn global_source_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
     )
 }
 
+/// A run set of one parameter axis per name in `names`, each over `values`.
+fn global_parameter_space(names: &[&str], values: &str) -> PreparedRunSet {
+    use rspice_simulation_contract::run_set::{
+        AxisTarget, RunSetDimension, RunSetDimensionKind, RunSetState,
+    };
+
+    let mut state = RunSetState::default();
+    for name in names {
+        let mut dimension =
+            RunSetDimension::new(format!("axis-{name}"), RunSetDimensionKind::Parameter, &[]);
+        dimension.name = (*name).to_owned();
+        dimension.target = AxisTarget::Variable {
+            name: Some((*name).to_owned()),
+        };
+        dimension.set_values(values).expect("the values read");
+        dimension.enabled = true;
+        state.dimensions.push(dimension);
+    }
+    PreparedRunSet::new(
+        state,
+        crate::sweeps::CornerRunConfig::default(),
+        RunSetTargets::unchecked(),
+    )
+}
+
+const GB: u64 = 1024 * 1024 * 1024;
+
+/// A machine with room for any run set these tests declare.
+const ROOMY: RunSetRoom = RunSetRoom {
+    installed_memory: 16 * GB,
+    free_disk: Some(1024 * GB),
+    results_bytes: 0,
+};
+
+/// A run set on the reader's own machine is as large as the machine holds:
+/// three axes of 22 values are 10,648 points, which prepare on a machine with
+/// room for them, where a fixed count of 10,000 runs used to stop them on any
+/// machine. Where the host cannot say what it has, the fixed count bounds it.
+#[test]
+fn a_run_set_on_a_machine_with_room_is_not_stopped_at_a_fixed_count() {
+    let run = |room| {
+        let mut run = parts();
+        run.executable_netlist = "space\n\
+.param A=1 B=1 C=1\n\
+V1 in 0 {A}\n\
+R1 in out {B*1k}\n\
+R2 out 0 {C*1k}\n\
+.op\n\
+.end\n"
+            .to_owned();
+        run.run_set = Some(global_parameter_space(&["A", "B", "C"], "1:22:1").in_room(room));
+        run
+    };
+
+    let snapshot =
+        PreparedRunSnapshot::new(run(Some(ROOMY))).expect("the machine holds the run set");
+    assert_eq!(snapshot.tasks.len(), 22 * 22 * 22);
+
+    let refused = PreparedRunSnapshot::new(run(None)).expect_err("the fixed count bounds it");
+    assert!(refused.message().contains("10000"), "{refused}");
+}
+
+/// A run whose results need more disk than is free where results are kept is
+/// refused before anything runs, saying what it needs and what there is.
+#[test]
+fn a_run_set_whose_results_need_more_disk_than_is_free_is_refused_with_the_numbers() {
+    let mut run = parts();
+    run.executable_netlist =
+        "disk\n.param CLOAD=1p\nV1 in 0 1\nR1 in out 1k\nC1 out 0 {CLOAD}\n.op\n.end\n".to_owned();
+    run.run_set = Some(
+        global_parameter_run_set("CLOAD", &["2p", "20p"]).in_room(Some(RunSetRoom {
+            free_disk: Some(2 * GB),
+            results_bytes: 3 * GB,
+            ..ROOMY
+        })),
+    );
+
+    let refused = PreparedRunSnapshot::new(run).expect_err("the disk does not hold the results");
+
+    assert_eq!(
+        refused.message(),
+        "This run's results need at least 3.0 GB of disk, more than the 2.0 GB free where \
+         results are kept. Free some space, or narrow the run set."
+    );
+}
+
+/// Each task keeps its own copy of its point's deck, so a run set whose
+/// decks need more memory than the machine has is refused before any is
+/// copied, saying what they need and what there is.
+#[test]
+fn a_run_set_whose_decks_need_more_memory_than_the_machine_has_is_refused_with_the_numbers() {
+    let mut run = parts();
+    // A deck of 2 MB: two points of it need about 4 MB.
+    run.executable_netlist = format!(
+        "memory\n* {}\n.param CLOAD=1p\nV1 in 0 1\nR1 in out 1k\nC1 out 0 {{CLOAD}}\n.op\n.end\n",
+        "x".repeat(2 * 1024 * 1024)
+    );
+    run.run_set = Some(
+        global_parameter_run_set("CLOAD", &["2p", "20p"]).in_room(Some(RunSetRoom {
+            installed_memory: 3 * 1024 * 1024,
+            ..ROOMY
+        })),
+    );
+
+    let refused = PreparedRunSnapshot::new(run).expect_err("the machine does not hold the decks");
+
+    assert_eq!(
+        refused.message(),
+        "This run set's 2 tasks hold about 4 MB of decks in memory, more than the 3 MB this \
+         computer has. Narrow the run set, or switch analyses off."
+    );
+}
+
 #[test]
 fn global_run_set_expands_every_core_analysis_at_every_point() {
     let mut run = parts();

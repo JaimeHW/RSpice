@@ -426,7 +426,19 @@ where
         rspice_simulation_contract::run_set::RunSetTargets::of_variables(
             &plan_payload.design_variables,
         ),
-    );
+    )
+    .in_room(super::snapshot::RunSetRoom::on(
+        inputs.machine_memory,
+        || {
+            super::snapshot::proven_results_bytes(
+                &plan_payload.capture_groups,
+                &effective_saved_outputs,
+                &capture_membership,
+                &tasks,
+                inputs.analysis.sim_setup,
+            )
+        },
+    ));
     PreparationError::check_abort(abort)?;
 
     // An FFT card is excluded from the run-level deck on purpose: it is

@@ -613,7 +613,10 @@ pub struct ResourceLimits {
     pub max_mixed_interval_events: usize,
     /// Maximum concurrent worker threads used by one engine or frontend workload.
     pub max_parallel_workers: usize,
-    /// Maximum independent runs in one batch analysis.
+    /// Maximum independent runs in one batch analysis, where the host cannot
+    /// say what its machine holds: the cloud's shared hardware, or a browser
+    /// tab. On the reader's own machine a run set is bounded by that
+    /// machine's memory and disk instead, weighed when the run is prepared.
     pub max_batch_runs: usize,
 }
 
@@ -636,6 +639,8 @@ impl Default for ResourceLimits {
             max_transport_history_bytes: 256 * 1024 * 1024,
             max_mixed_interval_events: 1_000_000,
             max_parallel_workers: 64,
+            // A count hardware shared between readers can schedule; a
+            // desktop run set is sized by its machine, not by this.
             max_batch_runs: 10_000,
         }
     }

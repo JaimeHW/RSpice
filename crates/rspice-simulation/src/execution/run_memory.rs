@@ -642,7 +642,7 @@ fn amount(resource: ResourceKind, count: usize) -> String {
 }
 
 /// `count` with its thousands grouped, `1,048,577`.
-fn grouped(count: usize) -> String {
+pub(crate) fn grouped(count: usize) -> String {
     let digits = count.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, digit) in digits.chars().enumerate() {

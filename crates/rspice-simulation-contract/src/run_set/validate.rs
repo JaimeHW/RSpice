@@ -349,16 +349,6 @@ pub fn validate_with_task_count(
     }
     let task_count = task_count.unwrap_or(usize::MAX);
 
-    let engine_task_limit = rspice_core::ResourceLimits::default().max_batch_runs;
-    if task_count > engine_task_limit {
-        errors.push(RunSetError::global(
-            "RUNSET-ENGINE-TASK-LIMIT",
-            format!(
-                "{task_count} tasks exceed the engine batch limit of {engine_task_limit}. Narrow the run space or disable analyses."
-            ),
-        ));
-    }
-
     if state
         .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
         .is_none()

@@ -1,0 +1,127 @@
+//! What a run set needs of the machine it runs on.
+//!
+//! On the reader's own machine a run set is as large as that machine holds,
+//! as a sweep is in Spectre and HSPICE, and is never stopped at a fixed
+//! count: each of its tasks holds its point's deck in memory until it runs,
+//! and the results the run keeps are written to disk. A run set whose tasks
+//! need more memory than the machine has installed, or whose results need
+//! more disk than is free where results are kept, is refused before anything
+//! runs, saying what it needs and what there is. A host that cannot say what
+//! it has (the cloud's shared hardware, a browser tab) bounds a run set by
+//! the engine's fixed count of runs instead.
+
+use super::PreparedTask;
+use crate::capture_ledger::{CaptureLedger, plan_capture_workload};
+use crate::execution::run_memory::{MachineMemory, grouped, memory_words};
+use crate::preparation::{PreparationError, PreparationStage};
+use rspice_simulation_contract::capture_group::{CaptureGroup, CaptureGroupMembership};
+use rspice_simulation_contract::saved_output::SavedOutput;
+use rspice_simulation_contract::setup_state::SimulationSetup;
+
+/// What one task holds in memory beside its point's deck: its record.
+const TASK_RECORD_BYTES: u64 = std::mem::size_of::<PreparedTask>() as u64;
+
+/// The machine a run set is prepared on, and what the run's results take of
+/// its disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunSetRoom {
+    /// The memory the machine has installed.
+    pub(crate) installed_memory: u64,
+    /// The disk free where results are kept; `None` where it cannot be read.
+    pub(crate) free_disk: Option<u64>,
+    /// What the run's results take on disk at least: the outputs it saves,
+    /// at the points each analysis fixes before it solves.
+    pub(crate) results_bytes: u64,
+}
+
+impl RunSetRoom {
+    /// The room on a machine whose memory is `memory`, for a run whose
+    /// results take what `results_bytes` prices; `None` where the host
+    /// cannot say what it has.
+    pub(crate) fn on(
+        memory: Option<MachineMemory>,
+        results_bytes: impl FnOnce() -> u64,
+    ) -> Option<Self> {
+        memory.map(|memory| Self {
+            installed_memory: memory.installed_bytes,
+            free_disk: crate::results_store::stores_free_space(),
+            results_bytes: results_bytes(),
+        })
+    }
+
+    /// Refuse a run whose results need more disk than is free.
+    pub(super) fn check_disk(&self) -> Result<(), PreparationError> {
+        match self.free_disk {
+            Some(free) if self.results_bytes > free => Err(PreparationError::new(
+                PreparationStage::AnalysisPlan,
+                format!(
+                    "This run's results need at least {} of disk, more than the {} free where \
+                     results are kept. Free some space, or narrow the run set.",
+                    memory_words(self.results_bytes),
+                    memory_words(free)
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuse a run set of `tasks` whose decks, `deck_bytes` together, and
+    /// records need more memory than the machine has installed.
+    pub(super) fn check_memory(
+        &self,
+        tasks: usize,
+        deck_bytes: u64,
+    ) -> Result<(), PreparationError> {
+        let needed = (tasks as u64)
+            .saturating_mul(TASK_RECORD_BYTES)
+            .saturating_add(deck_bytes);
+        if needed <= self.installed_memory {
+            return Ok(());
+        }
+        Err(PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            format!(
+                "This run set's {} tasks hold about {} of decks in memory, more than the {} this \
+                 computer has. Narrow the run set, or switch analyses off.",
+                grouped(tasks),
+                memory_words(needed),
+                memory_words(self.installed_memory)
+            ),
+        ))
+    }
+}
+
+/// What the results of a run of `tasks` take on disk at least: the outputs
+/// it saves, priced over the run set at the points each analysis fixes
+/// before it solves, as the Save page prices them.
+pub(crate) fn proven_results_bytes(
+    groups: &[CaptureGroup],
+    outputs: &[SavedOutput],
+    membership: &CaptureGroupMembership,
+    tasks: &[PreparedTask],
+    setup: &SimulationSetup,
+) -> u64 {
+    let analyses = || {
+        tasks
+            .iter()
+            .map(|task| (task.instance_id(), &task.queued_analysis().spec))
+    };
+    let reports = outputs
+        .iter()
+        .map(|output| crate::output_contract::preflight_saved_output(output, analyses()))
+        .collect::<Vec<_>>();
+    let workload = plan_capture_workload(
+        &setup.run_set,
+        setup.reference_pvt,
+        tasks.iter().map(|task| (task.instance_id(), task.run_at())),
+    );
+    CaptureLedger::resolve(
+        groups,
+        outputs,
+        &reports,
+        membership,
+        setup.save_policy.output_selection_mode,
+        &workload,
+    )
+    .proven_bytes()
+}

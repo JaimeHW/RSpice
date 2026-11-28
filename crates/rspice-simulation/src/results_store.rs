@@ -170,6 +170,12 @@ pub(crate) fn free_space(segment: &Path) -> rspice_results_store::FreeSpace {
     rspice_results_store::volume_free_space(segment.parent().unwrap_or(segment))
 }
 
+/// The free space of the volume this process keeps its stores on, which the
+/// results a run keeps must fit in; `None` where it cannot be read.
+pub(crate) fn stores_free_space() -> Option<u64> {
+    free_space(&stores_root())()
+}
+
 pub use rspice_results_store::StorageBudget;
 
 thread_local! {

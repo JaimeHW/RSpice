@@ -57,7 +57,9 @@ use crate::monte_carlo_checkpoint::preparation::digest_with_resumes;
 mod participation;
 mod pvt_preparation;
 mod run_facts;
+mod run_set_room;
 pub(crate) use run_facts::stated_facts;
+pub(crate) use run_set_room::{RunSetRoom, proven_results_bytes};
 mod run_receipt;
 mod saved_outputs;
 
@@ -1042,6 +1044,10 @@ pub(crate) struct PreparedRunSet {
     /// What the axes may name: an axis naming a variable the test no longer
     /// holds is refused before anything runs.
     targets: RunSetTargets,
+    /// The machine the run set is prepared on, which bounds how large it may
+    /// be; `None` where the host cannot say, and the engine's fixed count of
+    /// runs bounds it.
+    room: Option<RunSetRoom>,
 }
 
 impl PreparedRunSet {
@@ -1054,7 +1060,20 @@ impl PreparedRunSet {
             state,
             corner_contract,
             targets,
+            room: None,
         }
+    }
+
+    /// This run set, prepared on a machine with `room`.
+    #[must_use]
+    pub(crate) fn in_room(mut self, room: Option<RunSetRoom>) -> Self {
+        self.room = room;
+        self
+    }
+
+    /// The machine the run set is prepared on, where the host can say.
+    pub(crate) fn room(&self) -> Option<RunSetRoom> {
+        self.room
     }
 }
 
@@ -1329,6 +1348,7 @@ impl PreparedRunSnapshot {
                 parts.tasks,
                 &pvt_points,
                 &participation,
+                parts.run_set.as_ref().and_then(PreparedRunSet::room),
                 &parts.executable_netlist,
                 &parts.corner_veriloga_runtimes,
                 parts.reference_process,
@@ -2260,7 +2280,13 @@ fn derive_pvt_points(
                     "Run Set could not be expanded into exact execution points",
                 )
             })?;
-        ensure_pvt_point_capacity(0, points.len(), max_pvt_points)?;
+        // On the reader's own machine the run set is as large as the machine
+        // holds; where the host cannot say what it has, the engine's fixed
+        // count of runs bounds it.
+        match run_set.room {
+            Some(room) => room.check_disk()?,
+            None => ensure_pvt_point_capacity(0, points.len(), max_pvt_points)?,
+        }
 
         let mut prepared = Vec::with_capacity(points.len());
         for point in points {

@@ -243,20 +243,31 @@ fn a_value_that_does_not_read_is_refused_and_one_already_held_blocks_the_run_set
     assert!(dimension.values()[1].canonical.is_none());
 }
 
+/// How large a run set may be is the machine's to say, when the run is
+/// prepared on it: three axes of 22 values are a well-formed declaration.
 #[test]
-fn the_engine_batch_limit_blocks_the_run_set() {
-    let state = RunSetState::pvt_fixture();
-    let engine_limit = rspice_core::ResourceLimits::default().max_batch_runs;
-    let validation = validate_with_task_count(
-        &state,
-        1,
-        Some(engine_limit + 1),
-        &RunSetTargets::unchecked(),
-    );
+fn a_run_set_is_not_stopped_at_a_fixed_count_of_tasks() {
+    let mut state = RunSetState::default();
+    for (index, name) in ["A", "B", "C"].into_iter().enumerate() {
+        let mut dimension = RunSetDimension::new(
+            format!("dimension-{index}"),
+            RunSetDimensionKind::Parameter,
+            &[],
+        );
+        dimension.name = name.to_owned();
+        dimension.target = AxisTarget::Variable {
+            name: Some(name.to_owned()),
+        };
+        dimension.set_values("1:22:1").expect("the range reads");
+        dimension.enabled = true;
+        state.dimensions.push(dimension);
+    }
 
-    assert!(validation.errors.iter().any(|error| {
-        error.id == "RUNSET-ENGINE-TASK-LIMIT" && error.message.contains(&engine_limit.to_string())
-    }));
+    let validation = validate(&state, 1);
+
+    assert_eq!(validation.forecast.point_count, 22 * 22 * 22);
+    assert_eq!(validation.forecast.task_count, 22 * 22 * 22);
+    assert!(validation.errors.is_empty(), "{:?}", validation.errors);
 }
 
 #[test]

@@ -61,12 +61,14 @@ pub(super) fn run_set_point_task_label(
 /// Expand every ordinary plan analysis across the points it declared itself at.
 ///
 /// Each point's deck is read under `limits`, the limits its run executes
-/// under.
+/// under. On a machine whose `room` is known the tasks must fit its memory;
+/// elsewhere their count must fit the engine's fixed count of runs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn expand_global_run_set_tasks(
     tasks: Vec<PreparedTask>,
     pvt_points: &[PreparedPvtPoint],
     participation: &RunSetParticipation,
+    room: Option<RunSetRoom>,
     executable_netlist: &str,
     corner_veriloga: &CornerVerilogARuntimes,
     reference_process: ProcessCorner,
@@ -89,11 +91,13 @@ pub(super) fn expand_global_run_set_tasks(
             )
         })?;
     }
-    ensure_pvt_point_capacity(
-        0,
-        requested,
-        rspice_core::ResourceLimits::default().max_batch_runs,
-    )?;
+    if room.is_none() {
+        ensure_pvt_point_capacity(
+            0,
+            requested,
+            rspice_core::ResourceLimits::default().max_batch_runs,
+        )?;
+    }
 
     // A Temperature or Corner analysis owns another point declaration. Its
     // implicit cross-product with this global declaration would make both the
@@ -141,6 +145,21 @@ pub(super) fn expand_global_run_set_tasks(
             corner_veriloga,
             limits,
         )?);
+    }
+    // Each task keeps its own copy of its point's deck: weighed before any
+    // is made.
+    if let Some(room) = room {
+        let mut deck_bytes = 0u64;
+        for task in &tasks {
+            for point_index in participating_positions(task, participation)? {
+                let deck = prepared_sources[point_index]
+                    .0
+                    .as_ref()
+                    .map_or(0, String::len);
+                deck_bytes = deck_bytes.saturating_add(deck as u64);
+            }
+        }
+        room.check_memory(requested, deck_bytes)?;
     }
 
     let mut identities = HashMap::with_capacity(requested);
