@@ -446,7 +446,7 @@ fn preexisting_equivalent_output_prevents_duplicate_probe_output() {
             SavedOutput::new(
                 "Output voltage",
                 "V(out)",
-                SavedOutputCompatibility::OpTranAc,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
                 SavedOutputPolicy::EveryAcceptedPoint,
                 SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
             )
@@ -484,7 +484,7 @@ fn unrelated_output_name_collision_gets_a_deterministic_probe_name() {
             SavedOutput::new(
                 "V(OUT)",
                 "V(IN)",
-                SavedOutputCompatibility::OpTranAc,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
                 SavedOutputPolicy::EveryAcceptedPoint,
                 SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
             )

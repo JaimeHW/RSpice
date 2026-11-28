@@ -629,7 +629,7 @@ fn install_saved_output(state: &mut AppState) -> SimulationPlanId {
     let output = SavedOutput::new(
         TOP_OUTPUT_NET,
         SAVED_OUTPUT_EXPRESSION,
-        SavedOutputCompatibility::OpTranAc,
+        SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::EveryAcceptedPoint,
         SavedOutputStreaming::StoreOnly,
     )

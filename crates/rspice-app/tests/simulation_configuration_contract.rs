@@ -68,7 +68,7 @@ fn plan_payload_round_trip_preserves_nested_ownership() {
             saved_outputs: vec![raw_output(
                 "VOUT",
                 "V(out)",
-                SavedOutputCompatibility::OpTranAc,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
             )],
             ..SimulationPlanPayload::default()
         },

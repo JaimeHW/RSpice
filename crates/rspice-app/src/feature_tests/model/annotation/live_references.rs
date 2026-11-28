@@ -14,7 +14,7 @@ fn add_output(
     let output = SavedOutput::new(
         "New reference",
         expression,
-        SavedOutputCompatibility::OpTranAc,
+        SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::EveryAcceptedPoint,
         SavedOutputStreaming::StoreOnly,
     )
@@ -632,7 +632,7 @@ fn new_saved_outputs_follow_both_directions_of_a_past_component_rename() {
     let output = SavedOutput::new(
         "Added after rename",
         "I(/X1/V9)",
-        SavedOutputCompatibility::OpTranAc,
+        SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::EveryAcceptedPoint,
         SavedOutputStreaming::StoreOnly,
     )
@@ -662,7 +662,7 @@ fn new_saved_outputs_follow_both_directions_of_a_past_component_rename() {
     let second = SavedOutput::new(
         "Added after undo",
         "I(/X2/V42)",
-        SavedOutputCompatibility::OpTranAc,
+        SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::EveryAcceptedPoint,
         SavedOutputStreaming::StoreOnly,
     )

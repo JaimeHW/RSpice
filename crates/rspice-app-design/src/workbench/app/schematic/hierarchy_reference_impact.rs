@@ -261,10 +261,6 @@ fn saved_output_aliases_target(
         return false;
     }
     match &output.compatible_analyses {
-        SavedOutputCompatibility::OpTranAc => matches!(
-            instance.kind(),
-            AnalysisKind::OperatingPoint | AnalysisKind::Transient | AnalysisKind::Ac
-        ),
         SavedOutputCompatibility::AllCompatibleAnalyses => true,
         SavedOutputCompatibility::Chosen { analyses } => {
             analyses.contains(&target.source_instance_id)

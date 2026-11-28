@@ -521,7 +521,7 @@ fn reused_master_property_edits_and_bound_outputs_survive_native_reopen() {
             let output = SavedOutput::new(
                 format!("Later reference {step}"),
                 format!("I(/X1/{name})"),
-                SavedOutputCompatibility::OpTranAc,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
                 SavedOutputPolicy::EveryAcceptedPoint,
                 SavedOutputStreaming::StoreOnly,
             )

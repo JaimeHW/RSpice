@@ -53,7 +53,7 @@ fn save_all_keeps_dc_sweeps_and_native_noise_results() {
     );
     let mut authored = automatic.clone();
     authored.origin = crate::state::SavedOutputOrigin::Plan;
-    authored.compatible_analyses = SavedOutputCompatibility::OpTranAc;
+    authored.compatible_analyses = SavedOutputCompatibility::only(AnalysisInstanceId::new());
     assert!(
         compile_saved_output_contracts(&authored, [(id, &noise)]).is_err(),
         "an incompatible explicit request must still be refused"

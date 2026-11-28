@@ -82,13 +82,6 @@ impl PreparedSavedOutput {
             .expression_domain()
             .reads(crate::execution_identity::canonical_analysis_kind(spec).result_analysis_type());
         let selected = match &output.compatible_analyses {
-            SavedOutputCompatibility::OpTranAc => {
-                matches!(
-                    spec.run_type(),
-                    AnalysisRunType::DcOp | AnalysisRunType::Transient | AnalysisRunType::Ac
-                ) && output_kind_supports_run_type(output.kind(), spec.run_type())
-                    && readable
-            }
             SavedOutputCompatibility::AllCompatibleAnalyses => {
                 output_kind_supports_run_type(output.kind(), spec.run_type()) && readable
             }
@@ -329,6 +322,7 @@ fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunTyp
             AnalysisRunType::DcOp
                 | AnalysisRunType::DcSweep
                 | AnalysisRunType::Ac
+                | AnalysisRunType::Stb
                 | AnalysisRunType::Transient
                 | AnalysisRunType::Noise
                 | AnalysisRunType::MonteCarlo

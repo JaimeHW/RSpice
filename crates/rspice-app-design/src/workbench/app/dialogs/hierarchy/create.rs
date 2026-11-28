@@ -1072,7 +1072,7 @@ mod tests {
                 SavedOutput::new(
                     "branch_current",
                     format!("I({selected_name})"),
-                    SavedOutputCompatibility::OpTranAc,
+                    SavedOutputCompatibility::AllCompatibleAnalyses,
                     SavedOutputPolicy::EveryAcceptedPoint,
                     SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
                 )

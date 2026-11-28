@@ -18,7 +18,7 @@ pub(super) fn saved_output_dialog(
     }
     draft.validation_error = validate_saved_output_draft(cx, &draft).err();
     let enabled = draft.validation_error.is_none();
-    let candidate = saved_output_from_draft(cx, &draft).ok();
+    let candidate = saved_output_from_draft(&draft).ok();
     let preflight = candidate.as_ref().map(|output| {
         super::super::page_outputs::checked_draft(cx.model, cx.handles.run_controller, output)
     });
@@ -26,7 +26,9 @@ pub(super) fn saved_output_dialog(
         || inferred_output_unit(&draft.expression),
         |output| output.inferred_unit(),
     );
-    let consumers = saved_output_consumers(cx, &draft);
+    let consumers = saved_output_consumers_of(cx.model, &draft.compatible_analyses);
+    let analyses =
+        super::super::page_outputs::AnalysesSelect::of(cx.model, &draft.compatible_analyses);
     let expression_validity = preflight.as_ref().map_or_else(
         || {
             draft
@@ -73,13 +75,21 @@ pub(super) fn saved_output_dialog(
             );
             workflow_text_field(ui, "Name", &mut draft.name, true);
             workflow_multiline_field(ui, "Source or expression", &mut draft.expression);
-            workflow_select_field(
+            workflow_field_label(ui, "Analyses");
+            if let Some(scope) = crate::ui::widgets::select_with_details(
                 ui,
                 "saved-output-analyses",
-                "Compatible analyses",
-                &mut draft.compatible_analyses,
-                &["OP + TRAN + AC", "All compatible analyses", "Selected analysis only"],
-            );
+                "Analyses",
+                &analyses.current,
+                &analyses.labels,
+                &analyses.details,
+                ui.available_width(),
+            )
+            .picked
+            .and_then(|index| analyses.picked(index))
+            {
+                draft.compatible_analyses = scope;
+            }
         }, |ui| {
             workflow_section_heading(ui, "Save and streaming");
             workflow_select_field(
@@ -113,11 +123,10 @@ pub(super) fn saved_output_dialog(
 }
 
 pub(super) fn saved_output_from_draft(
-    cx: &Cx<'_, SimulateFeature>,
     draft: &SavedOutputDraft,
 ) -> Result<crate::state::SavedOutput, String> {
     use crate::state::{SavedOutput, SavedOutputPolicy, SavedOutputStreaming};
-    let compatible_analyses = saved_output_compatibility(cx, draft.compatible_analyses)?;
+    let compatible_analyses = draft.compatible_analyses.clone();
     let save_policy = SavedOutputPolicy::ALL
         .get(draft.save_policy)
         .copied()
@@ -139,7 +148,7 @@ pub(super) fn validate_saved_output_draft(
     cx: &Cx<'_, SimulateFeature>,
     draft: &SavedOutputDraft,
 ) -> Result<(), String> {
-    let output = saved_output_from_draft(cx, draft)?;
+    let output = saved_output_from_draft(draft)?;
     let report =
         super::super::page_outputs::checked_draft(cx.model, cx.handles.run_controller, &output);
     if let SavedOutputSemanticStatus::Invalid { reason } = report.semantic_status() {
@@ -163,7 +172,7 @@ pub(crate) fn commit_saved_output(
     draft: &SavedOutputDraft,
 ) -> Result<String, String> {
     validate_saved_output_draft(cx, draft)?;
-    let output = saved_output_from_draft(cx, draft)?;
+    let output = saved_output_from_draft(draft)?;
     let output_name = output.name.clone();
     let step = cx.model.setup_snapshot(SetupParts::PLAN_DATA);
     let mut setup = cx.model.sim_setup.clone();
@@ -192,40 +201,6 @@ pub(crate) fn commit_saved_output(
     ))
 }
 
-pub(super) fn saved_output_consumers(
-    cx: &Cx<'_, SimulateFeature>,
-    draft: &SavedOutputDraft,
-) -> String {
-    match saved_output_compatibility(cx, draft.compatible_analyses) {
-        Ok(compatibility) => saved_output_consumers_of(cx.model, &compatibility),
-        // The draft names a scope this plan cannot supply -- an analysis-only
-        // output with no analysis selected -- so nothing would write it.
-        Err(_) => "no compatible enabled analyses".to_owned(),
-    }
-}
-
-/// The compatibility the Add-output dialog's scope select names.
-///
-/// The dialog offers three positions and the output holds one of three
-/// variants; this is where the two are bound together, so the control, the
-/// output it commits, and the consumers either of them is previewed with
-/// cannot disagree about what position two means.
-fn saved_output_compatibility(
-    cx: &Cx<'_, SimulateFeature>,
-    selection: usize,
-) -> Result<SavedOutputCompatibility, String> {
-    match selection {
-        0 => Ok(SavedOutputCompatibility::OpTranAc),
-        1 => Ok(SavedOutputCompatibility::AllCompatibleAnalyses),
-        2 => Ok(SavedOutputCompatibility::only(
-            cx.state
-                .active_analysis_instance
-                .ok_or_else(|| "Select an analysis before using analysis-only scope.".to_owned())?,
-        )),
-        _ => Err("Compatible analyses selection is invalid.".to_owned()),
-    }
-}
-
 /// Which enabled analyses would write an output of this compatibility.
 ///
 /// One derivation for the Add-output dialog's preview and the registry's
@@ -245,10 +220,6 @@ pub(crate) fn saved_output_consumers_of(
         .enumerate()
         .filter(|(_, instance)| instance.enabled())
         .filter(|(_, instance)| match compatibility {
-            SavedOutputCompatibility::OpTranAc => matches!(
-                instance.kind(),
-                AnalysisKind::OperatingPoint | AnalysisKind::Transient | AnalysisKind::Ac
-            ),
             SavedOutputCompatibility::AllCompatibleAnalyses => true,
             SavedOutputCompatibility::Chosen { analyses } => analyses.contains(&instance.id()),
         })

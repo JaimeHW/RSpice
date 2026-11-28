@@ -85,7 +85,7 @@ fn add_current_output(state: &mut AppState) -> rspice_app_state::product::Simula
     let output = rspice_app_state::state::SavedOutput::new(
         "resistor current",
         "I(R1)",
-        rspice_app_state::state::SavedOutputCompatibility::OpTranAc,
+        rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
         rspice_app_state::state::SavedOutputPolicy::EveryAcceptedPoint,
         rspice_app_state::state::SavedOutputStreaming::StoreOnly,
     )

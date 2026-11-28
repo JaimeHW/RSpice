@@ -397,7 +397,7 @@ mod tests {
         SavedOutput::new(
             name,
             expression,
-            SavedOutputCompatibility::OpTranAc,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
             SavedOutputPolicy::SelectedAndFinalPoints,
             SavedOutputStreaming::StoreOnly,
         )

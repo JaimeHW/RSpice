@@ -493,7 +493,8 @@ pub struct SavedOutputDraft {
     pub name: String,
     /// The same, for the expression the output evaluates.
     pub expression: String,
-    pub compatible_analyses: usize,
+    /// Every compatible analysis, or the chosen set.
+    pub compatible_analyses: crate::state::SavedOutputCompatibility,
     pub save_policy: usize,
     pub streaming: usize,
     pub validation_error: Option<String>,

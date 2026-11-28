@@ -50,7 +50,7 @@ fn saved_output(name: &str, expression: &str) -> rspice_app_state::state::SavedO
     rspice_app_state::state::SavedOutput::new(
         name,
         expression,
-        rspice_app_state::state::SavedOutputCompatibility::OpTranAc,
+        rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
         rspice_app_state::state::SavedOutputPolicy::EveryAcceptedPoint,
         rspice_app_state::state::SavedOutputStreaming::StoreOnly,
     )

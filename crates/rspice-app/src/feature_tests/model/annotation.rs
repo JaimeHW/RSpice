@@ -70,7 +70,7 @@ fn fixture(names: &[&str]) -> Fixture {
         let output = SavedOutput::new(
             format!("current {index}"),
             format!("I({name})"),
-            SavedOutputCompatibility::OpTranAc,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
             SavedOutputPolicy::EveryAcceptedPoint,
             SavedOutputStreaming::StoreOnly,
         )

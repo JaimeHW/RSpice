@@ -216,7 +216,7 @@ pub(super) fn moded_device_on_a_ramp() -> RSpiceApp {
     let drive = SavedOutput::new(
         "drive current",
         "I(V1)",
-        SavedOutputCompatibility::OpTranAc,
+        SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::SelectedAndFinalPoints,
         SavedOutputStreaming::StoreOnly,
     )

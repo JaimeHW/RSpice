@@ -498,4 +498,43 @@ mod tests {
             SavedOutputMaterializationStatus::Unavailable { .. }
         ));
     }
+
+    #[test]
+    fn an_output_chosen_for_two_analyses_is_evaluated_on_both_and_no_other() {
+        let stb = AnalysisSpec::Stb {
+            probe_node: "loop".to_owned(),
+            start_freq: 1.0,
+            stop_freq: 1.0e6,
+            sweep: FrequencySweep::Decade,
+            points_per_decade: 10,
+            compute_nyquist: false,
+        };
+        let ac = super::fixtures::ac();
+        let tran = transient_spec();
+        let (ac1, stb1, tran1) = (
+            AnalysisInstanceId::new(),
+            AnalysisInstanceId::new(),
+            AnalysisInstanceId::new(),
+        );
+        for expression in ["2*V(out)", "bandwidth(V(out))"] {
+            let mut output = SavedOutput::new(
+                "loop_output",
+                expression,
+                SavedOutputCompatibility::Chosen {
+                    analyses: vec![ac1, stb1],
+                },
+                SavedOutputPolicy::EveryAcceptedPoint,
+                SavedOutputStreaming::StoreOnly,
+            )
+            .expect("valid output");
+            output.origin = crate::state::SavedOutputOrigin::Plan;
+            let evaluated_on =
+                compile_saved_output_contracts(&output, [(ac1, &ac), (stb1, &stb), (tran1, &tran)])
+                    .unwrap()
+                    .iter()
+                    .map(PreparedSavedOutput::analysis_id)
+                    .collect::<Vec<_>>();
+            assert_eq!(evaluated_on, [ac1, stb1], "{expression}");
+        }
+    }
 }

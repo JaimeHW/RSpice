@@ -36,14 +36,16 @@ pub enum SavedOutputOrigin {
     Automatic,
 }
 
-/// The analyses an output applies to: every analysis of the test its kind
-/// can be read from, or the ones chosen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The analyses an output applies to: every analysis of the test that can
+/// give it a value, or a chosen set of them, any number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedOutputCompatibility {
-    OpTranAc,
+    #[default]
     AllCompatibleAnalyses,
-    Chosen { analyses: Vec<AnalysisInstanceId> },
+    Chosen {
+        analyses: Vec<AnalysisInstanceId>,
+    },
 }
 
 impl SavedOutputCompatibility {
@@ -57,7 +59,6 @@ impl SavedOutputCompatibility {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::OpTranAc => "OP + TRAN + AC",
             Self::AllCompatibleAnalyses => "All compatible analyses",
             Self::Chosen { analyses } if analyses.len() == 1 => "Selected analysis only",
             Self::Chosen { .. } => "Chosen analyses",
@@ -291,7 +292,7 @@ mod tests {
         SavedOutput::new(
             "probe",
             expression,
-            SavedOutputCompatibility::OpTranAc,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
             SavedOutputPolicy::EveryAcceptedPoint,
             SavedOutputStreaming::StoreOnly,
         )
@@ -378,7 +379,7 @@ mod tests {
             "id": "6f1c2a4e-3b7d-4c59-9e21-8a0f5d3b7c11",
             "name": "probe",
             "source_expression": "V(x1.n)",
-            "compatible_analyses": { "kind": "op_tran_ac" },
+            "compatible_analyses": { "kind": "all_compatible_analyses" },
             "save_policy": "every_accepted_point",
             "streaming": "store_only"
         }"#;

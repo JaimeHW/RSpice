@@ -109,7 +109,7 @@ fn pending_annotation() -> PendingAnnotation {
             let output = SavedOutput::new(
                 "Source current",
                 expression,
-                SavedOutputCompatibility::OpTranAc,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
                 SavedOutputPolicy::EveryAcceptedPoint,
                 SavedOutputStreaming::StoreOnly,
             )

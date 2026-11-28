@@ -546,7 +546,7 @@ pub(crate) fn fixture() -> (RSpiceApp, Component, ConfigurationSetId, Simulation
     let source = SavedOutput::new(
         "current",
         "I(V1)",
-        SavedOutputCompatibility::OpTranAc,
+        SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::EveryAcceptedPoint,
         SavedOutputStreaming::StoreOnly,
     )
