@@ -5,14 +5,20 @@
 //! against and the matrix the engine runs cannot disagree. It is produced only
 //! from a run set that validates: an unresolvable declaration yields no points
 //! rather than a partial list that would read as a shorter run.
+//!
+//! The points are the named corners' first, corner by corner in the order
+//! they are shown, then the swept combinations. How a corner combines with
+//! the swept axes is stated in [`super::corners`].
 
-use super::{RunSetCompositionMode, RunSetDimension, RunSetState, RunSetValue};
+use super::{RunSetCompositionMode, RunSetCorner, RunSetDimension, RunSetState, RunSetValue};
 
 /// One executable point: the value each enabled dimension contributes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunSetPoint<'a> {
     /// One entry per enabled dimension, in declaration order.
     pub coordinates: Vec<(&'a RunSetDimension, &'a RunSetValue)>,
+    /// The named corner that made the point; `None` for a swept combination.
+    pub corner: Option<&'a RunSetCorner>,
 }
 
 /// Separator between the value identities a point key is built from. Value
@@ -33,6 +39,13 @@ fn coordinate_label(dimension: &RunSetDimension, value: &RunSetValue) -> String 
     }
 }
 
+/// Whether a corner point is told apart from the corner's other points by
+/// its coordinate on `dimension`: an axis the corner leaves to a sweep of
+/// more than one value.
+fn names_corner_point(corner: &RunSetCorner, dimension: &RunSetDimension) -> bool {
+    corner.value_for(&dimension.id).is_none() && dimension.values.len() > 1
+}
+
 /// The point `key` names, spelled the way the point table spells it.
 ///
 /// A point key is value identities, which is what a refusal about a point used
@@ -45,16 +58,23 @@ fn coordinate_label(dimension: &RunSetDimension, value: &RunSetValue) -> String 
 /// values are still declared. A coordinate whose value is genuinely gone keeps
 /// its identity, which is all that is left of it to say. Coordinates are
 /// ordered by declaration, like the table's, rather than by the sorted identity
-/// order the key stores them in.
+/// order the key stores them in. A corner's point is named by the corner
+/// first, as [`RunSetPoint::label`] names it.
 #[must_use]
 pub fn point_key_label(state: &RunSetState, key: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
-    let mut coordinates: Vec<(usize, String)> = key
-        .split(POINT_KEY_SEPARATOR)
-        .map(|id| {
-            state
+    let parts: Vec<&str> = key.split(POINT_KEY_SEPARATOR).collect();
+    let corner = state
+        .corners
+        .iter()
+        .find(|corner| parts.contains(&corner.id.as_str()));
+    let mut coordinates: Vec<(usize, String)> = parts
+        .iter()
+        .filter(|id| corner.is_none_or(|corner| corner.id != **id))
+        .filter_map(|id| {
+            let found = state
                 .dimensions
                 .iter()
                 .enumerate()
@@ -62,37 +82,60 @@ pub fn point_key_label(state: &RunSetState, key: &str) -> String {
                     dimension
                         .values
                         .iter()
-                        .find(|value| value.id == id)
-                        .map(|value| (position, coordinate_label(dimension, value)))
-                })
-                .unwrap_or((usize::MAX, id.to_owned()))
+                        .find(|value| value.id == *id)
+                        .map(|value| (position, dimension, value))
+                });
+            match found {
+                Some((_, dimension, _))
+                    if corner.is_some_and(|corner| !names_corner_point(corner, dimension)) =>
+                {
+                    None
+                }
+                Some((position, dimension, value)) => {
+                    Some((position, coordinate_label(dimension, value)))
+                }
+                None => Some((usize::MAX, (*id).to_owned())),
+            }
         })
         .collect();
     coordinates.sort_by_key(|(position, _)| *position);
-    coordinates
+    corner
+        .map(|corner| corner.name.clone())
         .into_iter()
-        .map(|(_, text)| text)
+        .chain(coordinates.into_iter().map(|(_, text)| text))
         .collect::<Vec<_>>()
         .join(COORDINATE_SEPARATOR)
 }
 
 impl RunSetPoint<'_> {
-    /// The point's manifest name: each coordinate's authored value, joined.
+    /// The point's name: each coordinate's authored value, joined. A
+    /// corner's point is named by the corner, followed by the coordinates
+    /// that tell it from the corner's other points.
     ///
     /// The lexical form is used rather than the canonical number because that
     /// is what the user declared and what the point table shows; a name built
     /// from the parsed value would drift from the row it labels.
     #[must_use]
     pub fn label(&self) -> String {
-        self.coordinates
+        let coordinates = self
+            .coordinates
             .iter()
-            .map(|(dimension, value)| coordinate_label(dimension, value))
+            .filter(|(dimension, _)| {
+                self.corner
+                    .is_none_or(|corner| names_corner_point(corner, dimension))
+            })
+            .map(|(dimension, value)| coordinate_label(dimension, value));
+        self.corner
+            .map(|corner| corner.name.clone())
+            .into_iter()
+            .chain(coordinates)
             .collect::<Vec<_>>()
             .join(COORDINATE_SEPARATOR)
     }
 
     /// The point's stable identity: its coordinates' value identities, sorted
-    /// and joined.
+    /// and joined. A corner's point is identified by the corner and the
+    /// values of the axes it leaves to the sweep.
     ///
     /// Identities rather than authored text, because a value that is retyped
     /// keeps its identity and an exclusion has to stay attached to the point it
@@ -105,7 +148,12 @@ impl RunSetPoint<'_> {
         let mut ids: Vec<&str> = self
             .coordinates
             .iter()
+            .filter(|(dimension, _)| {
+                self.corner
+                    .is_none_or(|corner| corner.value_for(&dimension.id).is_none())
+            })
             .map(|(_, value)| value.id.as_str())
+            .chain(self.corner.map(|corner| corner.id.as_str()))
             .collect();
         ids.sort_unstable();
         ids.join(POINT_KEY_SEPARATOR)
@@ -117,21 +165,38 @@ impl RunSetPoint<'_> {
 /// Decided from the key itself rather than by expanding the space: a key is one
 /// value identity per enabled dimension, and value identities are unique across
 /// the run set, so membership is a lookup per coordinate. A space of a million
-/// points is therefore checked in the size of its declaration.
+/// points is therefore checked in the size of its declaration. A corner's key
+/// also names the corner, and holds one value for each axis it leaves blank.
 #[must_use]
 pub(super) fn contains_point_key(state: &RunSetState, key: &str) -> bool {
     let dimensions: Vec<&RunSetDimension> = expandable_dimensions(state);
-    let ids: Vec<&str> = if key.is_empty() {
+    let mut ids: Vec<&str> = if key.is_empty() {
         Vec::new()
     } else {
         key.split(POINT_KEY_SEPARATOR).collect()
     };
-    if ids.len() != dimensions.len() {
+    let axes = match state
+        .enabled_corners()
+        .find(|corner| ids.contains(&corner.id.as_str()))
+    {
+        Some(corner) => {
+            ids.retain(|id| *id != corner.id);
+            left_blank(corner, &dimensions)
+        }
+        None => dimensions,
+    };
+    holds(&axes, &ids, state.composition.mode)
+}
+
+/// Whether `ids` is one value of every axis of `axes`, combined as `mode`
+/// combines them.
+fn holds(axes: &[&RunSetDimension], ids: &[&str], mode: RunSetCompositionMode) -> bool {
+    if ids.len() != axes.len() {
         return false;
     }
     // Where each coordinate sits on its axis: one coordinate per axis.
-    let mut positions: Vec<(usize, usize)> = Vec::with_capacity(dimensions.len());
-    for dimension in dimensions {
+    let mut positions: Vec<(usize, usize)> = Vec::with_capacity(axes.len());
+    for dimension in axes {
         let mut found = ids
             .iter()
             .filter_map(|id| dimension.values.iter().position(|value| value.id == *id));
@@ -142,7 +207,7 @@ pub(super) fn contains_point_key(state: &RunSetState, key: &str) -> bool {
     }
     // A paired space holds only the points whose coordinates share one
     // position on every axis of more than one value.
-    if state.composition.mode == RunSetCompositionMode::Zipped {
+    if mode == RunSetCompositionMode::Zipped {
         let mut paired = positions
             .iter()
             .filter(|(length, _)| *length != 1)
@@ -158,6 +223,18 @@ fn expandable_dimensions(state: &RunSetState) -> Vec<&RunSetDimension> {
     state
         .enabled_dimensions()
         .filter(|dimension| !dimension.values.is_empty())
+        .collect()
+}
+
+/// The axes of `dimensions` that `corner` leaves to the sweep.
+fn left_blank<'a>(
+    corner: &RunSetCorner,
+    dimensions: &[&'a RunSetDimension],
+) -> Vec<&'a RunSetDimension> {
+    dimensions
+        .iter()
+        .filter(|dimension| corner.value_for(&dimension.id).is_none())
+        .copied()
         .collect()
 }
 
@@ -213,44 +290,81 @@ pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     #[cfg(any(test, feature = "derivation-test-observation"))]
     crate::cost_probe::record(crate::cost_probe::Derivation::SpaceExpansion);
     let dimensions: Vec<&RunSetDimension> = expandable_dimensions(state);
-    if dimensions.iter().any(|dimension| {
-        dimension
-            .values
-            .iter()
-            .any(|value| value.canonical.is_none())
-    }) {
+    let corners: Vec<&RunSetCorner> = state.enabled_corners().collect();
+    let unread = |value: &RunSetValue| value.canonical.is_none();
+    if dimensions
+        .iter()
+        .any(|dimension| dimension.values.iter().any(unread))
+        || corners.iter().any(|corner| {
+            dimensions
+                .iter()
+                .any(|dimension| corner.value_for(&dimension.id).is_some_and(unread))
+        })
+    {
         return None;
     }
-    if dimensions.is_empty() {
-        return Some(vec![RunSetPoint {
-            coordinates: Vec::new(),
-        }]);
-    }
 
-    match state.composition.mode {
+    let mode = state.composition.mode;
+    let mut points = Vec::new();
+    for corner in corners {
+        for combination in combinations(&left_blank(corner, &dimensions), mode)? {
+            // The combination holds the blank axes in declaration order, so
+            // each blank axis takes the next of its values.
+            let mut swept = combination.into_iter();
+            let coordinates = dimensions
+                .iter()
+                .map(|dimension| match corner.value_for(&dimension.id) {
+                    Some(value) => Some((*dimension, value)),
+                    None => swept.next(),
+                })
+                .collect::<Option<Vec<_>>>()?;
+            points.try_reserve(1).ok()?;
+            points.push(RunSetPoint {
+                coordinates,
+                corner: Some(corner),
+            });
+        }
+    }
+    let swept = combinations(&dimensions, mode)?;
+    points.try_reserve_exact(swept.len()).ok()?;
+    points.extend(swept.into_iter().map(|coordinates| RunSetPoint {
+        coordinates,
+        corner: None,
+    }));
+    Some(points)
+}
+
+/// One coordinate of each of `dimensions`.
+type Combination<'a> = Vec<(&'a RunSetDimension, &'a RunSetValue)>;
+
+/// Every combination of `dimensions`' values that `mode` makes, each in
+/// declaration order; one empty combination when there are no dimensions.
+fn combinations<'a>(
+    dimensions: &[&'a RunSetDimension],
+    mode: RunSetCompositionMode,
+) -> Option<Vec<Combination<'a>>> {
+    match mode {
         // Each dimension is folded in after the ones declared before it, so
         // the first enabled dimension varies slowest and the last fastest.
         RunSetCompositionMode::Cartesian => {
-            let mut points = vec![RunSetPoint {
-                coordinates: Vec::new(),
-            }];
+            let mut combinations: Vec<Combination<'a>> = vec![Vec::new()];
             for dimension in dimensions {
                 // A surface asks the machine before it expands a space
                 // ([`super::space_refusal`]); a space no machine holds at
                 // all does not expand rather than ending the program.
                 let mut next = Vec::new();
-                next.try_reserve_exact(points.len().checked_mul(dimension.values.len())?)
+                next.try_reserve_exact(combinations.len().checked_mul(dimension.values.len())?)
                     .ok()?;
-                for point in &points {
+                for combination in &combinations {
                     for value in &dimension.values {
-                        let mut coordinates = point.coordinates.clone();
-                        coordinates.push((dimension, value));
-                        next.push(RunSetPoint { coordinates });
+                        let mut coordinates = combination.clone();
+                        coordinates.push((*dimension, value));
+                        next.push(coordinates);
                     }
                 }
-                points = next;
+                combinations = next;
             }
-            Some(points)
+            Some(combinations)
         }
         RunSetCompositionMode::Zipped => {
             let mut lengths: Vec<usize> = dimensions
@@ -266,8 +380,8 @@ pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
             let length = lengths.first().copied().unwrap_or(1);
             Some(
                 (0..length)
-                    .map(|index| RunSetPoint {
-                        coordinates: dimensions
+                    .map(|index| {
+                        dimensions
                             .iter()
                             .map(|dimension| {
                                 let value = if dimension.values.len() == 1 {
@@ -277,7 +391,7 @@ pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
                                 };
                                 (*dimension, value)
                             })
-                            .collect(),
+                            .collect()
                     })
                     .collect(),
             )

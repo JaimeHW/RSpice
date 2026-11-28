@@ -282,3 +282,248 @@ fn undoing_a_corner_edit_restores_the_corner() {
     state.restore_snapshot(held);
     assert!(state.corner(&corner).is_some());
 }
+
+/// The fixture with only the process and temperature axes on: the process
+/// at TT, and two temperatures.
+fn two_temperatures() -> RunSetState {
+    let mut state = RunSetState::pvt_fixture();
+    for dimension in &mut state.dimensions {
+        dimension.enabled = matches!(
+            dimension.kind(),
+            RunSetDimensionKind::ProcessSection | RunSetDimensionKind::Temperature
+        );
+    }
+    for (kind, text) in [
+        (RunSetDimensionKind::ProcessSection, "TT"),
+        (RunSetDimensionKind::Temperature, "-40, 125"),
+    ] {
+        let id = axis(&state, kind);
+        let set = dispatch(
+            &mut state,
+            RunSetAction::SetValues {
+                id,
+                text: text.to_owned(),
+            },
+        );
+        assert!(set.was_adopted(), "{:?}", set.refusal);
+    }
+    state
+}
+
+/// Add a corner named `name` that sets the process section to `section`.
+fn process_corner(state: &mut RunSetState, name: &str, section: &str) -> String {
+    let id = add_corner(state, name);
+    let set = set_corner_value(state, &id, RunSetDimensionKind::ProcessSection, section);
+    assert!(set.was_adopted(), "{:?}", set.refusal);
+    id
+}
+
+/// The value a point takes on the axis of `kind`, as written.
+fn coordinate<'a>(point: &'a RunSetPoint<'_>, kind: RunSetDimensionKind) -> &'a str {
+    point
+        .coordinates
+        .iter()
+        .find(|(dimension, _)| dimension.kind() == kind)
+        .map_or("", |(_, value)| value.lexical.as_str())
+}
+
+#[test]
+fn corners_ss_tt_ff_cross_two_temperatures_as_ade_runs_them() {
+    let mut state = two_temperatures();
+    for (name, section) in [("SS", "ss"), ("TT", "tt"), ("FF", "ff")] {
+        process_corner(&mut state, name, section);
+    }
+
+    let points = resolve(&state).expect("the space resolves");
+    let named: Vec<(Option<&str>, &str, &str, String)> = points
+        .iter()
+        .map(|point| {
+            (
+                point.corner.map(|corner| corner.name.as_str()),
+                coordinate(point, RunSetDimensionKind::ProcessSection),
+                coordinate(point, RunSetDimensionKind::Temperature),
+                point.label(),
+            )
+        })
+        .collect();
+    let expected = |corner, process, temperature: &'static str, label: &str| {
+        (corner, process, temperature, label.to_owned())
+    };
+    assert_eq!(
+        named,
+        vec![
+            expected(Some("SS"), "ss", "-40", "SS · -40 °C"),
+            expected(Some("SS"), "ss", "125", "SS · 125 °C"),
+            expected(Some("TT"), "tt", "-40", "TT · -40 °C"),
+            expected(Some("TT"), "tt", "125", "TT · 125 °C"),
+            expected(Some("FF"), "ff", "-40", "FF · -40 °C"),
+            expected(Some("FF"), "ff", "125", "FF · 125 °C"),
+            expected(None, "TT", "-40", "TT · -40 °C"),
+            expected(None, "TT", "125", "TT · 125 °C"),
+        ],
+        "each corner fixes the section and runs at every swept temperature, after which the \
+         swept points run at the nominal section"
+    );
+    let validation = validate(&state, 1);
+    assert!(validation.errors.is_empty(), "{:?}", validation.errors);
+    assert_eq!(validation.forecast.point_count, 8);
+    assert_eq!(state.point_count(), 8);
+    let keys: std::collections::HashSet<String> =
+        points.iter().map(RunSetPoint::point_key).collect();
+    assert_eq!(keys.len(), 8, "every point has its own key");
+}
+
+#[test]
+fn a_corner_that_fixes_every_axis_is_one_point_named_by_the_corner() {
+    let mut state = two_temperatures();
+    let corner = process_corner(&mut state, "slow_hot", "ss");
+    let set = set_corner_value(&mut state, &corner, RunSetDimensionKind::Temperature, "125");
+    assert!(set.was_adopted(), "{:?}", set.refusal);
+
+    let points = resolve(&state).expect("the space resolves");
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[0].label(), "slow_hot");
+    assert_eq!(
+        coordinate(&points[0], RunSetDimensionKind::Temperature),
+        "125"
+    );
+    assert_eq!(points[0].point_key(), corner);
+    assert_eq!(point_key_label(&state, &points[0].point_key()), "slow_hot");
+}
+
+#[test]
+fn a_switched_off_corner_makes_no_point_and_a_corner_point_can_be_switched_off() {
+    let mut state = two_temperatures();
+    let ss = process_corner(&mut state, "SS", "ss");
+    let ff = process_corner(&mut state, "FF", "ff");
+    assert_eq!(state.point_count(), 6);
+
+    let off = dispatch(
+        &mut state,
+        RunSetAction::SetCornerEnabled {
+            id: ff,
+            enabled: false,
+        },
+    );
+    assert!(off.was_adopted(), "{:?}", off.refusal);
+    assert_eq!(state.point_count(), 4);
+    assert!(
+        resolve(&state)
+            .expect("the space resolves")
+            .iter()
+            .all(|point| point.corner.is_none_or(|corner| corner.id == ss))
+    );
+
+    let key = resolve(&state).expect("the space resolves")[1].point_key();
+    assert_eq!(point_key_label(&state, &key), "SS · 125 °C");
+    let excluded = dispatch(&mut state, RunSetAction::ExcludePoint { key: key.clone() });
+    assert!(excluded.was_adopted(), "{:?}", excluded.refusal);
+    assert_eq!(state.point_count(), 3);
+    assert!(
+        resolve(&state)
+            .expect("the space resolves")
+            .iter()
+            .all(|point| point.point_key() != key)
+    );
+    assert!(validate(&state, 1).warnings.is_empty());
+}
+
+#[test]
+fn a_paired_run_set_pairs_the_axes_a_corner_leaves_blank() {
+    let mut state = two_temperatures();
+    let supply = axis(&state, RunSetDimensionKind::Supply);
+    let bound = dispatch(
+        &mut state,
+        RunSetAction::SetTarget {
+            id: supply.clone(),
+            text: "VDD".to_owned(),
+        },
+    );
+    assert!(bound.was_adopted(), "{:?}", bound.refusal);
+    for action in [
+        RunSetAction::SetEnabled {
+            id: supply.clone(),
+            enabled: true,
+        },
+        RunSetAction::SetValues {
+            id: supply,
+            text: "0.9, 1.1".to_owned(),
+        },
+        RunSetAction::SetComposition(
+            RunSetComposition::default().with_mode(RunSetCompositionMode::Zipped),
+        ),
+    ] {
+        let done = dispatch(&mut state, action);
+        assert!(done.was_adopted(), "{:?}", done.refusal);
+    }
+    process_corner(&mut state, "SS", "ss");
+
+    let points = resolve(&state).expect("the space resolves");
+    let corner_points: Vec<(&str, &str)> = points
+        .iter()
+        .filter(|point| point.corner.is_some())
+        .map(|point| {
+            (
+                coordinate(point, RunSetDimensionKind::Supply),
+                coordinate(point, RunSetDimensionKind::Temperature),
+            )
+        })
+        .collect();
+    assert_eq!(corner_points, vec![("0.9", "-40"), ("1.1", "125")]);
+    assert_eq!(validate(&state, 1).forecast.point_count, 4);
+}
+
+#[test]
+fn the_nominal_point_is_a_swept_one_never_a_corners() {
+    let mut state = two_temperatures();
+    let temperature = axis(&state, RunSetDimensionKind::Temperature);
+    let set = dispatch(
+        &mut state,
+        RunSetAction::SetValues {
+            id: temperature,
+            text: "27, 125".to_owned(),
+        },
+    );
+    assert!(set.was_adopted(), "{:?}", set.refusal);
+    let corner = process_corner(&mut state, "TT_room", "tt");
+    let set = set_corner_value(&mut state, &corner, RunSetDimensionKind::Temperature, "27");
+    assert!(set.was_adopted(), "{:?}", set.refusal);
+
+    let points = resolve(&state).expect("the space resolves");
+    assert_eq!(
+        points[0].corner.map(|corner| corner.name.as_str()),
+        Some("TT_room")
+    );
+    let nominal = nominal_point_key(
+        &points,
+        ReferencePoint {
+            process: rspice_vocabulary::product::ProcessCorner::TT,
+            temperature_celsius: 27.0,
+        },
+    );
+    assert_eq!(nominal, Some(points[1].point_key()));
+}
+
+#[test]
+fn a_section_only_a_corner_names_is_bound_for_the_run() {
+    let mut state = two_temperatures();
+    process_corner(&mut state, "FF", "ff");
+
+    let config = state
+        .to_corner_config(
+            crate::corner_config::CornerBaseAnalysis::Op,
+            ReferencePoint::default(),
+        )
+        .expect("the run set projects");
+    assert!(
+        config
+            .process_corners
+            .contains(&rspice_vocabulary::product::ProcessCorner::FF)
+            && config
+                .process_corners
+                .contains(&rspice_vocabulary::product::ProcessCorner::TT),
+        "{:?}",
+        config.process_corners
+    );
+    assert_eq!(config.points.len(), 4);
+}
