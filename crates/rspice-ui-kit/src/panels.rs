@@ -18,8 +18,8 @@ pub use captioned::{
     PropertyRowCaption, property_row_captioned, property_row_flagged, property_row_input_captioned,
 };
 pub use section::{
-    code_inspector_section, section_header, section_header_action, section_header_explained,
-    section_header_words, subsection_header,
+    code_inspector_section, section_band_fill, section_header, section_header_action,
+    section_header_explained, section_header_words, subsection_header,
 };
 
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
