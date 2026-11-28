@@ -2197,6 +2197,7 @@ fn analysis_id_metadata_digest(instance_id: AnalysisInstanceId) -> ContentDigest
     writer.uuid(instance_id.as_uuid());
     writer.finish()
 }
+
 /// The name an axis binds, or why the axis cannot run: an axis that names
 /// nothing has been refused by validation before this is reached.
 fn bound_name(
@@ -2209,6 +2210,20 @@ fn bound_name(
             format!("{} names nothing to set", dimension.name),
         )
     })
+}
+
+/// An axis value as the deck carries it: the text as typed when the deck
+/// reads that text as the number the axis read, and otherwise that number in
+/// SI form, so a value written with a unit ("2.2 kohm") reaches the deck as
+/// 2.2k.
+fn deck_number(typed: &str, value: f64) -> String {
+    use rspice_simulation_contract::options::{format_si_value, parse_si_value};
+
+    let typed = typed.trim();
+    match parse_si_value(typed) {
+        Ok(read) if (read - value).abs() <= value.abs() * 1e-12 => typed.to_owned(),
+        _ => format_si_value(value),
+    }
 }
 
 fn derive_pvt_points(
@@ -2289,11 +2304,11 @@ fn derive_pvt_points(
                     RunSetDimensionKind::Temperature => temperature_celsius = canonical,
                     RunSetDimensionKind::Parameter => {
                         let name = bound_name(dimension.target.variable(), dimension)?;
-                        parameter_overrides.push((name, value.lexical.trim().to_owned()));
+                        parameter_overrides.push((name, deck_number(&value.lexical, canonical)));
                     }
                     RunSetDimensionKind::Source => {
                         let name = bound_name(dimension.target.source(), dimension)?;
-                        source_overrides.push((name, value.lexical.trim().to_owned()));
+                        source_overrides.push((name, deck_number(&value.lexical, canonical)));
                     }
                     RunSetDimensionKind::Model
                     | RunSetDimensionKind::Frequency

@@ -13,6 +13,7 @@ mod target;
 mod tests;
 mod transaction;
 mod validate;
+mod values;
 
 pub use budgeting::{format_bytes, format_duration_ms, modelled_cost_ms, parse_bytes};
 pub use model::{RunSetSnapshot, RunSetState};
@@ -24,6 +25,7 @@ pub use validate::{
     RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, validate,
     validate_for_plan, validate_with_task_count,
 };
+pub use values::{RangeSpacing, VALUES_SYNTAX, WrittenValues, read_value};
 
 pub use state_contracts::{
     ReferencePoint, RunSetForecast, RunSetReceipt, RunSetReceiptStatus, RunSetStatus,
@@ -361,93 +363,20 @@ impl InvalidValuePolicy {
     ];
 }
 
-/// One typed value of one dimension.
+/// One point of one axis.
 ///
-/// `lexical` is exactly what was authored and is never rewritten: a value that
-/// does not parse stays visible with its identity intact rather than being
-/// dropped, so the point it blocks can be named. `canonical` is the parsed
-/// number the engine receives, absent when the lexical form is not valid.
+/// `lexical` names the point as its axis writes it: a listed value exactly as
+/// typed, so one that does not read stays visible and the point it blocks can
+/// be named, or a range's point in SI form. `canonical` is the number the run
+/// reads, absent when a listed value does not read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSetValue {
     /// Stable identity, unique across the whole run set.
     pub id: String,
-    /// The authored text.
+    /// The point as its axis writes it.
     pub lexical: String,
-    /// The parsed value in the dimension's canonical unit.
+    /// The number the run reads, in the axis's unit.
     pub canonical: Option<f64>,
-    /// The plan revision this value was authored at.
-    pub source_revision: u32,
-}
-
-impl RunSetValue {
-    /// Parse `lexical` for `kind` and build the value with a stable identity.
-    #[must_use]
-    pub fn new(id: String, lexical: &str, kind: RunSetDimensionKind, source_revision: u32) -> Self {
-        Self {
-            id,
-            lexical: lexical.to_owned(),
-            canonical: canonical_value(lexical, kind),
-            source_revision,
-        }
-    }
-}
-
-/// Parse one authored value for a dimension kind.
-///
-/// A process section is a reference and carries no number, so it canonicalizes
-/// to its own index in the section vocabulary; that keeps "every value has a
-/// canonical form" true without inventing a physical quantity for a name.
-fn canonical_value(lexical: &str, kind: RunSetDimensionKind) -> Option<f64> {
-    let text = lexical.trim();
-    if text.is_empty() {
-        return None;
-    }
-    match kind {
-        RunSetDimensionKind::ProcessSection => {
-            process_section_index(text).map(|index| index as f64)
-        }
-        RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {
-            let value = crate::options::parse_si_value(text).ok()?;
-            value.is_finite().then_some(value)
-        }
-        RunSetDimensionKind::Supply => {
-            let value = crate::options::parse_si_value(text).ok()?;
-            (value.is_finite() && value > 0.0).then_some(value)
-        }
-        RunSetDimensionKind::Temperature => {
-            // A temperature may be written with its unit ("125 °C") because
-            // that is how the axis reads in the point table; the canonical
-            // form is always Celsius, which is what the solver's TEMP takes.
-            let stripped = text
-                .trim_end_matches(['C', 'c'])
-                .trim_end_matches('°')
-                .trim();
-            let value = crate::options::parse_si_value(stripped).ok()?;
-            (value.is_finite() && value > -273.15).then_some(value)
-        }
-        RunSetDimensionKind::Frequency | RunSetDimensionKind::Time => {
-            let value = crate::options::parse_si_value(text).ok()?;
-            (value.is_finite() && value > 0.0).then_some(value)
-        }
-        RunSetDimensionKind::Seed => text
-            .parse::<u64>()
-            .ok()
-            .filter(|value| *value <= (1_u64 << 53))
-            .map(|value| value as f64),
-        RunSetDimensionKind::Sample => text
-            .parse::<u64>()
-            .ok()
-            .filter(|value| *value > 0 && *value <= (1_u64 << 53))
-            .map(|value| value as f64),
-        // These kinds carry references. Their exact lexical identity is the
-        // canonical payload; the numeric sentinel records parse validity for
-        // the legacy point expander without hashing or otherwise weakening the
-        // reference text.
-        RunSetDimensionKind::Model
-        | RunSetDimensionKind::AnalysisSelection
-        | RunSetDimensionKind::DigitalConfiguration
-        | RunSetDimensionKind::ExternalDataset => Some(0.0),
-    }
 }
 
 /// The five process sections, in the order the corner executor declares them.
@@ -462,7 +391,12 @@ pub fn process_section_index(name: &str) -> Option<usize> {
 }
 
 /// One axis of the run space.
+///
+/// The values are kept as they were written, a list or a range, and the
+/// points the run reads are expanded from them whenever they change. The
+/// points are read for the axis's kind, which an axis keeps for its life.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredDimension", into = "StoredDimension")]
 pub struct RunSetDimension {
     /// Stable identity, unique within the run set.
     pub id: String,
@@ -470,37 +404,75 @@ pub struct RunSetDimension {
     pub name: String,
     /// What this dimension varies.
     pub target: AxisTarget,
-    /// Ordered typed values.
-    pub values: Vec<RunSetValue>,
+    /// The values as they were written.
+    written: WrittenValues,
+    /// The points `written` expands to, in order.
+    values: Vec<RunSetValue>,
     /// What an unparseable value does to the run.
     pub invalid_value_policy: InvalidValuePolicy,
     /// Whether this dimension contributes to the space.
     pub enabled: bool,
 }
 
-impl RunSetDimension {
-    /// A dimension of `kind` carrying `values`, authored at `revision`.
-    #[must_use]
-    pub fn new(
-        id: impl Into<String>,
-        kind: RunSetDimensionKind,
-        values: &[&str],
-        revision: u32,
-    ) -> Self {
-        let id = id.into();
-        let values = values
-            .iter()
-            .enumerate()
-            .map(|(index, lexical)| RunSetValue::new(value_id(&id, index), lexical, kind, revision))
-            .collect();
+/// An axis as a project stores it: its values as written, never the points
+/// they expand to.
+#[derive(Serialize, Deserialize)]
+struct StoredDimension {
+    id: String,
+    name: String,
+    target: AxisTarget,
+    values: WrittenValues,
+    invalid_value_policy: InvalidValuePolicy,
+    enabled: bool,
+}
+
+impl From<StoredDimension> for RunSetDimension {
+    fn from(stored: StoredDimension) -> Self {
+        let mut dimension = Self {
+            id: stored.id,
+            name: stored.name,
+            target: stored.target,
+            written: stored.values,
+            values: Vec::new(),
+            invalid_value_policy: stored.invalid_value_policy,
+            enabled: stored.enabled,
+        };
+        dimension.expand();
+        dimension
+    }
+}
+
+impl From<RunSetDimension> for StoredDimension {
+    fn from(dimension: RunSetDimension) -> Self {
         Self {
-            id,
+            id: dimension.id,
+            name: dimension.name,
+            target: dimension.target,
+            values: dimension.written,
+            invalid_value_policy: dimension.invalid_value_policy,
+            enabled: dimension.enabled,
+        }
+    }
+}
+
+impl RunSetDimension {
+    /// A dimension of `kind` listing `values` as they are written; one that
+    /// does not read is kept, and blocks the points it is in.
+    #[must_use]
+    pub fn new(id: impl Into<String>, kind: RunSetDimensionKind, values: &[&str]) -> Self {
+        let mut dimension = Self {
+            id: id.into(),
             name: kind.default_name().to_owned(),
             target: AxisTarget::unbound(kind),
-            values,
+            written: WrittenValues::List {
+                values: values.iter().map(|value| value.trim().to_owned()).collect(),
+            },
+            values: Vec::new(),
             invalid_value_policy: InvalidValuePolicy::default(),
             enabled: true,
-        }
+        };
+        dimension.expand();
+        dimension
     }
 
     /// What this dimension varies.
@@ -515,33 +487,37 @@ impl RunSetDimension {
         self.kind().unit()
     }
 
-    /// Replace the value list from one authored line per value, preserving the
-    /// identity of every value that keeps its position.
-    pub fn set_values_from_lines(&mut self, text: &str, revision: u32) {
-        let lines: Vec<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let mut values = Vec::with_capacity(lines.len());
-        for (index, lexical) in lines.into_iter().enumerate() {
-            let id = self
-                .values
-                .get(index)
-                .map_or_else(|| value_id(&self.id, index), |value| value.id.clone());
-            values.push(RunSetValue::new(id, lexical, self.kind(), revision));
-        }
-        self.values = values;
+    /// The points the run reads, in order.
+    #[must_use]
+    pub fn values(&self) -> &[RunSetValue] {
+        &self.values
     }
 
-    /// One authored value per line, the form the editor round-trips.
+    /// The values as they were written.
+    #[must_use]
+    pub const fn written(&self) -> &WrittenValues {
+        &self.written
+    }
+
+    /// Replace the values with those `text` writes, or say why it writes
+    /// none and keep the values held.
+    pub fn set_values(&mut self, text: &str) -> Result<(), String> {
+        self.written = WrittenValues::parse(text, self.kind())?;
+        self.expand();
+        Ok(())
+    }
+
+    /// Give the dimension the identity `id`, and its points the identities
+    /// that follow from it.
+    pub fn set_id(&mut self, id: impl Into<String>) {
+        self.id = id.into();
+        self.expand();
+    }
+
+    /// The values in the form the field shows them, as they were written.
     #[must_use]
     pub fn values_text(&self) -> String {
-        self.values
-            .iter()
-            .map(|value| value.lexical.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.written.text()
     }
 
     /// Values that parsed, in order.
@@ -551,6 +527,25 @@ impl RunSetDimension {
             .iter()
             .filter_map(|value| value.canonical)
             .collect()
+    }
+
+    /// Expand `written` into the points the run reads. A stored range that
+    /// no longer expands leaves the axis with no points, which the run set's
+    /// validation names.
+    fn expand(&mut self) {
+        let kind = self.kind();
+        self.values = self
+            .written
+            .expand(kind)
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (lexical, canonical))| RunSetValue {
+                id: value_id(&self.id, index),
+                lexical,
+                canonical,
+            })
+            .collect();
     }
 }
 

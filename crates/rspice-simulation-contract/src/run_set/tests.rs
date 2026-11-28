@@ -26,6 +26,21 @@ fn bound_default() -> RunSetState {
     state
 }
 
+/// Give the axis of `kind` the values a stored project holds for it, as they
+/// are written, whether or not they read.
+fn hold_values(state: &mut RunSetState, kind: RunSetDimensionKind, values: &[&str]) {
+    let held = state
+        .dimensions
+        .iter_mut()
+        .find(|dimension| dimension.kind() == kind)
+        .expect("the run set declares the axis");
+    let mut stored = RunSetDimension::new(held.id.clone(), kind, values);
+    stored.name.clone_from(&held.name);
+    stored.target = held.target.clone();
+    stored.enabled = held.enabled;
+    *held = stored;
+}
+
 fn variable(name: &str) -> AxisTarget {
     AxisTarget::Variable {
         name: Some(name.to_owned()),
@@ -258,14 +273,39 @@ fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
 }
 
 #[test]
-fn an_unparseable_value_is_retained_and_blocks_the_run_set() {
+fn a_value_that_does_not_read_is_refused_and_one_already_held_blocks_the_run_set() {
     let mut state = RunSetState::default();
-    set_values(
+    let id = state
+        .enabled_dimension_of(RunSetDimensionKind::Temperature)
+        .expect("the default run set declares a temperature axis")
+        .id
+        .clone();
+    let held = state.clone();
+    let refused = dispatch(
         &mut state,
-        RunSetDimensionKind::Temperature,
-        "-40\nwarm\n125",
+        RunSetAction::SetValues {
+            id,
+            text: "-40\nwarm\n125".to_owned(),
+        },
+        1,
+    );
+    assert!(!refused.was_adopted());
+    let reason = &refused
+        .refusal
+        .as_ref()
+        .expect("a refusal says why")
+        .message;
+    assert!(reason.contains("warm"), "{reason}");
+    assert_eq!(
+        state.dimensions, held.dimensions,
+        "a refused edit keeps the values held"
     );
 
+    hold_values(
+        &mut state,
+        RunSetDimensionKind::Temperature,
+        &["-40", "warm", "125"],
+    );
     let validation = validate(&state, 1);
     assert!(
         validation
@@ -280,9 +320,9 @@ fn an_unparseable_value_is_retained_and_blocks_the_run_set() {
     let dimension = state
         .enabled_dimension_of(RunSetDimensionKind::Temperature)
         .expect("temperature stays declared");
-    assert_eq!(dimension.values.len(), 3, "the invalid value is retained");
-    assert_eq!(dimension.values[1].lexical, "warm");
-    assert!(dimension.values[1].canonical.is_none());
+    assert_eq!(dimension.values().len(), 3, "the invalid value is retained");
+    assert_eq!(dimension.values()[1].lexical, "warm");
+    assert!(dimension.values()[1].canonical.is_none());
 }
 
 #[test]
@@ -505,7 +545,7 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
         .expect("parameter template");
     first.enabled = true;
     first.target = variable("RLOAD");
-    first.set_values_from_lines("1k\n2k", 2);
+    first.set_values("1k\n2k").expect("the values read");
 
     let add = dispatch(
         &mut state,
@@ -522,7 +562,7 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
     {
         let second = state.dimensions.last_mut().expect("second parameter");
         second.target = variable("CLOAD");
-        second.set_values_from_lines("1p\n10p", 3);
+        second.set_values("1p\n10p").expect("the values read");
     }
     assert_eq!(validate(&state, 1).forecast.point_count, 4);
     assert!(validate(&state, 1).is_ready());
@@ -557,7 +597,6 @@ fn absolute_source_and_supply_axes_cannot_own_the_same_source() {
         "dimension-source-vdd",
         RunSetDimensionKind::Source,
         &["0.8", "1.2"],
-        2,
     );
     source.target = AxisTarget::Source {
         name: Some("vdd".to_owned()),
@@ -623,7 +662,7 @@ fn an_undeclared_axis_resolves_to_the_plan_reference_rather_than_a_constant() {
 #[test]
 fn a_run_set_that_does_not_validate_is_never_turned_into_a_configuration() {
     let mut state = bound_default();
-    set_values(&mut state, RunSetDimensionKind::Temperature, "hot");
+    hold_values(&mut state, RunSetDimensionKind::Temperature, &["hot"]);
 
     let error = state
         .to_corner_config(CornerBaseAnalysis::Transient, reference())
@@ -1313,4 +1352,178 @@ fn a_new_variable_axis_names_nothing_until_a_variable_is_named() {
         "{:?}",
         validation.errors
     );
+}
+
+fn write_values(state: &mut RunSetState, id: &str, text: &str) -> RunSetTransaction {
+    dispatch(
+        state,
+        RunSetAction::SetValues {
+            id: id.to_owned(),
+            text: text.to_owned(),
+        },
+        1,
+    )
+}
+
+fn axis<'a>(state: &'a RunSetState, id: &str) -> &'a RunSetDimension {
+    state
+        .dimensions
+        .iter()
+        .find(|dimension| dimension.id == id)
+        .expect("the axis is declared")
+}
+
+fn close(actual: f64, expected: f64) -> bool {
+    (actual - expected).abs() <= expected.abs() * 1e-12
+}
+
+#[test]
+fn five_points_a_decade_from_1p_to_100p_is_eleven_points_kept_as_written() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    let written = write_values(&mut state, &id, "1p:100p:5/dec");
+    assert!(written.was_adopted(), "{:?}", written.refusal);
+
+    let axis = axis(&state, &id);
+    let points = axis.canonical_values();
+    assert_eq!(points.len(), 11, "{points:?}");
+    assert_eq!(points[0], 1e-12);
+    assert_eq!(points[10], 100e-12);
+    assert!(close(points[5], 10e-12), "{points:?}");
+    let ratio = 10f64.powf(0.2);
+    assert!(
+        points
+            .windows(2)
+            .all(|pair| (pair[1] / pair[0] - ratio).abs() < 1e-9),
+        "{points:?}"
+    );
+    assert_eq!(
+        axis.values_text(),
+        "1p:100p:5/dec",
+        "the range is kept as it was written"
+    );
+}
+
+#[test]
+fn a_step_or_a_count_spreads_points_from_start_to_stop() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "0.9:1.1:0.1").was_adopted());
+    assert_eq!(axis(&state, &id).canonical_values(), [0.9, 1.0, 1.1]);
+    assert_eq!(axis(&state, &id).values_text(), "0.9:1.1:0.1");
+
+    assert!(write_values(&mut state, &id, "1:10:n=5").was_adopted());
+    assert_eq!(
+        axis(&state, &id).canonical_values(),
+        [1.0, 3.25, 5.5, 7.75, 10.0]
+    );
+    assert_eq!(axis(&state, &id).values_text(), "1:10:n=5");
+}
+
+#[test]
+fn the_run_set_reads_a_number_written_with_its_unit_as_a_variable_does() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    let written = write_values(&mut state, &id, "1kohm, 2.2 kohm");
+    assert!(written.was_adopted(), "{:?}", written.refusal);
+    let points = axis(&state, &id).canonical_values();
+    assert_eq!(points.len(), 2, "{points:?}");
+    assert!(
+        close(points[0], 1e3) && close(points[1], 2.2e3),
+        "{points:?}"
+    );
+
+    let temperature = temperature_axis(&mut state);
+    assert!(write_values(&mut state, &temperature, "-40, 27 \u{b0}C, 125C").was_adopted());
+    assert_eq!(
+        axis(&state, &temperature).canonical_values(),
+        [-40.0, 27.0, 125.0]
+    );
+}
+
+#[test]
+fn values_that_do_not_read_are_refused_saying_how_to_write_them() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "1k\n2k").was_adopted());
+    for (text, names_the_syntax) in [
+        ("1k\nwarm", false),
+        ("1:2", true),
+        ("1p:100p:0/dec", true),
+        ("1:10:0", false),
+        ("0:1:-0.5", false),
+        ("0:1p:1/dec", false),
+    ] {
+        let refused = write_values(&mut state, &id, text);
+        assert!(!refused.was_adopted(), "{text}");
+        let reason = &refused
+            .refusal
+            .as_ref()
+            .expect("a refusal says why")
+            .message;
+        assert_eq!(
+            reason.contains(VALUES_SYNTAX),
+            names_the_syntax,
+            "{text}: {reason}"
+        );
+    }
+    assert_eq!(
+        axis(&state, &id).values_text(),
+        "1k\n2k",
+        "a refused edit keeps the values held"
+    );
+
+    let temperature = temperature_axis(&mut state);
+    let refused = write_values(&mut state, &temperature, "300 K");
+    let reason = &refused
+        .refusal
+        .as_ref()
+        .expect("a refusal says why")
+        .message;
+    assert!(reason.contains("26.85"), "{reason}");
+}
+
+/// A stored axis keeps its values as they were written, and reads back the
+/// same points.
+#[test]
+fn an_axis_is_stored_as_its_values_were_written() {
+    let mut state = RunSetState::reference_only();
+    let id = add_variable_axis(&mut state);
+    assert!(write_values(&mut state, &id, "1p:100p:5/dec").was_adopted());
+
+    let stored = serde_json::to_value(&state).expect("the run set serializes");
+    let axis_json = stored["dimensions"]
+        .as_array()
+        .expect("the axes are a list")
+        .iter()
+        .find(|axis| axis["id"] == id.as_str())
+        .expect("the axis is stored");
+    assert_eq!(axis_json["values"]["form"], "range", "{axis_json}");
+    assert_eq!(axis_json["values"]["start"], "1p", "{axis_json}");
+    assert_eq!(axis_json["values"]["spacing"]["points"], 5, "{axis_json}");
+    let restored: RunSetState = serde_json::from_value(stored).expect("the run set reads back");
+    assert_eq!(restored.dimensions, state.dimensions);
+}
+
+/// The run set's temperature axis, added when it declares none.
+fn temperature_axis(state: &mut RunSetState) -> String {
+    if let Some(held) = state
+        .dimensions
+        .iter()
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
+    {
+        return held.id.clone();
+    }
+    let added = dispatch(
+        state,
+        RunSetAction::AddDimension(RunSetDimensionKind::Temperature),
+        1,
+    );
+    assert!(added.was_adopted(), "{:?}", added.receipt);
+    state
+        .dimensions
+        .last()
+        .expect("the axis is appended")
+        .id
+        .clone()
 }

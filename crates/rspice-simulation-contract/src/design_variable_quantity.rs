@@ -121,6 +121,41 @@ pub fn unit_refusal(text: &str, quantity: DesignVariableQuantity) -> Option<Stri
     ))
 }
 
+/// Why a value does not read as one number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NumberRefusal {
+    /// It is written in a unit its quantity refuses; the reason says what it
+    /// is in the quantity's own unit.
+    Unit(String),
+    /// It names a variable, so it is a number only once the plan resolves it.
+    NamesVariable,
+    /// The engine cannot read it; the reason says why.
+    Unreadable(String),
+}
+
+/// `text` as the one number it writes for a value of `quantity`, read as the
+/// engine reads a variable's value: a number with or without its unit, with
+/// SPICE's scale factors, or an expression of numbers. Every number a test
+/// holds, a variable's value or a run-set axis's, is read here, so `1kohm`
+/// is one thousand on every page.
+pub fn read_number(text: &str, quantity: DesignVariableQuantity) -> Result<f64, NumberRefusal> {
+    use rspice_core::netlist::expr::{ExprError, ParamContext, evaluate, parse_expression};
+
+    if let Some(reason) = unit_refusal(text, quantity) {
+        return Err(NumberRefusal::Unit(reason));
+    }
+    let expression = parse_expression(&crate::design_variable::deck_text(text, quantity))
+        .map_err(|error| NumberRefusal::Unreadable(error.to_string()))?;
+    match evaluate(&expression, &ParamContext::new()) {
+        Ok(value) if value.is_finite() => Ok(value),
+        Ok(_) => Err(NumberRefusal::Unreadable(
+            "it is not a finite number".to_owned(),
+        )),
+        Err(ExprError::UndefinedParam(_)) => Err(NumberRefusal::NamesVariable),
+        Err(error) => Err(NumberRefusal::Unreadable(error.to_string())),
+    }
+}
+
 /// `text` without `unit` at its end, or `None` when it does not end in it.
 fn strip_unit<'a>(text: &'a str, unit: &str) -> Option<&'a str> {
     if unit.len() > 1 && unit.is_ascii() {

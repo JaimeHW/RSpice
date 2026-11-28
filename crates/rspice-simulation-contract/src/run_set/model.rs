@@ -69,26 +69,22 @@ impl Default for RunSetState {
                     "dimension-process",
                     RunSetDimensionKind::ProcessSection,
                     &["SS", "TT", "FF"],
-                    1,
                 ),
                 RunSetDimension::new(
                     "dimension-supply",
                     RunSetDimensionKind::Supply,
                     &["0.9", "1.0", "1.1"],
-                    1,
                 ),
                 RunSetDimension::new(
                     "dimension-temperature",
                     RunSetDimensionKind::Temperature,
                     &["-40", "25", "125"],
-                    1,
                 ),
                 {
                     let mut dimension = RunSetDimension::new(
                         "dimension-cload",
                         RunSetDimensionKind::Parameter,
                         &["1p", "10p", "100p"],
-                        1,
                     );
                     dimension.name = "Load capacitance".to_owned();
                     dimension.target = super::AxisTarget::Variable {

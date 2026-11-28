@@ -251,12 +251,7 @@ fn a_default_plan_over_a_hundred_point_run_set_runs() {
         &mut axis.target,
         rspice_simulation_contract::run_set::AxisTarget::Variable { name: None },
     );
-    *axis = RunSetDimension::new(
-        "dimension-vstart",
-        RunSetDimensionKind::Parameter,
-        &values,
-        1,
-    );
+    *axis = RunSetDimension::new("dimension-vstart", RunSetDimensionKind::Parameter, &values);
     axis.target = target;
     ran(&mut app, "out");
     let run = app
@@ -298,7 +293,6 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         "dimension-vstart",
         RunSetDimensionKind::Parameter,
         &["0.25", "0.5", "0.75"],
-        1,
     );
     axis.target = target;
     // Each point's transient writes far more than the budget holds.
@@ -449,7 +443,6 @@ fn rc_swept_over_vstart() -> RSpiceApp {
         "dimension-vstart",
         RunSetDimensionKind::Parameter,
         &["0.25", "0.5"],
-        1,
     );
     axis.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
         name: Some("vstart".to_owned()),

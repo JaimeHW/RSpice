@@ -78,11 +78,11 @@ impl RunSpaceContext<'_> {
             .find(|dimension| dimension.kind() == RunSetDimensionKind::ProcessSection)
         {
             Some(dimension) if dimension.enabled => {
-                format!("{} sections · {bindings}", dimension.values.len(),)
+                format!("{} sections · {bindings}", dimension.values().len(),)
             }
             Some(dimension) => format!(
                 "{} sections declared, axis disabled · {bindings}",
-                dimension.values.len(),
+                dimension.values().len(),
             ),
             None => format!("no process axis declared · {bindings}"),
         }
@@ -230,7 +230,7 @@ fn axis_state(
         return "declared axis has a value that is not a temperature".to_owned();
     };
     let plan_declares_axis = context.run_set.dimensions.iter().any(|dimension| {
-        dimension.kind() == RunSetDimensionKind::Temperature && !dimension.values.is_empty()
+        dimension.kind() == RunSetDimensionKind::Temperature && !dimension.values().is_empty()
     });
     let stated = crate::quantity::temperature_list_label(declared, policy);
 
@@ -282,11 +282,11 @@ pub(super) fn corner_form(
 
     sub_header(ui, "Run space");
     for dimension in context.run_set.dimensions.iter() {
-        let values = if dimension.values.is_empty() {
+        let values = if dimension.values().is_empty() {
             "no values".to_owned()
         } else {
             dimension
-                .values
+                .values()
                 .iter()
                 .map(|value| value.lexical.as_str())
                 .collect::<Vec<_>>()

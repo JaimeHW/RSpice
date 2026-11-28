@@ -537,7 +537,7 @@ fn axis_card(
 
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        for value in dimension.values.iter().take(AXIS_CHIP_LIMIT) {
+                        for value in dimension.values().iter().take(AXIS_CHIP_LIMIT) {
                             let tone = if value.canonical.is_some() {
                                 text_color
                             } else {
@@ -545,14 +545,14 @@ fn axis_card(
                             };
                             value_chip(ui, &value.lexical, tone);
                         }
-                        if dimension.values.len() > AXIS_CHIP_LIMIT {
+                        if dimension.values().len() > AXIS_CHIP_LIMIT {
                             value_chip(
                                 ui,
-                                &format!("+{}", dimension.values.len() - AXIS_CHIP_LIMIT),
+                                &format!("+{}", dimension.values().len() - AXIS_CHIP_LIMIT),
                                 t.color.text_faint,
                             );
                         }
-                        if dimension.values.is_empty() {
+                        if dimension.values().is_empty() {
                             value_chip(ui, "no values", t.color.err);
                         }
                     });
@@ -561,8 +561,12 @@ fn axis_card(
                         ui.label(
                             egui::RichText::new(format!(
                                 "{} value{}",
-                                dimension.values.len(),
-                                if dimension.values.len() == 1 { "" } else { "s" }
+                                dimension.values().len(),
+                                if dimension.values().len() == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                }
                             ))
                             .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                             .color(t.color.text_faint),
@@ -868,7 +872,7 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     .map(|unit| format!(" · {unit}"))
                     .unwrap_or_default();
                 ui.label(
-                    egui::RichText::new(format!("Typed values · one per line{unit}"))
+                    egui::RichText::new(format!("Values{unit}"))
                         .font(theme::sans(tokens::FS_0, FontWeight::Regular))
                         .color(Tokens::get(ui.ctx()).color.text_dim),
                 );
@@ -926,7 +930,19 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     );
 
     if let Some(action) = action.into_inner() {
+        // A refused value list stays in the field, so its reason reads
+        // against the text that caused it.
+        let written = match &action {
+            RunSetAction::SetValues { id, text } => Some((id.clone(), text.clone())),
+            _ => None,
+        };
+        let revision = cx.model.sim_setup.run_set.revision;
         commit(cx, action);
+        if cx.model.sim_setup.run_set.revision == revision
+            && let Some(written) = written
+        {
+            cx.state.run_set_values_draft = Some(written);
+        }
     }
 }
 
@@ -1290,7 +1306,7 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
 
     let axes: Vec<&RunSetDimension> = state
         .enabled_dimensions()
-        .filter(|dimension| !dimension.values.is_empty())
+        .filter(|dimension| !dimension.values().is_empty())
         .collect();
     // Excluding a point is what a zipped composition has no form for: a
     // pairing minus a pair is a different pairing, not the same one shorter.

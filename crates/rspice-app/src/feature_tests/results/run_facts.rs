@@ -200,7 +200,6 @@ fn temperature_sweep_run() -> SimulationRun {
         "fixture-temperature",
         RunSetDimensionKind::Temperature,
         &["125", "-40", "27"],
-        1,
     )];
     run_generated_batch(state, SimulationRunLifecycle::Completed)
 }
@@ -223,7 +222,6 @@ fn design_variable_sweep_run() -> SimulationRun {
         "fixture-rload",
         RunSetDimensionKind::Parameter,
         &["1k", "2k"],
-        1,
     );
     axis.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
         name: Some("rload".to_owned()),

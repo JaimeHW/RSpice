@@ -321,7 +321,9 @@ fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
                 dimension.enabled = false;
             }
             RunSetDimensionKind::Temperature => {
-                dimension.set_values_from_lines(&temperatures.join("\n"), 2);
+                dimension
+                    .set_values(&temperatures.join("\n"))
+                    .expect("the values read");
             }
         }
     }
@@ -346,11 +348,11 @@ fn global_supply_temperature_run_set(supply: &str, temperature: &str) -> Prepare
                 dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
                     sources: vec!["VDD".to_owned()],
                 };
-                dimension.set_values_from_lines(supply, 2);
+                dimension.set_values(supply).expect("the values read");
             }
             RunSetDimensionKind::Temperature => {
                 dimension.enabled = true;
-                dimension.set_values_from_lines(temperature, 2);
+                dimension.set_values(temperature).expect("the values read");
             }
             _ => {}
         }
@@ -386,7 +388,9 @@ fn global_parameter_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
     dimension.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
         name: Some(name.to_owned()),
     };
-    dimension.set_values_from_lines(&values.join("\n"), 2);
+    dimension
+        .set_values(&values.join("\n"))
+        .expect("the values read");
     dimension.enabled = true;
     PreparedRunSet::new(
         state,
@@ -399,12 +403,8 @@ fn global_source_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
     use rspice_simulation_contract::run_set::{RunSetDimension, RunSetDimensionKind};
 
     let mut state = rspice_simulation_contract::run_set::RunSetState::reference_only();
-    let mut dimension = RunSetDimension::new(
-        "dimension-source-test",
-        RunSetDimensionKind::Source,
-        values,
-        2,
-    );
+    let mut dimension =
+        RunSetDimension::new("dimension-source-test", RunSetDimensionKind::Source, values);
     dimension.target = rspice_simulation_contract::run_set::AxisTarget::Source {
         name: Some(name.to_owned()),
     };

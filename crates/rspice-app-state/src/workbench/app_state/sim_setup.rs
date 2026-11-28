@@ -226,7 +226,7 @@ impl SimSetupState {
                 let run_set = &self.run_set;
                 let axes: Vec<String> = run_set
                     .enabled_dimensions()
-                    .map(|dimension| format!("{}×{}", dimension.name, dimension.values.len()))
+                    .map(|dimension| format!("{}×{}", dimension.name, dimension.values().len()))
                     .collect();
                 if axes.is_empty() {
                     "no run-space axis enabled".to_owned()

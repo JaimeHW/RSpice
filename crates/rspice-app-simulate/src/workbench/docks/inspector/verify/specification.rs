@@ -376,7 +376,7 @@ fn scope_options(model: &Model, current: &SpecPointScope) -> Vec<(String, SpecPo
         .run_set
         .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
     {
-        scopes.extend(dimension.values.iter().map(|value| {
+        scopes.extend(dimension.values().iter().map(|value| {
             let corner = value.lexical.trim().to_owned();
             (
                 format!("Corner {corner}"),

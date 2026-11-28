@@ -272,7 +272,6 @@ fn sweeping_a_variable_moves_the_variables_that_name_it() {
         "fixture-w1",
         RunSetDimensionKind::Parameter,
         &["2u", "4u", "8u"],
-        1,
     );
     axis.target = rspice_simulation_contract::run_set::AxisTarget::Variable {
         name: Some("W1".to_owned()),
@@ -408,12 +407,8 @@ fn removing_a_swept_variable_makes_the_check_name_its_axis() {
         "1",
         DesignVariableQuantity::Dimensionless,
     );
-    let mut axis = RunSetDimension::new(
-        "fixture-spare",
-        RunSetDimensionKind::Parameter,
-        &["1", "2"],
-        1,
-    );
+    let mut axis =
+        RunSetDimension::new("fixture-spare", RunSetDimensionKind::Parameter, &["1", "2"]);
     "Spare sweep".clone_into(&mut axis.name);
     axis.target = AxisTarget::Variable {
         name: Some("SPARE".to_owned()),
@@ -450,4 +445,56 @@ fn removing_a_swept_variable_makes_the_check_name_its_axis() {
         reason.contains("Spare sweep") && reason.contains("SPARE"),
         "{reason}"
     );
+}
+
+/// An axis reads its values as a variable's value is read: a number written
+/// with its unit reaches every deck as that number.
+#[test]
+fn a_swept_variable_reads_values_written_with_their_units() {
+    use rspice_simulation_contract::run_set::{
+        AxisTarget, RunSetAction, RunSetDimension, RunSetDimensionKind, dispatch,
+    };
+
+    let mut state = divider_reading_variables();
+    add(
+        &mut state,
+        "W2",
+        "8u",
+        DesignVariableQuantity::Dimensionless,
+    );
+    add(&mut state, "VCM", "0.5", DesignVariableQuantity::Voltage);
+    add(
+        &mut state,
+        "SPARE",
+        "1",
+        DesignVariableQuantity::Dimensionless,
+    );
+    let mut axis = RunSetDimension::new("fixture-spare", RunSetDimensionKind::Parameter, &["1"]);
+    axis.target = AxisTarget::Variable {
+        name: Some("SPARE".to_owned()),
+    };
+    state.model.sim_setup.run_set.dimensions = vec![axis];
+    let written = dispatch(
+        &mut state.model.sim_setup.run_set,
+        RunSetAction::SetValues {
+            id: "fixture-spare".to_owned(),
+            text: "1kohm, 2.2 kohm".to_owned(),
+        },
+        1,
+    );
+    assert!(written.was_adopted(), "{:?}", written.receipt);
+
+    let mut spare = dispatched_decks(&mut state)
+        .iter()
+        .map(|deck| {
+            rspice_core::Netlist::parse(deck)
+                .expect("the deck parses")
+                .params
+                .get("SPARE")
+                .expect("SPARE")
+        })
+        .collect::<Vec<_>>();
+    spare.sort_by(f64::total_cmp);
+    assert_eq!(spare.len(), 2, "{spare:?}");
+    assert!(close(spare[0], 1e3) && close(spare[1], 2.2e3), "{spare:?}");
 }

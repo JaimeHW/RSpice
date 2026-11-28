@@ -743,12 +743,10 @@ mod tests {
         // A new axis, declared the way the run set's own template declares a
         // parameter axis, and left out of the space so that adding it cannot
         // also change what the space resolves to.
-        let revision = setup.run_set.revision;
         let mut added = RunSetDimension::new(
             "dimension-headroom",
             RunSetDimensionKind::Parameter,
             &["0.9", "1.1"],
-            revision,
         );
         added.name = ADDED_AXIS.to_owned();
         added.target = rspice_simulation_contract::run_set::AxisTarget::Variable {

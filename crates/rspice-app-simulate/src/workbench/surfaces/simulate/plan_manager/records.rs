@@ -468,7 +468,7 @@ fn run_set_roster(run_set: &RunSetState) -> Vec<PlanEntry> {
                     "disabled"
                 },
                 dimension
-                    .values
+                    .values()
                     .iter()
                     .map(|value| value.lexical.as_str())
                     .collect::<Vec<_>>()

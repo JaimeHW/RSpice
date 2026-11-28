@@ -148,7 +148,7 @@ pub(super) fn enable_only_the_temperature_axis(state: &mut AppState) -> usize {
         .run_set
         .enabled_dimension_of(RunSetDimensionKind::Temperature)
         .expect("the temperature axis is enabled")
-        .values
+        .values()
         .len()
 }
 

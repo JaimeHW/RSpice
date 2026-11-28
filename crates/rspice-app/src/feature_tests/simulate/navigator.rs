@@ -74,7 +74,7 @@ fn run_set_card_states_the_unit_of_a_quantity_axis() {
     let expected = format!(
         "{} \u{b0}C",
         temperature
-            .values
+            .values()
             .iter()
             .map(|value| value.lexical.as_str())
             .collect::<Vec<_>>()

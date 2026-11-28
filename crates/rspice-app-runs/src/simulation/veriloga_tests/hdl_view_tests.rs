@@ -1227,7 +1227,6 @@ fn logged(directory: &std::path::Path, temperatures: &[&str]) -> RunTestHost {
         "fixture-temperature",
         RunSetDimensionKind::Temperature,
         temperatures,
-        1,
     )];
     state.model.schematic.session.current_file = Some(directory.join("logged.rsch"));
     state.sync_active_schematic_to_workspace();

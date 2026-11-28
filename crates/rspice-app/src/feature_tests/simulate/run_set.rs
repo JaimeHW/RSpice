@@ -69,22 +69,22 @@ fn the_run_space_page_states_every_axis_and_what_they_resolve_to() {
     );
 }
 
-/// A refusal is shown against the declaration that caused it, and the invalid
-/// value stays on screen. Dropping it would leave the user with an error about
-/// a value they could no longer see.
+/// A value a project holds that does not read is refused against the axis
+/// that holds it, and the value stays on screen. Dropping it would leave the
+/// user with an error about a value they could no longer see. (Typing such a
+/// value is refused before it is held.)
 #[test]
 fn an_unresolvable_run_space_shows_its_refusal_and_keeps_the_invalid_value() {
     let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
-        app.state.model.sim_setup.run_set.dimensions[2].enabled = true;
-        let id = app.state.model.sim_setup.run_set.dimensions[2].id.clone();
-        dispatch(
-            &mut app.state.model.sim_setup.run_set,
-            RunSetAction::SetValues {
-                id,
-                text: "-40\nwarm\n125".to_owned(),
-            },
-            1,
+        let held = &mut app.state.model.sim_setup.run_set.dimensions[2];
+        let mut stored = rspice_simulation_contract::run_set::RunSetDimension::new(
+            held.id.clone(),
+            held.kind(),
+            &["-40", "warm", "125"],
         );
+        stored.name.clone_from(&held.name);
+        stored.target = held.target.clone();
+        *held = stored;
     });
 
     assert!(

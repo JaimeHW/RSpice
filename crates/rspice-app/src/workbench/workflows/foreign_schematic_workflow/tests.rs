@@ -382,7 +382,7 @@ fn stepped_runs_are_run_set_axes_and_measurements_are_plan_measurements() {
     let (_, stepped) = &plan.sweeps[1];
     assert_eq!(
         stepped
-            .values
+            .values()
             .iter()
             .map(|value| value.lexical.as_str())
             .collect::<Vec<_>>(),

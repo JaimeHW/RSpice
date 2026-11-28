@@ -175,12 +175,8 @@ fn dispatch_with_validation(
             } else {
                 let id = format!("dimension-{:03}", next.sequence);
                 next.sequence += 1;
-                next.dimensions.push(RunSetDimension::new(
-                    id,
-                    *kind,
-                    &default_values(*kind),
-                    next.revision + 1,
-                ));
+                next.dimensions
+                    .push(RunSetDimension::new(id, *kind, &default_values(*kind)));
             }
         }
         RunSetAction::Rename { id, name } => {
@@ -197,10 +193,12 @@ fn dispatch_with_validation(
             });
         }
         RunSetAction::SetValues { id, text } => {
-            let revision = next.revision + 1;
             refusal = with_dimension(&mut next, id, |dimension| {
-                dimension.set_values_from_lines(text, revision);
-                None
+                dimension.set_values(text).err().map(|reason| RunSetError {
+                    id: "RUNSET-VALUE-SOURCE",
+                    dimension_id: Some(dimension.id.clone()),
+                    message: format!("{}: {reason}", dimension.name),
+                })
             });
         }
         RunSetAction::SetTarget { id, text } => {

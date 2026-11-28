@@ -494,7 +494,7 @@ mod tests {
         // And it tracks the declaration rather than a copy of it.
         for dimension in &mut run_set.dimensions {
             if dimension.kind() == RunSetDimensionKind::Temperature {
-                dimension.set_values_from_lines("0\n85", 2);
+                dimension.set_values("0\n85").expect("the values read");
             }
         }
         let config = state
@@ -528,7 +528,13 @@ mod tests {
         let mut run_set = plan();
         for dimension in &mut run_set.dimensions {
             if dimension.kind() == RunSetDimensionKind::Temperature {
-                dimension.set_values_from_lines("-40\nwarm\n125", 2);
+                let mut held = crate::run_set::RunSetDimension::new(
+                    dimension.id.clone(),
+                    RunSetDimensionKind::Temperature,
+                    &["-40", "warm", "125"],
+                );
+                held.enabled = dimension.enabled;
+                *dimension = held;
             }
         }
         let mut state = TempDialogState::from_config(&TempConfig::default());
@@ -583,7 +589,6 @@ mod tests {
             "dimension-temperature",
             RunSetDimensionKind::Temperature,
             &[],
-            1,
         ));
         let mut state = TempDialogState::from_config(&TempConfig::default());
         inheriting(&mut state);

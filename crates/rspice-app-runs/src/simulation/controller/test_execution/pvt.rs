@@ -69,7 +69,6 @@ pub fn run_set_divider(draft: AnalysisDraft, temperatures: &[&str]) -> RunTestHo
         "fixture-supply",
         RunSetDimensionKind::Supply,
         &["1.62", "1.8"],
-        1,
     );
     supply.target = AxisTarget::Supply {
         sources: vec!["VDD".to_owned()],
@@ -80,7 +79,6 @@ pub fn run_set_divider(draft: AnalysisDraft, temperatures: &[&str]) -> RunTestHo
             "fixture-temperature",
             RunSetDimensionKind::Temperature,
             temperatures,
-            1,
         ),
     ];
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
@@ -128,7 +126,6 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         "dimension-process",
         RunSetDimensionKind::ProcessSection,
         &sections.iter().map(String::as_str).collect::<Vec<_>>(),
-        1,
     ));
 
     let supplies: Vec<String> = config.voltages.iter().map(f64::to_string).collect();
@@ -136,7 +133,6 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         "dimension-supply",
         RunSetDimensionKind::Supply,
         &supplies.iter().map(String::as_str).collect::<Vec<_>>(),
-        1,
     );
     supply.target = AxisTarget::Supply {
         sources: config.supply_source_names.clone(),
@@ -152,7 +148,6 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         "dimension-temperature",
         RunSetDimensionKind::Temperature,
         &temperatures.iter().map(String::as_str).collect::<Vec<_>>(),
-        1,
     ));
 
     state

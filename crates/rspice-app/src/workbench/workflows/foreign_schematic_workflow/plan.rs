@@ -231,7 +231,7 @@ fn sweep(card: &ForeignCard, document: &SchematicDocument) -> Result<RunSetDimen
 }
 
 fn axis(kind: RunSetDimensionKind, name: &str, values: &[&str]) -> RunSetDimension {
-    let mut dimension = RunSetDimension::new(String::new(), kind, values, 1);
+    let mut dimension = RunSetDimension::new(String::new(), kind, values);
     match kind {
         RunSetDimensionKind::Parameter => {
             dimension.name = name.to_owned();
@@ -377,15 +377,11 @@ fn add_sweep(plan: &mut ForeignPlan, card: ForeignCard, mut dimension: RunSetDim
                 .model_text
                 .iter()
                 .any(|text| defines_parameter(text, &name));
-        if !defined && let Some(first) = dimension.values.first() {
+        if !defined && let Some(first) = dimension.values().first() {
             plan.variables.push((name, first.lexical.clone()));
         }
     }
-    dimension.id = format!("dimension-step-{}", plan.sweeps.len() + 1);
-    let id = dimension.id.clone();
-    for (index, value) in dimension.values.iter_mut().enumerate() {
-        value.id = rspice_simulation_contract::run_set::value_id(&id, index);
-    }
+    dimension.set_id(format!("dimension-step-{}", plan.sweeps.len() + 1));
     plan.sweeps.push((card, dimension));
 }
 
@@ -491,7 +487,7 @@ fn check_measurement(plan: &ForeignPlan, statement: &str) -> Result<(), String> 
     }
     for (_, dimension) in &plan.sweeps {
         if dimension.kind() == RunSetDimensionKind::Parameter
-            && let Some(first) = dimension.values.first()
+            && let Some(first) = dimension.values().first()
         {
             deck.push_str(&format!(".param {}={}\n", dimension.name, first.lexical));
         }
