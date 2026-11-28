@@ -1,5 +1,7 @@
 //! Core persisted simulator setup drafts.
 
+use super::parse::{parse_nonnegative, parse_positive};
+
 /// `.tran` draft. SI suffixes allowed; "auto" max step defers to the
 /// engine's LTE control.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -18,6 +20,9 @@ pub struct TranSetup {
     /// Optional accepted-state capture and immutable continuation selections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<crate::tran_checkpoint::TranCheckpointDraft>,
+    /// The device noise the run injects, written on this card.
+    #[serde(default)]
+    pub noise: TranNoise,
 }
 
 impl Default for TranSetup {
@@ -29,6 +34,88 @@ impl Default for TranSetup {
             max_step: "auto".to_owned(),
             uic: false,
             checkpoint: None,
+            noise: TranNoise::default(),
+        }
+    }
+}
+
+impl TranSetup {
+    /// Why the noise block cannot run as authored, or `None` when it is off
+    /// or runs.
+    pub fn noise_configuration_error(&self) -> Option<String> {
+        if !self.noise.enabled {
+            return None;
+        }
+        (|| {
+            self.noise.parsed_seed()?;
+            let fmax = parse_positive(&self.noise.fmax, "maximum noise frequency")?;
+            // An empty floor is the engine's `1/tstop`, not a missing value;
+            // an authored one has to sit inside the band the ceiling opens.
+            if !self.noise.fmin.trim().is_empty() {
+                let fmin = parse_positive(&self.noise.fmin, "minimum noise frequency")?;
+                if fmin >= fmax {
+                    return Err(
+                        "minimum noise frequency must be below the maximum noise frequency"
+                            .to_owned(),
+                    );
+                }
+            }
+            parse_nonnegative(&self.noise.scale, "noise scale")?;
+            // A checkpoint restores the circuit, not the noise sources' draw,
+            // so a resumed noisy run would not be the run it continues.
+            if self
+                .checkpoint
+                .as_ref()
+                .is_some_and(|draft| draft.interval.is_some() || !draft.resume.is_empty())
+            {
+                return Err("checkpoints are not kept for a transient with noise".to_owned());
+            }
+            Ok(())
+        })()
+        .err()
+    }
+}
+
+/// A transient's noise block: off, or the band, seed and scale of the device
+/// noise the engine injects. On, it is the `.tran` card's `NOISEFMAX=` and
+/// the keywords that follow it; off, the card carries none of them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranNoise {
+    pub enabled: bool,
+    /// Highest noise frequency, in hertz.
+    pub fmax: String,
+    /// Lowest flicker frequency, in hertz. Empty is the engine's `1/tstop`,
+    /// the longest period the window resolves.
+    pub fmin: String,
+    /// Empty inherits `.OPTIONS SEED` or the engine's reproducible default.
+    pub seed: String,
+    /// Multiplier on every device's noise; zero is the noiseless baseline.
+    pub scale: String,
+}
+
+impl Default for TranNoise {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            fmax: "10G".to_owned(),
+            fmin: String::new(),
+            seed: "1".to_owned(),
+            scale: "1".to_owned(),
+        }
+    }
+}
+
+impl TranNoise {
+    pub fn parsed_seed(&self) -> Result<Option<u64>, String> {
+        let seed = self.seed.trim();
+        if seed.is_empty() {
+            Ok(None)
+        } else {
+            seed.parse::<u64>().map(Some).map_err(|_| {
+                "noise seed must be a whole number from 0 to 18446744073709551615, or empty to inherit"
+                    .to_owned()
+            })
         }
     }
 }

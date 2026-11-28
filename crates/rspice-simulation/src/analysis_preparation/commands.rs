@@ -522,7 +522,7 @@ pub fn build_transient_noise_command(spec: &AnalysisSpec) -> Result<String, Stri
         stop_time: *stop_time,
         step_time: *step_time,
         start_time: *start_time,
-        max_timestep: Some(*max_timestep),
+        max_timestep: *max_timestep,
         uic: *uic,
     }
     .to_spice();
@@ -1074,7 +1074,7 @@ mod tests {
             stop_time: 1.0e-6,
             step_time: 1.0e-9,
             start_time: 2.0e-7,
-            max_timestep: 2.5e-10,
+            max_timestep: Some(2.5e-10),
             seed: Some(97),
             noise_fmax: 5.0e8,
             noise_fmin: None,
@@ -1181,7 +1181,7 @@ mod tests {
             assert_eq!(*step, step_time, "{card}");
             assert_eq!(*stop, stop_time, "{card}");
             assert_eq!(start.unwrap_or(0.0), start_time, "{card}");
-            assert_eq!(*max_step, Some(max_timestep), "{card}");
+            assert_eq!(*max_step, max_timestep, "{card}");
             assert_eq!(*parsed_uic, uic, "{card}");
 
             let noise = deck

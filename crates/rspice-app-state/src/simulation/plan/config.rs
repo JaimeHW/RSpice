@@ -29,11 +29,11 @@ pub use periodic_network::PeriodicNetworkDraft;
 pub use rspice_simulation_contract::drafts::DistoDraft;
 #[cfg(test)]
 use rspice_simulation_contract::drafts::dc_mismatch_share_threshold;
-pub use rspice_simulation_contract::drafts::{
-    AcDataDraft, DcMismatchDraft, FftDraft, FrequencySweepDraft, NoiseDraft, TransientNoiseDraft,
-};
 #[cfg(test)]
-use rspice_simulation_contract::drafts::{validate_dc_mismatch, validate_transient_noise};
+use rspice_simulation_contract::drafts::validate_dc_mismatch;
+pub use rspice_simulation_contract::drafts::{
+    AcDataDraft, DcMismatchDraft, FftDraft, FrequencySweepDraft, NoiseDraft,
+};
 pub use rspice_simulation_contract::hbnoise_draft::HbNoiseDraft;
 pub use rspice_simulation_contract::periodic_network_draft::NetworkPortDraft;
 #[cfg(test)]
@@ -625,7 +625,6 @@ mod tests {
             AnalysisKind::Qpac,
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
-            AnalysisKind::TransientNoise,
             AnalysisKind::DcMismatch,
             AnalysisKind::AcData,
         ] {
@@ -720,20 +719,25 @@ mod tests {
         hbsp.noise_parameters = true;
         assert!(validate_periodic_network(&hbsp).is_none());
 
-        let mut tnoise = TransientNoiseDraft::default();
-        tnoise.seed = "0".to_owned();
-        tnoise.scale = "0".to_owned();
-        assert!(validate_transient_noise(&tnoise).is_none());
+        let mut tnoise = rspice_simulation_contract::drafts::TranSetup::default();
+        tnoise.noise.enabled = true;
+        tnoise.noise.seed = "0".to_owned();
+        tnoise.noise.scale = "0".to_owned();
+        assert!(tnoise.noise_configuration_error().is_none());
 
         // An empty noise floor is the engine's derivation and refuses
         // nothing; an authored one has to sit under the ceiling.
-        let mut floor = TransientNoiseDraft::default();
-        assert!(floor.noise_fmin.is_empty());
-        assert!(validate_transient_noise(&floor).is_none());
-        floor.noise_fmin = "1k".to_owned();
-        assert!(validate_transient_noise(&floor).is_none());
-        floor.noise_fmin = "100G".to_owned();
-        assert!(validate_transient_noise(&floor).is_some());
+        let mut floor = rspice_simulation_contract::drafts::TranSetup::default();
+        floor.noise.enabled = true;
+        assert!(floor.noise.fmin.is_empty());
+        assert!(floor.noise_configuration_error().is_none());
+        floor.noise.fmin = "1k".to_owned();
+        assert!(floor.noise_configuration_error().is_none());
+        floor.noise.fmin = "100G".to_owned();
+        assert!(floor.noise_configuration_error().is_some());
+        // Off, the block refuses nothing it holds.
+        floor.noise.enabled = false;
+        assert!(floor.noise_configuration_error().is_none());
 
         let mut mismatch = DcMismatchDraft::default();
         mismatch.include_mismatch = false;

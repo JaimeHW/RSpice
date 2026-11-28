@@ -1365,10 +1365,10 @@ pub(crate) fn command_to_queue_item(
                     stop_time: *stop,
                     step_time: *step,
                     start_time,
-                    // The engine derives its own bound when the card states
-                    // none; the Studio's own drafts always state one, so the
-                    // resolved bound is carried here rather than invented.
-                    max_timestep: max_step.unwrap_or(*step),
+                    // A card that states no bound leaves it to the engine,
+                    // exactly as a transient with noise on and its maximum
+                    // step left automatic does.
+                    max_timestep: *max_step,
                     seed: Some(resolved_transient_noise_seed(&noise, netlist.options.seed)),
                     noise_fmax: noise.fmax,
                     noise_fmin: noise.fmin,

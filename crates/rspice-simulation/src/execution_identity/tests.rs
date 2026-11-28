@@ -75,21 +75,20 @@ fn ac_data_table_options_preserve_old_requests_and_separate_new_identities() {
 }
 
 /// A transient-noise plan with no authored floor digests to exactly the
-/// bytes it digested to before the field existed.
+/// fields it states: an absent floor appends nothing.
 ///
-/// The identity of every prepared snapshot already on disk depends on it.
-/// The reference is built from the writer primitives in the order the arm
-/// used before the floor was added, rather than pinned as a hex literal:
-/// a literal states what the answer is, and this states *why* it is that —
-/// the eight fields, nothing appended. A `writer.option` around the new
-/// field would tag the `None` and fail here, which is the point.
+/// The reference is built from the writer primitives in the arm's order
+/// rather than pinned as a hex literal: a literal states what the answer
+/// is, and this states *why* it is that — the eight fields, nothing
+/// appended. A `writer.option` around the floor would tag the `None` and
+/// fail here, which is the point.
 #[test]
 fn an_absent_noise_floor_leaves_the_plan_digest_unchanged() {
     let transient_noise = |noise_fmin| AnalysisSpec::TransientNoise {
         stop_time: 1.0e-6,
         step_time: 1.0e-9,
         start_time: 2.0e-7,
-        max_timestep: 2.5e-10,
+        max_timestep: Some(2.5e-10),
         seed: Some(97),
         noise_fmax: 5.0e8,
         noise_fmin,
@@ -106,7 +105,7 @@ fn an_absent_noise_floor_leaves_the_plan_digest_unchanged() {
     before_the_field.f64(1.0e-6);
     before_the_field.f64(1.0e-9);
     before_the_field.f64(2.0e-7);
-    before_the_field.f64(2.5e-10);
+    before_the_field.option(Some(&2.5e-10), |writer, value| writer.f64(*value));
     before_the_field.u64(97);
     before_the_field.f64(5.0e8);
     before_the_field.f64(0.5);

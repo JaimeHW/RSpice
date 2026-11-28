@@ -126,7 +126,7 @@ impl StudyTask {
         let canonical = crate::execution_identity::canonical_analysis_kind(&self.analysis);
         let kind = rspice_simulation_contract::analysis_kind::AnalysisKind::ALL
             .into_iter()
-            .find(|kind| kind.canonical_kind() == canonical);
+            .find(|kind| kind.prepares_tag(canonical.tag()));
         let Some(kind) = kind else {
             // A retained PSS spectrum performs no solve of its own.
             if !self.numeric.is_empty() {

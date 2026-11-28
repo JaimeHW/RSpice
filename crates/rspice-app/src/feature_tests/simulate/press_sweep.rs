@@ -528,7 +528,7 @@ fn announced(node: &Node) -> String {
 /// contributed, and the Outputs registry's own actions are all disabled over an
 /// empty registry, so its enabled controls are the toolbar's.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
-    ("Analyses/Transient", 46),
+    ("Analyses/Transient", 47),
     ("Analyses/Ac", 5),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
@@ -542,7 +542,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("ConnectRules", 2),
     ("Solver", 34),
     ("Save", 6),
-    ("analysis catalogue · Analyses", 36),
+    ("analysis catalogue · Analyses", 35),
     ("analysis catalogue · Excitations", 0),
     ("analysis catalogue · Variables", 0),
     ("analysis catalogue · Outputs", 0),
@@ -644,6 +644,9 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// and with them the fixture's two disabled rows in the plan list (three
 /// controls where the Transient form first publishes them, two under the
 /// operating-point options) and their two catalogue rows (310).
+///
+/// Transient noise became a block of the transient: the catalogue lost its
+/// row and the transient form gained the block's switch (310).
 const PRESSED_FLOOR: usize = 310;
 
 /// Controls that are wired to nothing.

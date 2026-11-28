@@ -76,8 +76,6 @@ pub enum AnalysisKind {
     Qpnoise,
     #[serde(rename = "qpxf")]
     Qpxf,
-    #[serde(rename = "tnoise")]
-    TransientNoise,
     #[serde(rename = "dcmatch")]
     DcMismatch,
     #[serde(rename = "acdata")]
@@ -125,7 +123,7 @@ impl AnalysisKind {
     }
 
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 32] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -155,7 +153,6 @@ impl AnalysisKind {
         Self::Qpac,
         Self::Qpnoise,
         Self::Qpxf,
-        Self::TransientNoise,
         Self::DcMismatch,
         Self::AcData,
         Self::Fft,
@@ -163,7 +160,7 @@ impl AnalysisKind {
 
     /// Canonical display order from `product-manifest.js`. This is separate
     /// from [`Self::ALL`] so the historical singleton indices remain stable.
-    pub const MANIFEST_ORDER: [Self; 33] = [
+    pub const MANIFEST_ORDER: [Self; 32] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -191,7 +188,6 @@ impl AnalysisKind {
         Self::Qpac,
         Self::Qpnoise,
         Self::Qpxf,
-        Self::TransientNoise,
         Self::MonteCarlo,
         Self::DcMismatch,
         Self::Fourier,
@@ -233,7 +229,6 @@ impl AnalysisKind {
             Self::Qpac => "qpac",
             Self::Qpnoise => "qpnoise",
             Self::Qpxf => "qpxf",
-            Self::TransientNoise => "tnoise",
             Self::DcMismatch => "dcmatch",
             Self::AcData => "acdata",
             Self::Fft => "fft",
@@ -273,10 +268,9 @@ impl AnalysisKind {
             Self::Qpac => 26,
             Self::Qpnoise => 27,
             Self::Qpxf => 28,
-            Self::TransientNoise => 29,
-            Self::DcMismatch => 30,
-            Self::AcData => 31,
-            Self::Fft => 32,
+            Self::DcMismatch => 29,
+            Self::AcData => 30,
+            Self::Fft => 31,
         }
     }
 
@@ -312,7 +306,6 @@ impl AnalysisKind {
             Self::Qpac => "Quasi-periodic AC",
             Self::Qpnoise => "Quasi-periodic noise",
             Self::Qpxf => "Quasi-periodic transfer",
-            Self::TransientNoise => "Transient noise",
             Self::DcMismatch => "DC mismatch contribution",
             Self::AcData => "AC frequency table",
             Self::Fft => "FFT spectrum",
@@ -345,7 +338,6 @@ impl AnalysisKind {
             Self::Qpac => "QPAC",
             Self::Qpnoise => "QPNOISE",
             Self::Qpxf => "QPXF",
-            Self::TransientNoise => "TNOISE",
             Self::MonteCarlo => "MC",
             Self::DcMismatch => "DCMATCH",
             Self::Fourier => "FOUR",
@@ -369,7 +361,6 @@ impl AnalysisKind {
             Self::Pnoise => "PN",
             Self::Pstb => "PST",
             Self::Qpnoise => "QPN",
-            Self::TransientNoise => "TN",
             Self::DcMismatch => "DM",
             Self::Fourier => "FO",
             Self::Disto => "DI",
@@ -432,7 +423,6 @@ impl AnalysisKind {
             Self::Qpac => "Small-signal conversion matrix around an immutable QPSS state.",
             Self::Qpnoise => "Noise folding and correlation across a multi-tone spectral lattice.",
             Self::Qpxf => "Translated transfer paths indexed by input and output lattice products.",
-            Self::TransientNoise => "Reproducible stochastic time-domain device-noise simulation.",
             Self::MonteCarlo => {
                 "Sampled parameter variation about the nominal design, under one \
                  declared distribution, spread, and seed."
@@ -503,12 +493,6 @@ impl AnalysisKind {
                 label: "Quasi-periodic small-signal",
                 glyph: "QP",
                 detail: "QPAC, QPNoise and QPXF",
-            },
-            Self::TransientNoise => AnalysisCategory {
-                id: "stochastic",
-                label: "Time-domain stochastic",
-                glyph: "η",
-                detail: "Transient device-noise simulation",
             },
             Self::MonteCarlo | Self::DcMismatch => AnalysisCategory {
                 id: "sweep",
@@ -584,9 +568,19 @@ impl AnalysisKind {
             Self::Qpac => CanonicalAnalysisKind::Qpac,
             Self::Qpnoise => CanonicalAnalysisKind::Qpnoise,
             Self::Qpxf => CanonicalAnalysisKind::Qpxf,
-            Self::TransientNoise => CanonicalAnalysisKind::TransientNoise,
             Self::DcMismatch => CanonicalAnalysisKind::DcMismatch,
         }
+    }
+
+    /// Whether a task this kind prepared may carry the tag `tag`.
+    ///
+    /// A kind names its own tag, with one exception: a transient with its
+    /// noise block on is the engine's transient-noise request, so a transient
+    /// instance answers for either tag.
+    pub const fn prepares_tag(self, tag: u8) -> bool {
+        self.canonical_kind().tag() == tag
+            || (matches!(self, Self::Transient)
+                && tag == CanonicalAnalysisKind::TransientNoise.tag())
     }
 
     /// What a run of this kind may be cited for.
@@ -615,7 +609,6 @@ impl AnalysisKind {
                 | Self::Pss
                 | Self::Envelope
                 | Self::Soa
-                | Self::TransientNoise
                 | Self::MonteCarlo
                 | Self::Optimization
         )
@@ -674,7 +667,6 @@ impl AnalysisKind {
             | Self::Optimization
             | Self::Soa
             | Self::Disto
-            | Self::TransientNoise
             | Self::DcMismatch
             | Self::Pss
             | Self::HarmonicBalance
@@ -749,7 +741,6 @@ mod tests {
                 AnalysisKind::Qpac,
                 AnalysisKind::Qpnoise,
                 AnalysisKind::Qpxf,
-                AnalysisKind::TransientNoise,
                 AnalysisKind::DcMismatch,
             ],
             "the preview set moved; a kind leaving it must also leave the \
@@ -830,7 +821,6 @@ mod tests {
             AnalysisKind::TransferFunction,
             AnalysisKind::DcMismatch,
             AnalysisKind::Disto,
-            AnalysisKind::TransientNoise,
             AnalysisKind::Pss,
             AnalysisKind::HarmonicBalance,
             AnalysisKind::Qpss,
@@ -855,13 +845,12 @@ mod tests {
     #[test]
     fn canonical_manifest_order_and_metadata_are_complete() {
         let manifest = AnalysisKind::MANIFEST_ORDER;
-        assert_eq!(manifest.len(), 33);
+        assert_eq!(manifest.len(), 32);
         assert_eq!(manifest[3], AnalysisKind::AcData);
         assert_eq!(manifest[11], AnalysisKind::Qpss);
         assert_eq!(manifest[14], AnalysisKind::Hbsp);
-        assert_eq!(manifest[25], AnalysisKind::TransientNoise);
-        assert_eq!(manifest[27], AnalysisKind::DcMismatch);
-        assert_eq!(manifest[29], AnalysisKind::Fft);
+        assert_eq!(manifest[26], AnalysisKind::DcMismatch);
+        assert_eq!(manifest[28], AnalysisKind::Fft);
         let identities = manifest
             .into_iter()
             .map(AnalysisKind::stable_id)
@@ -887,10 +876,7 @@ mod tests {
             .filter(|kind| kind.advances_time())
             .map(AnalysisKind::stable_id)
             .collect::<Vec<_>>();
-        assert_eq!(
-            stepping,
-            ["tran", "mc", "pss", "envelope", "opt", "soa", "tnoise"]
-        );
+        assert_eq!(stepping, ["tran", "mc", "pss", "envelope", "opt", "soa"]);
     }
 
     /// A catalog entry is a promise the reader will go looking for.

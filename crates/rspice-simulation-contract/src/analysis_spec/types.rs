@@ -578,7 +578,8 @@ pub enum AnalysisSpec {
         stop_time: f64,
         step_time: f64,
         start_time: f64,
-        max_timestep: f64,
+        /// `None` leaves the bound to the engine, as a card without one does.
+        max_timestep: Option<f64>,
         /// None inherits `.OPTIONS SEED` or the engine's repeatable default.
         seed: Option<u64>,
         noise_fmax: f64,

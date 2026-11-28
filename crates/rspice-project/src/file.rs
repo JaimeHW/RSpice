@@ -9,7 +9,6 @@ use rspice_design::{
 };
 use rspice_design_model::cell_view::{CellViewRef, validate_cell_view_name_segment};
 use rspice_results::provenance::AnalysisResultSourceDomain;
-use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_vocabulary::hierarchy_path::{InstancePath, InstancePathPattern, PatternSegment};
 use rspice_vocabulary::product::{
     AnalysisInstanceId, DerivedAnalysisIdentity, ObjectRevision, SimulationPlanId,
@@ -806,8 +805,7 @@ impl ProjectFile {
                         // the receipt layer enforces, and the positional
                         // result-prefix check that pairs each retained result
                         // with the task whose family it claims.
-                        if task.derived_from.is_none()
-                            && task.analysis_kind_tag != analysis_kind_tag_for_plan_kind(kind)
+                        if task.derived_from.is_none() && !kind.prepares_tag(task.analysis_kind_tag)
                         {
                             return Err(format!(
                                 "{prefix}.analysis_kind_tag does not match persisted {kind} analysis"
@@ -1371,16 +1369,6 @@ fn format_lcv_segments(reference: &CellViewRef) -> String {
 
 fn project_view_requires_schematic_buffer(view_type: ViewType) -> bool {
     matches!(view_type, ViewType::Schematic | ViewType::Testbench)
-}
-
-/// The tag a persisted receipt task must carry for a plan analysis of `kind`.
-///
-/// Derived from the canonical tag table, not restated: this check exists to
-/// catch a persisted receipt whose task claims the wrong analysis, and a
-/// second list of numbers here would instead catch the day dispatch learned a
-/// tag this file had not been told about.
-const fn analysis_kind_tag_for_plan_kind(kind: AnalysisKind) -> u8 {
-    kind.canonical_kind().tag()
 }
 
 /// The authored plan instance a persisted receipt task must be closed over.

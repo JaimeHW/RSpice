@@ -950,7 +950,7 @@ fn a_wire_request_written_before_the_noise_floor_field_restores_without_one() {
         stop_time: 1.0e-6,
         step_time: 1.0e-9,
         start_time: 0.0,
-        max_timestep: 1.0e-9,
+        max_timestep: Some(1.0e-9),
         seed: Some(97),
         noise_fmax: 5.0e8,
         noise_fmin,

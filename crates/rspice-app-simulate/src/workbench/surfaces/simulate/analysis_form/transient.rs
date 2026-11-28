@@ -12,7 +12,8 @@ use crate::quantity::QuantityInputKind;
 use crate::workbench::app_state::TranSetup;
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, input_row, quantity_input_row, switch_row,
+    QuantityPresentationPolicy, UiNumberLocale, hinted_input_row, hinted_quantity_input_row,
+    input_row, quantity_input_row, switch_row,
 };
 
 /// Render the transient fields.
@@ -59,6 +60,7 @@ pub(super) fn fields(
         input_row(ui, "Max step", &mut setup.max_step);
     }
     switch_row(ui, "Use initial conditions", &mut setup.uic);
+    noise_rows(ui, setup, policy, locale);
     let mut capture = setup
         .checkpoint
         .as_ref()
@@ -91,6 +93,40 @@ pub(super) fn fields(
             "Keep the latest accepted state at this interval and at the stop time. Stopping a run preserves its last completed checkpoint. Capture may occur just after a requested time.",
         );
     }
+}
+
+/// The noise block: off, or the band, seed and scale of the device noise the
+/// run injects on this transient's own card.
+fn noise_rows(
+    ui: &mut Ui,
+    setup: &mut TranSetup,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
+    switch_row(ui, "Transient noise", &mut setup.noise.enabled);
+    if !setup.noise.enabled {
+        return;
+    }
+    let noise = &mut setup.noise;
+    quantity_input_row(
+        ui,
+        "Max frequency",
+        &mut noise.fmax,
+        QuantityInputKind::Frequency,
+        policy,
+        locale,
+    );
+    hinted_quantity_input_row(
+        ui,
+        "Min frequency",
+        "empty = 1/stop",
+        &mut noise.fmin,
+        QuantityInputKind::Frequency,
+        policy,
+        locale,
+    );
+    hinted_input_row(ui, "Seed", &mut noise.seed, "empty = inherit; 0 is a seed");
+    hinted_input_row(ui, "Scale", &mut noise.scale, "0 = no noise");
 }
 
 /// Immutable image buffers are shared while rendering; compatibility is checked

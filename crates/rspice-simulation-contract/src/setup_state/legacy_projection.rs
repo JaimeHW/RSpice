@@ -159,7 +159,6 @@ impl SimulationSetup {
             | AnalysisKind::Qpac
             | AnalysisKind::Qpnoise
             | AnalysisKind::Qpxf
-            | AnalysisKind::TransientNoise
             | AnalysisKind::DcMismatch
             | AnalysisKind::AcData
             | AnalysisKind::Fft => AnalysisDraft::for_kind(kind),
@@ -215,7 +214,6 @@ impl SimulationSetup {
             | AnalysisDraft::Qpac(_)
             | AnalysisDraft::Qpnoise(_)
             | AnalysisDraft::Qpxf(_)
-            | AnalysisDraft::TransientNoise(_)
             | AnalysisDraft::DcMismatch(_)
             | AnalysisDraft::AcData(_)
             | AnalysisDraft::Fft(_) => {}

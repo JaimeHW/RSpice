@@ -48,11 +48,10 @@ fn every_configured_analysis_survives_save_prepare_and_dispatch() {
                 .iter()
                 .find(|task| task.instance_id() == own_id)
                 .ok_or("configured analysis has no queued task")?;
-            assert_eq!(
-                rspice_simulation::execution_identity::analysis_kind_tag(
+            assert!(
+                kind.prepares_tag(rspice_simulation::execution_identity::analysis_kind_tag(
                     &own_task.queued_analysis().spec
-                ),
-                kind.canonical_kind().tag(),
+                )),
                 "{kind:?} task carries the wrong tag"
             );
             for instance in frozen.instances() {

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis_kind::AnalysisKind;
 use crate::drafts::{
     AcDataDraft, AcSetup, DcMismatchDraft, DcSetup, DistoDraft, FftDraft, NoiseDraft, TranSetup,
-    TransientNoiseDraft, validate_dc_mismatch, validate_transient_noise,
+    validate_dc_mismatch,
 };
 use crate::envelope_draft::EnvelopeDialogState;
 use crate::fourier_draft::FourierDialogState;
@@ -105,8 +105,6 @@ pub enum AnalysisDraft {
     Qpnoise(QuasiPeriodicNoiseDraft),
     #[serde(rename = "qpxf")]
     Qpxf(QuasiPeriodicTransferDraft),
-    #[serde(rename = "tnoise")]
-    TransientNoise(TransientNoiseDraft),
     #[serde(rename = "dcmatch")]
     DcMismatch(DcMismatchDraft),
     #[serde(rename = "acdata")]
@@ -167,7 +165,6 @@ impl AnalysisDraft {
             AnalysisKind::Qpac => Self::Qpac(QuasiPeriodicAcDraft::default()),
             AnalysisKind::Qpnoise => Self::Qpnoise(QuasiPeriodicNoiseDraft::default()),
             AnalysisKind::Qpxf => Self::Qpxf(QuasiPeriodicTransferDraft::default()),
-            AnalysisKind::TransientNoise => Self::TransientNoise(TransientNoiseDraft::default()),
             AnalysisKind::DcMismatch => Self::DcMismatch(DcMismatchDraft::default()),
             AnalysisKind::AcData => Self::AcData(AcDataDraft::default()),
             AnalysisKind::Fft => Self::Fft(FftDraft::default()),
@@ -275,7 +272,6 @@ impl AnalysisDraft {
             Self::Qpac(_) => AnalysisKind::Qpac,
             Self::Qpnoise(_) => AnalysisKind::Qpnoise,
             Self::Qpxf(_) => AnalysisKind::Qpxf,
-            Self::TransientNoise(_) => AnalysisKind::TransientNoise,
             Self::DcMismatch(_) => AnalysisKind::DcMismatch,
             Self::AcData(_) => AnalysisKind::AcData,
             Self::Fft(_) => AnalysisKind::Fft,
@@ -432,7 +428,6 @@ impl AnalysisDraft {
             | Self::Qpac(_)
             | Self::Qpnoise(_)
             | Self::Qpxf(_)
-            | Self::TransientNoise(_)
             | Self::DcMismatch(_)
             | Self::AcData(_)
             | Self::Fft(_) => {}
@@ -444,6 +439,7 @@ impl AnalysisDraft {
     pub fn manifest_configuration_error(&self) -> Option<String> {
         match self {
             Self::Noise(draft) => draft.to_config().err(),
+            Self::Transient(draft) => draft.noise_configuration_error(),
             Self::Qpss(draft) => validate_qpss(draft),
             Self::Hbsp(draft) => validate_periodic_network(draft),
             Self::Psp(draft) => validate_psp_network(draft),
@@ -451,7 +447,6 @@ impl AnalysisDraft {
             Self::Qpac(draft) => draft.to_spec().err(),
             Self::Qpnoise(draft) => draft.to_spec().err(),
             Self::Qpxf(draft) => draft.to_spec().err(),
-            Self::TransientNoise(draft) => validate_transient_noise(draft),
             Self::DcMismatch(draft) => validate_dc_mismatch(draft),
             Self::AcData(draft) => draft.to_config().err(),
             Self::Fft(draft) => draft.to_request().err(),
@@ -487,10 +482,6 @@ impl AnalysisDraft {
             )),
             Self::Qpnoise(draft) => Some(draft.summary()),
             Self::Qpxf(draft) => Some(draft.summary()),
-            Self::TransientNoise(draft) => Some(format!(
-                "stop {} · step {} · seed {}",
-                draft.stop_time, draft.step_time, draft.seed
-            )),
             Self::DcMismatch(draft) => Some(format!(
                 "{} · {} sigma · top {}",
                 draft.output_expression, draft.sigma_multiplier, draft.contributor_limit

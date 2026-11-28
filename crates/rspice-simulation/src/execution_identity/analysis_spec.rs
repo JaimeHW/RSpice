@@ -1346,7 +1346,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             writer.f64(*stop_time);
             writer.f64(*step_time);
             writer.f64(*start_time);
-            writer.f64(*max_timestep);
+            writer.option(max_timestep.as_ref(), |writer, value| writer.f64(*value));
             writer.u64(seed.unwrap_or(0));
             writer.f64(*noise_fmax);
             writer.f64(*scale);

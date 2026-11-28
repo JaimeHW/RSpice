@@ -753,7 +753,6 @@ fn analysis_icon(kind: AnalysisKind) -> WorkbenchIcon {
         | AnalysisKind::Qpac
         | AnalysisKind::Qpnoise
         | AnalysisKind::Qpxf
-        | AnalysisKind::TransientNoise
         | AnalysisKind::Envelope => WorkbenchIcon::Simulate,
     }
 }

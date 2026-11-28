@@ -47,7 +47,6 @@ mod stb_probe;
 mod sweep_point_label;
 mod transfer_function;
 mod transient;
-mod transient_noise;
 
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
@@ -155,7 +154,6 @@ pub(super) fn form(
         AnalysisDraft::Qpac(setup) => quasi_periodic::ac_fields(ui, setup, policy, locale),
         AnalysisDraft::Qpnoise(setup) => quasi_periodic::noise_fields(ui, setup, policy, locale),
         AnalysisDraft::Qpxf(setup) => quasi_periodic::transfer_fields(ui, setup, policy, locale),
-        AnalysisDraft::TransientNoise(setup) => transient_noise::fields(ui, setup, policy, locale),
         AnalysisDraft::DcMismatch(setup) => dc_mismatch::fields(ui, setup),
         AnalysisDraft::AcData(setup) => ac_data::fields(ui, setup),
         AnalysisDraft::Fft(setup) => recorded_fft::fields(ui, setup, policy, locale),
