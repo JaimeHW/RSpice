@@ -323,14 +323,13 @@ fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
 fn an_output_rows_plot_switch_decides_whether_the_plan_plots_it() {
     use rspice_app_simulate::workbench::surfaces::simulate::fixtures::plan_id;
     use rspice_app_state::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputDisplayIntent, SavedOutputKind,
-        SavedOutputPolicy, SavedOutputStreaming,
+        SavedOutput, SavedOutputCompatibility, SavedOutputDisplayIntent, SavedOutputPolicy,
+        SavedOutputStreaming,
     };
 
     let mut app = RSpiceApp::test_instance();
     let plan = plan_id(&app.state.model);
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "vout",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -448,7 +447,7 @@ fn every_capture_group_command_is_reachable_from_the_card() {
     use rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog;
     use rspice_app_state::state::{
         CaptureGroup, CaptureGroupRule, InstancePath, SavedOutput, SavedOutputCompatibility,
-        SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming,
+        SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let mut app = RSpiceApp::test_instance();
@@ -461,7 +460,6 @@ fn every_capture_group_command_is_reachable_from_the_card() {
         .id();
     for (name, expression) in [("core_n", "V(x1.n)"), ("edge_n", "V(x2.n)")] {
         let output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             name,
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,

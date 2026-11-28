@@ -2,14 +2,13 @@
 
 pub use crate::simulation::controller::test_execution::saved_outputs::run;
 use crate::state::{
-    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming,
+    SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
 };
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::config::FrequencySweep;
 
-pub fn output(kind: SavedOutputKind, name: &str, expression: &str) -> SavedOutput {
+pub fn output(name: &str, expression: &str) -> SavedOutput {
     SavedOutput::new(
-        kind,
         name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -17,6 +16,16 @@ pub fn output(kind: SavedOutputKind, name: &str, expression: &str) -> SavedOutpu
         SavedOutputStreaming::StoreOnly,
     )
     .unwrap()
+}
+
+/// `probe` as written, or, when `derived`, as an expression of it: the same
+/// signal read through the calculator rather than as a probe.
+pub fn spelled(probe: &str, derived: bool) -> String {
+    if derived {
+        format!("({probe})")
+    } else {
+        probe.to_owned()
+    }
 }
 
 pub fn ac() -> AnalysisSpec {

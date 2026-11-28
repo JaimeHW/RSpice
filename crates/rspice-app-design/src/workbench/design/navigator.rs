@@ -1628,7 +1628,7 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             payload
                 .saved_outputs
                 .iter()
-                .filter(|output| output.kind == SavedOutputKind::RawVoltageOrCurrent)
+                .filter(|output| output.kind() == SavedOutputKind::RawVoltageOrCurrent)
                 .filter(|output| {
                     matches_query(
                         &query,

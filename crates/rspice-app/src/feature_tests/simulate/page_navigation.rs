@@ -70,7 +70,6 @@ fn render_with(page: SimulationPage, width: f32, seed: impl FnOnce(&mut AppState
 /// One plan-owned saved output over a plain node voltage.
 fn saved_output() -> SavedOutput {
     SavedOutput::new(
-        rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
         "V(out)",
         "V(out)",
         rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -388,8 +387,8 @@ fn a_saved_output_trace_is_resolved_from_the_receipt_not_the_waveform_names() {
             contract_digest: ContentDigest::from_bytes([0x55; 32]),
             name: output.name.clone(),
             source_expression: output.source_expression.clone(),
-            complex_policy: output.complex_policy,
-            output_kind: output.kind,
+            complex_policy: output.complex_policy_in_effect(),
+            output_kind: output.kind(),
             save_policy: output.save_policy,
             streaming: output.streaming,
             display_intent: output.display_intent,
@@ -496,8 +495,8 @@ fn a_saved_output_dc_family_reveals_all_members_without_changing_retained_data()
         contract_digest: ContentDigest::from_bytes([0x55; 32]),
         name: output.name.clone(),
         source_expression: output.source_expression.clone(),
-        complex_policy: output.complex_policy,
-        output_kind: output.kind,
+        complex_policy: output.complex_policy_in_effect(),
+        output_kind: output.kind(),
         save_policy: output.save_policy,
         streaming: output.streaming,
         display_intent: output.display_intent,

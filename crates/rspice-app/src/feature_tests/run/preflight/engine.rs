@@ -186,7 +186,7 @@ pub(super) fn app_with_a_moded_device(
 /// converter drives it high.
 pub(super) fn moded_device_on_a_ramp() -> RSpiceApp {
     use rspice_app_state::state::{
-        ComponentType, SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
+        ComponentType, SavedOutput, SavedOutputCompatibility, SavedOutputPolicy,
         SavedOutputStreaming,
     };
 
@@ -214,7 +214,6 @@ pub(super) fn moded_device_on_a_ramp() -> RSpiceApp {
         .expect("the plan")
         .id();
     let drive = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "drive current",
         "I(V1)",
         SavedOutputCompatibility::OpTranAc,

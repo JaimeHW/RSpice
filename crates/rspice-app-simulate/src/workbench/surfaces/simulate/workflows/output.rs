@@ -8,6 +8,14 @@ pub(super) fn saved_output_dialog(
     cx: &mut Cx<'_, SimulateFeature>,
     mut draft: SavedOutputDraft,
 ) {
+    // The kind is read from the expression; the field shows what it reads.
+    let read = crate::state::SavedOutputKind::of_expression(&draft.expression);
+    if let Some(index) = crate::state::SavedOutputKind::ALL
+        .iter()
+        .position(|kind| *kind == read)
+    {
+        draft.kind = index;
+    }
     draft.validation_error = validate_saved_output_draft(cx, &draft).err();
     let enabled = draft.validation_error.is_none();
     let candidate = saved_output_from_draft(cx, &draft).ok();
@@ -108,11 +116,7 @@ pub(super) fn saved_output_from_draft(
     cx: &Cx<'_, SimulateFeature>,
     draft: &SavedOutputDraft,
 ) -> Result<crate::state::SavedOutput, String> {
-    use crate::state::{SavedOutput, SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming};
-    let kind = SavedOutputKind::ALL
-        .get(draft.kind)
-        .copied()
-        .ok_or_else(|| "Output kind selection is invalid.".to_owned())?;
+    use crate::state::{SavedOutput, SavedOutputPolicy, SavedOutputStreaming};
     let compatible_analyses = saved_output_compatibility(cx, draft.compatible_analyses)?;
     let save_policy = SavedOutputPolicy::ALL
         .get(draft.save_policy)
@@ -123,7 +127,6 @@ pub(super) fn saved_output_from_draft(
         .copied()
         .ok_or_else(|| "Streaming selection is invalid.".to_owned())?;
     SavedOutput::new(
-        kind,
         draft.name.clone(),
         draft.expression.clone(),
         compatible_analyses,
@@ -214,12 +217,11 @@ fn saved_output_compatibility(
     match selection {
         0 => Ok(SavedOutputCompatibility::OpTranAc),
         1 => Ok(SavedOutputCompatibility::AllCompatibleAnalyses),
-        2 => Ok(SavedOutputCompatibility::SelectedAnalysis {
-            analysis_id: cx
-                .state
+        2 => Ok(SavedOutputCompatibility::only(
+            cx.state
                 .active_analysis_instance
                 .ok_or_else(|| "Select an analysis before using analysis-only scope.".to_owned())?,
-        }),
+        )),
         _ => Err("Compatible analyses selection is invalid.".to_owned()),
     }
 }
@@ -248,9 +250,7 @@ pub(crate) fn saved_output_consumers_of(
                 AnalysisKind::OperatingPoint | AnalysisKind::Transient | AnalysisKind::Ac
             ),
             SavedOutputCompatibility::AllCompatibleAnalyses => true,
-            SavedOutputCompatibility::SelectedAnalysis { analysis_id } => {
-                *analysis_id == instance.id()
-            }
+            SavedOutputCompatibility::Chosen { analyses } => analyses.contains(&instance.id()),
         })
         .map(|(index, instance)| {
             plan.instance_list_label(index)

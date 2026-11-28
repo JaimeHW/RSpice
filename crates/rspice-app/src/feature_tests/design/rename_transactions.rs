@@ -10,8 +10,8 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::state::{
     Component, ConfigurationBlackBoxPolicy, ConfigurationModelProfile, ConfigurationSetDefinition,
-    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-    SavedOutputStreaming, SchematicProbe, UnresolvedBindingPolicy,
+    SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, SchematicProbe,
+    UnresolvedBindingPolicy,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
@@ -544,7 +544,6 @@ pub(crate) fn fixture() -> (RSpiceApp, Component, ConfigurationSetId, Simulation
         .add_component(ComponentType::VoltageSource, Point::origin());
     let expected = app.state.model.schematic.document().components[0].clone();
     let source = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "current",
         "I(V1)",
         SavedOutputCompatibility::OpTranAc,

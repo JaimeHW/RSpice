@@ -80,21 +80,19 @@ impl PreparedSavedOutput {
                 matches!(
                     spec.run_type(),
                     AnalysisRunType::DcOp | AnalysisRunType::Transient | AnalysisRunType::Ac
-                ) && output_kind_supports_run_type(output.kind, spec.run_type())
+                ) && output_kind_supports_run_type(output.kind(), spec.run_type())
             }
             SavedOutputCompatibility::AllCompatibleAnalyses => {
-                output_kind_supports_run_type(output.kind, spec.run_type())
+                output_kind_supports_run_type(output.kind(), spec.run_type())
             }
-            SavedOutputCompatibility::SelectedAnalysis {
-                analysis_id: selected,
-            } => {
-                if *selected != analysis_id {
+            SavedOutputCompatibility::Chosen { analyses } => {
+                if !analyses.contains(&analysis_id) {
                     false
-                } else if !output_kind_supports_run_type(output.kind, spec.run_type()) {
+                } else if !output_kind_supports_run_type(output.kind(), spec.run_type()) {
                     return Err(format!(
                         "saved output '{}' selects analysis {analysis_id}, but {} outputs are incompatible with {}",
                         output.name,
-                        output.kind.label(),
+                        output.kind().label(),
                         spec.run_type().display_name()
                     ));
                 } else {
@@ -105,7 +103,7 @@ impl PreparedSavedOutput {
         if !selected {
             return Ok(None);
         }
-        if !output_kind_supports_run_type(output.kind, spec.run_type()) {
+        if !output_kind_supports_run_type(output.kind(), spec.run_type()) {
             return Err(format!(
                 "saved output '{}' cannot be materialized by {}",
                 output.name,
@@ -144,10 +142,10 @@ impl PreparedSavedOutput {
             output_id: output.id,
             output_revision: output.revision,
             analysis_id,
-            kind: output.kind,
+            kind: output.kind(),
             name: output.name.clone(),
             source_expression: output.source_expression.clone(),
-            complex_policy: output.complex_policy,
+            complex_policy: output.complex_policy_in_effect(),
             policy: output.save_policy,
             streaming: output.streaming,
             display_intent: output.display_intent,
@@ -175,7 +173,6 @@ impl PreparedSavedOutput {
             revision: self.output_revision,
             origin: rspice_simulation_contract::saved_output::SavedOutputOrigin::Plan,
             display_intent: self.display_intent,
-            kind: self.kind,
             name: self.name.clone(),
             source_expression: self.source_expression.clone(),
             complex_policy: self.complex_policy,
@@ -356,7 +353,7 @@ fn validate_static_contract_semantics(
     output: &SavedOutput,
     spec: &AnalysisSpec,
 ) -> Result<(), String> {
-    if output.kind != SavedOutputKind::RfPortQuantity {
+    if output.kind() != SavedOutputKind::RfPortQuantity {
         return Ok(());
     }
     let (output_port, input_port) = parse_rf_port(&output.source_expression)?;
@@ -469,7 +466,7 @@ fn output_contract_digest(
     bytes.extend_from_slice(&output.revision.get().to_be_bytes());
     bytes.extend_from_slice(analysis_id.as_uuid().as_bytes());
     bytes.push(analysis_kind_tag(spec));
-    bytes.push(output.kind.digest_tag());
+    bytes.push(output.kind().digest_tag());
     append_string(&mut bytes, &output.name);
     append_string(&mut bytes, &output.source_expression);
     bytes.push(output.save_policy.digest_tag());
@@ -488,7 +485,7 @@ fn output_contract_digest(
     }
     // Historical contracts retain their exact digest. The new domain binds
     // rectangular evaluation without reinterpreting an old receipt.
-    let domain = if output.complex_policy.is_legacy() {
+    let domain = if output.complex_policy_in_effect().is_legacy() {
         "rspice.prepared-saved-output/v1"
     } else {
         "rspice.prepared-saved-output/rectangular-v2"

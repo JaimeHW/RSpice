@@ -48,7 +48,6 @@ fn successful_component_rename_retains_id_and_is_exactly_one_undo_step() {
 
 fn saved_output(name: &str, expression: &str) -> rspice_app_state::state::SavedOutput {
     rspice_app_state::state::SavedOutput::new(
-        rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
         name,
         expression,
         rspice_app_state::state::SavedOutputCompatibility::OpTranAc,

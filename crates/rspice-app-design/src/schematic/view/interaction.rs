@@ -1365,7 +1365,7 @@ fn ensure_plan_probe_output(
                 .saved_outputs
                 .iter()
                 .find(|output| {
-                    output.kind == SavedOutputKind::RawVoltageOrCurrent
+                    output.kind() == SavedOutputKind::RawVoltageOrCurrent
                         && normalized_probe_expression(&output.source_expression) == expression_key
                 })
                 .cloned()
@@ -1406,7 +1406,6 @@ fn ensure_plan_probe_output(
         spelling.display().trim(),
     );
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         output_name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -1896,7 +1895,7 @@ fn current_probe_output_binding(
         .saved_outputs
         .iter()
         .find_map(|output| {
-            (output.kind == SavedOutputKind::RawVoltageOrCurrent
+            (output.kind() == SavedOutputKind::RawVoltageOrCurrent
                 && normalized_probe_expression(&output.source_expression) == expression_key)
                 .then_some(output.id)
         })?;

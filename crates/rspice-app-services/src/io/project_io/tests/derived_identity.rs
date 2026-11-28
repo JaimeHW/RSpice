@@ -321,7 +321,6 @@ fn a_declared_corner_space_round_trips_with_its_base_analysis_tag() {
         RetainedTrace::new("V(out)", vec![0.0, 1.0], vec![2.0, 2.0], "#00aaff").with_unit("V"),
     ];
     let output = crate::state::SavedOutput::new(
-        crate::state::SavedOutputKind::RawVoltageOrCurrent,
         "Chosen voltage",
         "V(out)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,

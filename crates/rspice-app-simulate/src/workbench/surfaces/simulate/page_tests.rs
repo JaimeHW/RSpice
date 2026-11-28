@@ -127,8 +127,7 @@ fn preset_intents_line_up_with_the_named_presets() {
 fn a_saved_output_can_be_removed_and_the_removal_is_validated() {
     use crate::product::SavedOutputId;
     use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputStreaming,
+        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let mut harness = SimulateTestHost::harness();
@@ -139,7 +138,6 @@ fn a_saved_output_can_be_removed_and_the_removal_is_validated() {
         .expect("test instance has a stable plan")
         .id();
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "vout",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -211,8 +209,7 @@ fn a_saved_output_can_be_removed_and_the_removal_is_validated() {
 fn a_duplicated_saved_output_inherits_everything_but_its_identity_and_name() {
     use crate::product::{ObjectRevision, SavedOutputId};
     use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputStreaming,
+        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let mut harness = SimulateTestHost::harness();
@@ -220,7 +217,6 @@ fn a_duplicated_saved_output_inherits_everything_but_its_identity_and_name() {
     // Deliberately non-default capture decisions: a copy that silently reset
     // them to the defaults would still pass a weaker assertion.
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "vout",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -336,8 +332,7 @@ fn a_duplicate_name_skips_every_name_the_registry_already_holds() {
 #[test]
 fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
     use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputStreaming,
+        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let mut harness = SimulateTestHost::harness();
@@ -348,7 +343,6 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
         .expect("test instance has a stable plan")
         .id();
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "vout",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -417,7 +411,6 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
 
     // An edit that collides with another output's name is refused whole.
     let other = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "vin",
         "V(in)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -464,14 +457,12 @@ fn a_saved_output_capture_policy_can_be_changed_after_it_is_authored() {
 #[test]
 fn a_saved_output_can_be_renamed_and_its_expression_rewritten() {
     use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputStreaming,
+        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let mut harness = SimulateTestHost::harness();
     let plan_id = plan_id(&harness.model);
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "vout",
         "V(otu)",
         SavedOutputCompatibility::AllCompatibleAnalyses,

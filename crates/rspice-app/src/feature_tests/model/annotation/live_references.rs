@@ -12,7 +12,6 @@ fn add_output(
     expression: &str,
 ) -> rspice_app_state::product::SavedOutputId {
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "New reference",
         expression,
         SavedOutputCompatibility::OpTranAc,
@@ -631,7 +630,6 @@ fn new_saved_outputs_follow_both_directions_of_a_past_component_rename() {
         .rename_component_transaction(&expected, "V9".to_owned())
         .unwrap();
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "Added after rename",
         "I(/X1/V9)",
         SavedOutputCompatibility::OpTranAc,
@@ -662,7 +660,6 @@ fn new_saved_outputs_follow_both_directions_of_a_past_component_rename() {
         "I(/X1/V42)"
     );
     let second = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "Added after undo",
         "I(/X2/V42)",
         SavedOutputCompatibility::OpTranAc,

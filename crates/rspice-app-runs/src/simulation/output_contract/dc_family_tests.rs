@@ -38,26 +38,10 @@ fn run_with_selection(
 
 fn assert_outputs(spec: AnalysisSpec, member_count: usize) {
     let outputs = [
-        output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Output voltage",
-            "V(out)",
-        ),
-        output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Source current",
-            "I(V1)",
-        ),
-        output(
-            SavedOutputKind::DerivedExpression,
-            "Voltage sum",
-            "V(in) + V(out)",
-        ),
-        output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Difference",
-            "V(in,out)",
-        ),
+        output("Output voltage", "V(out)"),
+        output("Source current", "I(V1)"),
+        output("Voltage sum", "V(in) + V(out)"),
+        output("Difference", "V(in,out)"),
     ];
     let run = run(spec, &outputs);
     run.validate_provenance().unwrap();
@@ -185,7 +169,7 @@ fn dc_family_save_policies_keep_requested_members_and_hide_internal_sources() {
             SavedOutputPolicy::OnDemandFromRetainedState,
             SavedOutputPolicy::FailureDiagnosticsOnly,
         ] {
-            let mut output = output(SavedOutputKind::RawVoltageOrCurrent, "Chosen", "V(out)");
+            let mut output = output("Chosen", "V(out)");
             output.save_policy = policy;
             output.display_intent = crate::state::SavedOutputDisplayIntent::DataBrowserOnly;
             let run = run_with_selection(spec(true, false), &[output], selection);
@@ -226,7 +210,7 @@ fn dc_family_save_policies_keep_requested_members_and_hide_internal_sources() {
 #[test]
 fn dc_family_materialization_is_atomic_when_the_last_member_collides() {
     for spec in [spec(true, false), spec(false, true)] {
-        let mut output = output(SavedOutputKind::RawVoltageOrCurrent, "Chosen", "V(out)");
+        let mut output = output("Chosen", "V(out)");
         output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
         let run = run(spec, &[output]);
         let mut analysis = run.analyses[0].clone();
@@ -281,7 +265,7 @@ fn dc_family_materialization_is_atomic_when_the_last_member_collides() {
 #[test]
 fn deferred_dc_family_shares_each_exact_source() {
     for spec in [spec(true, false), spec(false, true)] {
-        let mut output = output(SavedOutputKind::RawVoltageOrCurrent, "Chosen", "V(out)");
+        let mut output = output("Chosen", "V(out)");
         output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
         let run = run(spec, &[output]);
         let mut analysis = run.analyses[0].clone();
@@ -349,13 +333,9 @@ fn deferred_dc_family_shares_each_exact_source() {
 #[test]
 fn operating_point_outputs_resolve_retained_voltages_currents_and_expressions() {
     let outputs = [
-        output(SavedOutputKind::RawVoltageOrCurrent, "Voltage", "V(out)"),
-        output(SavedOutputKind::RawVoltageOrCurrent, "Current", "I(V1)"),
-        output(
-            SavedOutputKind::DerivedExpression,
-            "Difference",
-            "V(out) - V(in)",
-        ),
+        output("Voltage", "V(out)"),
+        output("Current", "I(V1)"),
+        output("Difference", "V(out) - V(in)"),
     ];
     let run = run(AnalysisSpec::dc_op(), &outputs);
     run.validate_provenance().unwrap();
@@ -401,11 +381,7 @@ fn stored(run: SimulationRun) -> crate::io::project_io::ProjectSimulationResults
 
 #[test]
 fn dc_family_receipts_round_trip_every_member() {
-    let output = output(
-        SavedOutputKind::RawVoltageOrCurrent,
-        "Current alias",
-        "I(V1)",
-    );
+    let output = output("Current alias", "I(V1)");
     let run = run(spec(true, false), &[output]);
     let digest = run.analyses[0].result_data_digest();
     let snapshot = stored(run);
@@ -427,14 +403,7 @@ fn dc_family_receipts_round_trip_every_member() {
 
 #[test]
 fn dc_family_receipts_reject_missing_reordered_and_misrepresented_raw_members() {
-    let run = run(
-        spec(true, false),
-        &[output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Current alias",
-            "I(V1)",
-        )],
-    );
+    let run = run(spec(true, false), &[output("Current alias", "I(V1)")]);
     let original = &run.analyses[0];
     original.validate_retained_evidence().unwrap();
     for mutation in 0..7 {

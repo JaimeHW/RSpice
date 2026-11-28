@@ -257,7 +257,7 @@ fn saved_output_aliases_target(
     }) else {
         return false;
     };
-    if !saved_output_kind_supports_analysis(output.kind, instance.kind()) {
+    if !saved_output_kind_supports_analysis(output.kind(), instance.kind()) {
         return false;
     }
     match &output.compatible_analyses {
@@ -266,8 +266,8 @@ fn saved_output_aliases_target(
             AnalysisKind::OperatingPoint | AnalysisKind::Transient | AnalysisKind::Ac
         ),
         SavedOutputCompatibility::AllCompatibleAnalyses => true,
-        SavedOutputCompatibility::SelectedAnalysis { analysis_id } => {
-            *analysis_id == target.source_instance_id
+        SavedOutputCompatibility::Chosen { analyses } => {
+            analyses.contains(&target.source_instance_id)
         }
     }
 }
@@ -398,12 +398,9 @@ mod tests {
         )
         .expect("valid two-analysis plan");
         let output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "I(R1)",
             "V(out)",
-            SavedOutputCompatibility::SelectedAnalysis {
-                analysis_id: first_id,
-            },
+            SavedOutputCompatibility::only(first_id),
             SavedOutputPolicy::EveryAcceptedPoint,
             SavedOutputStreaming::StoreOnly,
         )

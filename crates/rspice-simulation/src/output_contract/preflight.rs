@@ -172,7 +172,7 @@ fn semantic_status(
     contracts: &[PreparedSavedOutput],
     analyses: &[(AnalysisInstanceId, &AnalysisSpec)],
 ) -> SavedOutputSemanticStatus {
-    if output.kind == SavedOutputKind::RfPortQuantity {
+    if output.kind() == SavedOutputKind::RfPortQuantity {
         let mut requires_elaboration = false;
         for contract in contracts {
             let Some((_, spec)) = analyses
@@ -202,7 +202,7 @@ fn semantic_status(
         };
     }
 
-    let reason = match output.kind {
+    let reason = match output.kind() {
         SavedOutputKind::RawVoltageOrCurrent => {
             "probe grammar and analysis ownership are valid; node/branch existence is bound to the sealed executable netlist"
         }
@@ -533,7 +533,6 @@ mod tests {
     use super::*;
     fn output(policy: SavedOutputPolicy) -> SavedOutput {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "output_voltage",
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,

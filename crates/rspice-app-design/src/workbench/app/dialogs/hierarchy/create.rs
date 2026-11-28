@@ -742,8 +742,8 @@ fn reject_child_netlist_errors(errors: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::state::{
-        ComponentType, Point, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
-        SavedOutputPolicy, SavedOutputStreaming,
+        ComponentType, Point, SavedOutput, SavedOutputCompatibility, SavedOutputPolicy,
+        SavedOutputStreaming,
     };
     use crate::workbench::design::test_host::DesignTestHost;
 
@@ -1070,7 +1070,6 @@ mod tests {
             .saved_outputs
             .push(
                 SavedOutput::new(
-                    SavedOutputKind::RawVoltageOrCurrent,
                     "branch_current",
                     format!("I({selected_name})"),
                     SavedOutputCompatibility::OpTranAc,

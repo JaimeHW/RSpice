@@ -72,7 +72,6 @@ fn base_modes() -> [CornerBaseMode; 6] {
 
 fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> SimulationRun {
     use crate::preparation::QueuedAnalysis;
-    use rspice_results::saved_output::SavedOutputKind;
     use rspice_results::saved_output::SavedOutputPolicy;
     use rspice_results::saved_output::SavedOutputStreaming;
     use rspice_simulation_contract::analysis_spec::AnalysisSpec;
@@ -95,7 +94,6 @@ fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> Simu
         ..Default::default()
     };
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "Chosen voltage",
         "V(B)",
         SavedOutputCompatibility::AllCompatibleAnalyses,

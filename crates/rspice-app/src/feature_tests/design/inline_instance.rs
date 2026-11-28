@@ -213,7 +213,6 @@ fn rendered_instance_name_is_a_draft_until_one_reference_transaction_commits() {
         .unwrap()
         .id();
     let output = rspice_app_state::state::SavedOutput::new(
-        rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
         "current",
         "I(V1)",
         rspice_app_state::state::SavedOutputCompatibility::OpTranAc,

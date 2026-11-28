@@ -82,7 +82,6 @@ fn raw_output(
     compatibility: SavedOutputCompatibility,
 ) -> SavedOutput {
     SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         name,
         expression,
         compatibility,
@@ -510,27 +509,29 @@ fn bulk_design_variable_add_rejects_a_name_the_plan_already_owns() {
 }
 
 #[test]
-fn saved_output_validation_is_kind_specific() {
-    assert!(
-        raw_output(
-            "VOUT",
-            "V(out)",
-            SavedOutputCompatibility::AllCompatibleAnalyses
-        )
-        .validate()
-        .is_ok()
+fn an_output_is_the_kind_its_expression_reads() {
+    let raw = raw_output(
+        "VOUT",
+        "V(out)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
     );
-    let invalid = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
+    assert!(raw.validate().is_ok());
+    assert_eq!(
+        raw.kind(),
+        crate::state::SavedOutputKind::RawVoltageOrCurrent
+    );
+    let unreadable = SavedOutput::new(
         "gain",
-        "V(out) / V(in)",
+        "V(out) /",
         SavedOutputCompatibility::AllCompatibleAnalyses,
         SavedOutputPolicy::EveryAcceptedPoint,
         SavedOutputStreaming::StoreOnly,
     );
-    assert!(invalid.unwrap_err().contains("raw output"));
+    assert!(
+        unreadable.is_err(),
+        "an expression the calculator cannot read is refused"
+    );
     let derived = SavedOutput::new(
-        SavedOutputKind::DerivedExpression,
         "gain",
         "V(out) / V(in)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -538,6 +539,10 @@ fn saved_output_validation_is_kind_specific() {
         SavedOutputStreaming::StoreOnly,
     )
     .expect("calculator expression is valid");
+    assert_eq!(
+        derived.kind(),
+        crate::state::SavedOutputKind::DerivedExpression
+    );
     assert_eq!(derived.inferred_unit(), "resolved from expression");
 }
 
@@ -552,9 +557,7 @@ fn plan_payload_clone_refreshes_row_ids_and_analysis_references() {
     let output = raw_output(
         "VOUT",
         "V(out)",
-        SavedOutputCompatibility::SelectedAnalysis {
-            analysis_id: source_analysis,
-        },
+        SavedOutputCompatibility::only(source_analysis),
     );
     let variable_id = variable.id;
     let output_id = output.id;
@@ -616,8 +619,8 @@ fn plan_payload_clone_refreshes_row_ids_and_analysis_references() {
     );
     assert!(matches!(
         cloned.saved_outputs[0].compatible_analyses,
-        SavedOutputCompatibility::SelectedAnalysis { analysis_id }
-            if analysis_id == cloned_analysis
+        SavedOutputCompatibility::Chosen { ref analyses }
+            if *analyses == [cloned_analysis]
     ));
 
     workspace
@@ -2135,7 +2138,6 @@ fn a_narrowed_scope_admits_only_evidence_attributed_to_a_point() {
 #[test]
 fn legacy_saved_output_migrates_to_plan_owned_plot_intent() {
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "V(out)",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,

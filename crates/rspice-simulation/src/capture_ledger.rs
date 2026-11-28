@@ -395,7 +395,6 @@ mod tests {
 
     fn output(name: &str, expression: &str) -> SavedOutput {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             name,
             expression,
             SavedOutputCompatibility::OpTranAc,

@@ -425,7 +425,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                 &query,
                 &[
                     output.name.as_str(),
-                    output.kind.label(),
+                    output.kind().label(),
                     output.source_expression.as_str(),
                     group.as_str(),
                     consumers.as_str(),
@@ -540,7 +540,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                     &REGISTRY_COLUMNS,
                     &[
                         (output.name.as_str(), Tone::Text),
-                        (output.kind.label(), Tone::Neutral),
+                        (output.kind().label(), Tone::Neutral),
                         (output.source_expression.as_str(), Tone::Neutral),
                         (row.group.as_str(), Tone::Neutral),
                         (row.consumers.as_str(), Tone::Neutral),
@@ -758,7 +758,7 @@ fn removal_consequences(
         )
     });
     consequences.push(
-        PlanRemovalConsequence::stated("Kind", output.kind.label())
+        PlanRemovalConsequence::stated("Kind", output.kind().label())
             .explained(PlanRemovalTone::Aside, "Results already captured are kept."),
     );
     Some(consequences)
@@ -1035,7 +1035,7 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
     card(
         ui,
         &title,
-        Some((output.kind.label(), Tone::Neutral)),
+        Some((output.kind().label(), Tone::Neutral)),
         |ui| {
             card_body(ui, |ui| {
                 // A mistyped node name is the most common thing wrong with a
@@ -1116,13 +1116,13 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                         }
                     })),
                 );
-                if output.kind == crate::state::SavedOutputKind::RawVoltageOrCurrent {
+                if output.kind() == crate::state::SavedOutputKind::RawVoltageOrCurrent {
                     card_note(
                         ui,
                         "Use V(node), V(node+, node-), I(device), or a retained terminal current such as @M1[ig] or @Q1[ic]. HB currents include displacement current and use peak-amplitude phasors. Positive terminal current enters the device.",
                     );
                 }
-                if output.kind == crate::state::SavedOutputKind::DerivedExpression {
+                if output.kind() == crate::state::SavedOutputKind::DerivedExpression {
                     card_note(
                         ui,
                         "Quote a curve's full name to select a typed result such as a QPXF transfer or group-delay segment. Use mag(...), phase(...) or real(...) for projections. QPAC V(...) and I(...) probes use the analysis's selected output tuple.",
@@ -1604,9 +1604,7 @@ fn compatibility_options(model: &Model) -> Vec<(String, SavedOutputCompatibility
                             plan.instance_list_label(index)
                                 .unwrap_or_else(|| instance.display_name().to_owned())
                         ),
-                        SavedOutputCompatibility::SelectedAnalysis {
-                            analysis_id: instance.id(),
-                        },
+                        SavedOutputCompatibility::only(instance.id()),
                     )
                 }),
         );
@@ -1801,8 +1799,8 @@ mod tests {
                 .find(|(_, scope)| {
                     matches!(
                         scope,
-                        SavedOutputCompatibility::SelectedAnalysis { analysis_id }
-                            if *analysis_id == wanted
+                        SavedOutputCompatibility::Chosen { analyses }
+                            if *analyses == [wanted]
                     )
                 })
                 .map(|(label, _)| label.clone())

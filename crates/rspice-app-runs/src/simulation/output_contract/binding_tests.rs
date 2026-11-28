@@ -2,7 +2,7 @@
 //! These circuits use distinct internal voltages and branch currents, so a
 //! missing or incorrectly bound signal cannot pass as a physical zero.
 
-use super::fixtures::{ac, output, run};
+use super::fixtures::{ac, output, run, spelled};
 use super::*;
 use crate::state::{OutputSelectionMode, SimulationRun};
 
@@ -84,15 +84,7 @@ fn scoped_outputs(spec: AnalysisSpec, derived: bool) {
             },
         ];
         for expression in expressions {
-            outputs.push(output(
-                if derived {
-                    SavedOutputKind::DerivedExpression
-                } else {
-                    SavedOutputKind::RawVoltageOrCurrent
-                },
-                &format!("Bound {}", outputs.len()),
-                &expression,
-            ));
+            outputs.push(output(&format!("Bound {}", outputs.len()), &expression));
         }
     }
     let run = execute(HIERARCHY, spec, &outputs);
@@ -203,8 +195,7 @@ fn scoped_calculator_dc_probes_resolve_every_member() {
 
 #[test]
 fn root_scope_spellings_resolve_the_same_voltage() {
-    let outputs =
-        ["V(in)", "V(/in)"].map(|expr| output(SavedOutputKind::RawVoltageOrCurrent, expr, expr));
+    let outputs = ["V(in)", "V(/in)"].map(|expr| output(expr, expr));
     let run = execute(HIERARCHY, AnalysisSpec::dc_op(), &outputs);
     run.validate_provenance().unwrap();
     for index in 0..outputs.len() {
@@ -224,11 +215,7 @@ fn a_ground_like_ordinary_node_keeps_its_solved_value() {
     let run = execute(
         deck,
         AnalysisSpec::dc_op(),
-        &[output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Ordinary",
-            "V(GROUND)",
-        )],
+        &[output("Ordinary", "V(GROUND)")],
     );
     check_value(&run, 0, 7.0);
 }
@@ -246,24 +233,12 @@ fn calculator_probe_arguments_keep_literal_node_punctuation_and_large_numeric_na
         ));
     }
     deck.push_str(".end\n");
-    let raw = nodes.map(|node| {
-        output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            node,
-            &format!("V({node})"),
-        )
-    });
+    let raw = nodes.map(|node| output(node, &format!("V({node})")));
     let control = execute(&deck, AnalysisSpec::dc_op(), &raw);
     for index in 0..nodes.len() {
         check_value(&control, index, (index + 1) as f64);
     }
-    let derived = nodes.map(|node| {
-        output(
-            SavedOutputKind::DerivedExpression,
-            node,
-            &format!("2 * V({node})"),
-        )
-    });
+    let derived = nodes.map(|node| output(node, &format!("2 * V({node})")));
     let run = execute(&deck, AnalysisSpec::dc_op(), &derived);
     for index in 0..nodes.len() {
         check_value(&run, index, 2.0 * (index + 1) as f64);
@@ -273,8 +248,7 @@ fn calculator_probe_arguments_keep_literal_node_punctuation_and_large_numeric_na
 #[test]
 fn literal_dotted_node_names_and_absent_scopes_do_not_become_ground_or_other_nodes() {
     let deck = "Literal dotted nodes\nV1 0.0 0 5\nV2 1 0 8\nR1 0.0 0 1k\nR2 1 0 1k\n.end\n";
-    let outputs = ["V(0.0)", "V(1)", "V(/missing/1)"]
-        .map(|expr| output(SavedOutputKind::RawVoltageOrCurrent, expr, expr));
+    let outputs = ["V(0.0)", "V(1)", "V(/missing/1)"].map(|expr| output(expr, expr));
     let run = execute(deck, AnalysisSpec::dc_op(), &outputs);
     run.validate_provenance().unwrap();
     check_value(&run, 0, 5.0);
@@ -294,11 +268,9 @@ fn literal_slash_nodes_take_precedence_over_hierarchy_aliases() {
     for spec in [AnalysisSpec::dc_op(), dc(), ac()] {
         let complex = matches!(spec, AnalysisSpec::Ac { .. });
         let nested = matches!(spec, AnalysisSpec::DcSweep { .. });
-        for kind in [
-            SavedOutputKind::RawVoltageOrCurrent,
-            SavedOutputKind::DerivedExpression,
-        ] {
-            let outputs = ["V(/X1/mid)", "V(X1.mid)"].map(|expr| output(kind, expr, expr));
+        for derived in [false, true] {
+            let outputs =
+                ["V(/X1/mid)", "V(X1.mid)"].map(|expr| output(expr, &spelled(expr, derived)));
             let run = execute(&deck, spec.clone(), &outputs);
             run.validate_provenance().unwrap();
             for (index, receipt) in run.analyses[0].saved_output_receipts.iter().enumerate() {
@@ -347,7 +319,7 @@ fn scoped_deferred_probes_resolve_after_project_reload() {
         let complex = matches!(spec, AnalysisSpec::Ac { .. });
         let nested = matches!(spec, AnalysisSpec::DcSweep { .. });
         let outputs = ["V(/X1/mid,bias)", "I(X1:Vprobe)"].map(|expr| {
-            let mut output = output(SavedOutputKind::RawVoltageOrCurrent, expr, expr);
+            let mut output = output(expr, expr);
             output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
             output
         });
@@ -450,16 +422,13 @@ fn deferred_op_outputs_use_physical_tables_after_renaming_and_project_reload() {
         ("V(V1)", "V(in)", "V(V1)", Some(7.0)),
         ("I(V1)", "V(in)", "I(V1)", Some(-0.004)),
     ] {
-        for kind in [
-            SavedOutputKind::RawVoltageOrCurrent,
-            SavedOutputKind::DerivedExpression,
-        ] {
+        for derived in [false, true] {
             for selection in [
                 OutputSelectionMode::ExplicitOnly,
                 OutputSelectionMode::SaveAll,
             ] {
-                let alias = output(kind, alias, source);
-                let mut deferred = output(kind, "Deferred physical signal", query);
+                let alias = output(alias, &spelled(source, derived));
+                let mut deferred = output("Deferred physical signal", &spelled(query, derived));
                 deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
                 let run = run(deck, AnalysisSpec::dc_op(), &[alias, deferred], selection);
                 run.validate_provenance().unwrap();
@@ -494,7 +463,10 @@ fn deferred_op_outputs_use_physical_tables_after_renaming_and_project_reload() {
                             .unwrap();
                         close(visible.y.read_whole().unwrap()[0], expected);
                     } else {
-                        assert!(result.is_err(), "{kind:?}: {query}, reload={reload}");
+                        assert!(
+                            result.is_err(),
+                            "derived={derived}: {query}, reload={reload}"
+                        );
                         assert_eq!(state.view.data_version, version_before);
                         assert_eq!(state.view.waveforms, visible_before);
                         assert_eq!(
@@ -522,8 +494,7 @@ fn ngspice_ground_aliases_bind_against_the_decks_policy() {
             .ground_policy()
             .is_ground("GND")
     );
-    let outputs = ["V(in,GND)", "V(GND,in)", "V(GND)"]
-        .map(|expr| output(SavedOutputKind::RawVoltageOrCurrent, expr, expr));
+    let outputs = ["V(in,GND)", "V(GND,in)", "V(GND)"].map(|expr| output(expr, expr));
     let run = execute(deck, AnalysisSpec::dc_op(), &outputs);
     run.validate_provenance().unwrap();
     for (index, value) in [4.0, -4.0, 0.0].into_iter().enumerate() {
@@ -541,8 +512,7 @@ fn preprocess_ground_aliases_bind_against_the_decks_policy() {
             .ground_policy()
             .is_ground("GROUND")
     );
-    let outputs = ["V(in,GROUND)", "V(GROUND,in)", "V(GROUND)"]
-        .map(|expr| output(SavedOutputKind::RawVoltageOrCurrent, expr, expr));
+    let outputs = ["V(in,GROUND)", "V(GROUND,in)", "V(GROUND)"].map(|expr| output(expr, expr));
     let run = execute(deck, AnalysisSpec::dc_op(), &outputs);
     run.validate_provenance().unwrap();
     for (index, value) in [4.0, -4.0, 0.0].into_iter().enumerate() {
@@ -562,19 +532,14 @@ fn replacement_ground_bang_alias_is_accepted_and_bound() {
     let run = execute(
         deck,
         AnalysisSpec::dc_op(),
-        &[output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Bang ground",
-            "V(in,GND!)",
-        )],
+        &[output("Bang ground", "V(in,GND!)")],
     );
     check_value(&run, 0, 4.0);
 }
 
 #[test]
 fn formal_port_probes_bind_to_the_instantiating_nodes() {
-    let outputs = ["V(X1.a)", "V(X1.b)", "V(/X1/a)", "V(/X1/b)"]
-        .map(|expr| output(SavedOutputKind::RawVoltageOrCurrent, expr, expr));
+    let outputs = ["V(X1.a)", "V(X1.b)", "V(/X1/a)", "V(/X1/b)"].map(|expr| output(expr, expr));
     let run = execute(HIERARCHY, AnalysisSpec::dc_op(), &outputs);
     run.validate_provenance().unwrap();
     for (index, expected) in [4.0, -1.0, 4.0, -1.0].into_iter().enumerate() {
@@ -584,7 +549,7 @@ fn formal_port_probes_bind_to_the_instantiating_nodes() {
 
 #[test]
 fn scoped_canonical_ground_uses_the_owning_analysis_axis() {
-    let outputs = ["V(/0)"].map(|expr| output(SavedOutputKind::RawVoltageOrCurrent, expr, expr));
+    let outputs = ["V(/0)"].map(|expr| output(expr, expr));
     let run = execute(HIERARCHY, AnalysisSpec::dc_op(), &outputs);
     for index in 0..outputs.len() {
         check_value(&run, index, 0.0);

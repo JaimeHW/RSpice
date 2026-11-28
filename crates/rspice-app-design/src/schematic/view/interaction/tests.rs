@@ -444,7 +444,6 @@ fn preexisting_equivalent_output_prevents_duplicate_probe_output() {
         .add_saved_output(
             plan_id,
             SavedOutput::new(
-                SavedOutputKind::RawVoltageOrCurrent,
                 "Output voltage",
                 "V(out)",
                 SavedOutputCompatibility::OpTranAc,
@@ -483,7 +482,6 @@ fn unrelated_output_name_collision_gets_a_deterministic_probe_name() {
         .add_saved_output(
             plan_id,
             SavedOutput::new(
-                SavedOutputKind::RawVoltageOrCurrent,
                 "V(OUT)",
                 "V(IN)",
                 SavedOutputCompatibility::OpTranAc,

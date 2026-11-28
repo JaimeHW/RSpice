@@ -15,8 +15,7 @@ use rspice_app_state::product::SimulationPlanId;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::state::{
     CaptureGroup, CaptureGroupRule, DesignVariable, DesignVariableQuantity, InstancePath,
-    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-    SavedOutputStreaming, SpecEntry,
+    SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, SpecEntry,
 };
 
 /// One setup page, rendered with its controls announced so a test can press
@@ -286,7 +285,6 @@ fn seed_variable(state: &mut AppState, name: &str, value: &str) {
 fn seed_output(state: &mut AppState, name: &str, expression: &str) {
     let id = plan_of(state);
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,

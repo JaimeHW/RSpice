@@ -21,7 +21,6 @@ mod tests {
 
     fn capture_output(name: &str, expression: &str) -> SavedOutput {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             name,
             expression,
             SavedOutputCompatibility::OpTranAc,

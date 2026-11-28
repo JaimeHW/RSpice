@@ -362,7 +362,7 @@ fn unmaterialized_probe_creates_one_plan_owned_output_idempotently() {
     assert!(after_first_revision > before_revision);
     let outputs = saved_outputs(&state);
     assert_eq!(outputs.len(), 1);
-    assert_eq!(outputs[0].kind, SavedOutputKind::RawVoltageOrCurrent);
+    assert_eq!(outputs[0].kind(), SavedOutputKind::RawVoltageOrCurrent);
     assert_eq!(outputs[0].name, "V(OUT)");
     assert_eq!(outputs[0].source_expression, "V(OUT)");
     assert_eq!(

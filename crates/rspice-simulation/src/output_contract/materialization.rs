@@ -50,21 +50,9 @@ fn resolve_contract_waveform<W: OutputWaveform>(
         SavedOutputKind::DeviceOperatingPointQuantity => {
             resolve_device_quantity(contract.source_expression(), analysis, contract.name())
         }
+        // Written as `noise(<instance>)`, which is the contributor's trace name.
         SavedOutputKind::NoiseContributor => {
-            // Typed noise names include output tuples and mechanism labels. A
-            // quoted reference preserves that complete identity and its units.
-            if let Ok(calculator::ast::CalculatorExpr::WaveformRef {
-                signal,
-                dataset: None,
-            }) = calculator::spice_parser::try_parse(contract.source_expression())
-                && contract.source_expression().trim_start().starts_with('"')
-            {
-                return clone_named_waveform(waveforms, &signal, contract.name());
-            }
-            let source = format!("noise({})", contract.source_expression().trim());
-            clone_named_waveform(waveforms, &source, contract.name()).or_else(|_| {
-                clone_named_waveform(waveforms, contract.source_expression(), contract.name())
-            })
+            clone_named_waveform(waveforms, contract.source_expression(), contract.name())
         }
         SavedOutputKind::RfPortQuantity => {
             let (output, input) = parse_rf_port(contract.source_expression())?;

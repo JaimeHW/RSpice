@@ -41,7 +41,6 @@ fn save_all_retains_engine_results_while_explicit_empty_retains_none() {
     let mut all = SimulationController::new();
     all.current_save_policy = policy(crate::state::OutputSelectionMode::SaveAll);
     let selected = crate::state::SavedOutput::new(
-        crate::state::SavedOutputKind::RawVoltageOrCurrent,
         "V(out)",
         "V(out)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,

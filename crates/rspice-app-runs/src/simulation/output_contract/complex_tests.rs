@@ -40,11 +40,7 @@ fn complex_selected_samples_project_magnitude_after_rectangular_interpolation() 
 
 #[test]
 fn complex_derived_storage_estimate_waits_for_the_evaluated_shape() {
-    let output = output(
-        SavedOutputKind::DerivedExpression,
-        "Complex output",
-        "complex(V(a),V(b))",
-    );
+    let output = output("Complex output", "complex(V(a),V(b))");
     let report = preflight_saved_output(&output, [(AnalysisInstanceId::new(), &ac())]);
     assert!(
         matches!(report.storage_estimate(), SavedOutputStorageEstimate::Indeterminate { reason } if reason.contains("real or complex"))
@@ -52,11 +48,7 @@ fn complex_derived_storage_estimate_waits_for_the_evaluated_shape() {
 }
 
 fn history(policy: ComplexExpressionPolicy, deferred: bool) -> ProjectSimulationResults {
-    let mut output = output(
-        SavedOutputKind::DerivedExpression,
-        "Difference",
-        "V(a)-V(b)",
-    );
+    let mut output = output("Difference", "V(a)-V(b)");
     output.complex_policy = policy;
     if deferred {
         output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
@@ -123,11 +115,7 @@ fn complex_saved_outputs_keep_policy_and_components_after_reload_and_deferred_ev
 
 #[test]
 fn complex_policy_is_bound_to_prepared_contract_and_retained_digest() {
-    let mut output = output(
-        SavedOutputKind::DerivedExpression,
-        "Difference",
-        "V(a)-V(b)",
-    );
+    let mut output = output("Difference", "V(a)-V(b)");
     let id = AnalysisInstanceId::new();
     let rectangular = PreparedSavedOutput::prepare(&output, id, &ac())
         .unwrap()

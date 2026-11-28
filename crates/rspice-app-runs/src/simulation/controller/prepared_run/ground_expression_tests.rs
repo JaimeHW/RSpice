@@ -10,8 +10,8 @@ use crate::simulation::controller::test_host::RunTestHost;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
 use crate::state::{
     ComponentType, OutputSelectionMode, Point, SavedOutput, SavedOutputCompatibility,
-    SavedOutputKind, SavedOutputMaterializationStatus, SavedOutputPolicy, SavedOutputStreaming,
-    SimulationRun, SpecEntry, SpecPointScope, SpecificationDefinition,
+    SavedOutputMaterializationStatus, SavedOutputPolicy, SavedOutputStreaming, SimulationRun,
+    SpecEntry, SpecPointScope, SpecificationDefinition,
 };
 use rspice_results::run::SimulationRunLifecycle;
 use rspice_results::specification::SpecificationComparison;
@@ -90,33 +90,21 @@ fn divider_returned_through_gnd_labels() -> RunTestHost {
 
 /// A raw probe, kept on the transient's own grid.
 fn probe(name: &str, expression: &str) -> SavedOutput {
-    output(
-        SavedOutputKind::RawVoltageOrCurrent,
-        name,
-        expression,
-        SavedOutputPolicy::SelectedAndFinalPoints,
-    )
+    output(name, expression, SavedOutputPolicy::SelectedAndFinalPoints)
 }
 
 /// A derived expression, evaluated on demand from the retained sources the
 /// run bound it to.
 fn derived(name: &str, expression: &str) -> SavedOutput {
     output(
-        SavedOutputKind::DerivedExpression,
         name,
         expression,
         SavedOutputPolicy::OnDemandFromRetainedState,
     )
 }
 
-fn output(
-    kind: SavedOutputKind,
-    name: &str,
-    expression: &str,
-    policy: SavedOutputPolicy,
-) -> SavedOutput {
+fn output(name: &str, expression: &str, policy: SavedOutputPolicy) -> SavedOutput {
     SavedOutput::new(
-        kind,
         name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,

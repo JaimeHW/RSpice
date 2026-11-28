@@ -375,15 +375,13 @@ fn an_accepted_variable_expression_clears_the_draft_it_committed() {
 #[test]
 fn a_refused_saved_output_edit_stays_on_the_fields_that_were_typed_into() {
     use rspice_app_state::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputStreaming,
+        SavedOutput, SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let mut app = RSpiceApp::test_instance();
     let id = plan_id(&app.state.model);
     for name in ["vout", "vin"] {
         let output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             name,
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,

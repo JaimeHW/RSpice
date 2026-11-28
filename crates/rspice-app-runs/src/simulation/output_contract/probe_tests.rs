@@ -11,8 +11,8 @@ const DECK: &str =
 
 #[test]
 fn save_all_keeps_dc_sweeps_and_native_noise_results() {
-    let automatic = output(SavedOutputKind::RawVoltageOrCurrent, "V(pos)", "V(pos)")
-        .with_origin(crate::state::SavedOutputOrigin::Automatic);
+    let automatic =
+        output("V(pos)", "V(pos)").with_origin(crate::state::SavedOutputOrigin::Automatic);
     let dc_run = run(
         DECK,
         dc(false, false),
@@ -105,14 +105,10 @@ fn hb_device_current_saved_terminal_probes_preserve_hierarchy_phase_and_receipts
         ("Drain", "@/X1/M1[id]"),
         ("Drive", "I(VG)"),
     ]
-    .map(|(name, expression)| output(SavedOutputKind::RawVoltageOrCurrent, name, expression));
+    .map(|(name, expression)| output(name, expression));
     let mut outputs: Vec<SavedOutput> =
         serde_json::from_str(&serde_json::to_string(&outputs).unwrap()).unwrap();
-    let mut deferred = output(
-        SavedOutputKind::RawVoltageOrCurrent,
-        "Deferred gate",
-        "@/X1/M1[ig]",
-    );
+    let mut deferred = output("Deferred gate", "@/X1/M1[ig]");
     deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
     outputs.push(deferred);
     assert!(rspice_vocabulary::raw_probe::validate_raw_probe("@M1[gm]").is_err());
@@ -281,7 +277,7 @@ fn dc_output_forecasts_count_authored_modes_and_both_retrace_members() {
                     },
                 },
             };
-            let output = output(SavedOutputKind::RawVoltageOrCurrent, "V(pos)", "V(pos)");
+            let output = output("V(pos)", "V(pos)");
             let report = preflight_saved_output(&output, [(AnalysisInstanceId::new(), &spec)]);
             assert_eq!(
                 report.storage_estimate(),
@@ -341,7 +337,7 @@ fn assert_ground(spec: AnalysisSpec, members: usize) {
         ("Ground", "V(0)"),
         ("Ground difference", "V(0,0)"),
     ]
-    .map(|(name, expression)| output(SavedOutputKind::RawVoltageOrCurrent, name, expression));
+    .map(|(name, expression)| output(name, expression));
     let run = execute(spec, &outputs);
     for (name, sign) in [
         ("Positive", 1.0),
@@ -428,14 +424,7 @@ fn ac_ground_probes_preserve_polarity_as_phase() {
 
 #[test]
 fn ac_differential_magnitude_comes_from_the_complex_difference() {
-    let run = execute(
-        ac(),
-        &[output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Difference",
-            "V(pos,neg)",
-        )],
-    );
+    let run = execute(ac(), &[output("Difference", "V(pos,neg)")]);
     let wave = materialized(&run, "Difference", 1)[0];
     let complex = wave.complex.as_ref().unwrap();
     for ((&magnitude, &real), &imag) in wave
@@ -455,14 +444,7 @@ fn ac_differential_magnitude_comes_from_the_complex_difference() {
 #[test]
 fn authoring_accepted_probe_spacing_executes_in_scalar_and_family_results() {
     for (spec, members) in [(AnalysisSpec::dc_op(), 1), (dc(true, false), 2)] {
-        let run = execute(
-            spec,
-            &[output(
-                SavedOutputKind::RawVoltageOrCurrent,
-                "Spaced",
-                " V ( pos ) ",
-            )],
-        );
+        let run = execute(spec, &[output("Spaced", " V ( pos ) ")]);
         for wave in materialized(&run, "Spaced", members) {
             assert_eq!(wave.unit.as_deref(), Some("V"));
         }
@@ -475,14 +457,7 @@ fn derived_ground_probes_execute_in_scalar_and_family_results() {
         (AnalysisSpec::dc_op(), 1, false),
         (dc(true, false), 2, true),
     ] {
-        let run = execute(
-            spec,
-            &[output(
-                SavedOutputKind::DerivedExpression,
-                "Derived",
-                "V(pos) - V(0)",
-            )],
-        );
+        let run = execute(spec, &[output("Derived", "V(pos) - V(0)")]);
         for wave in materialized(&run, "Derived", members) {
             for (&x, &y) in wave
                 .x
@@ -501,12 +476,8 @@ fn derived_ground_probes_execute_in_scalar_and_family_results() {
 fn numeric_looking_node_names_are_not_numeric_values() {
     let deck = "Literal node identities\nV1 00 0 2\nV2 001 0 3\nV3 1k 0 4\nR1 00 0 1k\nR2 001 0 1k\nR3 1k 0 1k\n.end\n";
     let outputs = [
-        output(SavedOutputKind::RawVoltageOrCurrent, "Raw", "V(00)"),
-        output(
-            SavedOutputKind::DerivedExpression,
-            "Sum",
-            "V(00) + V(001) + V(1k)",
-        ),
+        output("Raw", "V(00)"),
+        output("Sum", "V(00) + V(001) + V(1k)"),
     ];
     let run = run(
         deck,
@@ -528,7 +499,7 @@ fn numeric_looking_node_names_are_not_numeric_values() {
 fn absent_non_ground_nodes_remain_unavailable() {
     for spec in [AnalysisSpec::dc_op(), dc(true, false), ac()] {
         let outputs = ["V(pos,missing)", "V(missing,0)", "V(missing)"]
-            .map(|expression| output(SavedOutputKind::RawVoltageOrCurrent, expression, expression));
+            .map(|expression| output(expression, expression));
         let run = execute(spec, &outputs);
         run.validate_provenance().unwrap();
         assert!(run.success);
@@ -575,11 +546,7 @@ fn incomplete_ac_phase_evidence_is_rejected_for_differential_arithmetic() {
 fn ground_and_spaced_probes_evaluate_after_project_reload() {
     for spec in [ac(), dc(true, false)] {
         let is_ac = matches!(spec, AnalysisSpec::Ac { .. });
-        let mut output = output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Deferred ground",
-            " V ( 0, pos ) ",
-        );
+        let mut output = output("Deferred ground", " V ( 0, pos ) ");
         assert_eq!(output.inferred_unit(), "volts");
         output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
         let run = execute(spec, &[output]);
@@ -676,7 +643,7 @@ fn save_all_names_each_transient_node_voltage_by_its_voltage() {
         "no node voltage keeps the engine's bare name: {kept:?}"
     );
 
-    let probe = output(SavedOutputKind::RawVoltageOrCurrent, "V(out)", "V(out)");
+    let probe = output("V(out)", "V(out)");
     let probed = run(
         deck,
         transient.clone(),

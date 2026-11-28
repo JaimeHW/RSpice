@@ -1,7 +1,7 @@
 //! Real solver and project-boundary coverage for captured physical sources.
 
 use super::binding_tests::{HIERARCHY, check_value, close, dc, execute};
-use super::fixtures::{ac, output, run};
+use super::fixtures::{ac, output, run, spelled};
 use super::*;
 use crate::io::project_io::ProjectSimulationResults;
 use crate::state::{OutputSelectionMode, SavedOutputBoundSource, SimulationRun, SimulationState};
@@ -33,13 +33,13 @@ fn task_ground_and_formal_port_bindings_survive_reload_without_deck_history() {
     for spec in [AnalysisSpec::dc_op(), dc(), tran(), ac()] {
         let nested = matches!(spec, AnalysisSpec::DcSweep { .. });
         let complex = matches!(spec, AnalysisSpec::Ac { .. });
-        for kind in [
-            SavedOutputKind::RawVoltageOrCurrent,
-            SavedOutputKind::DerivedExpression,
-        ] {
+        for derived in [false, true] {
             for deferred in [false, true] {
                 let outputs = ["V(/X1/a)", "V(/X1/b)", "V(/GND!)"].map(|expression| {
-                    let mut output = output(kind, &format!("Saved {expression}"), expression);
+                    let mut output = output(
+                        &format!("Saved {expression}"),
+                        &spelled(expression, derived),
+                    );
                     if deferred {
                         output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
                     }
@@ -84,7 +84,7 @@ fn task_ground_and_formal_port_bindings_survive_reload_without_deck_history() {
                                 },
                             );
                         }
-                        if complex && kind == SavedOutputKind::RawVoltageOrCurrent {
+                        if complex && !derived {
                             assert!(wave.complex.is_some());
                         }
                     }
@@ -99,14 +99,14 @@ fn task_ground_and_formal_port_bindings_survive_reload_without_deck_history() {
 fn literal_ground_like_nodes_win_before_scope_aliases() {
     for node in ["GND!", "GROUND", "/0", "/top/GND", "/X1/a"] {
         let deck = format!("Literal ground-like node\nV1 {node} 0 7\nR1 {node} 0 1k\n.end\n");
-        for kind in [
-            SavedOutputKind::RawVoltageOrCurrent,
-            SavedOutputKind::DerivedExpression,
-        ] {
+        for derived in [false, true] {
             let run = execute(
                 &deck,
                 AnalysisSpec::dc_op(),
-                &[output(kind, "Literal node", &format!("V({node})"))],
+                &[output(
+                    "Literal node",
+                    &spelled(&format!("V({node})"), derived),
+                )],
             );
             check_value(&run, 0, 7.0);
         }
@@ -118,10 +118,7 @@ fn authored_transient_and_ac_labels_cannot_invent_deferred_physical_sources() {
     let deck = "Physical source identity\nV1 in 0 DC 4 AC 2\nR1 in 0 1k\n.end\n";
     for spec in [tran(), ac()] {
         let complex = matches!(spec, AnalysisSpec::Ac { .. });
-        for kind in [
-            SavedOutputKind::RawVoltageOrCurrent,
-            SavedOutputKind::DerivedExpression,
-        ] {
+        for derived in [false, true] {
             for mode in [
                 OutputSelectionMode::ExplicitOnly,
                 OutputSelectionMode::SaveAll,
@@ -131,10 +128,10 @@ fn authored_transient_and_ac_labels_cannot_invent_deferred_physical_sources() {
                     ("absent", "V(/absent)"),
                     ("I(absent)", "I(absent)"),
                 ] {
-                    let alias = output(kind, label, "V(in)");
-                    let mut absent = output(kind, "Missing physical source", query);
+                    let alias = output(label, &spelled("V(in)", derived));
+                    let mut absent = output("Missing physical source", &spelled(query, derived));
                     absent.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
-                    let mut present = output(kind, "Valid physical source", "V(in)");
+                    let mut present = output("Valid physical source", &spelled("V(in)", derived));
                     present.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
                     let executed = run(deck, spec.clone(), &[alias, absent, present], mode);
                     for reload in [false, true] {
@@ -186,11 +183,7 @@ fn authored_transient_and_ac_labels_cannot_invent_deferred_physical_sources() {
 
 #[test]
 fn saved_source_bindings_are_validated_and_authenticated() {
-    let mut output = output(
-        SavedOutputKind::RawVoltageOrCurrent,
-        "Deferred voltage",
-        "V(in)",
-    );
+    let mut output = output("Deferred voltage", "V(in)");
     output.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
     let persisted = stored(execute(HIERARCHY, tran(), &[output]));
     for replacement in [

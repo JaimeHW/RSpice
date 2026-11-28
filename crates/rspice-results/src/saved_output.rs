@@ -63,6 +63,41 @@ impl SavedOutputKind {
             Self::RfPortQuantity => "RF port quantity",
         }
     }
+
+    /// The kind `expression` is, read from how it is written, never chosen: a
+    /// node voltage, a branch current or a terminal current (`V(out)`,
+    /// `V(a, b)`, `I(V1)`, `@m1[id]`); any other device operating-point
+    /// quantity (`@m1[gm]`); an S-parameter (`S(2,1)`); one noise
+    /// contributor (`noise(r1)`). Anything else is an expression in the
+    /// calculator's language, whether it is a waveform or a single number.
+    #[must_use]
+    pub fn of_expression(expression: &str) -> Self {
+        let expression = expression.trim();
+        if rspice_vocabulary::raw_probe::validate_raw_probe(expression).is_ok() {
+            return Self::RawVoltageOrCurrent;
+        }
+        if expression.starts_with('@') {
+            return Self::DeviceOperatingPointQuantity;
+        }
+        let argument_of = |function: &str| {
+            let open = expression.find('(')?;
+            (expression[..open].trim().eq_ignore_ascii_case(function) && expression.ends_with(')'))
+                .then(|| expression[open + 1..expression.len() - 1].trim())
+        };
+        if let Some(ports) = argument_of("S")
+            && let [output, input] = ports.split(',').map(str::trim).collect::<Vec<_>>()[..]
+            && output.parse::<usize>().is_ok()
+            && input.parse::<usize>().is_ok()
+        {
+            return Self::RfPortQuantity;
+        }
+        if let Some(contributor) = argument_of("noise")
+            && rspice_vocabulary::raw_probe::parse_probe_target(contributor).is_ok()
+        {
+            return Self::NoiseContributor;
+        }
+        Self::DerivedExpression
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,4 +275,38 @@ pub struct SavedOutputReceipt {
     )]
     pub source_bindings: Option<SavedOutputSourceBindings>,
     pub status: SavedOutputMaterializationStatus,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SavedOutputKind::{self, *};
+
+    #[test]
+    fn an_output_is_the_kind_its_expression_is_written_as() {
+        for (expression, kind) in [
+            ("V(out)", RawVoltageOrCurrent),
+            (" V(a, b) ", RawVoltageOrCurrent),
+            ("V(/X1/n)", RawVoltageOrCurrent),
+            ("I(V1)", RawVoltageOrCurrent),
+            ("@m1[id]", RawVoltageOrCurrent),
+            ("@x1.m1[gm]", DeviceOperatingPointQuantity),
+            ("@m1", DeviceOperatingPointQuantity),
+            ("S(2,1)", RfPortQuantity),
+            ("s(1, 1)", RfPortQuantity),
+            ("noise(x1.rload)", NoiseContributor),
+            ("db(V(out)/V(in))", DerivedExpression),
+            ("phaseMargin(V(out)/V(in))", DerivedExpression),
+            ("V(out)*2", DerivedExpression),
+            ("S(2,1)*S(1,2)", DerivedExpression),
+            ("S(a,1)", DerivedExpression),
+            ("noise(r1)+noise(r2)", DerivedExpression),
+            ("onoise", DerivedExpression),
+        ] {
+            assert_eq!(
+                SavedOutputKind::of_expression(expression),
+                kind,
+                "{expression}"
+            );
+        }
+    }
 }

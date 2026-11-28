@@ -11,8 +11,8 @@ use crate::simulation::config::NoiseSweepType;
 use crate::simulation::multi_run::{AnalysisSpec, FrequencySweep};
 #[cfg(test)]
 use crate::state::{
-    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputMaterializationStatus,
-    SavedOutputPolicy, SavedOutputStreaming,
+    SavedOutput, SavedOutputCompatibility, SavedOutputMaterializationStatus, SavedOutputPolicy,
+    SavedOutputStreaming,
 };
 #[cfg(test)]
 use rspice_simulation::output_contract::{
@@ -132,7 +132,6 @@ mod tests {
 
     fn output(policy: SavedOutputPolicy) -> SavedOutput {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "output_voltage",
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -277,7 +276,6 @@ mod tests {
     #[test]
     fn live_output_projection_draws_the_history_as_given_and_does_not_mutate_source_precision() {
         let live_output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "output_voltage",
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -435,7 +433,6 @@ mod tests {
     #[test]
     fn sp_port_bounds_and_multi_digit_indices_bind_to_the_retained_circuit() {
         let output = SavedOutput::new(
-            SavedOutputKind::RfPortQuantity,
             "forward_gain",
             "S(10,1)",
             SavedOutputCompatibility::AllCompatibleAnalyses,

@@ -40,7 +40,6 @@ fn replace_all_renames_an_instance_as_the_rename_form_does() {
                 payload: rspice_app_state::state::SimulationPlanPayload {
                     saved_outputs: vec![
                         rspice_app_state::state::SavedOutput::new(
-                            rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
                             "load current",
                             "I(R1)",
                             rspice_app_state::state::SavedOutputCompatibility::OpTranAc,

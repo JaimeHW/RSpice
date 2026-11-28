@@ -212,7 +212,7 @@ impl CaptureGroupRule {
     #[must_use]
     pub fn matches(&self, output: &SavedOutput) -> bool {
         if let Some(kind) = self.kind
-            && output.kind != kind
+            && output.kind() != kind
         {
             return false;
         }
@@ -568,9 +568,8 @@ mod tests {
     use super::*;
     use crate::saved_output::SavedOutputCompatibility;
 
-    fn output(name: &str, expression: &str, kind: SavedOutputKind) -> SavedOutput {
+    fn output(name: &str, expression: &str) -> SavedOutput {
         SavedOutput::new(
-            kind,
             name,
             expression,
             SavedOutputCompatibility::OpTranAc,
@@ -593,39 +592,23 @@ mod tests {
         let group = scoped("Core", "/x1");
         for expression in ["V(/X1/n)", "V(x1.n)", "V(x1:n)", "I(x1.r1)"] {
             assert!(
-                group.rules[0].matches(&output(
-                    "probe",
-                    expression,
-                    SavedOutputKind::RawVoltageOrCurrent
-                )),
+                group.rules[0].matches(&output("probe", expression)),
                 "{expression} sits inside /x1"
             );
         }
         assert!(
-            !group.rules[0].matches(&output(
-                "probe",
-                "V(x2.n)",
-                SavedOutputKind::RawVoltageOrCurrent
-            )),
+            !group.rules[0].matches(&output("probe", "V(x2.n)")),
             "a sibling instance is not inside /x1"
         );
         assert!(
-            group.rules[0].matches(&output(
-                "deep",
-                "@x1.m1[gm]",
-                SavedOutputKind::DeviceOperatingPointQuantity
-            )),
+            group.rules[0].matches(&output("deep", "@x1.m1[gm]")),
             "a device quantity carries the same scope grammar"
         );
     }
 
     #[test]
     fn an_explicit_member_outranks_every_rule_in_every_group() {
-        let outputs = vec![output(
-            "core_out",
-            "V(x1.n)",
-            SavedOutputKind::RawVoltageOrCurrent,
-        )];
+        let outputs = vec![output("core_out", "V(x1.n)")];
         let mut rules = scoped("Core", "/x1");
         let mut named = CaptureGroup::new("Watchlist").expect("group");
         named.members.push(outputs[0].id);
@@ -641,11 +624,7 @@ mod tests {
 
     #[test]
     fn among_rules_the_first_authored_group_takes_the_output() {
-        let outputs = vec![output(
-            "core_out",
-            "V(x1.n)",
-            SavedOutputKind::RawVoltageOrCurrent,
-        )];
+        let outputs = vec![output("core_out", "V(x1.n)")];
         let first = scoped("First", "/x1");
         let second = scoped("Second", "/x1");
         let forward = CaptureGroupMembership::resolve(&[first.clone(), second.clone()], &outputs);
@@ -661,11 +640,7 @@ mod tests {
 
     #[test]
     fn an_output_no_group_claims_belongs_to_the_fallback_group() {
-        let outputs = vec![output(
-            "elsewhere",
-            "V(x9.n)",
-            SavedOutputKind::RawVoltageOrCurrent,
-        )];
+        let outputs = vec![output("elsewhere", "V(x9.n)")];
         let membership = CaptureGroupMembership::resolve(&[scoped("Core", "/x1")], &outputs);
 
         assert_eq!(membership.owner(0), CaptureGroup::ungrouped_id());
@@ -678,7 +653,7 @@ mod tests {
 
     #[test]
     fn the_fallback_group_overrides_nothing_it_holds() {
-        let mut kept = output("keep", "V(n)", SavedOutputKind::RawVoltageOrCurrent);
+        let mut kept = output("keep", "V(n)");
         let before = kept.clone();
         CaptureGroup::ungrouped().apply(&mut kept);
 
@@ -708,8 +683,8 @@ mod tests {
 
     #[test]
     fn the_diff_names_what_moved_rather_than_what_shifted() {
-        let first = output("a", "V(x1.n)", SavedOutputKind::RawVoltageOrCurrent);
-        let second = output("b", "V(x2.n)", SavedOutputKind::RawVoltageOrCurrent);
+        let first = output("a", "V(x1.n)");
+        let second = output("b", "V(x2.n)");
         let core = scoped("Core", "/x1");
         let groups = vec![core.clone()];
         let before_outputs = vec![first.clone(), second.clone()];
@@ -739,10 +714,7 @@ mod tests {
 
     #[test]
     fn widening_a_rule_moves_the_outputs_it_now_claims() {
-        let outputs = vec![
-            output("a", "V(x1.n)", SavedOutputKind::RawVoltageOrCurrent),
-            output("b", "V(x2.n)", SavedOutputKind::RawVoltageOrCurrent),
-        ];
+        let outputs = vec![output("a", "V(x1.n)"), output("b", "V(x2.n)")];
         let narrow = vec![scoped("Core", "/x1")];
         // The same group, widened — not a second group by the same name, which
         // would move both outputs and for a different reason.

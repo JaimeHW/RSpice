@@ -24,13 +24,12 @@ pub fn plan_id(model: &Model) -> crate::product::SimulationPlanId {
 pub fn seed_capture_group(model: &mut Model) -> crate::product::CaptureGroupId {
     use crate::state::{
         CaptureGroup, CaptureGroupRule, InstancePath, SavedOutput, SavedOutputCompatibility,
-        SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming,
+        SavedOutputPolicy, SavedOutputStreaming,
     };
 
     let id = plan_id(model);
     for (name, expression) in [("core_n", "V(x1.n)"), ("edge_n", "V(x2.n)")] {
         let output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             name,
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,

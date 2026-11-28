@@ -435,7 +435,6 @@ fn prepared_snapshot_authenticates_plan_owned_saved_outputs() {
         .expect("stable plan")
         .id();
     let output = crate::state::SavedOutput::new(
-        crate::state::SavedOutputKind::RawVoltageOrCurrent,
         "output_voltage",
         "V(1)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -601,7 +600,6 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
         .add_saved_output(
             plan_id,
             crate::state::SavedOutput::new(
-                crate::state::SavedOutputKind::RawVoltageOrCurrent,
                 "output_voltage",
                 "V(1)",
                 crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
@@ -635,7 +633,6 @@ fn deferred_outputs_share_one_sealed_engine_source_budget_per_analysis() {
             .add_saved_output(
                 plan_id,
                 crate::state::SavedOutput::new(
-                    crate::state::SavedOutputKind::RawVoltageOrCurrent,
                     name,
                     "V(1)",
                     crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,

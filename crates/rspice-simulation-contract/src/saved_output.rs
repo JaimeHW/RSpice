@@ -1,9 +1,9 @@
 //! Saved-output records, and the field validators the project model shares.
 //!
-//! A saved output names a signal, how precisely to keep it, whether it may
-//! stream, and what makes a retained result compatible with the request.
-//! Shared lexical validation comes from `rspice-vocabulary`, independently
-//! of a live project workspace.
+//! A saved output is a name, an expression in the calculator's language, the
+//! analyses it applies to, whether it plots and what of it is saved. Its kind
+//! is read from its expression, never chosen. Shared lexical validation comes
+//! from `rspice-vocabulary`, independently of a live project workspace.
 
 use rspice_vocabulary::text_validation::{validate_bounded_text, validate_parameter_name};
 use std::collections::HashMap;
@@ -35,25 +35,43 @@ pub enum SavedOutputOrigin {
     Automatic,
 }
 
+/// The analyses an output applies to: every analysis of the test its kind
+/// can be read from, or the ones chosen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedOutputCompatibility {
     OpTranAc,
     AllCompatibleAnalyses,
-    SelectedAnalysis { analysis_id: AnalysisInstanceId },
+    Chosen { analyses: Vec<AnalysisInstanceId> },
 }
 
 impl SavedOutputCompatibility {
-    pub const fn label(&self) -> &'static str {
+    /// The output applies to `analysis` alone.
+    #[must_use]
+    pub fn only(analysis: AnalysisInstanceId) -> Self {
+        Self::Chosen {
+            analyses: vec![analysis],
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
         match self {
             Self::OpTranAc => "OP + TRAN + AC",
             Self::AllCompatibleAnalyses => "All compatible analyses",
-            Self::SelectedAnalysis { .. } => "Selected analysis only",
+            Self::Chosen { analyses } if analyses.len() == 1 => "Selected analysis only",
+            Self::Chosen { .. } => "Chosen analyses",
         }
+    }
+
+    /// Whether `analysis` is one the output was chosen for; `false` for an
+    /// output that applies to every compatible analysis.
+    #[must_use]
+    pub fn chooses(&self, analysis: AnalysisInstanceId) -> bool {
+        matches!(self, Self::Chosen { analyses } if analyses.contains(&analysis))
     }
 }
 
-/// Persisted waveform/data contract owned by the simulation plan.
+/// One output of a test, owned by its plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedOutput {
@@ -64,7 +82,6 @@ pub struct SavedOutput {
     pub origin: SavedOutputOrigin,
     #[serde(default)]
     pub display_intent: SavedOutputDisplayIntent,
-    pub kind: SavedOutputKind,
     pub name: String,
     pub source_expression: String,
     #[serde(default, skip_serializing_if = "ComplexExpressionPolicy::is_legacy")]
@@ -76,7 +93,6 @@ pub struct SavedOutput {
 
 impl SavedOutput {
     pub fn new(
-        kind: SavedOutputKind,
         name: impl Into<String>,
         source_expression: impl Into<String>,
         compatible_analyses: SavedOutputCompatibility,
@@ -88,20 +104,32 @@ impl SavedOutput {
             revision: ObjectRevision::INITIAL,
             origin: SavedOutputOrigin::Plan,
             display_intent: SavedOutputDisplayIntent::Plot,
-            kind,
             name: name.into(),
             source_expression: source_expression.into(),
-            complex_policy: if kind == SavedOutputKind::DerivedExpression {
-                ComplexExpressionPolicy::Rectangular
-            } else {
-                ComplexExpressionPolicy::LegacyMagnitude
-            },
+            complex_policy: ComplexExpressionPolicy::Rectangular,
             compatible_analyses,
             save_policy,
             streaming,
         };
         output.validate()?;
         Ok(output)
+    }
+
+    /// What the output is, read from its expression.
+    #[must_use]
+    pub fn kind(&self) -> SavedOutputKind {
+        SavedOutputKind::of_expression(&self.source_expression)
+    }
+
+    /// How a complex signal reads in the output: as the output says for an
+    /// expression, and as the probe's own magnitude for every other kind.
+    #[must_use]
+    pub fn complex_policy_in_effect(&self) -> ComplexExpressionPolicy {
+        if self.kind() == SavedOutputKind::DerivedExpression {
+            self.complex_policy
+        } else {
+            ComplexExpressionPolicy::LegacyMagnitude
+        }
     }
 
     #[must_use]
@@ -117,9 +145,6 @@ impl SavedOutput {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.kind != SavedOutputKind::DerivedExpression && !self.complex_policy.is_legacy() {
-            return Err("complex expression policy applies only to derived expressions".to_owned());
-        }
         validate_bounded_text("name", &self.name, 256, false)?;
         validate_bounded_text(
             "source or expression",
@@ -127,14 +152,14 @@ impl SavedOutput {
             8_192,
             false,
         )?;
-        validate_saved_output_expression(self.kind, &self.source_expression)
+        validate_saved_output_expression(self.kind(), &self.source_expression)
     }
 
     /// Unit preview derived from the output schema without inspecting a
     /// mutable result dataset. Derived expressions remain explicit until the
     /// calculator's dimensional resolver evaluates their dependencies.
     pub fn inferred_unit(&self) -> &'static str {
-        match self.kind {
+        match self.kind() {
             SavedOutputKind::RawVoltageOrCurrent => match raw_probe_unit(&self.source_expression) {
                 Some("V") => "volts",
                 Some("A") => "amperes",
@@ -163,13 +188,13 @@ impl SavedOutput {
         let mut cloned = self.clone();
         cloned.id = SavedOutputId::new();
         cloned.revision = ObjectRevision::INITIAL;
-        if let SavedOutputCompatibility::SelectedAnalysis { analysis_id } =
-            &mut cloned.compatible_analyses
-        {
-            *analysis_id = analysis_identity_map
-                .get(analysis_id)
-                .copied()
-                .ok_or(*analysis_id)?;
+        if let SavedOutputCompatibility::Chosen { analyses } = &mut cloned.compatible_analyses {
+            for analysis_id in analyses {
+                *analysis_id = analysis_identity_map
+                    .get(analysis_id)
+                    .copied()
+                    .ok_or(*analysis_id)?;
+            }
         }
         Ok(cloned)
     }
@@ -181,22 +206,8 @@ fn validate_saved_output_expression(kind: SavedOutputKind, expression: &str) -> 
         SavedOutputKind::RawVoltageOrCurrent => validate_raw_probe(expression),
         SavedOutputKind::DerivedExpression => parse_calculator_expression(expression),
         SavedOutputKind::DeviceOperatingPointQuantity => validate_device_op_probe(expression),
-        SavedOutputKind::NoiseContributor => {
-            if parse_probe_target(expression).is_ok() {
-                Ok(())
-            } else {
-                parse_calculator_expression(expression)
-            }
-        }
-        SavedOutputKind::RfPortQuantity => {
-            if !expression
-                .get(..2)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("S("))
-            {
-                return Err("RF port quantity must use S(port, port) syntax".to_owned());
-            }
-            parse_calculator_expression(expression)
-        }
+        // An expression reads as either only when it is written as one.
+        SavedOutputKind::NoiseContributor | SavedOutputKind::RfPortQuantity => Ok(()),
     }
 }
 
@@ -228,9 +239,9 @@ mod tests {
 
     #[test]
     fn complex_policy_keeps_its_wire_format() {
-        let raw = raw_output("V(out)").unwrap();
-        let mut json = serde_json::to_value(&raw).unwrap();
-        json["kind"] = "derived_expression".into();
+        let mut derived = raw_output("V(out)*2").unwrap();
+        derived.complex_policy = ComplexExpressionPolicy::LegacyMagnitude;
+        let mut json = serde_json::to_value(&derived).unwrap();
         assert!(json.get("complex_policy").is_none());
         let first: SavedOutput = serde_json::from_value(json.clone()).unwrap();
         assert!(first.complex_policy.is_legacy());
@@ -251,7 +262,6 @@ mod tests {
 
     fn raw_output(expression: &str) -> Result<SavedOutput, String> {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "probe",
             expression,
             SavedOutputCompatibility::OpTranAc,
@@ -278,7 +288,8 @@ mod tests {
         }
         for expression in ["V(/X1/)", "V(//n)", "V()", "V(a b)", "V(/X1/x2.n)"] {
             assert!(
-                raw_output(expression).is_err(),
+                validate_saved_output_expression(SavedOutputKind::RawVoltageOrCurrent, expression)
+                    .is_err(),
                 "{expression} must be rejected"
             );
         }
@@ -324,10 +335,11 @@ mod tests {
                 "{expression} must be rejected"
             );
         }
-        for expression in ["onoise", "x1.rload", "/X1/Rload", "V(x1.n) * 2"] {
+        for expression in ["noise(x1.rload)", "noise(/X1/Rload)"] {
+            let output = raw_output(expression).expect("a noise contributor");
             assert_eq!(
-                validate_saved_output_expression(SavedOutputKind::NoiseContributor, expression),
-                Ok(()),
+                output.kind(),
+                SavedOutputKind::NoiseContributor,
                 "{expression}"
             );
         }
@@ -337,7 +349,6 @@ mod tests {
     fn loading_a_project_keeps_the_expression_the_project_stored() {
         let stored = r#"{
             "id": "6f1c2a4e-3b7d-4c59-9e21-8a0f5d3b7c11",
-            "kind": "raw_voltage_or_current",
             "name": "probe",
             "source_expression": "V(x1.n)",
             "compatible_analyses": { "kind": "op_tran_ac" },
