@@ -75,15 +75,22 @@ impl PreparedSavedOutput {
         {
             return Ok(None);
         }
+        // An expression whose measurements need an axis this analysis does
+        // not hold has no value here: `bandwidth(...)` on a transient. It does
+        // not apply, rather than failing, wherever "all" analyses take it.
+        let readable = output
+            .expression_domain()
+            .reads(crate::execution_identity::canonical_analysis_kind(spec).result_analysis_type());
         let selected = match &output.compatible_analyses {
             SavedOutputCompatibility::OpTranAc => {
                 matches!(
                     spec.run_type(),
                     AnalysisRunType::DcOp | AnalysisRunType::Transient | AnalysisRunType::Ac
                 ) && output_kind_supports_run_type(output.kind(), spec.run_type())
+                    && readable
             }
             SavedOutputCompatibility::AllCompatibleAnalyses => {
-                output_kind_supports_run_type(output.kind(), spec.run_type())
+                output_kind_supports_run_type(output.kind(), spec.run_type()) && readable
             }
             SavedOutputCompatibility::Chosen { analyses } => {
                 if !analyses.contains(&analysis_id) {
@@ -93,6 +100,13 @@ impl PreparedSavedOutput {
                         "saved output '{}' selects analysis {analysis_id}, but {} outputs are incompatible with {}",
                         output.name,
                         output.kind().label(),
+                        spec.run_type().display_name()
+                    ));
+                } else if !readable {
+                    return Err(format!(
+                        "saved output '{}' selects analysis {analysis_id}, but {} cannot be read from {}",
+                        output.name,
+                        output.source_expression,
                         spec.run_type().display_name()
                     ));
                 } else {

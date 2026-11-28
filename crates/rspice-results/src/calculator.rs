@@ -9,6 +9,7 @@ mod complex_functions;
 mod complex_ops;
 #[cfg(feature = "engine-evidence")]
 pub mod datasets;
+pub mod domain;
 pub mod evaluator;
 mod frequency_measures;
 pub mod functions;

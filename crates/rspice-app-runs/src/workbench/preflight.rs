@@ -1080,13 +1080,45 @@ pub fn temperature_validity_advisories(model: &Model) -> Vec<PreflightAdvisory> 
 /// What the active plan's specifications ask of the run set that it does not
 /// hold, each opening Verify's Specifications view on the row it is about.
 ///
-/// A specification whose authored measurement no enabled analysis takes is a
-/// blocker: preparation would stop the run with the same sentence, after
+/// A specification whose authored measurement no enabled analysis takes, or
+/// whose output no enabled analysis gives a value ("bw needs an AC
+/// analysis"), is a blocker: preparation would stop the run with the same
+/// sentence, after
 /// building everything before it, and a finding whose remedy is the run set
 /// or the specification belongs where the specification is. One that reads a
 /// measurement from an analysis the run set leaves disabled, and a Monte
 /// Carlo yield gate with no Monte Carlo analysis to judge, are advisories:
 /// the run is sound, and the sheet will say what it could not judge.
+/// Why the plan's output `output` has a value in none of the analyses that
+/// will run: the plan no longer holds it, or no enabled analysis it applies
+/// to holds the axis its expression measures.
+fn unread_output(
+    plan: &crate::simulation::plan::SimulationPlan,
+    payload: &crate::state::SimulationPlanPayload,
+    output: crate::product::SavedOutputId,
+) -> Option<String> {
+    let Some(output) = payload
+        .saved_outputs
+        .iter()
+        .find(|saved| saved.id == output)
+    else {
+        return Some("the output it limits is no longer in the plan".to_owned());
+    };
+    let chosen = matches!(
+        output.compatible_analyses,
+        crate::state::SavedOutputCompatibility::Chosen { .. }
+    );
+    output.expression_domain().unread_by(
+        &output.name,
+        plan.instances()
+            .iter()
+            .filter(|instance| {
+                instance.enabled() && (!chosen || output.compatible_analyses.chooses(instance.id()))
+            })
+            .map(|instance| instance.kind().canonical_kind().result_analysis_type()),
+    )
+}
+
 fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightAdvisory>) {
     use crate::simulation::plan::AnalysisKind;
     use crate::state::MonteCarloSpecificationGate;
@@ -1111,7 +1143,17 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
         let row = || PreflightRemediation::Specification {
             measurement: Some(definition.measurement.clone()),
         };
-        if definition.define_measurement {
+        if let Some(output) = definition.output {
+            if let Some(observed) = unread_output(plan, payload, output) {
+                blockers.push(PreflightIssue {
+                    check: "Specification measurement".to_owned(),
+                    observed,
+                    required: "An enabled analysis that gives each limited output a value"
+                        .to_owned(),
+                    remediation: row(),
+                });
+            }
+        } else if definition.define_measurement {
             // The engine's own test of an authored card against the analyses
             // that will run, on a deck that holds nothing else.
             if let Err(error) =

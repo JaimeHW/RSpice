@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use rspice_results::calculator::domain::ExpressionDomain;
 use rspice_results::calculator::parser::Parser;
 use rspice_vocabulary::product::{AnalysisInstanceId, ObjectRevision, SavedOutputId};
 
@@ -121,6 +122,16 @@ impl SavedOutput {
         SavedOutputKind::of_expression(&self.source_expression)
     }
 
+    /// What the output's expression needs of an analysis to be read from it:
+    /// `bandwidth(V(out)/V(in))` a frequency sweep, `rise(V(out))` a time
+    /// axis, anything without a measurement nothing. An analysis that does
+    /// not hold it gives the output no value: the output does not apply
+    /// there.
+    #[must_use]
+    pub fn expression_domain(&self) -> ExpressionDomain {
+        expression_domain(self.kind(), &self.source_expression)
+    }
+
     /// How a complex signal reads in the output: as the output says for an
     /// expression, and as the probe's own magnitude for every other kind.
     #[must_use]
@@ -209,6 +220,22 @@ fn validate_saved_output_expression(kind: SavedOutputKind, expression: &str) -> 
         // An expression reads as either only when it is written as one.
         SavedOutputKind::NoiseContributor | SavedOutputKind::RfPortQuantity => Ok(()),
     }
+}
+
+/// The axis an output's expression needs of the analyses it is read from:
+/// any, for a probe or an expression without a measurement.
+fn expression_domain(kind: SavedOutputKind, expression: &str) -> ExpressionDomain {
+    if kind != SavedOutputKind::DerivedExpression {
+        return ExpressionDomain::Any;
+    }
+    Parser::new(
+        expression.trim(),
+        crate::spice_value::parse_spice_value_checked,
+    )
+    .try_parse()
+    .map_or(ExpressionDomain::Any, |parsed| {
+        ExpressionDomain::of(&parsed)
+    })
 }
 
 fn parse_calculator_expression(expression: &str) -> Result<(), String> {

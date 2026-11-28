@@ -749,15 +749,7 @@ fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
     let e = &mut engineer;
     one_pole_amplifier(e, &["200", "1000", "10000"]);
     add_expression(e, "pm", "phaseMargin(V(out)/V(in))", None);
-    e.press("Verify", Role::Button);
-    e.press("Add specification", Role::Button);
-    e.press("New measurement\u{2026}", Role::Button);
-    e.field("Measurement", "margin");
-    e.press("Output", Role::ComboBox);
-    e.press("pm", Role::Button);
-    e.press("Comparison", Role::ComboBox);
-    e.press("At least", Role::Button);
-    e.field("Minimum", "85");
+    limit_output(e, "margin", "pm", "85");
     let model = &e.replay.app.state.model;
     let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
     let data = model
@@ -833,4 +825,115 @@ fn worst_margin(e: &Engineer, measurement: &str) -> f64 {
         .find(|row| row.measurement == measurement)
         .and_then(|row| row.worst.as_ref()?.value)
         .expect("a worst value")
+}
+
+/// An output is read only from the analyses that hold what its expression
+/// measures. `bandwidth` reads a frequency sweep, so with Analyses left at
+/// all compatible analyses, beside a transient, the output has a value at
+/// the AC points alone and a limit on it is judged from them. The one-pole
+/// amplifier's -3 dB frequency is `fp·sqrt(10^0.3 - 1)`, `fp = 1/(2π·rl·1 nF)`:
+/// 15.88 kHz at the 10 kΩ load, the lowest of the three. With the AC analysis
+/// turned off, Check says on the specification which analysis it needs.
+#[test]
+fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
+    use rspice_app_state::simulation::plan::AnalysisKind;
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_results::verification::RowStatus;
+
+    let mut engineer = Engineer::new_project("bandwidth limit");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["200", "1000", "10000"]);
+    add_analysis(e, AnalysisKind::Transient);
+    add_expression(e, "bw", "bandwidth(V(out)/V(in))", None);
+    limit_output(e, "f3db", "bw", "10k");
+
+    let run = e.run();
+    for analysis in &run.analyses {
+        let bw = analysis
+            .saved_output_receipts
+            .iter()
+            .find(|receipt| receipt.name == "bw");
+        match analysis.analysis_type {
+            AnalysisType::Ac => assert!(
+                bw.and_then(|receipt| receipt.scalar).is_some(),
+                "every AC point gives bw a value: {bw:?}"
+            ),
+            AnalysisType::Transient => {
+                assert!(bw.is_none(), "a transient gives bw no value: {bw:?}");
+            }
+            other => panic!("the plan runs AC and transient only, not {other:?}"),
+        }
+    }
+    assert_eq!(judged(e, "f3db"), (Some(RowStatus::Pass), 3));
+    let pole = 1.0 / (2.0 * std::f64::consts::PI * 1.0e4 * 1.0e-9);
+    let expected = pole * (10.0_f64.powf(0.3) - 1.0).sqrt();
+    let worst = worst_margin(e, "f3db");
+    assert!(
+        ((worst - expected) / expected).abs() < 0.005,
+        "the lowest bandwidth is the 10 kΩ load's {expected} Hz, not {worst} Hz"
+    );
+
+    let plan = e
+        .replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let ac = plan
+        .instances()
+        .iter()
+        .filter(|instance| instance.kind() == AnalysisKind::Ac)
+        .map(|instance| instance.id())
+        .collect::<Vec<_>>();
+    for id in ac {
+        plan.set_enabled(id, false).expect("an analysis disables");
+    }
+    let report = rspice_app_runs::workbench::preflight::collect_report(&e.replay.app.state);
+    let blocker = report
+        .blockers
+        .iter()
+        .find(|issue| issue.check == "Specification measurement")
+        .unwrap_or_else(|| panic!("a limit no analysis can judge blocks: {report:?}"));
+    assert_eq!(blocker.observed, "bw needs an AC analysis");
+}
+
+/// A specification limiting the plan's output `output`, from Verify: Add
+/// specification > New measurement…, named `measurement`, at least
+/// `minimum`.
+fn limit_output(e: &mut Engineer, measurement: &str, output: &str, minimum: &str) {
+    e.press("Verify", Role::Button);
+    e.press("Add specification", Role::Button);
+    e.press("New measurement\u{2026}", Role::Button);
+    e.field("Measurement", measurement);
+    e.press("Output", Role::ComboBox);
+    e.press(output, Role::Button);
+    e.press("Comparison", Role::ComboBox);
+    e.press("At least", Role::Button);
+    e.field("Minimum", minimum);
+}
+
+/// An enabled analysis of `kind`, its defaults, added to the plan.
+fn add_analysis(e: &mut Engineer, kind: rspice_app_state::simulation::plan::AnalysisKind) {
+    use rspice_app_state::product::AnalysisInstanceId;
+    use rspice_app_state::simulation::plan::AnalysisDraft;
+
+    let plan = e
+        .replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a new project owns a stable plan");
+    let position = plan.instances().len();
+    plan.insert_draft_with_id(
+        AnalysisInstanceId::new(),
+        AnalysisDraft::for_kind(kind),
+        true,
+        position,
+    )
+    .expect("the analysis has no prerequisites");
 }
