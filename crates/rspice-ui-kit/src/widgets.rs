@@ -30,6 +30,7 @@ mod context_menu;
 mod dialog;
 mod dialog_tabs;
 mod docbar;
+mod dock_strip;
 mod filter_clear;
 mod form;
 mod list_row;
@@ -70,6 +71,7 @@ pub use dialog::{
 };
 pub use dialog_tabs::dialog_tabs;
 pub use docbar::docbar_at_height;
+pub use dock_strip::{DockAction, DockStrip, DockStripResponse, StripTab, dock_strip_height};
 pub use filter_clear::{FILTER_CLEAR_INSET, filter_field_clear, search_field};
 pub use form::name_control;
 pub use form::{
