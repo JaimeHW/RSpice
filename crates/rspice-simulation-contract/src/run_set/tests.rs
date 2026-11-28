@@ -420,6 +420,79 @@ fn a_range_the_machine_holds_is_expanded_however_long() {
     assert_eq!(dimension.values()[19_999].canonical, Some(20_000.0));
 }
 
+/// The run set's check passes over an axis's values once: a range as long
+/// as the machine holds validates at once rather than holding every value
+/// against every other.
+#[test]
+fn a_range_as_long_as_the_machine_holds_validates_at_once() {
+    let targets = RunSetTargets::unchecked().on(RunSetMachine::with_memory(60_000 * 1024, 1024));
+    let mut dimension = RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &[]);
+    dimension.name = "A".to_owned();
+    dimension.target = AxisTarget::Variable {
+        name: Some("A".to_owned()),
+    };
+    dimension
+        .set_values_for("1:60001:1", &targets)
+        .expect_err("one point more than the machine holds");
+    dimension
+        .set_values_for("1:60000:1", &targets)
+        .expect("the machine holds every point");
+    dimension.enabled = true;
+    let mut state = RunSetState::default();
+    state.dimensions.push(dimension);
+
+    let started = std::time::Instant::now();
+    let validation = validate_with_task_count(&state, 1, None, &targets);
+    let took = started.elapsed();
+
+    assert!(validation.errors.is_empty(), "{:?}", validation.errors);
+    assert_eq!(validation.forecast.point_count, 60_000);
+    assert!(
+        took < std::time::Duration::from_millis(500),
+        "60,000 values took {took:?} to validate"
+    );
+}
+
+/// A value written twice on one axis would run its points twice; the run
+/// set's check names it, however the second was spelled, and a range that
+/// counts its points between two ends of one value repeats that value.
+#[test]
+fn a_value_written_twice_on_an_axis_is_named() {
+    let validated = |text: &str| {
+        let mut dimension =
+            RunSetDimension::new("dimension-a", RunSetDimensionKind::Parameter, &[]);
+        dimension.name = "Load".to_owned();
+        dimension.target = AxisTarget::Variable {
+            name: Some("RLOAD".to_owned()),
+        };
+        dimension.set_values(text).expect("each value reads");
+        dimension.enabled = true;
+        let mut state = RunSetState::default();
+        state.dimensions.push(dimension);
+        validate(&state, 1)
+            .errors
+            .into_iter()
+            .filter(|error| error.id == "RUNSET-VALUE-REPEAT")
+            .map(|error| error.message)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        validated("1k\n2k\n1k"),
+        ["Load: 1k is written twice; write each value once."]
+    );
+    assert_eq!(
+        validated("1k\n2k\n1000"),
+        ["Load: 1k and 1000 are the same value; write each value once."]
+    );
+    assert_eq!(
+        validated("1k:1k:n=3"),
+        ["Load: 1k:1k:n=3 makes 3 points of one value; write the value once, or widen the range."]
+    );
+    assert!(validated("1k\n2k\n3k").is_empty());
+    assert!(validated("1k:3k:1k").is_empty());
+}
+
 #[test]
 fn a_refused_command_changes_nothing_and_still_leaves_a_receipt() {
     let mut state = RunSetState::pvt_fixture();
