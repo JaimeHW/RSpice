@@ -159,6 +159,19 @@ pub enum WorkbenchIcon {
     RegularExpression,
     /// A calendar page: fill in today's date.
     Calendar,
+    /// An analysis of the circuit at rest, an operating point or a DC
+    /// sweep: the supply's bars.
+    AnalysisDc,
+    /// A small-signal analysis, AC, noise or stability: a source with a
+    /// small wave in it.
+    AnalysisSmallSignal,
+    /// An analysis in time, a transient: a clock face.
+    AnalysisTime,
+    /// A periodic analysis, a steady state and the small-signal analyses
+    /// run on it: two arcs chasing each other round, with angled heads that
+    /// read as a cycle at a row's icon size, where [`Self::Refresh`]'s flat
+    /// tails read as a minus.
+    AnalysisPeriodic,
 }
 
 /// The kit's status marks, under the name every workbench surface already
@@ -268,7 +281,7 @@ impl WorkbenchIcon {
                 (17.0, 11.0),
                 (21.0, 11.0),
             ]),
-            Self::Source => {
+            Self::Source | Self::AnalysisSmallSignal => {
                 painter.circle_stroke(p(12.0, 12.0), 8.5 * scale, stroke);
                 line(&[
                     (8.0, 12.0),
@@ -623,7 +636,7 @@ impl WorkbenchIcon {
                 closed(&[(8.0, 4.0), (16.0, 4.0), (16.0, 10.0), (8.0, 10.0)]);
                 closed(&[(8.0, 14.0), (16.0, 14.0), (16.0, 20.0), (8.0, 20.0)]);
             }
-            Self::History => {
+            Self::History | Self::AnalysisTime => {
                 painter.circle_stroke(p(12.0, 12.0), 8.0 * scale, stroke);
                 line(&[(12.0, 7.0), (12.0, 12.0), (16.0, 14.0)]);
             }
@@ -683,7 +696,7 @@ impl WorkbenchIcon {
                 line(&[(5.0, 11.0), (12.0, 4.0), (19.0, 11.0)]);
                 line(&[(12.0, 4.0), (12.0, 20.0)]);
             }
-            Self::Supply => {
+            Self::Supply | Self::AnalysisDc => {
                 line(&[(4.0, 8.0), (20.0, 8.0)]);
                 line(&[(6.5, 12.0), (17.5, 12.0)]);
                 line(&[(9.0, 16.0), (15.0, 16.0)]);
@@ -792,6 +805,23 @@ impl WorkbenchIcon {
                 line(&[(11.1, 6.25), (18.9, 10.75)]);
                 line(&[(11.1, 10.75), (18.9, 6.25)]);
                 painter.circle_filled(p(7.0, 17.5), 2.0 * scale, color);
+            }
+            Self::AnalysisPeriodic => {
+                for (start, heads) in [
+                    (-50.0_f32, [(5.1, 12.8), (4.3, 17.1), (8.6, 16.5)]),
+                    (130.0_f32, [(18.9, 11.2), (19.7, 6.9), (15.4, 7.5)]),
+                ] {
+                    painter.add(Shape::line(
+                        (0..=16)
+                            .map(|step| {
+                                let angle = (start + 205.0 * step as f32 / 16.0).to_radians();
+                                p(12.0 + 7.0 * angle.cos(), 12.0 + 7.0 * angle.sin())
+                            })
+                            .collect(),
+                        stroke,
+                    ));
+                    line(&heads);
+                }
             }
             Self::Calendar => {
                 closed(&[(4.0, 6.0), (20.0, 6.0), (20.0, 20.0), (4.0, 20.0)]);
