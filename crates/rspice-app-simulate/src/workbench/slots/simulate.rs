@@ -76,6 +76,9 @@ pub struct SimulateState {
     /// Runtime-only: half-typed values must never be restored as a declared
     /// run space.
     pub run_set_values_draft: Option<(String, String)>,
+    /// The Run Set page's expansion of the declared space, kept until what it
+    /// was made from changes.
+    pub run_set_expansion: crate::workbench::surfaces::simulate::page_runset::RunSetExpansionMemo,
     /// In-progress edit of the selected design variable's expression.
     /// Runtime-only: a partially typed expression must never be restored as
     /// authoritative plan data.
@@ -125,6 +128,7 @@ impl Default for SimulateState {
             selected_capture_group: None,
             selected_run_set_dimension: None,
             run_set_values_draft: None,
+            run_set_expansion: Default::default(),
             design_variable_expression_draft: None,
             design_variable_bounds_draft: None,
             saved_output_name_draft: None,

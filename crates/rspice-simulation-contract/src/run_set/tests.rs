@@ -1362,3 +1362,91 @@ fn a_new_plan_declares_no_axes_and_runs_its_reference_point() {
         assert_eq!(resolve(&state).expect("resolves").len(), 1);
     }
 }
+
+/// The log says what a command did in the page's own words, never the
+/// command's name.
+#[test]
+fn a_command_reads_in_the_log_as_what_it_did() {
+    let before = RunSetState::pvt_fixture();
+    let temperature = before
+        .enabled_dimension_of(RunSetDimensionKind::Temperature)
+        .expect("the fixture declares a temperature axis")
+        .id
+        .clone();
+    let line = |action: RunSetAction| {
+        let mut after = before.clone();
+        assert!(dispatch(&mut after, action.clone()).was_adopted());
+        action.describe(&before, &after)
+    };
+
+    assert_eq!(
+        line(RunSetAction::SetValues {
+            id: temperature.clone(),
+            text: "-40\n27\n125".to_owned(),
+        }),
+        "Temperature: -40, 27, 125"
+    );
+    assert_eq!(
+        line(RunSetAction::SetEnabled {
+            id: temperature.clone(),
+            enabled: false,
+        }),
+        "Axis Temperature switched off"
+    );
+    assert_eq!(
+        line(RunSetAction::RemoveDimension {
+            id: temperature.clone(),
+        }),
+        "Removed axis Temperature"
+    );
+    assert_eq!(
+        line(RunSetAction::SetComposition(
+            RunSetComposition::default().with_mode(RunSetCompositionMode::Zipped)
+        )),
+        "Axes paired value by value"
+    );
+}
+
+/// A log line is always one the plan keeps: a list too long for its line is
+/// counted from its first value to its last, and a name too long for it
+/// leaves the line unnamed rather than losing the edit.
+#[test]
+fn a_command_too_long_for_the_log_is_counted_or_left_unnamed() {
+    let before = RunSetState::pvt_fixture();
+    let temperature = before
+        .enabled_dimension_of(RunSetDimensionKind::Temperature)
+        .expect("the fixture declares a temperature axis")
+        .id
+        .clone();
+    let line = |action: RunSetAction| {
+        let mut after = before.clone();
+        assert!(dispatch(&mut after, action.clone()).was_adopted());
+        action.describe(&before, &after)
+    };
+
+    let many = (0..200)
+        .map(|degree| degree.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        line(RunSetAction::SetValues {
+            id: temperature.clone(),
+            text: many.join("\n"),
+        }),
+        "Temperature: 200 values, 0 to 199"
+    );
+    let few = (0..20).map(|degree| degree.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        line(RunSetAction::SetValues {
+            id: temperature.clone(),
+            text: few.join("\n"),
+        }),
+        format!("Temperature: {}", few.join(", "))
+    );
+    assert_eq!(
+        line(RunSetAction::Rename {
+            id: temperature,
+            name: "T".repeat(600),
+        }),
+        "Renamed an axis"
+    );
+}

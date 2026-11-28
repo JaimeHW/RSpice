@@ -7,6 +7,8 @@
 //! forecast — so what the page shows and what a dispatch would execute are the
 //! same declaration read twice rather than two things kept in step.
 
+use std::sync::Arc;
+
 use egui::{Rect, Sense, Ui, vec2};
 
 use crate::simulation::plan::AnalysisKind;
@@ -66,7 +68,7 @@ const ANALYSIS_SWITCH_HIT_H: f32 = 20.0;
 const AXIS_CARD_SLOT_H: f32 = 130.0;
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    let frame = RunSetFrame::resolve(cx.model);
+    let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set_expansion);
 
     toolbar::show(ui, cx, &frame.validation);
     if !frame.validation.errors.is_empty() || !frame.validation.warnings.is_empty() {
@@ -102,10 +104,16 @@ struct ComposedPoint {
 /// the page painted was different for it, which is why the cost probe counts
 /// this rather than a test reading the page.
 ///
-/// Not a cache: it is built at the page entry, holds no key, and does not
-/// survive the frame. A route cannot serve a reader a space the plan no longer
-/// declares.
+/// The expansion is kept between frames, keyed on everything it was made
+/// from ([`RunSetExpansionMemo`]); the validation, which costs the size of
+/// the declaration, is made every frame.
 pub struct RunSetFrame {
+    expansion: Arc<RunSetExpansion>,
+    pub validation: RunSetValidation,
+}
+
+/// What the page reads of the declared space, from one expansion of it.
+struct RunSetExpansion {
     /// The composed space, before any exclusion — the point table's own rows.
     /// `None` where the declaration does not expand exactly, which the table
     /// reports on its own terms.
@@ -113,11 +121,105 @@ pub struct RunSetFrame {
     /// Which points each enabled analysis visits, against the retained half.
     participation: super::participation::PlanParticipation,
     workload: Result<super::workload::PlanWorkload, String>,
-    pub validation: RunSetValidation,
+}
+
+/// What an expansion is made from: the axes and how they combine, the plan
+/// point the axes vary, and the plan's analyses, named by the plan and the
+/// revision that set them, since every change to an analysis moves it.
+#[derive(Clone, PartialEq)]
+struct ExpansionSource {
+    dimensions: Vec<RunSetDimension>,
+    composition: run_set::RunSetComposition,
+    reference: run_set::ReferencePoint,
+    analyses: Option<(
+        rspice_vocabulary::product::SimulationPlanId,
+        rspice_vocabulary::product::ObjectRevision,
+    )>,
+}
+
+impl ExpansionSource {
+    fn analyses_of(
+        model: &Model,
+    ) -> Option<(
+        rspice_vocabulary::product::SimulationPlanId,
+        rspice_vocabulary::product::ObjectRevision,
+    )> {
+        let plan = model.sim_setup.stable_analysis_plan().ok()?;
+        Some((plan.id(), plan.revision()))
+    }
+
+    fn of(model: &Model) -> Self {
+        let state = &model.sim_setup.run_set;
+        Self {
+            dimensions: state.dimensions.clone(),
+            composition: state.composition.clone(),
+            reference: model.sim_setup.reference_pvt,
+            analyses: Self::analyses_of(model),
+        }
+    }
+
+    /// Whether `model` holds what this source holds, compared where it lies.
+    fn is_in(&self, model: &Model) -> bool {
+        let state = &model.sim_setup.run_set;
+        self.dimensions == state.dimensions
+            && self.composition == state.composition
+            && self.reference == model.sim_setup.reference_pvt
+            && self.analyses == Self::analyses_of(model)
+    }
+}
+
+/// The page's expansion, kept between frames until what it was made from
+/// changes: an expansion costs the size of the space, and drawing 10,000
+/// points expanded them again on every frame for more than a second.
+#[derive(Clone, Default)]
+pub struct RunSetExpansionMemo {
+    held: Option<(ExpansionSource, Arc<RunSetExpansion>)>,
+}
+
+impl std::fmt::Debug for RunSetExpansionMemo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunSetExpansionMemo")
+            .field("held", &self.held.is_some())
+            .finish()
+    }
+}
+
+impl RunSetExpansionMemo {
+    /// The expansion of `model`'s declared space: the one held, where
+    /// nothing it was made from has changed since.
+    fn expansion(&mut self, model: &Model) -> Arc<RunSetExpansion> {
+        if let Some((source, expansion)) = &self.held
+            && source.is_in(model)
+        {
+            return Arc::clone(expansion);
+        }
+        let expansion = Arc::new(RunSetExpansion::of(model));
+        self.held = Some((ExpansionSource::of(model), Arc::clone(&expansion)));
+        expansion
+    }
 }
 
 impl RunSetFrame {
+    /// One frame's derivation with nothing kept from an earlier frame.
     pub fn resolve(model: &Model) -> Self {
+        Self::resolve_with(model, &mut RunSetExpansionMemo::default())
+    }
+
+    /// One frame's derivation, reading the expansion `memo` holds where it is
+    /// still the expansion of this space.
+    pub fn resolve_with(model: &Model, memo: &mut RunSetExpansionMemo) -> Self {
+        let expansion = memo.expansion(model);
+        let validation = plan_run_set_validation_from(model, &expansion.workload);
+        Self {
+            expansion,
+            validation,
+        }
+    }
+}
+
+impl RunSetExpansion {
+    fn of(model: &Model) -> Self {
         let state = &model.sim_setup.run_set;
         // The one expansion. `run_set::retained` subtracts the exclusions from
         // this list rather than composing a second one.
@@ -128,7 +230,6 @@ impl RunSetFrame {
             .unwrap_or_default();
         let participation = super::participation::PlanParticipation::from_points(model, &retained);
         let workload = super::workload::PlanWorkload::resolve_with(model, &participation);
-        let validation = plan_run_set_validation_from(model, &workload);
         let composed = composed.map(|points| {
             points
                 .iter()
@@ -153,7 +254,6 @@ impl RunSetFrame {
             composed,
             participation,
             workload,
-            validation,
         }
     }
 }
@@ -619,6 +719,48 @@ fn operator_tile(ui: &mut Ui, glyph: &str, active: bool) -> PendingOperator {
     }
 }
 
+/// What the enabled Monte Carlo analyses run at every point, each read from
+/// its own settings: the samples of the one, or of each by name. `None` when
+/// none is enabled.
+pub fn monte_carlo_note(
+    setup: &rspice_simulation_contract::setup_state::SimulationSetup,
+) -> Option<String> {
+    let analyses = setup
+        .enabled_analysis_instances()
+        .filter_map(|instance| match instance.draft() {
+            crate::simulation::plan::AnalysisDraft::MonteCarlo(draft) => {
+                let mut draft = draft.clone();
+                draft.ensure_initialized();
+                Some((
+                    instance.display_name(),
+                    draft.to_config().ok().map(|config| config.num_runs),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if let Some((name, _)) = analyses.iter().find(|(_, samples)| samples.is_none()) {
+        return Some(format!(
+            "The sample count of {name} does not read. Correct it for the run set to run."
+        ));
+    }
+    match analyses.as_slice() {
+        [] => None,
+        [(_, samples)] => Some(format!(
+            "one task at every point · {} samples",
+            samples.unwrap_or_default()
+        )),
+        several => Some(format!(
+            "one task per analysis at every point · {}",
+            several
+                .iter()
+                .map(|(name, samples)| format!("{name} {} samples", samples.unwrap_or_default()))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        )),
+    }
+}
+
 /// Statistical variation is a Monte Carlo analysis, not an axis of this space.
 fn variation_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let t = Tokens::get(ui.ctx());
@@ -626,13 +768,7 @@ fn variation_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .model
         .sim_setup
         .has_enabled_analysis_kind(AnalysisKind::MonteCarlo);
-    let sample_count = if active {
-        let mut setup = cx.model.sim_setup.mc.clone();
-        setup.ensure_initialized();
-        setup.to_config().ok().map(|config| config.num_runs)
-    } else {
-        None
-    };
+    let note = monte_carlo_note(&cx.model.sim_setup);
     // Raised out of the frame rather than acted on inside it: inserting an
     // instance takes the whole application, and the strip is still holding a
     // borrow of the state it read `active` from.
@@ -675,15 +811,6 @@ fn variation_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             // Nothing is painted when no Monte Carlo instance is enabled: the
             // state word beside the button already says so, and a sentence
             // under it said it a second time.
-            let note = match sample_count {
-                Some(samples) => Some(format!("one task at every point · {samples} samples")),
-                None if active => Some(
-                    "Monte Carlo is enabled, but its sample count is invalid. Correct the \
-                     analysis before dispatch."
-                        .to_owned(),
-                ),
-                None => None,
-            };
             if let Some(note) = note {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
@@ -972,7 +1099,7 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
     let validation = &frame.validation;
     let state: &RunSetState = &cx.model.sim_setup.run_set;
-    let Some(points) = frame.composed.as_ref() else {
+    let Some(points) = frame.expansion.composed.as_ref() else {
         card(
             ui,
             "Resolved point table",
@@ -1021,10 +1148,11 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
         facts.push(format!("{running} of {composed} points"));
     }
     if let Some(ceiling) = frame
+        .expansion
         .workload
         .as_ref()
         .ok()
-        .and_then(|workload| worst_point_task_cost_of(&frame.participation, workload))
+        .and_then(|workload| worst_point_task_cost_of(&frame.expansion.participation, workload))
         && validation.forecast.task_count != ceiling.saturating_mul(running)
     {
         facts.push(format!(
@@ -1073,11 +1201,11 @@ fn point_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFram
     // Resolved once for the route, not once for the table: the page entry hands
     // both of these down, because expanding the declared space to resolve a
     // participation costs the size of the space.
-    let participation = &frame.participation;
+    let participation = &frame.expansion.participation;
     // What a point costs is the workload's arithmetic, not the plan's instance
     // count: an instance that does not run here contributes nothing, and one
     // that mints two tasks per point contributes two. Folded per row.
-    let workload = frame.workload.as_ref().ok();
+    let workload = frame.expansion.workload.as_ref().ok();
     let enabled_analyses = participation.instances.len();
     // Resolved once for the table: the answer is the same for every point, and
     // it is what both the "At" count and the "Tasks" cell are missing.
@@ -1539,6 +1667,7 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
         .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES));
     let before = cx.model.sim_setup.run_set.clone();
     let targets = run_set_targets(cx.model);
+    let attempted = action.clone();
     let transaction = run_set::dispatch_for_plan(&mut cx.model.sim_setup.run_set, action, &targets);
 
     if !transaction.was_adopted() {
@@ -1568,13 +1697,12 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
         }
     }
 
+    let line = attempted.describe(&before, &cx.model.sim_setup.run_set);
     match cx
         .model
         .sim_setup
-        .commit_active_plan_configuration_change(format!(
-            "Run set · {}",
-            transaction.receipt.action
-        )) {
+        .commit_active_plan_configuration_change(line)
+    {
         Ok(receipt) => {
             cx.model
                 .record_setup_change(SimulationPage::RunSet.label(), step);
@@ -1776,6 +1904,55 @@ mod run_space_layout_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod monte_carlo_note_tests {
+    use super::monte_carlo_note;
+    use crate::product::AnalysisInstanceId;
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    fn monte_carlo(samples: &str) -> AnalysisDraft {
+        let AnalysisDraft::MonteCarlo(mut draft) =
+            AnalysisDraft::for_kind(AnalysisKind::MonteCarlo)
+        else {
+            unreachable!("a Monte Carlo kind makes a Monte Carlo draft")
+        };
+        draft.num_runs = samples.to_owned();
+        AnalysisDraft::MonteCarlo(draft)
+    }
+
+    /// The line reads the Monte Carlo analysis that runs, not the first one
+    /// the plan lists: a switched-off one at 100 samples ahead of a running
+    /// one at 2000 reads 2000.
+    #[test]
+    fn the_monte_carlo_line_reads_the_analysis_that_runs() {
+        let mut setup = rspice_simulation_contract::setup_state::SimulationSetup::new();
+        let plan = setup
+            .stable_analysis_plan_mut()
+            .expect("a new setup has a plan");
+        let position = plan.instances().len();
+        plan.insert_draft_with_id(
+            AnalysisInstanceId::new(),
+            monte_carlo("100"),
+            false,
+            position,
+        )
+        .expect("the plan takes a switched-off Monte Carlo analysis");
+        plan.insert_draft_with_id(
+            AnalysisInstanceId::new(),
+            monte_carlo("2000"),
+            true,
+            position + 1,
+        )
+        .expect("the plan takes a running Monte Carlo analysis");
+        setup.refresh_legacy_analysis_projections();
+
+        assert_eq!(
+            monte_carlo_note(&setup).as_deref(),
+            Some("one task at every point · 2000 samples")
+        );
     }
 }
 

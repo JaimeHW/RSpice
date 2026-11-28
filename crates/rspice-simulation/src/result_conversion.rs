@@ -140,7 +140,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                 );
                 // A thermal net's value is a temperature, in kelvin.
                 let node_units = &dc_result.node_units;
-                let node_voltages = dc_result
+                let mut node_voltages = dc_result
                     .node_voltages
                     .iter()
                     .map(|(name, &value)| OperatingPointValue {
@@ -151,8 +151,8 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                             .cloned()
                             .unwrap_or_else(|| "V".to_string()),
                     })
-                    .collect();
-                let branch_currents = dc_result
+                    .collect::<Vec<_>>();
+                let mut branch_currents = dc_result
                     .branch_currents
                     .into_iter()
                     .map(|(name, value)| OperatingPointValue {
@@ -160,7 +160,11 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                         value,
                         unit: "A".to_string(),
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                // The solve hands its values over in no order of its own, so
+                // every point of a run lists them by name, in one order.
+                node_voltages.sort_by(|left, right| left.name.cmp(&right.name));
+                branch_currents.sort_by(|left, right| left.name.cmp(&right.name));
 
                 let state_dc_op = DcOpResult {
                     node_voltages,
@@ -1264,5 +1268,50 @@ mod waveform_unit_conversion_tests {
         let result = super::convert(sim_result, AnalysisType::Pnoise, "PNOISE", || 0.0);
 
         assert_eq!(retained_unit(&result, "onoise"), None);
+    }
+}
+
+#[cfg(test)]
+mod operating_point_order_tests {
+    use super::*;
+
+    /// An operating point lists its values by name, so every point of a run
+    /// lists them in one order however the solve handed them over.
+    #[test]
+    fn an_operating_point_lists_its_values_by_name() {
+        let nodes = ["out", "vdd", "a", "n1", "n10", "n2", "mid", "b", "c", "x"];
+        let branches = ["V1", "VDD", "E1", "L2", "B3", "VIN"];
+        let result = crate::results::SimulationResult::DcOp(Box::new(crate::results::DcOpResult {
+            node_voltages: nodes
+                .iter()
+                .enumerate()
+                .map(|(index, name)| ((*name).to_owned(), index as f64))
+                .collect(),
+            branch_currents: branches
+                .iter()
+                .map(|name| ((*name).to_owned(), 1e-3))
+                .collect(),
+            ..Default::default()
+        }));
+
+        let converted = super::convert(result, AnalysisType::DcOp, "Order", || 0.0);
+        let op = converted.dc_op.expect("an operating point converts");
+
+        let names = |values: &[OperatingPointValue]| {
+            values
+                .iter()
+                .map(|value| value.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        let voltages = names(&op.node_voltages);
+        assert_eq!(voltages, sorted(voltages.clone()));
+        assert_eq!(voltages.len(), nodes.len());
+        let currents = names(&op.branch_currents);
+        assert_eq!(currents, sorted(currents.clone()));
+        assert_eq!(currents.len(), branches.len());
     }
 }

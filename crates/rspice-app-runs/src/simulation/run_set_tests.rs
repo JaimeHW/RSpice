@@ -122,3 +122,64 @@ fn a_filtered_space_reaches_the_executor_as_the_points_it_resolved() {
         assert_eq!(*temperature, config.points[index].temperature_celsius);
     }
 }
+
+/// A point switched off is not run, in the every-combination mode a run set
+/// starts in: of two supplies by three temperatures, switching off 1.62 V at
+/// 27 °C runs the other five points, each once.
+#[test]
+fn a_point_switched_off_is_not_run() {
+    use crate::simulation::controller::test_execution::{
+        pvt::run_set_divider, run_generated_batch,
+    };
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut state = run_set_divider(
+        AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
+        &["-40", "27", "125"],
+    );
+    let switched_off = compose(&state.model.sim_setup.run_set)
+        .expect("the space composes")
+        .iter()
+        .find(|point| {
+            let at = |kind, value: &str| {
+                point.coordinates.iter().any(|(dimension, coordinate)| {
+                    dimension.kind() == kind && coordinate.lexical == value
+                })
+            };
+            at(RunSetDimensionKind::Supply, "1.62") && at(RunSetDimensionKind::Temperature, "27")
+        })
+        .expect("the space holds 1.62 V at 27 °C")
+        .point_key();
+    exclude(&mut state.model.sim_setup.run_set, &switched_off);
+
+    let run = run_generated_batch(
+        state,
+        rspice_results::run::SimulationRunLifecycle::Completed,
+    );
+
+    let mut ran = run
+        .analyses
+        .iter()
+        .filter_map(|analysis| analysis.provenance.as_ref()?.pvt_point())
+        .map(|point| {
+            (
+                point
+                    .supply_voltage()
+                    .map(|volts| (volts * 100.0).round() as i64),
+                point.temperature_celsius().round() as i64,
+            )
+        })
+        .collect::<Vec<_>>();
+    ran.sort_unstable();
+    assert_eq!(
+        ran,
+        [
+            (Some(162), -40),
+            (Some(162), 125),
+            (Some(180), -40),
+            (Some(180), 27),
+            (Some(180), 125),
+        ],
+        "the five points left on run, each once"
+    );
+}

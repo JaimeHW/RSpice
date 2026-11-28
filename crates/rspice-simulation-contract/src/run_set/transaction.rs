@@ -7,7 +7,10 @@
 //! matrix is created.
 
 use super::validate::RunSetError;
-use super::{RunSetComposition, RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets};
+use super::{
+    RunSetComposition, RunSetCompositionMode, RunSetDimension, RunSetDimensionKind, RunSetState,
+    RunSetTargets,
+};
 
 /// A command against a run set.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +57,107 @@ impl RunSetAction {
         }
     }
 
+    /// The command as the session's log says it, in the words of the page:
+    /// "Temperature: -40, 27, 125". Read against the run set `before` the
+    /// command and `after` it, so an axis it removes is still named.
+    ///
+    /// The line is always one the plan keeps: a list of values too long for
+    /// it is counted, from its first value to its last, and a name too long
+    /// for it leaves the line unnamed.
+    #[must_use]
+    pub fn describe(&self, before: &RunSetState, after: &RunSetState) -> String {
+        [true, false]
+            .into_iter()
+            .map(|listed| self.line(before, after, listed))
+            .find(|line| fits(line))
+            .unwrap_or_else(|| self.unnamed())
+    }
+
+    /// [`Self::describe`]'s line, with an axis's values each `listed` or
+    /// counted.
+    fn line(&self, before: &RunSetState, after: &RunSetState, listed: bool) -> String {
+        let named = |state: &RunSetState, id: &str| {
+            state
+                .dimensions
+                .iter()
+                .find(|dimension| dimension.id == id)
+                .map_or_else(|| id.to_owned(), |dimension| dimension.name.clone())
+        };
+        match self {
+            Self::AddDimension(_) => {
+                let added = after
+                    .dimensions
+                    .iter()
+                    .find(|dimension| before.dimensions.iter().all(|old| old.id != dimension.id))
+                    .map_or_else(String::new, |dimension| dimension.name.clone());
+                format!("Added axis {added}")
+            }
+            Self::Rename { id, name } => format!("Renamed axis {} to {name}", named(before, id)),
+            Self::SetValues { id, .. } => {
+                let values = after
+                    .dimensions
+                    .iter()
+                    .find(|dimension| dimension.id == *id)
+                    .map(|dimension| values_line(dimension, listed))
+                    .unwrap_or_default();
+                format!("{}: {values}", named(after, id))
+            }
+            Self::SetTarget { id, .. } => {
+                let target = after
+                    .dimensions
+                    .iter()
+                    .find(|dimension| dimension.id == *id)
+                    .map(|dimension| dimension.target.names_text())
+                    .unwrap_or_default();
+                format!("{} varies {target}", named(after, id))
+            }
+            Self::SetEnabled { id, enabled } => format!(
+                "Axis {} switched {}",
+                named(after, id),
+                if *enabled { "on" } else { "off" }
+            ),
+            Self::RemoveDimension { id } => format!("Removed axis {}", named(before, id)),
+            Self::MoveDimension { id, later } => format!(
+                "Moved axis {} {}",
+                named(after, id),
+                if *later { "later" } else { "earlier" }
+            ),
+            Self::SetComposition(composition) => match composition.mode {
+                RunSetCompositionMode::Cartesian => "Axes combined every way".to_owned(),
+                RunSetCompositionMode::Zipped => "Axes paired value by value".to_owned(),
+            },
+            Self::ExcludePoint { key } => {
+                format!("Point {} switched off", super::point_key_label(after, key))
+            }
+            Self::IncludePoint { key } => {
+                format!("Point {} switched on", super::point_key_label(after, key))
+            }
+        }
+    }
+
+    /// [`Self::describe`]'s line where the names it holds make it too long
+    /// for the plan to keep.
+    fn unnamed(&self) -> String {
+        let switched = |on: bool| if on { "on" } else { "off" };
+        match self {
+            Self::AddDimension(_) => "Added an axis".to_owned(),
+            Self::Rename { .. } => "Renamed an axis".to_owned(),
+            Self::SetValues { .. } => "Set an axis's values".to_owned(),
+            Self::SetTarget { .. } => "Changed what an axis varies".to_owned(),
+            Self::SetEnabled { enabled, .. } => format!("Switched an axis {}", switched(*enabled)),
+            Self::RemoveDimension { .. } => "Removed an axis".to_owned(),
+            Self::MoveDimension { later, .. } => {
+                format!("Moved an axis {}", if *later { "later" } else { "earlier" })
+            }
+            Self::SetComposition(composition) => match composition.mode {
+                RunSetCompositionMode::Cartesian => "Axes combined every way".to_owned(),
+                RunSetCompositionMode::Zipped => "Axes paired value by value".to_owned(),
+            },
+            Self::ExcludePoint { .. } => "Switched a point off".to_owned(),
+            Self::IncludePoint { .. } => "Switched a point on".to_owned(),
+        }
+    }
+
     /// What the command acts on.
     fn target(&self) -> String {
         match self {
@@ -67,6 +171,30 @@ impl RunSetAction {
             Self::ExcludePoint { key } | Self::IncludePoint { key } => key.clone(),
             Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
         }
+    }
+}
+
+/// The longest line the plan keeps as the description of a change to it.
+const PLAN_LINE_CHARACTERS: usize = 512;
+
+/// Whether the plan keeps `line` as a change's description: one line, no
+/// longer than it holds.
+fn fits(line: &str) -> bool {
+    line.chars().count() <= PLAN_LINE_CHARACTERS && !line.contains(['\r', '\n'])
+}
+
+/// An axis's values as one line of the log: each value as written where they
+/// are `listed`, and otherwise a list counted, from its first value to its
+/// last. A range reads as written either way.
+fn values_line(dimension: &RunSetDimension, listed: bool) -> String {
+    match dimension.written() {
+        super::WrittenValues::List { values } if !listed && !values.is_empty() => format!(
+            "{} values, {} to {}",
+            values.len(),
+            values[0],
+            values[values.len() - 1]
+        ),
+        _ => dimension.values_text().replace('\n', ", "),
     }
 }
 
