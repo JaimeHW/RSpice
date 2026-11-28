@@ -251,7 +251,7 @@ impl Picker {
     fn click_check(&mut self, row: usize) -> TableResponse {
         let (_, geometry, _) = self.pass(Vec::new(), Modifiers::NONE, 0.1);
         let at = geometry
-            .one(&format!("table.check.{row}"))
+            .one(&format!("table.check.{row}.0"))
             .unwrap_or_else(|| panic!("row {row} has a check box"))
             .center();
         let response = self.frame(

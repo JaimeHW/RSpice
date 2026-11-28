@@ -34,6 +34,8 @@
 //! twist and an indent; Left and Right close, open and walk a tree.
 
 mod body;
+#[cfg(test)]
+mod check_tests;
 mod geometry;
 mod head;
 #[cfg(test)]
@@ -173,6 +175,9 @@ pub struct Column {
     align: Align,
     /// A head click sorts by this column.
     sortable: bool,
+    /// The column is a column of check boxes, and its head holds a box
+    /// showing this.
+    check: Option<crate::widgets::CheckState>,
 }
 
 impl Column {
@@ -184,6 +189,7 @@ impl Column {
             flex,
             align,
             sortable: true,
+            check: None,
         }
     }
 
@@ -223,6 +229,15 @@ impl Column {
     /// A head click leaves the rows' order alone.
     pub fn unsortable(mut self) -> Self {
         self.sortable = false;
+        self
+    }
+
+    /// The same column as a column of check boxes, whose head holds one
+    /// more box showing `state`, what its rows hold between them. A press
+    /// on that box, or Space on it, asks to tick every row when they are
+    /// not all ticked and to clear every row when they are.
+    pub fn checks(mut self, state: crate::widgets::CheckState) -> Self {
+        self.check = Some(state);
         self
     }
 }
@@ -673,6 +688,12 @@ pub struct TableResponse {
     /// The row whose check box a click or Space asked to tick (true) or
     /// clear (false); the page changes what the row names.
     pub checked: Option<(usize, bool)>,
+    /// The column, in the page's order, of the box [`Self::checked`]
+    /// reports: a row may hold a box in several columns.
+    pub checked_column: Option<usize>,
+    /// The column, in the page's order, whose head box asked to tick (true)
+    /// or clear (false) every row; the page changes them all.
+    pub checked_all: Option<(usize, bool)>,
     /// Left (-1) or Right (1) while the table has the keyboard, when the key
     /// neither opens, closes nor moves within it: a page whose lists stand
     /// side by side, as a column browser's do, moves to the neighbouring one.
@@ -1448,12 +1469,27 @@ impl<'a> DataTable<'a> {
             // part-way through typing a name, where it is one more letter.
             let typing = !memory.typed.trim().is_empty()
                 && ui.input(|input| input.time) - memory.typed_at <= TYPE_AHEAD_PAUSE;
+            // With a cell selected, it is that cell's box; else the row's
+            // first.
             if keys.space
                 && !typing
                 && let Some(row) = state.selected_row().filter(|row| shown.contains(row))
-                && let Some(on) = rows.get(row).iter().find_map(|cell| cell.check)
+                && let Some((column, on)) = {
+                    let cells = rows.get(row);
+                    let in_column = |column: usize| {
+                        cells
+                            .get(column)
+                            .and_then(|cell| cell.check)
+                            .map(|on| (column, on))
+                    };
+                    state
+                        .selected_column()
+                        .and_then(in_column)
+                        .or_else(|| (0..cells.len()).find_map(in_column))
+                }
             {
                 response.checked = Some((row, !on));
+                response.checked_column = Some(column);
                 keys.typed = keys.typed.replacen(' ', "", 1);
                 ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
             }
@@ -1793,6 +1829,7 @@ impl<'a> DataTable<'a> {
                     sortable: state.is_some(),
                 },
             );
+            response.checked_all = answer.check_all;
             if let Some(state) = state.as_deref_mut() {
                 if let Some(column) = answer.sort {
                     state.cycle_sort(column);
@@ -1825,6 +1862,10 @@ impl<'a> DataTable<'a> {
                 state.remap_columns(|column| Some(page(column)));
             }
             if let Some((_, column)) = response.edit.as_mut() {
+                *column = page(*column);
+            }
+            response.checked_column = response.checked_column.map(page);
+            if let Some((column, _)) = response.checked_all.as_mut() {
                 *column = page(*column);
             }
             for cell in [
@@ -1919,8 +1960,9 @@ impl<'a> DataTable<'a> {
         if let Some(open) = row.twist {
             response.expand = Some((index, open));
         }
-        if let Some(on) = row.check {
+        if let Some((column, on)) = row.check {
             response.checked = Some((index, on));
+            response.checked_column = Some(column);
         }
         if row.double_clicked {
             response.double_clicked = Some(CellRef {

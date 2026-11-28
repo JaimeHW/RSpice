@@ -47,6 +47,9 @@ pub(super) struct HeadAnswer {
     /// The column whose right edge was dragged, and the width it is dragged
     /// to.
     pub(super) resize: Option<(usize, f32)>,
+    /// The column whose head box was pressed, and whether every row should
+    /// now be ticked.
+    pub(super) check_all: Option<(usize, bool)>,
 }
 
 impl DataTable<'_> {
@@ -90,6 +93,7 @@ impl DataTable<'_> {
         }
         ui.painter().rect_filled(rect, 0.0, t.color.bg_panel_2);
         let mut clicked = None;
+        let mut check_all = None;
         let mut edges = Vec::new();
         for index in geometry.in_view(view.offset, view.width) {
             let Some(column) = self.columns.get(index) else {
@@ -153,6 +157,11 @@ impl DataTable<'_> {
                 }
             }
             let mut span = self.text_span(index, cell);
+            if let Some(state) = column.check
+                && self.head_box(ui, (index, column), state, cell, clip, &mut span)
+            {
+                check_all = Some((index, state.pressed()));
+            }
             if direction.is_some() {
                 match column.align {
                     Align::Left => span.max = (span.max - SORT_MARK_ROOM).max(span.min),
@@ -238,7 +247,74 @@ impl DataTable<'_> {
         HeadAnswer {
             sort: clicked,
             resize,
+            check_all,
         }
+    }
+
+    /// Paint a check column's head box where its rows' boxes stand, on the
+    /// column's edge, and move `span` past it. Returns whether it was
+    /// pressed. It is a target of its own, so the rest of the head still
+    /// sorts.
+    fn head_box(
+        &self,
+        ui: &Ui,
+        (index, column): (usize, &super::Column),
+        state: crate::widgets::CheckState,
+        cell: Rect,
+        clip: Rect,
+        span: &mut egui::Rangef,
+    ) -> bool {
+        use crate::widgets::CHECK_BOX_SIDE as SIDE;
+        /// The air between the box and the head's words.
+        const GAP: f32 = 6.0;
+        let left = match column.align {
+            Align::Left => span.min,
+            Align::Right => (span.max - SIDE).max(span.min),
+        };
+        let target =
+            Rect::from_x_y_ranges(left - 2.0..=left + SIDE + 2.0, cell.y_range()).intersect(clip);
+        let pressed = ui.interact(
+            target,
+            ui.id().with((self.id, "head-box", index)),
+            Sense::click(),
+        );
+        pressed.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(
+                egui::WidgetType::Checkbox,
+                ui.is_enabled(),
+                format!("Every row: {}", column.head),
+            );
+            info.selected = match state {
+                crate::widgets::CheckState::On => Some(true),
+                crate::widgets::CheckState::Off => Some(false),
+                crate::widgets::CheckState::Mixed => None,
+            };
+            info
+        });
+        #[cfg(any(test, feature = "test-support"))]
+        crate::probe::probe(
+            ui,
+            &format!("table.head-box.{}", self.page_column(index)),
+            target,
+        );
+        crate::widgets::paint_check_box(
+            &ui.painter().with_clip_rect(clip),
+            Rect::from_center_size(
+                pos2(left + SIDE * 0.5, cell.center().y),
+                egui::Vec2::splat(SIDE),
+            ),
+            state,
+            ui.is_enabled(),
+            pressed.hovered(),
+        );
+        if theme::focus_is_visible(ui.ctx(), &pressed) {
+            theme::paint_focus_ring(ui, &pressed, target);
+        }
+        match column.align {
+            Align::Left => span.min = (span.min + SIDE + GAP).min(span.max),
+            Align::Right => span.max = (span.max - SIDE - GAP).max(span.min),
+        }
+        pressed.clicked()
     }
 
     /// Paint one band row: each span's label once, centred over the part of

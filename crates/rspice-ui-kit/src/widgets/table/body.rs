@@ -117,9 +117,9 @@ pub(super) struct RowResponse {
     /// The reader clicked the row's twist: whether the row should now be
     /// open.
     pub(super) twist: Option<bool>,
-    /// The reader clicked the row's check box: whether it should now be
-    /// ticked.
-    pub(super) check: Option<bool>,
+    /// The reader clicked a check box in the row: its column, in the shown
+    /// order, and whether it should now be ticked.
+    pub(super) check: Option<(usize, bool)>,
     /// A press held still on the row past the longest click, under a coarse
     /// pointer: when it began and where.
     pub(super) held: Option<(f64, Pos2)>,
@@ -428,9 +428,16 @@ impl DataTable<'_> {
                 .is_some_and(|painted| painted.elided);
                 span.max = (span.max - width - STATE_GAP).max(span.min);
             }
-            let (twist, check) = self.lead_in(ui, index, cell, cell_rect, clip, &mut span);
+            let (twist, check) = self.lead_in(
+                ui,
+                (index, column_index),
+                (cell, column.align),
+                cell_rect,
+                clip,
+                &mut span,
+            );
             answered.twist = answered.twist.or(twist);
-            answered.check = answered.check.or(check);
+            answered.check = answered.check.or(check.map(|on| (column_index, on)));
             // The cell after what stands before its words: where a click
             // opens it, and where its field goes.
             let after_lead = cell_rect.with_min_x(cell_rect.min.x + span.min - words_start);
@@ -647,11 +654,16 @@ impl DataTable<'_> {
     /// a check box and an icon, and move `span` past them. Returns, when the
     /// reader clicked the twist, whether the row should now be open, and,
     /// when they clicked the check box, whether it should now be ticked.
+    ///
+    /// Every cell's box is a target of its own, so a row with a box in
+    /// several columns reports which one was pressed. A box with no words
+    /// beside it is the whole cell's target, and stands on its column's
+    /// edge: the left of a column of words, the right of one of numbers.
     fn lead_in(
         &self,
         ui: &Ui,
-        index: usize,
-        cell: &Cell,
+        (index, column): (usize, usize),
+        (cell, align): (&Cell, Align),
         rect: Rect,
         clip: Rect,
         span: &mut egui::Rangef,
@@ -702,38 +714,57 @@ impl DataTable<'_> {
         }
         let mut checked = None;
         if let Some(on) = cell.check {
+            let alone = cell.text.is_empty() && cell.icon.is_none();
+            let left = if alone && align == Align::Right {
+                (span.max - LEAD_ICON_SIDE).max(span.min)
+            } else {
+                span.min
+            };
             // The box stands where a leading icon would, and the box and the
-            // air to the words are its target.
-            let target = Rect::from_x_y_ranges(
-                span.min..=span.min + LEAD_ICON_SIDE + LEAD_ICON_GAP,
-                rect.y_range(),
-            )
+            // air to the words are its target; a box alone takes its cell.
+            let target = if alone {
+                rect
+            } else {
+                Rect::from_x_y_ranges(
+                    span.min..=span.min + LEAD_ICON_SIDE + LEAD_ICON_GAP,
+                    rect.y_range(),
+                )
+            }
             .intersect(clip);
             let check = ui.interact(
                 target,
-                ui.id().with((self.id, "check", index)),
+                ui.id().with((self.id, "check", index, column)),
                 Sense::CLICK,
             );
+            let name = if alone {
+                self.columns
+                    .get(column)
+                    .map_or_else(String::new, |column| column.head.clone())
+            } else {
+                cell.text.clone()
+            };
             check.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    ui.is_enabled(),
-                    on,
-                    cell.text.clone(),
-                )
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, &name)
             });
             #[cfg(any(test, feature = "test-support"))]
-            crate::probe::probe(ui, &format!("table.check.{index}"), target);
+            crate::probe::probe(
+                ui,
+                &format!("table.check.{index}.{}", self.page_column(column)),
+                target,
+            );
             crate::widgets::paint_check_box(
                 &ui.painter().with_clip_rect(clip),
                 Rect::from_center_size(
-                    pos2(span.min + LEAD_ICON_SIDE * 0.5, rect.center().y),
+                    pos2(left + LEAD_ICON_SIDE * 0.5, rect.center().y),
                     egui::Vec2::splat(LEAD_ICON_SIDE),
                 ),
                 crate::widgets::CheckState::from(on),
                 true,
                 check.hovered(),
             );
+            if theme::focus_is_visible(ui.ctx(), &check) {
+                theme::paint_focus_ring(ui, &check, target);
+            }
             if check.clicked() {
                 checked = Some(!on);
             }
