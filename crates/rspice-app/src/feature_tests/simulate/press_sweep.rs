@@ -542,7 +542,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Excitations", 2),
     ("Variables", 2),
     ("Outputs", 0),
-    ("RunSet", 29),
+    ("RunSet", 24),
     ("Models", 0),
     ("ConnectRules", 2),
     ("Solver", 34),
@@ -649,7 +649,13 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// A run-set axis over temperature or process sections names nothing, so
 /// its card no longer draws the field that named a variable or a source
 /// (342).
-const PRESSED_FLOOR: usize = 342;
+///
+/// The run set stopped asking for a cost model and for a refusal it already
+/// makes: its Execution budgets card went with its Maximum tasks, cost per
+/// task and storage per task fields, and so did the Invalid-value policy
+/// select and the toolbar's Validate and preview, since the run set is
+/// checked as it is edited (337).
+const PRESSED_FLOOR: usize = 337;
 
 /// Controls that are wired to nothing.
 ///

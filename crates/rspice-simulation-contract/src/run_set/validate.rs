@@ -1,13 +1,10 @@
 //! Fail-closed validation of a run set, and the forecast it resolves to.
 //!
-//! Validation answers one question: may this space be previewed and dispatched
-//! exactly as declared? Every refusal carries a stable identity so the page can
+//! Validation answers one question: may this space run exactly as declared? Every refusal carries a stable identity so the page can
 //! point at the control that caused it, and so a refusal keeps its meaning when
 //! its wording changes.
 
-use super::{
-    InvalidValuePolicy, RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets,
-};
+use super::{RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets};
 use crate::analysis_kind::AnalysisKind;
 
 /// One refusal, identified by a stable code.
@@ -87,7 +84,7 @@ pub fn validate_for_plan(
     if enabled_analysis_kinds.is_empty() {
         validation.push_global_error(
             "RUNSET-PLAN-EMPTY",
-            "Enable at least one analysis instance before previewing the Run Set.",
+            "Enable at least one analysis for the run set to run.",
         );
     }
     let has_axes = state.enabled_dimensions().next().is_some();
@@ -130,8 +127,8 @@ pub fn validate(state: &RunSetState, enabled_analysis_count: usize) -> RunSetVal
 /// use [`validate`]. Temperature and Corner declarations additionally create
 /// their point solves and one family-assembly task when the global space is
 /// reference-only. The Simulation Studio computes that exact count from the
-/// enabled drafts and supplies it here so budgets and receipts describe the
-/// queue preflight will actually authorize. An axis naming a variable or a
+/// enabled drafts and supplies it here so the forecast describes the queue
+/// the run will make. An axis naming a variable or a
 /// source `targets` does not hold is refused on that axis.
 #[must_use]
 pub fn validate_with_task_count(
@@ -241,20 +238,11 @@ pub fn validate_with_task_count(
                     format!("{detail} is not a finite SPICE quantity.")
                 }
             };
-            match dimension.invalid_value_policy {
-                InvalidValuePolicy::BlockEntireRunSet => errors.push(RunSetError::about(
-                    "RUNSET-VALUE-SOURCE",
-                    &dimension.id,
-                    format!("{message} The dimension blocks the entire run set."),
-                )),
-                InvalidValuePolicy::PreserveAndBlockAffectedPoints => {
-                    errors.push(RunSetError::about(
-                        "RUNSET-VALUE-SOURCE",
-                        &dimension.id,
-                        format!("{message} Its points are blocked and no task matrix is created."),
-                    ));
-                }
-            }
+            errors.push(RunSetError::about(
+                "RUNSET-VALUE-SOURCE",
+                &dimension.id,
+                format!("{message} Correct it for the run set to run."),
+            ));
         }
     }
 
@@ -366,25 +354,10 @@ pub fn validate_with_task_count(
         errors.push(RunSetError::global(
             "RUNSET-ENGINE-TASK-LIMIT",
             format!(
-                "{task_count} tasks exceed the engine batch limit of {engine_task_limit}. Narrow the run space or disable analyses before previewing."
+                "{task_count} tasks exceed the engine batch limit of {engine_task_limit}. Narrow the run space or disable analyses."
             ),
         ));
     }
-
-    if task_count > state.budgets.maximum_tasks {
-        errors.push(RunSetError::global(
-            "RUNSET-TASK-BUDGET",
-            format!(
-                "{task_count} tasks exceed the declared {} task budget.",
-                state.budgets.maximum_tasks
-            ),
-        ));
-    }
-
-    // A forecast, never a limit: what a task stores is a model until the store
-    // has written it, and the store holds the run to its plan's storage budget
-    // as it writes, stopping it, with what it wrote kept, where it reaches it.
-    let storage_bytes = (task_count as u64).saturating_mul(state.budgets.bytes_per_point);
 
     if state
         .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
@@ -422,8 +395,6 @@ pub fn validate_with_task_count(
             point_count,
             enabled_analysis_count: analyses,
             task_count,
-            cost_ms: super::modelled_cost_ms(task_count, state.budgets.cost_per_point_ms),
-            storage_bytes,
         },
     }
 }

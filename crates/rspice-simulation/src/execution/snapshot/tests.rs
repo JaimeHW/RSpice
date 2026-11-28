@@ -303,7 +303,7 @@ fn parts() -> SnapshotParts {
 fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
     use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
-    let mut state = rspice_simulation_contract::run_set::RunSetState::default();
+    let mut state = rspice_simulation_contract::run_set::RunSetState::pvt_fixture();
     for dimension in &mut state.dimensions {
         match dimension.kind() {
             RunSetDimensionKind::Parameter
@@ -332,7 +332,7 @@ fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
 fn global_supply_temperature_run_set(supply: &str, temperature: &str) -> PreparedRunSet {
     use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
-    let mut state = rspice_simulation_contract::run_set::RunSetState::reference_only();
+    let mut state = rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     for dimension in &mut state.dimensions {
         match dimension.kind() {
             RunSetDimensionKind::Supply => {
@@ -360,7 +360,7 @@ fn global_supply_temperature_run_set(supply: &str, temperature: &str) -> Prepare
 }
 
 fn reference_only_run_set() -> PreparedRunSet {
-    let state = rspice_simulation_contract::run_set::RunSetState::reference_only();
+    let state = rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     PreparedRunSet::new(
         state,
         crate::sweeps::CornerRunConfig::default(),
@@ -371,7 +371,7 @@ fn reference_only_run_set() -> PreparedRunSet {
 fn global_parameter_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
     use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
-    let mut state = rspice_simulation_contract::run_set::RunSetState::reference_only();
+    let mut state = rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     let dimension = state
         .dimensions
         .iter_mut()
@@ -394,7 +394,7 @@ fn global_parameter_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
 fn global_source_run_set(name: &str, values: &[&str]) -> PreparedRunSet {
     use rspice_simulation_contract::run_set::{RunSetDimension, RunSetDimensionKind};
 
-    let mut state = rspice_simulation_contract::run_set::RunSetState::reference_only();
+    let mut state = rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     let mut dimension =
         RunSetDimension::new("dimension-source-test", RunSetDimensionKind::Source, values);
     dimension.target = rspice_simulation_contract::run_set::AxisTarget::Source {

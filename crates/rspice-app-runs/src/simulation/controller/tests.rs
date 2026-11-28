@@ -967,7 +967,7 @@ fn failed_prerequisite_skips_dependent_prepared_task_with_exact_provenance() {
 
     let mut state = super::prepared_run::fixtures::runnable_state();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
     for id in plan
         .instances()

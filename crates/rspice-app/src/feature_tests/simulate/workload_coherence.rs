@@ -1,24 +1,16 @@
 //! Every surface that promises a queue promises the same queue.
 //!
-//! Five surfaces state how much work the plan is: the Run Set forecast tile,
-//! the resolved point table's status line, the preview receipt, the preflight
-//! Execution cell, and the task-rate table. Before this lane they stated it in
-//! two currencies — four counted tasks and one of those also priced them —
-//! and the pricing was an inline multiplication rather than a shared one.
-//!
-//! Two things can go wrong and only one of them is obvious. The obvious one is
-//! a duration that disagrees with its own task count. The other is a task-rate
-//! table whose rows do not add up to the number the budget is checked against:
-//! a table that shows its working is the more convincing of two disagreeing
-//! numbers, and it would be the wrong one. These tests pin both against the
-//! single owner, and pin that the per-analysis rows honour participation
-//! rather than pricing every analysis at the full matrix.
+//! The Run Set forecast, the resolved point table's status line, the analysis
+//! rows and the preflight Execution cell each state how much work the plan is.
+//! Per-analysis rows that did not add up to the plan's count would be the more
+//! convincing of two disagreeing numbers, and the wrong one. These tests pin
+//! them to the single owner, and pin that the per-analysis rows honour
+//! participation rather than counting every analysis at the full matrix.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::participation::PlanParticipation;
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
-use rspice_simulation_contract::run_set;
 
 use super::page_runset_parity::{
     app_with, drive_pss_from_the_fixture_supply, enable_only_the_temperature_axis, instance_of,
@@ -26,9 +18,7 @@ use super::page_runset_parity::{
 use rspice_app_simulate::workbench::surfaces::simulate::page_runset::{
     exact_plan_task_count, plan_run_set_validation, point_table_note,
 };
-use rspice_app_simulate::workbench::surfaces::simulate::workload::{
-    PlanWorkload, composition_refusals, modelled_duration,
-};
+use rspice_app_simulate::workbench::surfaces::simulate::workload::PlanWorkload;
 
 #[test]
 fn the_task_rate_rows_add_up_to_the_number_the_budget_is_checked_against() {
@@ -89,7 +79,7 @@ fn a_row_prices_the_rate_times_the_participation() {
 }
 
 #[test]
-fn narrowing_one_analysis_shrinks_its_row_and_the_plan_duration() {
+fn narrowing_one_analysis_shrinks_its_row_and_the_plan_queue() {
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
     drive_pss_from_the_fixture_supply(&mut app.state);
     let points = enable_only_the_temperature_axis(&mut app.state);
@@ -105,7 +95,6 @@ fn narrowing_one_analysis_shrinks_its_row_and_the_plan_duration() {
     let before_tasks = before
         .total_tasks()
         .expect("the fixture is within capacity");
-    let before_ms = run_set::modelled_cost_ms(before_tasks, before.cost_per_task_ms);
 
     // Narrow the operating point to the reference condition alone. This is the
     // whole reason participation exists, and a task-rate table that priced
@@ -137,11 +126,6 @@ fn narrowing_one_analysis_shrinks_its_row_and_the_plan_duration() {
         after_tasks,
         before_tasks - (points - 1),
         "narrowing to one point drops exactly the points it stopped visiting"
-    );
-    let after_ms = run_set::modelled_cost_ms(after_tasks, after.cost_per_task_ms);
-    assert!(
-        after_ms < before_ms,
-        "a shorter queue is a shorter run: {after_ms} ms must be under {before_ms} ms"
     );
     assert_eq!(
         exact_plan_task_count(&app.state.model)
@@ -194,10 +178,8 @@ fn a_refused_composition_is_not_priced_at_all() {
     // over one run is refused by `validate_for_plan` and refused again by the
     // prepared snapshot before it mints a task.
     //
-    // So there is no queue. The card must say so rather than multiply a rate by
-    // the matrix: that number would be arithmetically consistent with every
-    // other number on the page and describe a run that cannot start, which is
-    // the most expensive way to be wrong.
+    // So there is no queue, and the run set says so rather than letting a
+    // rate times the matrix describe a run that cannot start.
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Temperature]);
     enable_only_the_temperature_axis(&mut app.state);
 
@@ -218,15 +200,10 @@ fn a_refused_composition_is_not_priced_at_all() {
             .is_err(),
         "the expansion refuses a plan with two point authorities"
     );
-
-    assert!(
-        composition_refusals(&validation).next().is_some(),
-        "the task-rate card reads that refusal and states it instead of a total"
-    );
 }
 
 #[test]
-fn every_surface_prices_the_same_queue_in_the_same_currency() {
+fn every_surface_counts_the_same_queue() {
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
     drive_pss_from_the_fixture_supply(&mut app.state);
     enable_only_the_temperature_axis(&mut app.state);
@@ -236,33 +213,11 @@ fn every_surface_prices_the_same_queue_in_the_same_currency() {
         .total_tasks()
         .expect("the fixture is within capacity");
     let validation = plan_run_set_validation(&app.state.model);
-    let forecast = validation.forecast;
-
-    // The preview receipt reads `forecast.cost_ms`; the toolbar's forecast
-    // line calls `modelled_duration`; the task-rate card's rows sum to a
-    // third. All three have to be one sentence about one queue.
-    let receipt = run_set::format_duration_ms(forecast.cost_ms);
-    let priced = modelled_duration(&app.state.model, forecast.task_count);
-    let card = workload.total_duration().expect("the fixture prices");
-
-    assert_eq!(forecast.task_count, tasks, "one queue");
+    assert_eq!(validation.forecast.task_count, tasks, "one queue");
     assert_eq!(
-        receipt, priced,
-        "the receipt and the toolbar's forecast line agree"
-    );
-    assert_eq!(receipt, card, "the receipt and the task-rate rows agree");
-
-    // And the rows themselves add up in milliseconds, not just in tasks — a
-    // per-row duration rounded independently could sum to a different total
-    // than the total the tile shows.
-    let summed_ms: u64 = workload
-        .rows
-        .iter()
-        .map(|row| run_set::modelled_cost_ms(row.tasks(), workload.cost_per_task_ms))
-        .sum();
-    assert_eq!(
-        summed_ms, forecast.cost_ms,
-        "the per-row durations are the total duration, split"
+        workload.rows.iter().map(|row| row.tasks()).sum::<usize>(),
+        tasks,
+        "the per-analysis rows are the plan's queue, split"
     );
 }
 
@@ -339,10 +294,9 @@ fn an_invalid_workload_refuses_rather_than_pricing_the_plan_short() {
 /// count that understates the queue, but one that invents work the queue never
 /// contains.
 ///
-/// The extra effort is real and is simply not expressed in this currency. The
-/// duration model prices every task at one flat per-task budget, so a 10-point
-/// AC and a 10,000-point AC cost the same here too; a retracing sweep is not a
-/// special case of that limitation.
+/// The extra effort is real and is simply not expressed in this count: a
+/// 10-point AC and a 10,000-point AC are one task each too, and a retracing
+/// sweep is not a special case of that.
 #[test]
 fn a_retracing_dc_sweep_is_still_one_task_per_point() {
     let mut app = app_with(&[AnalysisKind::DcSweep]);

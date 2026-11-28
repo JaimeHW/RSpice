@@ -6,11 +6,8 @@
 //! keeps the invalid input visible: nothing is silently corrected, and no task
 //! matrix is created.
 
-use super::validate::{RunSetError, RunSetValidation};
-use super::{
-    InvalidValuePolicy, RunSetComposition, RunSetCompositionMode, RunSetDimension,
-    RunSetDimensionKind, RunSetState, RunSetTargets,
-};
+use super::validate::RunSetError;
+use super::{RunSetComposition, RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets};
 
 /// A command against a run set.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,11 +22,6 @@ pub enum RunSetAction {
     /// Bind a dimension to what `text` names: a variable, a source, or the
     /// supply sources, as the dimension's kind takes.
     SetTarget { id: String, text: String },
-    /// Change what an unparseable value does.
-    SetInvalidValuePolicy {
-        id: String,
-        policy: InvalidValuePolicy,
-    },
     /// Enable or disable a dimension.
     SetEnabled { id: String, enabled: bool },
     /// Remove a dimension.
@@ -42,10 +34,6 @@ pub enum RunSetAction {
     ExcludePoint { key: String },
     /// Restore one excluded point.
     IncludePoint { key: String },
-    /// Replace the execution budgets.
-    SetBudgets(super::RunSetBudgets),
-    /// Validate and freeze the forecast. Creates no numerical result.
-    Preview,
 }
 
 impl RunSetAction {
@@ -57,15 +45,12 @@ impl RunSetAction {
             Self::Rename { .. } => "rename-dimension",
             Self::SetValues { .. } => "set-dimension-values",
             Self::SetTarget { .. } => "set-dimension-target",
-            Self::SetInvalidValuePolicy { .. } => "set-invalid-value-policy",
             Self::SetEnabled { .. } => "set-dimension-enabled",
             Self::RemoveDimension { .. } => "remove-dimension",
             Self::MoveDimension { .. } => "move-dimension",
             Self::SetComposition(_) => "set-composition",
             Self::ExcludePoint { .. } => "exclude-point",
             Self::IncludePoint { .. } => "include-point",
-            Self::SetBudgets(_) => "set-budgets",
-            Self::Preview => "preview",
         }
     }
 
@@ -76,21 +61,12 @@ impl RunSetAction {
             Self::Rename { id, .. }
             | Self::SetValues { id, .. }
             | Self::SetTarget { id, .. }
-            | Self::SetInvalidValuePolicy { id, .. }
             | Self::SetEnabled { id, .. }
             | Self::RemoveDimension { id }
             | Self::MoveDimension { id, .. } => id.clone(),
             Self::ExcludePoint { key } | Self::IncludePoint { key } => key.clone(),
             Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
-            Self::SetBudgets(_) => "budgets".to_owned(),
-            Self::Preview => "run-set".to_owned(),
         }
-    }
-
-    /// Whether the command changes the declared space, and so must move the
-    /// revision and invalidate any frozen preview.
-    fn is_mutation(&self) -> bool {
-        !matches!(self, Self::Preview)
     }
 }
 
@@ -100,8 +76,6 @@ use super::{RunSetReceipt, RunSetReceiptStatus};
 #[derive(Debug, Clone)]
 pub struct RunSetTransaction {
     pub receipt: RunSetReceipt,
-    /// Present for `Preview`, which is the only command that evaluates.
-    pub validation: Option<RunSetValidation>,
     /// Why the command was refused, in the words the user needs to fix it.
     pub refusal: Option<RunSetError>,
 }
@@ -113,45 +87,20 @@ impl RunSetTransaction {
     }
 }
 
-/// Apply `action` to `state`.
+/// Apply `action` to `state`, where an axis may name any variable or source.
 ///
 /// A mutation is applied to a clone and adopted only if it succeeds, so a
 /// refused command cannot leave a half-applied edit behind.
-pub fn dispatch(
-    state: &mut RunSetState,
-    action: RunSetAction,
-    enabled_analysis_count: usize,
-) -> RunSetTransaction {
-    dispatch_with_validation(state, action, &RunSetTargets::unchecked(), |next| {
-        super::validate(next, enabled_analysis_count)
-    })
+pub fn dispatch(state: &mut RunSetState, action: RunSetAction) -> RunSetTransaction {
+    dispatch_for_plan(state, action, &RunSetTargets::unchecked())
 }
 
-/// Apply an action against the exact enabled analysis kinds in the plan, and
-/// the variables and sources an axis may name.
+/// Apply `action` to `state`, where an axis may name only the variables and
+/// sources in `targets`.
 pub fn dispatch_for_plan(
     state: &mut RunSetState,
     action: RunSetAction,
-    enabled_analysis_kinds: &[crate::analysis_kind::AnalysisKind],
-    exact_task_count: Option<usize>,
-    workload_error: Option<String>,
     targets: &RunSetTargets,
-) -> RunSetTransaction {
-    dispatch_with_validation(state, action, targets, |next| {
-        let mut validation =
-            super::validate_for_plan(next, enabled_analysis_kinds, exact_task_count, targets);
-        if let Some(error) = workload_error {
-            validation.push_global_error("RUNSET-PLAN-WORKLOAD", error);
-        }
-        validation
-    })
-}
-
-fn dispatch_with_validation(
-    state: &mut RunSetState,
-    action: RunSetAction,
-    targets: &RunSetTargets,
-    validate_preview: impl FnOnce(&RunSetState) -> RunSetValidation,
 ) -> RunSetTransaction {
     let before_revision = state.revision;
     let mut next = state.clone();
@@ -216,12 +165,6 @@ fn dispatch_with_validation(
                 }
             });
         }
-        RunSetAction::SetInvalidValuePolicy { id, policy } => {
-            refusal = with_dimension(&mut next, id, |dimension| {
-                dimension.invalid_value_policy = *policy;
-                None
-            });
-        }
         RunSetAction::SetEnabled { id, enabled } => {
             refusal = with_dimension(&mut next, id, |dimension| {
                 dimension.enabled = *enabled;
@@ -268,38 +211,11 @@ fn dispatch_with_validation(
                 refusal = Some(exclusion_unknown(key, "is not excluded"));
             }
         }
-        RunSetAction::SetBudgets(budgets) => {
-            if budgets.maximum_tasks == 0 {
-                refusal = Some(missing(
-                    "RUNSET-TASK-BUDGET",
-                    "A task budget of zero would refuse every run set.",
-                ));
-            } else {
-                next.budgets = *budgets;
-            }
-        }
-        RunSetAction::Preview => {}
     }
 
-    let validation = matches!(action, RunSetAction::Preview).then(|| validate_preview(&next));
-
-    let mut error_ids: Vec<&'static str> = refusal.iter().map(|error| error.id).collect();
-    if let Some(validation) = &validation {
-        error_ids.extend(validation.errors.iter().map(|error| error.id));
-    }
-    let blocked = !error_ids.is_empty();
-
+    let error_ids: Vec<&'static str> = refusal.iter().map(|error| error.id).collect();
     if refusal.is_none() {
-        if let Some(validation) = &validation {
-            if validation.is_ready() {
-                next.preview = Some(validation.forecast);
-            } else {
-                next.preview = None;
-            }
-        } else if action.is_mutation() {
-            next.revision += 1;
-            next.preview = None;
-        }
+        next.revision += 1;
     }
 
     let receipt = RunSetReceipt {
@@ -312,12 +228,12 @@ fn dispatch_with_validation(
         } else {
             before_revision
         },
-        status: if blocked {
+        status: if refusal.is_some() {
             RunSetReceiptStatus::Blocked
         } else {
             RunSetReceiptStatus::Completed
         },
-        error_ids: error_ids.clone(),
+        error_ids,
         digest: String::new(),
     };
     let receipt = RunSetReceipt {
@@ -330,11 +246,7 @@ fn dispatch_with_validation(
     }
     state.receipts.push(receipt.clone());
 
-    RunSetTransaction {
-        receipt,
-        validation,
-        refusal,
-    }
+    RunSetTransaction { receipt, refusal }
 }
 
 fn with_dimension(

@@ -1,10 +1,9 @@
 //! The typed run-set state: dimensions, their values, and how they compose.
 //!
 //! A run set is the plan's declaration of *what space is executed*. It is one
-//! ordered list of enabled dimensions, a composition rule that turns them into
-//! points, and the budgets a preview is checked against. Every value carries a
-//! stable identity and the revision it came from, so a point in a manifest can
-//! be traced back to the exact declaration that produced it.
+//! ordered list of enabled dimensions and a composition rule that turns them
+//! into points. Every value carries a stable identity, so a point a run
+//! records can be traced back to the declaration that produced it.
 //!
 //! The persisted vocabulary matches the Simulation Studio contract. Validation
 //! additionally proves that every enabled kind has a concrete binding for the
@@ -13,15 +12,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ReferencePoint, RunSetBudgets, RunSetComposition, RunSetDimension, RunSetDimensionKind,
-    RunSetForecast, RunSetReceipt,
+    ReferencePoint, RunSetComposition, RunSetDimension, RunSetDimensionKind, RunSetReceipt,
 };
 
 /// The complete run-set working state.
 ///
-/// `revision` moves on every accepted mutation and is what a receipt reports;
-/// `preview` is only ever set by an explicit validate-and-preview, so a stale
-/// forecast can never be mistaken for a current one.
+/// `revision` moves on every accepted mutation and is what a receipt reports.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSetState {
     /// Monotonic working revision.
@@ -32,11 +28,6 @@ pub struct RunSetState {
     pub dimensions: Vec<RunSetDimension>,
     /// How they compose.
     pub composition: RunSetComposition,
-    /// Execution limits.
-    pub budgets: RunSetBudgets,
-    /// The forecast frozen by the last successful preview.
-    #[serde(default)]
-    pub preview: Option<RunSetForecast>,
     /// Transaction receipts, oldest first. Session evidence: a receipt records
     /// what a user did in this sitting, not a property of the saved plan.
     #[serde(skip)]
@@ -45,22 +36,35 @@ pub struct RunSetState {
 
 /// The declared space, as a step of the setup's history holds it. Receipts
 /// are evidence of what happened and are deliberately outside it: undoing an
-/// edit does not unmake the record that the edit was made, and a preview is
-/// made afresh for whatever space is restored.
+/// edit does not unmake the record that the edit was made.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunSetSnapshot {
     pub revision: u32,
     pub sequence: u32,
     pub dimensions: Vec<RunSetDimension>,
     pub composition: RunSetComposition,
-    pub budgets: RunSetBudgets,
 }
 
 impl Default for RunSetState {
-    /// The commercial PVT space: the three speed corners across a ±10 % supply
-    /// and the mil-spec temperature range. This is the same default the corner
-    /// analysis has always started from, stated as declared axes.
+    /// A new plan's run set: no axes, so it runs the plan's reference point.
     fn default() -> Self {
+        Self {
+            revision: 1,
+            sequence: 1,
+            dimensions: Vec::new(),
+            composition: RunSetComposition::default(),
+            receipts: Vec::new(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RunSetState {
+    /// The space many tests sweep: the SS, TT and FF process sections, a 0.9,
+    /// 1.0 and 1.1 V supply and -40, 25 and 125 °C, switched on, and a
+    /// load-capacitance axis over CLOAD, switched off.
+    #[must_use]
+    pub fn pvt_fixture() -> Self {
         Self {
             revision: 1,
             sequence: 5,
@@ -95,26 +99,22 @@ impl Default for RunSetState {
                 },
             ],
             composition: RunSetComposition::default(),
-            budgets: RunSetBudgets::default(),
-            preview: None,
             receipts: Vec::new(),
         }
     }
-}
 
-impl RunSetState {
-    /// A fresh plan's runnable reference point. The conventional PVT values
-    /// remain authored as ready-to-enable templates, but no process, supply,
-    /// or temperature sweep is activated implicitly.
+    /// [`Self::pvt_fixture`] with every axis switched off.
     #[must_use]
-    pub fn reference_only() -> Self {
-        let mut state = Self::default();
+    pub fn pvt_fixture_off() -> Self {
+        let mut state = Self::pvt_fixture();
         for dimension in &mut state.dimensions {
             dimension.enabled = false;
         }
         state
     }
+}
 
+impl RunSetState {
     /// Dimensions that contribute to the space.
     pub fn enabled_dimensions(&self) -> impl Iterator<Item = &RunSetDimension> {
         self.dimensions.iter().filter(|dimension| dimension.enabled)
@@ -206,20 +206,16 @@ impl RunSetState {
             sequence: self.sequence,
             dimensions: self.dimensions.clone(),
             composition: self.composition.clone(),
-            budgets: self.budgets,
         }
     }
 
     /// Make the editable state `snapshot` again as a new revision: the
-    /// receipt log is untouched, the revision moves on past both, so a
-    /// revision never names two different spaces, and the space is previewed
-    /// afresh, as after any edit.
+    /// receipt log is untouched, and the revision moves on past both, so a
+    /// revision never names two different spaces.
     pub fn restore_snapshot(&mut self, snapshot: RunSetSnapshot) {
         self.revision = self.revision.max(snapshot.revision).saturating_add(1);
         self.sequence = snapshot.sequence;
         self.dimensions = snapshot.dimensions;
         self.composition = snapshot.composition;
-        self.budgets = snapshot.budgets;
-        self.preview = None;
     }
 }

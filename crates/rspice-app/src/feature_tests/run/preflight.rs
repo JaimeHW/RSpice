@@ -448,6 +448,8 @@ fn a_run_outside_a_corner_s_qualified_range_advises_rather_than_blocks() {
 #[test]
 fn an_enabled_corner_analysis_demands_the_plans_non_typical_sections() {
     let mut state = AppState::default();
+    state.model.sim_setup.run_set =
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         match dimension.kind() {
             rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection => {

@@ -11,7 +11,7 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
     assert!(parsed.subcircuits.is_empty());
     let mut state = super::super::RunTestHost::default();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     state.model.sim_setup.reference_pvt.temperature_celsius = 27.0;
     for (index, element) in parsed.elements.iter().enumerate() {
         let (kind, value, params) = match &element.kind {

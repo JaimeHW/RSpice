@@ -1664,7 +1664,7 @@ fn an_enabled_corner_analysis_without_a_technology_blocks_preparation() {
     let mut state = technology_free_runnable_state();
     // The sections are declared by the plan, which is the only place a run
     // space is declared now. The corner instance reads them.
-    state.model.sim_setup.run_set = rspice_simulation_contract::run_set::RunSetState::default();
+    state.model.sim_setup.run_set = rspice_simulation_contract::run_set::RunSetState::pvt_fixture();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         if dimension.kind() == rspice_simulation_contract::run_set::RunSetDimensionKind::Supply {
             dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {

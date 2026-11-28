@@ -8,6 +8,14 @@ use rspice_simulation::preparation::{TechnologyDemand, TechnologyDemandReason};
 use rspice_simulation_contract::corner_draft::CornerDialogState;
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
+/// A new session's state, with the PVT axes declared and switched off.
+fn state() -> AppState {
+    let mut state = AppState::default();
+    state.model.sim_setup.run_set =
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
+    state
+}
+
 fn insert_corner(state: &mut AppState, corner: CornerDialogState) -> AnalysisInstanceId {
     let plan = state
         .model
@@ -27,9 +35,8 @@ fn insert_corner(state: &mut AppState, corner: CornerDialogState) -> AnalysisIns
 
 /// Turn the plan's process axis on, declaring SS/TT/FF.
 ///
-/// A fresh plan declares every axis but enables none, and the sections a
-/// corner analysis demands come from the plan's axis rather than from the
-/// instance — so a test about section demand has to declare one.
+/// The sections a corner analysis demands come from the plan's axis rather
+/// than from the instance, so a test about section demand has to declare one.
 fn enable_global_process_axis(state: &mut AppState) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         if dimension.kind() == RunSetDimensionKind::ProcessSection {
@@ -68,7 +75,7 @@ fn bind_supply_source(run_set: &mut rspice_simulation_contract::run_set::RunSetS
 
 #[test]
 fn a_nominal_global_run_set_demands_no_technology() {
-    let mut state = AppState::default();
+    let mut state = state();
     disable_global_process_axis(&mut state);
     let demand = state.technology_demand();
     assert!(demand.is_empty(), "{:?}", demand.reasons());
@@ -84,7 +91,7 @@ fn a_nominal_global_run_set_demands_no_technology() {
 
 #[test]
 fn the_default_global_pvt_run_set_demands_its_non_typical_sections() {
-    let mut state = AppState::default();
+    let mut state = state();
     bind_supply_source(&mut state.model.sim_setup.run_set);
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         dimension.enabled = true;
@@ -104,7 +111,7 @@ fn the_default_global_pvt_run_set_demands_its_non_typical_sections() {
 
 #[test]
 fn a_non_typical_reference_process_demands_its_section() {
-    let mut state = AppState::default();
+    let mut state = state();
     disable_global_process_axis(&mut state);
     state
         .model
@@ -139,7 +146,7 @@ fn a_non_typical_reference_process_demands_its_section() {
 /// the same technology twice for the same fact.
 #[test]
 fn an_enabled_corner_analysis_demands_the_plans_non_typical_sections_once() {
-    let mut state = AppState::default();
+    let mut state = state();
     enable_global_process_axis(&mut state);
     bind_supply_source(&mut state.model.sim_setup.run_set);
     insert_corner(&mut state, CornerDialogState::default());
@@ -165,7 +172,7 @@ fn an_enabled_corner_analysis_demands_the_plans_non_typical_sections_once() {
 
 #[test]
 fn a_corner_without_a_process_axis_demands_nothing_at_a_typical_reference() {
-    let mut state = AppState::default();
+    let mut state = state();
     disable_global_process_axis(&mut state);
     insert_corner(&mut state, CornerDialogState::default());
     let demand = state.technology_demand();
@@ -181,7 +188,7 @@ fn a_corner_without_a_process_axis_demands_nothing_at_a_typical_reference() {
 
 #[test]
 fn a_corner_without_a_process_axis_does_not_restate_the_reference_section() {
-    let mut state = AppState::default();
+    let mut state = state();
     disable_global_process_axis(&mut state);
     state
         .model

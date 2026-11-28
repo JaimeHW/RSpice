@@ -505,7 +505,7 @@ fn compared_domains(base: &PlanCatalogRecord, target: &PlanCatalogRecord) -> Vec
             difference: variables,
         },
         ComparedDomain {
-            domain: "Run set and budgets",
+            domain: "Run set",
             key: "axis values · declared limits",
             verdict: run_set_verdict,
             compatibility: run_set_compatibility,
@@ -679,6 +679,9 @@ mod tests {
         let active = setup
             .create_plan("Corner characterization")
             .expect("a fresh root plan is created");
+        // A new plan declares no axes; this one declares the fixture's, so the
+        // two start identical.
+        setup.run_set = harness.model.sim_setup.run_set.clone();
         harness
             .model
             .workspace
@@ -766,7 +769,6 @@ mod tests {
         setup.run_set.dimensions[temperature].enabled =
             !setup.run_set.dimensions[temperature].enabled;
         let changed_axis = setup.run_set.dimensions[temperature].name.clone();
-        setup.run_set.budgets.maximum_tasks = 4_096;
         harness.model.sim_setup = setup;
 
         harness
@@ -847,15 +849,13 @@ mod tests {
         assert!(variables.difference.changed.is_empty());
         assert_eq!(variables.verdict, "expressions differ");
 
-        // One axis added and one budget re-declared. Both are entries of this
-        // domain because both are declared policy of the run space.
-        let run_set = domain(&domains, "Run set and budgets");
+        // One axis added and one re-declared.
+        let run_set = domain(&domains, "Run set");
         assert_eq!(run_set.difference.added, vec![ADDED_AXIS]);
         assert_eq!(
             run_set.difference.changed,
-            vec![changed_axis, "maximum tasks".to_owned()],
-            "an axis re-declared and a limit re-declared are both entries of \
-             this domain"
+            vec![changed_axis],
+            "an axis re-declared is an entry of this domain"
         );
         assert!(run_set.difference.removed.is_empty());
         let (from, to) = (
@@ -965,7 +965,7 @@ mod tests {
                 .point_count()
                 .expect("the fixture's run set validates");
             assert_eq!(
-                domain(&domains, "Run set and budgets").verdict,
+                domain(&domains, "Run set").verdict,
                 format!("same {points} point{}", plural_suffix(points))
             );
         }
@@ -1008,8 +1008,7 @@ mod tests {
         }
         // The run set's verdict is the one that is not symmetric, and must not
         // be: it states which way the point count moved.
-        let points =
-            |domains: &[ComparedDomain]| domain(domains, "Run set and budgets").verdict.clone();
+        let points = |domains: &[ComparedDomain]| domain(domains, "Run set").verdict.clone();
         assert_ne!(points(&forward), points(&reverse));
         let to = target.point_count().expect("validates");
         assert_eq!(
@@ -1079,7 +1078,7 @@ mod tests {
         harness.model.sim_setup = setup;
         let records = plan_catalog_records(&harness.model);
         let domains = compared_domains(record_of(&records, retained), record_of(&records, active));
-        let run_set = domain(&domains, "Run set and budgets");
+        let run_set = domain(&domains, "Run set");
 
         assert_eq!(run_set.verdict, RUN_SET_DOES_NOT_VALIDATE);
         assert_eq!(run_set.compatibility, Compatibility::Unavailable);

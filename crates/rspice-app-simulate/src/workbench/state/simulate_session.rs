@@ -1,6 +1,6 @@
 //! What the Simulate and Verify workspaces keep for the session and for
-//! themselves alone: the verification review's working state, the run-set
-//! budgets being typed and the Jobs manager's view.
+//! themselves alone: the verification review's working state and the Jobs
+//! manager's view.
 //!
 //! None of it is evidence or project configuration. Of what is here, the
 //! session keeps only the regression baseline and how Corners is arranged;
@@ -59,18 +59,6 @@ impl DraftEdit {
             Self::Analysis { instance, .. } | Self::AnalysisOption { instance, .. } => *instance,
         }
     }
-}
-
-/// Authored text of the run-set execution budgets while they are being edited.
-///
-/// A budget is committed on release, not on keystroke: a partially typed
-/// "4 Mi" would otherwise parse to four bytes and refuse the whole space for
-/// as long as the field had focus.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RunSetBudgetDrafts {
-    pub maximum_tasks: String,
-    pub cost_per_point_ms: String,
-    pub bytes_per_point: String,
 }
 
 pub const fn default_analysis_index() -> usize {

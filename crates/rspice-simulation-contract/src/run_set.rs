@@ -1,4 +1,4 @@
-//! Persisted run-set dimensions, authored values, budgets, and composition.
+//! Persisted run-set dimensions, authored values, and composition.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ mod transaction;
 mod validate;
 mod values;
 
-pub use budgeting::{format_bytes, format_duration_ms, modelled_cost_ms, parse_bytes};
+pub use budgeting::{format_bytes, parse_bytes};
 pub use model::{RunSetSnapshot, RunSetState};
 pub use participation::{nominal_point_key, participating_point_keys};
 pub use points::{RunSetPoint, compose, point_key_label, resolve, retained};
@@ -179,25 +179,6 @@ impl RunSetCompositionMode {
     }
 }
 
-/// What happens to the rest of the run when one value does not parse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum InvalidValuePolicy {
-    /// Retain the invalid value with its identity and block only the points it
-    /// participates in.
-    #[default]
-    PreserveAndBlockAffectedPoints,
-    /// Refuse the whole run set until the value is corrected.
-    BlockEntireRunSet,
-}
-
-impl InvalidValuePolicy {
-    pub const ALL: [Self; 2] = [
-        Self::PreserveAndBlockAffectedPoints,
-        Self::BlockEntireRunSet,
-    ];
-}
-
 /// One point of one axis.
 ///
 /// `lexical` names the point as its axis writes it: a listed value exactly as
@@ -243,8 +224,6 @@ pub struct RunSetDimension {
     written: WrittenValues,
     /// The points `written` expands to, in order.
     values: Vec<RunSetValue>,
-    /// What an unparseable value does to the run.
-    pub invalid_value_policy: InvalidValuePolicy,
     /// Whether this dimension contributes to the space.
     pub enabled: bool,
 }
@@ -257,7 +236,6 @@ struct StoredDimension {
     name: String,
     target: AxisTarget,
     values: WrittenValues,
-    invalid_value_policy: InvalidValuePolicy,
     enabled: bool,
 }
 
@@ -269,7 +247,6 @@ impl From<StoredDimension> for RunSetDimension {
             target: stored.target,
             written: stored.values,
             values: Vec::new(),
-            invalid_value_policy: stored.invalid_value_policy,
             enabled: stored.enabled,
         };
         dimension.expand();
@@ -284,7 +261,6 @@ impl From<RunSetDimension> for StoredDimension {
             name: dimension.name,
             target: dimension.target,
             values: dimension.written,
-            invalid_value_policy: dimension.invalid_value_policy,
             enabled: dimension.enabled,
         }
     }
@@ -303,7 +279,6 @@ impl RunSetDimension {
                 values: values.iter().map(|value| value.trim().to_owned()).collect(),
             },
             values: Vec::new(),
-            invalid_value_policy: InvalidValuePolicy::default(),
             enabled: true,
         };
         dimension.expand();
@@ -388,27 +363,6 @@ impl RunSetDimension {
 #[must_use]
 pub fn value_id(dimension_id: &str, index: usize) -> String {
     format!("{dimension_id}-value-{:03}", index + 1)
-}
-
-/// Limits a preview is checked against before anything is dispatched.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct RunSetBudgets {
-    /// Maximum tasks the composed space may expand to.
-    pub maximum_tasks: usize,
-    /// Modelled solve cost of one task, in milliseconds.
-    pub cost_per_point_ms: u64,
-    /// Modelled stored bytes of one task.
-    pub bytes_per_point: u64,
-}
-
-impl Default for RunSetBudgets {
-    fn default() -> Self {
-        Self {
-            maximum_tasks: 1_000_000,
-            cost_per_point_ms: 250,
-            bytes_per_point: 4 * 1024 * 1024,
-        }
-    }
 }
 
 /// The composition rule and the points switched off.

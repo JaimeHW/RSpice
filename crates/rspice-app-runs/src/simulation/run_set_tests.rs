@@ -14,7 +14,7 @@ fn reference() -> ReferencePoint {
 }
 
 fn bound_default() -> RunSetState {
-    let mut state = RunSetState::default();
+    let mut state = RunSetState::pvt_fixture();
     state
         .dimensions
         .iter_mut()
@@ -40,7 +40,6 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
             id,
             text: text.to_owned(),
         },
-        1,
     );
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 }
@@ -59,7 +58,6 @@ fn exclude(state: &mut RunSetState, key: &str) {
         RunSetAction::ExcludePoint {
             key: key.to_owned(),
         },
-        1,
     );
     assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
 }

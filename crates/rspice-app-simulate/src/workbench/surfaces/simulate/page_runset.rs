@@ -20,15 +20,13 @@ use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
-use crate::workbench::state::RunSetBudgetDrafts;
 use rspice_simulation_contract::run_set::{
-    self, InvalidValuePolicy, RunSetAction, RunSetBudgets, RunSetCompositionMode, RunSetDimension,
-    RunSetState, RunSetValidation,
+    self, RunSetAction, RunSetCompositionMode, RunSetDimension, RunSetState, RunSetValidation,
 };
 
 use super::page_kit::{
-    CARD_PAD_X, Tone, card, card_body, card_head_row, card_note, card_row, field_pair, field_row,
-    ledger_head, note_line, pressable_note_line, rule_row,
+    CARD_PAD_X, Tone, card, card_body, card_head_row, card_note, card_row, field_pair, ledger_head,
+    note_line, pressable_note_line, rule_row,
 };
 
 pub mod toolbar;
@@ -75,9 +73,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         issue_summary(ui, cx, &frame.validation);
     }
     run_space(ui, cx, &frame);
-    super::workload::task_rate_card(ui, cx.model, &frame.validation, frame.workload.as_ref());
     card_row(ui, cx, selected_dimension, composition);
-    budgets(ui, cx, &frame);
     point_table(ui, cx, &frame);
 }
 
@@ -100,8 +96,7 @@ struct ComposedPoint {
 ///
 /// The route expanded the declared space six times a frame and validated it
 /// seven: the toolbar's status line, the run-space card's worst point, the
-/// task-rate card, the budgets card, the receipts card and the point table each
-/// asked for themselves. An expansion costs the size of the space rather than
+/// cards below it and the point table each asked for themselves. An expansion costs the size of the space rather than
 /// the size of the declaration, so a plan over a few hundred points paid for
 /// the whole matrix six times over on every frame it was drawn — and nothing
 /// the page painted was different for it, which is why the cost probe counts
@@ -170,12 +165,12 @@ impl RunSetFrame {
 /// not show. Advisories appear here rather than nowhere, because a report the
 /// page never draws is a report nobody receives.
 fn issue_summary(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &RunSetValidation) {
-    // The title says whether the preview is blocked; a status beside it said
+    // The title says whether the run set is blocked; a status beside it said
     // the same thing again, and a count beside it counted the rows underneath.
     let title = if validation.errors.is_empty() {
         "Run-set advisories"
     } else {
-        "Run-set preview blocked"
+        "Run set blocked"
     };
     let mut focus = None;
     card(ui, title, None, |ui| {
@@ -191,12 +186,11 @@ fn issue_summary(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &Run
                     None => error.message.clone(),
                 };
                 // A refusal is a control only when it names a dimension to send
-                // the operator to. Composition and budget refusals name none, so
+                // the operator to. Composition refusals name none, so
                 // they are read as statements rather than sensing a click that
                 // would resolve to nothing.
                 let Some(dimension_id) = error.dimension_id.clone() else {
-                    note_line(ui, &text, Tone::Error)
-                        .on_hover_text("Composition or budget refusal");
+                    note_line(ui, &text, Tone::Error).on_hover_text("Composition refusal");
                     continue;
                 };
                 let response = pressable_note_line(ui, &text, Tone::Error)
@@ -247,7 +241,6 @@ fn run_space(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame)
     let tone = match validation.status {
         run_set::RunSetStatus::Ready => Tone::Neutral,
         run_set::RunSetStatus::Invalid => Tone::Error,
-        run_set::RunSetStatus::NotEvaluated => Tone::Neutral,
     };
     let mut action = None;
     let mut selection = None;
@@ -882,35 +875,7 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     });
                     cx.state.run_set_values_draft = None;
                 }
-
-                let policies = InvalidValuePolicy::ALL
-                    .map(|policy| policy_label(policy).to_owned())
-                    .to_vec();
-                let current = policy_label(dimension.invalid_value_policy).to_owned();
-                let mut picked = None;
-                field_pair(
-                    ui,
-                    ("Invalid-value policy", &mut |ui: &mut Ui, width: f32| {
-                        picked = select(
-                            ui,
-                            "simulation.runset.invalid-policy",
-                            "Invalid-value policy",
-                            &current,
-                            &policies,
-                            width,
-                        );
-                    }),
-                    None,
-                );
-                if let Some(index) = picked {
-                    *action.borrow_mut() = Some(RunSetAction::SetInvalidValuePolicy {
-                        id: id.clone(),
-                        policy: InvalidValuePolicy::ALL[index.min(1)],
-                    });
-                }
             });
-            // No note under the policy: the chosen option already reads
-            // "Preserve · block affected points".
         },
     );
 
@@ -928,13 +893,6 @@ fn selected_dimension(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         {
             cx.state.run_set_values_draft = Some(written);
         }
-    }
-}
-
-fn policy_label(policy: InvalidValuePolicy) -> &'static str {
-    match policy {
-        InvalidValuePolicy::PreserveAndBlockAffectedPoints => "Preserve · block affected points",
-        InvalidValuePolicy::BlockEntireRunSet => "Preserve · block the entire run set",
     }
 }
 
@@ -1007,124 +965,6 @@ fn composition(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(action) = action {
         commit(cx, action);
     }
-}
-
-// ----------------------------------------------------------------- budgets
-
-fn budgets(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
-    let current = cx.model.sim_setup.run_set.budgets;
-    let validation = &frame.validation;
-    let exceeded = validation
-        .errors
-        .iter()
-        .any(|error| error.id.ends_with("BUDGET"));
-    if cx.state.run_set_budget_drafts.is_none() {
-        cx.state.run_set_budget_drafts = Some(drafts_from(&current));
-    }
-    let mut action: Option<RunSetAction> = None;
-
-    card(
-        ui,
-        "Execution budgets",
-        exceeded.then_some(("exceeded", Tone::Error)),
-        |ui| {
-            card_body(ui, |ui| {
-                let mut drafts = cx
-                    .state
-                    .run_set_budget_drafts
-                    .clone()
-                    .unwrap_or_else(|| drafts_from(&current));
-                let released = std::cell::Cell::new(false);
-                // The one limit, then the two per-task models the forecast
-                // multiplies out. What a run may store is the plan's storage
-                // budget on the Save page, which the store holds it to as it
-                // writes; this page only forecasts it.
-                field_row(
-                    ui,
-                    [
-                        ("Maximum tasks", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Maximum tasks",
-                                        &mut drafts.maximum_tasks,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                        ("Cost / task · ms", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Cost \u{b7} ms per task",
-                                        &mut drafts.cost_per_point_ms,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                        ("Storage / task", &mut |ui: &mut Ui, width: f32| {
-                            released.set(
-                                released.get()
-                                    | mono_input(
-                                        ui,
-                                        "Storage per task",
-                                        &mut drafts.bytes_per_point,
-                                        width,
-                                    )
-                                    .lost_focus(),
-                            );
-                        }),
-                    ],
-                );
-                cx.state.run_set_budget_drafts = Some(drafts.clone());
-                if released.get() {
-                    match budgets_from(&drafts) {
-                        Ok(budgets) if budgets != current => {
-                            action = Some(RunSetAction::SetBudgets(budgets));
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            record_plan_refusal(cx, error);
-                            cx.state.run_set_budget_drafts = Some(drafts_from(&current));
-                        }
-                    }
-                }
-            });
-        },
-    );
-    if let Some(action) = action {
-        commit(cx, action);
-        cx.state.run_set_budget_drafts = None;
-    }
-}
-
-fn drafts_from(budgets: &RunSetBudgets) -> RunSetBudgetDrafts {
-    RunSetBudgetDrafts {
-        maximum_tasks: budgets.maximum_tasks.to_string(),
-        cost_per_point_ms: budgets.cost_per_point_ms.to_string(),
-        bytes_per_point: run_set::format_bytes(budgets.bytes_per_point),
-    }
-}
-
-fn budgets_from(drafts: &RunSetBudgetDrafts) -> Result<RunSetBudgets, String> {
-    Ok(RunSetBudgets {
-        maximum_tasks: drafts
-            .maximum_tasks
-            .trim()
-            .replace([',', '_'], "")
-            .parse()
-            .map_err(|_| format!("'{}' is not a task count", drafts.maximum_tasks))?,
-        cost_per_point_ms: drafts
-            .cost_per_point_ms
-            .trim()
-            .parse()
-            .map_err(|_| format!("'{}' is not a duration in ms", drafts.cost_per_point_ms))?,
-        bytes_per_point: run_set::parse_bytes(&drafts.bytes_per_point)?,
-    })
 }
 
 // ---------------------------------------------------------- resolved points
@@ -1693,31 +1533,16 @@ pub fn point_table_note(composed: usize, drawn: usize, refused: usize) -> Option
 /// so a refusal restores it exactly: the space and the selections that address
 /// it move together or not at all.
 pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
-    let previewing = matches!(action, RunSetAction::Preview);
     // The space and the analysis scopes it re-scopes are one step of Undo.
-    let step = (!previewing).then(|| {
-        cx.model
-            .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES))
-    });
+    let step = cx
+        .model
+        .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES));
     let before = cx.model.sim_setup.run_set.clone();
-    let kinds = enabled_analysis_kinds(cx.model);
-    let (exact_task_count, workload_error) = match exact_plan_task_count(cx.model) {
-        Ok(count) => (count, None),
-        Err(error) => (None, Some(error)),
-    };
     let targets = run_set_targets(cx.model);
-    let transaction = run_set::dispatch_for_plan(
-        &mut cx.model.sim_setup.run_set,
-        action,
-        &kinds,
-        exact_task_count,
-        workload_error,
-        &targets,
-    );
+    let transaction = run_set::dispatch_for_plan(&mut cx.model.sim_setup.run_set, action, &targets);
 
     if !transaction.was_adopted() {
-        // A refused command says why in the words that fix it; a preview
-        // that found the space blocked has only its receipt to state.
+        // A refused command says why in the words that fix it.
         let reason = transaction.refusal.as_ref().map_or_else(
             || transaction.receipt.status_line(),
             |refusal| refusal.message.clone(),
@@ -1725,31 +1550,6 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
         record_plan_refusal(cx, reason);
         return;
     }
-    if previewing {
-        // A preview evaluates the declaration; it does not change it, so the
-        // plan revision must not move and preflight stays valid. What it
-        // produces is planning evidence: the exact space a dispatch would run.
-        let forecast = transaction
-            .validation
-            .as_ref()
-            .map(|validation| validation.forecast);
-        let line = match forecast {
-            Some(forecast) => format!(
-                "Run-set preview · {} point{} · {} task{} · {} · {} · receipt {}",
-                forecast.point_count,
-                if forecast.point_count == 1 { "" } else { "s" },
-                forecast.task_count,
-                if forecast.task_count == 1 { "" } else { "s" },
-                run_set::format_duration_ms(forecast.cost_ms),
-                run_set::format_bytes(forecast.storage_bytes),
-                transaction.receipt.digest,
-            ),
-            None => transaction.receipt.status_line(),
-        };
-        cx.model.record_plan_receipt(line);
-        return;
-    }
-
     // Judged against the edited space, then applied — the decision reads the
     // whole plan before any instance changes, so a refusal on the fourth
     // analysis cannot leave the first three already pruned.
@@ -1776,10 +1576,8 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
             transaction.receipt.action
         )) {
         Ok(receipt) => {
-            if let Some(step) = step {
-                cx.model
-                    .record_setup_change(SimulationPage::RunSet.label(), step);
-            }
+            cx.model
+                .record_setup_change(SimulationPage::RunSet.label(), step);
             invalidate_preflight(cx);
             let mut line = receipt.status_line();
             if !pruned.is_empty() {
@@ -1834,10 +1632,8 @@ fn enabled_analysis_kinds(model: &Model) -> Vec<AnalysisKind> {
 /// The exact queue cardinality of the plan over its declared space.
 ///
 /// A projection of [`super::workload::PlanWorkload`], which is where the
-/// per-analysis arithmetic lives. The scalar and the task-rate table are the
-/// same sum read at two altitudes rather than two derivations of one queue: a
-/// table whose rows did not add up to the number the budget is checked against
-/// would be the more convincing of the two and the wrong one.
+/// per-analysis arithmetic lives. The scalar and the per-analysis rows are the
+/// same sum read at two altitudes rather than two derivations of one queue.
 pub fn exact_plan_task_count(model: &Model) -> Result<Option<usize>, String> {
     super::workload::PlanWorkload::resolve(model)?
         .total_tasks()
@@ -1846,7 +1642,7 @@ pub fn exact_plan_task_count(model: &Model) -> Result<Option<usize>, String> {
 
 /// The most tasks any one point of the declared space actually costs.
 ///
-/// The worst point, not the plan: an operator budgets against the point that
+/// The worst point, not the plan: an operator plans for the point that
 /// costs most, and stating a bound no point reaches is a bound they cannot act
 /// on. Summing every enabled instance's rate answered a different question —
 /// what a point would cost if every analysis ran at it — so a plan whose

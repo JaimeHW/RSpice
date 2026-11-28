@@ -18,7 +18,7 @@ use rspice_simulation_contract::pss_draft::{PssConfig, PssDialogState};
 pub(super) fn network(hb: bool, start_from_operating_point: bool) -> RunTestHost {
     let mut state = RunTestHost::default();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     for (index, (kind, name, value, params, nodes)) in [
         (
             ComponentType::RfPort,

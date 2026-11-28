@@ -257,7 +257,6 @@ fn an_inherited_temperature_axis_round_trips_as_the_axis_the_plan_declared() {
             // page authors it, not through a spelling of this test's own.
             text: "-55\n27\n150".to_owned(),
         },
-        1,
     );
     assert!(
         transaction.was_adopted(),

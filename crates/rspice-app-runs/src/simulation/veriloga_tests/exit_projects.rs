@@ -629,7 +629,7 @@ impl Drawing {
     /// instead of its operating point when `uic` is set.
     fn transient_from(&mut self, step: &str, stop: &str, uic: bool) {
         self.state.model.sim_setup.run_set =
-            rspice_simulation_contract::run_set::RunSetState::reference_only();
+            rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
         let plan = self
             .state
             .model

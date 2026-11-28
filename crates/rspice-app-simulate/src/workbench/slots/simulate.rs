@@ -76,8 +76,6 @@ pub struct SimulateState {
     /// Runtime-only: half-typed values must never be restored as a declared
     /// run space.
     pub run_set_values_draft: Option<(String, String)>,
-    /// In-progress edit of the execution budgets, as authored text.
-    pub run_set_budget_drafts: Option<crate::workbench::state::RunSetBudgetDrafts>,
     /// In-progress edit of the selected design variable's expression.
     /// Runtime-only: a partially typed expression must never be restored as
     /// authoritative plan data.
@@ -127,7 +125,6 @@ impl Default for SimulateState {
             selected_capture_group: None,
             selected_run_set_dimension: None,
             run_set_values_draft: None,
-            run_set_budget_drafts: None,
             design_variable_expression_draft: None,
             design_variable_bounds_draft: None,
             saved_output_name_draft: None,

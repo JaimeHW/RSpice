@@ -14,8 +14,8 @@ use rspice_app_state::state::SimulationPage;
 ///
 /// Each of these is a fact the page is the owner of: the axes it declares, the
 /// forecast they resolve to, and the rule that combines them. The forecast is
-/// the toolbar's own line — points, tasks, duration and storage, beside the
-/// working revision they belong to — and a page that drew the strip without it
+/// the toolbar's own line — points and tasks, beside the working revision
+/// they belong to — and a page that drew the strip without it
 /// would be showing a space with no stated cost.
 #[test]
 fn the_run_space_page_states_every_axis_and_what_they_resolve_to() {
@@ -36,9 +36,7 @@ fn the_run_space_page_states_every_axis_and_what_they_resolve_to() {
         "Supply voltage",
         "Temperature",
         "cartesian composition",
-        "Task rate",
         "Resolved point table",
-        "Execution budgets",
         "Composition",
     ] {
         assert!(
@@ -100,7 +98,7 @@ fn an_unresolvable_run_space_shows_its_refusal_and_keeps_the_invalid_value() {
         "the invalid value must stay visible:\n{rendered}"
     );
     assert!(
-        rendered.contains("Run-set preview blocked"),
+        rendered.contains("Run set blocked"),
         "the page must say that nothing was dispatched:\n{rendered}"
     );
 }
@@ -153,7 +151,6 @@ fn disabling_an_axis_moves_the_forecast_and_the_point_table_together() {
         dispatch(
             &mut app.state.model.sim_setup.run_set,
             RunSetAction::SetEnabled { id, enabled: false },
-            1,
         );
     });
 
@@ -164,5 +161,44 @@ fn disabling_an_axis_moves_the_forecast_and_the_point_table_together() {
     assert!(
         rendered.contains("9 points"),
         "the point table must report the same nine:\n{rendered}"
+    );
+}
+
+/// The page states what the axes resolve to and nothing it made up: no
+/// execution budgets, no per-task rate card, no "Validate and preview" step,
+/// no invalid-value policy, and no modelled duration or storage beside the
+/// points and tasks.
+#[test]
+fn the_run_set_page_states_no_budgets_preview_policy_or_modelled_cost() {
+    let rendered = render_with(SimulationPage::RunSet, 1200.0, |app| {
+        for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
+            dimension.enabled = matches!(
+                dimension.kind(),
+                RunSetDimensionKind::ProcessSection
+                    | RunSetDimensionKind::Supply
+                    | RunSetDimensionKind::Temperature
+            );
+        }
+    });
+    for gone in [
+        "Execution budgets",
+        "Task rate",
+        "Validate and preview",
+        "Invalid-value policy",
+        "preview",
+        "MiB",
+    ] {
+        assert!(
+            !rendered.contains(gone),
+            "the page still states {gone:?}:\n{rendered}"
+        );
+    }
+    let line = rendered
+        .lines()
+        .find(|line| line.starts_with("working revision"))
+        .expect("the toolbar states the working revision");
+    assert!(
+        !line.ends_with(" s") && !line.contains(" s \u{b7}"),
+        "the forecast states no modelled duration: {line:?}"
     );
 }

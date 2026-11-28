@@ -21,8 +21,7 @@ use crate::state::{SimulationPlanPayload, SpecEntry};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::{ReferencePvtPoint, SimulationPlanLineage};
 use rspice_simulation_contract::run_set::{
-    ReferencePoint, RunSetForecast, RunSetState, format_bytes, format_duration_ms,
-    validate_with_task_count,
+    ReferencePoint, RunSetForecast, RunSetState, validate_with_task_count,
 };
 
 /// One named declaration a plan owns, and the declaration itself.
@@ -141,24 +140,6 @@ impl PlanCatalogRecord {
         } else {
             "available"
         }
-    }
-}
-
-/// The forecast's cost and storage, formatted for display.
-///
-/// They live on the record rather than at the call site so that a second
-/// surface showing a cost cannot invent its own notion of how long a plan
-/// takes: both delegate to the run set's own formatters, and both return `None`
-/// for a declaration that does not validate rather than a formatted zero.
-impl PlanCatalogRecord {
-    pub fn estimated_duration(&self) -> Option<String> {
-        self.forecast
-            .map(|forecast| format_duration_ms(forecast.cost_ms))
-    }
-
-    pub fn estimated_storage(&self) -> Option<String> {
-        self.forecast
-            .map(|forecast| format_bytes(forecast.storage_bytes))
     }
 }
 
@@ -455,7 +436,7 @@ fn specification_bound(entry: &SpecEntry) -> String {
 /// axes multiply out rather than what is declared, and its effect is the point
 /// count the comparison reads off each plan's own prediction.
 fn run_set_roster(run_set: &RunSetState) -> Vec<PlanEntry> {
-    let mut roster = run_set
+    run_set
         .dimensions
         .iter()
         .map(|dimension| PlanEntry {
@@ -475,12 +456,7 @@ fn run_set_roster(run_set: &RunSetState) -> Vec<PlanEntry> {
                     .join(", ")
             ),
         })
-        .collect::<Vec<_>>();
-    roster.push(PlanEntry {
-        name: "maximum tasks".to_owned(),
-        detail: run_set.budgets.maximum_tasks.to_string(),
-    });
-    roster
+        .collect()
 }
 
 #[cfg(test)]
@@ -488,7 +464,6 @@ mod tests {
     use super::*;
     use crate::product::ProcessCorner;
     use crate::workbench::simulate::test_host::SimulateTestHost;
-    use rspice_simulation_contract::run_set::RunSetCompositionMode;
 
     /// A second plan retained inactive, so the projection has both kinds of
     /// catalog entry to report on. Returns the active and inactive ids.
@@ -594,8 +569,6 @@ mod tests {
             forecast.enabled_analysis_count, record.enabled,
             "the forecast was validated against this plan's enabled count"
         );
-        assert!(record.estimated_duration().is_some());
-        assert!(record.estimated_storage().is_some());
     }
 
     #[test]
@@ -789,8 +762,6 @@ mod tests {
         );
         assert_eq!(record.point_count(), None);
         assert_eq!(record.task_count(), None);
-        assert_eq!(record.estimated_duration(), None);
-        assert_eq!(record.estimated_storage(), None);
     }
 
     #[test]
@@ -834,14 +805,6 @@ mod tests {
 
         assert_eq!(record.task_count(), Some(forecast.task_count));
         assert_eq!(record.point_count(), Some(forecast.point_count));
-        assert_eq!(
-            record.estimated_duration(),
-            Some(format_duration_ms(forecast.cost_ms))
-        );
-        assert_eq!(
-            record.estimated_storage(),
-            Some(format_bytes(forecast.storage_bytes))
-        );
     }
 
     /// A tombstone is the plan's own record of a removal, and each kind of

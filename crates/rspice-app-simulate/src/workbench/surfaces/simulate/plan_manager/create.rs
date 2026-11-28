@@ -363,7 +363,7 @@ fn created_plan_statement(ui: &mut Ui, new_plan: &NewSimulationPlanDraft) {
 /// across whatever is ticked: a run's authenticated receipt names the plan it was
 /// dispatched from and nothing here rewrites one, `migrate_inactive_plan_data`
 /// seeds a default payload rather than copying, and `create_plan` installs
-/// `RunSetState::reference_only`.
+/// `RunSetState::default`.
 fn created_plan_cells(new_plan: &NewSimulationPlanDraft) -> [(&'static str, String); 4] {
     let copied = [
         (new_plan.inherit_model_closure, "model closure"),

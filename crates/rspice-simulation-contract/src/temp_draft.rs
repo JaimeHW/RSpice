@@ -355,12 +355,12 @@ mod tests {
 
     /// A plan declaring the conventional qualification axis.
     fn plan() -> RunSetState {
-        RunSetState::reference_only()
+        RunSetState::pvt_fixture_off()
     }
 
     /// A plan that declares no temperatures at all.
     fn plan_without_a_temperature_axis() -> RunSetState {
-        let mut state = RunSetState::reference_only();
+        let mut state = RunSetState::pvt_fixture_off();
         state
             .dimensions
             .retain(|dimension| dimension.kind() != RunSetDimensionKind::Temperature);

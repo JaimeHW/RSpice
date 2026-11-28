@@ -142,7 +142,7 @@ impl SimulationSetup {
     pub fn new() -> Self {
         let mut setup = Self::default();
         setup.document.analysis_plan = Some(crate::plan_model::SimulationPlan::new());
-        setup.document.run_set = crate::run_set::RunSetState::reference_only();
+        setup.document.run_set = crate::run_set::RunSetState::default();
         setup
             .set_reference_pvt(rspice_vocabulary::product::ProcessCorner::TT, 27.0)
             .expect("the built-in reference PVT point is valid");

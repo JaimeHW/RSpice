@@ -480,7 +480,6 @@ fn a_swept_variable_reads_values_written_with_their_units() {
             id: "fixture-spare".to_owned(),
             text: "1kohm, 2.2 kohm".to_owned(),
         },
-        1,
     );
     assert!(written.was_adopted(), "{:?}", written.receipt);
 
@@ -533,7 +532,7 @@ fn a_switched_off_point_is_not_run_in_either_mode() {
     state.model.sim_setup.run_set.dimensions = vec![axis];
     let run_set = &mut state.model.sim_setup.run_set;
     let key = compose(run_set).expect("the space composes")[1].point_key();
-    let switched = dispatch(run_set, RunSetAction::ExcludePoint { key }, 1);
+    let switched = dispatch(run_set, RunSetAction::ExcludePoint { key });
     assert!(switched.was_adopted(), "{:?}", switched.receipt);
 
     for mode in [
@@ -542,7 +541,7 @@ fn a_switched_off_point_is_not_run_in_either_mode() {
     ] {
         let run_set = &mut state.model.sim_setup.run_set;
         let composition = run_set.composition.with_mode(mode);
-        let changed = dispatch(run_set, RunSetAction::SetComposition(composition), 1);
+        let changed = dispatch(run_set, RunSetAction::SetComposition(composition));
         assert!(changed.was_adopted(), "{:?}", changed.receipt);
         let mut spare = dispatched_decks(&mut state)
             .iter()

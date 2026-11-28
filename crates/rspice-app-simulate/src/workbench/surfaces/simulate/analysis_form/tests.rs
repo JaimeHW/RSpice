@@ -120,7 +120,7 @@ fn render_analysis_form_into(
 ) -> (f32, Vec<String>) {
     // The run-space forms read the plan; a height measurement supplies a
     // plan-shaped fixture rather than letting the form invent one.
-    let fixture_run_set = rspice_simulation_contract::run_set::RunSetState::default();
+    let fixture_run_set = rspice_simulation_contract::run_set::RunSetState::pvt_fixture();
     let run_space_fixture = RunSpaceContext {
         run_set: &fixture_run_set,
         reference: rspice_simulation_contract::run_set::ReferencePoint::default(),
@@ -697,7 +697,7 @@ fn xf_form_frames(
     inference: &Result<TfRunConfig, String>,
     press: Option<&str>,
 ) -> (Vec<String>, Vec<egui::accesskit::Node>) {
-    let fixture_run_set = rspice_simulation_contract::run_set::RunSetState::default();
+    let fixture_run_set = rspice_simulation_contract::run_set::RunSetState::pvt_fixture();
     let run_space_fixture = RunSpaceContext {
         run_set: &fixture_run_set,
         reference: rspice_simulation_contract::run_set::ReferencePoint::default(),

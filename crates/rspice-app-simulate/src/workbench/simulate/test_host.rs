@@ -22,11 +22,14 @@ pub(crate) struct SimulateTestHost {
 
 impl Default for SimulateTestHost {
     /// The model a new session starts with, over the empty PDK configuration
-    /// a test session reads.
+    /// a test session reads, with the PVT axes run-set tests edit declared and
+    /// switched off. (A new plan declares no axes.)
     fn default() -> Self {
-        Self {
-            model: Model::session_start(PdkConfig::default(), None, restore_model_library_manager),
-        }
+        let mut model =
+            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+        model.sim_setup.run_set =
+            rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
+        Self { model }
     }
 }
 

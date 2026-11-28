@@ -243,7 +243,7 @@ fn device(
 /// A run set of one transient to `stop`, sampled every 0.1 ns.
 fn transient(state: &mut RunTestHost, stop: &str) {
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     let plan = state
         .model
         .sim_setup

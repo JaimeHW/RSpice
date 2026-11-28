@@ -210,9 +210,7 @@ impl SetupSnapshot {
     /// About how many bytes this side of a step holds.
     fn bytes(&self) -> usize {
         let run_set = self.run_set.as_deref().map_or(0, |run_set| {
-            held_bytes(&run_set.dimensions)
-                + held_bytes(&run_set.composition)
-                + held_bytes(&run_set.budgets)
+            held_bytes(&run_set.dimensions) + held_bytes(&run_set.composition)
         });
         std::mem::size_of::<Self>()
             + self.options.as_deref().map_or(0, held_bytes)

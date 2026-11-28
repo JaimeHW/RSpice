@@ -9,21 +9,14 @@ pub struct RunSetForecast {
     pub point_count: usize,
     /// Enabled analysis instances, each contributing one task per point.
     pub enabled_analysis_count: usize,
-    /// `point_count × enabled_analysis_count`.
+    /// The tasks the points make across the enabled analyses.
     pub task_count: usize,
-    /// Modelled solve cost, in milliseconds.
-    pub cost_ms: u64,
-    /// Modelled stored bytes.
-    pub storage_bytes: u64,
 }
 
-/// Whether the run set may be previewed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+/// Whether the run set can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunSetStatus {
-    /// No validate-and-preview has run since the last edit.
-    #[default]
-    NotEvaluated,
     /// The declaration is executable exactly as written.
     Ready,
     /// At least one refusal stands.
@@ -34,7 +27,6 @@ impl RunSetStatus {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::NotEvaluated => "not evaluated",
             Self::Ready => "ready",
             Self::Invalid => "invalid",
         }

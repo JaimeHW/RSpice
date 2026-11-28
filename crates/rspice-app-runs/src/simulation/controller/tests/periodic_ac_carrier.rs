@@ -18,7 +18,7 @@ use rspice_simulation_contract::pss_draft::{PssConfig, PssDialogState};
 fn driven_rc_reading(kind: AnalysisKind) -> (RunTestHost, String) {
     let mut state = RunTestHost::default();
     state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::reference_only();
+        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
     for (index, (component_kind, name, value, nodes)) in [
         (
             ComponentType::VoltageSourceSin,

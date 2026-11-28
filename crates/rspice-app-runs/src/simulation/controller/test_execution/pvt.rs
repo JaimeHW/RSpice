@@ -5,8 +5,8 @@ use crate::simulation::plan::AnalysisDraft;
 use crate::state::{ComponentType, Point};
 use rspice_simulation_contract::corner_config::CornerConfig;
 use rspice_simulation_contract::run_set::{
-    AxisTarget, RunSetBudgets, RunSetComposition, RunSetCompositionMode, RunSetDimension,
-    RunSetDimensionKind, RunSetState,
+    AxisTarget, RunSetComposition, RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
+    RunSetState,
 };
 
 pub fn divider() -> RunTestHost {
@@ -49,7 +49,7 @@ pub fn divider() -> RunTestHost {
             state.model.schematic.add_net_label(end, node.into());
         }
     }
-    state.model.sim_setup.run_set = RunSetState::reference_only();
+    state.model.sim_setup.run_set = RunSetState::pvt_fixture_off();
     state.model.sim_setup.reference_pvt.temperature_celsius = 27.0;
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
     for id in plan
@@ -112,8 +112,6 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
             excluded_points: std::collections::BTreeSet::new(),
             ..RunSetComposition::default()
         },
-        budgets: RunSetBudgets::default(),
-        preview: None,
         receipts: Vec::new(),
     };
 

@@ -1,6 +1,6 @@
-//! Run-set budget authoring and workload presentation.
+//! Byte counts in the binary units the surfaces state them in.
 
-/// Storage sizes in the binary units the budgets are authored in.
+/// Storage sizes in binary units.
 #[must_use]
 pub fn format_bytes(bytes: u64) -> String {
     const TIB: u64 = 1024 * 1024 * 1024 * 1024;
@@ -62,59 +62,4 @@ pub fn parse_bytes(text: &str) -> Result<u64, String> {
         return Err(format!("{text:?} is not a storage size"));
     }
     Ok((magnitude * scale as f64).round() as u64)
-}
-
-/// The modelled wall-clock cost of a queue of `task_count` tasks.
-///
-/// The one owner of the tasks-to-duration arithmetic. Duration is not an
-/// independent estimate: it is the task count priced at the run set's own
-/// per-task budget, so a surface that states a duration is restating the queue
-/// it already promised. Everything that shows one — the Run Set forecast tile,
-/// the resolved point table, the preview receipt, the preflight Execution cell
-/// and the per-analysis task-rate table — multiplies here rather than locally,
-/// which is what makes a duration that disagrees with its own task count
-/// inexpressible.
-///
-/// Saturating rather than checked: a task count that overflows the budget has
-/// already been refused by [`super::RunSetBudgets::maximum_tasks`], and a `None`
-/// duration on a surface that did state a task count reads as "unknown" when
-/// the truth is "longer than anyone will wait".
-#[must_use]
-pub const fn modelled_cost_ms(task_count: usize, cost_per_task_ms: u64) -> u64 {
-    (task_count as u64).saturating_mul(cost_per_task_ms)
-}
-
-/// A duration in the form the forecast tile shows.
-///
-/// Past a minute it reads as a finished run's time does, so a forecast and
-/// its outcome compare. Under one it keeps two decimals: a modelled per-task
-/// budget has no millisecond to state.
-#[must_use]
-pub fn format_duration_ms(milliseconds: u64) -> String {
-    let seconds = milliseconds as f64 / 1000.0;
-    if (seconds * 100.0).round() < 6_000.0 {
-        format!("{seconds:.2} s")
-    } else {
-        rspice_vocabulary::quantity::format_elapsed(seconds)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::format_duration_ms;
-
-    #[test]
-    fn a_forecast_past_a_minute_counts_whole_minutes() {
-        for (milliseconds, expected) in [
-            (250, "0.25 s"),
-            (3_550, "3.55 s"),
-            (59_994, "59.99 s"),
-            (59_996, "1 min 0 s"),
-            // Rounding the minutes once read this as "2 m 30 s".
-            (90_000, "1 min 30 s"),
-            (3_725_000, "1 h 2 min 5 s"),
-        ] {
-            assert_eq!(format_duration_ms(milliseconds), expected, "{milliseconds}");
-        }
-    }
 }

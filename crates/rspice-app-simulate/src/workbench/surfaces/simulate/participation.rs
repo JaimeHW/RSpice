@@ -451,11 +451,7 @@ fn picker_refusal(
     over_limit: bool,
 ) -> Option<String> {
     if points.is_empty() {
-        return Some(
-            "This composition has no materialized point table yet. Validate and preview the run \
-             set before scoping an instance to part of it."
-                .to_owned(),
-        );
+        return Some("The run set has no points to scope an instance to.".to_owned());
     }
     if over_limit {
         return Some(format!(

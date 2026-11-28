@@ -11,7 +11,6 @@ use egui::vec2;
 use rspice_app_simulate::workbench::state::workflow_drafts::SimulationPlanManagerDraft;
 use rspice_app_simulate::workbench::state::workflow_drafts::SimulationPlanManagerMode;
 use rspice_app_simulate::workbench::state::workflow_drafts::SimulationPlanScope;
-use rspice_app_simulate::workbench::surfaces::simulate::plan_manager::NO_MODELLED_COST;
 use rspice_app_simulate::workbench::surfaces::simulate::plan_manager::PLAN_DIALOG_DESCRIPTION;
 use rspice_app_simulate::workbench::surfaces::simulate::plan_manager::PLAN_DIALOG_PRIMARY;
 use rspice_app_simulate::workbench::surfaces::simulate::plan_manager::PLAN_DIALOG_TITLE;
@@ -869,7 +868,6 @@ fn the_browse_aside_states_every_fact_the_catalog_owns_about_the_selected_plan()
             "Revision",
             "Reference PVT corner",
             "Declared run set",
-            "Modelled cost",
             "Retired analyses",
             "Regression baseline",
             "Source lineage",
@@ -914,19 +912,6 @@ fn the_browse_aside_states_every_fact_the_catalog_owns_about_the_selected_plan()
         run_set.contains(&points.to_string()) && run_set.contains(&tasks.to_string()),
         "the run-set row must state the forecast's own counts: {run_set}"
     );
-    // The cost is its own row, from the same forecast — the combined value did
-    // not fit the aside's value column.
-    let cost = aside_value(&rows, "Modelled cost");
-    for modelled in [
-        record.estimated_duration().expect("a validated forecast"),
-        record.estimated_storage().expect("a validated forecast"),
-    ] {
-        assert!(
-            cost.contains(&modelled),
-            "the cost row must state the forecast's own cost: {cost}"
-        );
-    }
-
     assert_eq!(
         aside_value(&rows, "Retired analyses"),
         "none",
@@ -987,24 +972,15 @@ fn an_undeclarable_run_set_says_so_instead_of_reporting_zeros() {
         record.point_count().is_none(),
         "the fixture's run set must not validate for this case to mean anything"
     );
-    // The declaration is the failure; the cost is merely absent with it. Two
-    // error-toned rows saying the same words would read as two problems.
     assert_eq!(
         aside_value(&rows, "Declared run set"),
         RUN_SET_DOES_NOT_VALIDATE
     );
-    assert_eq!(aside_value(&rows, "Modelled cost"), NO_MODELLED_COST);
-    assert_ne!(
-        NO_MODELLED_COST, RUN_SET_DOES_NOT_VALIDATE,
-        "the cost restates the declaration's failure instead of its own absence"
+    let value = aside_value(&rows, "Declared run set");
+    assert!(
+        !value.contains('0'),
+        "the run-set row reported a zero for an absent forecast: {value}"
     );
-    for label in ["Declared run set", "Modelled cost"] {
-        let value = aside_value(&rows, label);
-        assert!(
-            !value.contains('0'),
-            "'{label}' reported a zero for an absent forecast: {value}"
-        );
-    }
     // The plan is still identified and its records are still stated: an
     // invalid run space is not a reason to stop describing the plan.
     assert_eq!(aside_value(&rows, "Name"), plan_name_of(&app, plan_id));

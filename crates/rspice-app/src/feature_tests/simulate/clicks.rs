@@ -375,16 +375,12 @@ fn an_output_rows_plot_switch_decides_whether_the_plan_plots_it() {
 
 // ------------------------------------------------------------- run-set toolbar
 
-/// A run-set edit is a step of the setup's one Undo, and the toolbar's
-/// preview reaches the transaction.
+/// A run-set edit is a step of the setup's one Undo.
 ///
 /// The page has no history controls of its own: Edit > Undo on it takes back
-/// the edit, as on every Simulate page, and Redo makes it again. The preview
-/// is this page's route into `page_runset::commit` for a forecast, which is
-/// where its receipt is written; nothing else exercised that wrapper, so a
-/// button bound to the wrong variant would have passed every model test.
+/// the edit, as on every Simulate page, and Redo makes it again.
 #[test]
-fn a_run_set_edit_undoes_from_edit_undo_and_the_toolbar_previews() {
+fn a_run_set_edit_undoes_from_edit_undo() {
     use rspice_app_simulate::workbench::surfaces::simulate::page_runset::commit;
     use rspice_app_workbench::workbench::framework::command_registry::ids;
     use rspice_simulation_contract::run_set::{RunSetAction, RunSetDimensionKind};
@@ -435,16 +431,6 @@ fn a_run_set_edit_undoes_from_edit_undo_and_the_toolbar_previews() {
         declared(&studio.app),
         Some(vec![-55.0, 27.0, 150.0]),
         "and Redo puts it back"
-    );
-
-    assert!(
-        studio.app.state.model.sim_setup.run_set.preview.is_none(),
-        "nothing has been forecast yet"
-    );
-    studio.click(|label| label == "Validate and preview");
-    assert!(
-        studio.app.state.model.sim_setup.run_set.preview.is_some(),
-        "the preview action freezes a forecast"
     );
 }
 
