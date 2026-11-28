@@ -60,7 +60,7 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
         }
     };
     let mut words = width(cell.text.clone())
-        + mark(matches!(cell.ink, Ink::Problem(_)))
+        + mark(matches!(cell.ink, Ink::Problem(_) | Ink::Outcome(_)))
         + super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot);
     if cell.icon.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
@@ -204,6 +204,7 @@ impl DataTable<'_> {
                 .map(|(column, cell)| {
                     let mut words = match cell.ink {
                         Ink::Problem(problem) => problem.announce(&cell.text),
+                        Ink::Outcome(outcome) => outcome.announce(&cell.text),
                         _ => cell.text.clone(),
                     };
                     if let Some(suffix) = &cell.suffix {
@@ -421,7 +422,7 @@ impl DataTable<'_> {
                         font: font.clone(),
                         align: Align::Left,
                         color: t.color.text_dim,
-                        problem: *problem,
+                        problem: problem.map(super::Mark::Problem),
                         slot: 0.0,
                     },
                 )
@@ -497,7 +498,15 @@ impl DataTable<'_> {
                 Ink::Faint => (t.color.text_faint, None),
                 Ink::Toned(Tone::Caution) => (t.color.warn, None),
                 Ink::Toned(Tone::Error) => (t.color.err, None),
-                Ink::Problem(problem) => (t.color.text_dim, Some(problem)),
+                Ink::Problem(problem) => (t.color.text_dim, Some(super::Mark::Problem(problem))),
+                Ink::Outcome(outcome) => (
+                    match outcome {
+                        crate::widgets::Outcome::Passed => t.color.text,
+                        crate::widgets::Outcome::Failed => t.color.text_dim,
+                        crate::widgets::Outcome::NotRun => t.color.text_faint,
+                    },
+                    Some(super::Mark::Outcome(outcome)),
+                ),
             };
             let painted = paint_words(
                 ui,

@@ -354,6 +354,16 @@ enum Ink {
     Toned(Tone),
     /// A problem's mark in front of neutral words.
     Problem(Problem),
+    /// How the work the row names last ended, as a mark in front of its
+    /// words: a neutral tick, the failure's cross, or a faint dash.
+    Outcome(crate::widgets::Outcome),
+}
+
+/// The mark a cell's words stand behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Problem(Problem),
+    Outcome(crate::widgets::Outcome),
 }
 
 /// One cell's words and how they are set.
@@ -492,6 +502,15 @@ impl Cell {
     pub fn marked(mut self, problem: Problem) -> Self {
         self.ink = Ink::Problem(problem);
         self.says_hint = true;
+        self
+    }
+
+    /// The same words behind `outcome`'s mark: how the work the row names
+    /// last ended, "6.2 s" behind a neutral tick, "failed" behind the
+    /// failure's cross, "not run" behind a faint dash. A pass is never
+    /// green, and the words of work not run are faint.
+    pub fn outcome(mut self, outcome: crate::widgets::Outcome) -> Self {
+        self.ink = Ink::Outcome(outcome);
         self
     }
 
@@ -2229,7 +2248,7 @@ struct Words<'a> {
     font: egui::FontId,
     align: Align,
     color: egui::Color32,
-    problem: Option<Problem>,
+    problem: Option<Mark>,
     /// Room kept blank before the words' unit: a blank prefix slot.
     slot: f32,
 }
@@ -2347,15 +2366,15 @@ fn paint_words(
     let painter = ui
         .painter()
         .with_clip_rect(cell.intersect(clip).intersect(ui.clip_rect()));
-    if let Some(problem) = problem {
-        paint_problem_mark(
-            &painter,
-            Rect::from_center_size(
-                pos2(left - mark_room + MARK_SIDE * 0.5, cell.center().y),
-                egui::Vec2::splat(MARK_SIDE),
-            ),
-            problem,
+    if let Some(mark) = problem {
+        let rect = Rect::from_center_size(
+            pos2(left - mark_room + MARK_SIDE * 0.5, cell.center().y),
+            egui::Vec2::splat(MARK_SIDE),
         );
+        match mark {
+            Mark::Problem(problem) => paint_problem_mark(&painter, rect, problem),
+            Mark::Outcome(outcome) => crate::widgets::paint_outcome_mark(&painter, rect, outcome),
+        }
     }
     let landed = Rect::from_min_size(pos2(left, top), galley.size());
     painter.galley(landed.min, galley, color);

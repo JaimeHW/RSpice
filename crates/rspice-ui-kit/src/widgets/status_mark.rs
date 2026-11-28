@@ -78,6 +78,71 @@ impl Problem {
     }
 }
 
+/// How a piece of work last ended, as the mark a row sets before the words
+/// that say more: "6.2 s", "failed", "not run".
+///
+/// A pass is a neutral tick in the secondary text tone, never green: only a
+/// problem is coloured, so a column of passes reads quiet and a failure
+/// stands out of it. A failure is the failure's own cross in its colour.
+/// Work that has not run is a faint dash, and its words are faint too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    Failed,
+    NotRun,
+}
+
+impl Outcome {
+    /// What assistive technology says in front of the words, in place of
+    /// the mark it cannot see.
+    pub fn announcement(self) -> &'static str {
+        match self {
+            Self::Passed => "Passed",
+            Self::Failed => "Failed",
+            Self::NotRun => "Not run",
+        }
+    }
+
+    /// `text` as a screen reader is told it: the outcome, then the words.
+    pub fn announce(self, text: &str) -> String {
+        format!("{}: {text}", self.announcement())
+    }
+}
+
+/// Paint an outcome's mark, sized to the shorter side of `rect` at a
+/// problem mark's weight, so a column of outcomes and a column of problems
+/// set their marks alike.
+pub fn paint_outcome_mark(painter: &egui::Painter, rect: Rect, outcome: Outcome) {
+    let palette = Tokens::get(painter.ctx()).color;
+    let side = rect.width().min(rect.height()).max(1.0);
+    let center = rect.center();
+    let half = side * 0.42;
+    match outcome {
+        Outcome::Failed => {
+            paint_status_mark(painter, rect, StatusMark::Failure, palette.err);
+        }
+        Outcome::Passed => {
+            painter.add(Shape::line(
+                vec![
+                    Pos2::new(center.x - half, center.y),
+                    Pos2::new(center.x - half * 0.3, center.y + half * 0.7),
+                    Pos2::new(center.x + half, center.y - half * 0.75),
+                ],
+                Stroke::new((side * 0.11).max(1.0), palette.text_dim),
+            ));
+        }
+        Outcome::NotRun => {
+            painter.line_segment(
+                [
+                    Pos2::new(center.x - half * 0.8, center.y),
+                    Pos2::new(center.x + half * 0.8, center.y),
+                ],
+                Stroke::new((side * 0.11).max(1.0), palette.text_faint),
+            );
+        }
+    }
+}
+
 /// Side of a problem mark set in front of a line of text.
 ///
 /// Exported because a surface that paints its own marked line — a toolbar
