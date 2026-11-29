@@ -653,6 +653,22 @@ impl XspiceCheckpointSupport {
     }
 }
 
+/// Whether a code model can take part in the periodic steady-state analyses:
+/// shooting, harmonic balance and the small-signal and noise analyses on
+/// their orbits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XspicePeriodicSupport {
+    /// Every analog output and its partials are a function of the model's
+    /// present analog inputs alone. No state, integer state, event,
+    /// breakpoint, time, timestep or analysis type enters them, and an
+    /// evaluation queues no explicit matrix stamp. Harmonic balance samples
+    /// such a model at its collocation points, and shooting carries it across
+    /// a period with nothing to capture.
+    Memoryless,
+    /// The model keeps state a period map does not carry; the text says what.
+    Unsupported(&'static str),
+}
+
 /// A string parameter that names an input read by the XSPICE data-file loader.
 /// Defaults come from the model's [`ParamSpec`], after instance overrides.
 #[derive(Debug, Clone, Copy)]
@@ -819,6 +835,17 @@ pub trait CodeModel: Send + Sync {
         }
         XspiceCheckpointSupport::unsupported(
             "model has not declared checkpoint-safe stateless behavior",
+        )
+    }
+
+    /// Whether this model can take part in the periodic steady-state
+    /// analyses. A model declares [`XspicePeriodicSupport::Memoryless`] only
+    /// when its evaluation is the pure function of its analog inputs that
+    /// variant describes; the default is a model whose accepted-step or event
+    /// state no period map carries.
+    fn periodic_support(&self, _ctx: &super::CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Unsupported(
+            "the code model keeps accepted-step or event state no period map carries",
         )
     }
 

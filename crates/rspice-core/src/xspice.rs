@@ -163,6 +163,6 @@ pub use threshold::{AnalogInputThreshold, AnalogThresholdBehavior};
 
 pub use traits::{
     CmError, CmResult, CodeModel, InputDataFileParameter, ParamSpec, ParamType, PortDirection,
-    PortNoiseCurrent, PortSpec, PortType, XspiceCheckpointSupport, XspiceRationalTransfer,
-    XspiceSmallSignalDescriptor,
+    PortNoiseCurrent, PortSpec, PortType, XspiceCheckpointSupport, XspicePeriodicSupport,
+    XspiceRationalTransfer, XspiceSmallSignalDescriptor,
 };

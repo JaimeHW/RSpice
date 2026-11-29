@@ -1850,6 +1850,44 @@ impl XspiceInstance {
             .map_err(|err| format!("{}({}): {err}", self.name, self.model_name()))
     }
 
+    /// Why this instance cannot take part in a periodic steady state, or
+    /// `None` when its model is memoryless and every port is a scalar analog
+    /// terminal: such an instance stamps the same at every point of an orbit
+    /// that has the same port values, and keeps nothing between them.
+    pub fn periodic_refusal(&self) -> Option<String> {
+        if let super::XspicePeriodicSupport::Unsupported(reason) =
+            self.model.periodic_support(&self.context)
+        {
+            return Some(reason.to_string());
+        }
+        let scalar_analog = self
+            .ports
+            .iter()
+            .zip(&self.connections)
+            .all(|(port, connection)| {
+                !port.is_vector
+                    && !port_declares_event_type(port)
+                    && matches!(
+                        connection,
+                        PortConnection::Analog(_)
+                            | PortConnection::Differential(..)
+                            | PortConnection::VoltageOutput { .. }
+                            | PortConnection::CurrentOutput { .. }
+                            | PortConnection::CurrentProbe { .. }
+                            | PortConnection::BranchCurrent { .. }
+                            | PortConnection::NamedBranchCurrent {
+                                branch_ordinal: Some(_),
+                                ..
+                            }
+                            | PortConnection::Null
+                    )
+            });
+        (!scalar_analog).then(|| {
+            "a port that is not a scalar analog terminal carries values no period map holds"
+                .to_string()
+        })
+    }
+
     /// Whether this instance needs global conservative Newton damping.
     #[inline]
     pub fn requires_conservative_newton_damping(&self) -> bool {

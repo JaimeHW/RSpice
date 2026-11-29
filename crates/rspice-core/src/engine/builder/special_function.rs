@@ -18,7 +18,8 @@ use crate::expr::{
 use crate::netlist::SpecialFunction;
 use crate::xspice::{
     CmContext, CmResult, CodeModel, EvaluationPhase, ParamSpec, PortNoiseCurrent, PortSpec,
-    PortType, XspiceCheckpointSupport, XspiceInstance, XspiceSmallSignalDescriptor,
+    PortType, XspiceCheckpointSupport, XspiceInstance, XspicePeriodicSupport,
+    XspiceSmallSignalDescriptor,
 };
 use std::sync::Arc;
 
@@ -392,6 +393,10 @@ impl CodeModel for OtaModel {
         XspiceCheckpointSupport::Stateless
     }
 
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Memoryless
+    }
+
     fn init(&self, _ctx: &mut CmContext) -> CmResult<()> {
         Ok(())
     }
@@ -643,6 +648,23 @@ impl CodeModel for LogicModel {
 
     fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
         XspiceCheckpointSupport::Serializable
+    }
+
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Unsupported(match self.decision {
+            Decision::Gate { .. } => {
+                "a gate's output edge starts its delay after the accepted step its input \
+                 crossed at and moves at its rise and fall times, which no period map carries"
+            }
+            Decision::Schmitt(_) => {
+                "a Schmitt trigger holds its state between its trip points and times its output \
+                 edge from the accepted step it tripped at, which no period map carries"
+            }
+            Decision::Sequential { .. } => {
+                "a flip-flop or counter stores the state its clock edges set at accepted steps, \
+                 which no period map carries"
+            }
+        })
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {

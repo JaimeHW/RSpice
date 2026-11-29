@@ -5055,6 +5055,14 @@ impl Engine {
             }
             .map_err(SimulationError::from)?;
         }
+        // A code model the period map admits is memoryless: it stamps its
+        // linearization at the step's own solution and keeps nothing between
+        // steps, so the trial stamp is the accepted one.
+        if circuit.has_xspice_devices() {
+            circuit
+                .stamp_xspice_transient_trial(matrix, rhs, t_next, dt, linearize_at)
+                .map_err(SimulationError::from)?;
+        }
         if !initialization {
             circuit.diodes.stamp_charge_companions(
                 matrix,

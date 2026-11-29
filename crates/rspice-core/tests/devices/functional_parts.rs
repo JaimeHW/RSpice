@@ -287,6 +287,64 @@ RG fb 0 1k
     }
 }
 
+/// A two-section RC low-pass on a mid-supply bias, buffered by the op-amp as
+/// a follower: the circuit a user builds first with the shelf's part.
+const FOLLOWER_FILTER: &str = "* op-amp follower filter
+VDD vdd 0 DC 3.3
+VIN in 0 SIN(0 0.1 1k) AC 1
+CIN in bias 1u
+RB1 vdd bias 100k
+RB2 bias 0 100k
+R1 bias net7 {rser}
+C1 net7 0 {cfilt}
+R2 net7 net9 {rser}
+C2 net9 0 {cfilt}
+XU1 net9 out vdd 0 out RSPICE_FN_OPAMP
+RL out 0 {rload}
+.param rser=1.6k cfilt=10n rload=10k
+.end
+";
+
+#[test]
+fn op_amp_follower_filter_reaches_its_periodic_steady_state() {
+    // The op-amp's OTA stages are memoryless, so the shooting period map
+    // carries them with nothing to capture.
+    let result = Engine::default()
+        .run_pss(
+            &parse(FOLLOWER_FILTER),
+            rspice_core::analysis::PssConfig::new(1e3).with_harmonics(20),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"))
+        .result;
+    let out = 1 + result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("out solved");
+    let harmonics = result.harmonics(out, 3);
+    // LTspice 26.1.1 batch, the same deck with the library's subcircuit:
+    // operating point V(out) = 1.649991709; AC at 1 kHz 0.9485153 at
+    // -16.50674 degrees; the last period of a 400 ms transient, .FOUR
+    // 9.485e-2 fundamental and harmonics below 4e-10. The bounds are the
+    // default shooting grid's own error, which an ideal follower shows too.
+    assert_close("DC", result.dc(out), 1.649_991_709, 1e-5);
+    assert_close("fundamental", harmonics[1].magnitude, 0.094_851_53, 1e-6);
+    assert_close(
+        "phase",
+        harmonics[1].sine_referenced_phase(),
+        -16.506_74,
+        2e-3,
+    );
+    for harmonic in &harmonics[2..] {
+        assert!(
+            harmonic.magnitude < 1e-6,
+            "harmonic {} is {:e}",
+            harmonic.harmonic_number,
+            harmonic.magnitude
+        );
+    }
+}
+
 #[test]
 fn every_functional_subcircuit_parses_and_its_default_instance_solves() {
     // Each part with its defaults, its positive supply pin at 5 V, its

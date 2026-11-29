@@ -393,6 +393,10 @@ const GENERATED_VERILOGA_PSS_STATE: &str = "a model whose generator proved its r
      condition and each voltage contribution that stores flux from its branch current, not \
      both a `ddt` and an `idt` carried as unknowns of their own, no event operator and no \
      variable the next evaluation reads back";
+/// The condition behind an XSPICE instance's period-map state, which the
+/// instance answers from its model's declaration and its ports.
+const XSPICE_MEMORYLESS: &str = "a code model that declares itself memoryless, its outputs \
+     and partials a function of its present analog inputs alone, on scalar analog terminals";
 /// One reason covers all six contracts for a mixed Verilog-AMS module, so it
 /// is stated once instead of six near-identical times.
 const MIXED_SIGNAL_INTERLEAVE: &str = "periodic steady state with running discrete state: a mixed Verilog-AMS module's \
@@ -700,6 +704,9 @@ pub(crate) const fn periodic_capability_descriptor(
             pss_state: Complete,
             envelope: Complete,
         },
+        // Each instance answers from its model's periodic declaration and
+        // its ports (`XspiceInstance::periodic_refusal`), so a model that
+        // keeps accepted-step or event state refuses with its own reason.
         F::XspiceInstance => PeriodicCapabilityDescriptor {
             residual_jacobian: Inapplicable,
             dynamic_state: Restricted(
@@ -707,7 +714,7 @@ pub(crate) const fn periodic_capability_descriptor(
             ),
             small_signal: Absent("XSPICE code-model equations"),
             noise: Inapplicable,
-            pss_state: Absent("XSPICE accepted-step and event state"),
+            pss_state: Restricted(XSPICE_MEMORYLESS),
             envelope: Absent(ENVELOPE_LINEAR_SUBSET),
         },
         F::RuntimeVerilogA => PeriodicCapabilityDescriptor {
@@ -890,6 +897,30 @@ impl CapabilityGap {
 
 fn count_noun(count: usize) -> &'static str {
     if count == 1 { "device" } else { "devices" }
+}
+
+/// One gap for each XSPICE instance `refusal` answers, naming the instance,
+/// its model and the instance's own reason.
+fn xspice_gaps(
+    circuit: &CircuitData,
+    refusal: impl Fn(&crate::xspice::XspiceInstance) -> Option<String>,
+) -> Vec<CapabilityGap> {
+    circuit
+        .xspice_instances
+        .iter()
+        .filter_map(|instance| {
+            refusal(instance).map(|reason| {
+                CapabilityGap::new(
+                    PeriodicDeviceFamily::XspiceInstance,
+                    format!(
+                        "XSPICE instance '{}' ({}): {reason}",
+                        instance.name,
+                        instance.model_name()
+                    ),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Join gap details into one summary clause, preserving query order.
@@ -1413,6 +1444,10 @@ pub(in crate::engine) fn pss_state_gaps(circuit: &CircuitData) -> Vec<Capability
                         ));
                     }
                 }
+                F::XspiceInstance => gaps.extend(xspice_gaps(
+                    circuit,
+                    crate::xspice::XspiceInstance::periodic_refusal,
+                )),
                 F::TransmissionLine => {
                     if circuit
                         .tlines

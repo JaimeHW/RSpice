@@ -89,6 +89,13 @@ impl CodeModel for PhaseDetectorModel {
         XspiceCheckpointSupport::Serializable
     }
 
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Unsupported(
+            "a phase detector stores which edge came first at the accepted steps its inputs \
+             crossed at, which no period map carries",
+        )
+    }
+
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         ctx.allocate_states(pfd_slot::COUNT);
         Ok(())
@@ -239,6 +246,13 @@ impl CodeModel for SampleHoldModel {
 
     fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
         XspiceCheckpointSupport::Serializable
+    }
+
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Unsupported(
+            "a sample-and-hold stores the value it held at the accepted step its sample \
+             input fell at, which no period map carries",
+        )
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -415,6 +429,13 @@ impl CodeModel for ModulatorModel {
         XspiceCheckpointSupport::Serializable
     }
 
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Unsupported(
+            "a modulator integrates its oscillator phase over accepted steps, and that phase \
+             is not a coordinate of a period map",
+        )
+    }
+
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         ctx.allocate_states(mod_slot::COUNT);
         Ok(())
@@ -540,6 +561,10 @@ impl CodeModel for VaristorModel {
 
     fn checkpoint_support(&self, _ctx: &CmContext) -> XspiceCheckpointSupport {
         XspiceCheckpointSupport::Stateless
+    }
+
+    fn periodic_support(&self, _ctx: &CmContext) -> XspicePeriodicSupport {
+        XspicePeriodicSupport::Memoryless
     }
 
     fn init(&self, _ctx: &mut CmContext) -> CmResult<()> {
