@@ -147,9 +147,9 @@ pub(in crate::workbench) fn run_controls(
                     node.set_keyboard_shortcut(shortcut.as_str());
                 });
             }
-            // Run stays lit while a run goes, as the one control that starts
-            // runs; a press then says it cannot queue another.
-            let lit = enabled || execution_active;
+            // While a run goes Run looks unavailable, as runs do not queue;
+            // a press then says so and what to do instead.
+            let lit = enabled;
             let base_fill = if lit {
                 t.color.accent
             } else {

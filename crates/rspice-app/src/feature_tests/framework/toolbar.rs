@@ -284,6 +284,8 @@ struct Desk {
     time: f64,
     /// What the last frame named for a screen reader, and where.
     named: Vec<(String, egui::Rect)>,
+    /// What the last frame named as unavailable.
+    disabled: Vec<String>,
     /// Whether the last frame asked for the next one straight away.
     repaint_now: bool,
 }
@@ -299,6 +301,7 @@ impl Desk {
             app,
             time: 0.0,
             named: Vec::new(),
+            disabled: Vec::new(),
             repaint_now: false,
         };
         // The fonts exist from the second frame on, and the toolbar lays out
@@ -331,11 +334,19 @@ impl Desk {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|viewport| viewport.repaint_delay.is_zero());
-        self.named = output
+        let nodes = output
             .platform_output
             .accesskit_update
             .into_iter()
             .flat_map(|update| update.nodes)
+            .collect::<Vec<_>>();
+        self.disabled = nodes
+            .iter()
+            .filter(|(_, node)| node.is_disabled())
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        self.named = nodes
+            .into_iter()
             .filter_map(|(_, node)| {
                 let bounds = node.bounds()?;
                 Some((
@@ -383,6 +394,33 @@ impl Desk {
                 modifiers: egui::Modifiers::default(),
             },
         ]);
+    }
+
+    /// Press the control named starting with `prefix` by touch, in one
+    /// frame: the touch and the pointer it moves, as a touch screen sends.
+    fn touch(&mut self, prefix: &str) {
+        let at = self.control(prefix).center();
+        let mut events = Vec::new();
+        for (pressed, phase) in [
+            (true, egui::TouchPhase::Start),
+            (false, egui::TouchPhase::End),
+        ] {
+            events.push(egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase,
+                pos: at,
+                force: None,
+            });
+            events.push(egui::Event::PointerMoved(at));
+            events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
+        self.frame(events);
     }
 
     /// The run controls draw what the model holds: the last frame named Stop
@@ -482,29 +520,44 @@ fn a_run_control_press_is_answered_and_the_next_frame_draws_what_it_left() {
     desk.assert_chips_paint_the_model();
 }
 
-/// Run pressed while it cannot run says why in the status bar, by pointer
-/// or touch alike, and starts and stops nothing: here, while a run goes,
-/// it says runs do not queue and what to do instead.
+/// While a run goes Run is unavailable, as runs do not queue; pressed, by
+/// pointer or touch alike, it says so and what to do instead in the status
+/// bar, and starts and stops nothing.
 #[test]
 fn an_unavailable_run_pressed_says_why_in_the_status_bar() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    let identity = app
-        .state
-        .model
-        .simulation
-        .start_run()
-        .execution_identity()
-        .expect("current run has execution identity");
-    app.state.model.simulation.execution.active_execution = Some(identity);
-    app.state.model.simulation.execution.is_running = false;
-    let mut desk = Desk::new(app);
+    for by_touch in [false, true] {
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        app.state.workbench.coarse_pointer = by_touch;
+        let identity = app
+            .state
+            .model
+            .simulation
+            .start_run()
+            .execution_identity()
+            .expect("current run has execution identity");
+        app.state.model.simulation.execution.active_execution = Some(identity);
+        app.state.model.simulation.execution.is_running = false;
+        let mut desk = Desk::new(app);
+        assert!(
+            desk.disabled
+                .iter()
+                .any(|name| name.starts_with("Run the test at ")),
+            "Run is unavailable while a run goes: {:?}",
+            desk.disabled
+        );
 
-    desk.press("Run the test at ");
-    assert_eq!(
-        desk.app.state.prompt_text(),
-        Some("Runs do not queue yet: stop this run to start another.")
-    );
-    assert!(!desk.app.state.model.simulation.cancellation_is_pending());
-    assert!(desk.app.state.runs.preflight.checking.is_none());
+        if by_touch {
+            desk.touch("Run the test at ");
+        } else {
+            desk.press("Run the test at ");
+        }
+        assert_eq!(
+            desk.app.state.prompt_text(),
+            Some("Runs do not queue yet: stop this run to start another."),
+            "by touch: {by_touch}"
+        );
+        assert!(!desk.app.state.model.simulation.cancellation_is_pending());
+        assert!(desk.app.state.runs.preflight.checking.is_none());
+    }
 }
