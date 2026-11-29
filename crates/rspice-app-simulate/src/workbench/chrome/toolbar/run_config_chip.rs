@@ -47,11 +47,14 @@ pub(in crate::workbench) enum RunChipRequest {
     ManagePlans,
     /// Open the analysis catalogue, the Analyses page's add flow.
     AddAnalysis,
+    /// Open the test's setup beside the drawing, on Design's Setup tab.
+    EditSetup,
     /// Make this plan the one Run runs.
     ActivatePlan(SimulationPlanId),
     /// Run includes this analysis (true) or leaves it out (false).
     Include(AnalysisInstanceId, bool),
-    /// Open this analysis on Simulate › Analyses.
+    /// Open this analysis where it is edited: on Design's Setup tab in
+    /// Design, on Simulate › Analyses elsewhere.
     Open(AnalysisInstanceId),
     /// Make (process, temperature in °C) the reference a plain Run runs at.
     Reference(ProcessCorner, f64),
@@ -105,6 +108,8 @@ const CELSIUS: &str = "\u{00b0}C";
 const NO_ANALYSIS: &str = "This test runs no analysis.";
 const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
 const MANAGE_PLANS: &str = "Tests\u{2026}";
+/// Design's foot button to the test's setup beside the drawing.
+const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
 const CHOOSE: &str = "choose the test, the analyses and the reference PVT Run runs";
 /// Air between the footer's two buttons, and over and under them.
@@ -336,6 +341,7 @@ pub(in crate::workbench) fn run_config_selector(
     state: &ChipState<'_>,
     manage: CommandAvailability,
     add: CommandAvailability,
+    in_design: bool,
     height: f32,
 ) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
@@ -483,12 +489,13 @@ pub(in crate::workbench) fn run_config_selector(
         // As wide as its rows, within the room left of the chip's right edge,
         // which the popover's right edge stands under.
         let room = rect.right() - ui.ctx().content_rect().left() - SCREEN_MARGIN;
-        let width = rows.width(ui).min(room).max(1.0);
         let commands = Commands {
             add: add == CommandAvailability::Available,
             manage: enabled,
+            setup: in_design,
             opening: !open,
         };
+        let width = rows.width(ui, commands).min(room).max(1.0);
         egui::Popup::from_response(&response)
             .id(popover)
             .open_memory(None)
@@ -504,6 +511,7 @@ pub(in crate::workbench) fn run_config_selector(
                     Some(
                         RunChipRequest::ManagePlans
                             | RunChipRequest::AddAnalysis
+                            | RunChipRequest::EditSetup
                             | RunChipRequest::Open(_)
                     )
                 ) {
@@ -530,6 +538,8 @@ pub(in crate::workbench) fn run_config_selector(
 struct Commands {
     add: bool,
     manage: bool,
+    /// The popover offers Edit setup: Design's Setup tab, beside the drawing.
+    setup: bool,
     /// The popover opened this frame: the keyboard goes into it, and its
     /// tables start from the active plan.
     opening: bool,
@@ -641,7 +651,7 @@ impl PopoverRows {
     }
 
     /// The width every row, head, line and button shows whole in.
-    fn width(&self, ui: &mut Ui) -> f32 {
+    fn width(&self, ui: &mut Ui, commands: Commands) -> f32 {
         let t = Tokens::get(ui.ctx());
         // A table's only column has the table's edge inset on both sides of
         // its words where a column has its pads.
@@ -665,11 +675,13 @@ impl PopoverRows {
             .size()
             .x
             + 2.0 * TABLE_EDGE_INSET;
-        let button = Button::new(ADD_ANALYSIS)
-            .compact()
-            .measured_width(ui)
-            .max(Button::new(MANAGE_PLANS).compact().measured_width(ui));
-        let footer = 2.0 * button + FOOTER_GAP + 2.0 * TABLE_EDGE_INSET;
+        let labels = footer_labels(commands);
+        let button = labels
+            .iter()
+            .map(|label| Button::new(label).compact().measured_width(ui))
+            .fold(0.0_f32, f32::max);
+        let count = labels.len() as f32;
+        let footer = count * button + (count - 1.0) * FOOTER_GAP + 2.0 * TABLE_EDGE_INSET;
         rows.max(empty)
             .max(footer)
             .max(self.reference_width(ui))
@@ -1062,8 +1074,19 @@ fn empty_line(ui: &mut Ui, text: &str) {
     );
 }
 
-/// The foot under the tables' last rule: Add analysis… and Manage plans…,
-/// equal halves of the popover's width. Returns which was pressed.
+/// The foot's buttons, in order: Add analysis… and Tests…, and in Design
+/// Edit setup first.
+fn footer_labels(commands: Commands) -> &'static [&'static str] {
+    if commands.setup {
+        &[EDIT_SETUP, ADD_ANALYSIS, MANAGE_PLANS]
+    } else {
+        &[ADD_ANALYSIS, MANAGE_PLANS]
+    }
+}
+
+/// The foot under the tables' last rule: Add analysis… and Tests…, and in
+/// Design Edit setup before them, equal shares of the popover's width.
+/// Returns which was pressed.
 fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let height = compact_height(&t.metrics);
@@ -1071,12 +1094,20 @@ fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipReq
         vec2(ui.available_width(), height + 2.0 * FOOTER_PAD),
         egui::Sense::hover(),
     );
-    let width = ((band.width() - 2.0 * TABLE_EDGE_INSET - FOOTER_GAP) * 0.5).max(1.0);
-    let first = Rect::from_min_size(
+    let count = footer_labels(commands).len() as f32;
+    let width =
+        ((band.width() - 2.0 * TABLE_EDGE_INSET - (count - 1.0) * FOOTER_GAP) / count).max(1.0);
+    let lead = Rect::from_min_size(
         pos2(band.left() + TABLE_EDGE_INSET, band.top() + FOOTER_PAD),
         vec2(width, height),
     );
-    let second = first.translate(vec2(width + FOOTER_GAP, 0.0));
+    let step = vec2(width + FOOTER_GAP, 0.0);
+    let (setup, first) = if commands.setup {
+        (Some(lead), lead.translate(step))
+    } else {
+        (None, lead)
+    };
+    let second = first.translate(step);
     let button = |ui: &mut Ui, rect: Rect, label: &str, enabled: bool| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             Button::new(label)
@@ -1087,12 +1118,15 @@ fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipReq
         })
         .inner
     };
+    let setup = setup.map(|rect| button(ui, rect, EDIT_SETUP, true));
     let add = button(ui, first, ADD_ANALYSIS, commands.add);
     let manage = button(ui, second, MANAGE_PLANS, commands.manage);
     if focus_add {
         add.request_focus();
     }
-    if add.clicked() {
+    if setup.is_some_and(|setup| setup.clicked()) {
+        Some(RunChipRequest::EditSetup)
+    } else if add.clicked() {
         Some(RunChipRequest::AddAnalysis)
     } else if manage.clicked() {
         Some(RunChipRequest::ManagePlans)

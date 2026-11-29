@@ -18,6 +18,7 @@ use crate::workbench::chrome::toolbar::run_config_chip::{
     ChipState, RunChipRequest, deck_chip, run_config_selector,
 };
 use crate::workbench::chrome::toolbar::simulate::{RunControls, RunEntry, RunPress, run_controls};
+use crate::workbench::docks::setup_panel;
 use crate::workbench::framework::command_registry::{CommandAvailability, ids};
 use crate::workbench::framework::feature::{CodePort, Cx};
 use crate::workbench::layout::LayoutSpec;
@@ -61,6 +62,7 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
             &chip_state(cx),
             cx.foreign_availability(SimulateCommand::ManagePlans.key()),
             cx.foreign_availability(SimulateCommand::AddAnalysis.key()),
+            cx.wb.workspace == Workspace::Design,
             layout.run_control_height,
         )
     {
@@ -77,6 +79,7 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
     match request {
         RunChipRequest::ManagePlans => cx.execute(SimulateCommand::ManagePlans.key()),
         RunChipRequest::AddAnalysis => cx.execute(SimulateCommand::AddAnalysis.key()),
+        RunChipRequest::EditSetup => setup_panel::open(cx, None),
         RunChipRequest::ActivatePlan(id) => {
             match crate::workbench::surfaces::simulate::plan_manager::lifecycle::commit_activate_plan(
                 cx, id,
@@ -91,6 +94,11 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
                 id,
                 crate::workbench::surfaces::simulate::AnalysisAction::SetEnabled(included),
             );
+        }
+        // In Design the analysis opens beside the drawing, so a changed
+        // field runs without leaving it.
+        RunChipRequest::Open(id) if cx.wb.workspace == Workspace::Design => {
+            setup_panel::open(cx, Some(id));
         }
         RunChipRequest::Open(id) => {
             SimulateFeature::select_analysis_instance(cx, Some(id));
