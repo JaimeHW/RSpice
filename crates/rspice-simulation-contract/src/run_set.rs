@@ -7,6 +7,7 @@ mod corner_projection;
 mod corners;
 mod machine;
 mod model;
+mod optimization;
 mod participation;
 mod points;
 mod state_contracts;
@@ -21,6 +22,9 @@ pub use budgeting::{format_bytes, parse_bytes};
 pub use corners::RunSetCorner;
 pub use machine::RunSetMachine;
 pub use model::{RunSetSnapshot, RunSetState};
+pub use optimization::{
+    GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup, RunMode,
+};
 pub use participation::{nominal_point_key, participating_point_keys};
 pub use points::{RunSetPoint, compose, point_key_label, resolve, retained};
 pub use target::{AxisTarget, RunSetTargets, quantities_of};

@@ -12,8 +12,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ReferencePoint, RunSetComposition, RunSetCorner, RunSetDimension, RunSetDimensionKind,
-    RunSetReceipt,
+    OptimizationSetup, ReferencePoint, RunMode, RunSetComposition, RunSetCorner, RunSetDimension,
+    RunSetDimensionKind, RunSetReceipt,
 };
 
 /// The complete run-set working state.
@@ -32,6 +32,10 @@ pub struct RunSetState {
     pub corners: Vec<RunSetCorner>,
     /// How they compose.
     pub composition: RunSetComposition,
+    /// What Run does: sweep the space, or optimize.
+    pub mode: RunMode,
+    /// What an Optimization run searches and aims for.
+    pub optimization: OptimizationSetup,
     /// Transaction receipts, oldest first. Session evidence: a receipt records
     /// what a user did in this sitting, not a property of the saved plan.
     pub receipts: Vec<RunSetReceipt>,
@@ -47,6 +51,14 @@ struct StoredRunSet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     corners: Vec<RunSetCorner>,
     composition: RunSetComposition,
+    #[serde(default, skip_serializing_if = "is_default_mode")]
+    mode: RunMode,
+    #[serde(default, skip_serializing_if = "OptimizationSetup::is_default")]
+    optimization: OptimizationSetup,
+}
+
+fn is_default_mode(mode: &RunMode) -> bool {
+    *mode == RunMode::default()
 }
 
 impl From<StoredRunSet> for RunSetState {
@@ -57,6 +69,8 @@ impl From<StoredRunSet> for RunSetState {
             dimensions: stored.dimensions,
             corners: stored.corners,
             composition: stored.composition,
+            mode: stored.mode,
+            optimization: stored.optimization,
             receipts: Vec::new(),
         };
         state.read_corners();
@@ -72,6 +86,8 @@ impl From<RunSetState> for StoredRunSet {
             dimensions: state.dimensions,
             corners: state.corners,
             composition: state.composition,
+            mode: state.mode,
+            optimization: state.optimization,
         }
     }
 }
@@ -86,6 +102,8 @@ pub struct RunSetSnapshot {
     pub dimensions: Vec<RunSetDimension>,
     pub corners: Vec<RunSetCorner>,
     pub composition: RunSetComposition,
+    pub mode: RunMode,
+    pub optimization: OptimizationSetup,
 }
 
 impl Default for RunSetState {
@@ -97,6 +115,8 @@ impl Default for RunSetState {
             dimensions: Vec::new(),
             corners: Vec::new(),
             composition: RunSetComposition::default(),
+            mode: RunMode::default(),
+            optimization: OptimizationSetup::default(),
             receipts: Vec::new(),
         }
     }
@@ -144,6 +164,8 @@ impl RunSetState {
             ],
             corners: Vec::new(),
             composition: RunSetComposition::default(),
+            mode: RunMode::default(),
+            optimization: OptimizationSetup::default(),
             receipts: Vec::new(),
         }
     }
@@ -252,6 +274,8 @@ impl RunSetState {
             dimensions: self.dimensions.clone(),
             corners: self.corners.clone(),
             composition: self.composition.clone(),
+            mode: self.mode,
+            optimization: self.optimization.clone(),
         }
     }
 
@@ -264,5 +288,7 @@ impl RunSetState {
         self.dimensions = snapshot.dimensions;
         self.corners = snapshot.corners;
         self.composition = snapshot.composition;
+        self.mode = snapshot.mode;
+        self.optimization = snapshot.optimization;
     }
 }

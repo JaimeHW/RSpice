@@ -52,6 +52,10 @@ pub enum RunSetAction {
     },
     /// Remove a corner.
     RemoveCorner { id: String },
+    /// Choose what Run does.
+    SetMode(super::RunMode),
+    /// Change what an Optimization run searches or aims for.
+    Optimization(super::OptimizationEdit),
 }
 
 impl RunSetAction {
@@ -74,6 +78,8 @@ impl RunSetAction {
             Self::SetCornerEnabled { .. } => "set-corner-enabled",
             Self::SetCornerValue { .. } => "set-corner-value",
             Self::RemoveCorner { .. } => "remove-corner",
+            Self::SetMode(_) => "set-run-mode",
+            Self::Optimization(edit) => edit.name(),
         }
     }
 
@@ -180,6 +186,8 @@ impl RunSetAction {
                 )
             }
             Self::RemoveCorner { id } => format!("Removed corner {}", corner(before, id)),
+            Self::SetMode(mode) => format!("Run mode: {}", mode.label()),
+            Self::Optimization(edit) => edit.describe(),
         }
     }
 
@@ -210,6 +218,8 @@ impl RunSetAction {
             }
             Self::SetCornerValue { .. } => "Set a corner's value".to_owned(),
             Self::RemoveCorner { .. } => "Removed a corner".to_owned(),
+            Self::SetMode(mode) => format!("Run mode: {}", mode.label()),
+            Self::Optimization(edit) => edit.describe(),
         }
     }
 
@@ -230,6 +240,8 @@ impl RunSetAction {
             Self::AddCorner { name } => name.trim().to_owned(),
             Self::ExcludePoint { key } | Self::IncludePoint { key } => key.clone(),
             Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
+            Self::SetMode(mode) => mode.label().to_owned(),
+            Self::Optimization(edit) => edit.goal_id().unwrap_or("optimization").to_owned(),
         }
     }
 }
@@ -469,6 +481,18 @@ pub fn dispatch_for_plan(
                     next.corners.remove(index);
                 }
                 None => refusal = Some(corner_missing(id)),
+            }
+        }
+        RunSetAction::SetMode(mode) => next.mode = *mode,
+        RunSetAction::Optimization(edit) => {
+            let sequence = &mut next.sequence;
+            let id = || {
+                let id = format!("goal-{:03}", *sequence);
+                *sequence += 1;
+                id
+            };
+            if let Err(reason) = edit.apply(&mut next.optimization, id) {
+                refusal = Some(missing("RUNSET-OPTIMIZATION", reason));
             }
         }
     }

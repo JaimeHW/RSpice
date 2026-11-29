@@ -109,6 +109,8 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         } else {
             RunSetCompositionMode::Zipped
         }),
+        mode: rspice_simulation_contract::run_set::RunMode::default(),
+        optimization: rspice_simulation_contract::run_set::OptimizationSetup::default(),
         receipts: Vec::new(),
     };
 
