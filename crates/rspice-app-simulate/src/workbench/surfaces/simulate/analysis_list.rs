@@ -456,11 +456,13 @@ fn kept_rows(
     Ok(with_runs(model, plan, participation, &rows))
 }
 
-/// The cells of `row`; its name cell open for entry while `renaming`.
+/// The cells of `row`; its name cell open for entry while `renaming`. The
+/// family glyph shows the kind, and the name's hover says it.
 fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
     let mut name = Cell::text(&row.name)
         .check(row.enabled)
-        .glyph(family_glyph(row.kind));
+        .glyph(family_glyph(row.kind))
+        .hint(row.kind.label());
     if let Some((depth, more)) = row.hang {
         name = name.indent(depth.saturating_sub(1)).hung(more);
     }
@@ -491,13 +493,7 @@ fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
         LastRun::Queued => Cell::faint(row.last_run.text()),
         LastRun::Running => Cell::text(row.last_run.text()).busy(),
     };
-    let mut cells = vec![
-        name,
-        Cell::text(row.kind.label()),
-        settings,
-        runs_at,
-        last_run,
-    ];
+    let mut cells = vec![name, settings, runs_at, last_run];
     if !row.enabled {
         cells = cells.into_iter().map(Cell::dimmed).collect();
     }
@@ -518,12 +514,11 @@ fn list_columns(ui: &Ui, rows: &[ListRow]) -> Vec<Column> {
     let edge = TABLE_EDGE_INSET - CELL_PAD;
     vec![
         Column::words("Analysis", fitted("Analysis", 0) + edge).unsortable(),
-        Column::words("Kind", fitted("Kind", 1)).unsortable(),
         Column::name("Settings", SETTINGS_MIN_WIDTH).unsortable(),
-        Column::words("Runs at", fitted("Runs at", 3))
+        Column::words("Runs at", fitted("Runs at", 2))
             .align(ColumnAlign::Right)
             .unsortable(),
-        Column::words("Last run", fitted("Last run", 4) + edge).unsortable(),
+        Column::words("Last run", fitted("Last run", 3) + edge).unsortable(),
     ]
 }
 
