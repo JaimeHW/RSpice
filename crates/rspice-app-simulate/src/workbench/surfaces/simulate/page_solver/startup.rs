@@ -152,8 +152,10 @@ pub(super) fn plan_variables(model: &crate::workbench::app_state::Model) -> Vec<
         .unwrap_or_default()
 }
 
-/// One grid under its section header. Returns where the grid's bottom edge
-/// stands: the body's closing gap under it is not the grid's.
+/// One grid under its section header, its head ruled from the header's
+/// band as the band is ruled from what stands above it. Returns where the
+/// grid's bottom edge stands: the body's closing gap under it is not the
+/// grid's.
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
@@ -161,9 +163,19 @@ pub(super) fn show(
     nets: Nets<'_>,
     variables: &[DesignVariable],
 ) -> f32 {
+    // The band and the head reach the column's edges.
+    let edges = ui.max_rect().x_range();
     let bottom = panel_body(ui, |ui| {
         section_header(ui, kind.label(), None);
+        let head = ui.cursor().top();
         table(ui, cx, kind, nets, variables);
+        // The head is the band's grey: without the band's own rule between
+        // them the two read as one slab.
+        ui.painter().hline(
+            edges,
+            head,
+            egui::Stroke::new(1.0, Tokens::get(ui.ctx()).color.border),
+        );
         ui.cursor().top()
     });
     row_menu(ui, cx, kind);
