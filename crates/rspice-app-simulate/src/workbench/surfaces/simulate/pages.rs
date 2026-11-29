@@ -22,8 +22,8 @@ pub fn reads_foreign_answers(page: SimulationPage) -> bool {
 }
 
 /// Render the selected setup page. The surface draws the Analyses route and
-/// the Variables, Outputs and Corners & sweeps pages itself, so they never
-/// reach here.
+/// the Variables, Outputs, Corners & sweeps and Models pages itself, so they
+/// never reach here.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
     // Resolving either list walks the design's nets, so only the page that
     // shows them pays for it.
@@ -47,11 +47,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
             | SimulationPage::Variables
             | SimulationPage::Outputs
             | SimulationPage::RunSet
+            | SimulationPage::Models
             | SimulationPage::Solver => {}
             SimulationPage::Excitations => {
                 super::page_excitations::show(ui, cx, &excitations, &rf_ports);
             }
-            SimulationPage::Models => super::page_models::show(ui, cx),
             SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
         });
     });

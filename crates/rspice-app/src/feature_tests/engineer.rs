@@ -580,15 +580,23 @@ impl Engineer {
         }
     }
 
-    /// Simulate > Setup > Models > Add library > From file…, the
-    /// picker answered with `file`. The library the file became, once the
-    /// plan binds it, or what the page says instead.
+    /// Simulate > Setup > Models > Add file…, the picker answered with
+    /// `file`. The library the file became, once the test lists it, or what
+    /// the refusal says instead.
     pub(super) fn add_model_file(&mut self, file: &Path) -> Result<String, String> {
+        self.add_model_files(&[file.to_owned()])
+            .map(|mut names| names.remove(0))
+    }
+
+    /// Simulate > Setup > Models > Add file…, the picker answered with
+    /// every one of `files` at once. The libraries they became, in the
+    /// order the test lists them, or what the refusal says instead.
+    pub(super) fn add_model_files(&mut self, files: &[PathBuf]) -> Result<Vec<String>, String> {
         use rspice_app_services::io::file_exchange::{
             ScriptedChoice, script_next_choice, take_pickers_opened,
         };
         self.setup_page("Models");
-        let bound = |engineer: &Self| {
+        let listed = |engineer: &Self| {
             engineer
                 .replay
                 .app
@@ -596,58 +604,57 @@ impl Engineer {
                 .model
                 .sim_setup
                 .model_bindings
-                .len()
+                .iter()
+                .map(|binding| binding.library_name.clone())
+                .collect::<Vec<_>>()
         };
-        let before = bound(self);
+        let status = |engineer: &Self| {
+            engineer
+                .replay
+                .app
+                .state
+                .model
+                .analysis_lifecycle_status
+                .message()
+                .to_owned()
+        };
+        let before = listed(self);
+        let said = status(self);
         take_pickers_opened();
-        script_next_choice(ScriptedChoice::Chose(file.to_owned()));
-        self.press("Add library\u{2026}", Role::Button);
-        self.press("From file\u{2026}", Role::Button);
+        script_next_choice(match files {
+            [file] => ScriptedChoice::Chose(file.clone()),
+            files => ScriptedChoice::ChoseSeveral(files.to_vec()),
+        });
+        self.press("Add file\u{2026}", Role::Button);
         assert_eq!(
             take_pickers_opened(),
             ["SPICE model source"],
-            "From file\u{2026} asks for a model file"
+            "Add file\u{2026} asks for model files"
         );
         let started = Instant::now();
         loop {
-            let shown = self.step(Vec::new());
-            // A label announces its words as its value.
-            if let Some(refusal) = shown.iter().find(|control| {
-                control.role == Role::Label && control.value.contains(" was not added: ")
-            }) {
-                return Err(refusal.value.clone());
+            self.step(Vec::new());
+            let now = status(self);
+            if now != said && now.contains(" was not added: ") {
+                return Err(now);
             }
-            if bound(self) > before {
-                let binding = self
-                    .replay
-                    .app
-                    .state
-                    .model
-                    .sim_setup
-                    .model_bindings
-                    .last()
-                    .expect("the new binding");
-                return Ok(binding.library_name.clone());
+            let after = listed(self);
+            if after.len() >= before.len() + files.len() {
+                return Ok(after[before.len()..].to_vec());
             }
             assert!(
                 started.elapsed() < Duration::from_secs(60),
-                "{} was neither added nor refused: {:?}",
-                file.display(),
-                self.shown
-                    .iter()
-                    .filter(|control| control.role == Role::Label)
-                    .map(|control| control.value.as_str())
-                    .collect::<Vec<_>>()
+                "{files:?} were neither added nor refused: {now}"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    /// The section of the one library the plan binds set to `section`, on
-    /// its row of Models.
-    pub(super) fn model_section(&mut self, section: &str) {
-        self.press("Corner section", Role::ComboBox);
-        self.press(section, Role::ListBoxOption);
+    /// The section of the one file the test lists, now `from`, set to
+    /// `section` from its row's Section cell on Models.
+    pub(super) fn model_section(&mut self, from: &str, section: &str) {
+        self.press(&format!("Edit Section: {from}"), Role::Button);
+        self.press(section, Role::Button);
     }
 
     /// The plan's transient: Simulate > Setup > Analyses, its stop and

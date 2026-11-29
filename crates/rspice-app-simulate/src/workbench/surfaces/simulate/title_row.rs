@@ -31,10 +31,9 @@ pub(super) fn memory_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 type PageAction = fn(&mut Cx<'_, SimulateFeature>);
 
 /// The one thing a page adds or does, where it has one: an analysis, the
-/// Options page's Reset to defaults. A source is placed on the schematic and
-/// a library added on its own page's table, so the other pages have none
-/// here; the Variables, Outputs and Corners & sweeps pages have controls of
-/// their own.
+/// Options page's Reset to defaults. A source is placed on the schematic, so
+/// the other pages have none here; the Variables, Outputs, Corners & sweeps
+/// and Models pages have controls of their own.
 fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
     match page {
         SimulationPage::Analyses => Some((SimulateCommand::AddAnalysis.spec().label, |cx| {
@@ -82,6 +81,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let mut variables = None;
     let mut outputs = None;
     let mut run_set = None;
+    let mut models = None;
     PageBar::new().show(ui, |ui| {
         let t = Tokens::get(ui.ctx());
         ui.label(
@@ -122,6 +122,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
         if page == SimulationPage::RunSet {
             run_set = Some(page_runset::bar(ui, cx));
         }
+        if page == SimulationPage::Models {
+            models = Some(page_models::bar(ui, cx));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(prior) = prior {
                 open_prior = Button::new(&format!("Open Run {}", prior.sequence))
@@ -148,6 +151,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     }
     if let Some(presses) = run_set {
         page_runset::hold_presses(cx, presses);
+    }
+    if let Some(presses) = models {
+        page_models::hold_presses(cx, presses);
     }
     if acted && let Some((_, act)) = action {
         act(cx);

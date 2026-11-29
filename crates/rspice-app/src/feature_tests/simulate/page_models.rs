@@ -1,11 +1,12 @@
-//! The Models page's binding actions.
+//! The Models page's changes, through the real store.
 //!
-//! A binding action commits exactly the order, corner or removal it names,
-//! and a refused one leaves the plan and its revision as they were.
+//! A change commits exactly the order, section, tick or removal it names and
+//! the run's deck follows it; a refused one leaves the test and its revision
+//! as they were.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
-    ModelBindingAction, apply_model_binding_action,
+    ModelBindingAction, Step, apply_model_binding_action,
 };
 
 fn active_plan_revision(app: &RSpiceApp) -> rspice_app_state::product::ObjectRevision {
@@ -34,6 +35,54 @@ fn add_sectioned_library(app: &mut RSpiceApp, source_name: &str, model: &str) ->
         .expect("sectioned test library is executable")
 }
 
+fn act(app: &mut RSpiceApp, action: ModelBindingAction) {
+    apply_model_binding_action(&mut crate::workbench::features::cx(app), action);
+}
+
+/// A test instance listing two sectioned files, `first_nch`'s then
+/// `second_nch`'s, both ticked.
+fn two_files() -> (RSpiceApp, String, String) {
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.model_library_manager =
+        rspice_app_state::state::model_library::ModelLibraryManager::new();
+    let first = add_sectioned_library(&mut app, "models-first.lib", "first_nch");
+    let second = add_sectioned_library(&mut app, "models-second.lib", "second_nch");
+    act(&mut app, ModelBindingAction::Attach(first.clone()));
+    act(&mut app, ModelBindingAction::Attach(second.clone()));
+    assert!(!app.state.model.analysis_lifecycle_status.is_refusal());
+    (app, first, second)
+}
+
+/// The deck's model cards, lower-cased, as the run reads them.
+fn deck(app: &RSpiceApp) -> String {
+    app.state
+        .model
+        .run_reference_model_cards()
+        .expect("the deck builds")
+        .join("\n")
+        .to_ascii_lowercase()
+}
+
+/// The models of `names` the deck reads, in the order it reads them.
+fn deck_order<'a>(app: &RSpiceApp, names: &[&'a str]) -> Vec<&'a str> {
+    let deck = deck(app);
+    let mut found = names
+        .iter()
+        .filter_map(|name| deck.find(&format!(".model {name} ")).map(|at| (at, *name)))
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+/// The card the deck reads for `model`.
+fn card(app: &RSpiceApp, model: &str) -> String {
+    let deck = deck(app);
+    deck.lines()
+        .find(|line| line.starts_with(&format!(".model {model} ")))
+        .unwrap_or_else(|| panic!("the deck reads {model}: {deck}"))
+        .to_owned()
+}
+
 #[test]
 fn model_binding_actions_commit_exact_order_corner_and_removal() {
     let mut app = RSpiceApp::test_instance();
@@ -47,10 +96,7 @@ fn model_binding_actions_commit_exact_order_corner_and_removal() {
             app.state.model.workspace.content.project.revision().get(),
         ));
 
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
-        ModelBindingAction::Attach(first.clone()),
-    );
+    act(&mut app, ModelBindingAction::Attach(first.clone()));
     assert_eq!(
         app.state.model.sim_setup.model_bindings[0].library_name,
         first
@@ -58,10 +104,7 @@ fn model_binding_actions_commit_exact_order_corner_and_removal() {
     assert_ne!(active_plan_revision(&app), initial_revision);
     assert!(app.state.runs.preflight.report.is_none());
 
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
-        ModelBindingAction::Attach(second.clone()),
-    );
+    act(&mut app, ModelBindingAction::Attach(second.clone()));
     assert_eq!(
         app.state
             .model
@@ -73,10 +116,7 @@ fn model_binding_actions_commit_exact_order_corner_and_removal() {
         [first.as_str(), second.as_str()]
     );
 
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
-        ModelBindingAction::MoveUp(1),
-    );
+    act(&mut app, ModelBindingAction::Move(vec![1], Step::Up));
     assert_eq!(
         app.state
             .model
@@ -88,8 +128,8 @@ fn model_binding_actions_commit_exact_order_corner_and_removal() {
         [second.as_str(), first.as_str()]
     );
 
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
+    act(
+        &mut app,
         ModelBindingAction::SetCorner {
             index: 0,
             corner: Some("FF".to_owned()),
@@ -102,10 +142,7 @@ fn model_binding_actions_commit_exact_order_corner_and_removal() {
         Some("FF")
     );
 
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
-        ModelBindingAction::Remove(1),
-    );
+    act(&mut app, ModelBindingAction::Remove(vec![1]));
     assert_eq!(app.state.model.sim_setup.model_bindings.len(), 1);
     assert_eq!(
         app.state.model.sim_setup.model_bindings[0].library_name,
@@ -120,15 +157,12 @@ fn refused_model_binding_actions_preserve_plan_state_and_revision() {
     app.state.model.model_library_manager =
         rspice_app_state::state::model_library::ModelLibraryManager::new();
     let library = add_sectioned_library(&mut app, "models-valid.lib", "valid_nch");
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
-        ModelBindingAction::Attach(library),
-    );
+    act(&mut app, ModelBindingAction::Attach(library));
     let before_bindings = app.state.model.sim_setup.model_bindings.clone();
     let before_revision = active_plan_revision(&app);
 
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
+    act(
+        &mut app,
         ModelBindingAction::SetCorner {
             index: 0,
             corner: Some("NONEXISTENT".to_owned()),
@@ -138,11 +172,114 @@ fn refused_model_binding_actions_preserve_plan_state_and_revision() {
     assert_eq!(active_plan_revision(&app), before_revision);
     assert!(app.state.model.analysis_lifecycle_status.is_refusal());
 
-    apply_model_binding_action(
-        &mut crate::workbench::features::cx(&mut app),
+    act(
+        &mut app,
         ModelBindingAction::Attach("missing-library".to_owned()),
     );
     assert_eq!(app.state.model.sim_setup.model_bindings, before_bindings);
     assert_eq!(active_plan_revision(&app), before_revision);
     assert!(app.state.model.analysis_lifecycle_status.is_refusal());
+}
+
+/// An unticked file keeps its place on the list and leaves the deck; ticked
+/// again, its cards come back.
+#[test]
+fn an_unticked_file_leaves_the_deck_and_comes_back_when_ticked() {
+    let (mut app, _, _) = two_files();
+    assert_eq!(
+        deck_order(&app, &["first_nch", "second_nch"]),
+        ["first_nch", "second_nch"]
+    );
+
+    act(&mut app, ModelBindingAction::SetEnabled(vec![0], false));
+    assert_eq!(app.state.model.sim_setup.model_bindings.len(), 2);
+    assert!(!app.state.model.sim_setup.model_bindings[0].enabled);
+    assert_eq!(
+        deck_order(&app, &["first_nch", "second_nch"]),
+        ["second_nch"]
+    );
+
+    act(&mut app, ModelBindingAction::SetEnabled(vec![0], true));
+    assert_eq!(
+        deck_order(&app, &["first_nch", "second_nch"]),
+        ["first_nch", "second_nch"]
+    );
+}
+
+/// Several rows ticked or unticked together are one change, and one undo
+/// takes it back.
+#[test]
+fn several_rows_unticked_together_are_one_undo_step() {
+    let (mut app, _, _) = two_files();
+    act(&mut app, ModelBindingAction::SetEnabled(vec![0, 1], false));
+    assert!(
+        app.state
+            .model
+            .sim_setup
+            .model_bindings
+            .iter()
+            .all(|binding| !binding.enabled)
+    );
+    assert!(
+        app.state
+            .model
+            .undo_simulation_setup()
+            .is_some_and(|undone| undone.is_ok()),
+        "the change is on the test's history"
+    );
+    assert!(
+        app.state
+            .model
+            .sim_setup
+            .model_bindings
+            .iter()
+            .all(|binding| binding.enabled),
+        "one undo ticks both again"
+    );
+}
+
+/// Move up and Move down change the order the deck reads the files in.
+#[test]
+fn moving_a_file_changes_the_order_the_deck_reads_it() {
+    let (mut app, _, _) = two_files();
+    act(&mut app, ModelBindingAction::Move(vec![1], Step::Up));
+    assert_eq!(
+        deck_order(&app, &["first_nch", "second_nch"]),
+        ["second_nch", "first_nch"]
+    );
+    act(&mut app, ModelBindingAction::Move(vec![0], Step::Down));
+    assert_eq!(
+        deck_order(&app, &["first_nch", "second_nch"]),
+        ["first_nch", "second_nch"]
+    );
+}
+
+/// The section a row picks is the one whose card the deck reads.
+#[test]
+fn a_section_picked_on_a_row_reaches_the_deck() {
+    let (mut app, _, _) = two_files();
+    act(
+        &mut app,
+        ModelBindingAction::SetCorner {
+            index: 0,
+            corner: Some("FF".to_owned()),
+        },
+    );
+    assert!(
+        card(&app, "first_nch").contains("kp=2e-3"),
+        "{}",
+        deck(&app)
+    );
+    act(
+        &mut app,
+        ModelBindingAction::SetCorner {
+            index: 0,
+            corner: Some("TT".to_owned()),
+        },
+    );
+    assert!(
+        card(&app, "first_nch").contains("kp=1e-3"),
+        "{}",
+        deck(&app)
+    );
 }

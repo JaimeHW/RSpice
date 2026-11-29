@@ -22,6 +22,7 @@ mod in_place_layout;
 mod library_catalog;
 mod library_files;
 mod physical_layout;
+mod plan_model_files;
 mod plan_outcome;
 mod project_technology;
 mod run_specifications;
@@ -52,6 +53,7 @@ pub use library_files::{
     ReferenceSession, ReferenceStatus, RefreshRow, RelinkOutcome, StatusMark, UnreadLibrary,
     close_views_of_unread_libraries, publication_store,
 };
+pub use plan_model_files::PlanModelProblem;
 pub use plan_outcome::AnalysisLifecycleOutcome;
 pub use project_technology::ProjectTechnologyVerdict;
 #[cfg(any(test, feature = "test-support"))]

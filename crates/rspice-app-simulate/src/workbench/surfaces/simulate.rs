@@ -157,7 +157,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             split_analysis_route(ui, cx, surface_width, responsive_width);
             return;
         }
-        // The Variables, Outputs and Corners & sweeps pages are tables that
+        // The Variables, Outputs, Corners & sweeps and Models pages are tables that
         // scroll their own rows, flush to the surface's four edges: no page
         // gutter and no surface scroll.
         if page == SimulationPage::Variables {
@@ -173,6 +173,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         if page == SimulationPage::RunSet {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.push_id(page.label(), |ui| page_runset::show(ui, cx));
+            return;
+        }
+        if page == SimulationPage::Models {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.push_id(page.label(), |ui| page_models::show(ui, cx));
             return;
         }
         // The Options page is one form over two grids, flush to the surface's

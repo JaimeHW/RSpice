@@ -1,0 +1,121 @@
+//! The model files a test lists, as its Models page and its Check read them:
+//! the path each row names, the sections the file declares, and what is
+//! wrong with it, in the words both say.
+//!
+//! What is wrong is read from the source drift report, which is decided on
+//! events and never on a frame: the page asks for a scan when it opens and
+//! Check asks for one when it is pressed.
+
+use std::path::Path;
+
+use crate::state::model_library::{SimulationPlanModelBinding, model_library_source_digest};
+
+use super::Model;
+
+/// What stops one listed model file from being read as it was added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanModelProblem {
+    /// The file the row names is not there, or the project no longer holds
+    /// the library it was read into.
+    FileNotFound,
+    /// A file the row's file includes is not there.
+    IncludeNotFound(String),
+    /// The file's bytes are not the ones read when it was added.
+    Changed,
+    /// The section the row picks is not one the file declares.
+    SectionMissing(String),
+}
+
+impl PlanModelProblem {
+    /// The words the row's Status and a Check finding say.
+    pub fn words(&self) -> String {
+        match self {
+            Self::FileNotFound => "File not found: check the path".to_owned(),
+            Self::IncludeNotFound(file) => {
+                format!("Included file {file} not found: check the path")
+            }
+            Self::Changed => "File changed since it was added".to_owned(),
+            Self::SectionMissing(section) => format!("Section {section} is not in this file"),
+        }
+    }
+}
+
+impl Model {
+    /// The path the row of `binding` names, as the project stores it: the
+    /// file the library was read from, or its name when the project no
+    /// longer holds it.
+    pub fn plan_model_file(&self, binding: &SimulationPlanModelBinding) -> String {
+        self.model_library_manager
+            .get_library(&binding.library_name)
+            .and_then(|library| library.root_path.as_deref())
+            .map_or_else(
+                || binding.library_name.clone(),
+                |path| path.display().to_string(),
+            )
+    }
+
+    /// The sections the file of `binding` declares, in name order; none when
+    /// it declares none or the project no longer holds it.
+    pub fn plan_model_sections(&self, binding: &SimulationPlanModelBinding) -> Vec<String> {
+        let mut sections = self
+            .model_library_manager
+            .get_library(&binding.library_name)
+            .map(|library| {
+                library
+                    .corners
+                    .values()
+                    .map(|corner| corner.name.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        sections.sort();
+        sections.dedup();
+        sections
+    }
+
+    /// What is wrong with the file `binding` names, as of the last drift
+    /// scan; `None` when it reads as it did when it was added.
+    pub fn plan_model_problem(
+        &self,
+        binding: &SimulationPlanModelBinding,
+    ) -> Option<PlanModelProblem> {
+        let Some(library) = self
+            .model_library_manager
+            .get_library(&binding.library_name)
+        else {
+            return Some(PlanModelProblem::FileNotFound);
+        };
+        let findings = self.source_drift_findings(&library.name);
+        if let Some(gone) = findings.iter().find(|finding| finding.on_disk.is_none()) {
+            let root = library.root_path.as_deref() == Some(gone.path.as_path());
+            return Some(if root {
+                PlanModelProblem::FileNotFound
+            } else {
+                PlanModelProblem::IncludeNotFound(file_name(&gone.path))
+            });
+        }
+        let refreshed = !library.source_closure.is_empty()
+            && model_library_source_digest(library) != binding.source_digest;
+        if !findings.is_empty() || refreshed {
+            return Some(PlanModelProblem::Changed);
+        }
+        binding
+            .selected_corner
+            .as_deref()
+            .filter(|section| {
+                !library
+                    .corners
+                    .values()
+                    .any(|corner| corner.name.eq_ignore_ascii_case(section))
+            })
+            .map(|section| PlanModelProblem::SectionMissing(section.to_owned()))
+    }
+}
+
+/// The last part of `path`, or all of it when it has none.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}

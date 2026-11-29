@@ -81,6 +81,8 @@ pub struct SimulateState {
     /// The Outputs page: its table, the cell open for entry and the rows as
     /// drawn. Runtime-only: a half-typed cell is never plan data.
     pub outputs: crate::workbench::surfaces::simulate::page_outputs::OutputsPage,
+    /// The Models page: its table and the menu up on it. Runtime-only.
+    pub models: crate::workbench::surfaces::simulate::page_models::ModelsPage,
 }
 
 /// Written out because the plan opens on the transient analysis, not on the
@@ -110,6 +112,7 @@ impl Default for SimulateState {
             variables: Default::default(),
             options: Default::default(),
             outputs: Default::default(),
+            models: Default::default(),
         }
     }
 }

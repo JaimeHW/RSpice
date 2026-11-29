@@ -320,6 +320,23 @@ fn chosen_source_or_any(kind: FileKind) -> Option<std::path::PathBuf> {
         .pick_file()
 }
 
+/// Ask the reader which files to read, offering every file beside `kind`'s.
+#[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
+fn chosen_sources_or_any(kind: FileKind) -> Vec<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(kind.label, kind.extensions)
+        .add_filter("All files", &["*"])
+        .pick_files()
+        .unwrap_or_default()
+}
+
+/// The files the reader picks to read at once, by their paths, as
+/// [`pick_source_path`] picks one: none when the reader cancels.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pick_source_paths(kind: FileKind) -> Vec<std::path::PathBuf> {
+    chosen_sources_or_any(kind)
+}
+
 /// The file the reader picks to read, by its path, for a reader that keeps
 /// the path rather than the text: a model library resolves its `.include`
 /// and `.lib` files beside it. The picker offers every file as well as
@@ -343,6 +360,9 @@ pub fn pick_source_path(kind: FileKind) -> Option<std::path::PathBuf> {
 pub enum ScriptedChoice {
     /// The reader chose this path.
     Chose(std::path::PathBuf),
+    /// The reader chose these paths, in a picker that takes several; a
+    /// picker that takes one takes the first.
+    ChoseSeveral(Vec<std::path::PathBuf>),
     /// The reader cancelled.
     Cancelled,
 }
@@ -393,10 +413,18 @@ pub fn take_pickers_opened() -> Vec<&'static str> {
 /// reader who opened the dialog and closed it again.
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 fn next_scripted_choice(kind: FileKind) -> Option<std::path::PathBuf> {
+    next_scripted_choices(kind).into_iter().next()
+}
+
+/// The answers this thread scripted for a picker that takes several files,
+/// or none for a cancellation.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+fn next_scripted_choices(kind: FileKind) -> Vec<std::path::PathBuf> {
     PICKERS_OPENED.with_borrow_mut(|opened| opened.push(kind.label));
     match SCRIPTED_CHOICES.with_borrow_mut(std::collections::VecDeque::pop_front) {
-        Some(ScriptedChoice::Chose(path)) => Some(path),
-        Some(ScriptedChoice::Cancelled) | None => None,
+        Some(ScriptedChoice::Chose(path)) => vec![path],
+        Some(ScriptedChoice::ChoseSeveral(paths)) => paths,
+        Some(ScriptedChoice::Cancelled) | None => Vec::new(),
     }
 }
 
@@ -408,6 +436,11 @@ fn chosen_source(kind: FileKind) -> Option<std::path::PathBuf> {
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 fn chosen_source_or_any(kind: FileKind) -> Option<std::path::PathBuf> {
     next_scripted_choice(kind)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+fn chosen_sources_or_any(kind: FileKind) -> Vec<std::path::PathBuf> {
+    next_scripted_choices(kind)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]

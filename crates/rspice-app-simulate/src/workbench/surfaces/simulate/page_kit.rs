@@ -478,16 +478,6 @@ pub(super) fn ledger_row(
     response
 }
 
-/// Paint one cell's words in `tone`: a problem's mark first, then the words in
-/// their neutral ink, elided to what is left of `rect`.
-pub(super) fn paint_toned_text(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, tone: Tone) {
-    let mut rect = rect;
-    if !text.is_empty() {
-        rect.min.x = paint_tone_mark(ui, tone, rect.left(), rect.center().y).min(rect.right());
-    }
-    paint_text(ui, rect, text, font, tone.color(ui));
-}
-
 /// Reserve one ledger row and hand back its column rects, for a row that has
 /// to host controls rather than text.
 pub(super) fn ledger_row_cells(ui: &mut Ui, fractions: &[f32]) -> (Rect, Vec<Rect>) {

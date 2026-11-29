@@ -294,7 +294,7 @@ fn a_library_detached_on_the_models_page_is_one_step_put_back_exactly() {
     one_step(&mut app, "detach", bindings, |app| {
         apply_model_binding_action(
             &mut crate::workbench::features::cx(app),
-            ModelBindingAction::Remove(0),
+            ModelBindingAction::Remove(vec![0]),
         );
     });
 }

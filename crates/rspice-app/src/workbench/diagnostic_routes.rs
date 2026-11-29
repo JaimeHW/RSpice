@@ -326,10 +326,12 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             }
             app.execute_command_key(SimulateCommand::Page(SimulationPage::RunSet).key());
         }
-        // The test's own bindings, where it picks each library's section:
-        // the page lists every library the test binds, the named one among
-        // them.
-        PreflightRemediation::PlanModels { .. } => {
+        // The test's model libraries, the named one's row selected before
+        // the page opens so its first frame shows it.
+        PreflightRemediation::PlanModels { library } => {
+            if let Some(library) = library {
+                app.state.simulate.models.show_library(library);
+            }
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Models).key());
         }
         // The object an engine refusal named, in the view that draws it. The

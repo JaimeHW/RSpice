@@ -760,10 +760,13 @@ const HELD_SELECTION_CEILING: usize = 5;
 /// evidence behind that sentence, and shows that a scripted sheet does come
 /// back through it. The Corners & sweeps page's Import… and Export… go through
 /// the same seam, a sheet in and a sheet out;
-/// [`the_run_set_sheet_presses_answer_without_a_dialog`] is theirs. Exact,
-/// like the others: if the harness ever grows a way to see any of them, its
-/// entry has to go.
+/// [`the_run_set_sheet_presses_answer_without_a_dialog`] is theirs. The
+/// Models page's Add file… is the same seam again, model files in; the
+/// window-driven tests in `model_file.rs` script its answer and see the files
+/// come back. Exact, like the others: if the harness ever grows a way to see
+/// any of them, its entry has to go.
 const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
+    "Models: Button \"Add file…\"",
     "RunSet: Button \"Export…\"",
     "RunSet: Button \"Import…\"",
     "Variables: Button \"Import…\"",
