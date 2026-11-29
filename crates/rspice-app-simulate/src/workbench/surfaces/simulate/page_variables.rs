@@ -43,7 +43,7 @@ use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun, Tone,
     fitted_standard_width,
 };
-use crate::ui::widgets::{Button, Problem};
+use crate::ui::widgets::{Button, PageBarFilter, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -149,9 +149,11 @@ pub struct VariablesPage {
     view: View,
 }
 
-/// The page's buttons in Simulate's bar that were pressed.
-#[derive(Debug, Clone, Copy, Default)]
+/// What was done in Simulate's bar for this page: the filter typed, and the
+/// buttons pressed.
+#[derive(Debug, Clone, Default)]
 pub(super) struct BarPresses {
+    filter: Option<String>,
     add: bool,
     sweep: bool,
     import: bool,
@@ -755,6 +757,12 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let plan = plan_id(cx.model).is_some();
     let swept = matches!(selected_row(cx), Some(Row::Stored(_)));
     let any = !cx.state.variables.view.variables().is_empty();
+    let mut query = cx.state.variables.table.filter.clone();
+    let filter = PageBarFilter::new(TABLE_ID, "Filter variables")
+        .hint("Filter variables\u{2026}")
+        .show(ui, &mut query)
+        .changed()
+        .then_some(query);
     let add = Button::new("Add variable")
         .enabled(plan)
         .show(ui)
@@ -777,6 +785,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .on_hover_text("Write every variable to a CSV file that Import\u{2026} reads back.")
         .clicked();
     BarPresses {
+        filter,
         add,
         sweep,
         import,
@@ -784,8 +793,12 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     }
 }
 
-/// Keep what was pressed in the bar for the page to apply this frame.
-pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
+/// Apply the filter typed in the bar, and keep what was pressed there for the
+/// page to apply after its table this frame.
+pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, mut presses: BarPresses) {
+    if let Some(query) = presses.filter.take() {
+        cx.state.variables.table.filter = query;
+    }
     cx.state.variables.pressed = presses;
 }
 

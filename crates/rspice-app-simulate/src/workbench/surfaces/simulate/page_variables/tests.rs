@@ -639,3 +639,21 @@ fn find_in_design_selects_every_part_on_the_drawing_that_reads_the_name() {
     assert!(selection.has_component(903), "R5 reads RLOAD");
     assert!(!selection.has_component(902), "R4 reads W1 only");
 }
+
+#[test]
+fn the_filter_typed_in_the_bar_reaches_the_table() {
+    let (mut harness, _) = seeded(&[("W1", "4u"), ("VDD", "1.8")]);
+    hold_presses(
+        &mut harness.cx(),
+        BarPresses {
+            filter: Some("vdd".to_owned()),
+            add: true,
+            ..BarPresses::default()
+        },
+    );
+    assert_eq!(harness.state.variables.table.filter, "vdd");
+    assert!(
+        harness.state.variables.pressed.add,
+        "the buttons are still applied after the table"
+    );
+}
