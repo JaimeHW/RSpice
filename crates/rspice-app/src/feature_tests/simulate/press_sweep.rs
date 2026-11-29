@@ -530,6 +530,9 @@ fn announced(node: &Node) -> String {
 ///
 /// The saved output and capture group dialogs each lost their stored precision
 /// picker, which changed nothing a run kept: one control apiece.
+///
+/// The Options page became one form over two grids, its Reset to defaults
+/// off while every field holds its default, as it does on the swept plan: 33.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Analyses/Transient", 36),
     ("Analyses/Ac", 4),
@@ -543,7 +546,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("RunSet", 24),
     ("Models", 0),
     ("ConnectRules", 2),
-    ("Solver", 34),
+    ("Solver", 33),
     ("Save", 6),
     ("analysis catalogue · Analyses", 7),
     ("analysis catalogue · Excitations", 0),
@@ -695,7 +698,10 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// The saved output dialog's kind, save policy and streaming selects became
 /// its Plot and Save switches, and the capture group's points and streaming
 /// one Save select (232).
-const PRESSED_FLOOR: usize = 232;
+///
+/// The Options page became one form over two grids; its Reset to defaults
+/// is off on the swept default plan (231).
+const PRESSED_FLOOR: usize = 231;
 
 /// Controls that are wired to nothing.
 ///
@@ -723,18 +729,17 @@ const DEAD_CONTROLS: &[&str] = &[];
 ///
 /// Four: the analysis stack's selected instance on each of the two Analyses
 /// fixtures that select one the other does not, the plan manager's active plan,
-/// and the solver's Balanced preset. A stack row announces a fresh identity per
+/// and the Options page's Moderate accuracy. A stack row announces a fresh identity per
 /// fixture, so the operating point's own selected row is a second control of the
 /// same shape rather than the same control seen twice — it arrived with the
 /// analysis-options surface, which moved from the Solver route, where no stack
-/// rail is drawn, to the Analyses route, where one is. The solver entry is also
-/// asserted by name below. Consistent temperature buffers make reselecting
-/// Balanced a true no-op; previously it needlessly rewrote the
-/// reference-temperature spelling.
+/// rail is drawn, to the Analyses route, where one is. The Options entry is also
+/// asserted by name below: reselecting the accuracy the tolerances already
+/// match changes nothing.
 ///
 /// Five since the operating point's temperature became three side-by-side
-/// choices: its selected "Follow run set" holds its selection like the solver
-/// preset does.
+/// choices: its selected "Follow run set" holds its selection like the
+/// Options page's accuracy does.
 const HELD_SELECTION_CEILING: usize = 5;
 
 /// Presses whose whole product leaves this process.
@@ -1056,8 +1061,8 @@ fn press_every_control_on(index: usize, surface: &str) {
     if surface == "Solver" {
         assert_eq!(
             held,
-            ["Solver: RadioButton \"Balanced\""],
-            "only the already-selected solver preset may hold its selection without mutation"
+            ["Solver: RadioButton \"Moderate\""],
+            "only the already-selected accuracy may hold its selection without mutation"
         );
     }
     assert!(

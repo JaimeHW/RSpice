@@ -81,6 +81,9 @@ pub struct SimulateState {
     /// The Variables page: its table, the cell open for entry and the rows
     /// as drawn. Runtime-only: a half-typed cell is never plan data.
     pub variables: crate::workbench::surfaces::simulate::page_variables::VariablesPage,
+    /// The Options page: the field it last refused and its two grids.
+    /// Runtime-only: a refused value is never plan data.
+    pub options: crate::workbench::surfaces::simulate::page_solver::OptionsPage,
     /// In-progress edit of the selected saved output's name. Runtime-only: a
     /// half-typed name must never be restored as the record's identity.
     pub saved_output_name_draft: Option<String>,
@@ -124,6 +127,7 @@ impl Default for SimulateState {
             selected_run_set_dimension: None,
             run_set: Default::default(),
             variables: Default::default(),
+            options: Default::default(),
             saved_output_name_draft: None,
             saved_output_expression_draft: None,
             saved_output_filter: String::new(),

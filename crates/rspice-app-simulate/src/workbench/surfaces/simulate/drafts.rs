@@ -133,6 +133,7 @@ pub fn release_open_field(state: &mut SimulateState) -> bool {
 /// keyboard back and is named in the error, which the status line states.
 pub fn commit_open_drafts(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     super::page_variables::commit_open_cell(cx)?;
+    super::page_solver::commit_open_field(cx)?;
     let Some(open) = cx.state.open_draft.take() else {
         return Ok(());
     };

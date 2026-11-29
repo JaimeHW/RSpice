@@ -199,56 +199,58 @@ fn every_setup_route_opens_with_the_bar_without_an_identity_clash() {
     }
 }
 
+/// Every field of `SimulationOptions` that reaches the engine has a field on
+/// the Options page, because this page is its only editor: the bypass
+/// voltage and TNOM were once reachable solely through a modal that could
+/// not be opened, so every field is checked by name and a layout change
+/// cannot quietly strand one again. The form's sections and the two grids
+/// stand under their own headers.
 #[test]
-fn the_solver_page_states_both_acceptance_criteria_and_the_whole_ladder() {
+fn the_options_page_carries_every_option_the_engine_reads() {
     let rendered = render(SimulationPage::Solver, 1200.0);
-    for symbol in [
-        "RELTOL",
-        "VNTOL",
-        "ABSTOL",
-        "CHGTOL",
-        "RESIDUAL_RELTOL",
-        "IABSTOL",
-        "ITL1",
-        "ITL4",
+    for words in [
+        "Tolerances",
+        "Accuracy",
+        "Conservative",
+        "Moderate",
+        "Liberal",
+        "Relative tolerance",
+        "Voltage tolerance",
+        "Current tolerance",
+        "Charge tolerance",
+        "Residual tolerance",
+        "Convergence aids",
+        "Homotopy",
+        "GMIN",
+        "Newton damping",
+        "DC iterations",
+        "Node shunt to ground",
+        "Device bypass",
+        "Bypass tolerance",
+        "Bypass voltage",
+        "Time integration",
+        "Default method",
+        "Minimum timestep",
+        "Maximum timestep",
+        "Timestep iterations",
+        "Truncation factor",
+        "Relative step error",
+        "Absolute step error",
+        "Matrix",
+        "Solver",
+        "Pivot threshold",
+        "Absolute pivot",
+        "Temperature and compatibility",
+        "TNOM",
+        "Behaviour",
+        "Random seed",
+        "Initial conditions",
+        "Node sets",
+        "Add node\u{2026}",
     ] {
         assert!(
-            rendered.contains(symbol),
-            "the solver page did not state {symbol}:\n{rendered}"
-        );
-    }
-    for stage in [
-        "Damped Newton",
-        "Adaptive GMIN stepping",
-        "Source stepping",
-        "Pseudo-transient continuation",
-        "Arc-length continuation",
-    ] {
-        assert!(
-            rendered.contains(stage),
-            "the continuation ladder omitted {stage}:\n{rendered}"
-        );
-    }
-}
-
-/// Every field of `SimulationOptions` that reaches the engine has an editor on
-/// this page, because this page is the only editor there is. The bypass voltage
-/// floor and the model reference temperature were reachable solely through a
-/// modal that could not be opened; they are checked by name so a layout change
-/// cannot quietly strand them again.
-#[test]
-fn the_solver_page_carries_the_options_that_had_no_other_editor() {
-    let rendered = render(SimulationPage::Solver, 1200.0);
-    for fragment in [
-        "BSIMSOI device bypass",
-        "Bypass relative bound",
-        "Bypass voltage floor",
-        "Temperature reference",
-        "Model reference temperature · TNOM",
-    ] {
-        assert!(
-            rendered.contains(fragment),
-            "the solver page did not state {fragment:?}:\n{rendered}"
+            rendered.contains(words),
+            "the Options page did not state {words:?}:\n{rendered}"
         );
     }
 }

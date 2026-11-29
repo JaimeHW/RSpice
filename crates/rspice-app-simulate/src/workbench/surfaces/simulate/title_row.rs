@@ -30,16 +30,17 @@ pub(super) fn memory_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 /// What a page's own action does.
 type PageAction = fn(&mut Cx<'_, SimulateFeature>);
 
-/// The one thing a page adds, where it adds one: an analysis, an output. A
-/// source is placed on the schematic and a library added on its own page's
-/// table, so the other pages have none here; the Variables page has buttons
-/// of its own.
+/// The one thing a page adds or does, where it has one: an analysis, an
+/// output, the Options page's Reset to defaults. A source is placed on the
+/// schematic and a library added on its own page's table, so the other
+/// pages have none here; the Variables page has buttons of its own.
 fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
     match page {
         SimulationPage::Analyses => Some((SimulateCommand::AddAnalysis.spec().label, |cx| {
             cx.execute(SimulateCommand::AddAnalysis.key());
         })),
         SimulationPage::Outputs => Some(("Add output\u{2026}", pages::open_output_dialog)),
+        SimulationPage::Solver => Some(("Reset to defaults", page_solver::reset_to_defaults)),
         _ => None,
     }
 }
@@ -103,7 +104,8 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             .inner
         };
         if let Some((label, _)) = action {
-            acted = own(ui, label, true);
+            let live = page != SimulationPage::Solver || page_solver::resets_anything(cx.model);
+            acted = own(ui, label, live);
         }
         if page == SimulationPage::Analyses {
             let chosen = !selection.is_empty();

@@ -1,371 +1,132 @@
 //! Initial conditions and node sets: where the run starts.
 //!
-//! Two net/value grids side by side, as Virtuoso ADE's Convergence Aids
-//! forms give them: a row names a net of the plan's simulation root as the
-//! design names it, or a net inside an instance by its address, `/X1/mid`,
-//! picked from the design's nets (the one selected on the schematic first,
-//! an instance's by looking inside it) or typed, and its volts: a number, or an expression of
-//! the plan's design variables, so a corner or a sweep that moves one moves
-//! where the run starts. A net the design does not have, ground, a net that
-//! holds no voltage, an instance's port, a net already set or a variable the
-//! plan does not define is refused in place: the cell keeps what was typed, ringed, with
-//! the reason on its hover. The rows are the plan's options, written into the deck as `.IC`
-//! and `.NODESET` cards, so an edit is one step of the setup's Undo.
+//! Two node/value grids side by side, as Virtuoso ADE's Convergence Aids
+//! forms give them. A row names a net of the plan's simulation root as the
+//! design names it, or a net inside an instance as the deck spells it,
+//! `x1.mid`, and its volts: a number, or an expression of the plan's design
+//! variables, so a corner or a sweep that moves one moves where the run
+//! starts. Each cell is edited where it stands; the Add node… row takes a new
+//! net, then its value, and the row is set once both are typed. A net the
+//! design does not have, ground, a net that holds no voltage, an instance's
+//! port, a net already set or a variable the plan does not define is refused
+//! on its cell, which keeps what was typed behind the failure mark with the
+//! reason. A row whose net the design has since lost, or whose value names a
+//! variable the plan no longer defines, carries the same mark and reason.
+//! Delete removes the selected rows; Ctrl+C copies them under their heads and
+//! Ctrl+V pastes such rows, a net the grid has taking the pasted value; the
+//! row menu does the same. The rows are the plan's options, written into the
+//! deck as `.IC` and `.NODESET` cards, so each edit is one step of Undo.
 
-use egui::{TextEdit, Ui, vec2};
+use egui::Ui;
+use rspice_simulation::netlist_preparation::startup_nets::{startup_net, startup_value};
+use rspice_simulation::output_contract::selection::OccurrenceNets;
+use rspice_simulation_contract::design_variable::DesignVariable;
+use rspice_simulation_contract::options::{
+    NodeVoltage, SimulationOptions, StartupKind, parse_si_value,
+};
+use rspice_ui_kit::panels::{panel_body, section_header};
 
-use crate::ui::icons::Icon;
-use crate::ui::theme;
-use crate::ui::tokens::Tokens;
-use crate::ui::widgets::{IconButton, editable_select_mono, name_control, text_field};
+use crate::ui::widgets::Problem;
+use crate::ui::widgets::table::{
+    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
+    fitted_standard_width,
+};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
-use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net, startup_value};
-use rspice_simulation::output_contract::selection::{
-    OccurrenceNets, occurrence_at, occurrences_inside,
-};
-use rspice_simulation_contract::design_variable::DesignVariable;
-use rspice_simulation_contract::options::{NodeVoltage, StartupKind};
-use rspice_vocabulary::hierarchy_path::InstancePath;
 
-use super::super::page_kit::{Tone, card, cell_ui, ledger_head_explained, ledger_row_cells};
-use super::{commit_draft, released};
+use super::commit_options_transaction;
 
-/// Net, volts, remove.
-const COLUMNS: [f32; 3] = [0.56, 0.32, 0.12];
+/// The design's nets as a row can name them, or why they cannot be read.
+pub(super) type Nets<'a> = Result<&'a [OccurrenceNets], &'a String>;
 
-/// The two grids side by side, each as tall as the longer, so neither card
-/// ends short of the other.
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    let occurrences = cx.model.simulation_occurrence_nets();
-    let selected = cx
-        .model
-        .schematic
-        .session
-        .editor
-        .net_highlight
-        .selected_net_name
-        .clone();
-    let occurrences = occurrences.as_deref().map(Vec::as_slice);
-    let root = occurrences
-        .map(|occurrences| scope_choices(occurrences, 0, selected.as_deref()))
-        .unwrap_or_default();
-    let draft = &cx.model.sim_setup.session.options_draft;
-    let rows = draft.initial_conditions.len().max(draft.nodesets.len()) + 1;
-    super::super::page_kit::card_row(
-        ui,
-        cx,
-        |ui, cx| {
-            grid(
-                ui,
-                cx,
-                StartupKind::InitialCondition,
-                occurrences,
-                &root,
-                rows,
-            )
-        },
-        |ui, cx| grid(ui, cx, StartupKind::NodeSet, occurrences, &root, rows),
-    );
+/// What one grid keeps between frames.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Grid {
+    table: TableState,
+    /// The cell open for entry.
+    open: Option<OpenCell>,
+    /// The cell whose last entry was refused, closed.
+    refused: Option<RefusedCell>,
+    /// The new row's net, taken, while its value is typed.
+    adding: Option<String>,
+    /// The row a right-click raised the menu on, and where.
+    menu: Option<(usize, egui::Pos2)>,
+    /// The row menu's Copy, for the table to carry out the next frame.
+    copy_asked: bool,
+    /// The frame the row menu's Paste asked for the clipboard in.
+    paste_asked: Option<u64>,
 }
 
-/// One entry of a net cell's list: a net to set, by the address a row
-/// stores, or an instance to look inside, by its address and a slash.
-#[derive(Clone)]
-enum Choice {
-    Net(String),
-    Inside(String),
+/// Where a cell stands: a set row, by its place in the plan's list, or the
+/// Add node… row under them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Row(usize),
+    New,
 }
 
-impl Choice {
-    fn shown(&self) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Node,
+    Value,
+}
+
+impl Col {
+    const fn index(self) -> usize {
         match self {
-            Self::Net(address) => address.clone(),
-            Self::Inside(scope) => format!("{scope} \u{203a}"),
+            Self::Node => 0,
+            Self::Value => 1,
+        }
+    }
+
+    const fn at(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::Node),
+            1 => Some(Self::Value),
+            _ => None,
         }
     }
 }
 
-/// What a net cell lists at the occurrence `scope` indexes: its nets a row
-/// can name, the net selected on the schematic first at the root, then the
-/// instances directly inside it, each to look inside.
-fn scope_choices(
-    occurrences: &[OccurrenceNets],
-    scope: usize,
-    selected: Option<&str>,
-) -> Vec<Choice> {
-    let Some(at) = occurrences.get(scope) else {
-        return Vec::new();
-    };
-    let path = at.occurrence();
-    let inside = !path.is_root();
-    let mut choices = at
-        .nets()
-        .iter()
-        .filter(|net| settable(net, inside))
-        .map(|net| {
-            Choice::Net(if inside {
-                format!("{path}/{}", net.name)
-            } else {
-                net.name.clone()
-            })
-        })
-        .collect::<Vec<_>>();
-    if let Some(selected) = selected.filter(|_| !inside)
-        && let Some(index) = choices.iter().position(
-            |choice| matches!(choice, Choice::Net(name) if name.eq_ignore_ascii_case(selected)),
-        )
-    {
-        let choice = choices.remove(index);
-        choices.insert(0, choice);
-    }
-    choices.extend(
-        occurrences_inside(occurrences, scope)
-            .iter()
-            .map(|child| Choice::Inside(format!("{}/", child.occurrence()))),
-    );
-    choices
+#[derive(Debug, Clone)]
+struct OpenCell {
+    place: Place,
+    col: Col,
+    text: String,
+    focus: bool,
 }
 
-/// The occurrence a cell's text is inside, when it names one: `/X1/` or
-/// `/X1/mid` is inside `/X1`, as the deck's `X1.mid` is.
-fn scope_of(text: &str, occurrences: &[OccurrenceNets]) -> Option<usize> {
-    let text = text.trim();
-    let scope = if text.starts_with('/') {
-        text[..text.rfind('/')?].to_owned()
-    } else {
-        text[..text.rfind('.')?].to_owned()
-    };
-    if scope.is_empty() {
-        return Some(0);
-    }
-    occurrence_at(occurrences, &InstancePath::parse(&scope).ok()?)
+#[derive(Debug, Clone)]
+struct RefusedCell {
+    place: Place,
+    col: Col,
+    text: String,
+    reason: String,
 }
 
-/// What one grid's row is called: the run's own word for it, then its
-/// place, so a screen reader and a test name the same cell.
-fn row_name(kind: StartupKind, row: Option<usize>) -> String {
-    let noun = match kind {
-        StartupKind::InitialCondition => "initial condition",
-        StartupKind::NodeSet => "node set",
-    };
-    match row {
-        Some(index) => format!("{} {}", capitalized(noun), index + 1),
-        None => format!("New {noun}"),
-    }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut characters = text.chars();
-    characters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(characters).collect()
-    })
-}
-
-fn rows_of(
-    kind: StartupKind,
-    draft: &crate::simulation::plan::OptionsDialogState,
-) -> &[NodeVoltage] {
+const fn slot(kind: StartupKind) -> usize {
     match kind {
-        StartupKind::InitialCondition => &draft.initial_conditions,
-        StartupKind::NodeSet => &draft.nodesets,
+        StartupKind::InitialCondition => 0,
+        StartupKind::NodeSet => 1,
     }
 }
 
-fn rows_of_mut(
-    kind: StartupKind,
-    draft: &mut crate::simulation::plan::OptionsDialogState,
-) -> &mut Vec<NodeVoltage> {
+const fn table_id(kind: StartupKind) -> &'static str {
     match kind {
-        StartupKind::InitialCondition => &mut draft.initial_conditions,
-        StartupKind::NodeSet => &mut draft.nodesets,
+        StartupKind::InitialCondition => "workbench.simulate.options.initial-conditions",
+        StartupKind::NodeSet => "workbench.simulate.options.nodesets",
     }
 }
 
-const NET_HOVER: &str = "A net of the simulation root as the design names it, or inside an \
-                         instance by its address, /X1/mid: pick one, the net selected on the \
-                         schematic first, or type its name.";
-
-fn volts_hover(kind: StartupKind) -> &'static str {
+fn rows_of(kind: StartupKind, options: &SimulationOptions) -> &[NodeVoltage] {
     match kind {
-        StartupKind::InitialCondition => {
-            "Volts, or an expression of the design variables. Held while the operating point a \
-             transient starts from is solved, then released (.IC)."
-        }
-        StartupKind::NodeSet => {
-            "Volts, or an expression of the design variables. Where the operating point's search \
-             starts; the solution settles where the circuit takes it (.NODESET)."
-        }
+        StartupKind::InitialCondition => &options.initial_conditions,
+        StartupKind::NodeSet => &options.nodesets,
     }
-}
-
-/// What a press in one grid asked for.
-enum Edit {
-    Net(Option<usize>, String),
-    Volts(Option<usize>, String),
-    Remove(usize),
-}
-
-fn grid(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    kind: StartupKind,
-    occurrences: Result<&[OccurrenceNets], &String>,
-    root: &[Choice],
-    rows: usize,
-) {
-    let mut edit = None;
-    card(ui, kind.label(), Some((kind.card(), Tone::Neutral)), |ui| {
-        ledger_head_explained(
-            ui,
-            &COLUMNS,
-            &["Net", "Volts", ""],
-            &[NET_HOVER, volts_hover(kind)],
-        );
-        let set = rows_of(kind, &cx.model.sim_setup.session.options_draft).to_vec();
-        for index in 0..rows {
-            let (_, cells) = ledger_row_cells(ui, &COLUMNS);
-            if index > set.len() {
-                continue;
-            }
-            let row = set.get(index);
-            let place = row.map(|_| index);
-            let name = row_name(kind, place);
-            let pad = vec2(4.0, 4.0);
-            let net_rect = cells[0].shrink2(pad);
-            let mut cell = cell_ui(ui, net_rect);
-            let shown = row.map_or_else(String::new, |row| row.net.clone());
-            let occurrences = occurrences.ok();
-            if let Some(text) = net_cell(
-                &mut cell,
-                &name,
-                &shown,
-                occurrences,
-                root,
-                net_rect.width(),
-            ) {
-                edit = Some(Edit::Net(place, text));
-            }
-            let volts_rect = cells[1].shrink2(pad);
-            let mut cell = cell_ui(ui, volts_rect);
-            let shown = row.map_or_else(String::new, |row| row.value.clone());
-            if let Some(text) = volts_cell(&mut cell, &name, &shown, volts_rect.width()) {
-                edit = Some(Edit::Volts(place, text));
-            }
-            if row.is_some() {
-                let mut cell = cell_ui(ui, cells[2].shrink2(pad));
-                let remove = format!("Remove {}", name.to_lowercase());
-                if IconButton::new(Icon::Trash)
-                    .tooltip(&remove)
-                    .show(&mut cell)
-                    .clicked()
-                {
-                    edit = Some(Edit::Remove(index));
-                }
-            }
-        }
-    });
-    if let Some(edit) = edit {
-        apply(ui, cx, kind, occurrences, edit);
-    }
-}
-
-/// Apply `edit` to the draft and commit it, or refuse it in place.
-fn apply(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    kind: StartupKind,
-    occurrences: Result<&[OccurrenceNets], &String>,
-    edit: Edit,
-) {
-    let variables = match edit {
-        Edit::Volts(..) => plan_variables(cx.model),
-        _ => Vec::new(),
-    };
-    let draft = &mut cx.model.sim_setup.session.options_draft;
-    let refusal = match edit {
-        Edit::Remove(index) => {
-            rows_of_mut(kind, draft).remove(index);
-            None
-        }
-        Edit::Net(place, text) => {
-            let name = row_name(kind, place);
-            match drawn_net(kind, draft, place, &text, occurrences) {
-                Ok(net) => match place {
-                    Some(index) => {
-                        rows_of_mut(kind, draft)[index].net = net;
-                        None
-                    }
-                    None => {
-                        pending_set(ui, &name, Column::Net, net);
-                        add_when_complete(ui, kind, draft);
-                        None
-                    }
-                },
-                Err(reason) => Some((name, Column::Net, text, reason)),
-            }
-        }
-        Edit::Volts(place, text) => {
-            let name = row_name(kind, place);
-            match startup_value(&text, &variables) {
-                Ok(value) => match place {
-                    Some(index) => {
-                        rows_of_mut(kind, draft)[index].value = value;
-                        None
-                    }
-                    None => {
-                        pending_set(ui, &name, Column::Volts, value);
-                        add_when_complete(ui, kind, draft);
-                        None
-                    }
-                },
-                Err(reason) => Some((name, Column::Volts, text, reason)),
-            }
-        }
-    };
-    match refusal {
-        None => commit_draft(cx),
-        Some((name, column, text, reason)) => {
-            ui.data_mut(|data| {
-                data.insert_temp(
-                    cell_id(&name, column).with("refused"),
-                    Refused {
-                        text,
-                        reason: reason.clone(),
-                    },
-                );
-            });
-            record_plan_refusal(
-                cx,
-                format!("{} were not changed \u{b7} {name}: {reason}", kind.label()),
-            );
-        }
-    }
-}
-
-/// The design's spelling of the net `text` names, or why a row cannot name
-/// it.
-fn drawn_net(
-    kind: StartupKind,
-    draft: &crate::simulation::plan::OptionsDialogState,
-    place: Option<usize>,
-    text: &str,
-    occurrences: Result<&[OccurrenceNets], &String>,
-) -> Result<String, String> {
-    let occurrences = occurrences.map_err(Clone::clone)?;
-    let net = startup_net(text, occurrences)?;
-    let taken = rows_of(kind, draft)
-        .iter()
-        .enumerate()
-        .any(|(index, row)| Some(index) != place && row.net.eq_ignore_ascii_case(&net));
-    if taken {
-        return Err(format!("{net} is already set"));
-    }
-    Ok(net)
 }
 
 /// The design variables a value can name: the plan's own.
-fn plan_variables(model: &crate::workbench::app_state::Model) -> Vec<DesignVariable> {
+pub(super) fn plan_variables(model: &crate::workbench::app_state::Model) -> Vec<DesignVariable> {
     model
         .sim_setup
         .stable_analysis_plan()
@@ -375,189 +136,598 @@ fn plan_variables(model: &crate::workbench::app_state::Model) -> Vec<DesignVaria
         .unwrap_or_default()
 }
 
-#[derive(Clone, Copy)]
-enum Column {
-    Net,
-    Volts,
-}
-
-impl Column {
-    const fn word(self) -> &'static str {
-        match self {
-            Self::Net => "net",
-            Self::Volts => "volts",
-        }
-    }
-}
-
-/// Where a cell keeps what is being typed into it, what it refused, and, on
-/// the new row, what it holds until the row is complete.
-fn cell_id(name: &str, column: Column) -> egui::Id {
-    egui::Id::new(("startup-cell", name.to_owned(), column.word()))
-}
-
-fn pending_set(ui: &Ui, name: &str, column: Column, text: String) {
-    ui.data_mut(|data| data.insert_temp(cell_id(name, column).with("pending"), text));
-}
-
-fn pending(ui: &Ui, name: &str, column: Column) -> Option<String> {
-    ui.data(|data| data.get_temp::<String>(cell_id(name, column).with("pending")))
-}
-
-/// The new row joins the grid once it names both its net and its volts.
-fn add_when_complete(
-    ui: &Ui,
-    kind: StartupKind,
-    draft: &mut crate::simulation::plan::OptionsDialogState,
-) {
-    let name = row_name(kind, None);
-    let (Some(net), Some(value)) = (
-        pending(ui, &name, Column::Net),
-        pending(ui, &name, Column::Volts),
-    ) else {
-        return;
-    };
-    rows_of_mut(kind, draft).push(NodeVoltage { net, value });
-    ui.data_mut(|data| {
-        for column in [Column::Net, Column::Volts] {
-            data.remove::<String>(cell_id(&name, column).with("pending"));
-        }
-    });
-}
-
-/// A cell's typed text the grid refused, and why.
-#[derive(Clone)]
-struct Refused {
-    text: String,
-    reason: String,
-}
-
-/// The text a cell shows: what is being typed, else what it refused, else
-/// what the new row holds, else `shown`.
-fn cell_text(ui: &Ui, name: &str, column: Column, shown: &str) -> (String, Option<Refused>) {
-    let id = cell_id(name, column);
-    let refused = ui.data(|data| data.get_temp::<Refused>(id.with("refused")));
-    let text = ui
-        .data(|data| data.get_temp::<String>(id))
-        .or_else(|| refused.as_ref().map(|refused| refused.text.clone()))
-        .or_else(|| pending(ui, name, column))
-        .unwrap_or_else(|| shown.to_owned());
-    (text, refused)
-}
-
-/// Ring a refused cell and give its reason on hover and to a screen reader.
-fn ring(ui: &Ui, response: egui::Response, refused: Option<&Refused>) -> egui::Response {
-    let Some(refused) = refused else {
-        return response;
-    };
-    let t = Tokens::get(ui.ctx());
-    ui.painter().rect_stroke(
-        response.rect,
-        t.radius,
-        egui::Stroke::new(1.0, t.color.err),
-        egui::StrokeKind::Inside,
-    );
-    let reason = refused.reason.clone();
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_description(reason));
-    response.on_hover_text(&refused.reason)
-}
-
-/// Keep what is typed while the cell has focus; hand it back, and forget
-/// what was refused, when the cell is released.
-fn settle(ui: &Ui, id: egui::Id, response: &egui::Response, text: &str) -> Option<String> {
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text.to_owned()));
-    }
-    if !released(response) {
-        return None;
-    }
-    ui.data_mut(|data| {
-        data.remove::<String>(id);
-        data.remove::<Refused>(id.with("refused"));
-    });
-    Some(text.to_owned())
-}
-
-/// The net cell: its list is the root's nets and instances, or, while its
-/// text is inside an instance, that instance's. Picking an instance looks
-/// inside it: the cell takes its address and lists what it holds.
-fn net_cell(
+/// One grid under its section header.
+pub(super) fn show(
     ui: &mut Ui,
-    name: &str,
-    shown: &str,
-    occurrences: Option<&[OccurrenceNets]>,
-    root: &[Choice],
-    width: f32,
-) -> Option<String> {
-    let id = cell_id(name, Column::Net);
-    let (mut text, refused) = cell_text(ui, name, Column::Net, shown);
-    let label = format!("{name} net");
-    let scoped = occurrences.and_then(|occurrences| {
-        scope_of(&text, occurrences)
-            .filter(|&scope| scope != 0)
-            .map(|scope| scope_choices(occurrences, scope, None))
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    nets: Nets<'_>,
+    variables: &[DesignVariable],
+) {
+    panel_body(ui, |ui| {
+        section_header(ui, kind.label(), None);
+        table(ui, cx, kind, nets, variables);
     });
-    let choices = scoped.as_deref().unwrap_or(root);
-    let shown_choices = choices.iter().map(Choice::shown).collect::<Vec<_>>();
-    let output = editable_select_mono(ui, &label, &label, &mut text, "net", &shown_choices, width);
-    match output.picked.and_then(|index| choices.get(index)) {
-        Some(Choice::Net(address)) => {
-            ui.data_mut(|data| {
-                data.remove::<String>(id);
-                data.remove::<Refused>(id.with("refused"));
-            });
-            return Some(address.clone());
+    row_menu(ui, cx, kind);
+}
+
+/// What a row of the grid shows: its net as the deck spells it, its value,
+/// and the failure's mark on the net when the run could not start there.
+fn stored_cells(row: &NodeVoltage, nets: Nets<'_>, variables: &[DesignVariable]) -> Vec<Cell> {
+    let net = row.deck_net();
+    let stale = nets.ok().and_then(|nets| {
+        startup_net(&row.net, nets)
+            .and_then(|_| startup_value(&row.value, variables))
+            .err()
+    });
+    let node = match stale {
+        Some(reason) => Cell::code(net.clone())
+            .marked(Problem::Failure)
+            .hint(reason),
+        None => Cell::code(net.clone()),
+    };
+    let value = Cell::number(row.value.clone()).sort_by(
+        parse_si_value(&row.value)
+            .map_or_else(|_| SortKey::Text(row.value.clone()), SortKey::Number),
+    );
+    vec![
+        node.editable().sort_by(SortKey::Text(net)),
+        value.editable(),
+    ]
+}
+
+/// The Add node… row: its net once taken, then its value to type. It sorts
+/// under every set row whichever way a column runs.
+fn new_cells(adding: Option<&str>) -> Vec<Cell> {
+    let node = match adding {
+        Some(net) => Cell::code(net.to_owned()),
+        None => Cell::faint("Add node\u{2026}"),
+    };
+    let value = if adding.is_some() {
+        Cell::empty().editable()
+    } else {
+        Cell::empty()
+    };
+    vec![
+        node.editable().sort_by(SortKey::Missing),
+        value.sort_by(SortKey::Missing),
+    ]
+}
+
+/// What a press in the grid asked for.
+enum Act {
+    Commit(OpenCell),
+    Cancel(OpenCell),
+    Open(Place, Col),
+    Delete(Vec<Place>),
+    Menu(usize, egui::Pos2),
+    Paste(String),
+}
+
+fn table(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    nets: Nets<'_>,
+    variables: &[DesignVariable],
+) {
+    let rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    let count = rows.len() + 1;
+    let place_at = |index: usize| -> Option<Place> {
+        match index.cmp(&rows.len()) {
+            std::cmp::Ordering::Less => Some(Place::Row(index)),
+            std::cmp::Ordering::Equal => Some(Place::New),
+            std::cmp::Ordering::Greater => None,
         }
-        Some(Choice::Inside(scope)) => {
-            ui.data_mut(|data| {
-                data.insert_temp(id, scope.clone());
-                data.remove::<Refused>(id.with("refused"));
-            });
-            let field = ui.make_persistent_id(("rspice.editable_select", label.as_str()));
-            ui.memory_mut(|memory| memory.request_focus(field));
-            egui::Popup::open_id(
-                ui.ctx(),
-                ui.make_persistent_id(("rspice.select", label.as_str())),
-            );
-            return None;
-        }
+    };
+    let index_of = |place: Place| match place {
+        Place::Row(index) => index,
+        Place::New => rows.len(),
+    };
+    if grid
+        .open
+        .as_ref()
+        .is_some_and(|open| matches!(open.place, Place::Row(index) if index >= rows.len()))
+    {
+        grid.open = None;
+    }
+    if grid
+        .refused
+        .as_ref()
+        .is_some_and(|refused| matches!(refused.place, Place::Row(index) if index >= rows.len()))
+    {
+        grid.refused = None;
+    }
+
+    let mut cells = rows
+        .iter()
+        .map(|row| stored_cells(row, nets, variables))
+        .collect::<Vec<_>>();
+    cells.push(new_cells(grid.adding.as_deref()));
+    if let Some(refused) = &grid.refused
+        && let Some(cell) = cells
+            .get_mut(index_of(refused.place))
+            .and_then(|row| row.get_mut(refused.col.index()))
+    {
+        let sort = match refused.place {
+            Place::New => SortKey::Missing,
+            Place::Row(_) => SortKey::Text(refused.text.clone()),
+        };
+        *cell = Cell::code(refused.text.clone())
+            .marked(Problem::Failure)
+            .hint(refused.reason.clone())
+            .editable()
+            .sort_by(sort);
+    }
+    let keys = rows
+        .iter()
+        .map(|row| RowKey::Text(row.net.to_ascii_lowercase()))
+        .chain(std::iter::once(RowKey::Number(0)))
+        .collect::<Vec<_>>();
+
+    let open_text = grid.open.as_ref().map(|open| (open.col, open.text.clone()));
+    let widths = [Col::Node, Col::Value].map(|col| {
+        let typed = open_text
+            .iter()
+            .filter(|(at, _)| *at == col)
+            .map(|(_, text)| Cell::code(text.clone()))
+            .collect::<Vec<_>>();
+        let head = match col {
+            Col::Node => "Node",
+            Col::Value => "Value",
+        };
+        fitted_standard_width(
+            ui,
+            head,
+            cells
+                .iter()
+                .filter_map(|row| row.get(col.index()))
+                .chain(typed.iter()),
+        )
+    });
+    let columns = [
+        Column::name("Node", widths[0]),
+        Column::number("Value", widths[1]),
+    ];
+    let editor = grid.open.as_mut().map(|open| CellEditor {
+        row: index_of(open.place),
+        column: open.col.index(),
+        text: &mut open.text,
+        focus: std::mem::take(&mut open.focus),
+    });
+    let response = DataTable::new(table_id(kind), &columns, count)
+        .state(&mut grid.table)
+        .keys(&keys)
+        .standard_rows()
+        .cell_selection()
+        .multi_select()
+        .copy_selection(std::mem::take(&mut grid.copy_asked))
+        .editing(editor)
+        .show(ui, |index| cells.get(index).cloned().unwrap_or_default());
+
+    let mut acts = Vec::new();
+    match response.edited {
+        Some(EditOutcome::Commit) => acts.extend(grid.open.take().map(Act::Commit)),
+        Some(EditOutcome::Cancel) => acts.extend(grid.open.take().map(Act::Cancel)),
         None => {}
     }
-    let field = ring(ui, output.field, refused.as_ref());
-    settle(ui, id, &field, &text).filter(|typed| typed.trim() != shown)
+    if let Some((index, column)) = response.edit
+        && let (Some(place), Some(col)) = (place_at(index), Col::at(column))
+    {
+        acts.push(Act::Open(place, col));
+    }
+    if response.delete && grid.open.is_none() {
+        let selected = grid
+            .table
+            .selected_rows()
+            .into_iter()
+            .filter_map(place_at)
+            .collect::<Vec<_>>();
+        if !selected.is_empty() {
+            acts.push(Act::Delete(selected));
+        }
+    }
+    if let Some(request) = response.context_menu
+        && request.cell.row < rows.len()
+    {
+        acts.push(Act::Menu(request.cell.row, request.position));
+    }
+    // A paste goes to an open cell's own field; else to the grid when it
+    // has the keyboard, or when the row menu's Paste asked for the
+    // clipboard.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let asked = grid.paste_asked.is_some_and(|asked| frame <= asked + 2);
+    if !asked {
+        grid.paste_asked = None;
+    }
+    if grid.open.is_none() && (response.focused || asked) {
+        let pasted = ui.input_mut(|input| {
+            let text = input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            });
+            if text.is_some() {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
+            }
+            text
+        });
+        if let Some(text) = pasted {
+            grid.paste_asked = None;
+            acts.push(Act::Paste(text));
+        }
+    }
+
+    for act in acts {
+        match act {
+            Act::Commit(cell) => {
+                // A refused cell stays shut: Tab does not carry the reader on
+                // past it.
+                if !close_cell(cx, kind, cell, nets, variables) {
+                    break;
+                }
+            }
+            Act::Cancel(cell) => cancel_cell(cx, kind, &cell),
+            Act::Open(place, col) if cx.state.options.grids[slot(kind)].open.is_none() => {
+                open_cell(cx, kind, place, col);
+            }
+            Act::Open(..) => {}
+            Act::Delete(places) => delete_rows(cx, kind, &places),
+            Act::Menu(row, position) => {
+                cx.state.options.grids[slot(kind)].menu = Some((row, position));
+                ui.ctx().request_repaint();
+            }
+            Act::Paste(text) => paste_rows(cx, kind, &text, nets, variables),
+        }
+    }
 }
 
-fn volts_cell(ui: &mut Ui, name: &str, shown: &str, width: f32) -> Option<String> {
-    let id = cell_id(name, Column::Volts);
-    let (mut text, refused) = cell_text(ui, name, Column::Volts, shown);
-    let label = format!("{name} volts");
-    let response = text_field(
-        ui,
-        TextEdit::singleline(&mut text)
-            .id(id.with("field"))
-            .hint_text("V")
-            .font(theme::field_mono())
-            .margin(egui::Margin::symmetric(5, 4)),
-        width,
+/// Open `col` at `place` for entry, seeded with what it shows: the refused
+/// text when the last entry there was refused. The Add node… row's value
+/// waits for its net.
+fn open_cell(cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind, place: Place, col: Col) {
+    let rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    let col = if place == Place::New && grid.adding.is_none() {
+        Col::Node
+    } else {
+        col
+    };
+    let held = grid
+        .refused
+        .as_ref()
+        .filter(|refused| refused.place == place && refused.col == col)
+        .map(|refused| refused.text.clone());
+    let text = held.unwrap_or_else(|| match (place, col) {
+        (Place::Row(index), Col::Node) => rows
+            .get(index)
+            .map(NodeVoltage::deck_net)
+            .unwrap_or_default(),
+        (Place::Row(index), Col::Value) => rows
+            .get(index)
+            .map(|row| row.value.clone())
+            .unwrap_or_default(),
+        (Place::New, Col::Node) => grid.adding.clone().unwrap_or_default(),
+        (Place::New, Col::Value) => String::new(),
+    });
+    grid.open = Some(OpenCell {
+        place,
+        col,
+        text,
+        focus: true,
+    });
+}
+
+/// Let go of an open cell unsaid: a refused cell's text goes with it, and
+/// so does a new row whose value was not typed.
+fn cancel_cell(cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind, cell: &OpenCell) {
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    if grid
+        .refused
+        .as_ref()
+        .is_some_and(|refused| refused.place == cell.place && refused.col == cell.col)
+    {
+        grid.refused = None;
+    }
+    if cell.place == Place::New {
+        grid.adding = None;
+        grid.refused = None;
+    }
+}
+
+/// The design's spelling of the net `text` names, or why the grid's row at
+/// `place` cannot name it.
+fn drawn_net(
+    rows: &[NodeVoltage],
+    place: Place,
+    text: &str,
+    nets: Nets<'_>,
+) -> Result<String, String> {
+    let nets = nets.map_err(Clone::clone)?;
+    let net = startup_net(text, nets)?;
+    let taken = rows
+        .iter()
+        .enumerate()
+        .any(|(index, row)| Place::Row(index) != place && row.net.eq_ignore_ascii_case(&net));
+    if taken {
+        return Err(format!("{text} is already set"));
+    }
+    Ok(net)
+}
+
+/// Close an open cell: set what it holds, or refuse it on the cell. Whether
+/// it was taken.
+fn close_cell(
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    cell: OpenCell,
+    nets: Nets<'_>,
+    variables: &[DesignVariable],
+) -> bool {
+    let text = cell.text.trim().to_owned();
+    let mut rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    let outcome = match (cell.place, cell.col) {
+        // A new row with no net was never wanted.
+        (Place::New, Col::Node) if text.is_empty() => {
+            grid.adding = None;
+            grid.refused = None;
+            return true;
+        }
+        (Place::New, Col::Node) => drawn_net(&rows, Place::New, &text, nets).map(|net| {
+            grid.adding = Some(net);
+            grid.refused = None;
+            grid.open = Some(OpenCell {
+                place: Place::New,
+                col: Col::Value,
+                text: String::new(),
+                focus: true,
+            });
+            None
+        }),
+        (Place::New, Col::Value) => {
+            let Some(net) = grid.adding.clone() else {
+                return true;
+            };
+            startup_value(&text, variables).map(|value| {
+                rows.push(NodeVoltage { net, value });
+                Some(rows)
+            })
+        }
+        (Place::Row(index), Col::Node) => {
+            drawn_net(&rows, cell.place, &text, nets).map(|net| match rows.get_mut(index) {
+                Some(row) if row.net != net => {
+                    row.net = net;
+                    Some(rows)
+                }
+                _ => None,
+            })
+        }
+        (Place::Row(index), Col::Value) => {
+            startup_value(&text, variables).map(|value| match rows.get_mut(index) {
+                Some(row) if row.value != value => {
+                    row.value = value;
+                    Some(rows)
+                }
+                _ => None,
+            })
+        }
+    };
+    match outcome {
+        Ok(None) => {
+            let grid = &mut cx.state.options.grids[slot(kind)];
+            if grid
+                .refused
+                .as_ref()
+                .is_some_and(|refused| refused.place == cell.place)
+            {
+                grid.refused = None;
+            }
+            true
+        }
+        Ok(Some(rows)) => {
+            let taken = commit_rows(cx, kind, rows).is_ok();
+            if taken {
+                let grid = &mut cx.state.options.grids[slot(kind)];
+                grid.refused = None;
+                if cell.place == Place::New {
+                    grid.adding = None;
+                }
+            }
+            taken
+        }
+        Err(reason) => {
+            refuse(cx, kind, cell.place, cell.col, text, reason);
+            false
+        }
+    }
+}
+
+/// Keep `text` on its cell behind the failure mark, and say why.
+fn refuse(
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    place: Place,
+    col: Col,
+    text: String,
+    reason: String,
+) {
+    record_plan_refusal(
+        cx,
+        format!("{} were not changed. {text}: {reason}", kind.label()),
     );
-    name_control(ui, &response, &label);
-    let response = ring(ui, response, refused.as_ref());
-    settle(ui, id, &response, &text).filter(|typed| typed.trim() != shown)
+    cx.state.options.grids[slot(kind)].refused = Some(RefusedCell {
+        place,
+        col,
+        text,
+        reason,
+    });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Make `rows` the plan's `kind` rows, as one step of Undo.
+fn commit_rows(
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    rows: Vec<NodeVoltage>,
+) -> Result<bool, String> {
+    let mut options = cx.model.sim_setup.options.clone();
+    match kind {
+        StartupKind::InitialCondition => options.initial_conditions = rows,
+        StartupKind::NodeSet => options.nodesets = rows,
+    }
+    let outcome = commit_options_transaction(cx, &options);
+    cx.model.sim_setup.session.options_draft =
+        crate::simulation::plan::OptionsDialogState::from_options(&cx.model.sim_setup.options);
+    if let Err(error) = &outcome {
+        record_plan_refusal(cx, format!("{} were not changed. {error}", kind.label()));
+    }
+    outcome
+}
 
-    /// The new row is named as such, a set row by its place, so each cell
-    /// has one name a screen reader reads and a test presses.
-    #[test]
-    fn each_cell_is_named_by_its_grid_and_place() {
-        assert_eq!(
-            row_name(StartupKind::InitialCondition, Some(0)),
-            "Initial condition 1"
+/// Delete the rows at `places`, as one step; the Add node… row among them
+/// lets its half-typed net go.
+fn delete_rows(cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind, places: &[Place]) {
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    if places.contains(&Place::New) {
+        grid.adding = None;
+    }
+    grid.refused = None;
+    grid.table.selection = None;
+    grid.table.others.clear();
+    let rows = rows_of(kind, &cx.model.sim_setup.options);
+    let kept = rows
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !places.contains(&Place::Row(*index)))
+        .map(|(_, row)| row.clone())
+        .collect::<Vec<_>>();
+    if kept.len() != rows.len() {
+        let _ = commit_rows(cx, kind, kept);
+    }
+}
+
+/// Paste rows copied from this grid, the other or a sheet: a net and a value
+/// a line, tab-separated, under an optional head. A net the grid has takes
+/// the pasted value. Every row that reads is set as one step; the rest are
+/// named on the status line.
+fn paste_rows(
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    text: &str,
+    nets: Nets<'_>,
+    variables: &[DesignVariable],
+) {
+    let mut rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let mut problems = Vec::new();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let mut words = line.split('\t').map(str::trim);
+        let (Some(node), Some(value)) = (words.next(), words.next()) else {
+            problems.push(format!("{line}: give a node and a value"));
+            continue;
+        };
+        if node.eq_ignore_ascii_case("node") && value.eq_ignore_ascii_case("value") {
+            continue;
+        }
+        let read = nets
+            .map_err(Clone::clone)
+            .and_then(|nets| startup_net(node, nets))
+            .and_then(|net| startup_value(value, variables).map(|value| (net, value)));
+        match read {
+            Ok((net, value)) => match rows
+                .iter_mut()
+                .find(|row| row.net.eq_ignore_ascii_case(&net))
+            {
+                Some(row) => row.value = value,
+                None => rows.push(NodeVoltage { net, value }),
+            },
+            Err(reason) => problems.push(format!("{node}: {reason}")),
+        }
+    }
+    if rows != rows_of(kind, &cx.model.sim_setup.options) {
+        let _ = commit_rows(cx, kind, rows);
+    }
+    if !problems.is_empty() {
+        record_plan_refusal(
+            cx,
+            format!("{} not pasted: {}", kind.label(), problems.join("; ")),
         );
-        assert_eq!(row_name(StartupKind::NodeSet, None), "New node set");
+    }
+}
+
+/// The row menu a right-click raised: Copy, Paste and Delete, on the
+/// selected rows when the row is one of them, else on the row alone.
+fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
+    let Some((row, position)) = cx.state.options.grids[slot(kind)].menu else {
+        return;
+    };
+    #[derive(Clone, Copy)]
+    enum Choice {
+        Copy,
+        Paste,
+        Delete,
+    }
+    let menu_id = egui::Id::new((table_id(kind), "menu"));
+    let mut open = true;
+    let mut chosen = None;
+    egui::Popup::new(
+        menu_id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(position),
+        egui::LayerId::new(egui::Order::Foreground, menu_id),
+    )
+    .kind(egui::PopupKind::Menu)
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        if ui
+            .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+            .clicked()
+        {
+            chosen = Some(Choice::Copy);
+        }
+        if ui
+            .add(egui::Button::new("Paste").shortcut_text("Ctrl+V"))
+            .clicked()
+        {
+            chosen = Some(Choice::Paste);
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new("Delete").shortcut_text("Del"))
+            .clicked()
+        {
+            chosen = Some(Choice::Delete);
+        }
+    });
+    let rows = rows_of(kind, &cx.model.sim_setup.options);
+    let key = rows
+        .get(row)
+        .map(|stored| RowKey::Text(stored.net.to_ascii_lowercase()));
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    if !open || chosen.is_some() {
+        grid.menu = None;
+    }
+    if chosen.is_some() && !grid.table.is_selected(row) {
+        grid.table.select(row, key);
+    }
+    match chosen {
+        Some(Choice::Copy) => grid.copy_asked = true,
+        Some(Choice::Paste) => {
+            grid.paste_asked = Some(ui.ctx().cumulative_frame_nr());
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        Some(Choice::Delete) => {
+            let places = grid
+                .table
+                .selected_rows()
+                .into_iter()
+                .map(Place::Row)
+                .collect::<Vec<_>>();
+            delete_rows(cx, kind, &places);
+        }
+        None => {}
     }
 }

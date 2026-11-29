@@ -1,8 +1,9 @@
-//! Initial conditions and node sets on the Solver & convergence page, on the
-//! running application: typed or picked into their grids, refused in place
-//! when they name no net of the design, written into the deck as `.IC` and
-//! `.NODESET` cards, one step of the setup's Undo each, kept by a save, run
-//! by the application and by the exported deck alike.
+//! Initial conditions and node sets on the Options page, on the running
+//! application: typed into their grids, edited and deleted where they stand,
+//! refused on their cells when they name no net of the design, marked when
+//! the design loses their net, written into the deck as `.IC` and `.NODESET`
+//! cards, one step of the setup's Undo each, kept by a save, run by the
+//! application and by the exported deck alike.
 
 use super::engine::enable_only;
 use super::pipeline::edit_the_transient;
@@ -159,8 +160,75 @@ fn trace(run: &rspice_app_state::state::SimulationRun, net: &str) -> (Vec<f64>, 
     )
 }
 
-fn description(page: &Page, label: &str) -> String {
-    page.control(label).description.clone().unwrap_or_default()
+/// One of the page's two grids: the initial conditions' on the left, the
+/// node sets' on the right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grid {
+    InitialConditions,
+    NodeSets,
+}
+
+/// The cell announcing `label` in `grid`. The grids stand side by side, so
+/// a cell left of the node sets' Node head is the initial conditions'.
+fn cell(page: &Page, grid: Grid, label: &str) -> egui::Pos2 {
+    let split = page
+        .controls
+        .iter()
+        .filter(|control| control.label == "Sort by Node")
+        .map(|control| control.rect.left())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let hits = page
+        .controls
+        .iter()
+        .filter(|control| {
+            control.label == label
+                && (control.rect.left() < split) == (grid == Grid::InitialConditions)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hits.len(),
+        1,
+        "one cell {label:?} in the {grid:?} grid; the page announces {:?}",
+        page.controls
+            .iter()
+            .map(|control| control.label.as_str())
+            .collect::<Vec<_>>()
+    );
+    hits[0].rect.center()
+}
+
+/// Open the cell announcing `label` in `grid`, type `text` over it and Tab
+/// off it.
+fn retype_cell(page: &mut Page, grid: Grid, label: &str, text: &str) {
+    let at = cell(page, grid, label);
+    page.click_at(at);
+    page.type_over(text);
+    page.key(egui::Key::Tab);
+}
+
+/// Type `net` into `grid`'s Add node… row, then `value` into the value the
+/// row opens on, as a hand adds a row.
+fn add_row(page: &mut Page, grid: Grid, net: &str, value: &str) {
+    retype_cell(page, grid, "Edit Node: Add node\u{2026}", net);
+    page.type_over(value);
+    page.key(egui::Key::Tab);
+}
+
+/// Select the row whose cell announces `label` in `grid`, and delete it with
+/// the Delete key.
+fn delete_row(page: &mut Page, grid: Grid, label: &str) {
+    let at = cell(page, grid, label);
+    page.click_at(at);
+    page.key(egui::Key::Escape);
+    page.key(egui::Key::Delete);
+}
+
+/// Whether a row of the page says `words`: a refused cell's reason, read
+/// with its row.
+fn says(page: &Page, words: &str) -> bool {
+    page.controls
+        .iter()
+        .any(|control| control.label.contains(words))
 }
 
 /// An initial condition typed into the page's grid, its net in another case
@@ -169,16 +237,22 @@ fn description(page: &Page, label: &str) -> String {
 /// starts with the capacitor at 0.25 V and charges toward the 1 V drive as
 /// `1 - 0.75·exp(-t/RC)` with RC = 159 µs.
 #[test]
-fn an_initial_condition_typed_on_the_solver_page_starts_the_transient_there() {
+fn an_initial_condition_typed_on_the_options_page_starts_the_transient_there() {
     let mut page = Page::open_on(rc(), SimulationPage::Solver);
     let before = stored_options(&page.app);
-    page.retype("New initial condition net", "OUT");
+    retype_cell(
+        &mut page,
+        Grid::InitialConditions,
+        "Edit Node: Add node\u{2026}",
+        "OUT",
+    );
     assert_eq!(
         stored_options(&page.app),
         before,
         "a net alone is not yet a row"
     );
-    page.retype("New initial condition volts", "250m");
+    page.type_over("250m");
+    page.key(egui::Key::Tab);
     assert_eq!(
         page.app.state.model.sim_setup.options.initial_conditions,
         [NodeVoltage {
@@ -188,10 +262,7 @@ fn an_initial_condition_typed_on_the_solver_page_starts_the_transient_there() {
     );
     assert!(page.app.state.model.sim_setup.options.nodesets.is_empty());
     page.pass(Vec::new());
-    assert_eq!(
-        page.control("Initial condition 1 net").value.as_deref(),
-        Some("out")
-    );
+    cell(&page, Grid::InitialConditions, "Edit Node: out");
     let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
         &page.app.state.model,
     )
@@ -462,14 +533,18 @@ fn an_initial_condition_written_as_a_design_variable_moves_with_its_sweep() {
     let app = rc_swept_over_vstart();
     let mut page = Page::open_on(app, SimulationPage::Solver);
     let before = stored_options(&page.app);
-    page.retype("New initial condition net", "out");
-    page.retype("New initial condition volts", "nosuch/2");
-    assert_eq!(
-        description(&page, "New initial condition volts"),
-        "nosuch is no design variable"
+    add_row(&mut page, Grid::InitialConditions, "out", "nosuch/2");
+    assert!(
+        says(&page, "nosuch is no design variable"),
+        "the value's cell says why it was refused"
     );
     assert_eq!(stored_options(&page.app), before);
-    page.retype("New initial condition volts", "{vstart}");
+    retype_cell(
+        &mut page,
+        Grid::InitialConditions,
+        "Edit Value: nosuch/2",
+        "{vstart}",
+    );
     assert_eq!(
         page.app.state.model.sim_setup.options.initial_conditions,
         [NodeVoltage {
@@ -478,10 +553,7 @@ fn an_initial_condition_written_as_a_design_variable_moves_with_its_sweep() {
         }]
     );
     page.pass(Vec::new());
-    assert_eq!(
-        page.control("Initial condition 1 volts").value.as_deref(),
-        Some("vstart")
-    );
+    cell(&page, Grid::InitialConditions, "Edit Value: vstart");
     let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
         &page.app.state.model,
     )
@@ -573,55 +645,16 @@ pub(super) fn rc_in_a_block() -> RSpiceApp {
     app
 }
 
-/// What the open list of a combo box offers.
-fn listed(page: &Page) -> Vec<&str> {
-    page.controls
-        .iter()
-        .filter(|control| control.role == egui::accesskit::Role::ListBoxOption)
-        .map(|control| control.label.as_str())
-        .collect()
-}
-
-/// Pick `option` from the list of the combo box `label`, opening it first
-/// unless it is open, as a hand does.
-fn pick(page: &mut Page, label: &str, option: &str) {
-    if !listed(page).contains(&option) {
-        page.click(&format!("{label} choices"));
-    }
-    let at = page
-        .controls
-        .iter()
-        .find(|control| {
-            control.role == egui::accesskit::Role::ListBoxOption && control.label == option
-        })
-        .unwrap_or_else(|| panic!("the list offers {option}: {:?}", listed(page)))
-        .rect
-        .center();
-    page.click_at(at);
-}
-
-/// A net inside an instance is set as a net of the root is: picked by
-/// looking inside the instance, or typed by its address or as the deck
-/// spells it. The row stores the drawn address, the deck names the node the
-/// engine solves, and the transient starts there: V(/X1/out) at 0.25 V,
-/// charging toward the 1 V drive as `1 - 0.75·exp(-t/RC)`. A port of the
-/// instance, an instance or a net the design does not have, and ground
-/// inside it are refused in place.
+/// A net inside an instance is set as a net of the root is: typed by its
+/// address or as the deck spells it. The row stores the drawn address, shows
+/// and the deck names the node the engine solves, and the transient starts
+/// there: V(/X1/out) at 0.25 V, charging toward the 1 V drive as
+/// `1 - 0.75·exp(-t/RC)`. A port of the instance, an instance or a net the
+/// design does not have, and ground inside it are refused on the cell.
 #[test]
-fn a_net_inside_an_instance_is_picked_by_looking_inside_it_and_starts_the_run_there() {
+fn a_net_inside_an_instance_is_typed_by_its_address_and_starts_the_run_there() {
     let mut page = Page::open_on(rc_in_a_block(), SimulationPage::Solver);
-    pick(&mut page, "New initial condition net", "/X1/ \u{203a}");
-    assert_eq!(
-        page.control("New initial condition net").value.as_deref(),
-        Some("/X1/")
-    );
-    assert_eq!(
-        listed(&page),
-        ["/X1/out"],
-        "looking inside X1 lists its own net, and not the port the root's net1 reaches it by"
-    );
-    pick(&mut page, "New initial condition net", "/X1/out");
-    page.retype("New initial condition volts", "250m");
+    add_row(&mut page, Grid::InitialConditions, "/X1/out", "250m");
     assert_eq!(
         page.app.state.model.sim_setup.options.initial_conditions,
         [NodeVoltage {
@@ -638,8 +671,7 @@ fn a_net_inside_an_instance_is_picked_by_looking_inside_it_and_starts_the_run_th
         "{deck}"
     );
 
-    page.retype("New node set net", "x1.OUT");
-    page.retype("New node set volts", "0.3");
+    add_row(&mut page, Grid::NodeSets, "x1.OUT", "0.3");
     assert_eq!(
         page.app.state.model.sim_setup.options.nodesets,
         [NodeVoltage {
@@ -648,7 +680,10 @@ fn a_net_inside_an_instance_is_picked_by_looking_inside_it_and_starts_the_run_th
         }],
         "the deck's spelling names the same net, stored by its address"
     );
-    page.click("Remove node set 1");
+    page.pass(Vec::new());
+    cell(&page, Grid::NodeSets, "Edit Node: x1.out");
+    delete_row(&mut page, Grid::NodeSets, "Edit Node: x1.out");
+    let mut typed_before = "Add node\u{2026}".to_owned();
     for (typed, reason) in [
         (
             "X1.R1_p",
@@ -661,8 +696,14 @@ fn a_net_inside_an_instance_is_picked_by_looking_inside_it_and_starts_the_run_th
             "/X1/0: 0 is ground, the reference every voltage is measured from",
         ),
     ] {
-        page.retype("New node set net", typed);
-        assert_eq!(description(&page, "New node set net"), reason);
+        retype_cell(
+            &mut page,
+            Grid::NodeSets,
+            &format!("Edit Node: {typed_before}"),
+            typed,
+        );
+        assert!(says(&page, reason), "{typed} is refused: {reason}");
+        typed.clone_into(&mut typed_before);
     }
     assert!(page.app.state.model.sim_setup.options.nodesets.is_empty());
 
@@ -687,49 +728,85 @@ fn a_net_inside_an_instance_is_picked_by_looking_inside_it_and_starts_the_run_th
 }
 
 /// A net the design does not have, ground, or a net already set is refused
-/// where it was typed: the cell keeps the text, its reason on hover, and the
-/// plan is unchanged. A removed row is one step of Undo too.
+/// where it was typed: the cell keeps the text behind the failure mark with
+/// its reason, and the plan is unchanged. A value is edited where it stands,
+/// and a deleted row is one step of Undo too.
 #[test]
 fn a_net_a_row_cannot_name_is_refused_in_place() {
     let mut page = Page::open_on(rc(), SimulationPage::Solver);
     let before = stored_options(&page.app);
-    page.retype("New initial condition net", "nosuch");
-    assert_eq!(
-        description(&page, "New initial condition net"),
-        "the design has no net nosuch"
+    retype_cell(
+        &mut page,
+        Grid::InitialConditions,
+        "Edit Node: Add node\u{2026}",
+        "nosuch",
     );
-    page.retype("New node set net", "0");
+    assert!(says(&page, "the design has no net nosuch"));
+    retype_cell(
+        &mut page,
+        Grid::NodeSets,
+        "Edit Node: Add node\u{2026}",
+        "0",
+    );
+    assert!(says(&page, "0 is ground"));
+    retype_cell(&mut page, Grid::NodeSets, "Edit Node: 0", "out");
+    page.type_over("volts");
+    page.key(egui::Key::Tab);
     assert!(
-        description(&page, "New node set net").starts_with("0 is ground"),
-        "{}",
-        description(&page, "New node set net")
-    );
-    page.retype("New node set volts", "volts");
-    assert_eq!(
-        description(&page, "New node set volts"),
-        "volts is no design variable",
+        says(&page, "volts is no design variable"),
         "a value that is neither a number nor an expression of the plan's variables is refused"
     );
     assert_eq!(stored_options(&page.app), before);
 
-    page.retype("New node set net", "out");
-    page.retype("New node set volts", "1");
+    retype_cell(&mut page, Grid::NodeSets, "Edit Value: volts", "1");
     let set = stored_options(&page.app);
     assert_ne!(set, before);
-    page.retype("New node set net", "out");
-    assert_eq!(description(&page, "New node set net"), "out is already set");
-    page.click("Remove node set 1");
-    assert_eq!(stored_options(&page.app), before);
+    assert_eq!(
+        page.app.state.model.sim_setup.options.nodesets,
+        [NodeVoltage {
+            net: "out".to_owned(),
+            value: "1".to_owned()
+        }]
+    );
+    retype_cell(
+        &mut page,
+        Grid::NodeSets,
+        "Edit Node: Add node\u{2026}",
+        "out",
+    );
+    assert!(says(&page, "out is already set"));
+
+    retype_cell(&mut page, Grid::NodeSets, "Edit Value: 1", "0.5");
+    assert_eq!(
+        page.app.state.model.sim_setup.options.nodesets[0].value, "0.5",
+        "a value is edited where it stands"
+    );
+    let edited = stored_options(&page.app);
+    let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
+        &page.app.state.model,
+    )
+    .expect("the deck");
+    assert!(
+        deck.lines().any(|line| line == ".NODESET V(out)=0.5"),
+        "{deck}"
+    );
+
+    page.pass(Vec::new());
+    delete_row(&mut page, Grid::NodeSets, "Edit Value: 0.5");
+    assert!(page.app.state.model.sim_setup.options.nodesets.is_empty());
+    let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
+        &page.app.state.model,
+    )
+    .expect("the deck");
+    assert!(!deck.contains(".NODESET"), "{deck}");
     page.app.execute_command_key(ids::UNDO);
-    assert_eq!(stored_options(&page.app), set, "Undo puts the row back");
+    assert_eq!(stored_options(&page.app), edited, "Undo puts the row back");
 }
 
 /// Set the latch's node sets on the page, `q` then `qb`.
 fn set_latch(page: &mut Page, q: &str, qb: &str) {
-    page.retype("New node set net", "q");
-    page.retype("New node set volts", q);
-    page.retype("New node set net", "qb");
-    page.retype("New node set volts", qb);
+    add_row(page, Grid::NodeSets, "q", q);
+    add_row(page, Grid::NodeSets, "qb", qb);
     assert_eq!(
         page.app.state.model.sim_setup.options.nodesets.len(),
         2,
@@ -815,11 +892,11 @@ fn node_sets_send_the_latch_to_the_state_they_name() {
     }
 }
 
-/// A row naming a net the design no longer has refuses the run, naming the
-/// row: the engine would ignore the card and start somewhere the plan does
-/// not say.
+/// A row naming a net the design no longer has carries the failure mark on
+/// the page, with the reason, and refuses the run, naming the row: the engine
+/// would ignore the card and start somewhere the plan does not say.
 #[test]
-fn a_row_naming_a_net_the_design_lost_refuses_the_run() {
+fn a_row_naming_a_net_the_design_lost_is_marked_and_refuses_the_run() {
     let mut app = rc();
     let mut options = app.state.model.sim_setup.options.clone();
     options.nodesets.push(NodeVoltage {
@@ -827,6 +904,12 @@ fn a_row_naming_a_net_the_design_lost_refuses_the_run() {
         value: "1".to_owned(),
     });
     app.state.model.sim_setup.commit_options(&options);
+    let page = Page::open_on(app, SimulationPage::Solver);
+    assert!(
+        says(&page, "the design has no net gone"),
+        "the stale row says why it cannot start the run"
+    );
+    let mut app = page.app;
     let error = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
         &app.state.model,
     )

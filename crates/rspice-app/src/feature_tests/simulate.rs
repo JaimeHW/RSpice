@@ -19,6 +19,7 @@ mod jobs_manager;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_file;
 mod navigator;
+mod options_page;
 mod page_contracts;
 mod page_models;
 mod page_navigation;

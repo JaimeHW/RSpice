@@ -4,11 +4,12 @@ use super::super::page_solver;
 use super::{OptionsDialogState, SimulationOptions};
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
-/// A preset decides tolerances and convergence aids. The plan's temperature,
-/// TNOM and seed are the engineer's own and reach the deck unchanged, and the
-/// page still names the preset whose tolerances the plan holds.
+/// An accuracy level sets the relative, voltage and current tolerances and
+/// nothing else: the plan's temperature, TNOM, seed and iteration limits are
+/// the engineer's own and reach the deck unchanged, and the level shows as
+/// chosen while the plan holds its three tolerances.
 #[test]
-fn a_solver_preset_leaves_the_temperature_tnom_and_seed_alone() {
+fn an_accuracy_level_sets_its_three_tolerances_and_leaves_the_temperature_alone() {
     let mut harness = SimulateTestHost::harness();
     crate::workbench::simulate::chrome::commit_reference_pvt(
         &mut harness.cx(),
@@ -16,35 +17,51 @@ fn a_solver_preset_leaves_the_temperature_tnom_and_seed_alone() {
         85.0,
     )
     .expect("the run set takes 85 degrees");
-    harness.model.sim_setup.session.options_draft.tnom = "25".to_owned();
-    harness
-        .model
-        .sim_setup
-        .session
-        .options_draft
-        .statistical_seed = "42".to_owned();
-    page_solver::commit_draft(&mut harness.cx());
+    page_solver::commit_field(&mut harness.cx(), page_solver::Field::Tnom, "25")
+        .expect("TNOM takes 25");
+    page_solver::commit_field(&mut harness.cx(), page_solver::Field::Seed, "42")
+        .expect("the seed takes 42");
 
-    page_solver::apply_preset(&mut harness.cx(), "Accurate");
+    assert!(page_solver::apply_accuracy(&mut harness.cx(), 0));
 
     let options = &harness.model.sim_setup.options;
-    assert_eq!(options.preset_name(), Some("Accurate"));
+    assert_eq!(
+        (options.reltol, options.vntol, options.iabstol),
+        (1e-4, 1e-7, 1e-14)
+    );
+    let untouched = SimulationOptions::default();
+    assert_eq!(
+        (options.itl1, options.chgtol, options.damping),
+        (untouched.itl1, untouched.chgtol, untouched.damping),
+        "a level sets three tolerances, not a whole preset"
+    );
     let deck = rspice_simulation::analysis_preparation::apply_simulation_options_to_netlist(
-        "preset\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n",
+        "accuracy\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n",
         &harness.model.sim_setup.options_block(),
     );
     let lines: Vec<&str> = deck.lines().map(str::trim).collect();
-    for line in ["+ TEMP=85", "+ TNOM=25", "+ SEED=42", "+ RELTOL=1e-4"] {
+    for line in [
+        "+ TEMP=85",
+        "+ TNOM=25",
+        "+ SEED=42",
+        "+ RELTOL=1e-4",
+        "+ VNTOL=1e-7",
+        "+ IABSTOL=1e-14",
+    ] {
         assert!(lines.contains(&line), "the deck lacks {line}:\n{deck}");
     }
+    assert!(
+        !lines.iter().any(|line| line.starts_with("+ ITL1")),
+        "{deck}"
+    );
 }
 
 /// The plan holds one current tolerance: the number the page shows, the deck
-/// states and the engine's convergence test reads, whichever preset came first.
+/// states and the engine's convergence test reads, whichever accuracy level came first.
 #[test]
 fn the_current_tolerance_is_one_stored_number_the_engine_reads() {
     let mut harness = SimulateTestHost::harness();
-    page_solver::apply_preset(&mut harness.cx(), "Fast");
+    assert!(page_solver::apply_accuracy(&mut harness.cx(), 2));
     harness.model.sim_setup.session.options_draft.iabstol = "1e-10".to_owned();
     page_solver::commit_draft(&mut harness.cx());
 
@@ -301,4 +318,166 @@ fn simulation_compatibility_commits_through_the_solver_transaction() {
         SimulationCompatibility::Xyce
     );
     assert_eq!(harness.model.sim_setup.options.itl1, 81);
+}
+
+/// The deck the plan's options write over a one-resistor circuit, a line at
+/// a time.
+fn option_lines(model: &crate::workbench::app_state::Model) -> Vec<String> {
+    rspice_simulation::analysis_preparation::apply_simulation_options_to_netlist(
+        "options\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n",
+        &model.sim_setup.options_block(),
+    )
+    .lines()
+    .map(|line| line.trim().to_owned())
+    .collect()
+}
+
+/// A value that is not a number, or that its option does not take, is
+/// refused on its field with what to type instead: the plan keeps what it
+/// held and the field keeps what was typed, until a value it takes commits.
+#[test]
+fn a_refused_field_keeps_its_text_and_says_what_to_change() {
+    use page_solver::Field;
+    let mut harness = SimulateTestHost::harness();
+    let before = harness.model.sim_setup.options.clone();
+
+    for (field, typed, reason) in [
+        (Field::Reltol, "abc", "Type a number above 0, such as 1e-3."),
+        (
+            Field::Reltol,
+            "-1e-3",
+            "Type a number above 0, such as 1e-3.",
+        ),
+        (
+            Field::Itl1,
+            "2.5",
+            "Type a whole number above 0, such as 50.",
+        ),
+        (
+            Field::Pivrel,
+            "2",
+            "Type a number above 0 and at most 1, such as 1e-3.",
+        ),
+        (
+            Field::Tnom,
+            "-300",
+            "Type a temperature above -273.15 \u{b0}C, such as 27.",
+        ),
+        (
+            Field::MaxTimestep,
+            "1e-16",
+            "Type a number above the minimum timestep, 1e-15, or leave the field empty.",
+        ),
+    ] {
+        assert_eq!(
+            page_solver::commit_field(&mut harness.cx(), field, typed),
+            Err(reason.to_owned()),
+            "{field:?} took {typed:?}"
+        );
+        let refused = harness
+            .state
+            .options
+            .refused
+            .as_ref()
+            .expect("the field is refused");
+        assert_eq!((refused.field, refused.text.as_str()), (field, typed));
+    }
+    assert_eq!(
+        serde_json::to_value(&harness.model.sim_setup.options).unwrap(),
+        serde_json::to_value(&before).unwrap(),
+        "a refused value leaves the plan as it was"
+    );
+
+    assert_eq!(
+        page_solver::commit_field(&mut harness.cx(), Field::MaxTimestep, "1n"),
+        Ok(true)
+    );
+    assert!(harness.state.options.refused.is_none());
+    assert_eq!(harness.model.sim_setup.options.max_timestep, Some(1e-9));
+    assert!(option_lines(&harness.model).contains(&"+ MAXTIMESTEP=1e-9".to_owned()));
+}
+
+/// A field's Reset to default puts back the value an untouched plan holds,
+/// and the deck stops stating it.
+#[test]
+fn a_fields_reset_puts_back_its_default() {
+    use page_solver::Field;
+    let mut harness = SimulateTestHost::harness();
+    page_solver::commit_field(&mut harness.cx(), Field::Gmin, "1e-9").expect("GMIN takes 1e-9");
+    page_solver::commit_field(&mut harness.cx(), Field::Seed, "7").expect("the seed takes 7");
+    let lines = option_lines(&harness.model);
+    assert!(lines.contains(&"+ GMIN=1e-9".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"+ SEED=7".to_owned()), "{lines:?}");
+
+    page_solver::reset_field(&mut harness.cx(), Field::Gmin);
+    page_solver::reset_field(&mut harness.cx(), Field::Seed);
+
+    let options = &harness.model.sim_setup.options;
+    assert_eq!(options.gmin, SimulationOptions::default().gmin);
+    assert_eq!(options.statistical_seed, None);
+    let lines = option_lines(&harness.model);
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("+ GMIN") || line.starts_with("+ SEED")),
+        "{lines:?}"
+    );
+}
+
+/// Reset to defaults puts every field of the form back as one step of Undo,
+/// and keeps the initial conditions and node sets, which are the design's
+/// and have no default.
+#[test]
+fn reset_to_defaults_puts_every_field_back_in_one_step() {
+    use page_solver::Field;
+    let mut harness = SimulateTestHost::harness();
+    let mut options = harness.model.sim_setup.options.clone();
+    options.initial_conditions = vec![rspice_simulation_contract::options::NodeVoltage {
+        net: "in".to_owned(),
+        value: "0.5".to_owned(),
+    }];
+    options.method = crate::simulation::dialog::IntegrationMethod::Gear2;
+    options.bypass_enabled = true;
+    page_solver::commit_options_transaction(&mut harness.cx(), &options)
+        .expect("the plan takes the options");
+    page_solver::commit_field(&mut harness.cx(), Field::Reltol, "1e-2").expect("RELTOL takes 1e-2");
+    page_solver::commit_field(&mut harness.cx(), Field::Tnom, "30").expect("TNOM takes 30");
+    let edited = serde_json::to_value(&harness.model.sim_setup.options).unwrap();
+    assert!(page_solver::resets_anything(&harness.model));
+
+    page_solver::reset_to_defaults(&mut harness.cx());
+    assert!(
+        !page_solver::resets_anything(&harness.model),
+        "with every field at its default there is nothing left to reset"
+    );
+
+    let reset = &harness.model.sim_setup.options;
+    let expected = SimulationOptions {
+        initial_conditions: options.initial_conditions.clone(),
+        ..SimulationOptions::default()
+    };
+    assert_eq!(
+        serde_json::to_value(reset).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
+    let lines = option_lines(&harness.model);
+    assert!(
+        !lines
+            .iter()
+            .any(|line| ["+ RELTOL", "+ TNOM", "+ METHOD", "+ BYPASS"]
+                .iter()
+                .any(|key| line.starts_with(key))),
+        "{lines:?}"
+    );
+
+    harness
+        .model
+        .undo_simulation_setup()
+        .expect("a setup step to undo")
+        .expect("the step undoes");
+    assert_eq!(
+        serde_json::to_value(&harness.model.sim_setup.options).unwrap(),
+        edited,
+        "one Undo takes the whole reset back"
+    );
 }

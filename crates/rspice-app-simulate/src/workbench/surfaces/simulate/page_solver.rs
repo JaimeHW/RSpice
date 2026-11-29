@@ -1,292 +1,136 @@
-//! Solver & convergence.
+//! Options: the test's engine options and where its runs start.
 //!
-//! Compatibility and the solve policy: what counts as converged, how
-//! the solve recovers when it is not, how many iterations each stage gets,
-//! how time advances, how the matrix is factored and what temperature the
-//! models are read at.
-//!
-//! This page is the only editor of the plan's engine options. Its cards edit
-//! the `options_draft` in [`SimSetupState::session`], and a field commits when
-//! it is let go of (Enter or focus loss) through the plan-configuration
-//! transaction, so a numerical change produces a configuration receipt and
-//! invalidates preflight. There is no second, deferred way to apply an edit.
-//! Every field reaches the engine through one channel and only one: the
-//! `.OPTIONS` block `SimulationOptions::to_spice_options` writes into the
-//! prepared deck, which the engine then re-parses. A value that emitter does
-//! not write reaches nothing, so a control added here is not wired until both
-//! the emitter and the netlist parser name it.
-//!
-//! Device bypass is identified as a BSIMSOI-specific optimization because
-//! those are the compact models that consume its configured tolerances. The
-//! product policy's step bounds, transient Newton budget, and absolute pivot
-//! threshold differ from the core fallbacks, so they are always emitted into
-//! the prepared deck; an untouched page therefore executes exactly the values
-//! it shows.
+//! One two-column form of every option the plan holds, a section a concern
+//! (tolerances, convergence aids, time integration, the matrix, temperature
+//! and compatibility), then the initial-condition and node-set grids side by
+//! side under it. A field commits when it is let go of, by Enter or by moving
+//! away, through the plan-configuration transaction, so each edit is one step
+//! of Undo and the next run reads it; there is no second, deferred way to
+//! apply one. Every field reaches the engine through one channel and only
+//! one: the `.OPTIONS` block `SimulationOptions::to_spice_options` writes into
+//! the prepared deck, and the `.IC` and `.NODESET` cards beside it, which the
+//! engine then re-parses. A value that emitter does not write reaches
+//! nothing, so a field added here is not wired until both the emitter and the
+//! netlist parser name it.
 
 use egui::Ui;
 
 use crate::product::AnalysisInstanceId;
 use crate::simulation::accuracy::AnalysisAccuracy;
-use crate::simulation::dialog::{
-    DampingStrategy, IntegrationMethod, MatrixSolver, SimulationCompatibility, SimulationOptions,
-};
+use crate::simulation::dialog::SimulationOptions;
 use crate::simulation::plan::{AnalysisNumericOverride, NumericOverrideOption, OptionsDialogState};
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{SegmentedWidth, mono_input, segmented, select};
+use crate::ui::tokens::Tokens;
+use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
-use crate::workbench::app_state::{Model, SimSetupState};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 
+mod form;
 mod startup;
 
-use super::page_kit::{
-    CARD_PAD_X, TWO_COLUMN_BREAKPOINT, Tone, card, card_body, card_row, cell_ui, field_pair,
-    ledger_group, ledger_row_cells,
-};
+pub(crate) use form::commit_open_field;
+#[cfg(test)]
+pub(crate) use form::{Field, apply_accuracy, commit_field, reset_field};
 
-/// What choosing each named policy means, positionally matched to
-/// `SimulationOptions::PRESETS`.
-///
-/// The labels and the option sets belong to the options themselves, because
-/// the navigator reports the active policy too and cannot reach a page. Only
-/// this presentation copy lives here. `preset_intents_line_up_with_the_named_presets`
-/// pins the pairing.
-pub(super) const PRESET_INTENT: [&str; 4] = [
-    "Exploratory · relaxed update bounds · device bypass on",
-    "SPICE-compatible defaults · full continuation ladder",
-    "Tight update and residual bounds · verification intent",
-    "Aggressive continuation · recovers a solve that stalls",
-];
-
-/// The preset the effective options match exactly, if any.
-pub(super) fn active_preset(model: &Model) -> Option<&'static str> {
-    model.sim_setup.options.preset_name()
+/// What the page keeps between frames. Runtime-only: a half-typed or refused
+/// value is never plan data.
+#[derive(Debug, Clone, Default)]
+pub struct OptionsPage {
+    /// The field the plan last refused, with what was typed and why.
+    pub(super) refused: Option<form::Refused>,
+    /// The initial-condition grid's and the node-set grid's own state.
+    grids: [startup::Grid; 2],
 }
 
+/// The page: the form in two columns of equal width, the grids under it in
+/// the same two, one rule between the columns from the bar to the grids' end.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    policy_strip(ui, cx);
-    compatibility_policy(ui, cx);
-    even_card_row(
-        ui,
-        cx,
-        "criteria",
-        convergence_criteria,
-        continuation_ladder,
-    );
-    startup::show(ui, cx);
-    even_card_row(ui, cx, "limits", iteration_budgets, time_integration);
-    even_card_row(ui, cx, "matrix", matrix_policy, |ui, cx| {
-        if temperature_reference(ui, &mut cx.model.sim_setup) {
-            commit_draft(cx);
-        }
-    });
-}
-
-// ------------------------------------------------------------------ card rows
-
-/// Where an [`even_card`] learns which pair it belongs to.
-const EVEN_CARD: &str = "simulation.solver.even-card";
-
-/// The two halves of one side-by-side pair: where this card keeps its natural
-/// height, and where its neighbour keeps its own.
-#[derive(Clone, Copy)]
-struct EvenCard {
-    mine: egui::Id,
-    other: egui::Id,
-}
-
-/// Two cards side by side whose frames end on one line, or stacked where the
-/// page is too narrow for two.
-///
-/// Every pair on this page differs in height by a row or more, and two frames
-/// ending at different heights read as a mistake. Each half is drawn with an
-/// [`even_card`], which pads its body down to the taller of the pair.
-fn even_card_row<T>(
-    ui: &mut Ui,
-    subject: &mut T,
-    row: &'static str,
-    left: impl FnOnce(&mut Ui, &mut T),
-    right: impl FnOnce(&mut Ui, &mut T),
-) {
-    if ui.available_width() < TWO_COLUMN_BREAKPOINT {
-        card_row(ui, subject, left, right);
-        return;
-    }
-    let left_id = egui::Id::new((EVEN_CARD, row, "left"));
-    let right_id = egui::Id::new((EVEN_CARD, row, "right"));
-    let handed = egui::Id::new(EVEN_CARD);
-    card_row(
-        ui,
-        subject,
-        |ui, subject| {
-            let pair = EvenCard {
-                mine: left_id,
-                other: right_id,
-            };
-            ui.data_mut(|data| data.insert_temp(handed, pair));
-            left(ui, subject);
-            ui.data_mut(|data| data.remove::<EvenCard>(handed));
-        },
-        |ui, subject| {
-            let pair = EvenCard {
-                mine: right_id,
-                other: left_id,
-            };
-            ui.data_mut(|data| data.insert_temp(handed, pair));
-            right(ui, subject);
-            ui.data_mut(|data| data.remove::<EvenCard>(handed));
-        },
-    );
-}
-
-/// A [`card`] that, drawn as half of an [`even_card_row`], pads its body to the
-/// taller half's height.
-///
-/// The neighbour's height is the one it had on the previous frame, so a card
-/// whose own height changed asks for one more frame, and the pair settles
-/// before it is seen. Outside a pair it is a plain card.
-fn even_card<R>(
-    ui: &mut Ui,
-    title: &str,
-    status: Option<(&str, Tone)>,
-    body: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    let handed = egui::Id::new(EVEN_CARD);
-    let pair = ui.data_mut(|data| {
-        let pair = data.get_temp::<EvenCard>(handed);
-        data.remove::<EvenCard>(handed);
-        pair
-    });
-    card(ui, title, status, |ui| {
-        let inner = body(ui);
-        if let Some(pair) = pair {
-            let natural = ui.min_rect().height();
-            let (was, other) = ui.data_mut(|data| {
-                let was = data.get_temp::<f32>(pair.mine);
-                data.insert_temp(pair.mine, natural);
-                (was, data.get_temp::<f32>(pair.other))
-            });
-            if was != Some(natural) {
-                ui.ctx().request_repaint();
-            }
-            // Measured from the card's own top: `set_min_height` would count
-            // from the cursor and add the neighbour's height below this card's.
-            if let Some(other) = other {
-                ui.expand_to_include_y(ui.min_rect().top() + natural.max(other));
-            }
-        }
-        inner
-    })
-}
-
-// ---------------------------------------------------------------- preset strip
-
-fn compatibility_policy(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    // Only a netlist test has a source of its own to defer to; a plan drawn
-    // from a schematic inherits RSpice's own numerics.
-    let netlist_test = cx.model.is_netlist_first_without_schematic();
-    card(ui, "Simulation compatibility", None, |ui| {
-        card_body(ui, |ui| {
-            let offered = SimulationCompatibility::offered(netlist_test);
-            let choices: Vec<String> = offered
-                .iter()
-                .map(|policy| policy.label(netlist_test).to_owned())
-                .collect();
-            let current = cx
-                .model
-                .sim_setup
-                .session
-                .options_draft
-                .compatibility
-                .label(netlist_test)
-                .to_owned();
-            let mut picked = None;
-            field_pair(
-                ui,
-                (
-                    "Device models and numerics",
-                    &mut |ui: &mut Ui, width: f32| {
-                        picked = select(
-                            ui,
-                            "simulation.solver.compatibility",
-                            "Simulation compatibility",
-                            &current,
-                            &choices,
-                            width,
-                        );
-                    },
-                ),
-                None,
-            );
-            if let Some(&policy) = picked.and_then(|index| offered.get(index)) {
-                cx.model.sim_setup.session.options_draft.compatibility = policy;
-                commit_draft(cx);
-            }
-        });
-    });
-}
-
-/// The named presets, and what the active one means.
-///
-/// The group fills the preset the plan's options match and none once they are
-/// edited away from every preset. Everything packs left and nothing grows: a
-/// grown summary opens a gap in the middle of the strip at wide widths.
-fn policy_strip(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let t = Tokens::get(ui.ctx());
-    let labels: Vec<&str> = SimulationOptions::PRESETS
-        .iter()
-        .map(|(label, _)| *label)
-        .collect();
-    let active =
-        active_preset(cx.model).and_then(|label| labels.iter().position(|name| *name == label));
-    let summary = active
-        .and_then(|index| PRESET_INTENT.get(index))
-        .map_or("Edited from a named preset", |summary| *summary);
-    let mut chosen = active.unwrap_or(usize::MAX);
-    let mut requested = false;
+    let top = ui.cursor().top();
+    let left = ui.cursor().left();
+    let split = (ui.available_width() / 2.0).round();
+    halves(ui, split, |ui, right| form::column(ui, cx, right));
+    let nets = cx.model.simulation_occurrence_nets();
+    let nets = nets.as_deref().map(Vec::as_slice);
+    let variables = startup::plan_variables(cx.model);
+    let bottom = halves(ui, split, |ui, right| {
+        let kind = if right {
+            rspice_simulation_contract::options::StartupKind::NodeSet
+        } else {
+            rspice_simulation_contract::options::StartupKind::InitialCondition
+        };
+        startup::show(ui, cx, kind, nets, &variables);
+    });
+    ui.painter().vline(
+        left + split,
+        top..=bottom,
+        egui::Stroke::new(1.0, t.color.border),
+    );
+}
 
-    let strip_width = ui.available_width();
-    egui::Frame::new()
-        .fill(t.color.bg_panel)
-        .stroke(egui::Stroke::new(1.0, t.color.border))
-        .corner_radius(t.radius)
-        .inner_margin(egui::Margin::symmetric(CARD_PAD_X as i8, 8))
-        .show(ui, |ui| {
-            ui.set_width(strip_width - CARD_PAD_X * 2.0 - 2.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
-                requested = segmented(
-                    ui,
-                    "simulation.solver.preset",
-                    &labels,
-                    &mut chosen,
-                    SegmentedWidth::Natural,
-                );
-                ui.label(
-                    egui::RichText::new(summary)
-                        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                        .color(t.color.text_dim),
-                );
-            });
-        });
+/// Lay `add` out twice side by side from the cursor, left of `split` and
+/// right of it, and move the cursor under the taller. Returns its bottom.
+fn halves(ui: &mut Ui, split: f32, mut add: impl FnMut(&mut Ui, bool)) -> f32 {
+    let origin = ui.cursor().min;
+    let width = ui.available_width();
+    let mut bottom = origin.y;
+    for right in [false, true] {
+        let (from, to) = if right {
+            (origin.x + split, origin.x + width)
+        } else {
+            (origin.x, origin.x + split)
+        };
+        let rect =
+            egui::Rect::from_min_max(egui::pos2(from, origin.y), egui::pos2(to, f32::INFINITY));
+        let mut half = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(right)
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        half.spacing_mut().item_spacing.y = 0.0;
+        add(&mut half, right);
+        bottom = bottom.max(half.min_rect().bottom());
+    }
+    ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+        origin,
+        egui::pos2(origin.x + width, bottom),
+    ));
+    bottom
+}
 
-    if requested && let Some(label) = labels.get(chosen) {
-        apply_preset(cx, label);
+/// What Reset to defaults leaves the plan holding: every field of the form
+/// at what an untouched plan holds. The initial conditions, node sets and
+/// connect rules are the design's, not defaults, and stay.
+fn defaults_for(current: &SimulationOptions) -> SimulationOptions {
+    SimulationOptions {
+        source_simulator: current.source_simulator,
+        connect_rules: current.connect_rules.clone(),
+        connect_rule_block: current.connect_rule_block.clone(),
+        initial_conditions: current.initial_conditions.clone(),
+        nodesets: current.nodesets.clone(),
+        ..SimulationOptions::default()
     }
 }
 
-/// Apply the named preset over the plan's own options: its tolerances,
-/// budgets and convergence aids, and nothing else.
-pub(super) fn apply_preset(cx: &mut Cx<'_, SimulateFeature>, label: &str) {
-    if let Some((_, build)) = SimulationOptions::PRESETS
-        .iter()
-        .find(|(name, _)| *name == label)
-    {
-        let options = cx.model.sim_setup.options.with_preset(*build);
-        cx.model.sim_setup.session.options_draft = OptionsDialogState::from_options(&options);
-        apply_options(cx, &options);
+/// Whether Reset to defaults has anything to put back: it is off while every
+/// field already holds its default.
+pub(super) fn resets_anything(model: &Model) -> bool {
+    let current = &model.sim_setup.options;
+    serde_json::to_vec(current).ok() != serde_json::to_vec(&defaults_for(current)).ok()
+}
+
+/// Reset to defaults, the page's own action: every field of the form back to
+/// its default, as one step of Undo.
+pub(super) fn reset_to_defaults(cx: &mut Cx<'_, SimulateFeature>) {
+    let options = defaults_for(&cx.model.sim_setup.options);
+    cx.state.options.refused = None;
+    match commit_options_transaction(cx, &options) {
+        Ok(_) => {
+            cx.model.sim_setup.session.options_draft =
+                OptionsDialogState::from_options(&cx.model.sim_setup.options);
+        }
+        Err(error) => record_plan_refusal(cx, format!("The options were not reset. {error}")),
     }
 }
 
@@ -374,608 +218,6 @@ pub(super) fn commit_options_transaction(
     invalidate_preflight(cx);
     cx.model.record_plan_receipt(receipt.status_line());
     Ok(true)
-}
-
-// --------------------------------------------------------- convergence criteria
-
-const CRITERIA_COLUMNS: [f32; 3] = [0.36, 0.34, 0.30];
-
-fn convergence_criteria(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    even_card(
-        ui,
-        "Convergence criteria",
-        Some(("two tests · judged per node", Tone::Neutral)),
-        |ui| {
-            ledger_group(ui, "Solution update · |Δx| ≤ RELTOL·|x| + floor");
-            criterion_row(ui, cx, "RELTOL", "relative update", |draft| {
-                &mut draft.reltol
-            });
-            criterion_row(ui, cx, "VNTOL", "voltage floor", |draft| &mut draft.vntol);
-            criterion_row(ui, cx, "IABSTOL", "current tolerance", |draft| {
-                &mut draft.iabstol
-            });
-            criterion_row(ui, cx, "CHGTOL", "charge floor", |draft| &mut draft.chgtol);
-            ledger_group(ui, "Equation residual · per node, tested separately");
-            criterion_row(ui, cx, "RESIDUAL_RELTOL", "relative residual", |draft| {
-                &mut draft.residual_reltol
-            });
-        },
-    );
-}
-
-fn criterion_row(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    symbol: &str,
-    meaning: &str,
-    field: fn(&mut OptionsDialogState) -> &mut String,
-) {
-    let t = Tokens::get(ui.ctx());
-    let (_, cells) = ledger_row_cells(ui, &CRITERIA_COLUMNS);
-    super::page_kit::paint_text(
-        ui,
-        cells[0].shrink2(egui::vec2(CARD_PAD_X * 0.8, 0.0)),
-        symbol,
-        theme::mono(tokens::FS_0, FontWeight::Medium),
-        t.color.text,
-    );
-    super::page_kit::paint_text(
-        ui,
-        cells[1].shrink2(egui::vec2(CARD_PAD_X * 0.8, 0.0)),
-        meaning,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    let value_rect = cells[2].shrink2(egui::vec2(6.0, 4.0));
-    let mut cell = cell_ui(ui, value_rect);
-    let width = value_rect.width();
-    let response = mono_input(
-        &mut cell,
-        meaning,
-        field(&mut cx.model.sim_setup.session.options_draft),
-        width,
-    );
-    commit_on_release(cx, &response);
-}
-
-// ------------------------------------------------------------ iteration budgets
-
-const BUDGET_COLUMNS: [f32; 3] = [0.18, 0.52, 0.30];
-
-fn iteration_budgets(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    even_card(
-        ui,
-        "Iteration limits",
-        Some(("per stage, not per task", Tone::Neutral)),
-        |ui| {
-            budget_row(
-                ui,
-                cx,
-                "ITL1",
-                "DC · iterations per solve · a tiered analysis uses its tier's",
-                |draft| &mut draft.itl1,
-            );
-            let native_time_controls =
-                cx.model.sim_setup.options.compatibility != SimulationCompatibility::Xyce;
-            ui.add_enabled_ui(native_time_controls, |ui| {
-                budget_row(
-                    ui,
-                    cx,
-                    "ITL4",
-                    "transient · iterations per accepted timestep",
-                    |draft| &mut draft.itl4,
-                );
-                budget_row(
-                    ui,
-                    cx,
-                    "TRTOL",
-                    "transient · truncation error the step controller will accept",
-                    |draft| &mut draft.trtol,
-                );
-            }).response.on_hover_text(
-                "Xyce uses each analysis's NONLIN-TRAN MAXSTEP limit and TIMEINT truncation tolerances."
-            );
-            budget_row(
-                ui,
-                cx,
-                "LTE rel",
-                "transient · relative truncation bound · blank keeps the engine's",
-                |draft| &mut draft.transient_lte_reltol,
-            );
-            budget_row(
-                ui,
-                cx,
-                "LTE abs",
-                "transient · absolute truncation bound · blank keeps the engine's",
-                |draft| &mut draft.transient_lte_abstol,
-            );
-            budget_row(
-                ui,
-                cx,
-                "SEED",
-                "statistical draws · agauss/gauss/unif · blank is not reproducible",
-                |draft| &mut draft.statistical_seed,
-            );
-        },
-    );
-}
-
-fn budget_row(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    symbol: &str,
-    meaning: &str,
-    field: fn(&mut OptionsDialogState) -> &mut String,
-) {
-    let t = Tokens::get(ui.ctx());
-    let (_, cells) = ledger_row_cells(ui, &BUDGET_COLUMNS);
-    super::page_kit::paint_text(
-        ui,
-        cells[0].shrink2(egui::vec2(CARD_PAD_X * 0.8, 0.0)),
-        symbol,
-        theme::mono(tokens::FS_0, FontWeight::Medium),
-        t.color.text,
-    );
-    super::page_kit::paint_text(
-        ui,
-        cells[1].shrink2(egui::vec2(CARD_PAD_X * 0.8, 0.0)),
-        meaning,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    let value_rect = cells[2].shrink2(egui::vec2(6.0, 4.0));
-    let mut cell = cell_ui(ui, value_rect);
-    let width = value_rect.width();
-    let response = mono_input(
-        &mut cell,
-        meaning,
-        field(&mut cx.model.sim_setup.session.options_draft),
-        width,
-    );
-    commit_on_release(cx, &response);
-}
-
-// ----------------------------------------------------------- continuation ladder
-
-const LADDER_CONTROL_WIDTH: f32 = 128.0;
-
-fn continuation_ladder(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    let stages = [
-        (
-            "Damped Newton",
-            "the first attempt · ITL1 per solve",
-            LadderControl::Damping,
-        ),
-        (
-            "Adaptive GMIN stepping",
-            "shunt ramp terminates at the GMIN floor",
-            LadderControl::Toggle(Stage::Gmin),
-        ),
-        (
-            "Source stepping",
-            "supplies and sources ramp 0 → 100 %",
-            LadderControl::Toggle(Stage::Source),
-        ),
-        (
-            "Pseudo-transient continuation",
-            "artificial time ramp · capacitive damping",
-            LadderControl::Toggle(Stage::PseudoTransient),
-        ),
-        (
-            "Arc-length continuation",
-            "follows a fold the other ramps cannot pass",
-            LadderControl::Toggle(Stage::ArcLength),
-        ),
-        (
-            "Typed failure with residual report",
-            "per-node worst residuals retained",
-            LadderControl::Terminal,
-        ),
-    ];
-    let enabled_rungs = 1
-        + usize::from(cx.model.sim_setup.session.options_draft.gmin_stepping)
-        + usize::from(cx.model.sim_setup.session.options_draft.source_stepping)
-        + usize::from(cx.model.sim_setup.session.options_draft.pseudo_transient)
-        + usize::from(cx.model.sim_setup.session.options_draft.arc_length);
-    let status = format!("{enabled_rungs} of 5 rungs enabled");
-    even_card(
-        ui,
-        "Continuation ladder",
-        Some((status.as_str(), Tone::Neutral)),
-        |ui| {
-            for (index, (name, contract, control)) in stages.into_iter().enumerate() {
-                ladder_stage(ui, cx, index + 1, name, contract, control);
-            }
-        },
-    );
-}
-
-#[derive(Clone, Copy)]
-enum Stage {
-    Gmin,
-    Source,
-    PseudoTransient,
-    ArcLength,
-}
-
-#[derive(Clone, Copy)]
-enum LadderControl {
-    Damping,
-    Toggle(Stage),
-    Terminal,
-}
-
-fn ladder_stage(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    index: usize,
-    name: &str,
-    contract: &str,
-    control: LadderControl,
-) {
-    let t = Tokens::get(ui.ctx());
-    let height = t.metrics.ctl_h + 16.0;
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::hover(),
-    );
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    let index_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + CARD_PAD_X, rect.top()),
-        egui::pos2(rect.left() + CARD_PAD_X + 18.0, rect.bottom()),
-    );
-    ui.painter().text(
-        egui::pos2(index_rect.left(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        format!("{index:02}"),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    let control_left = rect.right() - CARD_PAD_X - LADDER_CONTROL_WIDTH;
-    let body = egui::Rect::from_min_max(
-        egui::pos2(index_rect.right() + 8.0, rect.top()),
-        egui::pos2(
-            (control_left - 10.0).max(index_rect.right() + 8.0),
-            rect.bottom(),
-        ),
-    );
-    super::page_kit::paint_text(
-        ui,
-        egui::Rect::from_min_max(body.left_top(), egui::pos2(body.right(), rect.center().y)),
-        name,
-        theme::sans(tokens::FS_0, FontWeight::Medium),
-        t.color.text,
-    );
-    super::page_kit::paint_text(
-        ui,
-        egui::Rect::from_min_max(
-            egui::pos2(body.left(), rect.center().y),
-            body.right_bottom(),
-        ),
-        contract,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    let control_rect = egui::Rect::from_min_max(
-        egui::pos2(control_left, rect.center().y - t.metrics.ctl_h * 0.5),
-        egui::pos2(
-            rect.right() - CARD_PAD_X,
-            rect.center().y + t.metrics.ctl_h * 0.5,
-        ),
-    );
-    let mut cell = cell_ui(ui, control_rect);
-    match control {
-        LadderControl::Damping => {
-            let options: Vec<String> = DampingStrategy::all()
-                .iter()
-                .map(|strategy| strategy.display_name().to_owned())
-                .collect();
-            let current = cx.model.sim_setup.session.options_draft.damping;
-            let selected = options
-                .get(current)
-                .cloned()
-                .unwrap_or_else(|| options[0].clone());
-            if let Some(picked) = select(
-                &mut cell,
-                "simulation.solver.damping",
-                "Newton damping strategy",
-                &selected,
-                &options,
-                LADDER_CONTROL_WIDTH,
-            ) {
-                cx.model.sim_setup.session.options_draft.damping = picked;
-                commit_draft(cx);
-            }
-        }
-        LadderControl::Toggle(stage) => {
-            let value = match stage {
-                Stage::Gmin => &mut cx.model.sim_setup.session.options_draft.gmin_stepping,
-                Stage::Source => &mut cx.model.sim_setup.session.options_draft.source_stepping,
-                Stage::PseudoTransient => {
-                    &mut cx.model.sim_setup.session.options_draft.pseudo_transient
-                }
-                Stage::ArcLength => &mut cx.model.sim_setup.session.options_draft.arc_length,
-            };
-            let selected = if *value { "Enabled" } else { "Skipped" }.to_owned();
-            let options = vec!["Enabled".to_owned(), "Skipped".to_owned()];
-            if let Some(picked) = select(
-                &mut cell,
-                &format!("simulation.solver.stage.{index}"),
-                name,
-                &selected,
-                &options,
-                LADDER_CONTROL_WIDTH,
-            ) {
-                *value = picked == 0;
-                commit_draft(cx);
-            }
-        }
-        LadderControl::Terminal => {
-            cell.label(
-                egui::RichText::new("always")
-                    .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.text_faint),
-            );
-        }
-    }
-}
-
-// ------------------------------------------------------------- time integration
-
-fn time_integration(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    even_card(
-        ui,
-        "Time integration",
-        Some(("every time-domain analysis", Tone::Neutral)),
-        |ui| {
-            card_body(ui, |ui| {
-                let methods: Vec<String> = IntegrationMethod::all()
-                    .iter()
-                    .map(|method| method.display_name().to_owned())
-                    .collect();
-                let method_index = cx.model.sim_setup.session.options_draft.method;
-                let method_selected = methods
-                    .get(method_index)
-                    .cloned()
-                    .unwrap_or_else(|| methods[0].clone());
-                let mut picked_method = None;
-                field_pair(
-                    ui,
-                    ("Integration method", &mut |ui: &mut Ui, width: f32| {
-                        picked_method = select(
-                            ui,
-                            "simulation.solver.method",
-                            "Integration method",
-                            &method_selected,
-                            &methods,
-                            width,
-                        );
-                    }),
-                    None,
-                );
-                if let Some(index) = picked_method {
-                    cx.model.sim_setup.session.options_draft.method = index;
-                    commit_draft(cx);
-                }
-
-                let mut min_response = None;
-                let mut max_response = None;
-                field_pair(
-                    ui,
-                    ("Minimum timestep", &mut |ui: &mut Ui, width: f32| {
-                        min_response = Some(mono_input(
-                            ui,
-                            "Minimum timestep",
-                            &mut cx.model.sim_setup.session.options_draft.min_timestep,
-                            width,
-                        ));
-                    }),
-                    Some(("Maximum timestep", &mut |ui: &mut Ui, width: f32| {
-                        max_response = Some(mono_input(
-                            ui,
-                            "Maximum timestep",
-                            &mut cx.model.sim_setup.session.options_draft.max_timestep,
-                            width,
-                        ));
-                    })),
-                );
-                for response in [min_response, max_response].into_iter().flatten() {
-                    commit_on_release(cx, &response);
-                }
-
-                let mut bypass_picked = None;
-                let bypass_on = cx.model.sim_setup.session.options_draft.bypass_enabled;
-                let bypass_options = vec!["Enabled".to_owned(), "Disabled".to_owned()];
-                let bypass_selected = if bypass_on { "Enabled" } else { "Disabled" }.to_owned();
-                field_pair(
-                    ui,
-                    ("BSIMSOI device bypass", &mut |ui: &mut Ui, width: f32| {
-                        bypass_picked = select(
-                            ui,
-                            "simulation.solver.bypass",
-                            "Device model bypass",
-                            &bypass_selected,
-                            &bypass_options,
-                            width,
-                        );
-                    }),
-                    None,
-                );
-                if let Some(index) = bypass_picked {
-                    cx.model.sim_setup.session.options_draft.bypass_enabled = index == 0;
-                    commit_draft(cx);
-                }
-
-                let mut bypass_reltol = None;
-                let mut bypass_abstol = None;
-                field_pair(
-                    ui,
-                    ("Bypass relative bound", &mut |ui: &mut Ui, width: f32| {
-                        bypass_reltol = Some(mono_input(
-                            ui,
-                            "Bypass relative bound",
-                            &mut cx.model.sim_setup.session.options_draft.bypass_reltol,
-                            width,
-                        ));
-                    }),
-                    Some(("Bypass voltage floor", &mut |ui: &mut Ui, width: f32| {
-                        bypass_abstol = Some(mono_input(
-                            ui,
-                            "Bypass voltage floor",
-                            &mut cx.model.sim_setup.session.options_draft.bypass_abstol,
-                            width,
-                        ));
-                    })),
-                );
-                for response in [bypass_reltol, bypass_abstol].into_iter().flatten() {
-                    commit_on_release(cx, &response);
-                }
-            });
-        },
-    );
-}
-
-// -------------------------------------------------------- matrix & determinism
-
-fn matrix_policy(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    even_card(ui, "Matrix, pivoting & conditioning", None, |ui| {
-        card_body(ui, |ui| {
-            let solvers: Vec<String> = MatrixSolver::all()
-                .iter()
-                .map(|solver| solver.display_name().to_owned())
-                .collect();
-            let index = cx
-                .model
-                .sim_setup
-                .session
-                .options_draft
-                .solver
-                .min(solvers.len() - 1);
-            let selected = solvers[index].clone();
-            let mut picked = None;
-            let mut gmin_response = None;
-            field_pair(
-                ui,
-                ("Factorization", &mut |ui: &mut Ui, width: f32| {
-                    picked = select(
-                        ui,
-                        "simulation.solver.matrix",
-                        "Matrix factorization",
-                        &selected,
-                        &solvers,
-                        width,
-                    );
-                }),
-                Some(("GMIN floor", &mut |ui: &mut Ui, width: f32| {
-                    gmin_response = Some(mono_input(
-                        ui,
-                        "GMIN floor",
-                        &mut cx.model.sim_setup.session.options_draft.gmin,
-                        width,
-                    ));
-                })),
-            );
-            if let Some(index) = picked {
-                cx.model.sim_setup.session.options_draft.solver = index;
-                commit_draft(cx);
-            }
-            if let Some(response) = gmin_response {
-                commit_on_release(cx, &response);
-            }
-
-            let mut pivrel_response = None;
-            let mut pivtol_response = None;
-            field_pair(
-                ui,
-                (
-                    "Relative pivot · PIVREL",
-                    &mut |ui: &mut Ui, width: f32| {
-                        pivrel_response = Some(mono_input(
-                            ui,
-                            "Relative pivot \u{b7} PIVREL",
-                            &mut cx.model.sim_setup.session.options_draft.pivrel,
-                            width,
-                        ));
-                    },
-                ),
-                Some((
-                    "Absolute pivot · PIVTOL",
-                    &mut |ui: &mut Ui, width: f32| {
-                        pivtol_response = Some(mono_input(
-                            ui,
-                            "Absolute pivot \u{b7} PIVTOL",
-                            &mut cx.model.sim_setup.session.options_draft.pivtol,
-                            width,
-                        ));
-                    },
-                )),
-            );
-            for response in [pivrel_response, pivtol_response].into_iter().flatten() {
-                commit_on_release(cx, &response);
-            }
-
-            let mut rshunt_response = None;
-            field_pair(
-                ui,
-                (
-                    "Node shunt to ground · RSHUNT",
-                    &mut |ui: &mut Ui, width: f32| {
-                        rshunt_response = Some(mono_input(
-                            ui,
-                            "Node shunt to ground \u{b7} RSHUNT",
-                            &mut cx.model.sim_setup.session.options_draft.rshunt,
-                            width,
-                        ));
-                    },
-                ),
-                None,
-            );
-            if let Some(response) = rshunt_response {
-                commit_on_release(cx, &response);
-            }
-        });
-    });
-}
-
-// --------------------------------------------------------- temperature reference
-
-/// The model reference temperature.
-///
-/// TEMP is the run set's and is edited there, on its reference point and its
-/// temperature axis. TNOM is the plan's, and this is its only editor: it says
-/// nothing about where the circuit runs, only about how every model card
-/// without its own `TNOM=` is to be read.
-///
-/// Returns whether the draft was released and is ready to commit — the card
-/// edits the setup it is given and does not reach the rest of the application.
-fn temperature_reference(ui: &mut Ui, setup: &mut SimSetupState) -> bool {
-    let mut release = false;
-    even_card(ui, "Temperature reference", None, |ui| {
-        card_body(ui, |ui| {
-            let mut tnom = None;
-            field_pair(
-                ui,
-                (
-                    "Model reference temperature · TNOM",
-                    &mut |ui: &mut Ui, width: f32| {
-                        tnom = Some(mono_input(
-                            ui,
-                            "Model reference temperature \u{b7} TNOM",
-                            &mut setup.session.options_draft.tnom,
-                            width,
-                        ));
-                    },
-                ),
-                None,
-            );
-            release = tnom.is_some_and(|response| released(&response));
-        });
-    });
-    release
 }
 
 // ------------------------------------------------------------- step ceilings
@@ -1205,13 +447,6 @@ pub(super) fn released(response: &egui::Response) -> bool {
     response.lost_focus() || (response.changed() && !response.has_focus())
 }
 
-/// Apply a text edit when it is released, not on every keystroke.
-fn commit_on_release(cx: &mut Cx<'_, SimulateFeature>, response: &egui::Response) {
-    if released(response) {
-        commit_draft(cx);
-    }
-}
-
 /// Apply the draft if it is valid and different; otherwise record why it is
 /// not applied and leave the effective options alone.
 pub(super) fn commit_draft(cx: &mut Cx<'_, SimulateFeature>) {
@@ -1219,9 +454,7 @@ pub(super) fn commit_draft(cx: &mut Cx<'_, SimulateFeature>) {
         PendingChange::None => {}
         PendingChange::Invalid(errors) => {
             // Releasing a field is an event, and the reason it was not applied
-            // has to travel with it: the policy strip states the same thing,
-            // but it sits at the top of a page whose fields scroll well past
-            // it.
+            // has to travel with it.
             record_plan_refusal(
                 cx,
                 format!("Solver options were not applied · {}", errors.join(" · ")),

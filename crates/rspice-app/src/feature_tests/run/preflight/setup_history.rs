@@ -17,7 +17,7 @@ fn first_value(app: &RSpiceApp) -> String {
         .clone()
 }
 
-/// A Solver edit, then a newer schematic edit. On the Solver page Undo takes
+/// An Options edit, then a newer schematic edit. On the Options page Undo takes
 /// back the Solver edit and leaves the schematic's standing, and with no
 /// setup step left it reaches no further; on the schematic Undo takes back
 /// the schematic's edit and leaves the setup alone. Redo follows the focus
@@ -26,7 +26,7 @@ fn first_value(app: &RSpiceApp) -> String {
 fn undo_takes_back_the_edit_of_the_place_it_is_pressed_in() {
     let mut page = Page::open_on(app_with_a_moded_device("").0, SimulationPage::Solver);
     let setup_before = stored_options(&page.app);
-    page.type_slowly("relative update", "2e-3");
+    page.type_slowly("Relative tolerance", "2e-3");
     let setup_after = stored_options(&page.app);
     assert_ne!(setup_before, setup_after);
 
@@ -88,7 +88,7 @@ fn undo_takes_back_the_edit_of_the_place_it_is_pressed_in() {
 fn undo_on_a_verify_view_takes_back_the_setup_edit() {
     let mut page = Page::open_on(app_with_a_moded_device("").0, SimulationPage::Solver);
     let setup_before = stored_options(&page.app);
-    page.type_slowly("relative update", "2e-3");
+    page.type_slowly("Relative tolerance", "2e-3");
     let setup_after = stored_options(&page.app);
     let drawn = first_value(&page.app);
 
@@ -110,7 +110,7 @@ fn undo_on_a_verify_view_takes_back_the_setup_edit() {
 fn a_solver_value_typed_a_keystroke_at_a_time_is_one_step_of_undo() {
     let mut page = Page::open_on(app_with_a_moded_device("").0, SimulationPage::Solver);
     let before = stored_options(&page.app);
-    page.type_slowly("relative update", "2e-3");
+    page.type_slowly("Relative tolerance", "2e-3");
     assert_eq!(page.app.state.model.sim_setup.options.reltol, 2e-3);
     let after = stored_options(&page.app);
 
@@ -122,7 +122,7 @@ fn a_solver_value_typed_a_keystroke_at_a_time_is_one_step_of_undo() {
     );
     page.pass(Vec::new());
     assert_ne!(
-        page.control("relative update").value.as_deref(),
+        page.control("Relative tolerance").value.as_deref(),
         Some("2e-3"),
         "the page shows what the step restored"
     );
@@ -136,9 +136,9 @@ fn a_solver_value_typed_a_keystroke_at_a_time_is_one_step_of_undo() {
 fn two_solver_edits_undo_one_after_the_other_and_redo_in_order() {
     let mut page = Page::open_on(app_with_a_moded_device("").0, SimulationPage::Solver);
     let drawn = stored_options(&page.app);
-    page.type_slowly("relative update", "2e-3");
+    page.type_slowly("Relative tolerance", "2e-3");
     let first = stored_options(&page.app);
-    page.type_slowly("relative update", "3e-3");
+    page.type_slowly("Relative tolerance", "3e-3");
     let second = stored_options(&page.app);
 
     page.app.execute_command_key(ids::UNDO);

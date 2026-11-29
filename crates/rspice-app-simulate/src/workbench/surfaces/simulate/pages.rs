@@ -35,15 +35,23 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
     // page is never the widget a row on another page or the Analyses list
     // was, whatever was drawn above it.
     ui.push_id(page.label(), |ui| {
+        // The Options page is one form and two grids flush to the surface's
+        // edges, under the bar: no page gutter.
+        if page == SimulationPage::Solver {
+            super::page_solver::show(ui, cx);
+            return;
+        }
         setup_page(ui, |ui| match page {
-            SimulationPage::Analyses | SimulationPage::Variables | SimulationPage::RunSet => {}
+            SimulationPage::Analyses
+            | SimulationPage::Variables
+            | SimulationPage::RunSet
+            | SimulationPage::Solver => {}
             SimulationPage::Excitations => {
                 super::page_excitations::show(ui, cx, &excitations, &rf_ports);
             }
             SimulationPage::Outputs => super::page_outputs::show(ui, cx),
             SimulationPage::Models => super::page_models::show(ui, cx),
             SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
-            SimulationPage::Solver => super::page_solver::show(ui, cx),
             SimulationPage::Save => super::page_save::show(ui, cx),
         });
     });

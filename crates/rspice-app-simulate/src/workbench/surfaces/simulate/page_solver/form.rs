@@ -1,0 +1,876 @@
+//! The form: every engine option the test's plan holds, a field a row, in
+//! two columns of sections.
+//!
+//! A typed field commits when it is let go of, by Enter or by moving away,
+//! and Escape puts back what it held. A value that does not read, or that
+//! its option does not take, is refused on the field: the field keeps what
+//! was typed behind the failure ring and says what to change, on hover and on
+//! the status line, until it is corrected, reset or let go with Escape. A
+//! choice commits when it is picked. Hovering a field names the option the
+//! deck writes and its default; right-clicking one offers Reset to default.
+
+use egui::Ui;
+use rspice_ui_kit::panels::{
+    panel_body, property_row_control, property_row_input_with_default, section_header,
+};
+
+use crate::simulation::dialog::{
+    DampingStrategy, IntegrationMethod, MatrixSolver, SimulationCompatibility, SimulationOptions,
+};
+use crate::simulation::plan::OptionsDialogState;
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::{
+    MenuRow, SegmentedWidth, context_menu_popup, segmented, select_panel, select_with_response,
+};
+use crate::workbench::framework::feature::Cx;
+use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+
+use super::{commit_options_transaction, released};
+
+/// A field the plan refused, with what was typed and what to change.
+#[derive(Debug, Clone)]
+pub(in crate::workbench::surfaces::simulate) struct Refused {
+    pub(in crate::workbench::surfaces::simulate) field: Field,
+    pub(in crate::workbench::surfaces::simulate) text: String,
+    pub(in crate::workbench::surfaces::simulate) reason: String,
+}
+
+/// One typed field of the form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    Reltol,
+    Vntol,
+    Iabstol,
+    Chgtol,
+    ResidualReltol,
+    Gmin,
+    Itl1,
+    Rshunt,
+    BypassReltol,
+    BypassAbstol,
+    MinTimestep,
+    MaxTimestep,
+    Itl4,
+    Trtol,
+    LteReltol,
+    LteAbstol,
+    Pivrel,
+    Pivtol,
+    Tnom,
+    Seed,
+}
+
+/// What a field's option takes.
+#[derive(Clone, Copy)]
+enum Takes {
+    Positive,
+    NonNegative,
+    AtMostOne,
+    Count,
+    Temperature,
+    PositiveOrEmpty,
+    WholeOrEmpty,
+}
+
+impl Field {
+    pub(crate) const ALL: [Self; 20] = [
+        Self::Reltol,
+        Self::Vntol,
+        Self::Iabstol,
+        Self::Chgtol,
+        Self::ResidualReltol,
+        Self::Gmin,
+        Self::Itl1,
+        Self::Rshunt,
+        Self::BypassReltol,
+        Self::BypassAbstol,
+        Self::MinTimestep,
+        Self::MaxTimestep,
+        Self::Itl4,
+        Self::Trtol,
+        Self::LteReltol,
+        Self::LteAbstol,
+        Self::Pivrel,
+        Self::Pivtol,
+        Self::Tnom,
+        Self::Seed,
+    ];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Reltol => "Relative tolerance",
+            Self::Vntol => "Voltage tolerance",
+            Self::Iabstol => "Current tolerance",
+            Self::Chgtol => "Charge tolerance",
+            Self::ResidualReltol => "Residual tolerance",
+            Self::Gmin => "GMIN",
+            Self::Itl1 => "DC iterations",
+            Self::Rshunt => "Node shunt to ground",
+            Self::BypassReltol => "Bypass tolerance",
+            Self::BypassAbstol => "Bypass voltage",
+            Self::MinTimestep => "Minimum timestep",
+            Self::MaxTimestep => "Maximum timestep",
+            Self::Itl4 => "Timestep iterations",
+            Self::Trtol => "Truncation factor",
+            Self::LteReltol => "Relative step error",
+            Self::LteAbstol => "Absolute step error",
+            Self::Pivrel => "Pivot threshold",
+            Self::Pivtol => "Absolute pivot",
+            Self::Tnom => "TNOM",
+            Self::Seed => "Random seed",
+        }
+    }
+
+    /// The option the deck writes the field as.
+    const fn option(self) -> &'static str {
+        match self {
+            Self::Reltol => "reltol",
+            Self::Vntol => "vntol",
+            Self::Iabstol => "iabstol",
+            Self::Chgtol => "chgtol",
+            Self::ResidualReltol => "residual_reltol",
+            Self::Gmin => "gmin",
+            Self::Itl1 => "itl1",
+            Self::Rshunt => "rshunt",
+            Self::BypassReltol => "bypassreltol",
+            Self::BypassAbstol => "bypassabstol",
+            Self::MinTimestep => "timeint mintimestep",
+            Self::MaxTimestep => "maxtimestep",
+            Self::Itl4 => "itl4",
+            Self::Trtol => "trtol",
+            Self::LteReltol => "timeint reltol",
+            Self::LteAbstol => "timeint abstol",
+            Self::Pivrel => "pivrel",
+            Self::Pivtol => "pivtol",
+            Self::Tnom => "tnom",
+            Self::Seed => "seed",
+        }
+    }
+
+    const fn takes(self) -> Takes {
+        match self {
+            Self::Reltol
+            | Self::Vntol
+            | Self::Iabstol
+            | Self::Chgtol
+            | Self::ResidualReltol
+            | Self::MinTimestep
+            | Self::Trtol
+            | Self::Pivtol => Takes::Positive,
+            Self::Gmin | Self::BypassReltol | Self::BypassAbstol => Takes::NonNegative,
+            Self::Pivrel => Takes::AtMostOne,
+            Self::Itl1 | Self::Itl4 => Takes::Count,
+            Self::Tnom => Takes::Temperature,
+            Self::Rshunt | Self::MaxTimestep | Self::LteReltol | Self::LteAbstol => {
+                Takes::PositiveOrEmpty
+            }
+            Self::Seed => Takes::WholeOrEmpty,
+        }
+    }
+
+    /// The unit the field's value is read in, where the label does not say.
+    const fn unit(self) -> Option<&'static str> {
+        match self {
+            Self::Tnom => Some("\u{b0}C"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn text(self, draft: &OptionsDialogState) -> &String {
+        match self {
+            Self::Reltol => &draft.reltol,
+            Self::Vntol => &draft.vntol,
+            Self::Iabstol => &draft.iabstol,
+            Self::Chgtol => &draft.chgtol,
+            Self::ResidualReltol => &draft.residual_reltol,
+            Self::Gmin => &draft.gmin,
+            Self::Itl1 => &draft.itl1,
+            Self::Rshunt => &draft.rshunt,
+            Self::BypassReltol => &draft.bypass_reltol,
+            Self::BypassAbstol => &draft.bypass_abstol,
+            Self::MinTimestep => &draft.min_timestep,
+            Self::MaxTimestep => &draft.max_timestep,
+            Self::Itl4 => &draft.itl4,
+            Self::Trtol => &draft.trtol,
+            Self::LteReltol => &draft.transient_lte_reltol,
+            Self::LteAbstol => &draft.transient_lte_abstol,
+            Self::Pivrel => &draft.pivrel,
+            Self::Pivtol => &draft.pivtol,
+            Self::Tnom => &draft.tnom,
+            Self::Seed => &draft.statistical_seed,
+        }
+    }
+
+    pub(crate) fn text_mut(self, draft: &mut OptionsDialogState) -> &mut String {
+        match self {
+            Self::Reltol => &mut draft.reltol,
+            Self::Vntol => &mut draft.vntol,
+            Self::Iabstol => &mut draft.iabstol,
+            Self::Chgtol => &mut draft.chgtol,
+            Self::ResidualReltol => &mut draft.residual_reltol,
+            Self::Gmin => &mut draft.gmin,
+            Self::Itl1 => &mut draft.itl1,
+            Self::Rshunt => &mut draft.rshunt,
+            Self::BypassReltol => &mut draft.bypass_reltol,
+            Self::BypassAbstol => &mut draft.bypass_abstol,
+            Self::MinTimestep => &mut draft.min_timestep,
+            Self::MaxTimestep => &mut draft.max_timestep,
+            Self::Itl4 => &mut draft.itl4,
+            Self::Trtol => &mut draft.trtol,
+            Self::LteReltol => &mut draft.transient_lte_reltol,
+            Self::LteAbstol => &mut draft.transient_lte_abstol,
+            Self::Pivrel => &mut draft.pivrel,
+            Self::Pivtol => &mut draft.pivtol,
+            Self::Tnom => &mut draft.tnom,
+            Self::Seed => &mut draft.statistical_seed,
+        }
+    }
+
+    /// What an untouched plan holds, as the field writes it: empty for an
+    /// option an untouched plan does not state.
+    fn default_text(self) -> String {
+        self.text(&OptionsDialogState::from_options(
+            &SimulationOptions::default(),
+        ))
+        .clone()
+    }
+
+    /// The default in words: "none" for an option an untouched plan does not
+    /// state, so the engine's own applies.
+    fn default_words(self) -> String {
+        let text = self.default_text();
+        if text.is_empty() {
+            "none".to_owned()
+        } else {
+            text
+        }
+    }
+
+    /// What hovering the field says: the option it writes and its default.
+    fn hover(self) -> String {
+        let unit = self
+            .unit()
+            .filter(|_| !self.default_text().is_empty())
+            .map_or_else(String::new, |unit| format!(" {unit}"));
+        format!("{}, default {}{unit}", self.option(), self.default_words())
+    }
+
+    /// Why the field cannot take what was typed, as what to type instead.
+    fn what_to_change(self, committed: &SimulationOptions) -> String {
+        let default = self.default_words();
+        match (self, committed.max_timestep) {
+            (Self::MinTimestep, Some(max)) => {
+                return format!(
+                    "Type a number above 0 and below the maximum timestep, {}.",
+                    crate::simulation::plan::option_text(max)
+                );
+            }
+            (Self::MaxTimestep, _) => {
+                return format!(
+                    "Type a number above the minimum timestep, {}, or leave the field empty.",
+                    crate::simulation::plan::option_text(committed.min_timestep)
+                );
+            }
+            _ => {}
+        }
+        match self.takes() {
+            Takes::Positive => format!("Type a number above 0, such as {default}."),
+            Takes::NonNegative => format!("Type a number of 0 or more, such as {default}."),
+            Takes::AtMostOne => format!("Type a number above 0 and at most 1, such as {default}."),
+            Takes::Count => format!("Type a whole number above 0, such as {default}."),
+            Takes::Temperature => {
+                "Type a temperature above -273.15 \u{b0}C, such as 27.".to_owned()
+            }
+            Takes::PositiveOrEmpty => "Type a number above 0, or leave the field empty.".to_owned(),
+            Takes::WholeOrEmpty => "Type a whole number, or leave the field empty.".to_owned(),
+        }
+    }
+
+    /// Why the field takes no entry while `options` stand, if it does not.
+    fn idle(self, options: &SimulationOptions) -> Option<&'static str> {
+        match self {
+            Self::BypassReltol | Self::BypassAbstol if !options.bypass_enabled => {
+                Some("Applies only while Device bypass is On.")
+            }
+            Self::Itl4 | Self::Trtol if options.compatibility == SimulationCompatibility::Xyce => {
+                Some("Xyce reads each analysis's own NONLIN-TRAN and TIMEINT settings instead.")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One chosen field of the form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Damping,
+    Bypass,
+    Method,
+    Solver,
+    Behaviour,
+}
+
+impl Choice {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Damping => "Newton damping",
+            Self::Bypass => "Device bypass",
+            Self::Method => "Default method",
+            Self::Solver => "Solver",
+            Self::Behaviour => "Behaviour",
+        }
+    }
+
+    const fn option(self) -> &'static str {
+        match self {
+            Self::Damping => "damping",
+            Self::Bypass => "bypass",
+            Self::Method => "method",
+            Self::Solver => "solver",
+            Self::Behaviour => "rspice_dialect",
+        }
+    }
+
+    /// What the field offers, in the order its list shows them.
+    fn offered(self, netlist_test: bool) -> Vec<String> {
+        match self {
+            Self::Damping => DampingStrategy::all()
+                .iter()
+                .map(|strategy| strategy.display_name().to_owned())
+                .collect(),
+            Self::Bypass => vec!["Off".to_owned(), "On".to_owned()],
+            Self::Method => IntegrationMethod::all()
+                .iter()
+                .map(|method| method.display_name().to_owned())
+                .collect(),
+            Self::Solver => MatrixSolver::all()
+                .iter()
+                .map(|solver| solver.display_name().to_owned())
+                .collect(),
+            Self::Behaviour => SimulationCompatibility::offered(netlist_test)
+                .iter()
+                .map(|policy| policy.label(netlist_test).to_owned())
+                .collect(),
+        }
+    }
+
+    /// What `options` hold, as the field shows it.
+    fn shown(self, options: &SimulationOptions, netlist_test: bool) -> String {
+        match self {
+            Self::Damping => options.damping.display_name().to_owned(),
+            Self::Bypass => if options.bypass_enabled { "On" } else { "Off" }.to_owned(),
+            Self::Method => options.method.display_name().to_owned(),
+            Self::Solver => options.solver.display_name().to_owned(),
+            Self::Behaviour => options.compatibility.label(netlist_test).to_owned(),
+        }
+    }
+
+    /// `options` with the field's `index`th offer chosen.
+    fn chose(self, options: &mut SimulationOptions, index: usize, netlist_test: bool) {
+        match self {
+            Self::Damping => {
+                if let Some(strategy) = DampingStrategy::all().get(index) {
+                    options.damping = *strategy;
+                }
+            }
+            Self::Bypass => options.bypass_enabled = index == 1,
+            Self::Method => {
+                if let Some(method) = IntegrationMethod::all().get(index) {
+                    options.method = *method;
+                }
+            }
+            Self::Solver => {
+                if let Some(solver) = MatrixSolver::all().get(index) {
+                    options.solver = *solver;
+                }
+            }
+            Self::Behaviour => {
+                if let Some(policy) = SimulationCompatibility::offered(netlist_test).get(index) {
+                    options.compatibility = *policy;
+                }
+            }
+        }
+    }
+
+    /// `options` with the field at its default.
+    fn reset(self, options: &mut SimulationOptions) {
+        let default = SimulationOptions::default();
+        match self {
+            Self::Damping => options.damping = default.damping,
+            Self::Bypass => options.bypass_enabled = default.bypass_enabled,
+            Self::Method => options.method = default.method,
+            Self::Solver => options.solver = default.solver,
+            Self::Behaviour => options.compatibility = default.compatibility,
+        }
+    }
+
+    fn hover(self, netlist_test: bool) -> String {
+        format!(
+            "{}, default {}",
+            self.option(),
+            self.shown(&SimulationOptions::default(), netlist_test)
+        )
+    }
+}
+
+/// The continuation methods Homotopy runs, in the order the solve tries
+/// them, with the word the field's summary uses for each.
+const HOMOTOPY: [(&str, &str); 4] = [
+    ("GMIN stepping", "GMIN"),
+    ("Source stepping", "source"),
+    ("Pseudo-transient", "pseudo-transient"),
+    ("Arc length", "arc length"),
+];
+
+fn homotopy(options: &SimulationOptions) -> [bool; 4] {
+    [
+        options.gmin_stepping,
+        options.source_stepping,
+        options.pseudo_transient,
+        options.arc_length,
+    ]
+}
+
+fn set_homotopy(options: &mut SimulationOptions, methods: [bool; 4]) {
+    let [gmin, source, pseudo_transient, arc_length] = methods;
+    options.gmin_stepping = gmin;
+    options.source_stepping = source;
+    options.pseudo_transient = pseudo_transient;
+    options.arc_length = arc_length;
+}
+
+/// The methods `on` names: All, None, or the ones run, in order.
+fn homotopy_words(on: [bool; 4]) -> String {
+    if on.iter().all(|on| *on) {
+        return "All".to_owned();
+    }
+    let words = HOMOTOPY
+        .iter()
+        .zip(on)
+        .filter(|(_, on)| *on)
+        .map(|((_, word), _)| *word)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut characters = words.chars();
+    characters.next().map_or_else(
+        || "None".to_owned(),
+        |first| first.to_uppercase().chain(characters).collect(),
+    )
+}
+
+/// The accuracy levels and the tolerances each sets, from the tightest.
+pub(crate) const ACCURACY: [&str; 3] = ["Conservative", "Moderate", "Liberal"];
+
+fn accuracy_levels() -> [SimulationOptions; 3] {
+    [
+        SimulationOptions::accurate(),
+        SimulationOptions::default(),
+        SimulationOptions::fast(),
+    ]
+}
+
+/// The level whose three tolerances `options` hold, if any.
+fn accuracy_of(options: &SimulationOptions) -> Option<usize> {
+    accuracy_levels().iter().position(|level| {
+        level.reltol == options.reltol
+            && level.vntol == options.vntol
+            && level.iabstol == options.iabstol
+    })
+}
+
+/// Set the relative, voltage and current tolerances to accuracy level
+/// `level`'s, and nothing else. Returns whether the plan changed.
+pub(crate) fn apply_accuracy(cx: &mut Cx<'_, SimulateFeature>, level: usize) -> bool {
+    let Some(preset) = accuracy_levels().into_iter().nth(level) else {
+        return false;
+    };
+    let mut options = cx.model.sim_setup.options.clone();
+    options.reltol = preset.reltol;
+    options.vntol = preset.vntol;
+    options.iabstol = preset.iabstol;
+    commit_options(cx, &options, "Accuracy")
+}
+
+/// Make `options` the plan's, or say why the plan did not take them, naming
+/// the field `label`. Returns whether the plan changed.
+fn commit_options(
+    cx: &mut Cx<'_, SimulateFeature>,
+    options: &SimulationOptions,
+    label: &str,
+) -> bool {
+    match commit_options_transaction(cx, options) {
+        Ok(changed) => {
+            cx.model.sim_setup.session.options_draft =
+                OptionsDialogState::from_options(&cx.model.sim_setup.options);
+            changed
+        }
+        Err(error) => {
+            record_plan_refusal(cx, format!("{label} was not changed. {error}"));
+            false
+        }
+    }
+}
+
+/// Commit `text` as `field`'s value over the plan's options, or refuse it on
+/// the field with what to change. Returns whether the plan changed.
+pub(crate) fn commit_field(
+    cx: &mut Cx<'_, SimulateFeature>,
+    field: Field,
+    text: &str,
+) -> Result<bool, String> {
+    let committed = cx.model.sim_setup.options.clone();
+    let mut draft = OptionsDialogState::from_options(&committed);
+    text.trim().clone_into(field.text_mut(&mut draft));
+    let outcome = match draft
+        .to_options()
+        .ok()
+        .filter(|options| options.validate().is_ok())
+    {
+        Some(options) => commit_options_transaction(cx, &options),
+        None => Err(field.what_to_change(&committed)),
+    };
+    cx.model.sim_setup.session.options_draft =
+        OptionsDialogState::from_options(&cx.model.sim_setup.options);
+    match outcome {
+        Ok(changed) => {
+            cx.state.options.refused = None;
+            Ok(changed)
+        }
+        Err(reason) => {
+            cx.state.options.refused = Some(Refused {
+                field,
+                text: text.to_owned(),
+                reason: reason.clone(),
+            });
+            record_plan_refusal(cx, format!("{} was not changed. {reason}", field.label()));
+            Err(reason)
+        }
+    }
+}
+
+/// Put `field` back to its default, as one step of Undo.
+pub(crate) fn reset_field(cx: &mut Cx<'_, SimulateFeature>, field: Field) {
+    let _ = commit_field(cx, field, &field.default_text());
+}
+
+/// Let go of what `field` holds unsaid: the committed value comes back.
+fn let_go(cx: &mut Cx<'_, SimulateFeature>, field: Field) {
+    if cx
+        .state
+        .options
+        .refused
+        .as_ref()
+        .is_some_and(|refused| refused.field == field)
+    {
+        cx.state.options.refused = None;
+    }
+    let committed = OptionsDialogState::from_options(&cx.model.sim_setup.options);
+    field
+        .text(&committed)
+        .clone_into(field.text_mut(&mut cx.model.sim_setup.session.options_draft));
+}
+
+/// Commit the field typed into and not yet let go of, before a command that
+/// reads the plan's options. A field the plan refuses, now or before, keeps
+/// its text and is named in the error.
+pub(crate) fn commit_open_field(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
+    if let Some(refused) = &cx.state.options.refused {
+        return Err(format!(
+            "{} was not changed. {}",
+            refused.field.label(),
+            refused.reason
+        ));
+    }
+    let committed = OptionsDialogState::from_options(&cx.model.sim_setup.options);
+    let typed = Field::ALL.into_iter().find_map(|field| {
+        let text = field.text(&cx.model.sim_setup.session.options_draft);
+        (text.trim() != field.text(&committed)).then(|| (field, text.clone()))
+    });
+    match typed {
+        Some((field, text)) => commit_field(cx, field, &text)
+            .map(|_| ())
+            .map_err(|reason| format!("{} was not changed. {reason}", field.label())),
+        None => Ok(()),
+    }
+}
+
+/// A row of the form.
+#[derive(Clone, Copy)]
+enum Row {
+    Accuracy,
+    Homotopy,
+    Typed(Field),
+    Chosen(Choice),
+}
+
+type Section = (&'static str, &'static [Row]);
+
+const LEFT: [Section; 2] = [
+    (
+        "Tolerances",
+        &[
+            Row::Accuracy,
+            Row::Typed(Field::Reltol),
+            Row::Typed(Field::Vntol),
+            Row::Typed(Field::Iabstol),
+            Row::Typed(Field::Chgtol),
+            Row::Typed(Field::ResidualReltol),
+        ],
+    ),
+    (
+        "Convergence aids",
+        &[
+            Row::Homotopy,
+            Row::Typed(Field::Gmin),
+            Row::Chosen(Choice::Damping),
+            Row::Typed(Field::Itl1),
+            Row::Typed(Field::Rshunt),
+            Row::Chosen(Choice::Bypass),
+            Row::Typed(Field::BypassReltol),
+            Row::Typed(Field::BypassAbstol),
+        ],
+    ),
+];
+
+const RIGHT: [Section; 3] = [
+    (
+        "Time integration",
+        &[
+            Row::Chosen(Choice::Method),
+            Row::Typed(Field::MinTimestep),
+            Row::Typed(Field::MaxTimestep),
+            Row::Typed(Field::Itl4),
+            Row::Typed(Field::Trtol),
+            Row::Typed(Field::LteReltol),
+            Row::Typed(Field::LteAbstol),
+        ],
+    ),
+    (
+        "Matrix",
+        &[
+            Row::Chosen(Choice::Solver),
+            Row::Typed(Field::Pivrel),
+            Row::Typed(Field::Pivtol),
+        ],
+    ),
+    (
+        "Temperature and compatibility",
+        &[
+            Row::Typed(Field::Tnom),
+            Row::Chosen(Choice::Behaviour),
+            Row::Typed(Field::Seed),
+        ],
+    ),
+];
+
+/// One column of the form: the left one's sections, or the right one's.
+pub(super) fn column(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, right: bool) {
+    let sections: &[Section] = if right { &RIGHT } else { &LEFT };
+    panel_body(ui, |ui| {
+        for (title, rows) in sections {
+            section_header(ui, title, None);
+            for row in *rows {
+                match *row {
+                    Row::Accuracy => accuracy_row(ui, cx),
+                    Row::Homotopy => homotopy_row(ui, cx),
+                    Row::Typed(field) => {
+                        ui.push_id(field.option(), |ui| typed_row(ui, cx, field))
+                            .inner
+                    }
+                    Row::Chosen(choice) => chosen_row(ui, cx, choice),
+                }
+            }
+        }
+    });
+}
+
+fn accuracy_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let mut chosen = accuracy_of(&cx.model.sim_setup.options).unwrap_or(usize::MAX);
+    let picked = property_row_control(ui, "Accuracy", |ui| {
+        segmented(
+            ui,
+            "simulation.options.accuracy",
+            &ACCURACY,
+            &mut chosen,
+            SegmentedWidth::Equal,
+        )
+    });
+    if picked {
+        apply_accuracy(cx, chosen);
+    }
+}
+
+fn homotopy_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let on = homotopy(&cx.model.sim_setup.options);
+    let shown = homotopy_words(on);
+    let mut toggled = None;
+    let response = property_row_control(ui, "Homotopy", |ui| {
+        let span = ui.max_rect().x_range();
+        let width = ui.available_width();
+        select_panel(
+            ui,
+            "simulation.options.homotopy",
+            "Homotopy",
+            &shown,
+            width,
+            move |_| span,
+            |ui, _| {
+                for (index, (name, _)) in HOMOTOPY.iter().enumerate() {
+                    if MenuRow::check(name, on[index])
+                        .stays_open()
+                        .show(ui)
+                        .clicked()
+                    {
+                        toggled = Some(index);
+                    }
+                }
+            },
+        )
+        .0
+    });
+    let default = homotopy(&SimulationOptions::default());
+    let response = response.on_hover_text(format!(
+        "gminstepping, sourcestepping, pseudotransient and arclength, default {}",
+        homotopy_words(default)
+    ));
+    let reset = reset_menu(&response);
+    let methods = match (toggled, reset) {
+        (Some(index), _) => {
+            let mut methods = on;
+            methods[index] = !methods[index];
+            Some(methods)
+        }
+        (None, true) => Some(default),
+        (None, false) => None,
+    };
+    if let Some(methods) = methods {
+        let mut options = cx.model.sim_setup.options.clone();
+        set_homotopy(&mut options, methods);
+        commit_options(cx, &options, "Homotopy");
+    }
+}
+
+fn chosen_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, choice: Choice) {
+    let netlist_test = cx.model.is_netlist_first_without_schematic();
+    let offered = choice.offered(netlist_test);
+    let shown = choice.shown(&cx.model.sim_setup.options, netlist_test);
+    let output = property_row_control(ui, choice.label(), |ui| {
+        let width = ui.available_width();
+        select_with_response(
+            ui,
+            &format!("simulation.options.{}", choice.option()),
+            choice.label(),
+            &shown,
+            &offered,
+            width,
+        )
+    });
+    let response = output.response.on_hover_text(choice.hover(netlist_test));
+    let reset = reset_menu(&response);
+    let mut options = cx.model.sim_setup.options.clone();
+    match (output.picked, reset) {
+        (Some(index), _) => choice.chose(&mut options, index, netlist_test),
+        (None, true) => choice.reset(&mut options),
+        (None, false) => return,
+    }
+    commit_options(cx, &options, choice.label());
+}
+
+fn typed_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, field: Field) {
+    let idle = field.idle(&cx.model.sim_setup.options);
+    let default = field.default_text();
+    let page = &mut cx.state.options;
+    let reason = page
+        .refused
+        .as_ref()
+        .filter(|refused| refused.field == field)
+        .map(|refused| refused.reason.clone());
+    let text = match &mut page.refused {
+        Some(refused) if refused.field == field => &mut refused.text,
+        _ => field.text_mut(&mut cx.model.sim_setup.session.options_draft),
+    };
+    let response = ui
+        .add_enabled_ui(idle.is_none(), |ui| {
+            property_row_input_with_default(ui, field.label(), text, &default, reason.is_some())
+        })
+        .inner;
+    if let Some(unit) = field.unit() {
+        let shown = if text.is_empty() {
+            default.as_str()
+        } else {
+            text.as_str()
+        };
+        paint_unit(ui, &response, shown, unit);
+    }
+    let escaped = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape));
+    let typed = text.clone();
+    let response = match (idle, &reason) {
+        (Some(idle), _) => response.on_disabled_hover_text(format!("{idle}\n{}", field.hover())),
+        (None, Some(reason)) => response.on_hover_text(format!("{reason}\n{}", field.hover())),
+        (None, None) => response.on_hover_text(field.hover()),
+    };
+    let reset = idle.is_none() && reset_menu(&response);
+    if escaped {
+        let_go(cx, field);
+    } else if released(&response) {
+        let _ = commit_field(cx, field, &typed);
+    }
+    if reset {
+        reset_field(cx, field);
+    }
+}
+
+/// The unit after the value's words, muted, as a reading prints it.
+fn paint_unit(ui: &Ui, response: &egui::Response, shown: &str, unit: &str) {
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter();
+    let value = painter.layout_no_wrap(shown.to_owned(), theme::field_mono(), t.color.text);
+    let space = painter
+        .layout_no_wrap(" ".to_owned(), theme::field_mono(), t.color.text)
+        .size()
+        .x;
+    let unit = painter.layout_no_wrap(
+        unit.to_owned(),
+        theme::sans(theme::field_mono().size, FontWeight::Regular),
+        t.color.text_faint,
+    );
+    let left = response.rect.left() + tokens::FIELD_TEXT_INSET + value.size().x + space;
+    painter.with_clip_rect(response.rect).galley(
+        egui::pos2(left, response.rect.center().y - unit.size().y * 0.5),
+        unit,
+        t.color.text_faint,
+    );
+}
+
+/// The field's right-click menu: Reset to default. Whether it was chosen.
+fn reset_menu(response: &egui::Response) -> bool {
+    let mut reset = false;
+    context_menu_popup(response).show(|ui| {
+        if ui.button("Reset to default").clicked() {
+            reset = true;
+        }
+    });
+    reset
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Choice;
+
+    /// Behaviour offers "As the netlist says" only on a netlist test, whose
+    /// deck may state a policy of its own; a test drawn from a schematic has
+    /// none, and offers RSpice and the two compatible dialects.
+    #[test]
+    fn as_the_netlist_says_is_offered_only_on_a_netlist_test() {
+        assert_eq!(
+            Choice::Behaviour.offered(false),
+            ["RSpice", "ngspice compatible", "Xyce compatible"]
+        );
+        let netlist = Choice::Behaviour.offered(true);
+        assert!(
+            netlist.iter().any(|label| label == "As the netlist says"),
+            "{netlist:?}"
+        );
+    }
+}

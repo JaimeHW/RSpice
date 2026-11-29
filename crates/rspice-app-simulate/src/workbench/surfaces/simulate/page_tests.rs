@@ -95,15 +95,10 @@ fn every_edited_option_survives_a_draft_round_trip() {
     );
 }
 
-/// The solver strip pairs each preset with its intent by position, so the two
-/// lists have to stay the same length and in the same order. Getting this
-/// wrong would describe one policy while applying another.
+/// The named presets the preferences offer come in one order, and each one
+/// recognizes itself while an edited set recognizes none.
 #[test]
-fn preset_intents_line_up_with_the_named_presets() {
-    assert_eq!(
-        SimulationOptions::PRESETS.len(),
-        super::page_solver::PRESET_INTENT.len()
-    );
+fn each_named_preset_recognizes_itself() {
     let labels: Vec<&str> = SimulationOptions::PRESETS
         .iter()
         .map(|(label, _)| *label)
