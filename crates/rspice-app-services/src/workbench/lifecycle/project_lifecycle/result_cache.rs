@@ -96,6 +96,9 @@ impl ResultKey {
                     // plan's limits, both persisted, so it never is.
                     yield_evidence: _,
                     verification: _,
+                    // Derived: read from the shown run and the test's
+                    // outputs, both persisted.
+                    late_outputs: _,
                     // Runtime: the model restates it from the saved
                     // documents before anything that may prune.
                     held_by_documents: _,

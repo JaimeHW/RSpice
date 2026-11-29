@@ -181,6 +181,9 @@ pub struct RetainedSimulationState {
     /// The selected run's verification sheet and checks.
     pub verification: super::state_impl::VerificationMemo,
 
+    /// What the selected run gives the outputs its test gained after it ran.
+    pub late_outputs: super::LateOutputs,
+
     /// Simulation run history (newest first, limited to
     /// [`Self::retained_dataset_limit`])
     pub runs: crate::state::RunHistory,

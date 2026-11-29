@@ -460,3 +460,78 @@ pub fn materialize_deferred_saved_output<W: OutputWaveform>(
     *analysis = candidate;
     Ok(())
 }
+
+/// What a run would have kept for `output` on `analysis` had its test held
+/// the output when it ran: the one number the expression reads there, or
+/// why it reads none.
+///
+/// For an output the test gained after the run: a measurement written in
+/// Results over the run, an expression sent from the calculator. The run is
+/// never rewritten for it, since result documents are bound to its content,
+/// so the reading is kept beside the run. `None` where the run kept the
+/// output already, where the output does not apply to the analysis, and
+/// where its expression reads a trace rather than one number: a trace is
+/// drawn from the run's data whenever it is asked for.
+pub fn late_scalar_receipt<W: OutputWaveform>(
+    output: &rspice_simulation_contract::saved_output::SavedOutput,
+    analysis: &AnalysisResult<W>,
+) -> Option<rspice_results::saved_output::SavedOutputReceipt> {
+    use rspice_simulation_contract::saved_output::SavedOutputCompatibility;
+
+    if output.kind() != SavedOutputKind::DerivedExpression
+        || analysis
+            .saved_output_receipts
+            .iter()
+            .any(|receipt| receipt.output_id == output.id)
+    {
+        return None;
+    }
+    let provenance = analysis.provenance.as_ref()?;
+    if let SavedOutputCompatibility::Chosen { analyses } = &output.compatible_analyses
+        && !analyses.contains(&provenance.authored_source_instance_id())
+    {
+        return None;
+    }
+    if !output.expression_domain().reads(analysis.analysis_type) {
+        return None;
+    }
+    let complex_policy = output.complex_policy_in_effect();
+    let status = match source_waveforms(analysis) {
+        Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
+        // A family's members are each a trace of their own, never one number.
+        Ok(source) if Sources::new(analysis, &source).is_some() => return None,
+        Ok(source) => match super::resolve_derived_expression(
+            &output.source_expression,
+            &source,
+            &output.name,
+            complex_policy,
+        ) {
+            Ok((_, Some(value))) => SavedOutputMaterializationStatus::Evaluated { value },
+            Ok((_, None)) => return None,
+            Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
+        },
+    };
+    let analysis_id = provenance.source_instance_id();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(output.id.as_uuid().as_bytes());
+    bytes.extend_from_slice(&output.revision.get().to_be_bytes());
+    bytes.extend_from_slice(analysis_id.as_uuid().as_bytes());
+    bytes.extend_from_slice(output.source_expression.as_bytes());
+    Some(rspice_results::saved_output::SavedOutputReceipt {
+        output_id: output.id,
+        output_revision: output.revision,
+        analysis_id,
+        contract_digest: rspice_vocabulary::canonical::content_digest(
+            "rspice.late-saved-output/v1",
+            &bytes,
+        ),
+        name: output.name.clone(),
+        source_expression: output.source_expression.clone(),
+        complex_policy,
+        output_kind: SavedOutputKind::DerivedExpression,
+        save: output.save,
+        display_intent: output.display_intent,
+        source_bindings: None,
+        status,
+    })
+}

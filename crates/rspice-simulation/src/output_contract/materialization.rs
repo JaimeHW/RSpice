@@ -16,8 +16,8 @@ mod dc_family;
 mod materialize;
 mod probe;
 pub use materialize::{
-    apply_saved_output_policy, materialize_deferred_saved_output, materialize_live_saved_outputs,
-    materialize_saved_outputs, retain_plan_saved_outputs,
+    apply_saved_output_policy, late_scalar_receipt, materialize_deferred_saved_output,
+    materialize_live_saved_outputs, materialize_saved_outputs, retain_plan_saved_outputs,
 };
 pub use probe::resolve_raw_probe;
 pub use rspice_results::waveform::OutputWaveform;

@@ -205,6 +205,16 @@ impl SimulationState {
                     Some(&payload.specification_policy),
                 )
             });
+        // The outputs the test gained after the selected run are read from
+        // it first, so the sheet judges a limit on one as the run would have.
+        let outputs = payload.map_or(&[][..], |payload| payload.saved_outputs.as_slice());
+        let mut late = std::mem::take(&mut self.retained.late_outputs);
+        late.refresh(
+            plan_id.and_then(|plan_id| self.active_run_for_plan(plan_id)),
+            outputs,
+        );
+        self.retained.late_outputs = late;
+        let late = self.retained.late_outputs.revision();
         let run = self.active_run().map(|run| VerifiedRun::of(run, plan_id));
         if self.retained.verification.is_built_from(
             run.as_ref(),
@@ -212,6 +222,7 @@ impl SimulationState {
             specs,
             definitions,
             policy,
+            late,
         ) {
             return;
         }
@@ -221,7 +232,23 @@ impl SimulationState {
                 rspice_results::specification::PreparedSpecificationPolicy::new(policy.clone()).ok()
             })
             .unwrap_or_default();
-        let retained = self.active_run().map(|run| &run.data);
+        let judged_late = definitions.iter().any(|definition| {
+            definition
+                .output
+                .is_some_and(|output| self.retained.late_outputs.holds(output))
+        });
+        let with_late = judged_late.then(|| self.active_run()).flatten().map(|run| {
+            let mut data = run.data.clone();
+            for (position, receipt) in self.retained.late_outputs.of_run(run.dataset_id) {
+                if let Some(analysis) = data.analyses.get_mut(position) {
+                    analysis.data.saved_output_receipts.push(receipt.clone());
+                }
+            }
+            data
+        });
+        let retained = with_late
+            .as_ref()
+            .or_else(|| self.active_run().map(|run| &run.data));
         let sheet = rspice_results::verification::Sheet::build::<AnalysisResult, RetainedTrace>(
             &specifications,
             &prepared_policy,
@@ -239,10 +266,49 @@ impl SimulationState {
             specs: specs.to_vec(),
             definitions: definitions.to_vec(),
             policy: policy.cloned(),
+            late,
         });
         memo.sheet = Some(sheet);
         memo.checks = checks;
         memo.revision = memo.revision.wrapping_add(1);
+    }
+
+    /// What `run` gives the output `output`, analysis position by
+    /// position: the values it kept, or, for an output its test gained after
+    /// it ran, the readings taken of it since it was shown.
+    #[must_use]
+    pub fn output_receipts<'a>(
+        &'a self,
+        run: &'a SimulationRun,
+        output: crate::product::SavedOutputId,
+    ) -> Vec<(usize, &'a SavedOutputReceipt)> {
+        let kept: Vec<_> = run
+            .analyses
+            .iter()
+            .enumerate()
+            .flat_map(|(position, analysis)| {
+                analysis
+                    .saved_output_receipts
+                    .iter()
+                    .filter(move |receipt| receipt.output_id == output)
+                    .map(move |receipt| (position, receipt))
+            })
+            .collect();
+        if !kept.is_empty() {
+            return kept;
+        }
+        self.late_output_receipts(run)
+            .filter(|(_, receipt)| receipt.output_id == output)
+            .collect()
+    }
+
+    /// The readings taken of `run` for the outputs its test gained after it
+    /// ran, analysis position by position; none for a run not shown.
+    pub fn late_output_receipts<'a>(
+        &'a self,
+        run: &SimulationRun,
+    ) -> impl Iterator<Item = (usize, &'a SavedOutputReceipt)> {
+        self.retained.late_outputs.of_run(run.dataset_id)
     }
 
     /// The selected run judged against the active plan's limits, as the
@@ -1079,6 +1145,7 @@ impl VerificationMemo {
         specs: &[rspice_results::specification::SpecEntry],
         definitions: &[rspice_results::specification::SpecificationDefinition],
         policy: Option<&rspice_results::specification::SpecificationPolicy>,
+        late: u64,
     ) -> bool {
         self.basis.as_ref().is_some_and(|basis| {
             basis.run.as_ref() == run
@@ -1086,6 +1153,7 @@ impl VerificationMemo {
                 && basis.specs == specs
                 && basis.definitions == definitions
                 && basis.policy.as_ref() == policy
+                && basis.late == late
         })
     }
 }
@@ -1099,6 +1167,9 @@ struct VerificationBasis {
     specs: Vec<rspice_results::specification::SpecEntry>,
     definitions: Vec<rspice_results::specification::SpecificationDefinition>,
     policy: Option<rspice_results::specification::SpecificationPolicy>,
+    /// The revision of the readings of outputs the test gained after the
+    /// run.
+    late: u64,
 }
 
 /// What of a run its sheet reads: which run, whose evidence it is, how far
