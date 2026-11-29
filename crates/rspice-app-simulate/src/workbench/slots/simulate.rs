@@ -79,14 +79,9 @@ pub struct SimulateState {
     /// The Run Set page's expansion of the declared space, kept until what it
     /// was made from changes.
     pub run_set_expansion: crate::workbench::surfaces::simulate::page_runset::RunSetExpansionMemo,
-    /// In-progress edit of the selected design variable's expression.
-    /// Runtime-only: a partially typed expression must never be restored as
-    /// authoritative plan data.
-    pub design_variable_expression_draft: Option<String>,
-    /// In-progress edit of the selected design variable's inclusive bounds, as
-    /// `(minimum, maximum)`. Runtime-only for the same reason as the
-    /// expression draft: a half-typed bound is not a bound.
-    pub design_variable_bounds_draft: Option<(String, String)>,
+    /// The Variables page: its table, the cell open for entry and the rows
+    /// as drawn. Runtime-only: a half-typed cell is never plan data.
+    pub variables: crate::workbench::surfaces::simulate::page_variables::VariablesPage,
     /// In-progress edit of the selected saved output's name. Runtime-only: a
     /// half-typed name must never be restored as the record's identity.
     pub saved_output_name_draft: Option<String>,
@@ -129,8 +124,7 @@ impl Default for SimulateState {
             selected_run_set_dimension: None,
             run_set_values_draft: None,
             run_set_expansion: Default::default(),
-            design_variable_expression_draft: None,
-            design_variable_bounds_draft: None,
+            variables: Default::default(),
             saved_output_name_draft: None,
             saved_output_expression_draft: None,
             saved_output_filter: String::new(),

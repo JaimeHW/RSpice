@@ -2,8 +2,8 @@
 //! on the drawn registries: a removal with dependents stops for review, a
 //! confirmed one commits with the receipt the immediate route writes, one
 //! that orphans nothing opens no modal, an analysis something is bound to is
-//! refused rather than reviewed, and a design variable is removed in one
-//! click that Undo takes back.
+//! refused rather than reviewed, and a design variable is deleted with one
+//! key that Undo takes back.
 
 use super::stage::show_on_stage;
 use crate::workbench::{AppState, RSpiceApp};
@@ -146,6 +146,19 @@ impl Registry {
                 modifiers: egui::Modifiers::default(),
             },
         ]);
+        self.pass(Vec::new());
+    }
+
+    /// Press `key` on whatever holds the keyboard, then settle the frame the
+    /// press produced.
+    fn key(&mut self, key: egui::Key) {
+        self.pass(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
         self.pass(Vec::new());
     }
 
@@ -303,7 +316,7 @@ fn seed_output(state: &mut AppState, name: &str, expression: &str) {
     state.simulate.selected_saved_output = Some(name.to_owned());
 }
 
-/// Removing a variable is one click and one step of Undo.
+/// Deleting a variable is one key and one step of Undo.
 ///
 /// The review it used to raise named every enabled analysis as reading the
 /// variable, whatever actually named it. Nothing is hidden by removing it at
@@ -311,21 +324,25 @@ fn seed_output(state: &mut AppState, name: &str, expression: &str) {
 /// Check refuses the run naming it, and Undo brings the variable back as it
 /// was typed.
 #[test]
-fn removing_a_variable_is_one_click_and_undo_brings_it_back() {
+fn deleting_a_variable_is_one_key_and_undo_brings_it_back() {
     let mut registry = Registry::open(SimulationPage::Variables, |state| {
         seed_variable(state, "W2", "2*W1");
         seed_variable(state, "W1", "4u");
     });
-    registry.click("Remove");
+    // A click opens W1's name; Escape closes it and hands the table the
+    // keyboard, on W1's row.
+    registry.click("Edit Name: W1");
+    registry.key(egui::Key::Escape);
+    registry.key(egui::Key::Delete);
 
     assert!(
         !registry.review_open(),
-        "removing a variable must not raise a modal"
+        "deleting a variable must not raise a modal"
     );
     assert_eq!(registry.variables(), vec!["W2".to_owned()]);
     assert!(
         registry.receipt().contains("Removed design variable W1"),
-        "the removal keeps its receipt, got: {}",
+        "the deletion keeps its receipt, got: {}",
         registry.receipt()
     );
     assert!(
