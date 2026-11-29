@@ -490,18 +490,25 @@ pub fn show_header(
         unnamed: 0,
         folded: folded_axes.len(),
     };
-    let control_label = counts.label();
-    let control_width = if counts.total > 0 || counts.folded > 0 {
-        counts.button(&control_label).measured_width(ui) + CONTROL_GAP
-    } else {
-        0.0
-    };
+    // The control is a section of the row: the band's full height at the
+    // pane's right edge, the legend stopping a gap short of it.
+    let row = strip::header_band(rect);
+    let section = (counts.total > 0 || counts.folded > 0).then(|| {
+        let width = trace_list::section_width(ui, &counts);
+        row.with_min_x((row.right() - width).max(row.left()))
+    });
 
     // The legend starts at the row's inset and runs to the control; on the
     // strip's top pane, after the strip's analysis tag, which its hover
     // follows with what the strip shows of the run, and after what a strip
     // drawn against a signal plots its curves against.
-    let legend_rect = legend_region(strip::header_band(rect), control_width);
+    let legend_rect = legend_region(row, 0.0);
+    let legend_rect = match section {
+        Some(section) => legend_rect.with_max_x(
+            (section.left() - CONTROL_GAP).clamp(legend_rect.left(), legend_rect.right()),
+        ),
+        None => legend_rect,
+    };
     let legend_rect = if tag {
         let width = strip_tag(ui, model, rect, legend_rect, against.as_deref());
         legend_rect.with_min_x((legend_rect.left() + width + TAG_GAP).min(legend_rect.right()))
@@ -614,32 +621,18 @@ pub fn show_header(
             }
         },
     );
-    if control_width > 0.0 {
-        // At the row's right end, centred on the band as the entries are,
-        // and under its own id, so the list stays open while a toggle in it
+    if let Some(section) = section {
+        // Under its own id, so the list stays open while a toggle in it
         // moves an entry onto or off the row in front of it.
-        let band = strip::header_band(rect);
-        let right = (band.right() - HEADER_PADDING_X).max(band.left());
-        let slot = egui::Rect::from_min_max(
-            egui::pos2(
-                (right - control_width + CONTROL_GAP).max(band.left()),
-                band.top(),
-            ),
-            egui::pos2(right, band.bottom()),
-        );
         let list = ui
             .scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(slot)
-                    .layout(egui::Layout::right_to_left(egui::Align::Center))
+                    .max_rect(section)
                     .id_salt("pane-trace-list"),
                 |ui| {
-                    ui.set_clip_rect(slot.intersect(ui.clip_rect()));
+                    ui.set_clip_rect(section.intersect(ui.clip_rect()));
                     let name = format!("Curves of the {} pane", pane_name(pane));
-                    counts
-                        .button(&control_label)
-                        .accessible_label(&name)
-                        .show(ui)
+                    trace_list::show_section(ui, section, &counts, &name)
                 },
             )
             .inner

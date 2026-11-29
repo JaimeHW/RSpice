@@ -27,11 +27,14 @@ struct Desk {
     analysis: (usize, AnalysisPresentationKey),
     /// Every text the last frame painted, and where.
     texts: Vec<(String, Rect)>,
+    /// Every control the last frame named for accessibility, and where.
+    named: Vec<(String, Rect)>,
 }
 
 impl Desk {
     fn new() -> Self {
         let ctx = Context::default();
+        ctx.enable_accesskit();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         let mut app = RSpiceApp::test_instance();
         app.state.open_project_session();
@@ -53,6 +56,7 @@ impl Desk {
             time: 0.0,
             analysis: (index, key),
             texts: Vec::new(),
+            named: Vec::new(),
         };
         desk.settle();
         desk
@@ -91,6 +95,22 @@ impl Desk {
                 _ => None,
             })
             .collect();
+        self.named = output
+            .platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|update| update.nodes.iter())
+            .filter_map(|(_, node)| {
+                let bounds = node.bounds()?;
+                Some((
+                    node.label()?.to_owned(),
+                    Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    ),
+                ))
+            })
+            .collect();
     }
 
     /// Frames enough for the plot to find what coincides and the legend to
@@ -126,6 +146,17 @@ impl Desk {
             .unwrap_or_else(|| panic!("no {text:?} among {:?}", self.words()))
             .1;
         self.click_at(rect.center(), modifiers);
+    }
+
+    /// The control named `name` pressed at its middle.
+    fn press_named(&mut self, name: &str) {
+        let rect = self
+            .named
+            .iter()
+            .find(|(named, _)| named == name)
+            .unwrap_or_else(|| panic!("no control named {name:?}"))
+            .1;
+        self.click_at(rect.center(), Modifiers::NONE);
     }
 
     fn words(&self) -> Vec<&str> {
@@ -220,9 +251,9 @@ fn zooming_where_the_steps_part_splits_the_entry_and_back_joins_it() {
 #[test]
 fn the_trace_list_hides_shows_and_solos_through_the_store() {
     let mut desk = Desk::new();
-    // The pane's control counts its four curves: the input once, the
+    // The pane's box opens every curve of the pane: the input once, the
     // output's three steps.
-    desk.press("4", Modifiers::NONE);
+    desk.press_named("Curves of the V pane");
     let shown = |desk: &Desk, count: &str| desk.painted(|text| text == count);
     assert_eq!(shown(&desk, "3 of 3"), 1, "{:?}", desk.words());
 
