@@ -419,7 +419,7 @@ def provider_decision_clock(browser):
         finished_ms = time.time_ns() // 1_000_000
         if any(c["label"] == "Publish provider decision" for c in controls(browser.snapshot())):
             raise AssertionError("Successful provider publication did not complete the dialog")
-        choose_command(browser, save)
+        choose_command(browser, save, group="File" if save == "Save" else None)
 
         def persisted():
             current = canonical_projects(browser)
