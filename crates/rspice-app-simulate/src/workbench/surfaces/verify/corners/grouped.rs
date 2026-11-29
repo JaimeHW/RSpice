@@ -126,10 +126,11 @@ fn toned(runs: Vec<TextRun>, tone: Tone) -> Cell {
 }
 
 /// One specification's value at one point: the number bright and the unit
-/// muted, in the cell's tone, over its meter, and washed red where it fails.
+/// muted, in the cell's tone, over its meter, and washed red where it fails;
+/// the value in full, its limit and its margin on hover.
 fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Color32) -> Cell {
     let Some(value) = cell.value else {
-        return value_cell(cell, &row.unit);
+        return value_cell(row, cell);
     };
     let status = judged_status(row, cell);
     let mut shown =
@@ -140,11 +141,8 @@ fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Color32) -> Cell {
     if let Some(used) = used_fraction(row, value) {
         shown = shown.meter(used, tone_of(status));
     }
-    match cell.signed_margin {
-        Some(margin) => shown.hint(format!(
-            "Margin {}",
-            difference_text(margin, value, &row.unit)
-        )),
+    match reading_words(row, cell) {
+        Some(words) => shown.hint(words),
         None => shown,
     }
 }

@@ -933,6 +933,51 @@ fn the_summary_rows_state_each_limit_worst_min_and_max() {
     );
 }
 
+/// The point of a run-set sweep at `process`, `volts` and `celsius`.
+fn point_at(sheet: &Sheet, process: &str, volts: f64, celsius: f64) -> usize {
+    sheet
+        .points
+        .iter()
+        .position(|point| {
+            point.process.as_deref() == Some(process)
+                && point.supply_voltage == Some(volts)
+                && point.temperature_celsius == Some(celsius)
+        })
+        .expect("the sweep solved the point")
+}
+
+/// A value's hover states it in full, then how far inside or over its limit
+/// it is, inside as a share of the limit too, and says so where it is near;
+/// the plain arrangement's cells and the turned one's hover alike.
+#[test]
+fn a_value_states_its_limit_and_its_margin_on_hover() {
+    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    let sheet = sheet(&harness);
+    let (gain, idd) = (&sheet.rows[0], &sheet.rows[1]);
+    let slow = point_at(sheet, "SS", 1.62, 125.0);
+    let fast = point_at(sheet, "FF", 1.98, 125.0);
+    let typical = point_at(sheet, "TT", 1.8, 27.0);
+    assert_eq!(gain.cells[slow].status, CellStatus::Fail);
+    assert_eq!(
+        reading_words(gain, &gain.cells[slow]).as_deref(),
+        Some("39.4 dB: 0.6 dB over \u{2265} 40 dB")
+    );
+    assert_eq!(idd.cells[fast].status, CellStatus::Near);
+    assert_eq!(
+        reading_words(idd, &idd.cells[fast]).as_deref(),
+        Some("1.16 mA: 40 \u{00b5}A inside \u{2264} 1.2 mA (3.3 %), near its limit")
+    );
+    assert_eq!(idd.cells[typical].status, CellStatus::Pass);
+    let typical_words = reading_words(idd, &idd.cells[typical]).expect("a value");
+    let value = idd.cells[typical].value.expect("a value");
+    assert!(
+        typical_words.starts_with(&format!("{}: ", format_value(value, &idd.unit)))
+            && typical_words.ends_with(" inside \u{2264} 1.2 mA (33 %)"),
+        "a passing value states its share of the limit and nothing of being near: \
+         {typical_words}"
+    );
+}
+
 /// With no point selected, the inspector states each specification: its
 /// limit, its worst value and the point it fell at, and how many of the
 /// points it judged pass.

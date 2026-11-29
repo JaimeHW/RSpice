@@ -289,19 +289,71 @@ fn with_guard_band(row: &Row, cell: Cell) -> Cell {
     }
 }
 
+/// What a limit's margin is a share of: a one-sided limit's bound, half a
+/// range; `None` for a specification that only tracks its value.
+fn limit_scale(row: &Row) -> Option<f64> {
+    match row.comparison.bounds() {
+        (Some(bound), None) | (None, Some(bound)) => Some(bound.abs()),
+        (Some(min), Some(max)) => Some((max - min) * 0.5),
+        (None, None) => None,
+    }
+}
+
+/// A value as its hover and the inspector state it: in full, then how far
+/// inside or over its limit it is, inside as a share of the limit too, and
+/// near its limit where it is: `872.3 µA: 4.128 mA inside ≤ 5 mA (83 %)`,
+/// `8.723 mA: 3.723 mA over ≤ 5 mA`. A value a specification only tracks
+/// is stated alone; `None` for a cell with no value.
+pub(super) fn reading_words(row: &Row, cell: &SheetCell) -> Option<String> {
+    let value = cell.value?;
+    let shown = format_value(value, &row.unit);
+    let limit = limit_text(row);
+    let Some(margin) = cell.signed_margin.filter(|_| !limit.is_empty()) else {
+        return Some(shown);
+    };
+    let apart = difference_text(margin.abs(), value, &row.unit);
+    let apart = apart.trim_start_matches(['+', '\u{2212}']);
+    let guarded = if row.guard_band > 0.0 {
+        format!(" guarded by {}", format_bound(row.guard_band, &row.unit))
+    } else {
+        String::new()
+    };
+    if margin.is_sign_negative() {
+        return Some(format!("{shown}: {apart} over {limit}{guarded}"));
+    }
+    let share = limit_scale(row)
+        .filter(|scale| *scale > 0.0)
+        .map(|scale| {
+            let percent = margin / scale * 100.0;
+            if percent < 10.0 {
+                format!(" ({percent:.1} %)")
+            } else {
+                format!(" ({percent:.0} %)")
+            }
+        })
+        .unwrap_or_default();
+    let near = if cell.status == CellStatus::Near {
+        ", near its limit"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{shown}: {apart} inside {limit}{guarded}{share}{near}"
+    ))
+}
+
 /// One sheet cell as the table shows it, inked by its status and nothing
-/// else.
-pub(super) fn value_cell(cell: &SheetCell, unit: &str) -> Cell {
+/// else, its value, limit and margin on hover.
+pub(super) fn value_cell(row: &Row, cell: &SheetCell) -> Cell {
+    let unit = row.unit.as_str();
     let number =
         |value: f64| Cell::number(format_value(value, unit)).sort_by(SortKey::Number(value));
-    let margin = |shown: Cell| match cell.value.zip(cell.signed_margin) {
-        Some((value, margin)) => {
-            shown.hint(format!("Margin {}", difference_text(margin, value, unit)))
-        }
+    let margin = |shown: Cell| match reading_words(row, cell) {
+        Some(words) => shown.hint(words),
         None => shown,
     };
     match (cell.status, cell.value) {
-        (CellStatus::Pass, Some(value)) => number(value),
+        (CellStatus::Pass, Some(value)) => margin(number(value)),
         (CellStatus::Near, Some(value)) => margin(number(value).judged(Verdict::Near)),
         (CellStatus::Fail, Some(value)) => margin(number(value).judged(Verdict::Fail)),
         (CellStatus::Fail, None) => Cell::verdict(Verdict::Fail),
@@ -1014,7 +1066,7 @@ fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableStat
                 low,
                 high,
             ];
-            cells.extend(row.cells.iter().map(|cell| value_cell(cell, &row.unit)));
+            cells.extend(row.cells.iter().map(|cell| value_cell(row, cell)));
             cells
         });
     Asked {
