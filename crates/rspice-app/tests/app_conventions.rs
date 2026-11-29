@@ -2604,7 +2604,6 @@ const UNPUBLISHED_PAINTED_ROWS: &[&str] = &[
     "rspice-app-simulate/src/workbench/surfaces/simulate.rs::paint_control_row_label",
     "rspice-app-simulate/src/workbench/surfaces/simulate/analysis_form/rows.rs::property_row",
     "rspice-app-simulate/src/workbench/surfaces/simulate/page_kit.rs::card_head_row",
-    "rspice-app-simulate/src/workbench/surfaces/simulate/page_solver.rs::ladder_stage",
     "rspice-app-simulate/src/workbench/surfaces/simulate/plan_manager/kit.rs::detail_row",
     "rspice-app-simulate/src/workbench/surfaces/simulate/plan_manager/kit.rs::section_head",
     "rspice-app-simulate/src/workbench/surfaces/simulate/plan_manager/kit.rs::table",
