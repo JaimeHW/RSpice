@@ -44,14 +44,13 @@ use crate::workbench::state::{
 
 use super::corners::{
     MARK_COLUMN_W, SelectedPoint, TRACKED_HINT, evidence_at, failure_wash, limit_runs, reading,
-    reading_cell, reading_words, shown_points, shown_specifications, turned_selection,
-    with_guard_band,
+    reading_cell, shown_points, shown_specifications, turned_selection, with_guard_band,
 };
 use super::specification_edit::{
     definition_index, edit_specifications, limit_spelling, limit_text, parse_limit, set_limit,
 };
 use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, empty_line};
-use super::{difference_text, format_value, record_action, verification_plan_id};
+use super::{difference_text, record_action, verification_plan_id};
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TABLE_EDGE_INSET,
     TextRun, fitted_standard_width,
@@ -1521,12 +1520,6 @@ fn worst_reading(row: &Row) -> Option<SheetCell> {
         evidence_count: at.map_or(1, |cell| cell.evidence_count),
         failure: row.failure.clone(),
     })
-}
-
-/// What the worst value says on hover, as Corners' value does: in full, then
-/// how far inside or over its limit it is, and near its limit where it is.
-fn worst_words(row: &Row) -> Option<String> {
-    reading_words(row, &worst_reading(row)?)
 }
 
 /// A number and its muted unit, from words that end in the unit.

@@ -5,6 +5,8 @@
 use rspice_results::specification::{PreparedSpecification, PreparedSpecificationPolicy};
 use rspice_results::verification::RowStatus;
 
+use super::super::corners::reading_words;
+use super::super::format_value;
 use super::super::raster::{limit, page_input, page_pass, seed_corner, set_limits};
 use super::*;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId};
@@ -467,7 +469,9 @@ fn the_worst_value_states_its_limit_and_its_margin_on_hover() {
             .iter()
             .find(|row| row.measurement == measurement)
             .expect("a row");
-        worst_words(row)
+        // The Worst cell is Corners' reading of this cell, its hover these
+        // words.
+        reading_words(row, &worst_reading(row)?)
     };
     assert_eq!(
         words("gain").as_deref(),
