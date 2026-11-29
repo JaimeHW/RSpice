@@ -493,7 +493,7 @@ fn a_name_typed_into_its_cell_renames_the_specification_not_its_measurement() {
 }
 
 /// Add offers the run's measurements no specification names, and adds the
-/// one picked tracked and selected; New measurement adds a fresh name.
+/// one picked tracked and selected.
 #[test]
 fn adding_offers_the_run_measurements_no_specification_names() {
     let mut harness = SimulateTestHost::harness();
@@ -517,15 +517,6 @@ fn adding_offers_the_run_measurements_no_specification_names() {
     assert_eq!(harness.state.selected_specification.as_deref(), Some("bw"));
     assert!(unnamed_measurements(&harness.model).is_empty());
     assert_eq!(row_status(&harness, "bw"), Some(RowStatus::Tracked));
-
-    assert_eq!(new_measurement_name(&harness.model), "meas1");
-    add_specification(&mut harness.cx(), "meas1", "");
-    assert_eq!(definitions(&harness).len(), 3);
-    assert_eq!(
-        harness.state.selected_specification.as_deref(),
-        Some("meas1")
-    );
-    assert_eq!(new_measurement_name(&harness.model), "meas2");
 }
 
 #[test]

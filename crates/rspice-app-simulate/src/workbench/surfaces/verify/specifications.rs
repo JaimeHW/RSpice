@@ -545,22 +545,6 @@ fn unnamed_measurements(model: &Model) -> Vec<(String, String)> {
     found
 }
 
-/// The first `measN` no specification of the plan names.
-fn new_measurement_name(model: &Model) -> String {
-    let named = verification_plan_id(model).map_or_else(
-        || model.workspace.content.specs.clone(),
-        |plan_id| model.workspace.content.active_specs(plan_id).to_vec(),
-    );
-    (1..)
-        .map(|index| format!("meas{index}"))
-        .find(|name| {
-            !named
-                .iter()
-                .any(|spec| spec.measurement.eq_ignore_ascii_case(name))
-        })
-        .unwrap_or_default()
-}
-
 /// One of the plan's outputs Add specification offers: its identity and
 /// name, the measurement name its specification takes, and the unit its
 /// value reads in.
@@ -649,7 +633,6 @@ enum MenuChoice {
         measurement: String,
         unit: String,
     },
-    NewMeasurement,
     OpenInResults(String),
     Delete(String),
 }
@@ -697,10 +680,6 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
                     Some(MenuChoice::Add { measurement, unit }),
                 )
             }));
-            items.push((
-                "New measurement\u{2026}".to_owned(),
-                Some(MenuChoice::NewMeasurement),
-            ));
         }
         SpecificationsMenuKind::Row(measurement) => {
             if view.row(measurement).is_none() {
@@ -761,10 +740,6 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
             measurement,
             unit,
         }) => add_output_specification(cx, output, &measurement, &unit),
-        Some(MenuChoice::NewMeasurement) => {
-            let name = new_measurement_name(cx.model);
-            add_specification(cx, &name, "");
-        }
         Some(MenuChoice::OpenInResults(measurement)) => {
             let opened = open_in_results(cx, &measurement, Target::Worst);
             record_action(&mut cx.state.verification, opened);

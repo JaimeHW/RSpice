@@ -964,3 +964,87 @@ fn add_analysis(e: &mut Engineer, kind: rspice_app_state::simulation::plan::Anal
     )
     .expect("the analysis has no prerequisites");
 }
+
+/// The controls Verify publishes while `measurement`'s specification is
+/// selected.
+fn inspecting(e: &mut Engineer, measurement: &str) -> Vec<crate::feature_tests::replay::Control> {
+    e.press("Verify", Role::Button);
+    e.replay.app.state.simulate.selected_specification = Some(measurement.to_owned());
+    e.step(Vec::new());
+    e.step(Vec::new()).to_vec()
+}
+
+/// No route writes a specification a `.MEAS` card of its own: Add
+/// specification offers outputs and the run's measurements, never a new
+/// measurement, and the inspector names no measurement, no source and no card,
+/// for a limit on an output or on a measurement an imported card defines.
+#[test]
+fn no_route_writes_a_specification_a_measurement_card_of_its_own() {
+    let mut engineer = Engineer::new_project("no card");
+    let e = &mut engineer;
+    divider(e);
+    add_expression(e, "gain", "db(V(out)/V(in))", true);
+    e.plan_measurement("vmid", ".MEAS TRAN vmid AVG V(out)");
+
+    e.press("Verify", Role::Button);
+    e.press("Add specification", Role::Button);
+    let offered = e.step(Vec::new()).to_vec();
+    assert!(
+        offered.iter().any(|control| control.label == "gain"),
+        "the plan's output is offered: {offered:?}"
+    );
+    assert!(
+        !offered
+            .iter()
+            .any(|control| control.label.starts_with("New measurement")),
+        "{offered:?}"
+    );
+    e.escape();
+
+    limit_output(e, "gain", "-10");
+    for measurement in ["gain", "vmid"] {
+        let shown = inspecting(e, measurement);
+        assert!(
+            shown.iter().any(|control| control.label == "Comparison"),
+            "{measurement}'s inspector is open: {shown:?}"
+        );
+        for gone in ["Measurement", "Source", "Card", "Expression"] {
+            assert!(
+                !shown.iter().any(|control| control.label == gone),
+                "{measurement} shows no {gone}: {shown:?}"
+            );
+        }
+        assert!(
+            !shown
+                .iter()
+                .any(|control| control.label.starts_with("Build measurement card")),
+            "{shown:?}"
+        );
+    }
+}
+
+/// An imported `.MEAS` card still measures the design and its limit still
+/// judges it: the divider's output averages 0.5 V, so at least 0.4 V passes,
+/// and moved to 0.6 V in the inspector it fails, with no new run.
+#[test]
+fn an_imported_measurement_card_still_measures_and_is_judged() {
+    use rspice_results::verification::RowStatus;
+
+    let mut engineer = Engineer::new_project("imported card");
+    let e = &mut engineer;
+    divider(e);
+    e.plan_measurement("vmid", ".MEAS TRAN vmid AVG V(out)");
+    inspecting(e, "vmid");
+    e.press("Comparison", Role::ComboBox);
+    e.press("At least", Role::Button);
+    e.field("Minimum", "0.4");
+
+    e.run();
+    assert_eq!(judged(e, "vmid"), (Some(RowStatus::Pass), 1));
+    let vmid = worst_margin(e, "vmid");
+    assert!((vmid - 0.5).abs() < 1e-9, "vmid is half of 1 V: {vmid}");
+
+    e.press("Verify", Role::Button);
+    e.field("Minimum", "0.6");
+    assert_eq!(judged(e, "vmid"), (Some(RowStatus::Fail), 1));
+}

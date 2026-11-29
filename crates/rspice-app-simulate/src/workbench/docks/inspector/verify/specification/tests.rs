@@ -188,21 +188,56 @@ fn every_property_commits_alone_as_one_plan_change() {
         draft.producing_analysis = Some(producer);
     });
     assert_eq!(selected(&harness).producing_analysis, Some(producer));
+    assert_eq!(selected(&harness).measurement, "gain");
+}
 
-    commit_edit(&mut harness, "expression", |draft| {
-        draft.expression = "max(vdb(out))".to_owned();
-    });
-    assert_eq!(selected(&harness).expression, "max(vdb(out))");
+/// A specification is a limit on an output or on a measurement the run
+/// writes: no row names its measurement, writes a `.MEAS` card or chooses
+/// where its measurement comes from, for a measurement's limit or for an
+/// output's.
+#[test]
+fn no_row_writes_a_measurement_of_its_own() {
+    let mut harness = harness_with_gain();
+    harness.state.selected_specification = Some("gain".to_owned());
+    let words = inspector_words(&mut harness);
+    assert!(words.iter().any(|word| word == "Output"), "{words:?}");
+    for gone in [
+        "Measurement",
+        "Source",
+        "Card",
+        "Expression",
+        "Build measurement card\u{2026}",
+    ] {
+        assert!(!words.iter().any(|word| word == gone), "{gone}: {words:?}");
+    }
+}
 
-    commit_edit(&mut harness, "measurement", |draft| {
-        draft.measurement = "gain_db".to_owned();
-    });
-    assert_eq!(
-        harness.state.selected_specification.as_deref(),
-        Some("gain_db"),
-        "the selection follows the specification to its new measurement"
-    );
-    assert_eq!(selected(&harness).requirement_name, "Open-loop gain");
+/// An imported specification keeps the `.MEAS` card it came with through an
+/// edit of a row, and gives it up once it limits an output instead.
+#[test]
+fn an_imported_card_survives_a_row_edit_until_an_output_is_limited() {
+    let entry = SpecEntry {
+        measurement: "okt".to_owned(),
+        expression: ".MEAS TRAN okt WHEN V(ok)=0.5 RISE=1".to_owned(),
+        min: None,
+        max: None,
+        unit: "s".to_owned(),
+        scope: SpecPointScope::AllPoints,
+    };
+    let mut imported = SpecificationDefinition::new_from_projection(&entry);
+    imported.define_measurement = true;
+
+    let mut draft = SpecDraft::from_definition(&imported);
+    draft.requirement_name = "Trim settles".to_owned();
+    let renamed = draft.parse().expect("a definition").expect("named");
+    assert!(renamed.define_measurement);
+    assert_eq!(renamed.expression, entry.expression);
+    assert_eq!(renamed.measurement, "okt");
+
+    draft.output = Some(crate::product::SavedOutputId::new());
+    let limited = draft.parse().expect("a definition").expect("named");
+    assert!(!limited.define_measurement);
+    assert!(limited.expression.is_empty());
 }
 
 /// A draft that does not make a valid definition commits nothing: the plan

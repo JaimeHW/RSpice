@@ -1,6 +1,6 @@
 //! A specification's definition as the inspector holds it while it is being
-//! edited, and the aids that author its measurement: the measurement-card
-//! builder and the reference-table picker.
+//! edited, and the picker that attaches the reference table a measurement's
+//! `FILE=` reads.
 
 use egui::Ui;
 use rspice_results::specification::{
@@ -11,7 +11,6 @@ use rspice_vocabulary::{
     product::AnalysisInstanceId, quantity::engineering::parse_engineering_value,
 };
 
-use super::measurement_builder;
 use super::reference_import::{self, ReferenceExchange};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,23 +43,22 @@ impl ComparisonDraftKind {
     }
 }
 
-/// One governed requirement being edited. Numeric values remain text so
-/// partial engineering notation survives frames. `original` carries the
-/// immutable identity plus imported source and waiver metadata that ordinary
-/// scalar edits are not authorized to rewrite.
+/// One specification being edited: a limit on an output, or on a
+/// measurement the run writes. Numeric values remain text so partial
+/// engineering notation survives frames. `original` carries what no row
+/// edits: the identity, the measurement it is judged under, an imported
+/// `.MEAS` card, and the requirement table and waiver it came with.
 #[derive(Debug, Clone, Default)]
 pub struct SpecDraft {
     original: Option<SpecificationDefinition>,
     pub requirement_key: String,
     pub requirement_name: String,
-    pub measurement: String,
+    /// The measurement the specification is judged under, which no row edits.
+    measurement: String,
     /// The plan output the specification limits, when it limits one.
     pub output: Option<crate::product::SavedOutputId>,
-    pub expression: String,
-    pub define_measurement: bool,
     pub measurement_reference: Option<MeasurementReferenceSource>,
     reference_import: reference_import::ReferenceImport,
-    measurement_builder: Option<measurement_builder::MeasurementBuilder>,
     pub comparison: ComparisonDraftKind,
     /// Minimum/maximum limit, range minimum, or equality target.
     pub primary_limit: String,
@@ -106,11 +104,8 @@ impl SpecDraft {
             requirement_name: definition.requirement_name.clone(),
             measurement: definition.measurement.clone(),
             output: definition.output,
-            expression: definition.expression.clone(),
-            define_measurement: definition.define_measurement,
             measurement_reference: definition.measurement_reference.clone(),
             reference_import: Default::default(),
-            measurement_builder: None,
             comparison,
             primary_limit,
             secondary_limit,
@@ -155,10 +150,7 @@ impl SpecDraft {
     pub fn parse(&self) -> Result<Option<SpecificationDefinition>, String> {
         let name = self.measurement.trim();
         if name.is_empty() {
-            if self.define_measurement || self.measurement_reference.is_some() {
-                return Err("Measurement name is required".into());
-            }
-            return Ok(None); // blank rows are simply dropped
+            return Ok(None); // a draft of no specification defines none
         }
         let required_value = |text: &str, field: &str| -> Result<f64, String> {
             let text = text.trim();
@@ -186,7 +178,7 @@ impl SpecDraft {
         };
         let projected = SpecEntry {
             measurement: name.to_owned(),
-            expression: self.expression.trim().to_owned(),
+            expression: String::new(),
             min: None,
             max: None,
             unit: self.unit.trim().to_owned(),
@@ -208,8 +200,12 @@ impl SpecDraft {
         };
         definition.measurement = name.to_owned();
         definition.output = self.output;
-        definition.expression = self.expression.trim().to_owned();
-        definition.define_measurement = self.define_measurement;
+        if self.output.is_some() {
+            // A limit on an output judges the number the run kept for it, so
+            // a `.MEAS` card it was imported with no longer measures it.
+            definition.define_measurement = false;
+            definition.expression.clear();
+        }
         definition.measurement_reference = self.measurement_reference.clone();
         definition.producing_analysis = self.producing_analysis;
         definition.comparison = comparison;
@@ -226,12 +222,10 @@ impl SpecDraft {
     }
 }
 
-/// The authoring aids of one draft: the measurement-card builder, while the
-/// draft defines its own measurement, and the reference-result picker.
-/// Returns whether either changed the draft — a card built into its
-/// expression, or a reference chosen or cleared — so a host that commits each
-/// change knows to.
-pub fn measurement_authoring(
+/// The reference-table picker of one draft, for a measurement whose `FILE=`
+/// reads a table. Returns whether it changed the draft — a reference chosen
+/// or cleared — so a host that commits each change knows to.
+pub fn reference_authoring(
     ui: &mut Ui,
     draft: &mut SpecDraft,
     start_reference: &mut impl FnMut(
@@ -239,46 +233,10 @@ pub fn measurement_authoring(
         Option<&MeasurementReferenceSource>,
     ) -> Result<Box<dyn ReferenceExchange>, String>,
 ) -> bool {
-    let mut changed = false;
-    if draft.define_measurement {
-        ui.push_id("measurement-builder", |ui| {
-            if draft.measurement_builder.is_none() && ui.button("Build measurement card…").clicked()
-            {
-                let mut builder =
-                    measurement_builder::MeasurementBuilder::for_card(&draft.expression);
-                if let Some(reference) = &draft.measurement_reference {
-                    builder.set_reference_path(&reference.logical_path);
-                }
-                draft.measurement_builder = Some(builder);
-            }
-            let mut close = false;
-            if let Some(builder) = &mut draft.measurement_builder {
-                ui.group(|ui| {
-                    if let Some(card) = builder.show(ui, &draft.measurement) {
-                        draft.expression = card;
-                        changed = true;
-                        close = true;
-                    }
-                    close |= ui.button("Close builder").clicked();
-                });
-            }
-            if close {
-                draft.measurement_builder = None;
-            }
-        });
-    }
     ui.push_id("measurement-reference", |ui| {
-        if draft
+        draft
             .reference_import
             .show(ui, &mut draft.measurement_reference, start_reference)
-        {
-            changed = true;
-            if let (Some(builder), Some(reference)) =
-                (&mut draft.measurement_builder, &draft.measurement_reference)
-            {
-                builder.set_reference_path(&reference.logical_path);
-            }
-        }
-    });
-    changed
+    })
+    .inner
 }

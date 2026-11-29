@@ -11,7 +11,6 @@
 //! reader's to change.
 
 mod draft;
-mod measurement_builder;
 mod reference_import;
 
 pub(crate) use draft::SpecDraft;
@@ -39,7 +38,7 @@ use crate::workbench::surfaces::verify::specification_edit::{
     definition_index, edit_specifications, plan_definition,
 };
 use crate::workbench::surfaces::verify::specifications::status_word;
-use draft::{ComparisonDraftKind, measurement_authoring};
+use draft::{ComparisonDraftKind, reference_authoring};
 use reference_import::{ReferenceCompletion, ReferenceExchange};
 
 pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
@@ -53,11 +52,6 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         None => super::acceptance::acceptance(ui, cx),
     }
 }
-
-const SOURCES: [(bool, &str); 2] = [
-    (false, "A result of the run"),
-    (true, "Defined when the plan runs"),
-];
 
 const ROLES: [(SpecificationRole, &str); 3] = [
     (SpecificationRole::Blocking, "Blocking"),
@@ -104,19 +98,9 @@ fn specification(
     };
     commit("name", text(ui, "Name", &mut draft.requirement_name, ""));
     commit("key", text(ui, "Key", &mut draft.requirement_key, ""));
-    // A limit on an output judges the output, so it is named by the output
-    // alone; the measurement name stays the specification's own key.
-    if draft.output.is_none() {
-        commit(
-            "measurement",
-            text(ui, "Measurement", &mut draft.measurement, ""),
-        );
-    }
     if pick_output(ui, &outputs, &mut draft.output) {
-        // An output's value is what the run judges, in the unit it reads
-        // in, so no card defines it.
+        // An output's value is what the run judges, in the unit it reads in.
         if let Some(picked) = draft.output {
-            draft.define_measurement = false;
             if let Some((_, _, unit)) = outputs.iter().find(|(id, _, _)| *id == picked) {
                 draft.unit.clone_from(unit);
             }
@@ -172,23 +156,12 @@ fn specification(
         "producing analysis",
         pick_analysis(ui, &analyses, &mut draft.producing_analysis),
     );
+    // A measurement the run writes may read a reference table by `FILE=`;
+    // an output's value never does.
     if draft.output.is_none() {
         commit(
-            "measurement source",
-            pick(ui, "Source", &SOURCES, &mut draft.define_measurement),
-        );
-        let expression = if draft.define_measurement {
-            "Card"
-        } else {
-            "Expression"
-        };
-        commit(
-            "expression",
-            text(ui, expression, &mut draft.expression, ".MEAS card"),
-        );
-        commit(
-            "measurement",
-            measurement_authoring(ui, draft, &mut start_reference),
+            "reference table",
+            reference_authoring(ui, draft, &mut start_reference),
         );
     }
     let invalid = draft.parse().err();
