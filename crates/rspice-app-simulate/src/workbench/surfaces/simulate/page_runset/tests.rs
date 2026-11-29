@@ -331,6 +331,12 @@ fn a_missing_target_marks_its_row_with_the_reason() {
         .find(|error| error.dimension_id.as_deref() == Some(axis.as_str()))
         .expect("the row carries the refusal");
     assert!(error.message.contains("VCM"), "{}", error.message);
+    let row = state(&harness).dimension(&axis).expect("the row stays");
+    let mark = super::axes::reason(row, error);
+    assert!(
+        mark.starts_with(&error.message) && mark.contains("Add it on the Variables page"),
+        "the mark says what to change: {mark}"
+    );
     assert!(!validation.is_ready(), "the run is refused");
 }
 

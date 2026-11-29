@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
-    RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind, RunSetState,
+    RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind, RunSetError, RunSetState,
     RunSetValidation, WrittenValues,
 };
 
@@ -134,7 +134,7 @@ fn axis_at(state: &RunSetState, row: usize) -> Option<&RunSetDimension> {
 /// corner's first.
 #[derive(Default)]
 struct Problems<'v> {
-    axes: HashMap<&'v str, &'v str>,
+    axes: HashMap<&'v str, &'v RunSetError>,
     corners: HashMap<&'v str, &'v str>,
 }
 
@@ -150,10 +150,7 @@ impl<'v> Problems<'v> {
                         .or_insert(error.message.as_str());
                 }
                 (None, Some(axis)) => {
-                    problems
-                        .axes
-                        .entry(axis.as_str())
-                        .or_insert(error.message.as_str());
+                    problems.axes.entry(axis.as_str()).or_insert(error);
                 }
                 (None, None) => {}
             }
@@ -161,6 +158,29 @@ impl<'v> Problems<'v> {
         problems
     }
 }
+
+/// Why a row's mark is up, with what to change where the run set's own
+/// words stop at what is wrong: a target the test or the design no longer
+/// has.
+pub(super) fn reason(dimension: &RunSetDimension, error: &RunSetError) -> String {
+    let change = match dimension.kind() {
+        _ if error.id != TARGET_GONE => None,
+        RunSetDimensionKind::Parameter => Some(
+            "Add it on the Variables page, or set the row to another variable in its Kind cell.",
+        ),
+        RunSetDimensionKind::Source | RunSetDimensionKind::Supply => {
+            Some("Place it in the design, or set the row to another source in its Kind cell.")
+        }
+        RunSetDimensionKind::Temperature | RunSetDimensionKind::ProcessSection => None,
+    };
+    match change {
+        Some(change) => format!("{} {change}", error.message),
+        None => error.message.clone(),
+    }
+}
+
+/// The code the run set refuses a row by when what it sets is gone.
+const TARGET_GONE: &str = "RUNSET-TARGET";
 
 /// An axis kind as the Kind column names it.
 pub(super) const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
@@ -274,7 +294,11 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
             let Some(dimension) = state.dimensions.get(index) else {
                 return Vec::new();
             };
-            let problem = problems.axes.get(dimension.id.as_str()).copied();
+            let problem = problems
+                .axes
+                .get(dimension.id.as_str())
+                .map(|error| reason(dimension, error));
+            let problem = problem.as_deref();
             let dim = |cell: Cell| {
                 if dimension.enabled {
                     cell
