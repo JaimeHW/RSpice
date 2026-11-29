@@ -7,7 +7,8 @@
 //! with the reason, until it is corrected or let go. Several rows may be
 //! selected: Space, a box's click, the row menu's Tunable and Delete act on
 //! every selected row as one step.
-//! Add variable appends a row with its name open; the row is a variable once
+//! Uses counts the places in the design that read each name, and lists them
+//! on hover. Add variable appends a row with its name open; the row is a variable once
 //! its value is typed. A name the design uses that no variable defines waits
 //! as a row of its own, with the cross, until a value is typed into it. Sweep puts a variable on an axis of Corners & sweeps.
 //! Import… adds the variables a CSV sheet lists; Export… writes every variable
@@ -29,7 +30,9 @@ use rspice_simulation_contract::run_set::{
 use rspice_vocabulary::text_validation::validate_parameter_name;
 
 use crate::product::{DesignVariableId, SimulationPlanId};
-use crate::simulation::design_parameter_uses::{DesignParameterUses, design_parameter_uses};
+use crate::simulation::design_parameter_uses::{
+    DesignParameterUses, ParameterUse, design_parameter_uses,
+};
 use crate::state::{
     DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
 };
@@ -60,18 +63,23 @@ enum Col {
     Name,
     Value,
     Resolved,
+    Uses,
     Min,
     Max,
     Tunable,
     Description,
 }
 
+/// How many columns the table has.
+const COLUMNS: usize = Col::ALL.len();
+
 impl Col {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Mark,
         Self::Name,
         Self::Value,
         Self::Resolved,
+        Self::Uses,
         Self::Min,
         Self::Max,
         Self::Tunable,
@@ -92,6 +100,7 @@ impl Col {
             Self::Name => "Name",
             Self::Value => "Value",
             Self::Resolved => "Resolved",
+            Self::Uses => "Uses",
             Self::Min => "Min",
             Self::Max => "Max",
             Self::Tunable => "Tunable",
@@ -105,6 +114,7 @@ impl Col {
             Self::Mark => "mark",
             Self::Name => "name",
             Self::Value | Self::Resolved => "value",
+            Self::Uses => "uses",
             Self::Min => "minimum",
             Self::Max => "maximum",
             Self::Tunable => "tunable mark",
@@ -203,7 +213,7 @@ struct View {
     /// One key per row, and one more for the new row after them.
     keys: Vec<RowKey>,
     /// Each column's least width, measured once per change of the rows.
-    widths: Option<[f32; 8]>,
+    widths: Option<[f32; COLUMNS]>,
     /// Moves whenever a row's words change, the overlay of a refused cell
     /// included, so a sorted table reads its rows again.
     revision: u64,
@@ -246,8 +256,14 @@ impl View {
         self.rows = variables
             .iter()
             .enumerate()
-            .map(|(index, variable)| row_cells(variable, resolution.value(index), digits))
-            .chain(self.awaiting.iter().map(|name| awaiting_cells(name)))
+            .map(|(index, variable)| {
+                row_cells(variable, resolution.value(index), digits, uses.as_deref())
+            })
+            .chain(
+                self.awaiting
+                    .iter()
+                    .map(|name| awaiting_cells(name, uses.as_deref())),
+            )
             .collect();
         self.keys = variables
             .iter()
@@ -341,6 +357,7 @@ fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
         Cell::text(adding.name.clone()).editable(),
         Cell::code(adding.value.clone()).editable(),
         Cell::absent(),
+        Cell::empty(),
         Cell::absent(),
         Cell::absent(),
         Cell::empty(),
@@ -350,7 +367,7 @@ fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
 
 /// The cells of a name the design uses and no variable defines: the cross,
 /// its name, an empty value to type, and what it wants in Resolved.
-fn awaiting_cells(name: &str) -> Vec<Cell> {
+fn awaiting_cells(name: &str, uses: Option<&DesignParameterUses>) -> Vec<Cell> {
     vec![
         Cell::problem("", Problem::Failure)
             .hint("Not defined by this test")
@@ -358,6 +375,7 @@ fn awaiting_cells(name: &str) -> Vec<Cell> {
         Cell::text(name),
         Cell::code(String::new()).editable(),
         Cell::text(AWAITING).toned(Tone::Error),
+        uses_cell(uses, name),
         Cell::absent(),
         Cell::absent(),
         Cell::empty(),
@@ -370,6 +388,7 @@ fn row_cells(
     variable: &DesignVariable,
     resolved: Option<&Result<f64, Unresolved>>,
     digits: usize,
+    uses: Option<&DesignParameterUses>,
 ) -> Vec<Cell> {
     let mark = mark_cell(resolved);
     let resolved = match resolved {
@@ -403,6 +422,7 @@ fn row_cells(
         Cell::text(variable.name.clone()).editable(),
         value_cell(&variable.expression, variable.quantity),
         resolved,
+        uses_cell(uses, &variable.name),
         minimum,
         maximum,
         Cell::empty()
@@ -410,6 +430,37 @@ fn row_cells(
             .sort_by(SortKey::Number(f64::from(u8::from(variable.tunable)))),
         Cell::runs(vec![TextRun::Muted(variable.description.clone())]).editable(),
     ]
+}
+
+/// How many places in the design read `name`, with the places on hover. None
+/// is muted, which is how an unused variable shows; with no resolved design
+/// the cell is empty rather than a count nobody took.
+fn uses_cell(uses: Option<&DesignParameterUses>, name: &str) -> Cell {
+    let Some(uses) = uses else {
+        return Cell::absent();
+    };
+    let places = uses.places(name);
+    let count = u32::try_from(places.len()).unwrap_or(u32::MAX);
+    let cell = if count == 0 {
+        Cell::faint("0")
+    } else {
+        Cell::number(count.to_string())
+    };
+    cell.sort_by(SortKey::Number(f64::from(count)))
+        .hint(uses_hint(places))
+}
+
+/// The places a name is read, as the hover over its count lists them:
+/// `R3 value, M1 W, /XA/M2 W`.
+fn uses_hint(places: &[ParameterUse]) -> String {
+    if places.is_empty() {
+        return "Nothing in the design uses it".to_owned();
+    }
+    places
+        .iter()
+        .map(|place| place.place.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The row's mark, standing alone in its leading column: the failure's cross
@@ -968,7 +1019,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
 /// The table's columns at `widths`: each as wide as its widest words but the
 /// description, which takes what they leave. No head holds a box: the
 /// selected rows' marks change together, by Space or the row menu.
-fn columns(widths: &[f32; 8]) -> Vec<Column> {
+fn columns(widths: &[f32; COLUMNS]) -> Vec<Column> {
     Col::ALL
         .into_iter()
         .map(|col| {
@@ -978,7 +1029,9 @@ fn columns(widths: &[f32; 8]) -> Vec<Column> {
                 Col::Mark | Col::Name | Col::Value | Col::Tunable => {
                     Column::words(col.head(), width)
                 }
-                Col::Resolved | Col::Min | Col::Max => Column::number(col.head(), width),
+                Col::Resolved | Col::Uses | Col::Min | Col::Max => {
+                    Column::number(col.head(), width)
+                }
             }
         })
         .collect()
@@ -1002,8 +1055,8 @@ fn together(table: &TableState, view: &View, row: usize) -> Vec<DesignVariableId
 
 /// Each column's least width: what shows every row's words whole, the reason
 /// a row does not resolve included, and the description its head.
-fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 8] {
-    let mut widths = [0.0; 8];
+fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; COLUMNS] {
+    let mut widths = [0.0; COLUMNS];
     for col in Col::ALL {
         let cells = rows.iter().filter_map(|cells| cells.get(col.index()));
         widths[col.index()] = match col {
@@ -1018,7 +1071,12 @@ fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 8] {
 /// `measured` widened to what the page holds over the stored rows, the
 /// new row and a refused or half-typed cell among them, and to the words
 /// typed in the open cell, so each shows whole as it is typed.
-fn widened(ui: &Ui, mut widths: [f32; 8], held: &[Vec<Cell>], open: Option<&OpenCell>) -> [f32; 8] {
+fn widened(
+    ui: &Ui,
+    mut widths: [f32; COLUMNS],
+    held: &[Vec<Cell>],
+    open: Option<&OpenCell>,
+) -> [f32; COLUMNS] {
     let typed = open.map(|cell| {
         let mut cells = vec![Cell::empty(); Col::ALL.len()];
         cells[cell.col.index()] = if cell.col == Col::Value {
@@ -1152,7 +1210,7 @@ fn open_cell(cx: &mut Cx<'_, SimulateFeature>, row: Row, col: Col) {
                 .as_ref()
                 .map_or_else(String::new, |range| range.maximum.clone()),
             Col::Description => stored.description.clone(),
-            Col::Mark | Col::Resolved | Col::Tunable => return,
+            Col::Mark | Col::Resolved | Col::Uses | Col::Tunable => return,
         }
     };
     cx.state.variables.open = Some(OpenCell {
@@ -1406,7 +1464,7 @@ fn apply_cell(
                 variable.description = text;
             })
         }
-        Col::Mark | Col::Resolved | Col::Tunable => Ok(()),
+        Col::Mark | Col::Resolved | Col::Uses | Col::Tunable => Ok(()),
     }
 }
 

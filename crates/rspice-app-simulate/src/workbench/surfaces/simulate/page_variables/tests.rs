@@ -598,3 +598,18 @@ fn a_name_the_design_uses_and_the_test_does_not_define_waits_as_a_row_for_its_va
     harness.model.undo_simulation_setup();
     assert_eq!(names(&harness, plan_id), ["W1"], "one step of Undo");
 }
+
+#[test]
+fn uses_counts_the_places_the_design_reads_each_name_and_lists_them() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u")]);
+    let uses = using_rload(&mut harness);
+    let listed = uses.as_deref().map(|uses| uses_hint(uses.places("W1")));
+    let view = &mut harness.state.variables.view;
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, uses));
+    let count = |row: usize| view.rows[row][Col::Uses.index()].text.clone();
+
+    assert_eq!(count(0), "1", "R4 reads W1");
+    assert_eq!(listed.as_deref(), Some("R4 value"));
+    assert_eq!(count(1), "0", "nothing reads W2");
+    assert_eq!(count(2), "1", "the waiting RLOAD is read by R3");
+}
