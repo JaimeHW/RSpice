@@ -60,8 +60,8 @@ const APPLICATION_GATE: &[GateRow] = &[
     }),
     ("workbench.simulation_workflow", |state| {
         state.simulate.simulation_workflow = Some(
-            rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog::DesignVariable(
-                rspice_app_simulate::workbench::state::workflow_drafts::DesignVariableDraft::default(),
+            rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog::SavedOutput(
+                rspice_app_simulate::workbench::state::workflow_drafts::SavedOutputDraft::default(),
             ),
         );
     }),

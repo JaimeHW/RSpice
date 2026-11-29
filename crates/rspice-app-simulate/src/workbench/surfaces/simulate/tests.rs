@@ -49,16 +49,33 @@ fn named_saved_output_draft() -> SavedOutputDraft {
     }
 }
 
-/// A design-variable draft a test bench would write: a load resistance with
-/// its bounds. The default writes none, because the variable is the author's.
-fn named_design_variable_draft() -> DesignVariableDraft {
-    DesignVariableDraft {
-        name: "RLOAD_TEST".to_owned(),
-        expression: "10 kohm".to_owned(),
-        description: "Verification load used by characterization plans".to_owned(),
-        allowed_range: "1 kohm \u{2026} 1 Mohm".to_owned(),
-        ..DesignVariableDraft::default()
-    }
+/// A load resistance with its bounds, as a test bench would write it, added
+/// to the active plan through the store.
+fn seed_design_variable(model: &mut crate::workbench::app_state::Model) {
+    use crate::state::{DesignVariable, DesignVariableQuantity, DesignVariableRange};
+
+    let plan_id = model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("stable plan")
+        .id();
+    let variable = DesignVariable::new(
+        "RLOAD_TEST",
+        "10 kohm",
+        DesignVariableQuantity::Resistance,
+        "Verification load used by characterization plans",
+        Some(DesignVariableRange {
+            minimum: "1 kohm".to_owned(),
+            maximum: "1 Mohm".to_owned(),
+        }),
+        false,
+    )
+    .expect("a valid variable");
+    model
+        .workspace
+        .content
+        .add_design_variable(plan_id, variable)
+        .expect("the plan accepts it");
 }
 
 #[test]
@@ -1052,102 +1069,6 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
 }
 
 #[test]
-fn design_variable_workflow_commits_to_the_active_plan_atomically() {
-    let mut harness = SimulateTestHost::harness();
-    let plan_id = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable plan")
-        .id();
-    let revision_before = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable plan")
-        .revision();
-    let count_before = harness
-        .model
-        .workspace
-        .content
-        .plan_data(plan_id)
-        .map_or(0, |payload| payload.design_variables.len());
-
-    commit_design_variable(&mut harness.cx(), &named_design_variable_draft())
-        .expect("valid variable commits");
-
-    let payload = harness
-        .model
-        .workspace
-        .content
-        .plan_data(plan_id)
-        .expect("plan payload");
-    assert_eq!(payload.design_variables.len(), count_before + 1);
-    assert_eq!(
-        payload
-            .design_variables
-            .last()
-            .map(|variable| variable.name.as_str()),
-        Some("RLOAD_TEST")
-    );
-    assert!(
-        harness
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("stable plan")
-            .revision()
-            .get()
-            > revision_before.get()
-    );
-}
-
-#[test]
-fn invalid_design_variable_workflow_leaves_authoritative_state_unchanged() {
-    let mut harness = SimulateTestHost::harness();
-    let plan_id = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable plan")
-        .id();
-    let revision_before = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable plan")
-        .revision();
-    let count_before = harness
-        .model
-        .workspace
-        .content
-        .plan_data(plan_id)
-        .map_or(0, |payload| payload.design_variables.len());
-    let mut draft = named_design_variable_draft();
-    draft.allowed_range = "20 kohm … 30 kohm".to_owned();
-
-    assert!(commit_design_variable(&mut harness.cx(), &draft).is_err());
-    assert_eq!(
-        harness
-            .model
-            .workspace
-            .content
-            .plan_data(plan_id)
-            .map_or(0, |payload| payload.design_variables.len()),
-        count_before
-    );
-    assert_eq!(
-        harness
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("stable plan")
-            .revision(),
-        revision_before
-    );
-}
-
-#[test]
 fn saved_output_workflow_commits_a_typed_plan_contract() {
     let mut harness = SimulateTestHost::harness();
     harness.model.provision_test_project_technology_contract();
@@ -1195,8 +1116,7 @@ fn saved_output_workflow_commits_a_typed_plan_contract() {
 fn clone_workflow_creates_fresh_plan_and_payload_identities_without_results() {
     let mut harness = SimulateTestHost::harness();
     harness.model.provision_test_project_technology_contract();
-    commit_design_variable(&mut harness.cx(), &named_design_variable_draft())
-        .expect("source variable");
+    seed_design_variable(&mut harness.model);
     commit_saved_output(&mut harness.cx(), &named_saved_output_draft()).expect("source output");
     let source_id = harness
         .model
@@ -1271,8 +1191,7 @@ fn clone_workflow_creates_fresh_plan_and_payload_identities_without_results() {
 fn plan_manager_export_import_remaps_all_local_identities() {
     let mut harness = SimulateTestHost::harness();
     harness.model.provision_test_project_technology_contract();
-    commit_design_variable(&mut harness.cx(), &named_design_variable_draft())
-        .expect("source variable");
+    seed_design_variable(&mut harness.model);
     commit_saved_output(&mut harness.cx(), &named_saved_output_draft()).expect("source output");
     let source_plan = harness
         .model

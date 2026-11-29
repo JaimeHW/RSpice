@@ -14,12 +14,17 @@ use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
 use super::geometry::Columns;
-use super::{Align, CELL_PAD, DataTable, Sort, SortDirection, View, Words, paint_words};
+use super::{
+    Align, CELL_PAD, DataTable, Sort, SortDirection, TextRun, View, Words, paint_runs, paint_words,
+};
 
 /// The width of a sort mark, and the room it takes beside a head's words,
 /// which a page sizing a column to its head adds to them.
 const SORT_MARK_W: f32 = 7.0;
 pub const SORT_MARK_ROOM: f32 = SORT_MARK_W + 4.0;
+/// The room a check column's head box takes before the head's words: the box
+/// and the air after it.
+pub const CHECK_HEAD_ROOM: f32 = crate::widgets::CHECK_BOX_SIDE + 6.0;
 /// The width of the strip over a column's right edge that a press drags.
 const EDGE_GRIP: f32 = 6.0;
 
@@ -175,20 +180,30 @@ impl DataTable<'_> {
                     Align::Right => span.min = (span.min + SORT_MARK_ROOM).min(span.max),
                 }
             }
-            let landed = paint_words(
-                ui,
-                cell,
-                clip,
-                span,
-                Words {
-                    text: &column.head,
-                    font: theme::sans(tokens::FS_0, FontWeight::Medium),
-                    align: column.align,
-                    color: t.color.text_dim,
-                    problem: None,
-                    slot: 0.0,
-                },
-            )
+            let words = Words {
+                text: &column.head,
+                font: theme::sans(tokens::FS_0, FontWeight::Medium),
+                align: column.align,
+                color: t.color.text_dim,
+                problem: None,
+                slot: 0.0,
+            };
+            // A note follows the words on their line, muted.
+            let landed = match &column.note {
+                Some(note) => paint_runs(
+                    ui,
+                    cell,
+                    clip,
+                    span,
+                    words,
+                    &[
+                        TextRun::Value(column.head.clone()),
+                        TextRun::Muted(format!("{}{note}", super::HEAD_NOTE_GAP)),
+                    ],
+                    t.color.text_faint,
+                ),
+                None => paint_words(ui, cell, clip, span, words),
+            }
             .map(|painted| painted.landed);
             if let Some(direction) = direction {
                 let centre_x = match (column.align, landed) {
@@ -272,8 +287,6 @@ impl DataTable<'_> {
         span: &mut egui::Rangef,
     ) -> bool {
         use crate::widgets::CHECK_BOX_SIDE as SIDE;
-        /// The air between the box and the head's words.
-        const GAP: f32 = 6.0;
         let left = match column.align {
             Align::Left => span.min,
             Align::Right => (span.max - SIDE).max(span.min),
@@ -318,8 +331,8 @@ impl DataTable<'_> {
             theme::paint_focus_ring(ui, &pressed, target);
         }
         match column.align {
-            Align::Left => span.min = (span.min + SIDE + GAP).min(span.max),
-            Align::Right => span.max = (span.max - SIDE - GAP).max(span.min),
+            Align::Left => span.min = (span.min + CHECK_HEAD_ROOM).min(span.max),
+            Align::Right => span.max = (span.max - CHECK_HEAD_ROOM).max(span.min),
         }
         pressed.clicked()
     }

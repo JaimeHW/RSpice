@@ -876,6 +876,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
             y: (y0, y1),
             log_y,
             log_x_refusal: log_refusal.clone(),
+            x_unit: resolved.unit.clone(),
         },
     );
     let interpolated = curves.iter().any(|curve| curve.data.interpolated);

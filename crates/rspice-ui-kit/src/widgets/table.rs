@@ -61,7 +61,7 @@ use crate::tokens::Tokens;
 use crate::widgets::{Problem, paint_problem_mark};
 
 pub use geometry::Span;
-pub use head::SORT_MARK_ROOM;
+pub use head::{CHECK_HEAD_ROOM, SORT_MARK_ROOM};
 pub use state::{Group, RowKey, Selection, Sort, SortDirection, SortKey, TableState};
 
 use geometry::Columns;
@@ -98,6 +98,8 @@ pub const CELL_PAD: f32 = 8.0;
 /// The narrowest the reader can drag a column: room for a letter and an
 /// ellipsis between its pads.
 const MIN_COLUMN_W: f32 = 2.0 * CELL_PAD + 16.0;
+/// What parts a head's words from its note.
+const HEAD_NOTE_GAP: &str = "  ";
 /// The widest a table reads the way a phone does: the width the
 /// application's own layout turns to bottom navigation at. A table no wider
 /// than this freezes its first column only, and shows its pinned column
@@ -196,6 +198,8 @@ pub struct Column {
     /// The column is a column of check boxes, and its head holds a box
     /// showing this.
     check: Option<crate::widgets::CheckState>,
+    /// Muted words after the head's own, on its line.
+    note: Option<String>,
 }
 
 impl Column {
@@ -208,6 +212,23 @@ impl Column {
             align,
             sortable: true,
             check: None,
+            note: None,
+        }
+    }
+
+    /// The same column with `note` muted after its head's words, on their
+    /// line: the limit its values are read against, say. Size the column to
+    /// [`Column::head_words`].
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into()).filter(|note: &String| !note.trim().is_empty());
+        self
+    }
+
+    /// The words the head shows: its own, then its note.
+    pub fn head_words(&self) -> String {
+        match &self.note {
+            Some(note) => format!("{}{HEAD_NOTE_GAP}{note}", self.head),
+            None => self.head.clone(),
         }
     }
 

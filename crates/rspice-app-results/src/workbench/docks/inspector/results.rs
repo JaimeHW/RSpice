@@ -375,20 +375,38 @@ fn active_result_pane(
     // pane is named by its span and count, longer than the column: it wraps
     // onto a second line rather than losing its end.
     let analysis = facts.analysis.as_deref().unwrap_or(&pane_label);
+    // A strip drawn against a signal is named, after its analysis, by its
+    // curves and what they are drawn against.
+    let analysis = facts.xy.as_ref().map_or_else(
+        || analysis.to_owned(),
+        |xy| format!("{analysis} \u{b7} {}", xy.name),
+    );
     let pane =
         crate::workbench::documents::result_document::persistent_document::active_pane_place(state)
             .map_or_else(
-                || analysis.to_owned(),
+                || analysis.clone(),
                 |place| format!("{place} \u{b7} {analysis}"),
             );
     super::super::super::design_system::property_row_whole(ui, "Pane", &pane);
     if let Some(unit) = facts.unit.as_deref() {
         property_row(ui, "Unit", unit);
     }
-    if let Some(scale) = facts.scale {
-        property_row(ui, "Scale", scale);
+    match &facts.xy {
+        // Its X axis is its own and can read in decades apart from its Y,
+        // so each scale is named; it draws no specification limit.
+        Some(xy) => {
+            property_row(ui, "X scale", xy.x_scale);
+            if let Some(scale) = facts.scale {
+                property_row(ui, "Y scale", scale);
+            }
+        }
+        None => {
+            if let Some(scale) = facts.scale {
+                property_row(ui, "Scale", scale);
+            }
+            property_row(ui, "Limit mask", facts.limit_mask);
+        }
     }
-    property_row(ui, "Limit mask", facts.limit_mask);
     // A polar chart has no X or Y interval: its one ruled axis is the
     // radius, which the sheet bar's radius mode sets. The network matrix
     // draws one in its polar window, and the matrix itself has no interval.

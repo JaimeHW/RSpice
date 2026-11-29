@@ -1,4 +1,4 @@
-//! Setup-page routing, and the two dialogs the page bar opens.
+//! Setup-page routing, and the dialog the page bar opens.
 //!
 //! The analyses page owns the ordered plan; every other route owns exactly one
 //! plan-scoped concern. Routing lives here so the surface entry point stays a
@@ -21,8 +21,8 @@ pub fn reads_foreign_answers(page: SimulationPage) -> bool {
     page == SimulationPage::Analyses
 }
 
-/// Render the selected setup page. The analyses route is handled by the
-/// surface itself and never reaches here.
+/// Render the selected setup page. The surface draws the Analyses route and
+/// the Variables page itself, so they never reach here.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
     // Resolving either list walks the design's nets, so only the page that
     // shows them pays for it.
@@ -36,11 +36,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
     // was, whatever was drawn above it.
     ui.push_id(page.label(), |ui| {
         setup_page(ui, |ui| match page {
-            SimulationPage::Analyses => {}
+            SimulationPage::Analyses | SimulationPage::Variables => {}
             SimulationPage::Excitations => {
                 super::page_excitations::show(ui, cx, &excitations, &rf_ports);
             }
-            SimulationPage::Variables => super::page_variables::show(ui, cx),
             SimulationPage::Outputs => super::page_outputs::show(ui, cx),
             SimulationPage::RunSet => super::page_runset::show(ui, cx),
             SimulationPage::Models => super::page_models::show(ui, cx),
@@ -102,15 +101,6 @@ pub fn preflight_currency(model: &Model, runs: &RunsState) -> PreflightCurrency 
         &topology_closure,
         model.active_plan_revision(),
     )
-}
-
-/// Open the dialog that adds a design variable.
-pub(super) fn open_variable_dialog(cx: &mut Cx<'_, SimulateFeature>) {
-    cx.state.simulation_workflow = Some(
-        crate::workbench::state::SimulationWorkflowDialog::DesignVariable(
-            crate::workbench::state::DesignVariableDraft::default(),
-        ),
-    );
 }
 
 /// Open the dialog that adds a saved output.

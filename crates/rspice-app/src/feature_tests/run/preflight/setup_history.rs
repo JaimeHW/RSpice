@@ -344,42 +344,6 @@ fn each_edit_of_the_analysis_list_is_one_step_put_back_exactly() {
     );
 }
 
-// --------------------------------------------------------------- plan data
-
-/// The active plan's design variables, outputs, capture groups and
-/// specifications, in their stored form.
-fn plan_data(app: &RSpiceApp) -> String {
-    let model = &app.state.model;
-    let plan = model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("the plan")
-        .id();
-    serde_json::to_string(&model.workspace.content.plan_data(plan))
-        .expect("the plan's data serializes")
-}
-
-/// A design variable created on its page is one step: Undo takes the plan's
-/// data back exactly as it stood, and Redo creates the variable again.
-#[test]
-fn a_variable_created_on_its_page_is_one_step_put_back_exactly() {
-    use rspice_app_simulate::workbench::state::workflow_drafts::DesignVariableDraft;
-
-    let mut app = app_with_a_moded_device("").0;
-    app.state.simulate.simulation_page = SimulationPage::Variables;
-    one_step(&mut app, "new variable", plan_data, |app| {
-        press_in_the_dialog(
-            app,
-            SimulationWorkflowDialog::DesignVariable(DesignVariableDraft {
-                name: "rload".to_owned(),
-                expression: "10 kohm".to_owned(),
-                ..DesignVariableDraft::default()
-            }),
-            "Create variable",
-        );
-    });
-}
-
 // ------------------------------------------------------------------ models
 
 /// The model libraries bound to the plan, in order, with their sections.

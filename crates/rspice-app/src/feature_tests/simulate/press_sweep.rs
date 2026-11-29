@@ -71,7 +71,7 @@
 //! [`every_swept_surface_has_a_case_that_presses_it`] is what keeps a surface
 //! the studio grows from having no case at all.
 //!
-//! What the cases share is the enumeration — thirty-five surfaces built and
+//! What the cases share is the enumeration — thirty-two surfaces built and
 //! settled — and that is run once for the whole binary by
 //! [`studio_enumeration`]. What it caches is identities, names and rectangles.
 //! No `egui::Context` and no application outlive the pass that made them, and
@@ -559,7 +559,6 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("plan manager", 11),
     ("rename analysis", 4),
     ("run points", 12),
-    ("design variable", 8),
     ("saved output", 8),
     ("clone plan", 8),
     ("capture group", 6),
@@ -676,7 +675,10 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// the test, which the Analyses page's Plans and Clone plan left and its Add
 /// analysis came onto, and the rail lost its Add analysis slab. The
 /// Transient surface, where they are first published, presses 44 (271).
-const PRESSED_FLOOR: usize = 271;
+///
+/// The Create design variable dialog went with its eight controls: a
+/// variable is added in a row of the Variables table (263).
+const PRESSED_FLOOR: usize = 263;
 
 /// Controls that are wired to nothing.
 ///
@@ -750,7 +752,10 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 /// Five, down from six: the Analyses page's Plans, which opened the test
 /// manager, left the page's bar; Tests… on the menu and the run chip open
 /// it.
-const MODAL_OPENERS_FLOOR: usize = 5;
+///
+/// Four, down from five: Add variable appends a row to the Variables table
+/// rather than opening a dialog over it.
+const MODAL_OPENERS_FLOOR: usize = 4;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -767,7 +772,6 @@ const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Analyses/Transient", 1, 2),
     ("Analyses/Stb", 0, 1),
     ("Solver", 1, 0),
-    ("Variables", 0, 1),
     ("Save", 0, 1),
     ("analysis options · Operating point", 2, 0),
     ("plan manager", 1, 0),
@@ -1100,11 +1104,10 @@ surface_press_cases! {
     (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
     (26, "rename analysis", every_control_on_the_rename_analysis_dialog_answers_its_press),
     (27, "run points", every_control_on_the_run_points_picker_answers_its_press),
-    (28, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
-    (29, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (30, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (31, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (32, "design variable import",
+    (28, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
+    (29, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (30, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
+    (31, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

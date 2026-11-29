@@ -537,19 +537,18 @@ impl Engineer {
         assert!(defined, "the plan defines {name} as {card}");
     }
 
-    /// The design variable `name` given `value` on Design variables: Add
-    /// variable, its name and expression, a dimensionless quantity, and
-    /// Create variable.
+    /// The design variable `name` given `value` on Variables: Add
+    /// variable, its name and Enter, its value and Enter. The new row's name
+    /// opens a frame after the press, and its value a frame after the Enter.
     pub(super) fn variable(&mut self, name: &str, value: &str) {
         self.setup_page("Variables");
-        self.press("Add variable\u{2026}", Role::Button);
-        self.press("Name", Role::TextInput);
+        self.press("Add variable", Role::Button);
+        self.step(Vec::new());
         self.type_text(name);
-        self.press("Expression", Role::TextInput);
+        self.key(Key::Enter, Modifiers::NONE);
+        self.step(Vec::new());
         self.type_text(value);
-        self.press("Quantity", Role::ComboBox);
-        self.press("Dimensionless", Role::ListBoxOption);
-        self.press("Create variable", Role::Button);
+        self.key(Key::Enter, Modifiers::NONE);
         let model = &self.replay.app.state.model;
         let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
         let created = model.workspace.content.plan_data(plan).is_some_and(|data| {

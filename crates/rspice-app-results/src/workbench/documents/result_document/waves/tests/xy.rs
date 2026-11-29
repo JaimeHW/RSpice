@@ -518,6 +518,38 @@ fn the_bars_maximize_stands_the_strip_against_a_signal_alone() {
     assert_eq!(tags(&sheet_texts(&ctx, &mut state)), 2);
 }
 
+/// Maximizing the time strip stands it alone: the strip drawn against a
+/// signal steps aside with the rest, and restoring brings it back.
+#[test]
+fn a_maximized_time_strip_stands_alone_without_its_strips_against_a_signal() {
+    let mut state = lissajous_host();
+    let ctx = theme_context();
+    open_strip(&mut state, "V", signal("V(a)"));
+    strip_top(&painted_texts(&ctx, &mut state), "vs V(a)");
+    let analysis = super::lanes::strip(&mut state)[0].analysis_key;
+
+    rspice_results_ui::waves::stack::toggle_maximized_strip(
+        &mut state.results.results.session,
+        analysis,
+    );
+    let painted = painted_texts(&ctx, &mut state);
+    assert!(
+        !painted.iter().any(|(text, _)| text.starts_with("vs ")),
+        "a maximized time strip draws no strip against a signal: {painted:?}"
+    );
+    assert_eq!(
+        state.results.results.session.active_xy_strip(),
+        None,
+        "the strip standing alone is the one worked in"
+    );
+
+    rspice_results_ui::waves::stack::toggle_maximized_strip(
+        &mut state.results.results.session,
+        analysis,
+    );
+    strip_top(&painted_texts(&ctx, &mut state), "vs V(a)");
+}
+
 /// Making a strip against a signal leaves the strip drawn against time
 /// with every curve, its legend and its time axis, and closing it leaves
 /// the frame exactly as it was before.

@@ -28,7 +28,6 @@
 pub enum SimulationWorkflowDialog {
     PlanManager(SimulationPlanManagerDraft),
     ClonePlan(ClonePlanDraft),
-    DesignVariable(DesignVariableDraft),
     SavedOutput(SavedOutputDraft),
     RenameAnalysis(RenameAnalysisDraft),
     CaptureGroup(CaptureGroupDraft),
@@ -38,16 +37,9 @@ pub enum SimulationWorkflowDialog {
 
 /// Why a spec-sheet import, or one row of it, cannot be adopted.
 ///
-/// Every variant carries an id. A refusal that is only a sentence can be read
-/// and nothing else: it cannot be counted, grouped, matched in a test, or
-/// looked up by an engineer who has met it before, and rewording it silently
-/// changes whatever was matching on it. The import used to refuse in prose
-/// alone, so a sheet with forty rows and three different problems produced one
-/// sentence about whichever row failed first.
-///
-/// The set is deliberately small — five kinds of thing a sheet gets wrong, not
-/// one variant per message. A finer split would have to be kept in step with
-/// the wording, which is the coupling these exist to remove.
+/// Every row carries its own, so a sheet with forty rows and three different
+/// problems reports all three where they are. The set is deliberately small:
+/// five kinds of thing a sheet gets wrong, not one variant per message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VariableImportRefusal {
     /// The sheet is not a table this import can read: a column it does not
@@ -81,22 +73,6 @@ pub enum VariableImportRefusal {
 }
 
 impl VariableImportRefusal {
-    /// The stable identity of this kind of refusal.
-    ///
-    /// These are contract, not decoration: they are asserted by name in tests
-    /// and are what an engineer searches for. The spellings do not change with
-    /// the wording beside them.
-    #[must_use]
-    pub const fn id(&self) -> &'static str {
-        match self {
-            Self::Schema { .. } => "VARIMP-SCHEMA",
-            Self::Identifier { .. } => "VARIMP-IDENTIFIER",
-            Self::Dimension { .. } => "VARIMP-DIMENSION",
-            Self::Bounds { .. } => "VARIMP-BOUNDS",
-            Self::Collision { .. } => "VARIMP-COLLISION",
-        }
-    }
-
     /// The file's own line, counted the way an editor counts it.
     #[must_use]
     pub const fn line(&self) -> u64 {
@@ -122,7 +98,7 @@ impl VariableImportRefusal {
         }
     }
 
-    /// The sentence saying how, without the identity in front of it.
+    /// The words saying how, without the line or the variable in front.
     #[must_use]
     pub fn detail(&self) -> &str {
         match self {
@@ -175,22 +151,22 @@ impl VariableImportRefusal {
         }
     }
 
-    /// The refusal as one reported line: identity, where, what, and how.
+    /// The refusal as one sentence: the line, the variable, and how, as in
+    /// "Line 4, RLOAD: name is required." A refusal with no line, which a
+    /// picker that failed gives, is the words alone.
     #[must_use]
     pub fn message(&self) -> String {
-        match self.subject() {
-            Some(subject) => format!(
-                "{} \u{00b7} line {} \u{00b7} {subject} \u{00b7} {}",
-                self.id(),
-                self.line(),
-                self.detail()
-            ),
-            None => format!(
-                "{} \u{00b7} line {} \u{00b7} {}",
-                self.id(),
-                self.line(),
-                self.detail()
-            ),
+        let detail = self.detail().trim_end_matches('.');
+        match (self.line(), self.subject()) {
+            (0, None) => {
+                let mut letters = detail.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    format!("{}{}.", first.to_uppercase(), letters.as_str())
+                })
+            }
+            (0, Some(subject)) => format!("{subject}: {detail}."),
+            (line, None) => format!("Line {line}: {detail}."),
+            (line, Some(subject)) => format!("Line {line}, {subject}: {detail}."),
         }
     }
 }
@@ -455,33 +431,16 @@ impl ClonePlanDraft {
     }
 }
 
-#[derive(Debug, Clone)]
+/// One spec-sheet row as the import reads it, before it is a variable.
+#[derive(Debug, Clone, Default)]
 pub struct DesignVariableDraft {
     pub name: String,
     pub expression: String,
     pub quantity: usize,
     pub description: String,
     pub allowed_range: String,
-    /// Whether the optimizer may tune it. A new variable is not tunable until
-    /// its author says so.
+    /// Whether the optimizer may tune it.
     pub tunable: bool,
-    pub validation_error: Option<String>,
-}
-
-/// A new draft opens empty: the variable, its value, what it is for and its
-/// bounds are the author's, so none is written in for them to delete.
-impl Default for DesignVariableDraft {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            expression: String::new(),
-            quantity: 0,
-            description: String::new(),
-            allowed_range: String::new(),
-            tunable: false,
-            validation_error: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

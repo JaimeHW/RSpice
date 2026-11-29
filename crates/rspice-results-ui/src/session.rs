@@ -397,8 +397,8 @@ pub struct XyStripKey {
 }
 
 /// What a strip drawn against a signal last drew, which the sheet's bar
-/// reads to act on it: the window it showed and whether its abscissa could
-/// be read over decades.
+/// and the details panel read to act on it: the window it showed, whether
+/// its abscissa could be read over decades and the unit it reads in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct XyDrawn {
     /// The abscissa and ordinate ranges drawn.
@@ -408,6 +408,8 @@ pub struct XyDrawn {
     pub log_y: bool,
     /// Why the abscissa cannot be read over decades, when it cannot.
     pub log_x_refusal: Option<String>,
+    /// The unit the abscissa reads in.
+    pub x_unit: String,
 }
 
 /// Which strip drawn against a signal the reader works in and which stands

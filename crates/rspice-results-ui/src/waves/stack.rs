@@ -540,15 +540,77 @@ pub fn model_is_visible(
     }
 }
 
+/// How many strips the Results sheet stands, as [`show`] lays them out: each
+/// analysis' strip it shows and the strips drawn against a signal after it,
+/// or the one strip drawn against a signal that stands maximized.
+pub fn sheet_strip_count(models: &[StripModel], results: &ResultViewerState) -> usize {
+    let shown: Vec<&StripModel> = models
+        .iter()
+        .filter(|model| model_is_visible(model, models, results))
+        .collect();
+    let alone = results
+        .maximized_xy_strip()
+        .and_then(|index| results.xy_strips.get(index))
+        .is_some_and(|strip| {
+            shown
+                .iter()
+                .any(|model| model.analysis_key == strip.analysis)
+        });
+    if alone {
+        return 1;
+    }
+    shown
+        .iter()
+        .map(|model| {
+            1 + results
+                .xy_strips
+                .iter()
+                .filter(|strip| strip.analysis == model.analysis_key)
+                .count()
+        })
+        .sum()
+}
+
+/// What draws the strips a tool acts on, which decides whether a strip is
+/// there to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripSurface {
+    /// The Results sheet: it draws the strips it does not hide, or the one
+    /// it maximizes.
+    Sheet,
+    /// A stack fitted to one analysis, as the dock's Plot page: it draws
+    /// that analysis' strip, none while it has nothing to draw, whatever the
+    /// sheet hides or maximizes, and no strip drawn against a signal.
+    Fitted(Option<AnalysisPresentationKey>),
+}
+
+impl StripSurface {
+    /// Whether this surface draws `model`'s strip, one of `models`.
+    pub fn draws(
+        self,
+        model: &StripModel,
+        models: &[StripModel],
+        results: &ResultViewerState,
+    ) -> bool {
+        match self {
+            Self::Sheet => model_is_visible(model, models, results),
+            Self::Fitted(drawn) => drawn == Some(model.analysis_key),
+        }
+    }
+}
+
+/// The active pane, while `surface` draws its strip: its strip model, its
+/// place among the strip's panes and the pane.
 pub fn active_pane<'a>(
     models: &'a [StripModel],
     results: &ResultViewerState,
+    surface: StripSurface,
 ) -> Option<(&'a StripModel, usize, UnitPane<'a>)> {
     let active = results.active_wave_pane.as_ref()?;
     let model = models
         .iter()
         .find(|model| model.analysis_key == active.analysis)
-        .filter(|model| model_is_visible(model, models, results))?;
+        .filter(|model| surface.draws(model, models, results))?;
     model
         .unit_panes()
         .into_iter()
@@ -918,12 +980,17 @@ pub fn show(
         (rows, 0)
     };
     // A strip drawn against a signal that stands maximized stands alone: its
-    // analysis' strip is maximized with it, and gives it the sheet.
+    // analysis' strip is maximized with it, and gives it the sheet. An
+    // analysis' strip that stands maximized stands alone too: the strips
+    // that plot its panes against a signal step aside with the rest.
     let rows = match host.session().maximized_xy_strip() {
         Some(index) if rows.iter().any(|(_, xy)| *xy == Some(index)) => rows
             .into_iter()
             .filter(|(_, xy)| *xy == Some(index))
             .collect(),
+        None if host.session().maximized_strip.is_some() => {
+            rows.into_iter().filter(|(_, xy)| xy.is_none()).collect()
+        }
         _ => rows,
     };
     let separators = rows.len().saturating_sub(1) as f32 * STRIP_DIVIDER;
@@ -1130,6 +1197,11 @@ pub fn open_expression_editor(session: &mut ResultViewerState, analysis: Analysi
 pub fn toggle_maximized_strip(session: &mut ResultViewerState, analysis: AnalysisPresentationKey) {
     session.maximized_strip = (session.maximized_strip != Some(analysis)).then_some(analysis);
     session.xy_focus.maximized = None;
+    // Standing alone, it is the strip worked in: the strips drawn against a
+    // signal have stepped aside.
+    if session.maximized_strip.is_some() {
+        session.xy_focus.active = None;
+    }
 }
 
 /// Maximize the strip drawn against a signal at `index`, alone on the
