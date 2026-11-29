@@ -1041,6 +1041,20 @@ impl WorkbenchSession {
         self.console_page = ConsolePage::Calculator;
     }
 
+    /// Open the dock on Runs with `task` selected, its failure in view: a
+    /// state filter that hides failures goes back to every state.
+    pub fn show_failed_task(&mut self, task: RunTask) {
+        self.open_console();
+        self.console_page = ConsolePage::Runs;
+        self.runs_view.selected = Some(task);
+        if !matches!(
+            self.runs_view.state,
+            RunTaskFilter::All | RunTaskFilter::Failed
+        ) {
+            self.runs_view.state = RunTaskFilter::All;
+        }
+    }
+
     /// Collapse the dock the reader asked to collapse. On a page that plots
     /// in the dock, a run then leaves it collapsed until the reader opens
     /// the plot again.

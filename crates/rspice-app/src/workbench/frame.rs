@@ -417,6 +417,8 @@ fn note_run_press(app: &mut RSpiceApp) {
 struct PressedRunEnd {
     /// The reader stayed on the page Run was pressed on.
     stayed: bool,
+    /// The run's end was put in front of the reader where they stand.
+    shown: bool,
     /// The run, by its display sequence, that finished on the drawing while
     /// the reader had the plot pane closed: its plot is off-screen.
     plot_hidden: Option<u64>,
@@ -425,16 +427,67 @@ struct PressedRunEnd {
 impl PressedRunEnd {
     /// Whether the run's end is in front of the reader.
     fn in_view(self) -> bool {
-        self.stayed && self.plot_hidden.is_none()
+        self.stayed && self.shown
     }
 }
 
-/// Answer the end of the run a press of Run asked for. One that completed on
-/// the drawing shows its plot in the pane beside it and leaves the drawing
-/// the active page; one that completed on any other page opens in Results if
-/// the reader is still there; a reader who moved on is told in the window's
-/// corner. One that failed brings its own account up in the Console and
-/// opens no plot.
+/// Where the reader lands when the run they pressed Run for ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunLanding {
+    /// Nothing moves; the window's corner offers what the run left.
+    Stay,
+    /// The run's plot opens on the dock's Plot tab under the page.
+    DockPlot,
+    /// The run opens in Results, the page Run was pressed on.
+    Results,
+    /// The dock opens on Runs with this failed task selected.
+    FailedTask(rspice_app_workbench::workbench::state::workbench_session::RunTask),
+    /// The run failed before any task did: the Console opens on the line
+    /// that says why.
+    RunLog,
+}
+
+/// The one rule for where the reader lands when the run they pressed Run
+/// for ends: never off the page they are on. A run with a failed task opens
+/// the dock on Runs with its first failed task selected, whose message says
+/// what to change, and one that failed before any task did opens the
+/// Console on the line that says why; both wherever the reader is. A run
+/// that completed shows itself where Run was pressed while the reader is
+/// still there: its plot in the dock under a page that plots there, the run
+/// itself in Results. On any other page, and after a stop, nothing moves:
+/// the window's corner offers what the run left.
+fn run_landing(
+    state: &AppState,
+    run: &rspice_app_state::state::SimulationRun,
+    stayed: bool,
+) -> RunLanding {
+    use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
+
+    if let Some(task) =
+        rspice_app_workbench::workbench::docks::console::runs::first_failed_task(&state.model, run)
+    {
+        return RunLanding::FailedTask(task);
+    }
+    let workbench = &state.workbench;
+    match run.lifecycle {
+        Lifecycle::Failed => RunLanding::RunLog,
+        Lifecycle::Completed if stayed && !run.analyses.is_empty() => {
+            if workbench.plots_in_dock() {
+                RunLanding::DockPlot
+            } else if workbench.workspace
+                == rspice_app_state::workbench::workspace::Workspace::Results
+            {
+                RunLanding::Results
+            } else {
+                RunLanding::Stay
+            }
+        }
+        _ => RunLanding::Stay,
+    }
+}
+
+/// Answer the end of the run a press of Run asked for, as [`run_landing`]
+/// says.
 fn follow_pressed_run(
     app: &mut RSpiceApp,
     ended: &[rspice_app_state::product::RunId],
@@ -471,18 +524,28 @@ fn follow_pressed_run(
         }
         return PressedRunEnd::default();
     };
-    let (sequence, lifecycle, has_results) = (run.id, run.lifecycle, !run.analyses.is_empty());
-    app.state.workbench.run_press_route = None;
+    let sequence = run.id;
     let stayed = app.state.workbench.current_route() == route;
+    let landing = run_landing(&app.state, run, stayed);
+    app.state.workbench.run_press_route = None;
     let mut plot_hidden = None;
-    match lifecycle {
-        Lifecycle::Completed if has_results && stayed && app.state.workbench.plots_in_dock() => {
-            if !app.plot_finished_run(sequence) {
+    let shown = match landing {
+        RunLanding::DockPlot => {
+            let shown = app.plot_finished_run(sequence);
+            if !shown {
                 plot_hidden = Some(sequence);
             }
+            shown
         }
-        Lifecycle::Completed if has_results && stayed => app.open_finished_run(sequence),
-        Lifecycle::Failed => {
+        RunLanding::Results => {
+            app.open_finished_run(sequence);
+            true
+        }
+        RunLanding::FailedTask(task) => {
+            app.state.workbench.show_failed_task(task);
+            true
+        }
+        RunLanding::RunLog => {
             if let Some(log_id) = run_end_line(&app.state, sequence) {
                 ResultsFeature::perform_notification_action(
                     &mut features::cx(app),
@@ -490,11 +553,13 @@ fn follow_pressed_run(
                 );
                 app.after_contribution();
             }
+            true
         }
-        _ => {}
-    }
+        RunLanding::Stay => false,
+    };
     PressedRunEnd {
         stayed,
+        shown,
         plot_hidden,
     }
 }
@@ -1238,6 +1303,149 @@ fn apply_browser_full_screen(app: &mut RSpiceApp, enabled: bool) {
 mod tests {
     use super::*;
     use rspice_app_state::workbench::workspace::Workspace;
+
+    /// Where the end of a run pressed on `workspace` lands, the reader still
+    /// there or not, for a run that ended `lifecycle` holding one result per
+    /// entry of `results`, each solved or not.
+    fn landing(
+        workspace: Workspace,
+        stayed: bool,
+        lifecycle: rspice_app_state::state::SimulationRunLifecycle,
+        results: &[bool],
+    ) -> RunLanding {
+        use rspice_app_state::state::{AnalysisResult, AnalysisType};
+
+        let mut state = AppState::default();
+        state.workbench.activate(workspace);
+        let run = state.model.simulation.start_run();
+        for (index, solved) in results.iter().enumerate() {
+            let id = index as u64 + 1;
+            run.add_analysis(if *solved {
+                AnalysisResult::new(id, AnalysisType::Transient, "TRAN")
+            } else {
+                AnalysisResult::failed(
+                    id,
+                    AnalysisType::Transient,
+                    "TRAN",
+                    "Timestep too small at 1.2 ns: raise Max step",
+                )
+            });
+        }
+        run.lifecycle = lifecycle;
+        let run = state.model.simulation.retained.runs[0].clone();
+        run_landing(&state, &run, stayed)
+    }
+
+    /// The one rule for where a run's end lands: never off the reader's
+    /// page. A failure opens the dock on what failed, wherever the reader
+    /// is; a completed run shows itself where Run was pressed while the
+    /// reader is still there, in the dock's plot or in Results; anywhere
+    /// else, and after a stop, nothing moves.
+    #[test]
+    fn where_the_end_of_a_run_lands_is_one_rule() {
+        use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
+        use rspice_app_workbench::workbench::state::workbench_session::RunTask;
+
+        let run = rspice_app_state::state::SimulationState::default()
+            .start_run()
+            .run_id;
+        let failed_second = RunLanding::FailedTask(RunTask { run, task: 1 });
+        let cases = [
+            (
+                Workspace::Netlist,
+                true,
+                Lifecycle::Completed,
+                &[true][..],
+                RunLanding::DockPlot,
+            ),
+            (
+                Workspace::Design,
+                true,
+                Lifecycle::Completed,
+                &[true],
+                RunLanding::DockPlot,
+            ),
+            (
+                Workspace::Results,
+                true,
+                Lifecycle::Completed,
+                &[true],
+                RunLanding::Results,
+            ),
+            (
+                Workspace::Project,
+                true,
+                Lifecycle::Completed,
+                &[true],
+                RunLanding::Stay,
+            ),
+            (
+                Workspace::Netlist,
+                false,
+                Lifecycle::Completed,
+                &[true],
+                RunLanding::Stay,
+            ),
+            (
+                Workspace::Netlist,
+                true,
+                Lifecycle::Completed,
+                &[],
+                RunLanding::Stay,
+            ),
+            (
+                Workspace::Netlist,
+                true,
+                Lifecycle::Completed,
+                &[true, false],
+                failed_second,
+            ),
+            (
+                Workspace::Project,
+                false,
+                Lifecycle::Failed,
+                &[true, false],
+                failed_second,
+            ),
+            (
+                Workspace::Netlist,
+                true,
+                Lifecycle::Failed,
+                &[],
+                RunLanding::RunLog,
+            ),
+            (
+                Workspace::Project,
+                false,
+                Lifecycle::Failed,
+                &[],
+                RunLanding::RunLog,
+            ),
+            (
+                Workspace::Netlist,
+                true,
+                Lifecycle::Aborted,
+                &[true, false],
+                RunLanding::Stay,
+            ),
+        ];
+        for (workspace, stayed, lifecycle, results, expected) in cases {
+            let landed = landing(workspace, stayed, lifecycle, results);
+            let landed = match (landed, expected) {
+                // Each case's run is a run of its own, with its own identity.
+                (RunLanding::FailedTask(task), RunLanding::FailedTask(_)) => {
+                    RunLanding::FailedTask(RunTask { run, ..task })
+                }
+                _ => landed,
+            };
+            assert_eq!(
+                landed,
+                expected,
+                "a run that ended {lifecycle:?} with {results:?}, pressed on {workspace:?},                  the reader {}",
+                if stayed { "still there" } else { "gone" }
+            );
+        }
+    }
 
     /// A reported failure is toasted with an offer to show its Console line,
     /// and the mirror then meets that same line: one failure, one record.

@@ -319,6 +319,16 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
     }
 }
 
+/// The first failed task of `run`, as its row names it.
+#[must_use]
+pub fn first_failed_task(model: &Model, run: &SimulationRun) -> Option<RunTask> {
+    let mut rows = Vec::new();
+    run_rows(model, run, &mut rows);
+    rows.into_iter()
+        .find(|row| row.state == TaskState::Failed)
+        .map(|row| row.task)
+}
+
 /// Every task of every retained run, newest run first and each run's tasks
 /// in the order it prepared them.
 #[must_use]

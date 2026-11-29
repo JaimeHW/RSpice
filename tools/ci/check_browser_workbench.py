@@ -480,10 +480,10 @@ def run_with_saved_provider(browser, decision):
     # wants it does; a step bound leaves its stop time as it is.
     edit_transient(browser, ("Max step", "1u"))
     browser.click("Run the test at 27 °C (Ctrl+Enter)", "button")
-    # Run leaves the reader on the schematic and opens Results when the run
-    # completes there; how fast this deck finishes decides which of the two
-    # the next frame shows. The Simulation workspace states the plan's newest
-    # run either way, so read the outcome there rather than race the hop.
+    # A run never takes the reader off their page: it ends on the Simulation
+    # workspace it was pressed on, with its plot in the dock under it, and
+    # the workspace states the plan's newest run, so the outcome is read
+    # there.
     choose_command(browser, "Open Simulate workspace")
     wait_for(lambda: any(c["label"].startswith("Run 1 complete")
                         for c in controls(browser.snapshot())), "the saved-provider simulation", 120)
@@ -1179,8 +1179,8 @@ def quota_stop_cuts_a_page_run(browser):
         browser.click("Run the test at 27 °C (Ctrl+Enter)", "button")
         wait_for(lambda: reports(controls(browser.snapshot()), "results storage full"),
                  "the run stopped by the full storage", 300)
-        # The finished run opens on Results, whose console starts collapsed; the stop's finding
-        # is on its Problems tab.
+        # The run ends where it was pressed, the dock collapsed; the stop's finding is on its
+        # Problems tab.
         browser.click("Expand console", "button")
         problems = wait_for(lambda: [c for c in controls(browser.snapshot())
                                      if c["role"] == "tab" and c["label"].startswith("Problems")],

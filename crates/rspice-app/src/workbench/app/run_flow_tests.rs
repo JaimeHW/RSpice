@@ -784,6 +784,71 @@ fn a_refused_run_shows_its_problem_and_changes_no_page() {
     assert_eq!(user.app.state.workbench.run_press_route, None);
 }
 
+/// A run pressed on a page with no plot under it leaves the reader there:
+/// nothing hops to Results, and the window's corner offers the run.
+#[test]
+fn a_run_pressed_on_a_page_without_a_plot_leaves_the_reader_there() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Project);
+    user.settle();
+    run_to_its_end(&mut user);
+
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Project);
+    assert!(
+        user.named
+            .iter()
+            .any(|(name, _)| name.starts_with("Open in Results")),
+        "the corner offers the run's results"
+    );
+}
+
+/// A run with a failed task opens the dock on Runs with that task
+/// selected, whose message says what to change; the reader stays on their
+/// page.
+#[test]
+fn a_run_with_a_failed_task_opens_the_runs_tab_on_it() {
+    use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
+    use rspice_app_state::state::{AnalysisResult, AnalysisType};
+    use rspice_app_workbench::workbench::state::workbench_session::RunTask;
+
+    let mut user = example_project();
+    let workspace = user.app.state.workbench.workspace;
+    user.app.state.workbench.run_press_route = Some(user.app.state.workbench.current_route());
+    let run = user.app.state.model.simulation.start_run();
+    run.lifecycle = Lifecycle::Running;
+    let run_id = run.run_id;
+    user.frame(Vec::new());
+    let run = &mut user.app.state.model.simulation.retained.runs[0];
+    run.add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "TRAN"));
+    run.add_analysis(AnalysisResult::failed(
+        2,
+        AnalysisType::Ac,
+        "AC",
+        "AC failed: node out has no DC path to ground; add a resistor to ground",
+    ));
+    run.success = false;
+    run.finish_lifecycle(Lifecycle::Failed)
+        .expect("a running run can fail");
+    user.settle();
+
+    assert_eq!(user.app.state.workbench.workspace, workspace);
+    assert!(user.app.state.workbench.dock_shows(ConsolePage::Runs));
+    assert_eq!(
+        user.app.state.workbench.runs_view.selected,
+        Some(RunTask {
+            run: run_id,
+            task: 1
+        }),
+        "the failed task is the one selected"
+    );
+    assert!(
+        user.named.iter().any(|(name, _)| {
+            name.contains("State: Error: Failed") && name.contains("add a resistor to ground")
+        }),
+        "its row says what to change"
+    );
+}
+
 /// A failed run brings its own account up in the Console and leaves the
 /// reader on their page, with nothing offered to open.
 #[test]
