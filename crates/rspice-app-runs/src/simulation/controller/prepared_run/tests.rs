@@ -597,7 +597,6 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
             .expect("the plan takes an AC analysis");
         (plan.id(), ac)
     };
-    state.model.sim_setup.refresh_legacy_analysis_projections();
     state
         .model
         .workspace

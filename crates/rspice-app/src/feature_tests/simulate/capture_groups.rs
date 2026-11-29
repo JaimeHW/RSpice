@@ -342,10 +342,6 @@ fn the_registry_size_and_the_ledger_row_price_one_output_once() {
         .insert(AnalysisKind::Ac)
         .expect("the plan takes an AC analysis")
         .0;
-    app.state
-        .model
-        .sim_setup
-        .refresh_legacy_analysis_projections();
     if let Some(plan) = app.state.model.sim_setup.analysis_plan.as_mut() {
         let _ = plan.set_run_at(nominal_only, AnalysisRunAt::NominalPoint);
     }
