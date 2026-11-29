@@ -483,7 +483,8 @@ fn a_run_control_press_is_answered_and_the_next_frame_draws_what_it_left() {
 }
 
 /// Run pressed while it cannot run says why in the status bar, by pointer
-/// or touch alike, and starts and stops nothing: here, while a run goes.
+/// or touch alike, and starts and stops nothing: here, while a run goes,
+/// it says runs do not queue and what to do instead.
 #[test]
 fn an_unavailable_run_pressed_says_why_in_the_status_bar() {
     let mut app = RSpiceApp::test_instance();
@@ -502,7 +503,7 @@ fn an_unavailable_run_pressed_says_why_in_the_status_bar() {
     desk.press("Run the test at ");
     assert_eq!(
         desk.app.state.prompt_text(),
-        Some("A run is already in progress.")
+        Some("Runs do not queue yet: stop this run to start another.")
     );
     assert!(!desk.app.state.model.simulation.cancellation_is_pending());
     assert!(desk.app.state.runs.preflight.checking.is_none());

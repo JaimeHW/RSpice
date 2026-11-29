@@ -855,7 +855,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                                 instance.id()
                             )
                         ),
-                        required: "Give every field a value the analysis accepts".to_owned(),
+                        required: field_change(&error),
                         remediation: PreflightRemediation::SimulationPlan {
                             analysis: Some(instance.id()),
                         },
@@ -1221,6 +1221,21 @@ pub fn preparation_remediation(
         PreparationStage::DesignChecks | PreparationStage::SourceChecks => {
             PreflightRemediation::DesignChecks
         }
+    }
+}
+
+/// What an analysis field finding asks the reader to change: the field the
+/// error names, as "stop time" of "stop time: unsupported SPICE suffix", or
+/// every field where the error names none.
+fn field_change(error: &str) -> String {
+    match error.split_once(": ") {
+        Some((field, _))
+            if field.split_whitespace().count() <= 3
+                && field.chars().next().is_some_and(char::is_lowercase) =>
+        {
+            format!("Give the {field} a value it accepts")
+        }
+        _ => "Give every field a value the analysis accepts".to_owned(),
     }
 }
 

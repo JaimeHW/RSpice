@@ -16,7 +16,10 @@ use super::state::{WidthClass, WorkbenchSession};
 /// lets the scrolling lane run under it. The layout holds it, as it holds the
 /// chip's height, because the toolbar reserves the room before the chip's
 /// owner draws in it.
-pub const RUN_CONFIG_CHIP_MAX_WIDTH: f32 = 224.0;
+///
+/// It is wide enough for what the chip says while a check or a run stands:
+/// a finding's row and what is wrong with it, a run's task and its point.
+pub const RUN_CONFIG_CHIP_MAX_WIDTH: f32 = 360.0;
 
 /// The context docks a surface keeps beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

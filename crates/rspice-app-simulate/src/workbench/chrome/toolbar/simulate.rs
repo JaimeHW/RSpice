@@ -147,17 +147,20 @@ pub(in crate::workbench) fn run_controls(
                     node.set_keyboard_shortcut(shortcut.as_str());
                 });
             }
-            let base_fill = if enabled {
+            // Run stays lit while a run goes, as the one control that starts
+            // runs; a press then says it cannot queue another.
+            let lit = enabled || execution_active;
+            let base_fill = if lit {
                 t.color.accent
             } else {
                 t.color.bg_inset
             };
-            let fill = if enabled && response.hovered() {
+            let fill = if lit && response.hovered() {
                 brighten_srgb(base_fill, 1.06)
             } else {
                 base_fill
             };
-            let ink = if enabled {
+            let ink = if lit {
                 t.color.accent_ink
             } else {
                 t.color.text_faint

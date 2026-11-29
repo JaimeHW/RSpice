@@ -952,8 +952,8 @@ pub fn explicit_label_width(ui: &egui::Ui, label: &str, selected: bool) -> f32 {
     labeled_icon_button_width(ui, label, selected).min(LABELLED_TOOL_MAX_WIDTH)
 }
 
-/// The widest a labelled toolbar tool grows, as wide as the plan chip may.
-const LABELLED_TOOL_MAX_WIDTH: f32 = RUN_CONFIG_CHIP_MAX_WIDTH;
+/// The widest a labelled toolbar tool grows.
+const LABELLED_TOOL_MAX_WIDTH: f32 = 224.0;
 
 #[cfg(test)]
 mod tests {

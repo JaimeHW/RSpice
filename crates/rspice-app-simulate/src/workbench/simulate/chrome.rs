@@ -181,6 +181,9 @@ fn error_lead(message: &str) -> &str {
         .unwrap_or(message)
 }
 
+/// Why Run, pressed while a run goes, starts nothing.
+const RUNS_DO_NOT_QUEUE: &str = "Runs do not queue yet: stop this run to start another";
+
 /// Why Run cannot run, written as a clause, as the status bar's sentence.
 fn sentence(clause: &str) -> String {
     let clause = clause.trim().trim_end_matches('.');
@@ -318,6 +321,14 @@ fn unavailable_reason(
 ) -> String {
     let reason = if execution_active {
         match cx.foreign_availability(command) {
+            // Run does not queue: a second run waits for none, so the first
+            // has to stop.
+            CommandAvailability::Disabled(_)
+                if command == SimulateCommand::Run.key()
+                    && cx.model.simulation.execution.has_active_execution() =>
+            {
+                Some(RUNS_DO_NOT_QUEUE.to_owned())
+            }
             CommandAvailability::Disabled(reason) => Some(reason.to_owned()),
             CommandAvailability::Available | CommandAvailability::Hidden => None,
         }

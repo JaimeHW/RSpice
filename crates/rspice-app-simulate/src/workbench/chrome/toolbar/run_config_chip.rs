@@ -220,6 +220,34 @@ fn counted(count: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// `text` shortened to `room` at the end of a word, with an ellipsis, so
+/// the chip never cuts a word in two; a first word wider than the room is
+/// shortened as any text is.
+fn elide_words(ui: &egui::Ui, text: &str, font: &egui::FontId, room: f32) -> String {
+    let width = |words: &str| {
+        ui.painter()
+            .layout_no_wrap(words.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    if width(text) <= room {
+        return text.to_owned();
+    }
+    let mut end = text.len();
+    while let Some(space) = text[..end].rfind(' ') {
+        end = space;
+        let head = text[..end].trim_end_matches([' ', '\u{00b7}', ':', ',', ';']);
+        if head.is_empty() {
+            break;
+        }
+        let shortened = format!("{head}\u{2026}");
+        if width(&shortened) <= room {
+            return shortened;
+        }
+    }
+    elide_text(ui, text, font, room)
+}
+
 /// A sentence as a chip line says it: without its closing full stop.
 fn sentence_words(sentence: &str) -> String {
     let sentence = sentence.trim();
@@ -240,7 +268,7 @@ fn pvt_summary(model: &Model) -> String {
             .enabled_dimension_of(RunSetDimensionKind::Temperature)
             .is_none();
     if !at_reference {
-        return format!("{points} PVT");
+        return counted(points, "point", "points");
     }
     reference_pvt_label(model)
 }
@@ -400,7 +428,7 @@ pub(in crate::workbench) fn run_config_selector(
     ui.painter().text(
         egui::Pos2::new(rect.left() + 31.0, rect.center().y - 6.5),
         egui::Align2::LEFT_CENTER,
-        elide_text(ui, &copy.title, &title_font, room),
+        elide_words(ui, &copy.title, &title_font, room),
         title_font,
         if enabled {
             t.color.text
@@ -424,10 +452,10 @@ pub(in crate::workbench) fn run_config_selector(
                     .x;
                 format!(
                     "{}{tail}",
-                    elide_text(ui, head, &summary_font, room - tail_width)
+                    elide_words(ui, head, &summary_font, room - tail_width)
                 )
             }
-            None => elide_text(ui, &copy.summary, &summary_font, room),
+            None => elide_words(ui, &copy.summary, &summary_font, room),
         },
         summary_font,
         t.color.text_faint,

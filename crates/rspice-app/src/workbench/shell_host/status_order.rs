@@ -456,7 +456,8 @@ struct RunOutcome {
     /// The run's sequence number.
     run: u64,
     /// `Run 1 complete · 2 warnings · 1.76 s`, or `Run 2 complete ·
-    /// 3 analyses · 0.52 s` for a plan of several analyses.
+    /// 3 tasks · 0.52 s` for a run of several tasks, as the run chip counts
+    /// them.
     text: String,
     mark: StatusMark,
 }
@@ -552,11 +553,11 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
         Lifecycle::Aborted => (Cow::Borrowed("stopped"), None, StatusMark::None),
         _ => return None,
     };
-    // A plan of several analyses says how many the run held; one analysis
-    // goes without saying.
-    let analyses = (run.analyses.len() > 1).then(|| format!("{} analyses", run.analyses.len()));
+    // A run of several tasks says how many it held, by the name the run chip
+    // gives them; one task goes without saying.
+    let tasks = (run.analyses.len() > 1).then(|| format!("{} tasks", run.analyses.len()));
     let text = std::iter::once(format!("Run {} {verdict}", run.id))
-        .chain(analyses)
+        .chain(tasks)
         .chain(raised)
         .chain(std::iter::once(rspice_app_state::quantity::format_elapsed(
             run.elapsed_time,
@@ -903,7 +904,7 @@ mod tests {
     }
 
     /// Results states the run once, in the run segment at the bar's right,
-    /// which counts a plan's analyses when the run held several.
+    /// which counts the run's tasks when it held several.
     #[test]
     fn results_state_the_run_once() {
         use rspice_app_state::state::{
@@ -944,7 +945,7 @@ mod tests {
         let elapsed = rspice_app_state::quantity::format_elapsed(elapsed);
         assert_eq!(
             said,
-            [format!("Run 1 complete \u{b7} 2 analyses \u{b7} {elapsed}")]
+            [format!("Run 1 complete \u{b7} 2 tasks \u{b7} {elapsed}")]
         );
     }
 
