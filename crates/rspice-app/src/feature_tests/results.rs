@@ -35,6 +35,7 @@ mod saved_documents;
 mod sheet_print;
 mod shown_analysis;
 mod sweep_sheet;
+mod trace_list;
 mod two_windows;
 mod viewer_capabilities;
 mod waveform_export;
