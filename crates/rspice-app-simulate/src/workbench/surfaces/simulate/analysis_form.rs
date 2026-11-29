@@ -17,6 +17,7 @@ mod fourier;
 mod harmonic_balance;
 mod monte_carlo;
 pub(super) use monte_carlo::checkpoint_sources;
+pub(super) use transient::AccuracyFacts;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;
 pub(super) use transient::noise_block as transient_noise;
 pub(super) use transient::window_fields as transient_window;
@@ -79,6 +80,13 @@ use rspice_ui_kit::panels::{
 
 const ENVELOPE_INLINE_CONTROL_GAP: f32 = 6.0;
 
+/// What a form reads from its test beyond its own draft.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TestFacts {
+    /// The transient form's Accuracy row.
+    pub(super) accuracy: AccuracyFacts,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct OpContextAvailability {
     pub previous_state: bool,
@@ -106,12 +114,15 @@ pub(super) fn form(
     tf_inference: Option<&Result<TfRunConfig, String>>,
     op_context: OpContextAvailability,
     study_bases: &[(crate::product::AnalysisInstanceId, String)],
+    facts: &TestFacts,
 ) {
     // Each row keeps its own form gap above it.
     ui.spacing_mut().item_spacing.y = 0.0;
     match draft {
         AnalysisDraft::OperatingPoint(setup) => operating_point::fields(ui, setup, op_context),
-        AnalysisDraft::Transient(setup) => transient::fields(ui, setup, policy, locale),
+        AnalysisDraft::Transient(setup) => {
+            transient::fields(ui, setup, &facts.accuracy, policy, locale)
+        }
         AnalysisDraft::Ac(setup) => ac::fields(ui, setup, policy, locale),
         AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, names),
         AnalysisDraft::Noise(setup) => noise::fields(ui, setup, names, policy, locale),

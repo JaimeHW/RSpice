@@ -42,6 +42,47 @@ use crate::simulation::plan::AnalysisKind;
 use rspice_simulation_contract::hb_draft::HbConfig;
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_accuracy_row_names_its_preset_and_reads_custom_over_a_bound_set_by_hand() {
+    use rspice_simulation_contract::accuracy::TransientAccuracy;
+    let shown = |accuracy, max_step: &str, stated: Vec<&'static str>| {
+        let mut draft = AnalysisDraft::Transient(crate::workbench::app_state::TranSetup {
+            accuracy,
+            max_step: max_step.to_owned(),
+            ..Default::default()
+        });
+        let facts = TestFacts {
+            accuracy: AccuracyFacts {
+                stated,
+                options_preset: "Balanced".to_owned(),
+            },
+        };
+        render_analysis_form_knowing(
+            &mut draft,
+            FormNames::default(),
+            &[],
+            None,
+            VIEWPORT_HEIGHT,
+            &facts,
+        )
+        .1
+    };
+    let conservative = Some(TransientAccuracy::Conservative);
+    for (accuracy, max_step, stated, expected) in [
+        (None, "auto", vec![], "Options page"),
+        (conservative, "auto", vec![], "Conservative"),
+        (conservative, "1u", vec![], "Custom"),
+        (conservative, "auto", vec!["Truncation bound"], "Custom"),
+    ] {
+        let painted = shown(accuracy, max_step, stated.clone());
+        assert!(
+            painted.iter().any(|text| text == expected),
+            "{accuracy:?} {max_step} {stated:?}: {painted:?}"
+        );
+    }
+}
+
+#[test]
 fn operating_point_startup_choices_match_the_execution_contract() {
     for initial_guess in 0..OP_INITIAL_GUESS_CHOICES.len() {
         let disabled = op_node_initialization_disabled(initial_guess);
@@ -114,6 +155,26 @@ fn render_analysis_form_into(
     tf_inference: Option<&Result<TfRunConfig, String>>,
     viewport_height: f32,
 ) -> (f32, Vec<String>) {
+    render_analysis_form_knowing(
+        draft,
+        noise_domain,
+        placed_rf_ports,
+        tf_inference,
+        viewport_height,
+        &TestFacts::default(),
+    )
+}
+
+/// The same render, with what the form reads from its test.
+#[cfg(not(target_arch = "wasm32"))]
+fn render_analysis_form_knowing(
+    draft: &mut AnalysisDraft,
+    noise_domain: FormNames<'_>,
+    placed_rf_ports: &[crate::simulation::placed_sources::PlacedRfPort],
+    tf_inference: Option<&Result<TfRunConfig, String>>,
+    viewport_height: f32,
+    facts: &TestFacts,
+) -> (f32, Vec<String>) {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     let mut height = 0.0;
@@ -141,6 +202,7 @@ fn render_analysis_form_into(
                         tf_inference,
                         OpContextAvailability::default(),
                         &[],
+                        facts,
                     );
                     height = ui.cursor().top() - top;
                 });
@@ -628,6 +690,7 @@ fn xf_form_frames(
                             Some(inference),
                             OpContextAvailability::default(),
                             &[],
+                            &TestFacts::default(),
                         );
                     });
             },

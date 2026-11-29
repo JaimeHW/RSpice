@@ -767,10 +767,11 @@ struct FormContext {
     placed_rf_ports: Vec<crate::simulation::placed_sources::PlacedRfPort>,
     tf_inference: Option<TfInferenceCatalog>,
     study_bases: Vec<(AnalysisInstanceId, String)>,
+    facts: analysis_form::TestFacts,
 }
 
 impl FormContext {
-    fn of(ui: &Ui, model: &Model, draft: &AnalysisDraft) -> Self {
+    fn of(ui: &Ui, model: &Model, draft: &AnalysisDraft, selected: AnalysisInstanceId) -> Self {
         let project_revision = model.workspace.content.project.revision();
         let previous_state = model
             .simulation
@@ -850,6 +851,7 @@ impl FormContext {
             placed_rf_ports,
             tf_inference,
             study_bases,
+            facts: test_facts(model, draft, selected),
         }
     }
 
@@ -876,6 +878,7 @@ impl FormContext {
             self.tf_inference.as_ref().map(|catalog| &catalog.inference),
             self.op_context,
             &self.study_bases,
+            &self.facts,
         );
     }
 }
@@ -895,7 +898,7 @@ fn analysis_form_body(
     open_option_sections: &mut std::collections::BTreeSet<&'static str>,
     checkpoint_action: &mut Option<checkpoint_exchange::Action>,
 ) -> f32 {
-    let context = FormContext::of(ui, model, draft);
+    let context = FormContext::of(ui, model, draft, selected);
     let top = ui.cursor().top();
     // Each kind's form gets its own widget identities. A field's identity is
     // otherwise where it sits in the form, so the Nth control of one kind's
@@ -1008,7 +1011,7 @@ pub(crate) fn inline_form(
     name_field::begin_form(ui, None, picked);
     let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
         .then(|| envelope_source_catalog(ui, cx.model));
-    let context = FormContext::of(ui, cx.model, &draft);
+    let context = FormContext::of(ui, cx.model, &draft, id);
     let mut all_options = false;
     ui.scope_builder(
         egui::UiBuilder::new().id(egui::Id::new(("setup-analysis-form", kind))),
@@ -1073,6 +1076,40 @@ fn all_options_label(kind: AnalysisKind) -> String {
         format!("{first} {rest}")
     };
     format!("All {words} options\u{2026}")
+}
+
+/// What `draft`'s form reads from its test: for a transient, which of the
+/// accuracy preset's tolerance bounds the analysis states itself and the
+/// Options page's preset.
+fn test_facts(
+    model: &Model,
+    draft: &AnalysisDraft,
+    selected: AnalysisInstanceId,
+) -> analysis_form::TestFacts {
+    let mut facts = analysis_form::TestFacts::default();
+    if matches!(draft, AnalysisDraft::Transient(_)) {
+        let record = model
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .and_then(|plan| plan.instance(selected))
+            .and_then(|instance| instance.numeric_override());
+        facts.accuracy = analysis_form::AccuracyFacts {
+            stated: [
+                NumericOverrideOption::LteReltol,
+                NumericOverrideOption::Trtol,
+            ]
+            .into_iter()
+            .filter(|option| record.is_some_and(|record| record.value(*option).is_some()))
+            .map(|option| {
+                let label = option.label();
+                label.split(" \u{b7} ").next().unwrap_or(label)
+            })
+            .collect(),
+            options_preset: model.sim_setup.options.preset_label(),
+        };
+    }
+    facts
 }
 
 /// Who a pick on the schematic for one of `analysis`'s fields answers.

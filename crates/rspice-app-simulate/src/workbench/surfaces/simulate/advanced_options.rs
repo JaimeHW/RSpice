@@ -47,6 +47,8 @@ pub(super) const PLAN_ORIGIN: &str = "plan policy";
 pub(super) const OVERRIDE_ORIGIN: &str = "analysis override";
 pub(super) const STUDY_DEFAULT_ORIGIN: &str = "study default · inherited stages";
 pub(crate) const ENGINE_ORIGIN: &str = "engine default";
+/// A transient's tolerance bound its accuracy preset states.
+const ACCURACY_ORIGIN: &str = "accuracy preset";
 
 /// One option, as this analysis resolves it.
 pub(super) struct AdvancedOptionRow {
@@ -225,6 +227,20 @@ fn row(
     // switch has no empty position to clear through, so the setting it returns
     // to is the setting it has to be able to show.
     let plan_states_nothing = preset == ENGINE_ORIGIN;
+    // A transient's accuracy preset states its two tolerance bounds where
+    // the analysis states neither, so the run uses the preset's value.
+    if record.and_then(|record| record.value(option)).is_none()
+        && let Some(effective) = accuracy_preset_value(option, draft, options)
+    {
+        return AdvancedOptionRow {
+            option,
+            effective,
+            preset,
+            origin: ACCURACY_ORIGIN,
+            authored: None,
+            held_by: None,
+        };
+    }
     let preset = if plan_states_nothing {
         engine_rest_value(option).map_or(preset, str::to_owned)
     } else {
@@ -264,6 +280,31 @@ fn row(
             held_by: None,
         },
     }
+}
+
+/// The value a transient's accuracy preset gives `option`, where the preset
+/// states it: the truncation relative bound always, the truncation bound
+/// except under Xyce compatibility, which has no ratio to set.
+fn accuracy_preset_value(
+    option: NumericOverrideOption,
+    draft: &AnalysisDraft,
+    options: &SimulationOptions,
+) -> Option<String> {
+    let AnalysisDraft::Transient(setup) = draft else {
+        return None;
+    };
+    let accuracy = setup.accuracy?;
+    let value = match option {
+        NumericOverrideOption::LteReltol => accuracy.relative_tolerance(),
+        NumericOverrideOption::Trtol
+            if options.compatibility
+                != crate::simulation::dialog::SimulationCompatibility::Xyce =>
+        {
+            accuracy.lte_ratio()
+        }
+        _ => return None,
+    };
+    Some(crate::simulation::dialog::format_si_value(value))
 }
 
 /// What the engine resolves one option to when neither the plan nor the
@@ -354,7 +395,18 @@ pub(super) fn refused_effective(
         NumericOverrideOption::MaximumTimestep => match draft {
             AnalysisDraft::Transient(setup) => {
                 let ceiling = setup.max_step.trim();
-                if ceiling.is_empty() || ceiling.eq_ignore_ascii_case("auto") {
+                let auto = ceiling.is_empty() || ceiling.eq_ignore_ascii_case("auto");
+                let preset_ceiling = setup.accuracy.zip(
+                    crate::simulation::dialog::parse_si_value(&setup.stop).ok(),
+                );
+                if let (true, Some((accuracy, stop))) = (auto, preset_ceiling) {
+                    // `auto` under an accuracy preset is the preset's ceiling.
+                    super::page_solver::resolved_step_ceiling(
+                        &crate::simulation::dialog::format_si_value(accuracy.step_ceiling(stop)),
+                        options.max_timestep,
+                    )
+                    .0
+                } else if auto {
                     // Not the plan's ceiling. `auto` leaves the deck's `.tran`
                     // max-step carrying the analysis's own output step time,
                     // and the engine mins that with the plan's ceiling when

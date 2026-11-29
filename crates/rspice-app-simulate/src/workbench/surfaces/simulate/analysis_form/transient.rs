@@ -11,18 +11,38 @@ use egui::Ui;
 use crate::quantity::QuantityInputKind;
 use crate::workbench::app_state::TranSetup;
 
+use rspice_simulation_contract::accuracy::TransientAccuracy;
+
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, input_row, quantity_input_row, switch_row,
+    QuantityPresentationPolicy, UiNumberLocale, choice_width, field_cell, input_row,
+    quantity_input_row, switch_row,
 };
+use crate::ui::widgets::select;
+
+/// What the Accuracy row reads beyond the draft.
+#[derive(Debug, Clone, Default)]
+pub(in crate::workbench::surfaces::simulate) struct AccuracyFacts {
+    /// The preset's tolerance bounds this analysis states itself, by the
+    /// labels their fields carry.
+    pub(in crate::workbench::surfaces::simulate) stated: Vec<&'static str>,
+    /// The Options page's preset, where the tolerances come from without one
+    /// here.
+    pub(in crate::workbench::surfaces::simulate) options_preset: String,
+}
+
+/// The Accuracy row's choice for no preset: the Options page's tolerances.
+const OPTIONS_PAGE: &str = "Options page";
 
 /// Render the transient fields.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut TranSetup,
+    accuracy: &AccuracyFacts,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
     window_fields(ui, setup, policy, locale);
+    accuracy_row(ui, setup, accuracy);
     switch_row(ui, "Use initial conditions", &mut setup.uic);
     let held = setup
         .checkpoint
@@ -94,6 +114,76 @@ pub(in crate::workbench::surfaces::simulate) fn window_fields(
     } else {
         input_row(ui, "Max step", &mut setup.max_step);
     }
+}
+
+/// The Accuracy row: the Options page's tolerances, or a preset that states
+/// the truncation relative bound, the truncation bound and the step ceiling
+/// together. A bound set here by hand keeps its value under the preset, and
+/// the row then reads Custom. Its hover gives what each choice sets.
+fn accuracy_row(ui: &mut Ui, setup: &mut TranSetup, facts: &AccuracyFacts) {
+    let mut stated = facts.stated.clone();
+    let max_step = setup.max_step.trim();
+    if !max_step.is_empty() && !max_step.eq_ignore_ascii_case("auto") {
+        stated.push("Max step");
+    }
+    let shown = match setup.accuracy {
+        None => OPTIONS_PAGE,
+        Some(_) if !stated.is_empty() => "Custom",
+        Some(preset) => preset.display_name(),
+    };
+    let choices = std::iter::once(OPTIONS_PAGE)
+        .chain(TransientAccuracy::ALL.map(TransientAccuracy::display_name))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let hover = accuracy_hover(setup, facts, &stated);
+    let picked = field_cell(ui, "Accuracy", Some(&hover), |ui| {
+        let salt = format!("analysis-field-{}-accuracy", ui.id().value());
+        let width = choice_width(ui, &choices);
+        select(ui, &salt, "Accuracy", shown, &choices, width)
+    });
+    if let Some(index) = picked {
+        setup.accuracy = index
+            .checked_sub(1)
+            .and_then(|preset| TransientAccuracy::ALL.get(preset).copied());
+    }
+}
+
+/// What each Accuracy choice sets, with this window's step ceilings, and
+/// which bounds set here by hand a preset leaves alone.
+fn accuracy_hover(setup: &TranSetup, facts: &AccuracyFacts, stated: &[&str]) -> String {
+    let stop = rspice_simulation_contract::options::parse_si_value(&setup.stop)
+        .ok()
+        .filter(|stop| *stop > 0.0);
+    let mut lines = vec![format!(
+        "{OPTIONS_PAGE}: the Options page's tolerances ({}) and the engine's own step \
+         ceiling",
+        facts.options_preset
+    )];
+    for preset in TransientAccuracy::ALL {
+        let ceiling = stop.map_or_else(
+            || format!("a {}th of the stop time", preset.stop_divisions()),
+            |stop| {
+                rspice_results::number_format::fmt_si_significant(
+                    preset.step_ceiling(stop),
+                    "s",
+                    4,
+                )
+            },
+        );
+        lines.push(format!(
+            "{}: truncation relative bound {:e}, truncation bound {}, max step {ceiling}",
+            preset.display_name(),
+            preset.relative_tolerance(),
+            preset.lte_ratio(),
+        ));
+    }
+    if setup.accuracy.is_some() && !stated.is_empty() {
+        lines.push(format!(
+            "Set here and kept under the preset: {}. Clear to use the preset's.",
+            stated.join(", ")
+        ));
+    }
+    lines.join("\n")
 }
 
 /// What Continue from says when the state it continued from has gone.
