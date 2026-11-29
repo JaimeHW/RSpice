@@ -156,8 +156,14 @@ pub fn tick_table(
         fitted_standard_width(ui, head, laid.iter().map(|cells| &cells[column]))
     };
     let on = rows.iter().filter(|row| ticked.contains(&row.key)).count();
+    // The head's box stands where the rows' boxes do, so the head's word
+    // needs a box's room beside it too: what a box adds to a cell.
+    let measured = |cell: Cell| fitted_standard_width(ui, "", [&cell]);
+    let sample = "Point Point Point";
+    let box_room = measured(Cell::text(sample).check(false)) - measured(Cell::text(sample));
+    let point_width = fitted("Point", 0) + box_room;
     let mut columns = vec![
-        Column::words("Point", fitted("Point", 0))
+        Column::words("Point", point_width)
             .checks(CheckState::of(on, rows.len()))
             .unsortable(),
         Column::name("Corner", fitted("Corner", 1)).unsortable(),
