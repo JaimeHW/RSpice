@@ -258,6 +258,8 @@ class BrowserWorkbenchTests(unittest.TestCase):
         held = "0 B of 32 MiB in this page's memory \u00b7 another tab holds this project's results store"
         with self.assertRaisesRegex(AssertionError, "twice"):
             results_storage(rendered(kept, held))
+        first_line = {"label": "", "value": kept.split("·")[0] + "· ", "role": "textRun"}
+        self.assertEqual(results_storage([*rendered(kept), first_line]), kept)
 
     def test_a_saved_run_names_its_segments_and_samples_in_the_file_fail(self):
         window = {"segment": "ab" * 32, "column": 1, "column_rows": 3, "first": 0, "rows": 3}
