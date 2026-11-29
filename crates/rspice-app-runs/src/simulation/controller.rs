@@ -276,7 +276,7 @@ pub struct SimulationController {
     pub total_analyses: usize,
     /// When the batch's first task started: what its finished tasks are
     /// timed from.
-    task_clock: Option<std::time::Instant>,
+    task_clock: Option<crate::time_compat::Instant>,
     /// Cached netlist for multi-analysis runs (avoids regeneration)
     cached_netlist: Option<std::sync::Arc<str>>,
     /// Runtime coordinator for transient-derived viewer data (eye/FFT).
@@ -2331,7 +2331,7 @@ impl SimulationController {
         task: &crate::simulation::execution::AuthorizedTaskDispatch,
         label: &str,
     ) {
-        let clock = *self.task_clock.get_or_insert_with(std::time::Instant::now);
+        let clock = *self.task_clock.get_or_insert_with(crate::time_compat::Instant::now);
         let finished = self.current_analysis_idx.saturating_sub(1);
         let analysis = state
             .model()
