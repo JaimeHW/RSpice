@@ -56,8 +56,8 @@ impl Corners {
         let columns = [
             Column::words("Row", 120.0).unsortable(),
             Column::name("Values", 200.0).unsortable(),
-            Column::number("slow", 80.0).unsortable(),
-            Column::number("fast", 80.0).unsortable(),
+            Column::number("slow", 80.0).unsortable().menu(),
+            Column::number("fast", 80.0).unsortable().menu(),
         ];
         let mut response = TableResponse::default();
         let input = egui::RawInput {
@@ -75,7 +75,6 @@ impl Corners {
             });
             response = DataTable::new("corners", &columns, 2)
                 .state(state)
-                .head_menus()
                 .editing_head(editor)
                 .show(ui, |row| {
                     vec![

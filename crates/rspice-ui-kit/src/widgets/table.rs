@@ -202,6 +202,9 @@ pub struct Column {
     check: Option<crate::widgets::CheckState>,
     /// Muted words after the head's own, on its line.
     note: Option<String>,
+    /// The head opens a menu: a column that is a thing the reader names and
+    /// removes, as a corner table's corners are.
+    menu: bool,
 }
 
 impl Column {
@@ -215,6 +218,7 @@ impl Column {
             sortable: true,
             check: None,
             note: None,
+            menu: false,
         }
     }
 
@@ -270,6 +274,15 @@ impl Column {
     /// A head click leaves the rows' order alone.
     pub fn unsortable(mut self) -> Self {
         self.sortable = false;
+        self
+    }
+
+    /// The head answers a secondary press with its menu, and, when the
+    /// column does not sort, a press or Enter with it too: a column that is
+    /// a thing the reader names and removes, as a corner table's corners
+    /// are. The page draws the menu [`TableResponse::head_menu`] asks for.
+    pub fn menu(mut self) -> Self {
+        self.menu = true;
         self
     }
 
@@ -949,7 +962,6 @@ pub struct DataTable<'a> {
     /// Copy the selected rows this frame, as Ctrl+C does.
     copy: bool,
     /// A column head answers a press, or a secondary press, with its menu.
-    head_menus: bool,
     /// The column head open for entry, painted as a field in its place.
     head_editor: Option<HeadEditor<'a>>,
 }
@@ -1250,19 +1262,8 @@ impl<'a> DataTable<'a> {
             ends_on_rule: false,
             continues: None,
             copy: false,
-            head_menus: false,
             head_editor: None,
         }
-    }
-
-    /// A column head answers a secondary press with its menu, and a head
-    /// that does not sort answers a press, or Enter, with it too: a table
-    /// whose columns are things the reader names and removes, as a corner
-    /// table's corners are. The page draws the menu
-    /// [`TableResponse::head_menu`] asks for.
-    pub fn head_menus(mut self) -> Self {
-        self.head_menus = true;
-        self
     }
 
     /// The column head open for entry, painted as a field in its place; how

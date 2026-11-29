@@ -159,7 +159,7 @@ impl DataTable<'_> {
                 }
                 continue;
             }
-            let menus = self.head_menus;
+            let menus = column.menu;
             if sorts || menus || column.tooltip.is_some() {
                 let head = ui.interact(
                     cell.intersect(clip),
