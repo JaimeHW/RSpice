@@ -60,7 +60,7 @@ pub(crate) fn producing_plan_hop(
     // presented as the thing that produced these numbers.
     let moved_on = provenance
         .map(AnalysisResultProvenance::source_revision)
-        .is_some_and(|prepared| prepared != plan.revision());
+        .is_some_and(|prepared| !plan.is_current_for(prepared));
     let produced_by_name = produced_by
         .and_then(|id| plan.instance(id))
         .map(|entry| entry.display_name().to_owned());

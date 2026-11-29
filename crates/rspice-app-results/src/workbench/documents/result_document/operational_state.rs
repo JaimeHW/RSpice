@@ -212,7 +212,9 @@ pub(crate) fn analysis_currentness(
         .iter()
         .any(|instance| instance.id() == authored)
     {
-        if provenance.source_revision() == plan.revision() {
+        // Outputs are read after a run, so the plan's currentness leaves
+        // changes to them out.
+        if plan.is_current_for(provenance.source_revision()) {
             ResultCurrentness::Current
         } else {
             ResultCurrentness::Stale

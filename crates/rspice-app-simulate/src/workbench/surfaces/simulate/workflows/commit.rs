@@ -41,8 +41,14 @@ pub(crate) fn commit_plan_change(
         })
         .and_then(|()| {
             let after = plan_capture_state(&workspace, plan_id);
+            // A change only to what is read from a run leaves the runs
+            // current; the plan's model says which changes are.
             setup
-                .commit_active_plan_configuration_change(membership_detail(detail, &before, &after))
+                .commit_active_plan_payload_change(
+                    membership_detail(detail, &before, &after),
+                    cx.model.workspace.content.plan_data(plan_id),
+                    workspace.content.plan_data(plan_id),
+                )
                 .map_err(|error| error.to_string())
         });
     match outcome {

@@ -9,6 +9,7 @@ use crate::plan_catalog::{
     validate_model_binding_list,
 };
 use crate::plan_model::SimulationPlan;
+use crate::plan_payload::SimulationPlanPayload;
 use crate::run_set::{ReferencePoint as ReferencePvtPoint, RunSetState};
 use rspice_vocabulary::product::SimulationPlanId;
 use std::collections::HashSet;
@@ -413,6 +414,34 @@ impl SimulationSetupDocument {
             .as_mut()
             .ok_or(SimulationPlanCatalogError::ActivePlanUnavailable)?;
         let receipt = plan.commit_configuration_change(detail)?;
+        Ok(receipt)
+    }
+
+    /// [`Self::commit_active_plan_configuration_change`] for a change to the
+    /// active plan's payload, from `before` to `after` (`None` where the plan
+    /// held none). Where a run keeps the same under both
+    /// ([`SimulationPlanPayload::runs_keep_the_same`]) the change is only to
+    /// what is read from its runs, so a run made before it stays current.
+    pub fn commit_active_plan_payload_change(
+        &mut self,
+        detail: impl Into<String>,
+        before: Option<&SimulationPlanPayload>,
+        after: Option<&SimulationPlanPayload>,
+    ) -> Result<crate::plan_model::SimulationPlanConfigurationReceipt, SimulationPlanCatalogError>
+    {
+        let none = SimulationPlanPayload::default();
+        if !before
+            .unwrap_or(&none)
+            .runs_keep_the_same(after.unwrap_or(&none))
+        {
+            return self.commit_active_plan_configuration_change(detail);
+        }
+        self.validate_plan_catalog()?;
+        let plan = self
+            .analysis_plan
+            .as_mut()
+            .ok_or(SimulationPlanCatalogError::ActivePlanUnavailable)?;
+        let receipt = plan.commit_reading_change(detail)?;
         Ok(receipt)
     }
 

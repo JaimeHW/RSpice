@@ -89,6 +89,21 @@ pub struct SetupSnapshot {
     soa_checks: Option<Option<Box<SoaDialogState>>>,
 }
 
+impl SetupSnapshot {
+    /// Whether the step holds the plan's payload and nothing else.
+    fn holds_only_plan_data(&self) -> bool {
+        self.plan_data.is_some()
+            && self.options.is_none()
+            && self.save_policy.is_none()
+            && self.model_bindings.is_none()
+            && self.analyses.is_none()
+            && self.run_set.is_none()
+            && self.reference_pvt.is_none()
+            && self.design_configuration.is_none()
+            && self.soa_checks.is_none()
+    }
+}
+
 /// One committed setup edit.
 #[derive(Debug, Clone)]
 pub struct SimulationSetupRecord {
@@ -557,6 +572,18 @@ fn restore(
                 .restore_analyses(analyses, detail)
                 .map_err(|error| error.to_string())?
         }
+        // A step that held only the plan's payload commits as that payload
+        // change does, so undoing an output's edit leaves the runs as
+        // current as the edit did.
+        None if side.holds_only_plan_data() => setup
+            .commit_active_plan_payload_change(
+                detail,
+                state.workspace.content.plan_data(plan),
+                workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.content.plan_data(plan)),
+            )
+            .map_err(|error| error.to_string())?,
         None => setup
             .commit_active_plan_configuration_change(detail)
             .map_err(|error| error.to_string())?,

@@ -131,6 +131,43 @@ fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
     undo_once_restores(e, &before);
 }
 
+/// Whether Results, in front, says the shown run is out of date.
+fn results_say_out_of_date(e: &mut Engineer) -> bool {
+    e.replay.app.state.workbench.activate(Workspace::Results);
+    e.step(Vec::new());
+    e.step(Vec::new());
+    e.painted().contains("Out of date")
+}
+
+/// Outputs are read after a run, so a measurement added over it, or taken
+/// back, leaves the run current; turning an output's Save tick makes it
+/// out of date, since a rerun would keep other signals.
+#[test]
+fn an_added_output_leaves_its_run_current_and_a_save_tick_does_not() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    e.run();
+    let before = outputs(e);
+
+    e.measure(PHASE_MARGIN);
+    assert!(!results_say_out_of_date(e), "adding an output");
+    undo_once_restores(e, &before);
+    assert!(!results_say_out_of_date(e), "taking it back");
+    e.measure(PHASE_MARGIN);
+
+    e.setup_page("Outputs");
+    // Its row's tick, with no output selected to show it twice.
+    e.replay.app.state.simulate.selected_saved_output = None;
+    e.press(&format!("Save {PHASE_MARGIN}"), Role::CheckBox);
+    e.step(Vec::new());
+    assert!(
+        results_say_out_of_date(e),
+        "turning its Save tick: {}",
+        e.painted()
+    );
+}
+
 /// The dock's Add measurement over Simulate, before any run, adds to the
 /// open test and stays on Simulate, which shows the row on its Outputs page.
 #[test]

@@ -1455,8 +1455,15 @@ fn publish_plan_outputs(
         .content
         .validate_simulation_configuration()
         .map_err(|error| error.to_string())?;
+    // An output added leaves the runs current: the plan's model says which
+    // changes to its payload do.
+    let plan_id = setup.stable_analysis_plan()?.id();
     let receipt = setup
-        .commit_active_plan_configuration_change(description)
+        .commit_active_plan_payload_change(
+            description,
+            state.model.workspace.content.plan_data(plan_id),
+            workspace.content.plan_data(plan_id),
+        )
         .map_err(|error| error.to_string())?;
     let step = state
         .model

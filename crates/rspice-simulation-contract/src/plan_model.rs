@@ -537,6 +537,25 @@ pub struct SimulationPlan {
     /// digest are what they were before the flag existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     untouched: bool,
+    /// The changes since the last one to what a run computes or keeps,
+    /// where each was only to what is read from a run. Absent while the last
+    /// change mattered to runs, so such a plan is stored as it was before the
+    /// field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading_changes: Option<ReadingChanges>,
+}
+
+/// A run of changes to what is read from a plan's runs (an output's name,
+/// expression, analyses, plot tick or limits), none to what a run computes
+/// or keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadingChanges {
+    /// The revision of the last change that mattered to runs.
+    since: ObjectRevision,
+    /// The revision the last of the reading changes committed. Any other
+    /// change moves the revision past it, which ends the run.
+    through: ObjectRevision,
 }
 
 impl Default for SimulationPlan {
@@ -559,6 +578,7 @@ impl SimulationPlan {
             instances: Vec::new(),
             tombstones: Vec::new(),
             untouched: false,
+            reading_changes: None,
         }
     }
 
@@ -584,6 +604,7 @@ impl SimulationPlan {
             )],
             tombstones: Vec::new(),
             untouched: true,
+            reading_changes: None,
         }
     }
 
@@ -680,6 +701,7 @@ impl SimulationPlan {
             instances,
             tombstones: Vec::new(),
             untouched: false,
+            reading_changes: None,
         };
         cloned.ensure_structurally_valid()?;
         Ok(cloned)
@@ -710,6 +732,7 @@ impl SimulationPlan {
             instances,
             tombstones,
             untouched: false,
+            reading_changes: None,
         };
         plan.ensure_structurally_valid()?;
         Ok(plan)
@@ -730,6 +753,26 @@ impl SimulationPlan {
     #[must_use]
     pub const fn revision(&self) -> ObjectRevision {
         self.revision
+    }
+
+    /// The revision of the last change to what a run of this plan computes
+    /// or keeps. Outputs are read after a run, so a change only to what is
+    /// read from one (an output's name, expression, analyses, plot tick or
+    /// limits) advances [`Self::revision`], which preflight evidence is
+    /// pinned to, and leaves this where it was.
+    #[must_use]
+    pub fn currentness_revision(&self) -> ObjectRevision {
+        match self.reading_changes {
+            Some(changes) if changes.through == self.revision => changes.since,
+            _ => self.revision,
+        }
+    }
+
+    /// Whether a run made at `revision` of this plan is current: nothing it
+    /// computes or keeps has changed since.
+    #[must_use]
+    pub fn is_current_for(&self, revision: ObjectRevision) -> bool {
+        self.currentness_revision() <= revision && revision <= self.revision
     }
 
     #[must_use]
@@ -855,6 +898,24 @@ impl SimulationPlan {
         self.commit_configuration_change_with(detail, |_, _| {})
     }
 
+    /// [`Self::commit_configuration_change`] for a change only to what is
+    /// read from this plan's runs: an output's name, expression, analyses,
+    /// plot tick or limits. The revision advances once all the same, so
+    /// preflight evidence pinned to the last one is let go, but a run made
+    /// before it stays current ([`Self::is_current_for`]).
+    pub fn commit_reading_change(
+        &mut self,
+        detail: impl Into<String>,
+    ) -> Result<SimulationPlanConfigurationReceipt, AnalysisPlanError> {
+        let since = self.currentness_revision();
+        self.commit_configuration_change_with(detail, |candidate, committed| {
+            candidate.reading_changes = Some(ReadingChanges {
+                since,
+                through: committed,
+            });
+        })
+    }
+
     /// [`Self::commit_configuration_change`], with `change` made on the
     /// candidate at the revision it commits at, before it is validated.
     fn commit_configuration_change_with(
@@ -885,6 +946,7 @@ impl SimulationPlan {
         let committed_revision = source_revision.next()?;
         candidate.revision = committed_revision;
         candidate.untouched = false;
+        candidate.reading_changes = None;
         change(&mut candidate, committed_revision);
         let receipt = SimulationPlanConfigurationReceipt {
             source_revision,
@@ -1504,6 +1566,7 @@ impl SimulationPlan {
         let result = mutation(&mut candidate, committed_revision)?;
         candidate.revision = committed_revision;
         candidate.untouched = false;
+        candidate.reading_changes = None;
         let kind = if let Some(instance) = candidate.instance(instance_id) {
             instance.kind
         } else if let Some(tombstone) = candidate

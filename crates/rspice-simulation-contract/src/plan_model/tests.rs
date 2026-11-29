@@ -700,6 +700,57 @@ fn a_configuration_change_moves_the_revision_between_analysis_edits() {
     assert_eq!(restored.revision(), next.committed_revision());
 }
 
+/// A change only to what is read from a run leaves a run made before it
+/// current, however many follow; a change to what a run computes, or an
+/// analysis edit, makes it out of date; and the plan round-trips with it.
+#[test]
+fn a_reading_change_leaves_an_earlier_run_current() {
+    let mut plan = SimulationPlan::new();
+    let transient = plan.instances()[0].id();
+    let ran_at = plan.revision();
+
+    plan.commit_reading_change("Added output phaseMargin.")
+        .expect("a reading change commits");
+    plan.commit_reading_change("Renamed output phaseMargin.")
+        .expect("a second commits");
+    assert_ne!(plan.revision(), ran_at, "the revision still advances");
+    assert!(plan.is_current_for(ran_at));
+    assert!(plan.is_current_for(plan.revision()));
+    let restored: SimulationPlan =
+        serde_json::from_str(&snapshot(&plan)).expect("the plan round-trips");
+    assert!(restored.is_current_for(ran_at));
+
+    let mut saved = plan.clone();
+    saved
+        .commit_configuration_change("Saved output V(out) is evaluated on demand.")
+        .expect("a configuration change commits");
+    assert!(!saved.is_current_for(ran_at));
+    assert!(saved.is_current_for(saved.revision()));
+
+    plan.edit(transient, |_| ())
+        .expect("an analysis edit commits");
+    assert!(!plan.is_current_for(ran_at));
+    let edited_at = plan.revision();
+    plan.commit_reading_change("Added output bandwidth.")
+        .expect("a reading change commits");
+    assert!(plan.is_current_for(edited_at));
+    assert!(!plan.is_current_for(ran_at));
+}
+
+/// A plan with no reading change is stored as it was before they existed.
+#[test]
+fn a_plan_with_no_reading_change_stores_none() {
+    let mut plan = SimulationPlan::new();
+    plan.commit_configuration_change("Design variables were updated.")
+        .expect("a configuration change commits");
+    assert!(!snapshot(&plan).contains("reading_changes"));
+    plan.commit_reading_change("Added output phaseMargin.")
+        .expect("a reading change commits");
+    plan.commit_configuration_change("Design variables were updated.")
+        .expect("a configuration change commits");
+    assert!(!snapshot(&plan).contains("reading_changes"));
+}
+
 #[test]
 fn invalid_configuration_detail_is_atomic() {
     let mut plan = SimulationPlan::new();
