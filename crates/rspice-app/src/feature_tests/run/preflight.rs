@@ -1859,6 +1859,49 @@ fn a_corners_and_sweeps_finding_opens_the_sweep_it_names() {
     );
 }
 
+/// A sweep whose variable is gone carries its reason on its own row of
+/// Corners & sweeps, and the run is refused in the same words.
+#[test]
+fn a_sweep_whose_target_is_gone_is_marked_and_refused_with_one_reason() {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_runset::RunSetFrame;
+    use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+
+    let (mut app, _) = app_with_a_forced_capacitor_island(false);
+    let mut sweep =
+        RunSetDimension::new("sweep-rload", RunSetDimensionKind::Parameter, &["1k", "2k"]);
+    sweep.name = "RLOAD".to_owned();
+    sweep.target = AxisTarget::Variable {
+        name: Some("rload".to_owned()),
+    };
+    app.state.model.sim_setup.run_set.dimensions.push(sweep);
+
+    let validation = RunSetFrame::resolve(&app.state.model).validation;
+    let reason = validation
+        .errors
+        .iter()
+        .find(|error| error.dimension_id.as_deref() == Some("sweep-rload"))
+        .map(|error| error.message.clone())
+        .expect("the row carries the reason");
+
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let finding = preflight_blockers(&app)
+        .iter()
+        .find(|issue| issue.check == "Corners & sweeps")
+        .cloned()
+        .unwrap_or_else(|| panic!("the sweep is refused: {:?}", preflight_blockers(&app)));
+    let said = [
+        finding.headline.clone().unwrap_or_default(),
+        finding.observed.clone(),
+        finding.required.clone(),
+    ]
+    .join(" ");
+    assert!(
+        said.contains(&reason),
+        "the run is refused in the row's words: {reason:?} in {said:?}"
+    );
+}
+
 /// A netlist-stage preparation failure is a defect in the deck.
 ///
 /// It used to file `DesignChecks`, whose button said "Run source checks"

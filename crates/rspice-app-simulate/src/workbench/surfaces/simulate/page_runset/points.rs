@@ -1,0 +1,236 @@
+//! The point table: every point the axes and corners make, each with the box
+//! that runs it, under a band that counts the points that run and filters
+//! them.
+
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use egui::{Layout, RichText, Ui};
+use rspice_simulation_contract::run_set::{self, RunSetAction};
+
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::table::{RowKey, TableState};
+use crate::ui::widgets::{PageBar, PageBarFilter, Problem, problem_line};
+use crate::workbench::framework::feature::Cx;
+use crate::workbench::simulate::SimulateFeature;
+
+use super::super::run_points::{PointTableView, point_table};
+use super::{RunSetFrame, commit_edit, family_target, open_point_in_family};
+
+const TABLE_ID: &str = "workbench.simulate.run_set.points";
+
+/// What the point table keeps between frames.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PointsTable {
+    pub(super) table: TableState,
+    /// What is typed in the band's filter.
+    pub(super) filter: String,
+    /// The rows the filter shows, by their place among every point, with the
+    /// filter and the expansion they were picked from.
+    shown: Option<(String, u64, Arc<Vec<usize>>)>,
+    /// The point whose menu is up, by its key, and where.
+    menu: Option<(String, egui::Pos2)>,
+    /// The menu's Copy, answered by the table the next frame.
+    copy: bool,
+}
+
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
+    band(ui, cx, frame);
+    let Some(table) = frame.points() else {
+        return;
+    };
+    let generation = frame.expansion.generation;
+    let page = &mut cx.state.run_set.points;
+    let shown = match &page.shown {
+        Some((query, made, shown)) if *query == page.filter && *made == generation => {
+            Arc::clone(shown)
+        }
+        _ => {
+            let shown = Arc::new(table.matching(&page.filter));
+            page.shown = Some((page.filter.clone(), generation, Arc::clone(&shown)));
+            shown
+        }
+    };
+    // Moves with the points, their boxes and the filter, so a sorted table
+    // reads its rows again whenever one of them changes.
+    let revision = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (generation, &page.filter).hash(&mut hasher);
+        hasher.finish()
+    };
+    let excluded = &cx.model.sim_setup.run_set.composition.excluded_points;
+    let response = point_table(
+        ui,
+        TABLE_ID,
+        table,
+        &shown,
+        &|key| !excluded.contains(key),
+        PointTableView {
+            state: &mut page.table,
+            max_height: ui.available_height(),
+            sortable: true,
+            revision: Some(revision),
+            copy: std::mem::take(&mut page.copy),
+        },
+    );
+    if let Some((row, at)) = response.menu
+        && let Some(point) = table.rows.get(row)
+    {
+        page.menu = Some((point.key.clone(), at));
+        ui.ctx().request_repaint();
+    }
+    if let Some((keys, on)) = response.ticked {
+        switch_points(cx, &keys, on);
+    }
+    menu(ui, cx, frame, &shown);
+}
+
+/// The band over the table: "Points", how many of them run, a refusal that
+/// is about no one row, and the filter at the right.
+fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
+    let refusal = frame
+        .validation
+        .errors
+        .iter()
+        .find(|error| error.dimension_id.is_none() && error.corner_id.is_none())
+        .map(|error| error.message.clone());
+    let count = frame
+        .points()
+        .map(|table| format!("{} of {} on", frame.points_on(), table.rows.len()));
+    let mut query = cx.state.run_set.points.filter.clone();
+    let typed = PageBar::new().show(ui, |ui| {
+        let t = Tokens::get(ui.ctx());
+        ui.label(
+            RichText::new("Points")
+                .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
+                .color(t.color.text),
+        );
+        if let Some(count) = &count {
+            ui.label(
+                RichText::new(count)
+                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                    .color(t.color.text_dim),
+            );
+        }
+        if let Some(refusal) = &refusal {
+            problem_line(ui, Problem::Failure, refusal);
+        }
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            PageBarFilter::new(TABLE_ID, "Filter points")
+                .hint("Filter points\u{2026}")
+                .show(ui, &mut query)
+                .changed()
+        })
+        .inner
+    });
+    if typed {
+        cx.state.run_set.points.filter = query;
+    }
+}
+
+/// Tick (`on`) or clear the points `keys` together, as one step of Undo. The
+/// box always takes effect.
+pub(super) fn switch_points(cx: &mut Cx<'_, SimulateFeature>, keys: &[String], on: bool) {
+    let excluded = &cx.model.sim_setup.run_set.composition.excluded_points;
+    let changed = keys
+        .iter()
+        .filter(|key| excluded.contains(key.as_str()) == on)
+        .cloned()
+        .collect::<Vec<_>>();
+    if changed.is_empty() {
+        return;
+    }
+    let _ = commit_edit(cx, |edit| {
+        let label = run_set::point_key_label(edit.state(), &changed[0]);
+        for key in &changed {
+            edit.apply(if on {
+                RunSetAction::IncludePoint { key: key.clone() }
+            } else {
+                RunSetAction::ExcludePoint { key: key.clone() }
+            })?;
+        }
+        let state = if on { "on" } else { "off" };
+        Ok(match changed.len() {
+            1 => format!("Point {label} switched {state}"),
+            count => format!("{count} points switched {state}"),
+        })
+    });
+}
+
+/// The point menu, while it is up: Open in Results and Copy.
+fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &[usize]) {
+    let Some((key, at)) = cx.state.run_set.points.menu.clone() else {
+        return;
+    };
+    let Some(table) = frame.points() else {
+        cx.state.run_set.points.menu = None;
+        return;
+    };
+    let Some(row) = table.rows.iter().position(|point| point.key == key) else {
+        cx.state.run_set.points.menu = None;
+        return;
+    };
+    let family = family_target(cx.model);
+    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let mut open = true;
+    let (mut results, mut copy) = (false, false);
+    egui::Popup::new(
+        menu_id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(at),
+        egui::LayerId::new(egui::Order::Foreground, menu_id),
+    )
+    .kind(egui::PopupKind::Menu)
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        let opens = ui.add_enabled(family.is_ok(), egui::Button::new("Open in Results"));
+        let opens = match family {
+            Err(why) => opens.on_disabled_hover_text(why),
+            Ok(_) => opens,
+        };
+        results = opens.clicked();
+        ui.separator();
+        copy = ui
+            .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+            .clicked();
+    });
+    if !open || results || copy {
+        cx.state.run_set.points.menu = None;
+    }
+    if copy {
+        // The selected rows when the point is one of them, else the point
+        // alone, selected; the table copies them the next frame.
+        let page = &mut cx.state.run_set.points;
+        if let Some(place) = shown.iter().position(|shown| *shown == row)
+            && !page.table.is_selected(place)
+        {
+            page.table.select(place, Some(RowKey::Text(key.clone())));
+        }
+        page.copy = true;
+    }
+    if results && let Ok(analysis) = family {
+        let coordinates = run_set::compose(&cx.model.sim_setup.run_set)
+            .and_then(|points| {
+                points
+                    .into_iter()
+                    .find(|point| point.point_key() == key)
+                    .map(|point| {
+                        point
+                            .coordinates
+                            .iter()
+                            .map(|(dimension, value)| {
+                                (
+                                    dimension.id.clone(),
+                                    dimension.name.clone(),
+                                    value.lexical.clone(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+            })
+            .unwrap_or_default();
+        open_point_in_family(cx, analysis, &coordinates);
+    }
+}

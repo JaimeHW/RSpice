@@ -159,8 +159,7 @@ impl PlanParticipation {
     /// The enabled instances whose participation does not resolve at all.
     ///
     /// Named rather than only counted: a row that says one analysis was refused
-    /// without saying which tells the reader there is a problem and not where —
-    /// the same rule [`Self::analyses_absent_at`] follows.
+    /// without saying which tells the reader there is a problem and not where.
     pub fn refused(&self) -> Vec<&str> {
         self.instances
             .iter()
@@ -179,18 +178,6 @@ impl PlanParticipation {
             .iter()
             .filter(|entry| entry.refusal.is_none() && entry.keys.iter().any(|held| held == key))
             .count()
-    }
-
-    /// The enabled analyses that do *not* run at one point, by name.
-    ///
-    /// Names rather than kind codes: a hover reading "TRAN · TRAN" tells the
-    /// reader two transients are absent without telling them which two.
-    pub(super) fn analyses_absent_at(&self, key: &str) -> Vec<&str> {
-        self.instances
-            .iter()
-            .filter(|entry| entry.refusal.is_none() && !entry.keys.iter().any(|held| held == key))
-            .map(|entry| entry.display_name.as_str())
-            .collect()
     }
 }
 
@@ -514,7 +501,14 @@ fn dropped_point_names(state: &run_set::RunSetState, keys: &[String]) -> String 
     }
 }
 
-pub fn reconcile_selections(model: &Model) -> Result<Vec<PendingPrune>, String> {
+/// The analyses scoped to points the edited run set no longer makes: each
+/// is narrowed to what is left, or the edit is refused where nothing is.
+/// `before` is the run set as it was before the edit, which still declares
+/// the points that went, so the refusal can name them.
+pub fn reconcile_selections(
+    model: &Model,
+    before: &run_set::RunSetState,
+) -> Result<Vec<PendingPrune>, String> {
     let Some(points) = run_set::resolve(&model.sim_setup.run_set) else {
         // A space that does not expand exactly names no points, so there is
         // nothing to judge a selection against. The Run Set page already
@@ -533,7 +527,7 @@ pub fn reconcile_selections(model: &Model) -> Result<Vec<PendingPrune>, String> 
         if dropped.is_empty() {
             continue;
         }
-        let named = dropped_point_names(&model.sim_setup.run_set, &dropped);
+        let named = dropped_point_names(before, &dropped);
         if kept.is_empty() {
             return Err(format!(
                 "This edit removes every run-set point \"{}\" is scoped to ({named}). It would \

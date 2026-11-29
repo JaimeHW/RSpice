@@ -1776,7 +1776,6 @@ fn sweep_variable(
     };
     cx.state.simulation_page = SimulationPage::RunSet;
     cx.state.selected_run_set_dimension = Some(axis);
-    cx.state.run_set_values_draft = None;
 }
 
 /// Add an axis that sweeps `variable` from its value, as one step of Undo,
@@ -1847,7 +1846,7 @@ fn add_axis(
     // As the run set page commits its own edits: the point selections the
     // new space re-scopes move with it, or nothing does.
     cx.model.sim_setup.run_set = space;
-    let prunes = match super::participation::reconcile_selections(cx.model) {
+    let prunes = match super::participation::reconcile_selections(cx.model, &before) {
         Ok(prunes) => prunes,
         Err(reason) => {
             cx.model.sim_setup.run_set = before;

@@ -160,11 +160,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             split_analysis_route(ui, cx, surface_width, responsive_width);
             return;
         }
-        // The Variables page is one table that scrolls its own rows, flush
-        // to the surface's four edges: no page gutter and no surface scroll.
+        // The Variables and Corners & sweeps pages are tables that scroll
+        // their own rows, flush to the surface's four edges: no page gutter
+        // and no surface scroll.
         if page == SimulationPage::Variables {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.push_id(page.label(), |ui| page_variables::show(ui, cx));
+            return;
+        }
+        if page == SimulationPage::RunSet {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.push_id(page.label(), |ui| page_runset::show(ui, cx));
             return;
         }
         let output = ScrollArea::vertical()

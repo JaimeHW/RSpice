@@ -1,0 +1,618 @@
+//! The Corners & sweeps page through the real store: rows of each kind
+//! added, corners edited and switched, rows and points switched, each edit
+//! one step of Undo, the CSV round trip, and every point of a large set.
+
+use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
+use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState};
+
+use super::axes::{
+    Field, OpenCell, Place, add_corner, close_cell, delete_axes, duplicate_axis, duplicate_corner,
+    open_cell, switch_axes,
+};
+use super::bar::{AddRow, add_row};
+use super::exchange::{import_sheet, sheet_text};
+use super::points::switch_points;
+use super::*;
+use crate::product::DesignVariableId;
+use crate::state::DesignVariable;
+use crate::workbench::framework::feature::harness::FeatureHarness;
+use crate::workbench::simulate::test_host::SimulateTestHost;
+
+/// A session whose run set declares nothing, whose plan owns `variables`
+/// and whose design is the voltage divider, with its supply VCC.
+fn seeded(variables: &[(&str, &str)]) -> FeatureHarness<SimulateFeature> {
+    let mut harness = SimulateTestHost::harness();
+    harness.model.sim_setup.run_set = RunSetState::default();
+    rspice_app_state::workbench::examples::load_example(
+        "Voltage Divider",
+        &mut harness.model.schematic,
+    );
+    let plan_id = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the test instance owns a stable plan")
+        .id();
+    for (name, value) in variables {
+        let variable = DesignVariable::new(
+            *name,
+            *value,
+            DesignVariableQuantity::Dimensionless,
+            "",
+            None,
+            false,
+        )
+        .expect("a valid variable");
+        harness
+            .model
+            .workspace
+            .content
+            .add_design_variable(plan_id, variable)
+            .expect("the plan accepts it");
+    }
+    harness
+}
+
+fn state(harness: &FeatureHarness<SimulateFeature>) -> &RunSetState {
+    &harness.model.sim_setup.run_set
+}
+
+/// The rows, by name, in the table's order.
+fn row_names(harness: &FeatureHarness<SimulateFeature>) -> Vec<String> {
+    state(harness)
+        .dimensions
+        .iter()
+        .map(|dimension| dimension.name.clone())
+        .collect()
+}
+
+fn axis_named(harness: &FeatureHarness<SimulateFeature>, name: &str) -> String {
+    state(harness)
+        .dimensions
+        .iter()
+        .find(|dimension| dimension.name == name)
+        .map(|dimension| dimension.id.clone())
+        .unwrap_or_else(|| panic!("no row named {name}"))
+}
+
+fn corner_named(harness: &FeatureHarness<SimulateFeature>, name: &str) -> String {
+    state(harness)
+        .corners
+        .iter()
+        .find(|corner| corner.name == name)
+        .map(|corner| corner.id.clone())
+        .unwrap_or_else(|| panic!("no corner named {name}"))
+}
+
+/// Open `place` as a click does, type `text` over it and close it as Enter
+/// does.
+fn type_into(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    place: Place,
+    text: &str,
+) -> Result<(), String> {
+    let mut cx = harness.cx();
+    open_cell(&mut cx, place);
+    let mut cell: OpenCell = cx.state.run_set.axes.open.take().expect("the cell opens");
+    cell.text = text.to_owned();
+    close_cell(&mut cx, cell)
+}
+
+fn values(harness: &mut FeatureHarness<SimulateFeature>, name: &str, text: &str) {
+    let axis = axis_named(harness, name);
+    type_into(
+        harness,
+        Place::Axis {
+            axis,
+            field: Field::Values,
+        },
+        text,
+    )
+    .expect("the values read");
+}
+
+/// Every point the page lists, each as its corner and its values.
+fn points(harness: &FeatureHarness<SimulateFeature>) -> Vec<(Option<String>, Vec<String>)> {
+    let frame = RunSetFrame::resolve(&harness.model);
+    frame
+        .points()
+        .expect("the run set expands")
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.corner.clone(),
+                row.values.iter().map(|value| value.shown()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn undo(harness: &mut FeatureHarness<SimulateFeature>) {
+    harness
+        .model
+        .undo_simulation_setup()
+        .expect("there is a step to undo")
+        .expect("the step undoes");
+}
+
+#[test]
+fn each_kind_of_row_is_added_named_after_what_it_sets() {
+    let mut harness = seeded(&[("VCM", "0.45")]);
+    for row in [
+        AddRow::Temperature,
+        AddRow::Supply("VCC".to_owned()),
+        AddRow::Variable("VCM".to_owned()),
+        AddRow::ModelSection,
+    ] {
+        add_row(&mut harness.cx(), row);
+    }
+    assert_eq!(
+        row_names(&harness),
+        ["Temperature", "VCC", "VCM", "Model section"]
+    );
+    let kinds = state(&harness)
+        .dimensions
+        .iter()
+        .map(RunSetDimension::kind)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            RunSetDimensionKind::Temperature,
+            RunSetDimensionKind::Supply,
+            RunSetDimensionKind::Parameter,
+            RunSetDimensionKind::ProcessSection,
+        ]
+    );
+    let vcm = state(&harness)
+        .dimension(&axis_named(&harness, "VCM"))
+        .expect("the variable's row");
+    assert_eq!(vcm.target.names_text(), "VCM");
+    assert_eq!(
+        vcm.values_text(),
+        "0.45",
+        "it starts at the variable's value"
+    );
+    assert_eq!(
+        harness.state.selected_run_set_dimension.as_deref(),
+        Some(axis_named(&harness, "Model section").as_str()),
+        "the row added last is selected"
+    );
+
+    // A source's own value is a row of its own.
+    add_row(&mut harness.cx(), AddRow::Source("VCC".to_owned()));
+    let source = state(&harness).dimensions.last().expect("the source's row");
+    assert_eq!(source.kind(), RunSetDimensionKind::Source);
+    assert_eq!(source.target.names_text(), "VCC");
+
+    // Each row is one step of Undo.
+    undo(&mut harness);
+    assert_eq!(row_names(&harness).len(), 4);
+    undo(&mut harness);
+    assert_eq!(row_names(&harness), ["Temperature", "VCC", "VCM"]);
+
+    // A second temperature row is refused, and says so.
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    assert_eq!(row_names(&harness), ["Temperature", "VCC", "VCM"]);
+}
+
+#[test]
+fn a_range_is_shown_and_typed_in_words() {
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Supply("VCC".to_owned()));
+    values(&mut harness, "VCC", "0.9 to 1.1 step 0.1");
+    let supply = &state(&harness).dimensions[0];
+    assert_eq!(supply.values().len(), 3);
+    assert_eq!(axes::values_words(supply.written()), "0.9 to 1.1 step 0.1");
+    values(&mut harness, "VCC", "1 to 2, 5 points");
+    assert_eq!(state(&harness).dimensions[0].values().len(), 5);
+    values(&mut harness, "VCC", "0.9, 1.0");
+    assert_eq!(
+        axes::values_words(state(&harness).dimensions[0].written()),
+        "0.9, 1.0"
+    );
+}
+
+#[test]
+fn a_corner_value_and_its_box_change_the_points() {
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    values(&mut harness, "Temperature", "-40, 27, 125");
+    add_corner(&mut harness.cx());
+    // The new corner's name is open for entry; it starts at each row's
+    // first value.
+    let open = harness
+        .state
+        .run_set
+        .axes
+        .open
+        .take()
+        .expect("its name opens");
+    assert_eq!(open.text, "corner_1");
+    close_cell(
+        &mut harness.cx(),
+        OpenCell {
+            text: "slow_hot".to_owned(),
+            ..open
+        },
+    )
+    .expect("a free name");
+    assert_eq!(
+        points(&harness)[0],
+        (Some("slow_hot".to_owned()), vec!["-40 °C".to_owned()])
+    );
+    assert_eq!(
+        points(&harness).len(),
+        4,
+        "the corner and three swept points"
+    );
+
+    let corner = corner_named(&harness, "slow_hot");
+    let axis = axis_named(&harness, "Temperature");
+    type_into(
+        &mut harness,
+        Place::Corner {
+            corner: corner.clone(),
+            axis,
+        },
+        "125",
+    )
+    .expect("a temperature");
+    assert_eq!(points(&harness)[0].1, ["125 °C"]);
+
+    commit(
+        &mut harness.cx(),
+        RunSetAction::SetCornerEnabled {
+            id: corner,
+            enabled: false,
+        },
+    );
+    assert!(
+        points(&harness).iter().all(|(corner, _)| corner.is_none()),
+        "a corner switched off makes no point"
+    );
+}
+
+#[test]
+fn a_value_that_does_not_read_is_kept_behind_its_mark() {
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    let axis = axis_named(&harness, "Temperature");
+    let place = Place::Axis {
+        axis,
+        field: Field::Values,
+    };
+    let reason = type_into(&mut harness, place.clone(), "-40, warm").expect_err("not a number");
+    let refused = harness
+        .state
+        .run_set
+        .axes
+        .refused
+        .as_ref()
+        .expect("the cell keeps what was typed");
+    assert_eq!(refused.place, place);
+    assert_eq!(refused.text, "-40, warm");
+    assert_eq!(refused.reason, reason);
+    assert!(reason.contains("warm"), "{reason}");
+    assert!(!reason.contains("dimension-"), "no id: {reason}");
+}
+
+#[test]
+fn a_missing_target_marks_its_row_with_the_reason() {
+    let mut harness = seeded(&[("VCM", "0.45")]);
+    add_row(&mut harness.cx(), AddRow::Variable("VCM".to_owned()));
+    let axis = axis_named(&harness, "VCM");
+    let plan_id = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a stable plan")
+        .id();
+    let variable: DesignVariableId = harness
+        .model
+        .workspace
+        .content
+        .plan_data(plan_id)
+        .and_then(|payload| payload.design_variables.first())
+        .map(|variable| variable.id)
+        .expect("the variable");
+    harness
+        .model
+        .workspace
+        .content
+        .remove_design_variable(plan_id, variable)
+        .expect("the variable goes");
+
+    let validation = plan_run_set_validation(&harness.model);
+    let error = validation
+        .errors
+        .iter()
+        .find(|error| error.dimension_id.as_deref() == Some(axis.as_str()))
+        .expect("the row carries the refusal");
+    assert!(error.message.contains("VCM"), "{}", error.message);
+    assert!(!validation.is_ready(), "the run is refused");
+}
+
+#[test]
+fn a_rows_box_and_a_points_box_change_what_runs() {
+    let mut harness = seeded(&[("VCM", "0.45")]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    values(&mut harness, "Temperature", "-40, 27, 125");
+    add_row(&mut harness.cx(), AddRow::Variable("VCM".to_owned()));
+    values(&mut harness, "VCM", "0.4, 0.5");
+    assert_eq!(points(&harness).len(), 6);
+
+    let vcm = axis_named(&harness, "VCM");
+    switch_axes(&mut harness.cx(), std::slice::from_ref(&vcm), false);
+    assert_eq!(points(&harness).len(), 3, "a row switched off is not swept");
+    switch_axes(&mut harness.cx(), &[vcm], true);
+
+    let frame = RunSetFrame::resolve(&harness.model);
+    let key = frame.points().expect("points").rows[1].key.clone();
+    switch_points(&mut harness.cx(), std::slice::from_ref(&key), false);
+    let frame = RunSetFrame::resolve(&harness.model);
+    assert_eq!(
+        frame.points().expect("points").rows.len(),
+        6,
+        "every point is listed"
+    );
+    assert_eq!(frame.points_on(), 5, "the cleared point does not run");
+    assert!(
+        state(&harness).composition.excluded_points.contains(&key),
+        "the box always takes effect"
+    );
+    undo(&mut harness);
+    assert_eq!(RunSetFrame::resolve(&harness.model).points_on(), 6);
+}
+
+#[test]
+fn duplicate_move_and_delete_are_each_one_step_of_undo() {
+    let mut harness = seeded(&[("VCM", "0.45"), ("IB", "10u")]);
+    add_row(&mut harness.cx(), AddRow::Variable("VCM".to_owned()));
+    add_row(&mut harness.cx(), AddRow::Variable("IB".to_owned()));
+    add_corner(&mut harness.cx());
+    harness.state.run_set.axes.open = None;
+    let vcm = axis_named(&harness, "VCM");
+
+    duplicate_axis(&mut harness.cx(), &vcm);
+    assert_eq!(
+        row_names(&harness),
+        ["VCM", "VCM_copy", "IB"],
+        "under the row it copies"
+    );
+    let copy = state(&harness)
+        .dimension(&axis_named(&harness, "VCM_copy"))
+        .expect("the copy");
+    assert_eq!(copy.values_text(), "0.45");
+    assert_eq!(copy.target.names_text(), "VCM");
+    let corner = &state(&harness).corners[0];
+    assert_eq!(
+        corner
+            .value_for(&copy.id)
+            .map(|value| value.lexical.as_str()),
+        Some("0.45"),
+        "each corner's value comes with it"
+    );
+
+    let ib = axis_named(&harness, "IB");
+    commit(
+        &mut harness.cx(),
+        RunSetAction::MoveDimension {
+            id: ib,
+            later: false,
+        },
+    );
+    assert_eq!(row_names(&harness), ["VCM", "IB", "VCM_copy"]);
+
+    let copy = axis_named(&harness, "VCM_copy");
+    delete_axes(&mut harness.cx(), &[copy]);
+    assert_eq!(row_names(&harness), ["VCM", "IB"]);
+
+    undo(&mut harness);
+    assert_eq!(row_names(&harness), ["VCM", "IB", "VCM_copy"]);
+    undo(&mut harness);
+    assert_eq!(row_names(&harness), ["VCM", "VCM_copy", "IB"]);
+    undo(&mut harness);
+    assert_eq!(row_names(&harness), ["VCM", "IB"]);
+}
+
+#[test]
+fn a_corner_is_renamed_duplicated_and_deleted_in_its_head() {
+    let mut harness = seeded(&[("VCM", "0.45")]);
+    add_row(&mut harness.cx(), AddRow::Variable("VCM".to_owned()));
+    add_corner(&mut harness.cx());
+    harness.state.run_set.axes.open = None;
+    let corner = corner_named(&harness, "corner_1");
+
+    type_into(
+        &mut harness,
+        Place::Head {
+            corner: corner.clone(),
+        },
+        "slow_hot",
+    )
+    .expect("a free name");
+    let taken = type_into(
+        &mut harness,
+        Place::Head {
+            corner: corner.clone(),
+        },
+        "",
+    )
+    .expect_err("a corner needs a name");
+    assert!(!taken.is_empty());
+
+    commit(
+        &mut harness.cx(),
+        RunSetAction::SetCornerEnabled {
+            id: corner.clone(),
+            enabled: false,
+        },
+    );
+    duplicate_corner(&mut harness.cx(), &corner);
+    let names = |harness: &FeatureHarness<SimulateFeature>| {
+        state(harness)
+            .corners
+            .iter()
+            .map(|corner| (corner.name.clone(), corner.enabled))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&harness),
+        [
+            ("slow_hot".to_owned(), false),
+            ("slow_hot_copy".to_owned(), false)
+        ]
+    );
+
+    commit(&mut harness.cx(), RunSetAction::RemoveCorner { id: corner });
+    assert_eq!(names(&harness), [("slow_hot_copy".to_owned(), false)]);
+    undo(&mut harness);
+    assert_eq!(names(&harness).len(), 2);
+    undo(&mut harness);
+    assert_eq!(names(&harness).len(), 1, "the duplicate was one step");
+}
+
+#[test]
+fn the_sheet_reads_back_to_the_same_table() {
+    let mut harness = seeded(&[("VCM", "0.45"), ("IB", "10u")]);
+    for row in [
+        AddRow::Temperature,
+        AddRow::Supply("VCC".to_owned()),
+        AddRow::Variable("VCM".to_owned()),
+        AddRow::Variable("IB".to_owned()),
+        AddRow::ModelSection,
+    ] {
+        add_row(&mut harness.cx(), row);
+    }
+    values(&mut harness, "Temperature", "-40, 27, 125");
+    values(&mut harness, "VCC", "0.9 to 1.1 step 0.1");
+    values(&mut harness, "Model section", "TT, SS, FF");
+    let ib = axis_named(&harness, "IB");
+    switch_axes(&mut harness.cx(), &[ib], false);
+    for name in ["slow_hot", "fast, cold"] {
+        add_corner(&mut harness.cx());
+        let open = harness
+            .state
+            .run_set
+            .axes
+            .open
+            .take()
+            .expect("its name opens");
+        close_cell(
+            &mut harness.cx(),
+            OpenCell {
+                text: name.to_owned(),
+                ..open
+            },
+        )
+        .expect("a free name");
+    }
+    let fast = corner_named(&harness, "fast, cold");
+    let temperature = axis_named(&harness, "Temperature");
+    type_into(
+        &mut harness,
+        Place::Corner {
+            corner: fast.clone(),
+            axis: temperature,
+        },
+        "",
+    )
+    .expect("an empty value sweeps the row");
+    commit(
+        &mut harness.cx(),
+        RunSetAction::SetCornerEnabled {
+            id: fast,
+            enabled: false,
+        },
+    );
+
+    let table = |state: &RunSetState| {
+        let rows = state
+            .dimensions
+            .iter()
+            .map(|dimension| {
+                (
+                    dimension.name.clone(),
+                    dimension.target.clone(),
+                    dimension.written().clone(),
+                    dimension.enabled,
+                )
+            })
+            .collect::<Vec<_>>();
+        let corners = state
+            .corners
+            .iter()
+            .map(|corner| {
+                let values = state
+                    .dimensions
+                    .iter()
+                    .map(|dimension| {
+                        corner
+                            .value_for(&dimension.id)
+                            .map(|value| value.lexical.clone())
+                    })
+                    .collect::<Vec<_>>();
+                (corner.name.clone(), corner.enabled, values)
+            })
+            .collect::<Vec<_>>();
+        (rows, corners)
+    };
+    let before = table(state(&harness));
+    let sheet = sheet_text(state(&harness));
+    import_sheet(&mut harness.cx(), "corners.csv", &sheet).expect("the sheet reads");
+    assert_eq!(table(state(&harness)), before, "the same table");
+    assert_eq!(sheet_text(state(&harness)), sheet, "and the same sheet");
+
+    // One step of Undo takes the import back.
+    undo(&mut harness);
+    assert_eq!(table(state(&harness)), before);
+}
+
+#[test]
+fn a_sheet_line_that_does_not_read_is_named_and_nothing_lands() {
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    let before = state(&harness).dimensions.clone();
+    let sheet = "Row,Kind,Sets,Values,On\nTemperature,Temperature,,\"-40, 27\",yes\nVDD,Supplyy,VCC,0.9,yes\n";
+    let reason =
+        import_sheet(&mut harness.cx(), "bad.csv", sheet).expect_err("a kind that is not one");
+    assert!(
+        reason.contains("Line 3") && reason.contains("VDD"),
+        "{reason}"
+    );
+    assert!(reason.contains("write Temperature, Supply"), "{reason}");
+    assert_eq!(state(&harness).dimensions, before, "nothing lands");
+
+    let sheet = "Row,Kind,Sets,Values,On\nX,Variable,NOPE,1,yes\n";
+    let reason = import_sheet(&mut harness.cx(), "bad.csv", sheet).expect_err("no such variable");
+    assert!(reason.contains("Line 2"), "{reason}");
+    assert!(!reason.contains("dimension-"), "no id: {reason}");
+}
+
+#[test]
+fn ten_thousand_points_are_every_one_listed_and_the_41st_can_be_cleared() {
+    let mut harness = seeded(&[("VCM", "0.45")]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    values(&mut harness, "Temperature", "1 to 100, 100 points");
+    add_row(&mut harness.cx(), AddRow::Variable("VCM".to_owned()));
+    values(&mut harness, "VCM", "1 to 100, 100 points");
+
+    let frame = RunSetFrame::resolve(&harness.model);
+    let table = frame.points().expect("the run set expands");
+    assert_eq!(table.rows.len(), 10_000, "every point, no cap");
+    let forty_first = table.rows[40].key.clone();
+    assert_eq!(table.rows[40].number, 41);
+
+    switch_points(&mut harness.cx(), std::slice::from_ref(&forty_first), false);
+    let frame = RunSetFrame::resolve(&harness.model);
+    assert_eq!(frame.points().expect("points").rows.len(), 10_000);
+    assert_eq!(frame.points_on(), 9_999);
+    assert!(
+        state(&harness)
+            .composition
+            .excluded_points
+            .contains(&forty_first)
+    );
+}

@@ -211,26 +211,6 @@ fn a_saved_output_offers_the_trace_it_stored() {
     );
 }
 
-/// The point table's family column is present whether or not a family exists,
-/// so the refusal is on screen rather than implied by an absent control.
-///
-/// The cell is a link naming the retained analysis it opens. Every point in
-/// the table opens the same one, so a button per row said one word twenty-seven
-/// times; with nothing to open the cell says so in place, which is the case
-/// this fixture is in.
-#[test]
-fn the_resolved_point_table_offers_each_point_its_family_member() {
-    let rendered = render_with(SimulationPage::RunSet, 1400.0, |_| {});
-    assert!(
-        rendered.lines().any(|line| line.trim() == "Family"),
-        "the point table carries a column for the route out:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("unavailable"),
-        "and each row states the route or why it has none:\n{rendered}"
-    );
-}
-
 /// The refusals are the product: a run from another plan, a dataset with no
 /// family, and no run at all are three different answers.
 #[test]

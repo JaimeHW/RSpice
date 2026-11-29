@@ -16,7 +16,7 @@ use super::page_runset_parity::{
     app_with, drive_pss_from_the_fixture_supply, enable_only_the_temperature_axis, instance_of,
 };
 use rspice_app_simulate::workbench::surfaces::simulate::page_runset::{
-    exact_plan_task_count, plan_run_set_validation, point_table_note,
+    exact_plan_task_count, plan_run_set_validation,
 };
 use rspice_app_simulate::workbench::surfaces::simulate::workload::PlanWorkload;
 
@@ -328,10 +328,9 @@ fn a_retracing_dc_sweep_is_still_one_task_per_point() {
 /// nothing at all, so it read "Not here: ." with an empty sentence after it.
 ///
 /// One resolution now answers all three. The refused instance visits no point,
-/// so it is in neither cell, and both the cell and the note say so. The plan
-/// total is still priced at the whole matrix by
-/// `PlanWorkload::priced`, because pricing a refusal at zero is how a budget
-/// silently shrinks — and the note under the table is where that is disclosed.
+/// so it is counted at none. The plan total is still priced at the whole
+/// matrix by `PlanWorkload::priced`, because pricing a refusal at zero is how
+/// a budget silently shrinks.
 #[test]
 fn a_refused_instance_is_stated_as_refused_rather_than_counted_two_ways() {
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
@@ -396,12 +395,4 @@ fn a_refused_instance_is_stated_as_refused_rather_than_counted_two_ways() {
         .expect("the instance still has a row");
     assert!(op_row.unresolved);
     assert_eq!(op_row.points, points);
-
-    // The note under the table is where the two are reconciled.
-    let note = point_table_note(points, points, refused.len())
-        .expect("a refused participation is the one thing the rows cannot show");
-    assert!(
-        note.contains("refused") && note.contains("whole matrix"),
-        "the table has to say why its cells and the plan total do not add up: {note}"
-    );
 }

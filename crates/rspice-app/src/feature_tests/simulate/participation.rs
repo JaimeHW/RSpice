@@ -27,6 +27,7 @@ fn a_refusal_names_dropped_points_the_way_the_table_does() {
     let key = keys.first().expect("one point is selected").clone();
     let label = run_set::point_key_label(&app.state.model.sim_setup.run_set, &key);
     assert_ne!(label, key, "the fixture's point has a name of its own");
+    let before = app.state.model.sim_setup.run_set.clone();
 
     // Switch one axis off. Every key the selection holds names a point of
     // the two-axis space and none of them survives, while every value it
@@ -38,7 +39,7 @@ fn a_refusal_names_dropped_points_the_way_the_table_does() {
         }
     }
 
-    let Err(refusal) = reconcile_selections(&app.state.model) else {
+    let Err(refusal) = reconcile_selections(&app.state.model, &before) else {
         panic!("dropping every point an instance is scoped to is a refusal");
     };
     assert!(

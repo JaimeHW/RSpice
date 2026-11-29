@@ -36,12 +36,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
     // was, whatever was drawn above it.
     ui.push_id(page.label(), |ui| {
         setup_page(ui, |ui| match page {
-            SimulationPage::Analyses | SimulationPage::Variables => {}
+            SimulationPage::Analyses | SimulationPage::Variables | SimulationPage::RunSet => {}
             SimulationPage::Excitations => {
                 super::page_excitations::show(ui, cx, &excitations, &rf_ports);
             }
             SimulationPage::Outputs => super::page_outputs::show(ui, cx),
-            SimulationPage::RunSet => super::page_runset::show(ui, cx),
             SimulationPage::Models => super::page_models::show(ui, cx),
             SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
             SimulationPage::Solver => super::page_solver::show(ui, cx),

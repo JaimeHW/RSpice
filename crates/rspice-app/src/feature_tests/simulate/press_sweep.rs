@@ -749,10 +749,15 @@ const HELD_SELECTION_CEILING: usize = 5;
 /// a binary picker through the same seam — and its product, an imported
 /// checkpoint in the run's retained results, is outside what the sweep
 /// compares; [`the_transient_checkpoint_import_press_answers_without_a_dialog`]
-/// is its evidence. Exact, like the others: if the harness ever grows a way to
-/// see either, its entry has to go.
+/// is its evidence. The Corners & sweeps page's Import… and Export… go through
+/// the same seam, a sheet in and a sheet out;
+/// [`the_run_set_sheet_presses_answer_without_a_dialog`] is theirs. Exact,
+/// like the others: if the harness ever grows a way to see any of them, its
+/// entry has to go.
 const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
     "Analyses/Transient: Button \"Import…\"",
+    "RunSet: Button \"Export…\"",
+    "RunSet: Button \"Import…\"",
     "Variables: Button \"Import…\"",
 ];
 
@@ -807,14 +812,15 @@ const MODALS_ESCAPE_DOES_NOT_CLOSE: &[&str] = &[];
 
 /// How many destructive controls the sweep finds.
 ///
-/// Two, and the number is small for a reason worth stating: the fixtures the
+/// One, and the number is small for a reason worth stating: the fixtures the
 /// sweep opens seed no design variables, saved outputs or capture groups, so
 /// each of those registries draws its `Remove` disabled and the sweep never
 /// enumerates it. Those four routes are pressed exhaustively by
-/// `plan_removal`, which seeds a record precisely so it can remove one. This
-/// floor guards the destructive controls a *default* plan reaches, and is not
+/// `plan_removal`, which seeds a record precisely so it can remove one. The
+/// Corners & sweeps page deletes a row or a corner from its menu, which the
+/// sweep does not open; the page's own tests delete both. This floor guards the destructive controls a *default* plan reaches, and is not
 /// a claim to cover the registries.
-const DESTRUCTIVE_FLOOR: usize = 2;
+const DESTRUCTIVE_FLOOR: usize = 1;
 
 // ----------------------------------------------------------------- one press
 
@@ -1478,6 +1484,166 @@ fn transient_checkpoint_import_answers_without_a_dialog() {
         imported(&sweep),
         1,
         "the picked checkpoint was not imported"
+    );
+
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+/// The Corners & sweeps page's Import… and Export… answer inside the frame.
+///
+/// Both reach a picker through the same seam as the spec-sheet import, and
+/// neither product — a sheet written outside the process, or nothing after a
+/// cancellation — is anything the sweep compares, so both are listed in
+/// [`PRESSES_THIS_HARNESS_CANNOT_SEE`]. This is the evidence for those
+/// entries: a scripted cancellation is consumed by the seam, a scripted
+/// destination receives the sheet, and a scripted sheet replaces the rows —
+/// or, while an analysis runs at points it would drop, is refused with
+/// those points named.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_run_set_sheet_presses_answer_without_a_dialog() {
+    on_studio_stack(run_set_sheet_presses_answer_without_a_dialog);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_set_sheet_presses_answer_without_a_dialog() {
+    use rspice_app_services::io::file_exchange::{
+        ScriptedChoice, script_next_choice, scripted_choices_remaining, take_pickers_opened,
+    };
+    use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+    use rspice_simulation_contract::run_set::WrittenValues;
+
+    const SURFACE: &str = "RunSet";
+    const IMPORT: &str = "Import\u{2026}";
+    const EXPORT: &str = "Export\u{2026}";
+    let index = (0..surface_count())
+        .find(|&index| sweep_surface(index).0 == SURFACE)
+        .expect("the sweep covers the Corners & sweeps page");
+    fn control(nodes: &[(NodeId, Node)], label: &str) -> NodeId {
+        nodes
+            .iter()
+            .find(|(_, node)| is_pressable(node) && announced(node) == label)
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("the page publishes {label}"))
+    }
+
+    // A cancellation.
+    let (name, app) = sweep_surface(index);
+    let mut sweep = Sweep::open(app);
+    let (_, nodes) = sweep.settle(&name);
+    let rows_before = sweep.app.state.model.sim_setup.run_set.dimensions.len();
+    take_pickers_opened();
+    script_next_choice(ScriptedChoice::Cancelled);
+    sweep.press(control(&nodes, IMPORT));
+    assert_eq!(
+        take_pickers_opened(),
+        ["Corners and sweeps"],
+        "the press did not reach the picker seam, so on a desktop build it reached a dialog"
+    );
+    assert_eq!(
+        scripted_choices_remaining(),
+        0,
+        "the picker took the answer"
+    );
+    assert_eq!(
+        sweep.app.state.model.sim_setup.run_set.dimensions.len(),
+        rows_before,
+        "a cancelled pick changed the rows"
+    );
+
+    // A destination, which receives the sheet.
+    let directory =
+        std::env::temp_dir().join(format!("rspice-press-sweep-run-set-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("the scratch directory is made");
+    let written = directory.join("written.csv");
+    let (_, nodes) = sweep.settle(&name);
+    script_next_choice(ScriptedChoice::Chose(written.clone()));
+    sweep.press(control(&nodes, EXPORT));
+    assert_eq!(
+        scripted_choices_remaining(),
+        0,
+        "the picker took the answer"
+    );
+    let text = std::fs::read_to_string(&written).expect("the sheet was written");
+    assert!(
+        text.starts_with("Row,Kind,Sets,Values,On"),
+        "the written sheet does not read back:\n{text}"
+    );
+
+    // A sheet, over a test with an analysis that runs at chosen points: it
+    // would leave that analysis running nowhere, and says so by naming the
+    // points, never by their keys.
+    let sheet = directory.join("read.csv");
+    std::fs::write(
+        &sheet,
+        "Row,Kind,Sets,Values,On\nTemperature,Temperature,,\"-10, 50\",yes\n",
+    )
+    .expect("the scratch sheet is written");
+    let import = |sweep: &mut Sweep| {
+        let (_, nodes) = sweep.settle(&name);
+        script_next_choice(ScriptedChoice::Chose(sheet.clone()));
+        sweep.press(control(&nodes, IMPORT));
+        assert_eq!(
+            scripted_choices_remaining(),
+            0,
+            "the picker took the answer"
+        );
+        // The page reads the picked sheet on a frame after the one it was
+        // picked on.
+        sweep.settle(&name);
+    };
+    import(&mut sweep);
+    let refusal = sweep.receipt().1;
+    assert!(
+        refusal.contains("running nowhere") && !refusal.contains("dimension-"),
+        "the refusal names the points the sheet would drop: {refusal:?}"
+    );
+    assert_eq!(
+        sweep.app.state.model.sim_setup.run_set.dimensions.len(),
+        rows_before,
+        "a refused sheet changed the rows"
+    );
+
+    // With every analysis running at every point, the sheet replaces the
+    // rows.
+    let plan = sweep
+        .app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the sweep's plan resolves");
+    let scoped: Vec<_> = plan
+        .instances()
+        .iter()
+        .filter(|instance| matches!(instance.run_at(), AnalysisRunAt::SelectedPoints(_)))
+        .map(|instance| instance.id())
+        .collect();
+    for id in scoped {
+        plan.set_run_at(id, AnalysisRunAt::AllPoints)
+            .expect("the plan runs the analysis at every point");
+    }
+    import(&mut sweep);
+    let rows: Vec<_> = sweep
+        .app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .map(|dimension| (dimension.name.clone(), dimension.written().clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        [(
+            "Temperature".to_owned(),
+            WrittenValues::List {
+                values: vec!["-10".to_owned(), "50".to_owned()],
+            }
+        )],
+        "the picked sheet did not replace the rows; the plan says {:?}",
+        sweep.receipt().1
     );
 
     std::fs::remove_dir_all(&directory).ok();

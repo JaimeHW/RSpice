@@ -74,13 +74,10 @@ pub struct SimulateState {
     /// stable identity. Identities survive reordering, which is a command the
     /// page offers, where a position would not.
     pub selected_run_set_dimension: Option<String>,
-    /// In-progress edit of the selected dimension's authored value list.
-    /// Runtime-only: half-typed values must never be restored as a declared
-    /// run space.
-    pub run_set_values_draft: Option<(String, String)>,
-    /// The Run Set page's expansion of the declared space, kept until what it
-    /// was made from changes.
-    pub run_set_expansion: crate::workbench::surfaces::simulate::page_runset::RunSetExpansionMemo,
+    /// The Corners & sweeps page: its two tables, the cell open for entry and
+    /// the expansion of the declared space. Runtime-only: a half-typed cell
+    /// must never be restored as a declared run space.
+    pub run_set: crate::workbench::surfaces::simulate::page_runset::RunSetPage,
     /// The Variables page: its table, the cell open for entry and the rows
     /// as drawn. Runtime-only: a half-typed cell is never plan data.
     pub variables: crate::workbench::surfaces::simulate::page_variables::VariablesPage,
@@ -125,8 +122,7 @@ impl Default for SimulateState {
             selected_saved_output: None,
             selected_capture_group: None,
             selected_run_set_dimension: None,
-            run_set_values_draft: None,
-            run_set_expansion: Default::default(),
+            run_set: Default::default(),
             variables: Default::default(),
             saved_output_name_draft: None,
             saved_output_expression_draft: None,

@@ -79,6 +79,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let mut open_prior = false;
     let mut toggle_split = false;
     let mut variables = None;
+    let mut run_set = None;
     PageBar::new().show(ui, |ui| {
         let t = Tokens::get(ui.ctx());
         ui.label(
@@ -112,6 +113,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
         if page == SimulationPage::Variables {
             variables = Some(page_variables::bar(ui, cx));
         }
+        if page == SimulationPage::RunSet {
+            run_set = Some(page_runset::bar(ui, cx));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(prior) = prior {
                 open_prior = Button::new(&format!("Open Run {}", prior.sequence))
@@ -132,6 +136,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     }
     if let Some(presses) = variables {
         page_variables::hold_presses(cx, presses);
+    }
+    if let Some(presses) = run_set {
+        page_runset::hold_presses(cx, presses);
     }
     if acted && let Some((_, act)) = action {
         act(cx);

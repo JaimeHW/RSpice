@@ -1,0 +1,1166 @@
+//! The axes table: one row per axis of the run set, with the box that
+//! switches it, its mark, its name, its kind and its values as written, then
+//! one column per named corner. A corner's head is its name; its box stands
+//! in the first row, "Enabled", and its value on each axis under it. A
+//! corner that gives an axis no value sweeps that axis's values.
+
+use std::collections::HashMap;
+
+use egui::Ui;
+use rspice_simulation_contract::run_set::{
+    RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind, RunSetState,
+    RunSetValidation, WrittenValues,
+};
+
+use crate::ui::widgets::Problem;
+use crate::ui::widgets::table::{
+    Cell, CellEditor, Column, DataTable, EditOutcome, HeadEditor, RowKey, TableState, TextRun,
+    fitted_standard_width,
+};
+use crate::workbench::framework::feature::Cx;
+use crate::workbench::simulate::SimulateFeature;
+
+use super::super::workflows::unique_copy_name;
+use super::{RunSetEdit, commit_edit, commit_one};
+
+const TABLE_ID: &str = "workbench.simulate.run_set.axes";
+/// The mark column's width: the mark and the air around it.
+const MARK_COLUMN_W: f32 = 28.0;
+
+/// The columns before the corners', in the table's order: the box, the
+/// mark (column 1, which takes no entry), the name, the kind and the values.
+const TICK: usize = 0;
+const NAME: usize = 2;
+const KIND: usize = 3;
+const VALUES: usize = 4;
+/// The first corner's column.
+const CORNERS: usize = 5;
+
+/// What the axes table keeps between frames.
+#[derive(Debug, Clone, Default)]
+pub(super) struct AxesTable {
+    pub(super) table: TableState,
+    /// The cell, or the corner's head, open for entry.
+    pub(super) open: Option<OpenCell>,
+    /// The cell the run set last refused, closed, with what was typed and
+    /// why.
+    pub(super) refused: Option<RefusedCell>,
+    /// The menu that is up, and where.
+    menu: Option<Menu>,
+    /// The frame a menu's Paste asked for the clipboard on.
+    paste_asked: Option<u64>,
+    /// Scroll the selected row into view on the next frame.
+    reveal: bool,
+}
+
+/// A cell of the table, by what it holds rather than where it stands, so it
+/// stays the same cell when rows move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Place {
+    /// One of an axis's own cells.
+    Axis { axis: String, field: Field },
+    /// A corner's value on an axis.
+    Corner { corner: String, axis: String },
+    /// A corner's name, in its column's head.
+    Head { corner: String },
+}
+
+/// An axis's own cells that take entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Field {
+    /// Its name.
+    Name,
+    /// What it sets: the variable, the source or the supply sources.
+    Sets,
+    /// Its values.
+    Values,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct OpenCell {
+    pub(super) place: Place,
+    pub(super) text: String,
+    pub(super) focus: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RefusedCell {
+    pub(super) place: Place,
+    pub(super) text: String,
+    pub(super) reason: String,
+}
+
+/// A menu the table asked for.
+#[derive(Debug, Clone)]
+enum Menu {
+    Axis { axis: String, at: egui::Pos2 },
+    Corner { corner: String, at: egui::Pos2 },
+}
+
+/// A row of the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    /// The corners' boxes, first where the run set names corners.
+    Enabled,
+    /// The axis at this place in the run set.
+    Axis(usize),
+}
+
+/// The table's rows: the corners' row where there are corners, then each
+/// axis in the run set's order.
+fn rows(state: &RunSetState) -> Vec<Row> {
+    let corners = (!state.corners.is_empty()).then_some(Row::Enabled);
+    corners
+        .into_iter()
+        .chain((0..state.dimensions.len()).map(Row::Axis))
+        .collect()
+}
+
+/// Where the axis `id` stands among the table's rows.
+fn row_of_axis(state: &RunSetState, id: &str) -> Option<usize> {
+    let index = state.index_of(id)?;
+    Some(index + usize::from(!state.corners.is_empty()))
+}
+
+/// The axis on the table's row `row`, if it is an axis's.
+fn axis_at(state: &RunSetState, row: usize) -> Option<&RunSetDimension> {
+    match rows(state).get(row) {
+        Some(Row::Axis(index)) => state.dimensions.get(*index),
+        _ => None,
+    }
+}
+
+/// The run set's refusals, by what they are about: an axis's first, and a
+/// corner's first.
+#[derive(Default)]
+struct Problems<'v> {
+    axes: HashMap<&'v str, &'v str>,
+    corners: HashMap<&'v str, &'v str>,
+}
+
+impl<'v> Problems<'v> {
+    fn of(validation: &'v RunSetValidation) -> Self {
+        let mut problems = Self::default();
+        for error in &validation.errors {
+            match (&error.corner_id, &error.dimension_id) {
+                (Some(corner), _) => {
+                    problems
+                        .corners
+                        .entry(corner.as_str())
+                        .or_insert(error.message.as_str());
+                }
+                (None, Some(axis)) => {
+                    problems
+                        .axes
+                        .entry(axis.as_str())
+                        .or_insert(error.message.as_str());
+                }
+                (None, None) => {}
+            }
+        }
+        problems
+    }
+}
+
+/// An axis kind as the Kind column names it.
+pub(super) const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
+    match kind {
+        RunSetDimensionKind::Temperature => "Temperature",
+        RunSetDimensionKind::Supply => "Supply",
+        RunSetDimensionKind::Parameter => "Variable",
+        RunSetDimensionKind::Source => "Source",
+        RunSetDimensionKind::ProcessSection => "Model section",
+    }
+}
+
+/// An axis's values as the table shows them: a list as `-40, 27, 125`; a
+/// range as `0.9 to 1.1 step 0.1`, `1 to 10, 5 points` or
+/// `1k to 1meg, 10 per decade`.
+pub(super) fn values_words(written: &WrittenValues) -> String {
+    match written {
+        WrittenValues::List { values } => values.join(", "),
+        WrittenValues::Range {
+            start,
+            stop,
+            spacing,
+        } => match spacing {
+            RangeSpacing::Step { step } => format!("{start} to {stop} step {step}"),
+            RangeSpacing::Count { count } => format!("{start} to {stop}, {count} points"),
+            RangeSpacing::PerDecade { points } => {
+                format!("{start} to {stop}, {points} per decade")
+            }
+        },
+    }
+}
+
+/// What the reader typed, in the form the run set reads: a range in the
+/// table's words becomes `start:stop:spacing`; anything else stands as
+/// typed, so the run set's own forms read too.
+pub(super) fn values_from_words(text: &str) -> String {
+    let trimmed = text.trim();
+    let Some((start, rest)) = trimmed.split_once(" to ") else {
+        return text.to_owned();
+    };
+    let rest = rest.trim();
+    let range = |stop: &str, spacing: String| format!("{}:{}:{spacing}", start.trim(), stop.trim());
+    if let Some((stop, step)) = rest.split_once(" step ") {
+        return range(stop, step.trim().to_owned());
+    }
+    let Some((stop, spacing)) = rest.split_once(',') else {
+        return text.to_owned();
+    };
+    let spacing = spacing.trim();
+    if let Some(count) = spacing
+        .strip_suffix("points")
+        .or_else(|| spacing.strip_suffix("point"))
+    {
+        return range(stop, format!("n={}", count.trim()));
+    }
+    if let Some(points) = spacing.strip_suffix("per decade") {
+        return range(stop, format!("{}/dec", points.trim()));
+    }
+    text.to_owned()
+}
+
+/// An axis's Kind cell: the kind, and what it sets, muted, where that is not
+/// the axis's own name. One that sets a variable or a source is opened to
+/// name another.
+fn kind_cell(dimension: &RunSetDimension) -> Cell {
+    let word = kind_word(dimension.kind());
+    let names = dimension.target.names_text();
+    let cell = if names.is_empty() || names.eq_ignore_ascii_case(&dimension.name) {
+        Cell::text(word)
+    } else {
+        Cell::runs(vec![
+            TextRun::Value(word.to_owned()),
+            TextRun::Muted(format!(" {names}")),
+        ])
+    };
+    if dimension.target.takes_names() {
+        cell.editable()
+    } else {
+        cell
+    }
+}
+
+/// The cells of the table's row `row`.
+fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell> {
+    match row {
+        Row::Enabled => {
+            let mut cells = vec![
+                Cell::empty(),
+                Cell::empty(),
+                Cell::text("Enabled"),
+                Cell::empty(),
+                Cell::empty(),
+            ];
+            cells.extend(state.corners.iter().map(|corner| {
+                let unread = state.dimensions.iter().any(|dimension| {
+                    corner
+                        .value_for(&dimension.id)
+                        .is_some_and(|value| value.canonical.is_none())
+                });
+                // A refusal no value of the corner's carries is the box's.
+                match problems.corners.get(corner.id.as_str()) {
+                    Some(why) if !unread => Cell::problem("", Problem::Failure)
+                        .check(corner.enabled)
+                        .hint(*why),
+                    _ => Cell::empty().check(corner.enabled),
+                }
+            }));
+            cells
+        }
+        Row::Axis(index) => {
+            let Some(dimension) = state.dimensions.get(index) else {
+                return Vec::new();
+            };
+            let problem = problems.axes.get(dimension.id.as_str()).copied();
+            let dim = |cell: Cell| {
+                if dimension.enabled {
+                    cell
+                } else {
+                    cell.dimmed()
+                }
+            };
+            let mark = problem.map_or_else(Cell::empty, |why| {
+                Cell::problem("", Problem::Failure).hint(why)
+            });
+            let values = Cell::code(values_words(dimension.written())).editable();
+            let mut cells = vec![
+                Cell::empty().check(dimension.enabled),
+                mark,
+                dim(Cell::text(dimension.name.clone()).editable()),
+                dim(kind_cell(dimension)),
+                dim(match problem {
+                    Some(why) => values.hint(why),
+                    None => values,
+                }),
+            ];
+            cells.extend(state.corners.iter().map(|corner| {
+                let cell = match corner.value_for(&dimension.id) {
+                    Some(value) if value.canonical.is_none() => {
+                        let why = problems
+                            .corners
+                            .get(corner.id.as_str())
+                            .map_or_else(String::new, |why| (*why).to_owned());
+                        Cell::problem(value.lexical.clone(), Problem::Failure).hint(why)
+                    }
+                    Some(value) => Cell::number(value.lexical.clone()),
+                    None => Cell::empty(),
+                };
+                let cell = cell.editable();
+                if corner.enabled && dimension.enabled {
+                    cell
+                } else {
+                    cell.dimmed()
+                }
+            }));
+            cells
+        }
+    }
+}
+
+/// The cell `place` stands at, as (row, column), where the table shows it.
+fn cell_of(state: &RunSetState, place: &Place) -> Option<(usize, usize)> {
+    let corner_column = |id: &str| {
+        state
+            .corners
+            .iter()
+            .position(|corner| corner.id == id)
+            .map(|index| CORNERS + index)
+    };
+    match place {
+        Place::Axis { axis, field } => Some((
+            row_of_axis(state, axis)?,
+            match field {
+                Field::Name => NAME,
+                Field::Sets => KIND,
+                Field::Values => VALUES,
+            },
+        )),
+        Place::Corner { corner, axis } => Some((row_of_axis(state, axis)?, corner_column(corner)?)),
+        Place::Head { corner } => Some((usize::MAX, corner_column(corner)?)),
+    }
+}
+
+/// The cell at (row, column), by what it holds.
+fn place_at(state: &RunSetState, row: usize, column: usize) -> Option<Place> {
+    let axis = axis_at(state, row)?.id.clone();
+    let field = match column {
+        NAME => Field::Name,
+        KIND => Field::Sets,
+        VALUES => Field::Values,
+        _ => {
+            let corner = state.corners.get(column.checked_sub(CORNERS)?)?;
+            return Some(Place::Corner {
+                corner: corner.id.clone(),
+                axis,
+            });
+        }
+    };
+    Some(Place::Axis { axis, field })
+}
+
+/// What `place` holds now, as its field opens on it.
+fn text_at(state: &RunSetState, place: &Place) -> Option<String> {
+    match place {
+        Place::Axis { axis, field } => {
+            let dimension = state.dimension(axis)?;
+            Some(match field {
+                Field::Name => dimension.name.clone(),
+                Field::Sets => dimension.target.names_text(),
+                Field::Values => values_words(dimension.written()),
+            })
+        }
+        Place::Corner { corner, axis } => Some(
+            state
+                .corner(corner)?
+                .value_for(axis)
+                .map_or_else(String::new, |value| value.lexical.clone()),
+        ),
+        Place::Head { corner } => Some(state.corner(corner)?.name.clone()),
+    }
+}
+
+/// What the reader did in the table, applied once it has been drawn.
+enum Act {
+    Select(Option<String>),
+    Commit(OpenCell),
+    Cancel(OpenCell),
+    Open(Place),
+    Switch(Vec<String>, bool),
+    SwitchCorner(String, bool),
+    Delete(Vec<String>),
+    Menu(Menu),
+    Paste(String),
+}
+
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &RunSetValidation) {
+    forget_what_is_gone(cx);
+    let state = &cx.model.sim_setup.run_set;
+    let problems = Problems::of(validation);
+    let rows = rows(state);
+    let page = &mut cx.state.run_set.axes;
+
+    // The table selects the axis every surface has selected.
+    let wanted = cx
+        .state
+        .selected_run_set_dimension
+        .as_deref()
+        .and_then(|id| row_of_axis(state, id));
+    match wanted {
+        Some(row) if page.table.selected_row() != Some(row) => {
+            let key = axis_at(state, row).map(|axis| RowKey::Text(axis.id.clone()));
+            page.table.select(row, key);
+        }
+        None if page
+            .table
+            .selected_row()
+            .is_some_and(|row| axis_at(state, row).is_some()) =>
+        {
+            page.table.selection = None;
+        }
+        _ => {}
+    }
+
+    let mut cells = rows
+        .iter()
+        .map(|row| row_cells(state, *row, &problems))
+        .collect::<Vec<_>>();
+    // A refused cell shows what was typed behind the failure mark.
+    if let Some(refused) = &page.refused
+        && let Some((row, column)) = cell_of(state, &refused.place)
+        && let Some(cell) = cells.get_mut(row).and_then(|cells| cells.get_mut(column))
+    {
+        *cell = Cell::text(refused.text.clone())
+            .marked(Problem::Failure)
+            .hint(refused.reason.clone())
+            .editable();
+    }
+    let keys = rows
+        .iter()
+        .map(|row| match row {
+            Row::Enabled => RowKey::Text("enabled".to_owned()),
+            Row::Axis(index) => RowKey::Text(state.dimensions[*index].id.clone()),
+        })
+        .collect::<Vec<_>>();
+    let columns = columns(ui, state, &cells, page.open.as_ref());
+
+    let open_at = page
+        .open
+        .as_ref()
+        .and_then(|open| cell_of(state, &open.place));
+    let (editor, head_editor) = match (page.open.as_mut(), open_at) {
+        (Some(open), Some((row, column))) if row == usize::MAX => (
+            None,
+            Some(HeadEditor {
+                column,
+                text: &mut open.text,
+                focus: std::mem::take(&mut open.focus),
+            }),
+        ),
+        (Some(open), Some((row, column))) => (
+            Some(CellEditor {
+                row,
+                column,
+                text: &mut open.text,
+                focus: std::mem::take(&mut open.focus),
+            }),
+            None,
+        ),
+        _ => (None, None),
+    };
+    let response = DataTable::new(TABLE_ID, &columns, rows.len())
+        .state(&mut page.table)
+        .keys(&keys)
+        .standard_rows()
+        .cell_selection()
+        .multi_select()
+        .reveal_selection(std::mem::take(&mut page.reveal))
+        .editing(editor)
+        .editing_head(head_editor)
+        .show(ui, |row| cells.get(row).cloned().unwrap_or_default());
+
+    let mut acts = Vec::new();
+    if response.selection_changed {
+        acts.push(Act::Select(
+            page.table
+                .selected_row()
+                .and_then(|row| axis_at(state, row))
+                .map(|axis| axis.id.clone()),
+        ));
+    }
+    match response.edited.or(response.head_edited) {
+        Some(EditOutcome::Commit) => acts.extend(page.open.take().map(Act::Commit)),
+        Some(EditOutcome::Cancel) => acts.extend(page.open.take().map(Act::Cancel)),
+        None => {}
+    }
+    if let Some((row, column)) = response.edit
+        && let Some(place) = place_at(state, row, column)
+    {
+        acts.push(Act::Open(place));
+    }
+    if let Some((row, on)) = response.checked {
+        match (rows.get(row), response.checked_column) {
+            (Some(Row::Enabled), Some(column)) if column >= CORNERS => {
+                if let Some(corner) = state.corners.get(column - CORNERS) {
+                    acts.push(Act::SwitchCorner(corner.id.clone(), on));
+                }
+            }
+            (Some(Row::Axis(_)), _) => {
+                acts.push(Act::Switch(together(&page.table, state, row), on));
+            }
+            _ => {}
+        }
+    }
+    if response.delete && page.open.is_none() {
+        let selected = page
+            .table
+            .selected_rows()
+            .into_iter()
+            .filter_map(|row| axis_at(state, row))
+            .map(|axis| axis.id.clone())
+            .collect::<Vec<_>>();
+        if !selected.is_empty() {
+            acts.push(Act::Delete(selected));
+        }
+    }
+    if let Some(request) = response.context_menu
+        && let Some(axis) = axis_at(state, request.cell.row)
+    {
+        acts.push(Act::Menu(Menu::Axis {
+            axis: axis.id.clone(),
+            at: request.position,
+        }));
+    }
+    if let Some((column, at)) = response.head_menu
+        && let Some(corner) = column
+            .checked_sub(CORNERS)
+            .and_then(|index| state.corners.get(index))
+    {
+        acts.push(Act::Menu(Menu::Corner {
+            corner: corner.id.clone(),
+            at,
+        }));
+    }
+    // A paste goes to an open cell's own field; else to the selected cell
+    // when the table has the keyboard or the menu's Paste asked for it.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let asked = page.paste_asked.is_some_and(|asked| frame <= asked + 2);
+    if !asked {
+        page.paste_asked = None;
+    }
+    if page.open.is_none() && (response.focused || asked) {
+        let pasted = ui.input_mut(|input| {
+            let text = input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            });
+            if text.is_some() {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
+            }
+            text
+        });
+        if let Some(text) = pasted {
+            page.paste_asked = None;
+            acts.push(Act::Paste(text));
+        }
+    }
+
+    for act in acts {
+        match act {
+            Act::Select(axis) => cx.state.selected_run_set_dimension = axis,
+            Act::Commit(cell) => {
+                // A refused cell stays shut: Tab does not carry the reader
+                // on past it.
+                if close_cell(cx, cell).is_err() {
+                    break;
+                }
+            }
+            Act::Cancel(cell) => {
+                if cx
+                    .state
+                    .run_set
+                    .axes
+                    .refused
+                    .as_ref()
+                    .is_some_and(|refused| refused.place == cell.place)
+                {
+                    cx.state.run_set.axes.refused = None;
+                }
+            }
+            Act::Open(place) if cx.state.run_set.axes.open.is_none() => open_cell(cx, place),
+            Act::Open(_) => {}
+            Act::Switch(axes, on) => switch_axes(cx, &axes, on),
+            Act::SwitchCorner(corner, on) => {
+                let _ = commit_one(
+                    cx,
+                    RunSetAction::SetCornerEnabled {
+                        id: corner,
+                        enabled: on,
+                    },
+                );
+            }
+            Act::Delete(axes) => delete_axes(cx, &axes),
+            Act::Menu(menu) => {
+                cx.state.run_set.axes.menu = Some(menu);
+                ui.ctx().request_repaint();
+            }
+            Act::Paste(text) => paste(cx, &text),
+        }
+    }
+    menu(ui, cx);
+}
+
+/// The table's columns: the box, headed "On" as the sheet heads it, the
+/// mark, the name and the kind as wide as their words, the values taking what the rest leave, then each corner as
+/// wide as its name and its values. A cell open for entry widens its column
+/// to what is typed.
+fn columns(
+    ui: &Ui,
+    state: &RunSetState,
+    cells: &[Vec<Cell>],
+    open: Option<&OpenCell>,
+) -> Vec<Column> {
+    let open_column = open.and_then(|open| cell_of(state, &open.place).map(|(_, column)| column));
+    let typed = open.map(|open| Cell::text(open.text.clone()));
+    let width = |column: usize, head: &str| {
+        let words = cells.iter().filter_map(|row| row.get(column));
+        let typed = typed.iter().filter(|_| open_column == Some(column));
+        fitted_standard_width(ui, head, words.chain(typed))
+    };
+    let mut columns = vec![
+        Column::words("On", width(TICK, "On")).unsortable(),
+        Column::words("", MARK_COLUMN_W).unsortable(),
+        Column::words("Row", width(NAME, "Row")).unsortable(),
+        Column::words("Kind", width(KIND, "Kind")).unsortable(),
+        Column::name("Values", width(VALUES, "Values")).unsortable(),
+    ];
+    for (index, corner) in state.corners.iter().enumerate() {
+        let column = CORNERS + index;
+        let head = match open {
+            Some(OpenCell {
+                place: Place::Head { corner: open },
+                text,
+                ..
+            }) if *open == corner.id => text.as_str(),
+            _ => corner.name.as_str(),
+        };
+        columns.push(
+            Column::number(corner.name.clone(), width(column, head))
+                .unsortable()
+                .menu(),
+        );
+    }
+    columns
+}
+
+/// The axes a box pressed on `row` reaches: every selected row's when `row`
+/// is one of them, else that row's alone.
+fn together(table: &TableState, state: &RunSetState, row: usize) -> Vec<String> {
+    let rows = if table.is_selected(row) {
+        table.selected_rows()
+    } else {
+        vec![row]
+    };
+    rows.into_iter()
+        .filter_map(|row| axis_at(state, row))
+        .map(|axis| axis.id.clone())
+        .collect()
+}
+
+/// Let go of an open or refused cell, or a menu, whose axis or corner has
+/// gone, by an undo, an import or another page.
+fn forget_what_is_gone(cx: &mut Cx<'_, SimulateFeature>) {
+    let state = &cx.model.sim_setup.run_set;
+    let page = &mut cx.state.run_set.axes;
+    if page
+        .open
+        .as_ref()
+        .is_some_and(|open| cell_of(state, &open.place).is_none())
+    {
+        page.open = None;
+    }
+    if page
+        .refused
+        .as_ref()
+        .is_some_and(|refused| cell_of(state, &refused.place).is_none())
+    {
+        page.refused = None;
+    }
+    let gone = match &page.menu {
+        Some(Menu::Axis { axis, .. }) => state.dimension(axis).is_none(),
+        Some(Menu::Corner { corner, .. }) => state.corner(corner).is_none(),
+        None => false,
+    };
+    if gone {
+        page.menu = None;
+    }
+}
+
+/// Open `place` for entry, seeded with what it holds: the refused text when
+/// the run set refused the last entry there.
+pub(super) fn open_cell(cx: &mut Cx<'_, SimulateFeature>, place: Place) {
+    let state = &cx.model.sim_setup.run_set;
+    let page = &mut cx.state.run_set.axes;
+    if let Place::Axis {
+        axis,
+        field: Field::Sets,
+    } = &place
+        && !state
+            .dimension(axis)
+            .is_some_and(|dimension| dimension.target.takes_names())
+    {
+        return;
+    }
+    let text = match page
+        .refused
+        .as_ref()
+        .filter(|refused| refused.place == place)
+    {
+        Some(refused) => refused.text.clone(),
+        None => match text_at(state, &place) {
+            Some(text) => text,
+            None => return,
+        },
+    };
+    page.open = Some(OpenCell {
+        place,
+        text,
+        focus: true,
+    });
+}
+
+/// Close `cell` as Enter does: what was typed lands as one step of Undo, or
+/// the cell keeps it behind the failure mark with the reason.
+pub(super) fn close_cell(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell) -> Result<(), String> {
+    let state = &cx.model.sim_setup.run_set;
+    if text_at(state, &cell.place).as_deref() == Some(cell.text.as_str()) {
+        let page = &mut cx.state.run_set.axes;
+        if page
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.place == cell.place)
+        {
+            page.refused = None;
+        }
+        return Ok(());
+    }
+    let text = cell.text.clone();
+    let action = match &cell.place {
+        Place::Axis { axis, field } => match field {
+            Field::Name => RunSetAction::Rename {
+                id: axis.clone(),
+                name: text,
+            },
+            Field::Sets => RunSetAction::SetTarget {
+                id: axis.clone(),
+                text,
+            },
+            Field::Values => RunSetAction::SetValues {
+                id: axis.clone(),
+                text: values_from_words(&text),
+            },
+        },
+        Place::Corner { corner, axis } => RunSetAction::SetCornerValue {
+            id: corner.clone(),
+            dimension_id: axis.clone(),
+            text,
+        },
+        Place::Head { corner } => RunSetAction::RenameCorner {
+            id: corner.clone(),
+            name: text,
+        },
+    };
+    let landed = commit_one(cx, action);
+    let page = &mut cx.state.run_set.axes;
+    match landed {
+        Ok(()) => {
+            page.refused = None;
+            Ok(())
+        }
+        Err(reason) => {
+            page.refused = Some(RefusedCell {
+                place: cell.place,
+                text: cell.text,
+                reason: reason.clone(),
+            });
+            Err(reason)
+        }
+    }
+}
+
+/// Switch `axes` on or off together, as one step of Undo.
+pub(super) fn switch_axes(cx: &mut Cx<'_, SimulateFeature>, axes: &[String], on: bool) {
+    let _ = commit_edit(cx, |edit| {
+        for axis in axes {
+            edit.apply(RunSetAction::SetEnabled {
+                id: axis.clone(),
+                enabled: on,
+            })?;
+        }
+        Ok(format!(
+            "{} switched {}",
+            names(edit, axes),
+            if on { "on" } else { "off" }
+        ))
+    });
+}
+
+/// Delete `axes` together, as one step of Undo.
+pub(super) fn delete_axes(cx: &mut Cx<'_, SimulateFeature>, axes: &[String]) {
+    let line = {
+        let state = &cx.model.sim_setup.run_set;
+        let named = axes
+            .iter()
+            .filter_map(|axis| state.dimension(axis))
+            .map(|axis| axis.name.as_str())
+            .collect::<Vec<_>>();
+        format!("Deleted {}", named.join(", "))
+    };
+    let _ = commit_edit(cx, |edit| {
+        for axis in axes {
+            edit.apply(RunSetAction::RemoveDimension { id: axis.clone() })?;
+        }
+        Ok(line)
+    });
+}
+
+/// The axes `ids` name, as a line of the log says them.
+fn names(edit: &RunSetEdit<'_>, ids: &[String]) -> String {
+    ids.iter()
+        .filter_map(|id| edit.state().dimension(id))
+        .map(|axis| axis.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Put a copy of the axis `id` under it: its kind, what it sets, its values,
+/// whether it is on, and each corner's value on it, under a name of its own,
+/// as one step of Undo.
+pub(super) fn duplicate_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
+    let state = &cx.model.sim_setup.run_set;
+    let Some(source) = state.dimension(id).cloned() else {
+        return;
+    };
+    let name = unique_copy_name(&source.name, |name| {
+        state
+            .dimensions
+            .iter()
+            .any(|dimension| dimension.name.eq_ignore_ascii_case(name))
+    });
+    let corner_values = state
+        .corners
+        .iter()
+        .filter_map(|corner| {
+            let value = corner.value_for(id)?;
+            Some((corner.id.clone(), value.lexical.clone()))
+        })
+        .collect::<Vec<_>>();
+    let mut added = None;
+    let landed = commit_edit(cx, |edit| {
+        edit.apply(RunSetAction::AddDimension(source.kind()))?;
+        let copy = edit
+            .state()
+            .dimensions
+            .last()
+            .map(|dimension| dimension.id.clone())
+            .ok_or_else(|| "The run set added no row.".to_owned())?;
+        let names = source.target.names_text();
+        if source.target.takes_names() && !names.is_empty() {
+            edit.apply(RunSetAction::SetTarget {
+                id: copy.clone(),
+                text: names,
+            })?;
+        }
+        edit.apply(RunSetAction::SetValues {
+            id: copy.clone(),
+            text: source.values_text(),
+        })?;
+        edit.apply(RunSetAction::Rename {
+            id: copy.clone(),
+            name: name.clone(),
+        })?;
+        if !source.enabled {
+            edit.apply(RunSetAction::SetEnabled {
+                id: copy.clone(),
+                enabled: false,
+            })?;
+        }
+        // Under the row it copies.
+        let below = edit
+            .state()
+            .index_of(&source.id)
+            .map_or(0, |index| index + 1);
+        let at = edit.state().dimensions.len() - 1;
+        for _ in below..at {
+            edit.apply(RunSetAction::MoveDimension {
+                id: copy.clone(),
+                later: false,
+            })?;
+        }
+        for (corner, text) in &corner_values {
+            edit.apply(RunSetAction::SetCornerValue {
+                id: corner.clone(),
+                dimension_id: copy.clone(),
+                text: text.clone(),
+            })?;
+        }
+        added = Some(copy);
+        Ok(format!("Duplicated {} as {name}", source.name))
+    });
+    if landed.is_ok() {
+        select_axis(cx, added);
+    }
+}
+
+/// Select the axis `id` on every surface and show its row.
+pub(super) fn select_axis(cx: &mut Cx<'_, SimulateFeature>, id: Option<String>) {
+    cx.state.selected_run_set_dimension = id;
+    cx.state.run_set.axes.reveal = true;
+}
+
+/// Move the axis `id` one row up (`later` false) or down.
+fn move_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str, later: bool) {
+    let _ = commit_one(
+        cx,
+        RunSetAction::MoveDimension {
+            id: id.to_owned(),
+            later,
+        },
+    );
+}
+
+/// Put a copy of the corner `id` after the last corner: its values and
+/// whether it is on, under a name of its own, as one step of Undo.
+pub(super) fn duplicate_corner(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
+    let state = &cx.model.sim_setup.run_set;
+    let Some(source) = state.corner(id).cloned() else {
+        return;
+    };
+    let name = unique_copy_name(&source.name, |name| {
+        state
+            .corners
+            .iter()
+            .any(|corner| corner.name.eq_ignore_ascii_case(name))
+    });
+    let _ = commit_edit(cx, |edit| {
+        edit.apply(RunSetAction::AddCorner { name: name.clone() })?;
+        let copy = edit
+            .state()
+            .corners
+            .last()
+            .map(|corner| corner.id.clone())
+            .ok_or_else(|| "The run set added no corner.".to_owned())?;
+        for (axis, value) in source.values() {
+            edit.apply(RunSetAction::SetCornerValue {
+                id: copy.clone(),
+                dimension_id: axis.to_owned(),
+                text: value.lexical.clone(),
+            })?;
+        }
+        if !source.enabled {
+            edit.apply(RunSetAction::SetCornerEnabled {
+                id: copy,
+                enabled: false,
+            })?;
+        }
+        Ok(format!("Duplicated corner {} as {name}", source.name))
+    });
+}
+
+/// Append a corner with its name open for entry and each value set to its
+/// axis's first value, as one step of Undo.
+pub(super) fn add_corner(cx: &mut Cx<'_, SimulateFeature>) {
+    let state = &cx.model.sim_setup.run_set;
+    let name = (1..)
+        .map(|number| format!("corner_{number}"))
+        .find(|name| {
+            !state
+                .corners
+                .iter()
+                .any(|corner| corner.name.eq_ignore_ascii_case(name))
+        })
+        .unwrap_or_else(|| "corner".to_owned());
+    let firsts = state
+        .dimensions
+        .iter()
+        .filter_map(|dimension| {
+            let first = dimension.values().first()?;
+            Some((dimension.id.clone(), first.lexical.clone()))
+        })
+        .collect::<Vec<_>>();
+    let mut added = None;
+    let landed = commit_edit(cx, |edit| {
+        edit.apply(RunSetAction::AddCorner { name: name.clone() })?;
+        let corner = edit
+            .state()
+            .corners
+            .last()
+            .map(|corner| corner.id.clone())
+            .ok_or_else(|| "The run set added no corner.".to_owned())?;
+        for (axis, text) in &firsts {
+            edit.apply(RunSetAction::SetCornerValue {
+                id: corner.clone(),
+                dimension_id: axis.clone(),
+                text: text.clone(),
+            })?;
+        }
+        added = Some(corner);
+        Ok(format!("Added corner {name}"))
+    });
+    if landed.is_ok()
+        && let Some(corner) = added
+    {
+        open_cell(cx, Place::Head { corner });
+    }
+}
+
+/// What a paste does with the selected cell: a name, what an axis sets, its
+/// values (a column of them pasted from a sheet reads as a list) or a
+/// corner's value.
+fn paste(cx: &mut Cx<'_, SimulateFeature>, text: &str) {
+    let state = &cx.model.sim_setup.run_set;
+    let table = &cx.state.run_set.axes.table;
+    let (Some(row), Some(column)) = (table.selected_row(), table.selected_column()) else {
+        return;
+    };
+    let Some(place) = place_at(state, row, column) else {
+        return;
+    };
+    let text = match place {
+        Place::Axis {
+            field: Field::Values,
+            ..
+        } => text.trim().to_owned(),
+        _ => text.lines().next().unwrap_or_default().trim().to_owned(),
+    };
+    let _ = close_cell(
+        cx,
+        OpenCell {
+            place,
+            text,
+            focus: false,
+        },
+    );
+}
+
+/// The menu that is up: an axis's row menu, or a corner's head menu.
+fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let Some(menu) = cx.state.run_set.axes.menu.clone() else {
+        return;
+    };
+    #[derive(Clone, Copy)]
+    enum Choice {
+        Duplicate,
+        Up,
+        Down,
+        Paste,
+        Delete,
+        Rename,
+    }
+    let state = &cx.model.sim_setup.run_set;
+    let at = match &menu {
+        Menu::Axis { at, .. } | Menu::Corner { at, .. } => *at,
+    };
+    let place = match &menu {
+        Menu::Axis { axis, .. } => state
+            .index_of(axis)
+            .map(|index| (index, state.dimensions.len())),
+        Menu::Corner { .. } => None,
+    };
+    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let mut open = true;
+    let mut chosen = None;
+    egui::Popup::new(
+        menu_id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(at),
+        egui::LayerId::new(egui::Order::Foreground, menu_id),
+    )
+    .kind(egui::PopupKind::Menu)
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| match &menu {
+        Menu::Axis { .. } => {
+            if ui.button("Duplicate").clicked() {
+                chosen = Some(Choice::Duplicate);
+            }
+            let (index, count) = place.unwrap_or((0, 0));
+            if ui
+                .add_enabled(index > 0, egui::Button::new("Move up"))
+                .clicked()
+            {
+                chosen = Some(Choice::Up);
+            }
+            if ui
+                .add_enabled(index + 1 < count, egui::Button::new("Move down"))
+                .clicked()
+            {
+                chosen = Some(Choice::Down);
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::new("Paste").shortcut_text("Ctrl+V"))
+                .clicked()
+            {
+                chosen = Some(Choice::Paste);
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::new("Delete").shortcut_text("Del"))
+                .clicked()
+            {
+                chosen = Some(Choice::Delete);
+            }
+        }
+        Menu::Corner { .. } => {
+            if ui.button("Rename").clicked() {
+                chosen = Some(Choice::Rename);
+            }
+            if ui.button("Duplicate").clicked() {
+                chosen = Some(Choice::Duplicate);
+            }
+            ui.separator();
+            if ui.button("Delete").clicked() {
+                chosen = Some(Choice::Delete);
+            }
+        }
+    });
+    if !open || chosen.is_some() {
+        cx.state.run_set.axes.menu = None;
+    }
+    let Some(chosen) = chosen else {
+        return;
+    };
+    match menu {
+        Menu::Axis { axis, .. } => match chosen {
+            Choice::Duplicate => duplicate_axis(cx, &axis),
+            Choice::Up => move_axis(cx, &axis, false),
+            Choice::Down => move_axis(cx, &axis, true),
+            Choice::Paste => {
+                cx.state.run_set.axes.paste_asked = Some(ui.ctx().cumulative_frame_nr());
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            Choice::Delete => {
+                let state = &cx.model.sim_setup.run_set;
+                let table = &cx.state.run_set.axes.table;
+                let reached = row_of_axis(state, &axis)
+                    .map_or_else(|| vec![axis.clone()], |row| together(table, state, row));
+                delete_axes(cx, &reached);
+            }
+            Choice::Rename => {}
+        },
+        Menu::Corner { corner, .. } => match chosen {
+            Choice::Rename => open_cell(cx, Place::Head { corner }),
+            Choice::Duplicate => duplicate_corner(cx, &corner),
+            Choice::Delete => {
+                let _ = commit_one(cx, RunSetAction::RemoveCorner { id: corner });
+            }
+            Choice::Up | Choice::Down | Choice::Paste => {}
+        },
+    }
+}

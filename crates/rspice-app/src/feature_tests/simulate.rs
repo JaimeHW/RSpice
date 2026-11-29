@@ -23,7 +23,6 @@ mod page_contracts;
 mod page_models;
 mod page_navigation;
 mod page_runset_parity;
-mod page_runset_toolbar;
 mod pages;
 mod participation;
 mod plan_create;
