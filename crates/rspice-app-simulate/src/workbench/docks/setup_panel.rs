@@ -392,7 +392,7 @@ fn variables_table(
     first: f32,
     acts: &mut Vec<Act>,
 ) {
-    let columns = columns("Variables", first, "Value", Align::Left);
+    let columns = columns("Variables", first, "Value", Align::Right);
     let named = rows
         .iter()
         .map(|row| SetupRow::Variable(row.id))
