@@ -92,17 +92,22 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
                 .color(t.color.text_dim),
         );
         picked = configuration_select(ui, &choices);
-        // Each page's action is its own control, not the one in that place
-        // on the page before.
+        // Each page's buttons are its own controls, not the ones in that
+        // place on the page before: Remove here and the Variables page's
+        // Import… would otherwise be one control to egui.
+        let own = |ui: &mut Ui, label: &str, enabled: bool| {
+            ui.push_id(label, |ui| {
+                Button::new(label).enabled(enabled).show(ui).clicked()
+            })
+            .inner
+        };
         if let Some((label, _)) = action {
-            acted = ui
-                .push_id(label, |ui| Button::new(label).show(ui).clicked())
-                .inner;
+            acted = own(ui, label, true);
         }
         if page == SimulationPage::Analyses {
             let chosen = !selection.is_empty();
-            duplicate = Button::new("Duplicate").enabled(chosen).show(ui).clicked();
-            remove = Button::new("Remove").enabled(chosen).show(ui).clicked();
+            duplicate = own(ui, "Duplicate", chosen);
+            remove = own(ui, "Remove", chosen);
         }
         if page == SimulationPage::Variables {
             variables = Some(page_variables::bar(ui, cx));
