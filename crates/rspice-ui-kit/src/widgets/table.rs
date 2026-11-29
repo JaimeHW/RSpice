@@ -383,6 +383,8 @@ enum Ink {
     /// How the work the row names last ended, as a mark in front of its
     /// words: a neutral tick, the failure's cross, or a faint dash.
     Outcome(crate::widgets::Outcome),
+    /// Work under way, as the busy mark in front of its words.
+    Busy,
 }
 
 /// One run of a cell's words, for [`Cell::runs`]: a value the reader reads,
@@ -408,6 +410,7 @@ impl TextRun {
 enum Mark {
     Problem(Problem),
     Outcome(crate::widgets::Outcome),
+    Busy,
 }
 
 /// One cell's words and how they are set.
@@ -590,6 +593,14 @@ impl Cell {
     /// green, and the words of work not run are faint.
     pub fn outcome(mut self, outcome: crate::widgets::Outcome) -> Self {
         self.ink = Ink::Outcome(outcome);
+        self
+    }
+
+    /// The same words behind the busy mark: the work the row names is under
+    /// way, "running" behind an arc that turns. The arc stands still under
+    /// reduced motion.
+    pub fn busy(mut self) -> Self {
+        self.ink = Ink::Busy;
         self
     }
 
@@ -2552,6 +2563,7 @@ fn land(
         match mark {
             Mark::Problem(problem) => paint_problem_mark(&painter, rect, problem),
             Mark::Outcome(outcome) => crate::widgets::paint_outcome_mark(&painter, rect, outcome),
+            Mark::Busy => crate::widgets::paint_busy_mark(&painter, rect),
         }
     }
     let landed = Rect::from_min_size(pos2(left, top), galley.size());

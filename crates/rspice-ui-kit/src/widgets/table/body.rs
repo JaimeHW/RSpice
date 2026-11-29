@@ -82,7 +82,10 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
         }
     };
     let mut words = width(cell.text.clone())
-        + mark(matches!(cell.ink, Ink::Problem(_) | Ink::Outcome(_)))
+        + mark(matches!(
+            cell.ink,
+            Ink::Problem(_) | Ink::Outcome(_) | Ink::Busy
+        ))
         + super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot);
     if cell.icon.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
@@ -532,6 +535,7 @@ impl DataTable<'_> {
                     },
                     Some(super::Mark::Outcome(outcome)),
                 ),
+                Ink::Busy => (t.color.text_dim, Some(super::Mark::Busy)),
             };
             // A dimmed row's words are faint throughout: what it names is
             // switched off.
