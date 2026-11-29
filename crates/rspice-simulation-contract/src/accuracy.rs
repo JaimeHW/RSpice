@@ -200,6 +200,102 @@ fn tighten(value: &mut f64, ceiling: Option<f64>) {
     };
 }
 
+/// A transient's accuracy preset, by Spectre's `errpreset` names.
+///
+/// A preset states three bounds together: the relative bound on each step's
+/// truncation error (`TIMEINT RELTOL`), the LTE ratio that multiplies it
+/// (`TRTOL`), and the step ceiling as a share of the window. Each is a
+/// default for the analysis: a bound the analysis states itself keeps its
+/// value, as an explicit parameter beside `errpreset` does in Spectre. With
+/// no preset the transient takes the Options page's tolerances and steps no
+/// wider than its own output step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransientAccuracy {
+    /// The loosest bounds: fewest steps.
+    Liberal,
+    /// The engine's default tolerances, with a ceiling of a fiftieth of the
+    /// window.
+    Moderate,
+    /// The tightest bounds: most steps.
+    Conservative,
+}
+
+impl TransientAccuracy {
+    pub const ALL: [Self; 3] = [Self::Liberal, Self::Moderate, Self::Conservative];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Liberal => "Liberal",
+            Self::Moderate => "Moderate",
+            Self::Conservative => "Conservative",
+        }
+    }
+
+    /// The relative bound on each step's truncation error.
+    pub const fn relative_tolerance(self) -> f64 {
+        match self {
+            Self::Liberal => 1.0e-2,
+            Self::Moderate => 1.0e-3,
+            Self::Conservative => 1.0e-4,
+        }
+    }
+
+    /// The LTE ratio: how far the estimated truncation error may exceed the
+    /// relative bound before a step is refused. Xyce compatibility holds it
+    /// at one, so the preset states none there.
+    pub const fn lte_ratio(self) -> f64 {
+        match self {
+            Self::Liberal | Self::Moderate => 7.0,
+            Self::Conservative => 3.5,
+        }
+    }
+
+    /// How many steps of the ceiling span the window.
+    pub const fn window_divisions(self) -> u32 {
+        match self {
+            Self::Liberal => 20,
+            Self::Moderate => 50,
+            Self::Conservative => 100,
+        }
+    }
+
+    /// The step ceiling over the window from `start` to `stop`.
+    pub fn step_ceiling(self, start: f64, stop: f64) -> f64 {
+        (stop - start) / f64::from(self.window_divisions())
+    }
+
+    /// `record` with this preset's two tolerances wherever it states neither.
+    ///
+    /// The LTE ratio is left out under Xyce compatibility, whose truncation
+    /// control has no ratio to set.
+    pub fn fill(
+        self,
+        record: Option<&crate::numeric_override::AnalysisNumericOverride>,
+        compatibility: crate::options::SimulationCompatibility,
+    ) -> crate::numeric_override::AnalysisNumericOverride {
+        use crate::numeric_override::{NumericOverrideOption as O, SolverOwnership};
+        let mut filled = record.cloned().unwrap_or_default();
+        let ratio = (compatibility != crate::options::SimulationCompatibility::Xyce)
+            .then_some((O::Trtol, self.lte_ratio()));
+        for (option, value) in
+            std::iter::once((O::LteReltol, self.relative_tolerance())).chain(ratio)
+        {
+            if filled.stated(option).is_none() {
+                filled
+                    .set_for_instance(
+                        crate::analysis_kind::AnalysisKind::Transient,
+                        SolverOwnership::NONE,
+                        option,
+                        &value.to_string(),
+                    )
+                    .expect("a transient carries both truncation bounds");
+            }
+        }
+        filled
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -249,6 +249,21 @@ pub fn run_generated_batch_within(
     run_batch_session(&mut state, controller, expected_lifecycle, limit)
 }
 
+/// [`run_generated_batch`] in `state`, which keeps what the run published:
+/// its results and its executed decks.
+pub fn run_generated_batch_in(
+    state: &mut RunTestHost,
+    expected_lifecycle: SimulationRunLifecycle,
+) -> crate::state::SimulationRun {
+    state.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    state.sync_active_schematic_to_workspace();
+    let mut controller = SimulationController::new();
+    controller
+        .preflight_run_set(&*state)
+        .expect("prepare the complete fixture plan");
+    run_batch_session(state, controller, expected_lifecycle, FIXTURE_BATCH_LIMIT)
+}
+
 /// Run `source` as a manual deck through the real controller and hand back
 /// the host it ran in, a new one of `H`, for a test that reads what the run
 /// published.

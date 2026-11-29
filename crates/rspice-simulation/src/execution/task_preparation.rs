@@ -10,6 +10,7 @@ use crate::preparation::QueuedAnalysis;
 use crate::prepared_dependency::ExecutionArtifactKind;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
+use rspice_simulation_contract::drafts::TranSetup;
 use rspice_simulation_contract::plan_model::FrozenSimulationPlan;
 use std::collections::{HashMap, HashSet};
 
@@ -189,6 +190,16 @@ where
             // circuit, including every producer-local .OPTIONS package.
             // Consumer response controls travel separately in its spec.
             carrier.numeric_override().cloned()
+        } else if let AnalysisDraft::Transient(TranSetup {
+            accuracy: Some(accuracy),
+            ..
+        }) = instance.draft()
+        {
+            // The preset's tolerances, under whatever the analysis states.
+            Some(accuracy.fill(
+                instance.numeric_override(),
+                inputs.sim_setup.options.compatibility,
+            ))
         } else {
             instance.numeric_override().cloned()
         };

@@ -23,6 +23,9 @@ pub struct TranSetup {
     /// The device noise the run injects, written on this card.
     #[serde(default)]
     pub noise: TranNoise,
+    /// The accuracy preset, or `None` for the Options page's tolerances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<crate::accuracy::TransientAccuracy>,
 }
 
 impl Default for TranSetup {
@@ -35,6 +38,7 @@ impl Default for TranSetup {
             uic: false,
             checkpoint: None,
             noise: TranNoise::default(),
+            accuracy: None,
         }
     }
 }

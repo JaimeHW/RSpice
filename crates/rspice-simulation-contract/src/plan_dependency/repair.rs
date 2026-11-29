@@ -39,6 +39,7 @@ pub fn prerequisite_draft_for(
             uic: false,
             checkpoint: None,
             noise: Default::default(),
+            accuracy: None,
         }));
     }
     if prerequisite == AnalysisKind::Transient
@@ -63,6 +64,7 @@ pub fn prerequisite_draft_for(
             uic: false,
             checkpoint: None,
             noise: Default::default(),
+            accuracy: None,
         }));
     }
     if prerequisite == AnalysisKind::Pss {

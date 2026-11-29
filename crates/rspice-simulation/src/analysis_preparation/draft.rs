@@ -30,9 +30,16 @@ where
                 .map_err(|e| format!("invalid step time: {}", e))?;
             let start_time = parse_spice_value_checked(&draft.start)
                 .map_err(|e| format!("invalid start time: {}", e))?;
+            // A stated ceiling is the analysis's own; `auto` takes the
+            // accuracy preset's share of the window where one is chosen.
             let max_timestep =
                 crate::analysis_preparation::parse_optional_spice_value(&draft.max_step)
-                    .map_err(|e| format!("invalid max step: {}", e))?;
+                    .map_err(|e| format!("invalid max step: {}", e))?
+                    .or_else(|| {
+                        draft
+                            .accuracy
+                            .map(|accuracy| accuracy.step_ceiling(start_time, stop_time))
+                    });
             if draft.noise.enabled {
                 // The engine's transient noise is the same card with its
                 // noise keywords on; the block's values are those keywords.
