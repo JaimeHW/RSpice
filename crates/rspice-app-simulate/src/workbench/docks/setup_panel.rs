@@ -265,7 +265,10 @@ fn analyses_table(
     first: f32,
     acts: &mut Vec<Act>,
 ) {
-    let columns = columns("Analyses", first, "Settings", Align::Left);
+    // The settings read from the left; their head stands right, as the
+    // Value heads of the tables under it do.
+    let [name, settings] = columns("Analyses", first, "Settings", Align::Left);
+    let columns = [name, settings.head_align(Align::Right)];
     let named = rows
         .iter()
         .map(|row| SetupRow::Analysis(row.id))
@@ -289,7 +292,8 @@ fn analyses_table(
         let mut grid = DataTable::new(id, &columns, range.len())
             .state(table)
             .keys(part_keys)
-            .standard_rows();
+            .standard_rows()
+            .without_head_rules();
         if after {
             grid = grid.continues(ANALYSES);
         }
@@ -419,6 +423,7 @@ fn variables_table(
         .state(&mut panel.variables)
         .keys(&keys)
         .standard_rows()
+        .without_head_rules()
         .editing(editor)
         .show(ui, |index| cells[index].clone());
     match response.edited {
@@ -586,6 +591,7 @@ fn outputs_table(
         .state(&mut panel.outputs)
         .keys(&keys)
         .standard_rows()
+        .without_head_rules()
         .show(ui, |index| cells[index].clone());
     if let Some((index, on)) = response.checked
         && let Some(row) = rows.get(index)
