@@ -41,7 +41,7 @@ use reference::reference_view;
 use regression_contract::*;
 use specifications::specifications;
 
-pub(crate) use corners::{FactSection, point_facts};
+pub(crate) use corners::{FactSection, point_facts, specification_facts};
 pub(crate) use monte_carlo::{campaign_facts, monte_carlo_gate, trial_facts, yields_below_gate};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {

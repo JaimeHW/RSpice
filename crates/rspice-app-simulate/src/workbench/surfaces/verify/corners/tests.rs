@@ -1,7 +1,9 @@
 //! Corners: a run-set sweep and a corner family both fill it, the head names
 //! every point without a legend, Transpose and Failing only rearrange the
-//! same cells, a selection is the same cell however the rows are sorted, and
-//! every colour is the sheet's.
+//! same cells, a selection is the same cell however the rows are sorted,
+//! every colour is the sheet's, the turned table groups its points and pins
+//! each specification's worst, least and greatest value, and the inspector
+//! states each specification while no point is selected.
 
 use egui::{Color32, Event, Modifiers, PointerButton, Pos2};
 
@@ -10,7 +12,7 @@ use super::super::raster::{
     seed_run_set,
 };
 use super::*;
-use crate::ui::widgets::table::{Selection, Sort, SortDirection};
+use crate::ui::widgets::table::{Group, Selection, Sort, SortDirection};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
@@ -304,10 +306,10 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
     assert_eq!(rows(&mut harness, false, true), (1, 2));
     assert_eq!(
         rows(&mut harness, true, false),
-        (18, 0),
-        "a point per row, and no band over the specifications"
+        (18 + 3, 0),
+        "a point per row, then the Summary's three, and no band over the specifications"
     );
-    assert_eq!(rows(&mut harness, true, true), (1, 0));
+    assert_eq!(rows(&mut harness, true, true), (1 + 3, 0));
 }
 
 /// The toolbar's Transpose turns the table and keeps the selected cell: the
@@ -359,8 +361,8 @@ fn transposing_keeps_the_selected_cell() {
     );
 }
 
-/// Sorting a transposed column moves the rows, and the selection follows its
-/// point rather than its place.
+/// Sorting a transposed column moves the rows within their section, and the
+/// selection follows its point rather than its place.
 #[test]
 fn sorting_a_transposed_column_keeps_the_selected_point() {
     let mut harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
@@ -392,10 +394,12 @@ fn sorting_a_transposed_column_keeps_the_selected_point() {
         .clone()
         .expect("the selection survives the sort");
     assert_eq!(selection.key, Some(RowKey::Number(slow as u64)));
+    let rows = geometry.all("table.row");
     assert_eq!(
         geometry.one("table.selected").map(|row| row.top()),
-        geometry.all("table.row").first().map(|row| row.top()),
-        "the lowest gain sorts first, and the selection moved with it"
+        rows.get(1).map(|row| row.top()),
+        "the lowest gain sorts first among the sweep's points, under the nominal \
+         point's section, and the selection moved with it"
     );
     assert_eq!(
         selected_point(sheet(&harness), &harness.state.verification),
@@ -824,15 +828,144 @@ fn a_point_is_judged_by_the_specifications_the_status_bar_counts() {
         "the status bar counts no specification"
     );
     assert!(statuses(tracked).iter().all(Option::is_none));
+}
+
+/// The turned table lists the nominal point first, then the named corners,
+/// then the sweep's points, each run under its band in the sheet's order; a
+/// run with no point shown has no band.
+#[test]
+fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() {
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    let mut named = sheet(&harness).clone();
+    let nominal = named
+        .points
+        .iter()
+        .position(|point| point.nominal)
+        .expect("the run's nominal point");
+    let swept = (0..named.points.len())
+        .filter(|point| *point != nominal)
+        .collect::<Vec<_>>();
+    let (hot, cold) = (swept[4], swept[1]);
+    named.points[hot].corner = Some("hot_heavy".to_owned());
+    named.points[cold].corner = Some("cold_light".to_owned());
+    let all = (0..named.points.len()).collect::<Vec<_>>();
+    let grouped::Grouping { order, groups } = grouped::grouping(&named, &all);
+    let rest = swept
+        .iter()
+        .copied()
+        .filter(|point| ![hot, cold].contains(point));
+    let expected = [nominal, cold, hot]
+        .into_iter()
+        .chain(rest)
+        .collect::<Vec<_>>();
+    assert_eq!(order, expected);
+    assert_eq!(
+        groups,
+        [
+            Group::new("Nominal", 0),
+            Group::new("Corners", 1),
+            Group::new("Sweep points", 3),
+        ]
+    );
+    let grouped::Grouping { order, groups } = grouped::grouping(&named, &[hot, swept[0]]);
+    assert_eq!(order, [hot, swept[0]]);
+    assert_eq!(
+        groups,
+        [Group::new("Corners", 0), Group::new("Sweep points", 1)],
+        "no nominal point shown, no Nominal band"
+    );
 
     harness.state.verification.corners_transposed = true;
     let ctx = context();
-    let (output, _) = settled(&ctx, &mut harness);
+    let (output, geometry) = settled(&ctx, &mut harness);
     let painted = painted(&output);
-    assert!(
-        !painted
-            .iter()
-            .any(|(words, _)| words == "Pass" || words == "Fail"),
-        "nothing judged, nothing marked: {painted:?}"
+    for band in ["Nominal", "Sweep points", "Summary"] {
+        assert!(
+            painted.iter().any(|(words, _)| words == band),
+            "{band}: {painted:?}"
+        );
+    }
+    assert_eq!(
+        geometry.all("table.band").len(),
+        0,
+        "one head row, no band row"
     );
+}
+
+/// The Summary rows pin each specification's worst value behind the point
+/// it fell at, then its least and its greatest value across the run.
+#[test]
+fn the_summary_rows_state_each_worst_with_its_point_then_min_and_max() {
+    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    let sheet = sheet(&harness);
+    let axes = transposed_axes(sheet).len().max(1);
+    let rows = grouped::summary_rows(sheet, axes);
+    let labels = rows
+        .iter()
+        .map(|cells| cells[1].text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Worst", "Min", "Max"]);
+    for cells in &rows {
+        assert_eq!(cells.len(), 1 + axes + sheet.rows.len() + 1);
+    }
+    for (index, row) in sheet.rows.iter().enumerate() {
+        let column = 1 + axes + index;
+        let worst = row.worst.as_ref().expect("each specification has a worst");
+        let point = &sheet.points[worst.point.expect("the worst fell at a point")];
+        let value = worst.value.expect("the worst has a value");
+        assert_eq!(
+            rows[0][column].text,
+            format!("{}  {}", point_name(point), format_value(value, &row.unit)),
+            "{}",
+            row.name
+        );
+        let (low, high) = extremes(row).expect("every point measured");
+        assert_eq!(rows[1][column].text, format_value(low, &row.unit));
+        assert_eq!(rows[2][column].text, format_value(high, &row.unit));
+    }
+    let gain = &sheet.rows[0];
+    assert_eq!(gain.name, "gain");
+    assert!(
+        rows[0][1 + axes]
+            .text
+            .starts_with("SS 1.62 V 125 \u{00b0}C  "),
+        "gain's worst is the point that fails it: {}",
+        rows[0][1 + axes].text
+    );
+}
+
+/// With no point selected, the inspector states each specification: its
+/// limit, its worst value and the point it fell at, and how many of the
+/// points it judged pass.
+#[test]
+fn with_no_point_selected_the_inspector_states_each_specification() {
+    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    assert!(harness.state.verification.corners_table.selection.is_none());
+    assert!(point_facts(&harness.model, &harness.state.verification).is_empty());
+    let facts = specification_facts(&harness.model);
+    let sheet = sheet(&harness);
+    assert_eq!(
+        facts
+            .iter()
+            .map(|facts| facts.title.as_str())
+            .collect::<Vec<_>>(),
+        ["gain", "idd"]
+    );
+    let gain = &sheet.rows[0];
+    let worst = gain.worst.as_ref().expect("gain has a worst");
+    assert_eq!(
+        facts[0].rows,
+        [
+            ("Limit".to_owned(), limit_text(gain)),
+            (
+                "Worst".to_owned(),
+                format!(
+                    "{} at SS 1.62 V 125 \u{00b0}C",
+                    format_value(worst.value.expect("a value"), &gain.unit)
+                )
+            ),
+            ("Passing".to_owned(), "17 of 18".to_owned()),
+        ]
+    );
+    assert!(!limit_text(gain).is_empty(), "gain has a floor");
 }

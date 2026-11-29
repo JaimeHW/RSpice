@@ -5,8 +5,10 @@
 //! names each point without a legend: one band row for each coordinate that
 //! varies across the run but the last, a run of equal neighbours under one
 //! span, and the head row itself stating the last coordinate. Transposed, the
-//! points are the rows, their coordinates the leading columns, and every
-//! specification a column to sort by.
+//! points are the rows under section bands, their mark and coordinates the
+//! leading columns, and every specification a column to sort by, its limit
+//! in its head, with each one's worst, least and greatest value pinned under
+//! the rows.
 //!
 //! Nothing here judges a value. Every cell is the verification sheet's, and
 //! its colour is the sheet's status for it: a failure, an error and a value
@@ -24,11 +26,16 @@ use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::state::FamilyMemberId;
 use crate::ui::widgets::table::{
-    Align, Cell, Column, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
+    Cell, Column, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
 };
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::SetFamilyFilter;
 use crate::workbench::simulate::commands::SimulateCommand;
+
+mod grouped;
+
+pub(crate) use grouped::specification_facts;
+use grouped::transposed_table;
 
 /// The plain arrangement's leading columns: Specification, Limit, Min, Max.
 /// All four stay put while the points scroll, as ADE Assembler's Detail view
@@ -305,29 +312,6 @@ pub(super) fn value_cell(cell: &SheetCell, unit: &str) -> Cell {
     }
 }
 
-/// A point's status as a word behind the kit's mark for it: a pass behind
-/// the neutral tick, a failure behind the failure's cross, a near miss
-/// behind the warning's triangle; sorted worst first.
-fn status_cell(status: Option<CellStatus>) -> Cell {
-    use rspice_ui_kit::widgets::Outcome;
-
-    match status {
-        Some(CellStatus::Pass) => Cell::text(Verdict::Pass.label())
-            .outcome(Outcome::Passed)
-            .sort_by(SortKey::Status(0)),
-        Some(CellStatus::Near) => {
-            Cell::problem(Verdict::Near.label(), Problem::Warning).sort_by(SortKey::Status(1))
-        }
-        Some(CellStatus::Fail) => Cell::text(Verdict::Fail.label())
-            .outcome(Outcome::Failed)
-            .sort_by(SortKey::Status(3)),
-        Some(CellStatus::Error) => {
-            Cell::problem("Error", Problem::Failure).sort_by(SortKey::Status(4))
-        }
-        Some(CellStatus::Excluded | CellStatus::Absent) | None => Cell::empty(),
-    }
-}
-
 /// The least and greatest value a row's points gave.
 fn extremes(row: &Row) -> Option<(f64, f64)> {
     row.cells
@@ -396,8 +380,8 @@ pub(super) fn transposed_axes(sheet: &Sheet) -> Vec<PointAxis> {
     axes
 }
 
-/// The transposed arrangement's leading columns: one per axis it heads, or
-/// the point's name when nothing varies, then its status.
+/// The transposed arrangement's leading columns: the point's mark, then one
+/// per axis it heads, or the point's name when nothing varies.
 pub(super) fn transposed_leading(sheet: &Sheet) -> usize {
     transposed_axes(sheet).len().max(1) + 1
 }
@@ -979,25 +963,6 @@ fn value_column_width(ui: &Ui, head: &str) -> f32 {
     (measured + 24.0).max(VALUE_COLUMN_MIN_W)
 }
 
-/// The width a body cell needs for `words`, set as the table sets values.
-fn cell_text_width(ui: &Ui, words: &str) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let measured = ui
-        .painter()
-        .layout_no_wrap(words.to_owned(), font, t.color.text)
-        .size()
-        .x;
-    measured + 24.0
-}
-
-/// A right-aligned value column that shares the width the fixed columns
-/// leave equally with its siblings, so two specifications turned into
-/// columns stay as wide as each other instead of the last taking the rest.
-fn shared_value_column(head: &str, width: f32) -> Column {
-    Column::name(head, width).align(Align::Right)
-}
-
 /// Specifications down, points across.
 fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableState) -> Asked {
     let heads = point_heads(sheet);
@@ -1048,90 +1013,6 @@ fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableStat
         open: response.double_clicked.and_then(|cell| {
             let point = cell.column?.checked_sub(LEADING)?;
             Some((*rows.get(cell.row)?, point))
-        }),
-    }
-}
-
-/// Points down, specifications across.
-fn transposed_table(ui: &mut Ui, sheet: &Sheet, points: &[usize], state: &mut TableState) -> Asked {
-    let leading = transposed_leading(sheet);
-    let axes = transposed_axes(sheet);
-    let mut columns = if axes.is_empty() {
-        vec![Column::name("Point", 160.0)]
-    } else {
-        axes.iter()
-            .map(|axis| {
-                let head = axis_name(axis);
-                match axis {
-                    PointAxis::Process => Column::words(head, 96.0),
-                    // As wide as the longest name, the nominal mark among
-                    // them, so no corner is cut.
-                    PointAxis::Corner => {
-                        let named_w = sheet
-                            .points
-                            .iter()
-                            .filter_map(|point| {
-                                point.corner.as_deref().or(point.nominal.then_some(NOMINAL))
-                            })
-                            .map(|name| cell_text_width(ui, name))
-                            .fold(0.0, f32::max);
-                        Column::words(head, named_w.max(96.0))
-                    }
-                    _ => {
-                        let width = sheet
-                            .points
-                            .iter()
-                            .map(|point| cell_text_width(ui, &coordinate_cell(point, axis).text))
-                            .fold(value_column_width(ui, &head), f32::max);
-                        Column::number(head, width)
-                    }
-                }
-            })
-            .collect()
-    };
-    columns.push(Column::words("Status", 72.0));
-    columns.extend(sheet.rows.iter().map(|row| {
-        let limit = limit_text(row);
-        let column = shared_value_column(&row.name, value_column_width(ui, &row.name));
-        if limit.is_empty() {
-            column
-        } else {
-            column.tooltip(format!("{} \u{00b7} {limit}", row.name))
-        }
-    }));
-    let keys = points
-        .iter()
-        .map(|point| RowKey::Number(*point as u64))
-        .collect::<Vec<_>>();
-    let response = DataTable::new("verify.corners.transposed", &columns, points.len())
-        .state(state)
-        .keys(&keys)
-        .freeze(leading)
-        .cell_selection()
-        .max_height(ui.available_height())
-        .show(ui, |index| {
-            let point_index = points[index];
-            let point = &sheet.points[point_index];
-            let mut cells = if axes.is_empty() {
-                vec![Cell::text(point_name(point)).hint(point_detail(point))]
-            } else {
-                axes.iter()
-                    .map(|axis| coordinate_cell(point, axis))
-                    .collect()
-            };
-            cells.push(status_cell(point_status(sheet, point_index)));
-            cells.extend(
-                sheet
-                    .rows
-                    .iter()
-                    .map(|row| value_cell(&row.cells[point_index], &row.unit)),
-            );
-            cells
-        });
-    Asked {
-        open: response.double_clicked.and_then(|cell| {
-            let row = cell.column?.checked_sub(leading)?;
-            (row < sheet.rows.len()).then_some((row, *points.get(cell.row)?))
         }),
     }
 }
