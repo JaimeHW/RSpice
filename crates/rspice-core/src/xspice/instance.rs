@@ -1910,6 +1910,23 @@ impl XspiceInstance {
         })
     }
 
+    /// Why periodic noise cannot fold this instance's port noise over an
+    /// orbit, or `None`: the instance must be one the collocation sampler
+    /// reads, and each port noise density white with a flicker corner.
+    pub fn periodic_noise_refusal(&self) -> Option<String> {
+        if let Some(refusal) = self.memoryless_sampling_refusal() {
+            return Some(refusal);
+        }
+        self.port_noise_currents()
+            .iter()
+            .any(|noise| noise.spectrum.is_some())
+            .then(|| {
+                "a port noise density written as an expression of frequency, which is not \
+                 white with a flicker corner"
+                    .to_string()
+            })
+    }
+
     /// Why this instance cannot be sampled as memoryless currents
     /// ([`Self::sample_memoryless_currents`]), or `None`. Beside
     /// [`Self::periodic_refusal`], a sample reads each input as a node voltage

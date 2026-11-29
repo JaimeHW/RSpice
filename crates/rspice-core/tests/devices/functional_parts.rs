@@ -448,6 +448,36 @@ fn op_amp_follower_filter_harmonic_balance_is_its_ac_response_on_its_bias() {
 }
 
 #[test]
+fn op_amp_follower_filter_periodic_noise_is_its_noise_on_its_bias() {
+    // The orbit is the operating point plus a linear response, so nothing
+    // modulates the noise: each offset's output noise is the stationary
+    // noise at that frequency, the op-amp's input voltage noise and its
+    // flicker corner included.
+    let pnoise = Engine::default()
+        .run_pnoise(
+            &parse(FOLLOWER_FILTER),
+            1e3,
+            &[10.0, 100.0, 2.5e3],
+            "out",
+            None,
+            Some("vin"),
+            3,
+        )
+        .unwrap_or_else(|error| panic!("PNoise solves: {error}"));
+    // LTspice 26.1.1 batch `.noise V(out) VIN` on the same deck, output
+    // noise in V/sqrt(Hz); of it, the OTA's input voltage noise alone is
+    // 3.3166e-8 at 10 Hz (10n * sqrt(1 + 100/10)).
+    for (density, expected) in
+        pnoise
+            .output_noise
+            .iter()
+            .zip([3.500_246_8e-8, 1.588_294_0e-8, 1.188_041_3e-8])
+    {
+        assert_close("output noise", density.sqrt(), expected, 1e-4 * expected);
+    }
+}
+
+#[test]
 fn op_amp_follower_filter_envelope_continues_from_its_carrier() {
     // A slow source on its own branch, frozen for the carrier and released
     // at slow time zero: the continuation starts on the carrier's orbit.

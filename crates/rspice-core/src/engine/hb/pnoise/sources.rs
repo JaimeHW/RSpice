@@ -16,9 +16,13 @@ impl Engine {
         analysis: &str,
     ) -> Result<(), SimulationError> {
         validate_resistor_noise_metadata(circuit)?;
-        if let Some(summary) = periodic_capability::summarize(
-            &periodic_capability::cyclostationary_noise_gaps(circuit),
-        ) {
+        let mut gaps = periodic_capability::cyclostationary_noise_gaps(circuit);
+        // Quasi-periodic noise samples the native devices alone; a code
+        // model's port noise would be left out of its catalog.
+        if analysis == "qpnoise" {
+            gaps.extend(periodic_capability::code_model_port_noise_gaps(circuit));
+        }
+        if let Some(summary) = periodic_capability::summarize(&gaps) {
             return Err(SimulationError::unsupported_capability(
                 if analysis == "qpnoise" {
                     "analysis.qpnoise.colored_noise"
@@ -359,6 +363,9 @@ impl Engine {
         sources.extend(self.native_periodic_noise_sources(solver, state, temperature, abort)?);
         sources.extend(Self::veriloga_periodic_noise_sources(
             circuit, solver, state, abort,
+        )?);
+        sources.extend(Self::code_model_periodic_noise_sources(
+            solver, state, abort,
         )?);
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);

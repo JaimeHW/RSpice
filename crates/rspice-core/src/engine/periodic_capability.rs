@@ -403,6 +403,10 @@ const XSPICE_MEMORYLESS: &str = "a code model that declares itself memoryless, i
 const XSPICE_SAMPLED: &str = "a code model that declares itself memoryless, its outputs and \
      partials a function of its present analog inputs alone, whose inputs are node voltages \
      and whose outputs are currents between nodes";
+/// The condition behind an XSPICE instance's periodic noise: a sampled
+/// instance whose port noise densities are white with a flicker corner.
+const XSPICE_NOISE: &str = "a code model the collocation sampler reads whose port noise \
+     densities are white with a flicker corner";
 /// One reason covers all six contracts for a mixed Verilog-AMS module, so it
 /// is stated once instead of six near-identical times.
 const MIXED_SIGNAL_INTERLEAVE: &str = "periodic steady state with running discrete state: a mixed Verilog-AMS module's \
@@ -719,7 +723,7 @@ pub(crate) const fn periodic_capability_descriptor(
                 "model must declare complete dynamic-state descriptor equations",
             ),
             small_signal: Restricted(XSPICE_SAMPLED),
-            noise: Absent("cyclostationary XSPICE port noise"),
+            noise: Restricted(XSPICE_NOISE),
             pss_state: Restricted(XSPICE_MEMORYLESS),
             envelope: Restricted(XSPICE_SAMPLED),
         },
@@ -1690,6 +1694,22 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
     gaps
 }
 
+/// Code models that state port noise, for an analysis whose noise catalog
+/// does not sample them.
+pub(in crate::engine) fn code_model_port_noise_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    xspice_gaps(circuit, |instance| {
+        instance
+            .port_noise_currents()
+            .iter()
+            .any(|noise| {
+                instance
+                    .connection(noise.port)
+                    .is_some_and(|port| !matches!(port, crate::xspice::PortConnection::Null))
+            })
+            .then(|| "port noise".to_string())
+    })
+}
+
 /// Instances whose colored-noise control needs cyclostationary folding.
 ///
 /// The low-level solver folds signed periodic amplitudes of stationary colored
@@ -1712,6 +1732,13 @@ pub(in crate::engine) fn cyclostationary_noise_gaps(circuit: &CircuitData) -> Ve
                 format!("{missing} ({count} {})", count_noun(count)),
             ));
         }
+    }
+
+    if !capability_support(F::XspiceInstance, Cap).admits_every_instance() {
+        gaps.extend(xspice_gaps(
+            circuit,
+            crate::xspice::XspiceInstance::periodic_noise_refusal,
+        ));
     }
 
     if !capability_support(F::Resistor, Cap).admits_every_instance() {

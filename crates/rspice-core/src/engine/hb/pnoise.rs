@@ -13,6 +13,7 @@
 mod bjt;
 mod bsim4;
 pub(super) use bjt::NativeNoiseWaveforms;
+mod code_models;
 mod sampled;
 mod sources;
 mod veriloga;
