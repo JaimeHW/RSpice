@@ -73,6 +73,8 @@ pub(crate) enum TestsAction {
     Delete(Vec<SimulationPlanId>),
     /// Move the test one place up (-1) or down (1).
     Move(SimulationPlanId, isize),
+    /// Compare the test with another.
+    Compare(SimulationPlanId),
 }
 
 /// One test as its row names it.
@@ -483,6 +485,10 @@ fn row_menu(
         ) {
             action = one.map(|one| TestsAction::Move(one, 1));
         }
+        ui.separator();
+        if menu_item(ui, "Compare with…", "", one.is_some() && rows.len() > 1) {
+            action = one.map(TestsAction::Compare);
+        }
     });
     action
 }
@@ -596,6 +602,7 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, action: TestsAction) {
                 record_plan_refusal(cx, error);
             }
         }
+        TestsAction::Compare(id) => super::tests_compare::open_compare(cx, id),
     }
 }
 

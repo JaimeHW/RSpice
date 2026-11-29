@@ -27,6 +27,7 @@
 #[derive(Debug, Clone)]
 pub enum SimulationWorkflowDialog {
     PlanManager(SimulationPlanManagerDraft),
+    CompareTests(CompareTestsDraft),
     ClonePlan(ClonePlanDraft),
     DesignVariableImport(DesignVariableImportDraft),
 }
@@ -284,6 +285,13 @@ impl DesignVariableImportDraft {
     pub fn accepted_count(&self) -> usize {
         self.accepted_rows().count()
     }
+}
+
+/// The two tests Compare reads side by side, first and second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareTestsDraft {
+    pub first: crate::product::SimulationPlanId,
+    pub second: crate::product::SimulationPlanId,
 }
 
 #[derive(Debug, Clone)]

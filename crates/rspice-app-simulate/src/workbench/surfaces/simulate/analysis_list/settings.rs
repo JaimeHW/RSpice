@@ -147,7 +147,10 @@ fn swept_unit(name: &str) -> &'static str {
 
 /// The Settings cell of an analysis whose draft is `draft`, at a plan whose
 /// reference temperature is `reference_celsius`.
-pub(super) fn settings_runs(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<TextRun> {
+pub(in crate::workbench::surfaces::simulate) fn settings_runs(
+    draft: &AnalysisDraft,
+    reference_celsius: f64,
+) -> Vec<TextRun> {
     let mut runs = Runs::default();
     match draft {
         AnalysisDraft::OperatingPoint(op) => {

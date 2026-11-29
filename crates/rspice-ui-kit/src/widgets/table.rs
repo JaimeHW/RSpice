@@ -450,7 +450,9 @@ pub enum TextRun {
 }
 
 impl TextRun {
-    fn text(&self) -> &str {
+    /// The run's words.
+    #[must_use]
+    pub fn text(&self) -> &str {
         match self {
             Self::Value(text) | Self::Muted(text) => text,
         }

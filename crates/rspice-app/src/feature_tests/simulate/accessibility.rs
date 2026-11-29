@@ -523,6 +523,21 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     ));
     overlays.push(("plan manager".to_owned(), app));
 
+    // Compare, on two tests that differ.
+    let mut app = studio_route(SimulationPage::Analyses, None);
+    let first = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the fixture holds a stable plan")
+        .id();
+    let second = app.state.model.add_test("ota_tran").expect("a second test");
+    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::CompareTests(
+        rspice_app_simulate::workbench::state::CompareTestsDraft { first, second },
+    ));
+    overlays.push(("compare tests".to_owned(), app));
+
     // Cloning the plan, from the header that offers it.
     let mut app = studio_route(SimulationPage::Analyses, None);
     let plan_id = app
@@ -584,15 +599,21 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                 .as_ref()
                 .map(|workflow| match workflow {
                     SimulationWorkflowDialog::PlanManager(_) => "PlanManager",
+                    SimulationWorkflowDialog::CompareTests(_) => "CompareTests",
                     SimulationWorkflowDialog::ClonePlan(_) => "ClonePlan",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
                 })
         })
         .collect();
-    let missing: Vec<&str> = ["PlanManager", "ClonePlan", "DesignVariableImport"]
-        .into_iter()
-        .filter(|variant| !opened.contains(variant))
-        .collect();
+    let missing: Vec<&str> = [
+        "PlanManager",
+        "CompareTests",
+        "ClonePlan",
+        "DesignVariableImport",
+    ]
+    .into_iter()
+    .filter(|variant| !opened.contains(variant))
+    .collect();
     assert!(
         missing.is_empty(),
         "these workflow dialogs are outside every overlay sweep: {missing:?}"

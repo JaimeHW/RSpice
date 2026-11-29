@@ -38,6 +38,9 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
         SimulationWorkflowDialog::PlanManager(draft) => {
             super::plan_manager::plan_manager_dialog(ctx, cx, draft);
         }
+        SimulationWorkflowDialog::CompareTests(draft) => {
+            super::tests_compare::compare_dialog(ctx, cx, draft);
+        }
         SimulationWorkflowDialog::ClonePlan(draft) => clone_plan_dialog(ctx, cx, draft),
         // Moved out above.
         SimulationWorkflowDialog::DesignVariableImport(_) => {}
