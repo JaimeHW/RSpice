@@ -774,17 +774,18 @@ fn a_transposed_row_holds_values_alone_and_the_nominal_mark_under_corner() {
     );
 }
 
-/// A whole point selected in the turned table states its coordinates and
-/// what it gave every specification, one fact row each.
+/// A whole point selected in the turned table states every condition it was
+/// solved at, one the table has no column for among them, then what it gave
+/// each specification against its limit and by its margin, a fact row each.
 #[test]
-fn a_selected_point_states_its_coordinates_and_every_value() {
-    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+fn a_selected_point_states_its_conditions_and_every_value_limit_and_margin() {
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[125.0]);
     harness.state.verification.corners_transposed = true;
-    let point = sheet(&harness)
-        .points
-        .iter()
-        .position(|point| point.label == "SS 1.62 V 125 \u{00b0}C")
-        .expect("the slow corner");
+    let point = point_at(sheet(&harness), "SS", 1.62, 125.0);
+    assert!(
+        !transposed_axes(sheet(&harness)).contains(&PointAxis::Temperature),
+        "one temperature: no column for it"
+    );
     harness.state.verification.corners_table.selection = Some(Selection {
         row: 0,
         key: Some(RowKey::Number(point as u64)),
@@ -792,19 +793,33 @@ fn a_selected_point_states_its_coordinates_and_every_value() {
     });
     let facts = point_facts(&harness.model, &harness.state.verification);
     assert_eq!(facts.len(), 2, "{facts:?}");
-    assert_eq!(facts[0].title, "SS 1.62 V 125 \u{00b0}C");
+    assert_eq!(
+        facts[0].rows,
+        [
+            ("Process".to_owned(), "SS".to_owned()),
+            ("Supply".to_owned(), "1.62 V".to_owned()),
+            ("Temperature".to_owned(), "125 \u{00b0}C".to_owned()),
+            ("Nominal".to_owned(), "No".to_owned()),
+        ]
+    );
     assert_eq!(facts[1].title, "Values");
     let sheet = sheet(&harness);
     let expected = sheet
         .rows
         .iter()
         .map(|row| {
-            let value = row.cells[point].value.expect("each specification measured");
-            (row.name.clone(), format_value(value, &row.unit))
+            let words = reading_words(row, &row.cells[point]).expect("each specification measured");
+            (row.name.clone(), words)
         })
         .collect::<Vec<_>>();
     assert_eq!(facts[1].rows, expected);
-    assert_eq!(facts[1].rows[0], ("gain".to_owned(), "39.4 dB".to_owned()));
+    assert_eq!(
+        facts[1].rows[0],
+        (
+            "gain".to_owned(),
+            "39.4 dB: 0.6 dB over \u{2265} 40 dB".to_owned()
+        )
+    );
 }
 
 /// A point is judged by the specifications the status bar counts and by
@@ -1001,8 +1016,8 @@ fn a_value_states_its_limit_and_its_margin_on_hover() {
 }
 
 /// With no point selected, the inspector states each specification: its
-/// limit, its worst value and the point it fell at, and how many of the
-/// points it judged pass.
+/// worst value and the point it fell at, and how many of the points it
+/// judged pass; its limit is the table's Limit row, not the inspector's.
 #[test]
 fn with_no_point_selected_the_inspector_states_each_specification() {
     let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
@@ -1022,7 +1037,6 @@ fn with_no_point_selected_the_inspector_states_each_specification() {
     assert_eq!(
         facts[0].rows,
         [
-            ("Limit".to_owned(), limit_text(gain)),
             (
                 "Worst".to_owned(),
                 format!(
@@ -1033,7 +1047,6 @@ fn with_no_point_selected_the_inspector_states_each_specification() {
             ("Passing".to_owned(), "17 of 18".to_owned()),
         ]
     );
-    assert!(!limit_text(gain).is_empty(), "gain has a floor");
 }
 
 /// The turned table's first point, the nominal one, and the centre of its

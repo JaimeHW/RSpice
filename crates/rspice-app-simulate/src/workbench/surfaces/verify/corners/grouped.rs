@@ -345,8 +345,8 @@ pub(super) fn transposed_table(
 }
 
 /// What the run gave each specification, for the inspector while no point
-/// is selected: its limit, its worst value and where it fell, and how many
-/// of the points it judged pass.
+/// is selected: its worst value and where it fell, and how many of the
+/// points it judged pass. Its limit is the table's Limit row.
 pub(crate) fn specification_facts(model: &Model) -> Vec<FactSection> {
     let Some(sheet) = model.simulation.verification_sheet() else {
         return Vec::new();
@@ -355,15 +355,7 @@ pub(crate) fn specification_facts(model: &Model) -> Vec<FactSection> {
         .rows
         .iter()
         .map(|row| {
-            let limit = limit_text(row);
-            let mut rows = vec![(
-                "Limit".to_owned(),
-                if limit.is_empty() {
-                    "None".to_owned()
-                } else {
-                    limit
-                },
-            )];
+            let mut rows = Vec::new();
             if let Some(value) = row.worst.as_ref().and_then(|worst| worst.value) {
                 let at = worst_point(sheet, row)
                     .map(|name| format!(" at {name}"))

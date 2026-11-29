@@ -747,7 +747,8 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         rows: conditions,
     }];
     if selected.row.is_none() && !sheet.rows.is_empty() {
-        // The whole point: what it gave every specification.
+        // The whole point: what it gave every specification, against the
+        // limit and by the margin.
         sections.push(FactSection {
             title: "Values".to_owned(),
             rows: sheet
@@ -755,10 +756,8 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
                 .iter()
                 .map(|row| {
                     let cell = &row.cells[selected.point];
-                    let value = cell.value.map_or_else(
-                        || status_word(cell.status).to_owned(),
-                        |value| format_value(value, &row.unit),
-                    );
+                    let value = reading_words(row, cell)
+                        .unwrap_or_else(|| status_word(cell.status).to_owned());
                     (row.name.clone(), value)
                 })
                 .collect(),
