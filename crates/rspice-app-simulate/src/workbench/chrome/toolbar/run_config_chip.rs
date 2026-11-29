@@ -572,9 +572,8 @@ struct PopoverRows {
 }
 
 impl PopoverRows {
-    /// The active plan and every plan the manager would open in its place;
-    /// an archived plan is opened from the manager, so it is not offered.
-    /// By name, so picking a plan leaves every row where it was.
+    /// The open test and every other test of the project, by name, so
+    /// picking one leaves every row where it was.
     fn of(model: &Model) -> Self {
         let setup = &model.sim_setup;
         let plan = setup.stable_analysis_plan().ok();
@@ -585,17 +584,11 @@ impl PopoverRows {
                 active: true,
             })
             .into_iter()
-            .chain(
-                setup
-                    .inactive_plans()
-                    .iter()
-                    .filter(|stored| !stored.archived())
-                    .map(|stored| PlanRow {
-                        id: stored.id(),
-                        name: stored.name().to_string(),
-                        active: false,
-                    }),
-            )
+            .chain(setup.inactive_plans().iter().map(|stored| PlanRow {
+                id: stored.id(),
+                name: stored.name().to_string(),
+                active: false,
+            }))
             .collect();
         plans.sort_by_cached_key(|row| row.name.to_lowercase());
         let analyses = plan.map_or_else(Vec::new, |plan| {

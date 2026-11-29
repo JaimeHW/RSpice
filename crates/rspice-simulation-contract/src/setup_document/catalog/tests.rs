@@ -23,8 +23,9 @@ fn plan_names_are_trimmed_validated_and_case_insensitively_unique() {
     assert!(SimulationPlanName::new("a".repeat(97)).is_err());
 
     let mut setup = new_setup();
+    let id = setup.analysis_plan.as_ref().unwrap().id();
     let error = setup
-        .clone_active_plan("DEFAULT PLAN", SimulationPlanCloneOptions::default())
+        .duplicate_plan(id, "DEFAULT PLAN")
         .expect_err("names are unique without ASCII-case ambiguity");
     assert!(matches!(
         error,
@@ -33,7 +34,7 @@ fn plan_names_are_trimmed_validated_and_case_insensitively_unique() {
 }
 
 #[test]
-fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
+fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
     let mut setup = new_setup();
     let source_id = setup.analysis_plan.as_ref().unwrap().id();
     let source_instance_id = setup.analysis_plan.as_ref().unwrap().instances()[0].id();
@@ -69,11 +70,8 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
         .unwrap();
 
     let clone = setup
-        .clone_active_plan(
-            "Lab characterization · variant",
-            SimulationPlanCloneOptions::default(),
-        )
-        .expect("clone commits");
+        .duplicate_plan(source_id, "Lab characterization · variant")
+        .expect("the copy commits");
     let clone_id = clone.cloned_plan_id;
 
     assert_eq!(setup.plan_count(), 2);
@@ -86,18 +84,9 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
     assert_eq!(setup.options.reltol, 2.5e-5);
     assert_eq!(setup.save_policy.retained_dataset_limit, 7);
     assert_eq!(clone.source_plan_id, source_id);
-    assert_eq!(clone.contents, SimulationPlanCloneOptions::default());
     assert_eq!(
         clone.analysis_identity_map,
         vec![(source_instance_id, clone_instance_id(&setup))]
-    );
-    assert_eq!(
-        setup.active_plan_lineage(),
-        SimulationPlanLineage::cloned_from_with_contents(
-            source_id,
-            setup.inactive_plans()[0].revision(),
-            SimulationPlanCloneOptions::ALL_PLAN_CONTENTS,
-        )
     );
     let clone_instance = &setup.analysis_plan.as_ref().unwrap().instances()[0];
     assert_ne!(clone_instance.id(), source_instance_id);
@@ -199,7 +188,7 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
 }
 
 #[test]
-fn create_rename_archive_restore_and_activate_preserve_identity() {
+fn create_rename_and_activate_preserve_identity() {
     let mut setup = new_setup();
     let original_id = setup.analysis_plan.as_ref().unwrap().id();
     let created_id = setup
@@ -207,41 +196,22 @@ fn create_rename_archive_restore_and_activate_preserve_identity() {
         .expect("fresh plan commits");
     assert_ne!(created_id, original_id);
     assert_eq!(setup.active_plan_name().as_str(), "Fresh characterization");
-    assert_eq!(
-        setup.active_plan_lineage(),
-        SimulationPlanLineage::default()
-    );
     assert!(setup.model_bindings.is_empty());
 
     setup
-        .rename_plan(original_id, "Archived source")
+        .rename_plan(original_id, "Renamed source")
         .expect("inactive rename preserves identity");
-    assert_eq!(setup.inactive_plans()[0].name().as_str(), "Archived source");
+    assert_eq!(setup.inactive_plans()[0].name().as_str(), "Renamed source");
     assert_eq!(setup.inactive_plans()[0].id(), original_id);
     setup
-        .archive_plan(original_id)
-        .expect("inactive plan archives");
-    assert!(setup.inactive_plans()[0].archived());
-    assert!(matches!(
-        setup.activate_plan(original_id),
-        Err(SimulationPlanCatalogError::PlanArchived(id)) if id == original_id
-    ));
-    setup
-        .restore_plan(original_id)
-        .expect("archive is recoverable");
-    setup
         .activate_plan(original_id)
-        .expect("restored plan activates");
+        .expect("the renamed test opens");
     assert_eq!(setup.analysis_plan.as_ref().unwrap().id(), original_id);
-    assert_eq!(setup.active_plan_name().as_str(), "Archived source");
-    assert!(matches!(
-        setup.archive_plan(original_id),
-        Err(SimulationPlanCatalogError::ActivePlanCannotBeArchived(id)) if id == original_id
-    ));
+    assert_eq!(setup.active_plan_name().as_str(), "Renamed source");
 }
 
 /// Each plan keeps the configuration its design runs under: switching plans
-/// swaps it with the rest of the plan, a clone keeps it, a fresh plan follows
+/// swaps it with the rest of the plan, a copy keeps it, a fresh plan follows
 /// the mark for runs, and an export carries it.
 #[test]
 fn a_plans_configuration_travels_with_the_plan() {
@@ -279,8 +249,8 @@ fn a_plans_configuration_travels_with_the_plan() {
         DesignConfiguration::Named(extracted)
     );
     setup
-        .clone_active_plan("Extracted copy", SimulationPlanCloneOptions::default())
-        .expect("the clone commits");
+        .duplicate_plan(extracted_plan, "Extracted copy")
+        .expect("the copy commits");
     assert_eq!(
         setup.design_configuration,
         DesignConfiguration::Named(extracted)

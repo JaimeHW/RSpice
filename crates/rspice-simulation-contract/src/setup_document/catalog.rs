@@ -5,8 +5,8 @@ use crate::design_configuration::DesignConfiguration;
 use crate::options::SimulationOptions;
 use crate::plan_catalog::{
     MAX_PLAN_NAME_CHARACTERS, RemovedSimulationPlan, SimulationPlanCatalogError,
-    SimulationPlanCloneOptions, SimulationPlanCloneOutcome, SimulationPlanImportDocument,
-    SimulationPlanLineage, SimulationPlanName, StoredSimulationPlan, validate_model_binding_list,
+    SimulationPlanCloneOutcome, SimulationPlanImportDocument, SimulationPlanName,
+    StoredSimulationPlan, validate_model_binding_list,
 };
 use crate::plan_model::SimulationPlan;
 use crate::plan_payload::SimulationPlanPayload;
@@ -18,11 +18,6 @@ impl SimulationSetupDocument {
     #[must_use]
     pub fn active_plan_name(&self) -> &SimulationPlanName {
         &self.active_plan_name
-    }
-
-    #[must_use]
-    pub const fn active_plan_lineage(&self) -> SimulationPlanLineage {
-        self.active_plan_lineage
     }
 
     #[must_use]
@@ -289,7 +284,6 @@ impl SimulationSetupDocument {
         candidate.active_plan_position = source_position + 1;
         candidate.active_plan_disabled = !enabled;
         candidate.active_plan_name = name;
-        candidate.active_plan_lineage = SimulationPlanLineage::default();
         candidate.analysis_plan = Some(copy);
         candidate.reference_pvt = source.reference_pvt;
         candidate.run_set = source.run_set;
@@ -304,7 +298,6 @@ impl SimulationSetupDocument {
             source_plan_id: id,
             source_revision: source.source_revision,
             cloned_plan_id: copy_id,
-            contents: SimulationPlanCloneOptions::ALL_PLAN_CONTENTS,
             analysis_identity_map,
         })
     }
@@ -364,7 +357,6 @@ impl SimulationSetupDocument {
         let plan = SimulationPlan::new();
         let id = plan.id();
         candidate.active_plan_name = name;
-        candidate.active_plan_lineage = SimulationPlanLineage::default();
         candidate.analysis_plan = Some(plan);
         candidate.reference_pvt = ReferencePvtPoint::default();
         candidate.run_set = RunSetState::default();
@@ -410,49 +402,9 @@ impl SimulationSetupDocument {
         Ok(())
     }
 
-    /// Recoverably archive one inactive plan.
-    pub fn archive_plan(&mut self, id: SimulationPlanId) -> Result<(), SimulationPlanCatalogError> {
-        self.validate_plan_catalog()?;
-        if self
-            .analysis_plan
-            .as_ref()
-            .is_some_and(|plan| plan.id() == id)
-        {
-            return Err(SimulationPlanCatalogError::ActivePlanCannotBeArchived(id));
-        }
-        let plan = self
-            .inactive_plans
-            .iter_mut()
-            .find(|plan| plan.id() == id)
-            .ok_or(SimulationPlanCatalogError::PlanNotFound(id))?;
-        if plan.archived() {
-            return Err(SimulationPlanCatalogError::PlanAlreadyArchived(id));
-        }
-        if plan.analysis_plan().has_executing_instances() {
-            return Err(SimulationPlanCatalogError::PlanExecuting(id));
-        }
-        plan.set_archived(true);
-        Ok(())
-    }
-
-    /// Restore an archived plan to the selectable catalog.
-    pub fn restore_plan(&mut self, id: SimulationPlanId) -> Result<(), SimulationPlanCatalogError> {
-        self.validate_plan_catalog()?;
-        let plan = self
-            .inactive_plans
-            .iter_mut()
-            .find(|plan| plan.id() == id)
-            .ok_or(SimulationPlanCatalogError::PlanNotFound(id))?;
-        if !plan.archived() {
-            return Err(SimulationPlanCatalogError::PlanNotArchived(id));
-        }
-        plan.set_archived(false);
-        Ok(())
-    }
-
     /// Import a portable plan as a fresh local identity and activate it.
-    /// Source lineage is retained, while analysis identities are remapped so
-    /// imported references cannot collide with this project.
+    /// Analysis identities are remapped so imported references cannot
+    /// collide with this project.
     pub fn import_plan(
         &mut self,
         mut document: SimulationPlanImportDocument,
@@ -486,7 +438,6 @@ impl SimulationSetupDocument {
         candidate.active_plan_position = candidate.inactive_plans.len();
         candidate.active_plan_disabled = false;
         candidate.active_plan_name = document.name;
-        candidate.active_plan_lineage = SimulationPlanLineage::default();
         candidate.analysis_plan = Some(imported);
         candidate.reference_pvt = document.reference_pvt;
         candidate.run_set = document.run_set;
@@ -501,105 +452,6 @@ impl SimulationSetupDocument {
             source_plan_id: document.source_plan_id,
             source_revision: document.source_revision,
             cloned_plan_id: imported_id,
-            contents: SimulationPlanCloneOptions::ALL_PLAN_CONTENTS,
-            analysis_identity_map,
-        })
-    }
-
-    /// Clone the active plan and activate the clone in one atomic operation.
-    ///
-    /// The source becomes an inactive named plan. Result data is not part of
-    /// `SimulationSetupDocument`, so no result dataset or manifest can be duplicated by
-    /// this transaction.
-    pub fn clone_active_plan(
-        &mut self,
-        new_name: impl Into<String>,
-        contents: SimulationPlanCloneOptions,
-    ) -> Result<SimulationPlanCloneOutcome, SimulationPlanCatalogError> {
-        let new_name = SimulationPlanName::new(new_name)?;
-        self.ensure_plan_name_available(&new_name, None)?;
-        self.validate_plan_catalog()?;
-
-        let source = self
-            .analysis_plan
-            .as_ref()
-            .ok_or(SimulationPlanCatalogError::ActivePlanUnavailable)?;
-        if source.has_executing_instances() {
-            return Err(SimulationPlanCatalogError::PlanExecuting(source.id()));
-        }
-
-        let existing_ids = self.plan_identities();
-        let cloned_plan = loop {
-            let candidate = if contents.copy_analyses {
-                source.clone_as_new()?
-            } else {
-                SimulationPlan::empty()
-            };
-            if !existing_ids.contains(&candidate.id()) {
-                break candidate;
-            }
-        };
-        let source_id = source.id();
-        let source_revision = source.revision();
-        let cloned_id = cloned_plan.id();
-        let analysis_identity_map = source
-            .instances()
-            .iter()
-            .zip(cloned_plan.instances())
-            .map(|(source, cloned)| (source.id(), cloned.id()))
-            .collect();
-        let cloned_lineage =
-            SimulationPlanLineage::cloned_from_with_contents(source_id, source_revision, contents);
-        let cloned_reference_pvt = if contents.copy_pvt_and_model_bindings {
-            self.reference_pvt
-        } else {
-            ReferencePvtPoint::default()
-        };
-        let cloned_run_set = if contents.copy_pvt_and_model_bindings {
-            self.run_set.clone()
-        } else {
-            RunSetState::default()
-        };
-        let cloned_model_bindings = if contents.copy_pvt_and_model_bindings {
-            self.model_bindings.clone()
-        } else {
-            Vec::new()
-        };
-        let cloned_save_policy = if contents.copy_advanced_options {
-            self.save_policy
-        } else {
-            crate::output_policy::SimulationSavePolicy::default()
-        };
-        let cloned_options = if contents.copy_advanced_options {
-            self.options.clone()
-        } else {
-            SimulationOptions::default()
-        };
-
-        let mut candidate = self.clone();
-        let source_position = candidate.active_plan_position();
-        candidate.store_active_plan()?;
-        candidate.active_plan_position = source_position + 1;
-        candidate.active_plan_name = new_name;
-        candidate.active_plan_lineage = cloned_lineage;
-        candidate.analysis_plan = Some(cloned_plan);
-        candidate.reference_pvt = cloned_reference_pvt;
-        candidate.run_set = cloned_run_set;
-        candidate.model_bindings = cloned_model_bindings;
-        // The design under test is what a clone is a variant of, whatever
-        // else it leaves behind, so it always names the same configuration.
-        candidate.design_configuration = self.design_configuration;
-        candidate.save_policy = cloned_save_policy;
-        candidate.options = cloned_options;
-        // A clone checks its design against the same limits.
-        candidate.soa_checks = self.soa_checks.clone();
-        candidate.validate_plan_catalog()?;
-        *self = candidate;
-        Ok(SimulationPlanCloneOutcome {
-            source_plan_id: source_id,
-            source_revision,
-            cloned_plan_id: cloned_id,
-            contents,
             analysis_identity_map,
         })
     }
@@ -633,9 +485,6 @@ impl SimulationSetupDocument {
         {
             return Err(SimulationPlanCatalogError::PlanExecuting(id));
         }
-        if self.inactive_plans[index].archived() {
-            return Err(SimulationPlanCatalogError::PlanArchived(id));
-        }
 
         // Every test keeps its place in the list: the one put away stands
         // where the active one stood, and the one opened where it stood.
@@ -652,7 +501,6 @@ impl SimulationSetupDocument {
         candidate.inactive_plans.insert(at, current);
         candidate.active_plan_position = target_position;
         candidate.active_plan_disabled = !target.enabled();
-        candidate.active_plan_lineage = target.lineage();
         let target = target.into_document();
         candidate.active_plan_name = target.name;
         candidate.analysis_plan = Some(target.analysis_plan);
@@ -714,7 +562,7 @@ impl SimulationSetupDocument {
         Ok(receipt)
     }
 
-    /// Validate names, identities, lineage, and every active/inactive analysis
+    /// Validate names, identities, and every active/inactive analysis
     /// graph. Editable incompleteness is permitted; structural corruption is
     /// rejected.
     pub fn validate_plan_catalog(&self) -> Result<(), SimulationPlanCatalogError> {
@@ -728,9 +576,6 @@ impl SimulationSetupDocument {
         names.insert(self.active_plan_name.uniqueness_key());
         let mut ids = HashSet::with_capacity(self.plan_count());
         ids.insert(active.id());
-        if !self.active_plan_lineage.is_valid() {
-            return Err(SimulationPlanCatalogError::InvalidLineage(active.id()));
-        }
         validate_model_binding_list(&self.model_bindings)
             .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
         self.save_policy
@@ -747,9 +592,6 @@ impl SimulationSetupDocument {
                 return Err(SimulationPlanCatalogError::DuplicatePlanIdentity(
                     stored.id(),
                 ));
-            }
-            if !stored.lineage().is_valid() {
-                return Err(SimulationPlanCatalogError::InvalidLineage(stored.id()));
             }
             validate_model_binding_list(stored.model_bindings())
                 .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
@@ -852,7 +694,7 @@ fn take_active_plan_for_storage(
         options: setup.options.clone(),
         soa_checks: setup.soa_checks.clone(),
     };
-    let mut stored = StoredSimulationPlan::from_document(document, setup.active_plan_lineage);
+    let mut stored = StoredSimulationPlan::from_document(document);
     stored.set_enabled(!setup.active_plan_disabled);
     Ok(stored)
 }

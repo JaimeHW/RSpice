@@ -4,8 +4,7 @@
 mod plan_access;
 
 use crate::plan_catalog::{
-    SimulationPlanCatalogError, SimulationPlanCloneOptions, SimulationPlanCloneOutcome,
-    SimulationPlanImportDocument,
+    SimulationPlanCatalogError, SimulationPlanCloneOutcome, SimulationPlanImportDocument,
 };
 use crate::run_set::{ReferencePoint as ReferencePvtPoint, RunSetDimensionKind};
 use rspice_vocabulary::product::SimulationPlanId;
@@ -169,14 +168,6 @@ impl SimulationSetup {
         document: SimulationPlanImportDocument,
     ) -> Result<SimulationPlanCloneOutcome, SimulationPlanCatalogError> {
         self.document.import_plan(document)
-    }
-
-    pub fn clone_active_plan(
-        &mut self,
-        new_name: impl Into<String>,
-        contents: SimulationPlanCloneOptions,
-    ) -> Result<SimulationPlanCloneOutcome, SimulationPlanCatalogError> {
-        self.document.clone_active_plan(new_name, contents)
     }
 
     pub fn activate_plan(

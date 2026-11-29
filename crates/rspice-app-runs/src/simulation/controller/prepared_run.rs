@@ -497,12 +497,6 @@ fn activate_campaign_plan(
             .iter()
             .find(|plan| plan.id() == plan_id)
             .ok_or_else(|| format!("Simulation plan {plan_id} does not exist"))?;
-        if stored.archived() {
-            return Err(format!(
-                "Archived simulation plan '{}' cannot be queued in a campaign",
-                stored.name()
-            ));
-        }
         stored.name().to_string()
     };
     if current_id != plan_id {

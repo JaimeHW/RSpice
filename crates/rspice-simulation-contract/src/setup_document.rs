@@ -35,9 +35,6 @@ pub struct SimulationSetupDocument {
     /// Validated project-unique name of the active simulation plan.
     #[serde(default)]
     pub active_plan_name: crate::plan_catalog::SimulationPlanName,
-    /// Immutable source identity and revision when the active plan is a clone.
-    #[serde(default)]
-    pub active_plan_lineage: crate::plan_catalog::SimulationPlanLineage,
     /// Whether the active test is left out when the enabled tests run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub active_plan_disabled: bool,

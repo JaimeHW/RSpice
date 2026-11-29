@@ -617,7 +617,6 @@ fn append_simulation_plan_rows(rows: &mut Vec<ProjectAuditRow>, model: &Model) {
             plan.id().to_string(),
             plan.revision().get().to_string(),
             plan.instances().len(),
-            model.sim_setup.active_plan_lineage(),
             true,
         ));
     }
@@ -627,7 +626,6 @@ fn append_simulation_plan_rows(rows: &mut Vec<ProjectAuditRow>, model: &Model) {
             plan.id().to_string(),
             plan.revision().get().to_string(),
             plan.analysis_plan().instances().len(),
-            plan.lineage(),
             false,
         ));
     }
@@ -638,15 +636,8 @@ fn simulation_plan_row(
     id: String,
     revision: String,
     analysis_count: usize,
-    lineage: crate::workbench::app_state::SimulationPlanLineage,
     active: bool,
 ) -> ProjectAuditRow {
-    let lineage_evidence = match (lineage.source_plan_id(), lineage.source_revision()) {
-        (Some(source), Some(source_revision)) => {
-            format!("Cloned from {source} at revision {}", source_revision.get())
-        }
-        _ => "Root plan".to_owned(),
-    };
     ProjectAuditRow {
         key: format!("simulation-plan:{id}:{revision}"),
         kind: ProjectAuditArtifactKind::SimulationPlan,
@@ -655,10 +646,7 @@ fn simulation_plan_row(
         made_unix_ms: None,
         actor: String::new(),
         change: name.to_owned(),
-        affected_evidence: format!(
-            "{}{SEPARATOR}{lineage_evidence}",
-            counted(analysis_count, "analysis", "analyses")
-        ),
+        affected_evidence: counted(analysis_count, "analysis", "analyses"),
         status: if active { "Active" } else { "Retained" }.to_owned(),
         schematic_revision: None,
         view: None,

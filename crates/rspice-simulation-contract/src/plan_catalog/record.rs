@@ -12,7 +12,7 @@ use crate::output_policy::SimulationSavePolicy;
 use crate::plan_model::SimulationPlan;
 use crate::run_set::{ReferencePoint, RunSetState};
 
-use super::{SimulationPlanLineage, SimulationPlanName};
+use super::SimulationPlanName;
 use crate::soa_draft::SoaDialogState;
 
 /// Complete persisted state for an inactive named plan.
@@ -20,7 +20,6 @@ use crate::soa_draft::SoaDialogState;
 #[serde(deny_unknown_fields)]
 pub struct StoredSimulationPlan {
     name: SimulationPlanName,
-    lineage: SimulationPlanLineage,
     analysis_plan: SimulationPlan,
     reference_pvt: ReferencePoint,
     /// Complete run-space declaration owned by this plan. Older inactive-plan
@@ -37,10 +36,6 @@ pub struct StoredSimulationPlan {
     design_configuration: DesignConfiguration,
     #[serde(default)]
     save_policy: SimulationSavePolicy,
-    /// Recoverable retirement state. Archived plans retain their complete
-    /// configuration and all result references.
-    #[serde(default)]
-    archived: bool,
     /// Left out when the enabled tests run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     disabled: bool,
@@ -54,25 +49,20 @@ fn legacy_inactive_run_set() -> RunSetState {
 }
 
 impl StoredSimulationPlan {
-    /// Retain a plan document as an unarchived catalog entry. Its export-source
-    /// fields are envelope provenance; the stored identity and revision come
-    /// from `analysis_plan`. The committing transaction checks catalog-wide
+    /// Retain a plan document as a catalog entry. Its export-source fields
+    /// are envelope provenance; the stored identity and revision come from
+    /// `analysis_plan`. The committing transaction checks catalog-wide
     /// identity, name and graph invariants.
     #[must_use]
-    pub fn from_document(
-        document: SimulationPlanImportDocument,
-        lineage: SimulationPlanLineage,
-    ) -> Self {
+    pub fn from_document(document: SimulationPlanImportDocument) -> Self {
         Self {
             name: document.name,
-            lineage,
             analysis_plan: document.analysis_plan,
             reference_pvt: document.reference_pvt,
             run_set: document.run_set,
             model_bindings: document.model_bindings,
             design_configuration: document.design_configuration,
             save_policy: document.save_policy,
-            archived: false,
             disabled: false,
             options: document.options,
             soa_checks: document.soa_checks,
@@ -119,10 +109,6 @@ impl StoredSimulationPlan {
         self.name = name;
     }
 
-    pub fn set_archived(&mut self, archived: bool) {
-        self.archived = archived;
-    }
-
     /// Take the test into the enabled tests' run, or leave it out.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.disabled = !enabled;
@@ -149,11 +135,6 @@ impl StoredSimulationPlan {
     #[must_use]
     pub const fn revision(&self) -> ObjectRevision {
         self.analysis_plan.revision()
-    }
-
-    #[must_use]
-    pub const fn lineage(&self) -> SimulationPlanLineage {
-        self.lineage
     }
 
     #[must_use]
@@ -190,11 +171,6 @@ impl StoredSimulationPlan {
     #[must_use]
     pub const fn save_policy(&self) -> SimulationSavePolicy {
         self.save_policy
-    }
-
-    #[must_use]
-    pub const fn archived(&self) -> bool {
-        self.archived
     }
 
     /// Whether the test runs when the enabled tests run.

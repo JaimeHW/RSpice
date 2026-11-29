@@ -23,7 +23,6 @@ use rspice_app_state::state::{
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
-use rspice_simulation_contract::plan_catalog::SimulationPlanCloneOptions;
 
 const REFERENCE: &str = "Reference hierarchy";
 const VENDOR: &str = "Vendor filter";
@@ -292,32 +291,17 @@ fn a_plan_naming_a_deleted_configuration_is_refused_before_solving() {
     );
 }
 
-/// A second plan cloned from the first, as Clone plan does, and made the
-/// active one.
-fn clone_active_plan(app: &mut RSpiceApp, name: &str) -> SimulationPlanId {
+/// A second test copied from the first, as Duplicate does, and opened.
+fn duplicate_open_test(app: &mut RSpiceApp, name: &str) -> SimulationPlanId {
     let model = &mut app.state.model;
     let source = model
         .sim_setup
         .stable_analysis_plan()
-        .expect("a plan is active")
+        .expect("a test is open")
         .id();
-    model.workspace.content.migrate_active_plan_data(source);
-    let outcome = model
-        .sim_setup
-        .clone_active_plan(name, SimulationPlanCloneOptions::default())
-        .expect("the plan clones");
     model
-        .workspace
-        .content
-        .clone_plan_data(
-            outcome.source_plan_id,
-            outcome.cloned_plan_id,
-            outcome.contents.copy_variables_outputs_and_specifications,
-            outcome.contents.copy_regression_baseline_ownership,
-            &outcome.analysis_identity_map,
-        )
-        .expect("its data clones");
-    outcome.cloned_plan_id
+        .duplicate_test(source, name)
+        .expect("the test duplicates")
 }
 
 /// Run `plans` as one campaign, to its end.
@@ -388,7 +372,7 @@ fn two_plans_on_two_configurations_run_together_and_each_result_names_its_own() 
         .stable_analysis_plan()
         .expect("a plan is active")
         .id();
-    let second = clone_active_plan(&mut app, "Vendor filter run");
+    let second = duplicate_open_test(&mut app, "Vendor filter run");
     assert_eq!(
         design(&app),
         DesignConfiguration::UsedForRuns,

@@ -25,7 +25,6 @@ use rspice_app_workbench::workbench::chrome::document_bar::activate_document;
 use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_results_ui::document_dialogs::ResultDocumentDialog;
-use rspice_simulation_contract::plan_catalog::SimulationPlanCloneOptions;
 
 const TIME: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
@@ -445,31 +444,17 @@ impl Desk {
     }
 }
 
-/// A second plan, cloned from the first, as Clone plan does, and made the
-/// active one.
+/// A second test, copied from the first as Duplicate does, and opened.
 fn clone_plan(state: &mut AppState, name: &str) {
     let model = &mut state.model;
     let source = model
         .sim_setup
         .stable_analysis_plan()
-        .expect("a plan is active")
+        .expect("a test is open")
         .id();
-    model.workspace.content.migrate_active_plan_data(source);
-    let outcome = model
-        .sim_setup
-        .clone_active_plan(name, SimulationPlanCloneOptions::default())
-        .expect("the plan clones");
     model
-        .workspace
-        .content
-        .clone_plan_data(
-            outcome.source_plan_id,
-            outcome.cloned_plan_id,
-            outcome.contents.copy_variables_outputs_and_specifications,
-            outcome.contents.copy_regression_baseline_ownership,
-            &outcome.analysis_identity_map,
-        )
-        .expect("its data clones");
+        .duplicate_test(source, name)
+        .expect("the test duplicates");
 }
 
 /// Two runs of the first plan, the newer over two seconds; a run of a

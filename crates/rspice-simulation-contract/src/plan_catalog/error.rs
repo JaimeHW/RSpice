@@ -16,11 +16,6 @@ pub enum SimulationPlanCatalogError {
     ActivePlanUnavailable,
     PlanNotFound(SimulationPlanId),
     PlanExecuting(SimulationPlanId),
-    ActivePlanCannotBeArchived(SimulationPlanId),
-    PlanArchived(SimulationPlanId),
-    PlanAlreadyArchived(SimulationPlanId),
-    PlanNotArchived(SimulationPlanId),
-    InvalidLineage(SimulationPlanId),
     DuplicatePlanIdentity(SimulationPlanId),
     /// The project's only test cannot be deleted.
     LastPlan,
@@ -43,24 +38,6 @@ impl fmt::Display for SimulationPlanCatalogError {
             Self::PlanExecuting(_) => {
                 formatter.write_str("The test is running; stop its run first.")
             }
-            Self::ActivePlanCannotBeArchived(id) => write!(
-                formatter,
-                "Active simulation plan {id} cannot be archived; activate another plan first."
-            ),
-            Self::PlanArchived(id) => write!(
-                formatter,
-                "Simulation plan {id} is archived and must be restored before activation."
-            ),
-            Self::PlanAlreadyArchived(id) => {
-                write!(formatter, "Simulation plan {id} is already archived.")
-            }
-            Self::PlanNotArchived(id) => {
-                write!(formatter, "Simulation plan {id} is not archived.")
-            }
-            Self::InvalidLineage(id) => write!(
-                formatter,
-                "Simulation plan {id} has incomplete clone-lineage metadata."
-            ),
             Self::DuplicatePlanIdentity(_) => {
                 formatter.write_str("The project lists one test twice.")
             }

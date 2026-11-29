@@ -2,11 +2,9 @@
 
 use super::SimSetupState;
 use crate::product::SimulationPlanId;
-#[cfg(test)]
-use rspice_simulation_contract::options::SimulationOptions;
 pub use rspice_simulation_contract::plan_catalog::{
-    SimulationPlanCatalogError, SimulationPlanCloneOptions, SimulationPlanCloneOutcome,
-    SimulationPlanImportDocument, SimulationPlanLineage, SimulationPlanName,
+    SimulationPlanCatalogError, SimulationPlanCloneOutcome, SimulationPlanImportDocument,
+    SimulationPlanName,
 };
 
 impl SimSetupState {
@@ -24,16 +22,6 @@ impl SimSetupState {
         document: SimulationPlanImportDocument,
     ) -> Result<SimulationPlanCloneOutcome, SimulationPlanCatalogError> {
         let outcome = self.setup.import_plan(document)?;
-        self.reset_plan_editor_transients();
-        Ok(outcome)
-    }
-
-    pub fn clone_active_plan(
-        &mut self,
-        new_name: impl Into<String>,
-        contents: SimulationPlanCloneOptions,
-    ) -> Result<SimulationPlanCloneOutcome, SimulationPlanCatalogError> {
-        let outcome = self.setup.clone_active_plan(new_name, contents)?;
         self.reset_plan_editor_transients();
         Ok(outcome)
     }
@@ -68,37 +56,6 @@ mod tests {
     use crate::simulation::plan::AnalysisKind;
 
     #[test]
-    fn clone_content_flags_create_an_empty_plan_with_default_advanced_options() {
-        let mut setup = SimSetupState::new();
-        setup
-            .set_reference_pvt(crate::product::ProcessCorner::SS, 125.0)
-            .unwrap();
-        setup.options.reltol = 9.0e-7;
-
-        let contents = SimulationPlanCloneOptions {
-            copy_analyses: false,
-            copy_advanced_options: false,
-            ..SimulationPlanCloneOptions::default()
-        };
-        let outcome = setup
-            .clone_active_plan("Empty diagnostic", contents)
-            .expect("empty clone commits");
-
-        assert!(setup.analysis_plan.as_ref().unwrap().instances().is_empty());
-        assert_eq!(setup.options.reltol, SimulationOptions::default().reltol);
-        assert_eq!(setup.reference_pvt.temperature_celsius, 125.0);
-        assert_eq!(
-            setup.reference_pvt.process,
-            crate::product::ProcessCorner::SS
-        );
-        assert_eq!(setup.reference_pvt.temperature_celsius, 125.0);
-        assert_eq!(outcome.contents, contents);
-        assert!(outcome.analysis_identity_map.is_empty());
-        assert_eq!(setup.active_plan_lineage().clone_contents(), Some(contents));
-        assert_eq!(setup.enabled_analysis_instance_count(), 0);
-    }
-
-    #[test]
     fn plan_switch_is_atomic_when_the_target_is_missing() {
         let mut setup = SimSetupState::new();
         setup.session.palette_open = true;
@@ -122,11 +79,11 @@ mod tests {
     }
 
     #[test]
-    fn stored_plan_round_trip_preserves_catalog_identity_and_lineage() {
+    fn stored_plan_round_trip_preserves_catalog_identity() {
         let mut setup = SimSetupState::new();
         let source = setup.analysis_plan.as_ref().unwrap().id();
         let clone = setup
-            .clone_active_plan("AC characterization", SimulationPlanCloneOptions::default())
+            .duplicate_plan(source, "AC characterization")
             .unwrap()
             .cloned_plan_id;
         setup
@@ -142,10 +99,6 @@ mod tests {
 
         assert_eq!(restored.analysis_plan.as_ref().unwrap().id(), clone);
         assert_eq!(restored.inactive_plans()[0].id(), source);
-        assert_eq!(
-            restored.active_plan_lineage().source_plan_id(),
-            Some(source)
-        );
         restored.validate_plan_catalog().unwrap();
     }
 }
