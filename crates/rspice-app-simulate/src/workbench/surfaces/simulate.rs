@@ -18,7 +18,7 @@ pub mod page_outputs;
 pub mod page_runset;
 pub mod page_save;
 mod page_solver;
-pub mod page_variables;
+pub(crate) mod page_variables;
 pub mod pages;
 pub mod participation;
 mod plan_configuration;

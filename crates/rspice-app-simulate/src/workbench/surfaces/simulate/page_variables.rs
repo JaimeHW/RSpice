@@ -234,7 +234,7 @@ impl View {
     fn index(&self, row: Row, adding: bool) -> Option<usize> {
         match row {
             Row::Stored(id) => self.row_of(id),
-            Row::New => adding.then(|| self.rows.len()),
+            Row::New => adding.then_some(self.rows.len()),
         }
     }
 

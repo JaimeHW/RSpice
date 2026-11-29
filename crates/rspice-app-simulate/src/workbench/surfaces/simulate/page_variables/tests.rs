@@ -1,3 +1,6 @@
+//! The Variables page through the real store: cells edited in place, the new
+//! row, Resolved, Sweep, and each edit as one step of Undo.
+
 use super::*;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
