@@ -533,6 +533,10 @@ fn announced(node: &Node) -> String {
 ///
 /// The Options page became one form over two grids, its Reset to defaults
 /// off while every field holds its default, as it does on the swept plan: 33.
+///
+/// The Save page went, and with it its six controls, the saved output and
+/// capture group dialogs and their catalogue fixture; the Outputs page's bar
+/// carries Add output and the Save menu: 2.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Analyses/Transient", 36),
     ("Analyses/Ac", 4),
@@ -542,12 +546,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Analyses/Pss", 30),
     ("Excitations", 2),
     ("Variables", 2),
-    ("Outputs", 0),
+    ("Outputs", 2),
     ("RunSet", 24),
     ("Models", 0),
     ("ConnectRules", 2),
     ("Solver", 33),
-    ("Save", 6),
     ("analysis catalogue · Analyses", 7),
     ("analysis catalogue · Excitations", 0),
     ("analysis catalogue · Variables", 0),
@@ -556,13 +559,10 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Models", 0),
     ("analysis catalogue · ConnectRules", 0),
     ("analysis catalogue · Solver", 0),
-    ("analysis catalogue · Save", 0),
     ("analysis catalogue · Results workspace", 0),
     ("analysis options · Operating point", 12),
     ("plan manager", 11),
-    ("saved output", 7),
     ("clone plan", 8),
-    ("capture group", 5),
     ("design variable import", 12),
 ];
 
@@ -701,7 +701,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 ///
 /// The Options page became one form over two grids; its Reset to defaults
 /// is off on the swept default plan (231).
-const PRESSED_FLOOR: usize = 231;
+///
+/// The Save page and the saved output and capture group dialogs went with
+/// their eighteen controls; the Outputs page's bar carries Add output and the
+/// Save menu (215).
+const PRESSED_FLOOR: usize = 215;
 
 /// Controls that are wired to nothing.
 ///
@@ -785,7 +789,10 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 ///
 /// Two, down from three: Add variable appends a row to the Variables table
 /// rather than opening a dialog over it.
-const MODAL_OPENERS_FLOOR: usize = 2;
+///
+/// One, down from two: the Save page's Add group, which opened the capture
+/// group dialog, went with the page.
+const MODAL_OPENERS_FLOOR: usize = 1;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -801,7 +808,6 @@ const MODAL_OPENERS_FLOOR: usize = 2;
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Analyses/Transient", 1, 1),
     ("Solver", 1, 0),
-    ("Save", 0, 1),
     ("analysis options · Operating point", 2, 0),
     ("plan manager", 1, 0),
 ];
@@ -1109,33 +1115,29 @@ surface_press_cases! {
     (10, "Models", every_control_on_the_models_route_answers_its_press),
     (11, "ConnectRules", every_control_on_the_connect_rules_route_answers_its_press),
     (12, "Solver", every_control_on_the_solver_route_answers_its_press),
-    (13, "Save", every_control_on_the_save_route_answers_its_press),
-    (14, "analysis catalogue · Analyses",
+    (13, "analysis catalogue · Analyses",
         every_control_on_the_catalogue_over_analyses_answers_its_press),
-    (15, "analysis catalogue · Excitations",
+    (14, "analysis catalogue · Excitations",
         every_control_on_the_catalogue_over_excitations_answers_its_press),
-    (16, "analysis catalogue · Variables",
+    (15, "analysis catalogue · Variables",
         every_control_on_the_catalogue_over_variables_answers_its_press),
-    (17, "analysis catalogue · Outputs",
+    (16, "analysis catalogue · Outputs",
         every_control_on_the_catalogue_over_outputs_answers_its_press),
-    (18, "analysis catalogue · RunSet",
+    (17, "analysis catalogue · RunSet",
         every_control_on_the_catalogue_over_the_run_set_answers_its_press),
-    (19, "analysis catalogue · Models",
+    (18, "analysis catalogue · Models",
         every_control_on_the_catalogue_over_models_answers_its_press),
-    (20, "analysis catalogue · ConnectRules",
+    (19, "analysis catalogue · ConnectRules",
         every_control_on_the_catalogue_over_connect_rules_answers_its_press),
-    (21, "analysis catalogue · Solver",
+    (20, "analysis catalogue · Solver",
         every_control_on_the_catalogue_over_the_solver_answers_its_press),
-    (22, "analysis catalogue · Save", every_control_on_the_catalogue_over_save_answers_its_press),
-    (23, "analysis catalogue · Results workspace",
+    (21, "analysis catalogue · Results workspace",
         every_control_on_the_catalogue_over_the_results_workspace_answers_its_press),
-    (24, "analysis options · Operating point",
+    (22, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
-    (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
-    (26, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (27, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (28, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (29, "design variable import",
+    (23, "plan manager", every_control_on_the_plan_manager_answers_its_press),
+    (24, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (25, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

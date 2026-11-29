@@ -60,16 +60,15 @@ pub enum SimulationPage {
     Models,
     ConnectRules,
     Solver,
-    Save,
 }
 
 impl SimulationPage {
     /// Navigation order, matching the order a plan is authored in: the
-    /// analyses first, then what they are parameterized by, what they produce,
-    /// what they are swept over, what they are bound against, what converts at
-    /// their analog/digital boundaries, how they are solved, and what is kept.
+    /// analyses first, then what they are parameterized by, what they produce
+    /// and keep, what they are swept over, what they are bound against, what
+    /// converts at their analog/digital boundaries and how they are solved.
     /// What judges them is Verify's.
-    pub const NAVIGATION: [Self; 9] = [
+    pub const NAVIGATION: [Self; 8] = [
         Self::Analyses,
         Self::Excitations,
         Self::Variables,
@@ -78,7 +77,6 @@ impl SimulationPage {
         Self::Models,
         Self::ConnectRules,
         Self::Solver,
-        Self::Save,
     ];
 
     /// The page's one name, wherever the reader meets it: the navigator, the
@@ -93,7 +91,6 @@ impl SimulationPage {
             Self::Models => "Models",
             Self::ConnectRules => "Connect rules",
             Self::Solver => "Options",
-            Self::Save => "Save",
         }
     }
 }

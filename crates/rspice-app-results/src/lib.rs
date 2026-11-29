@@ -105,6 +105,7 @@ pub mod workbench {
             pub mod results_rows;
             pub(crate) mod results_runs;
             mod results_sets;
+            mod results_storage;
             mod results_tree;
             #[cfg(test)]
             mod tests;

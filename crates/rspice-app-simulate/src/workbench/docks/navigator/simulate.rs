@@ -32,7 +32,7 @@ pub(in crate::workbench) struct SimulateNavigatorAsked {
 /// and reads, where it runs, then what drives it and how the engine solves
 /// it. Connect rules follows where the design has a discrete side; Save
 /// stands last.
-const PAGES: [SimulationPage; 9] = [
+const PAGES: [SimulationPage; 8] = [
     SimulationPage::Analyses,
     SimulationPage::Variables,
     SimulationPage::Outputs,
@@ -41,7 +41,6 @@ const PAGES: [SimulationPage; 9] = [
     SimulationPage::Excitations,
     SimulationPage::Solver,
     SimulationPage::ConnectRules,
-    SimulationPage::Save,
 ];
 
 /// One test as its row names it.
@@ -198,6 +197,5 @@ const fn simulate_nav_icon(page: SimulationPage) -> WorkbenchIcon {
         SimulationPage::Models => WorkbenchIcon::Models,
         SimulationPage::ConnectRules => WorkbenchIcon::Compare,
         SimulationPage::Solver => WorkbenchIcon::Settings,
-        SimulationPage::Save => WorkbenchIcon::Save,
     }
 }

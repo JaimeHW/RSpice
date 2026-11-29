@@ -338,7 +338,6 @@ impl LinkedPage {
             Self::Simulate(SimulationPage::Models) => "models",
             Self::Simulate(SimulationPage::ConnectRules) => "connect-rules",
             Self::Simulate(SimulationPage::Solver) => "options",
-            Self::Simulate(SimulationPage::Save) => "save",
         }
     }
 }

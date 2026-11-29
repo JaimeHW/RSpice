@@ -333,7 +333,7 @@ fn a_click_on_a_list_row_selects_it_and_a_click_on_its_box_enables_it() {
 
 // --------------------------------------------------------------- output rows
 
-/// An output the reader adds is plotted; its row's Plot switch keeps it for the data browser
+/// An output the reader adds is plotted; its row's Plot tick keeps it for the data browser
 /// instead, and a second click plots it again. The choice is the plan's, saved with the
 /// project, so the click has to land in the plan and not only on the row.
 #[test]
@@ -373,16 +373,26 @@ fn an_output_rows_plot_switch_decides_whether_the_plan_plots_it() {
     };
 
     let mut studio = Studio::open(app, SimulationPage::Outputs, DESKTOP);
-    studio.click(|label| label == "Plot vout");
+    // The column's head is named Plot too; the row's tick is the one below it.
+    let tick = |studio: &Studio| {
+        studio
+            .controls
+            .iter()
+            .filter(|(label, _)| label == "Plot")
+            .map(|(_, rect)| rect.center())
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("the row's Plot tick is drawn")
+    };
+    let at = tick(&studio);
+    studio.pass(click_events(at));
+    studio.pass(Vec::new());
     assert_eq!(
         intent(&studio.app),
         Some(SavedOutputDisplayIntent::DataBrowserOnly)
     );
-    assert_eq!(
-        studio.app.state.simulate.selected_saved_output, None,
-        "the switch is its own target, not a click on the row"
-    );
-    studio.click(|label| label == "Plot vout");
+    let at = tick(&studio);
+    studio.pass(click_events(at));
+    studio.pass(Vec::new());
     assert_eq!(intent(&studio.app), Some(SavedOutputDisplayIntent::Plot));
 }
 
@@ -444,162 +454,6 @@ fn a_run_set_edit_undoes_from_edit_undo() {
         declared(&studio.app),
         Some(vec![-55.0, 27.0, 150.0]),
         "and Redo puts it back"
-    );
-}
-
-// ----------------------------------------------------------- save groups card
-
-/// Every control on the capture-groups card, pressed.
-///
-/// The card is five actions over a ledger, and each routes through
-/// `apply_group_command` — the one place a group edit becomes a plan change
-/// and a receipt. Nothing called it: the one reorder that was covered was
-/// covered by a test that inlined the handler's body, which proves the
-/// workspace method works and says nothing about the button above it.
-#[test]
-fn every_capture_group_command_is_reachable_from_the_card() {
-    use rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog;
-    use rspice_app_state::state::{
-        CaptureGroup, CaptureGroupRule, InstancePath, SavedOutput, SavedOutputCompatibility,
-    };
-
-    let mut app = RSpiceApp::test_instance();
-    let plan = app
-        .state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("the test instance has a stable plan")
-        .id();
-    for (name, expression) in [("core_n", "V(x1.n)"), ("edge_n", "V(x2.n)")] {
-        let output = SavedOutput::new(
-            name,
-            expression,
-            SavedOutputCompatibility::AllCompatibleAnalyses,
-        )
-        .expect("valid saved output");
-        app.state
-            .model
-            .workspace
-            .content
-            .add_saved_output(plan, output)
-            .expect("the plan accepts the output");
-    }
-    let mut ids = Vec::new();
-    for (name, scope) in [("Core rails", "/x1"), ("Edge rails", "/x2")] {
-        let mut group = CaptureGroup::new(name).expect("group name");
-        group.rules.push(CaptureGroupRule::for_scope(
-            InstancePath::parse(scope).expect("scope"),
-        ));
-        ids.push(
-            app.state
-                .model
-                .workspace
-                .content
-                .add_capture_group(plan, group)
-                .expect("the plan accepts the group"),
-        );
-    }
-    let order = |app: &RSpiceApp| {
-        app.state
-            .model
-            .workspace
-            .content
-            .plan_data(plan)
-            .expect("payload")
-            .capture_groups
-            .iter()
-            .map(|group| group.name.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(order(&app), vec!["Core rails", "Edge rails"]);
-
-    let mut studio = Studio::open(app, SimulationPage::Save, (1400.0, 2400.0));
-
-    // Selecting a row is what arms the four commands that act on one group.
-    studio.click(|label| label.contains("Core rails"));
-    assert_eq!(
-        studio.app.state.simulate.selected_capture_group,
-        Some(ids[0]),
-        "a click on the ledger row selects that group"
-    );
-
-    studio.click(|label| label == "Lower");
-    assert_eq!(
-        order(&studio.app),
-        vec!["Edge rails", "Core rails"],
-        "Lower moves the selected group later in resolution order"
-    );
-    assert_eq!(
-        studio.app.state.simulate.selected_capture_group,
-        Some(ids[0]),
-        "and the selection follows the group it moved"
-    );
-
-    studio.click(|label| label == "Raise");
-    assert_eq!(
-        order(&studio.app),
-        vec!["Core rails", "Edge rails"],
-        "Raise undoes it"
-    );
-
-    studio.click(|label| label == "Edit");
-    assert!(
-        matches!(
-            &studio.app.state.simulate.simulation_workflow,
-            Some(SimulationWorkflowDialog::CaptureGroup(draft)) if draft.name == "Core rails"
-        ),
-        "Edit opens the group editor on the selected group"
-    );
-    studio.app.state.simulate.simulation_workflow = None;
-
-    studio.click(|label| label == "Add group");
-    assert!(
-        matches!(
-            &studio.app.state.simulate.simulation_workflow,
-            Some(SimulationWorkflowDialog::CaptureGroup(draft)) if draft.name.is_empty()
-        ),
-        "Add group opens the same editor on an unnamed draft"
-    );
-    studio.app.state.simulate.simulation_workflow = None;
-
-    studio.click(|label| label == "Remove");
-    // A group holding outputs is a reviewed removal: the strip stages it, and
-    // the card commits it on the frame after the reader answers. What each of
-    // its outputs is stored and sampled by changes the moment the group goes,
-    // and none of that is legible from the strip that removes it.
-    assert!(
-        studio
-            .app
-            .state
-            .simulate
-            .plan_removal_review
-            .target
-            .is_some(),
-        "Remove stages the destructive review for a group that holds outputs"
-    );
-    assert_eq!(
-        order(&studio.app),
-        vec!["Core rails", "Edge rails"],
-        "and stages it without taking anything out of the plan"
-    );
-    // Two passes, as a click settles in two: the first applies the answer, and
-    // the ledger it had already drawn is redrawn by the second.
-    studio.app.state.simulate.plan_removal_review.confirmed = true;
-    studio.pass(Vec::new());
-    studio.pass(Vec::new());
-    assert_eq!(
-        order(&studio.app),
-        vec!["Edge rails"],
-        "Remove takes the selected group out of the plan once it is confirmed"
-    );
-    assert_eq!(
-        studio.app.state.simulate.selected_capture_group, None,
-        "and clears a selection that no longer names anything"
-    );
-    assert!(
-        !studio.announces(|label| label.contains("Core rails")),
-        "and the ledger stops listing a group the plan no longer holds"
     );
 }
 

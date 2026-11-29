@@ -39,14 +39,11 @@ fn name_every_pss_tone(plan: &mut crate::simulation::plan::SimulationPlan) {
     }
 }
 
-/// A saved-output draft naming a signal. The default names none, because only
-/// the design knows what its signals are called.
-fn named_saved_output_draft() -> SavedOutputDraft {
-    SavedOutputDraft {
-        name: "V(out)".to_owned(),
-        expression: "V(out)".to_owned(),
-        ..SavedOutputDraft::default()
-    }
+/// An output naming a signal, added through the Outputs page's new row.
+fn add_named_output(
+    harness: &mut crate::workbench::framework::feature::harness::FeatureHarness<SimulateFeature>,
+) {
+    super::page_outputs::add_output(&mut harness.cx(), "V(out)", "V(out)").expect("source output");
 }
 
 /// A load resistance with its bounds, as a test bench would write it, added
@@ -991,41 +988,6 @@ fn phase_noise_guides_autonomous_pss_authoring_when_it_cannot_be_inferred() {
 }
 
 #[test]
-fn saved_output_storage_preview_uses_exact_binary_units_and_analysis_count() {
-    assert_eq!(
-        saved_output_storage_summary(&SavedOutputStorageEstimate::ExactBytes(960), 1, 0, 0),
-        "960 B · 1 compatible analysis"
-    );
-    assert_eq!(
-        saved_output_storage_summary(&SavedOutputStorageEstimate::ExactBytes(1_536), 2, 0, 0),
-        "1.50 KiB · 2 compatible analyses"
-    );
-    assert_eq!(
-        saved_output_storage_summary(
-            &SavedOutputStorageEstimate::Indeterminate {
-                reason: "adaptive transient grid".to_owned(),
-            },
-            1,
-            0,
-            0,
-        ),
-        "indeterminate · adaptive transient grid"
-    );
-    assert_eq!(
-        saved_output_storage_summary(&SavedOutputStorageEstimate::ExactBytes(0), 2, 2, 0),
-        "deferred · shared source ceiling counted at plan level · 2 compatible analyses"
-    );
-    assert_eq!(
-        saved_output_storage_summary(&SavedOutputStorageEstimate::ExactBytes(0), 1, 0, 1),
-        "streamed · counted as the run writes it · 1 compatible analysis"
-    );
-    assert_eq!(
-        saved_output_storage_summary(&SavedOutputStorageEstimate::ExactBytes(512), 2, 0, 1),
-        "512 B + streamed · counted as the run writes it · 2 compatible analyses"
-    );
-}
-
-#[test]
 fn analysis_catalog_search_preserves_canonical_group_order() {
     let all = filtered_catalog_kinds("");
     let preview = [
@@ -1069,55 +1031,11 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
 }
 
 #[test]
-fn saved_output_workflow_commits_a_typed_plan_contract() {
-    let mut harness = SimulateTestHost::harness();
-    harness.model.provision_test_project_technology_contract();
-    let plan_id = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable plan")
-        .id();
-    let count_before = harness
-        .model
-        .workspace
-        .content
-        .plan_data(plan_id)
-        .map_or(0, |payload| payload.saved_outputs.len());
-
-    commit_saved_output(&mut harness.cx(), &named_saved_output_draft())
-        .expect("valid output commits");
-
-    let output = harness
-        .model
-        .workspace
-        .content
-        .plan_data(plan_id)
-        .expect("plan payload")
-        .saved_outputs
-        .last()
-        .expect("saved output");
-    assert_eq!(
-        count_before + 1,
-        harness
-            .model
-            .workspace
-            .content
-            .plan_data(plan_id)
-            .unwrap()
-            .saved_outputs
-            .len()
-    );
-    assert_eq!(output.name, "V(out)");
-    assert_eq!(output.source_expression, "V(out)");
-}
-
-#[test]
 fn clone_workflow_creates_fresh_plan_and_payload_identities_without_results() {
     let mut harness = SimulateTestHost::harness();
     harness.model.provision_test_project_technology_contract();
     seed_design_variable(&mut harness.model);
-    commit_saved_output(&mut harness.cx(), &named_saved_output_draft()).expect("source output");
+    add_named_output(&mut harness);
     let source_id = harness
         .model
         .sim_setup
@@ -1192,7 +1110,7 @@ fn plan_manager_export_import_remaps_all_local_identities() {
     let mut harness = SimulateTestHost::harness();
     harness.model.provision_test_project_technology_contract();
     seed_design_variable(&mut harness.model);
-    commit_saved_output(&mut harness.cx(), &named_saved_output_draft()).expect("source output");
+    add_named_output(&mut harness);
     let source_plan = harness
         .model
         .sim_setup

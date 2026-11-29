@@ -426,7 +426,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SimulateCommand::Page(SimulationPage::Models).key(),
     SimulateCommand::Page(SimulationPage::ConnectRules).key(),
     SimulateCommand::Page(SimulationPage::Solver).key(),
-    SimulateCommand::Page(SimulationPage::Save).key(),
     ResultsCommand::ResultViewer(
         rspice_app_results::workbench::documents::result_document::ResultViewer::Waves,
     )

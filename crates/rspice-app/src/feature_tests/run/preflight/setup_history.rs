@@ -306,14 +306,17 @@ fn save_policy(app: &RSpiceApp) -> String {
     format!("{:?}", app.state.model.sim_setup.save_policy)
 }
 
-/// A switch on the Save & streaming page is one step: Undo puts the policy
-/// back exactly, and Redo flips it again.
+/// A switch in the Outputs page's Save menu is one step: Undo puts the
+/// choice back exactly, and Redo flips it again.
 #[test]
-fn a_save_policy_switch_is_one_step_put_back_exactly() {
-    let mut page = Page::open_on(app_with_a_moded_device("").0, SimulationPage::Save);
+fn a_save_menu_switch_is_one_step_put_back_exactly() {
+    let mut page = Page::open_on(app_with_a_moded_device("").0, SimulationPage::Outputs);
     let before = save_policy(&page.app);
-    page.click("Permit live delivery for outputs that request it");
-    undo_and_redo(&mut page.app, "streaming switch", save_policy, before);
+    page.click("Save: all signals");
+    page.pass(Vec::new());
+    page.click("Plot while running");
+    page.key(egui::Key::Escape);
+    undo_and_redo(&mut page.app, "plot while running", save_policy, before);
 }
 
 // ----------------------------------------------------------------- run set

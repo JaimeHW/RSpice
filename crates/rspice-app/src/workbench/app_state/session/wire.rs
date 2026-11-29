@@ -357,8 +357,6 @@ pub(crate) struct WorkbenchWire {
     #[serde(default)]
     selected_saved_output: Option<String>,
     #[serde(default)]
-    selected_capture_group: Option<rspice_app_state::product::CaptureGroupId>,
-    #[serde(default)]
     selected_run_set_dimension: Option<String>,
     #[serde(default)]
     selected_model: Option<String>,
@@ -457,8 +455,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     selected_design_variable: &'a Option<String>,
     #[serde(default)]
     selected_saved_output: &'a Option<String>,
-    #[serde(default)]
-    selected_capture_group: &'a Option<rspice_app_state::product::CaptureGroupId>,
     #[serde(default)]
     selected_run_set_dimension: &'a Option<String>,
     #[serde(default)]
@@ -615,7 +611,6 @@ impl<'a> WorkbenchWireRef<'a> {
             selected_specification: &simulate.selected_specification,
             selected_design_variable: &simulate.selected_design_variable,
             selected_saved_output: &simulate.selected_saved_output,
-            selected_capture_group: &simulate.selected_capture_group,
             selected_run_set_dimension: &simulate.selected_run_set_dimension,
             selected_model: &models.selected_model,
             netlist_outline_collapsed: &code.netlist_outline_collapsed,
@@ -664,7 +659,6 @@ impl<'a> WorkbenchWireRef<'a> {
             selected_specification: self.selected_specification.clone(),
             selected_design_variable: self.selected_design_variable.clone(),
             selected_saved_output: self.selected_saved_output.clone(),
-            selected_capture_group: *self.selected_capture_group,
             selected_run_set_dimension: self.selected_run_set_dimension.clone(),
             selected_model: self.selected_model.clone(),
             netlist_outline_collapsed: self.netlist_outline_collapsed.clone(),
@@ -714,7 +708,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             selected_specification: &wire.selected_specification,
             selected_design_variable: &wire.selected_design_variable,
             selected_saved_output: &wire.selected_saved_output,
-            selected_capture_group: &wire.selected_capture_group,
             selected_run_set_dimension: &wire.selected_run_set_dimension,
             selected_model: &wire.selected_model,
             netlist_outline_collapsed: &wire.netlist_outline_collapsed,
@@ -845,7 +838,6 @@ impl WorkbenchWire {
         state.simulate.selected_specification = self.selected_specification;
         state.simulate.selected_design_variable = self.selected_design_variable;
         state.simulate.selected_saved_output = self.selected_saved_output;
-        state.simulate.selected_capture_group = self.selected_capture_group;
         state.simulate.selected_run_set_dimension = self.selected_run_set_dimension;
         state.models.selected_model = self.selected_model;
         state.code.netlist_outline_collapsed = self.netlist_outline_collapsed;

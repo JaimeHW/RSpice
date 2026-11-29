@@ -1,19 +1,15 @@
-//! The plan-editing workflows: clone a plan, save an output, group outputs.
+//! The plan-editing workflows: clone a plan.
 //!
 //! Each workflow is a draft that is validated before it is committed, so a
 //! dialog can be dismissed at any point without leaving the plan half-edited.
 //! The draft also reports who consumes the thing being edited, because these
 //! edits are shared across every analysis in the plan.
 
-mod capture_group;
 mod clone_plan;
 mod commit;
-mod output;
 
-pub use capture_group::*;
 pub use clone_plan::*;
 pub use commit::*;
-pub(crate) use output::*;
 
 use super::*;
 use crate::workbench::app_state::Model;
@@ -21,9 +17,7 @@ use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
-use crate::state::{SavedOutput, SavedOutputCompatibility, SavedOutputKind};
-use crate::ui::widgets::IconButton;
-use crate::workbench::state::{CaptureGroupDraft, CaptureGroupRuleDraft};
+use crate::state::SavedOutput;
 
 pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     // The import's draft holds the whole sheet, so it is moved out and back
@@ -45,8 +39,6 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
             super::plan_manager::plan_manager_dialog(ctx, cx, draft);
         }
         SimulationWorkflowDialog::ClonePlan(draft) => clone_plan_dialog(ctx, cx, draft),
-        SimulationWorkflowDialog::SavedOutput(draft) => saved_output_dialog(ctx, cx, draft),
-        SimulationWorkflowDialog::CaptureGroup(draft) => capture_group_dialog(ctx, cx, draft),
         // Moved out above.
         SimulationWorkflowDialog::DesignVariableImport(_) => {}
     }
@@ -114,10 +106,6 @@ pub(super) fn workflow_split_over<S>(
     }
 }
 
-pub(super) fn workflow_split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
-    workflow_split_over(ui, &mut (), |ui, ()| left(ui), |ui, ()| right(ui));
-}
-
 pub(super) fn workflow_split_pane(ui: &mut Ui, body: impl FnOnce(&mut Ui)) -> egui::Response {
     let outer_width = ui.available_width();
     egui::Frame::new()
@@ -174,59 +162,6 @@ pub(super) fn workflow_setting_row(
         response.rect.x_range(),
         response.rect.bottom(),
         Stroke::new(1.0, t.color.border),
-    );
-}
-
-pub(super) fn workflow_text_field(ui: &mut Ui, label: &str, value: &mut String, monospace: bool) {
-    workflow_field_label(ui, label);
-    if monospace {
-        mono_input(ui, label, value, ui.available_width());
-    } else {
-        let height = Tokens::get(ui.ctx()).metrics.ctl_h;
-        let response = ui.add_sized(
-            vec2(ui.available_width(), height),
-            egui::TextEdit::singleline(value).margin(egui::Margin::symmetric(8, 4)),
-        );
-        crate::ui::widgets::name_control(ui, &response, label);
-    }
-}
-
-pub(super) fn workflow_multiline_field(ui: &mut Ui, label: &str, value: &mut String) {
-    workflow_field_label(ui, label);
-    let response = ui.add_sized(
-        vec2(ui.available_width(), 74.0),
-        egui::TextEdit::multiline(value)
-            .font(crate::ui::theme::field_mono())
-            .margin(egui::Margin::symmetric(8, 6)),
-    );
-    crate::ui::widgets::name_control(ui, &response, label);
-}
-
-pub(super) fn workflow_select_field(
-    ui: &mut Ui,
-    salt: &str,
-    label: &str,
-    value: &mut usize,
-    options: &[&str],
-) {
-    workflow_field_label(ui, label);
-    let choices = options
-        .iter()
-        .map(|option| (*option).to_owned())
-        .collect::<Vec<_>>();
-    *value = (*value).min(choices.len().saturating_sub(1));
-    let current = choices.get(*value).map_or("", String::as_str);
-    if let Some(selected) = select(ui, salt, label, current, &choices, ui.available_width()) {
-        *value = selected;
-    }
-}
-
-pub(super) fn workflow_field_label(ui: &mut Ui, label: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(
-        egui::RichText::new(label)
-            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-            .color(t.color.text_dim),
     );
 }
 

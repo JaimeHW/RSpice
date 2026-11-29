@@ -1,0 +1,429 @@
+//! What each row of the Outputs table says: its words, its ticks, its limit,
+//! its value in the last run and, where something is wrong, its mark and
+//! why.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use rspice_results::specification::{SpecificationComparison, SpecificationDefinition};
+use rspice_results::verification::{CellStatus, Row as SheetRow, RowStatus, Sheet};
+use rspice_simulation::output_contract::SavedOutputSemanticStatus;
+use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
+
+use crate::product::{AnalysisInstanceId, SavedOutputId};
+use crate::state::{SavedOutput, SavedOutputCompatibility, SimulationRun};
+use crate::ui::icons::Icon;
+use crate::ui::widgets::table::{Cell, SortKey, TextRun, Tone};
+use crate::ui::widgets::{Outcome, Problem};
+use crate::workbench::app_state::Model;
+
+use super::{COLUMNS, Col, OutputCheck};
+
+/// Everything a row is drawn from beyond the output itself.
+pub(super) struct Facts<'a> {
+    check: &'a OutputCheck,
+    /// Each analysis of the test by the name it is shown by.
+    labels: HashMap<AnalysisInstanceId, String>,
+    /// The test's limits, by the output each limits.
+    limits: HashMap<SavedOutputId, &'a SpecificationDefinition>,
+    /// The last run judged, when it is this test's.
+    judged: Option<(&'a Sheet, &'a SimulationRun)>,
+    digits: usize,
+    wash: egui::Color32,
+}
+
+impl<'a> Facts<'a> {
+    pub(super) fn of(model: &'a Model, check: &'a OutputCheck, wash: egui::Color32) -> Self {
+        let labels = model
+            .sim_setup
+            .stable_analysis_plan()
+            .map(|plan| {
+                plan.instances()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, instance)| {
+                        (
+                            instance.id(),
+                            plan.instance_list_label(index)
+                                .unwrap_or_else(|| instance.display_name().to_owned()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let limits = check
+            .payload
+            .specification_definitions
+            .iter()
+            .filter_map(|definition| Some((definition.output?, definition)))
+            .collect();
+        let run = super::super::output_evidence::selected_plan_dataset(model);
+        let judged = run
+            .zip(model.simulation.verification_sheet())
+            .map(|(run, sheet)| (sheet, run));
+        Self {
+            check,
+            labels,
+            limits,
+            judged,
+            digits: significant_digits(model),
+            wash,
+        }
+    }
+}
+
+/// One key for everything [`Facts`] reads, so the rows are made again only
+/// when one of them changed.
+pub(super) fn source_key(model: &Model, check: &std::sync::Arc<OutputCheck>) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (std::sync::Arc::as_ptr(check) as usize).hash(&mut hasher);
+    model
+        .active_plan_revision()
+        .map(|(_, revision)| revision.get())
+        .hash(&mut hasher);
+    model.simulation.verification_revision().hash(&mut hasher);
+    super::super::output_evidence::selected_plan_dataset(model)
+        .map(|run| run.run_id)
+        .hash(&mut hasher);
+    significant_digits(model).hash(&mut hasher);
+    if let Ok(plan) = model.sim_setup.stable_analysis_plan() {
+        for (index, instance) in plan.instances().iter().enumerate() {
+            plan.instance_list_label(index)
+                .unwrap_or_else(|| instance.display_name().to_owned())
+                .hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn significant_digits(model: &Model) -> usize {
+    usize::from(
+        model
+            .preferences
+            .result_presentation_policy()
+            .displayed_significant_digits()
+            .get(),
+    )
+}
+
+/// The new row's cells: only its name and expression open.
+pub(super) fn new_row_cells(name: &str, expression: &str) -> Vec<Cell> {
+    let mut cells = vec![Cell::empty(); COLUMNS];
+    cells[Col::Name.index()] = Cell::text(name).editable();
+    cells[Col::Expression.index()] = Cell::code(expression).editable();
+    cells
+}
+
+/// What is wrong with a row, worst first, when anything is.
+enum Wrong {
+    /// The expression does not resolve against the test.
+    Invalid(String),
+    /// It names what the design does not have.
+    Unknown(String),
+    /// Its value fails its limit by `by`, at `at` when the worst point is
+    /// not the nominal one.
+    Fails { by: f64, at: Option<String> },
+    /// The run gave its limit nothing to judge.
+    NotMeasured(String),
+}
+
+pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -> Vec<Cell> {
+    let limit = facts.limits.get(&output.id).copied();
+    let unit = limit.map_or_else(|| output.value_unit(), |limit| limit.unit.clone());
+    let judged = facts.judged.and_then(|(sheet, _)| {
+        let limit = limit?;
+        let row = sheet
+            .rows
+            .iter()
+            .find(|row| row.measurement.eq_ignore_ascii_case(&limit.measurement))?;
+        Some((sheet, row))
+    });
+    let nominal = judged.and_then(|(sheet, row)| {
+        let point = sheet
+            .points
+            .iter()
+            .position(|point| point.nominal)
+            .unwrap_or(0);
+        row.cells.get(point)
+    });
+    let value = nominal.and_then(|cell| cell.value).or_else(|| {
+        facts
+            .judged
+            .and_then(|(_, run)| nominal_value(run, output.id))
+    });
+    let unmeasured = value
+        .is_none()
+        .then(|| facts.judged.and_then(|(_, run)| unmeasured(run, output.id)))
+        .flatten();
+    let wrong = wrong(index, facts, judged).or(unmeasured.map(Wrong::NotMeasured));
+
+    let mut cells = vec![Cell::empty(); COLUMNS];
+    cells[Col::Mark.index()] = mark_cell(wrong.as_ref());
+    cells[Col::Name.index()] = Cell::text(&output.name).editable();
+    cells[Col::Expression.index()] = Cell::code(&output.source_expression).editable();
+    cells[Col::Analyses.index()] = Cell::text(analyses_text(&output.compatible_analyses, facts))
+        .trailing(Icon::ChevronDown)
+        .editable();
+    let plot = output.display_intent == SavedOutputDisplayIntent::Plot;
+    cells[Col::Plot.index()] = Cell::empty()
+        .check(plot)
+        .sort_by(SortKey::Number(f64::from(u8::from(plot))));
+    cells[Col::Save.index()] = Cell::empty()
+        .check(output.save)
+        .sort_by(SortKey::Number(f64::from(u8::from(output.save))));
+    cells[Col::Limit.index()] = limit_cell(limit, &unit);
+    cells[Col::Value.index()] = value.map_or_else(Cell::empty, |value| {
+        value_cell(value, &unit, limit, nominal.map(|cell| cell.status), facts)
+    });
+    cells[Col::Status.index()] = wrong.as_ref().map_or_else(Cell::empty, |wrong| {
+        Cell::text(status_words(wrong, &unit, facts.digits))
+    });
+    cells
+}
+
+/// The one number the run kept for `output` at its nominal point: where an
+/// analysis of the run's own reference point holds one, else the first.
+fn nominal_value(run: &SimulationRun, output: SavedOutputId) -> Option<f64> {
+    let mut first = None;
+    for analysis in &run.analyses {
+        let Some(value) = analysis
+            .saved_output_receipts
+            .iter()
+            .filter(|receipt| receipt.output_id == output)
+            .find_map(|receipt| receipt.value())
+        else {
+            continue;
+        };
+        let nominal = analysis
+            .provenance()
+            .and_then(|provenance| provenance.pvt_point())
+            .is_none_or(|point| point.is_nominal());
+        if nominal {
+            return Some(value.value());
+        }
+        first.get_or_insert(value.value());
+    }
+    first
+}
+
+/// Why the run kept no value or trace of `output`, in its own words, when
+/// it says so and kept nothing of it anywhere else.
+fn unmeasured(run: &SimulationRun, output: SavedOutputId) -> Option<String> {
+    let mut reason = None;
+    for receipt in run
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.saved_output_receipts)
+        .filter(|receipt| receipt.output_id == output)
+    {
+        match &receipt.status {
+            crate::state::SavedOutputMaterializationStatus::Unavailable { reason: why } => {
+                reason.get_or_insert_with(|| sentence(why));
+            }
+            _ => return None,
+        }
+    }
+    reason
+}
+
+fn wrong(index: usize, facts: &Facts<'_>, judged: Option<(&Sheet, &SheetRow)>) -> Option<Wrong> {
+    if let Some(SavedOutputSemanticStatus::Invalid { reason }) = facts
+        .check
+        .reports
+        .get(index)
+        .map(|report| report.semantic_status())
+    {
+        return Some(Wrong::Invalid(sentence(reason)));
+    }
+    if let Some(Some(unknown)) = facts.check.unknown.get(index) {
+        return Some(Wrong::Unknown(unknown.clone()));
+    }
+    let (sheet, row) = judged?;
+    match row.status? {
+        RowStatus::Fail => {
+            let worst = row.worst.as_ref()?;
+            let by = worst.signed_margin?.abs();
+            let at = worst
+                .point
+                .filter(|point| sheet.points.get(*point).is_some_and(|point| !point.nominal))
+                .filter(|_| sheet.points.len() > 1)
+                .and_then(|point| sheet.points.get(point))
+                .map(|point| point.label.clone())
+                .filter(|label| !label.is_empty());
+            Some(Wrong::Fails { by, at })
+        }
+        RowStatus::Error | RowStatus::NotMeasured => {
+            Some(Wrong::NotMeasured(row.failure.clone().map_or_else(
+                || "The last run gave it no value".to_owned(),
+                |why| sentence(&why),
+            )))
+        }
+        _ => None,
+    }
+}
+
+/// A row's mark, alone in its leading column: the cross of a failure, the
+/// warning of a name the design lacks, the mark of an expression that does
+/// not resolve or was not measured; nothing on a good row.
+fn mark_cell(wrong: Option<&Wrong>) -> Cell {
+    match wrong {
+        None => Cell::empty(),
+        Some(Wrong::Fails { .. }) => Cell::empty()
+            .outcome(Outcome::Failed)
+            .hint("Fails its limit")
+            .sort_by(SortKey::Status(3)),
+        Some(Wrong::Unknown(reason)) => Cell::problem("", Problem::Warning)
+            .hint(reason.clone())
+            .sort_by(SortKey::Status(2)),
+        Some(Wrong::Invalid(reason) | Wrong::NotMeasured(reason)) => {
+            Cell::problem("", Problem::Failure)
+                .hint(reason.clone())
+                .sort_by(SortKey::Status(4))
+        }
+    }
+}
+
+fn status_words(wrong: &Wrong, unit: &str, digits: usize) -> String {
+    match wrong {
+        Wrong::Invalid(reason) | Wrong::Unknown(reason) | Wrong::NotMeasured(reason) => {
+            reason.clone()
+        }
+        Wrong::Fails { by, at } => {
+            let by = reading_text(*by, unit, digits);
+            match at {
+                Some(at) => format!("Fails its limit by {by} at {at}"),
+                None => format!("Fails its limit by {by}"),
+            }
+        }
+    }
+}
+
+/// The analyses cell's words: "All", or the chosen analyses by name.
+fn analyses_text(scope: &SavedOutputCompatibility, facts: &Facts<'_>) -> String {
+    match scope {
+        SavedOutputCompatibility::AllCompatibleAnalyses => "All".to_owned(),
+        SavedOutputCompatibility::Chosen { analyses } => analyses
+            .iter()
+            .map(|id| {
+                facts
+                    .labels
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| "an analysis no longer in the test".to_owned())
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// The limit as Verify writes it, its sign and unit muted; empty, and open
+/// for one, where the output has none.
+fn limit_cell(limit: Option<&SpecificationDefinition>, unit: &str) -> Cell {
+    let Some(limit) = limit else {
+        return Cell::empty().editable().sort_by(SortKey::Missing);
+    };
+    let key = match limit.comparison.bounds() {
+        (Some(bound), _) | (None, Some(bound)) => SortKey::Number(bound),
+        (None, None) => SortKey::Missing,
+    };
+    match rspice_results::verification::limit_text(&limit.comparison, unit) {
+        Some(text) => Cell::runs(limit_runs(&text)).editable().sort_by(key),
+        None => Cell::empty().editable().sort_by(key),
+    }
+}
+
+/// A limit's words as runs: its numbers bright and the words around them
+/// muted, so `≥ 60 dB` reads as a muted `≥`, a bright `60` and a muted unit.
+fn limit_runs(text: &str) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let mut muted = String::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            muted.push(' ');
+        }
+        let number = word
+            .trim_start_matches(['-', '\u{2212}'])
+            .starts_with(|letter: char| letter.is_ascii_digit());
+        if number {
+            if !muted.is_empty() {
+                runs.push(TextRun::Muted(std::mem::take(&mut muted)));
+            }
+            runs.push(TextRun::Value(word.to_owned()));
+        } else {
+            muted.push_str(word);
+        }
+    }
+    if !muted.is_empty() {
+        runs.push(TextRun::Muted(muted));
+    }
+    runs
+}
+
+fn reading_text(value: f64, unit: &str, digits: usize) -> String {
+    rspice_results::number_format::fmt_column_reading(value, unit, digits)
+}
+
+/// The value: its number bright and its unit muted, at the reader's digits;
+/// over a meter of how much of its limit it uses where it has one, red where
+/// it fails and amber where it is near.
+fn value_cell(
+    value: f64,
+    unit: &str,
+    limit: Option<&SpecificationDefinition>,
+    status: Option<CellStatus>,
+    facts: &Facts<'_>,
+) -> Cell {
+    let text = reading_text(value, unit, facts.digits);
+    let runs = match text.strip_suffix(unit) {
+        Some(stem) if !unit.is_empty() => {
+            let number = stem.trim_end();
+            vec![
+                TextRun::Value(number.to_owned()),
+                TextRun::Muted(text[number.len()..].to_owned()),
+            ]
+        }
+        _ => vec![TextRun::Value(text)],
+    };
+    let tone = match status {
+        Some(CellStatus::Fail | CellStatus::Error) => Tone::Error,
+        Some(CellStatus::Near) => Tone::Caution,
+        _ => Tone::Neutral,
+    };
+    let mut cell = match tone {
+        Tone::Neutral => Cell::runs(runs),
+        tone => Cell::runs(runs).toned(tone),
+    }
+    .sort_by(SortKey::Number(value));
+    if status == Some(CellStatus::Fail) {
+        cell = cell.wash(facts.wash);
+    }
+    if let Some(used) = limit.and_then(|limit| used_fraction(&limit.comparison, value)) {
+        cell = cell.meter(used, tone);
+    }
+    cell
+}
+
+/// How much of its limit `value` uses: its share of a ceiling, a floor's
+/// share of it, or its distance from a range's middle over half the range.
+fn used_fraction(comparison: &SpecificationComparison, value: f64) -> Option<f32> {
+    let used = match comparison.bounds() {
+        (None, Some(max)) if max > 0.0 => value / max,
+        (Some(min), None) if min > 0.0 && value > 0.0 => min / value,
+        (Some(min), Some(max)) if max > min => {
+            (value - (min + max) * 0.5).abs() / ((max - min) * 0.5)
+        }
+        _ => return None,
+    };
+    Some(used.clamp(0.0, 1.0) as f32)
+}
+
+/// `message` as a sentence: a capital first letter and no closing stop, as
+/// a status reads.
+fn sentence(message: &str) -> String {
+    let message = message.trim().trim_end_matches('.');
+    let mut characters = message.chars();
+    match characters.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), characters.as_str()),
+        None => String::new(),
+    }
+}

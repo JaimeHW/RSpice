@@ -248,7 +248,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             verify_recovery_copy(original, recovered, "recovered.rspiceproj")
         self.assertEqual(original["workspace"]["circuit"]["resistance"], "10k")
 
-    def test_results_storage_is_the_save_page_statement_and_only_one(self):
+    def test_results_storage_is_the_run_list_statement_and_only_one(self):
         def rendered(*texts):
             return [{"label": text, "value": ""} for text in texts]
 

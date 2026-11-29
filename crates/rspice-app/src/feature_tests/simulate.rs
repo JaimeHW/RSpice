@@ -32,7 +32,6 @@ mod plan_manager;
 mod plan_removal;
 mod press_sweep;
 mod receipt_log;
-mod registry_honesty;
 mod run_config_chip;
 mod run_host;
 mod run_set;

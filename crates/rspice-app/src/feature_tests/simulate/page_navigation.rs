@@ -181,33 +181,6 @@ fn the_bar_offers_the_tests_newest_run_and_the_plot() {
     );
 }
 
-/// A saved output's card offers the trace the dataset actually stored, and
-/// says which of the several reasons there is none when there is none.
-#[test]
-fn a_saved_output_offers_the_trace_it_stored() {
-    let rendered = render_with(SimulationPage::Outputs, 1400.0, |state| {
-        let plan_id = state
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("stable plan")
-            .id();
-        let output = saved_output();
-        let name = output.name.clone();
-        state
-            .model
-            .workspace
-            .content
-            .add_saved_output(plan_id, output)
-            .expect("the plan accepts one saved output");
-        state.simulate.selected_saved_output = Some(name);
-    });
-    assert!(
-        rendered.contains("View trace"),
-        "the trace route is drawn on the record's own card:\n{rendered}"
-    );
-}
-
 /// The refusals are the product: a run from another plan, a dataset with no
 /// family, and no run at all are three different answers.
 #[test]
@@ -336,7 +309,7 @@ fn a_saved_output_trace_is_resolved_from_the_receipt_not_the_waveform_names() {
     let output = saved_output();
     assert_eq!(
         page_outputs::materialized_traces(&app.state.model, &output),
-        Err("No run has been retained, so this output has no stored trace.".to_owned())
+        Err("No run has been kept, so this output has no trace.".to_owned())
     );
 
     // A waveform of the same name, with no receipt claiming it, is not
@@ -347,10 +320,7 @@ fn a_saved_output_trace_is_resolved_from_the_receipt_not_the_waveform_names() {
     retain_run_for_active_plan(&mut app.state, analysis);
     assert_eq!(
         page_outputs::materialized_traces(&app.state.model, &output),
-        Err(
-            "The retained dataset holds no receipt for this output, so it was never stored."
-                .to_owned()
-        )
+        Err("The run holds nothing for this output.".to_owned())
     );
 
     // A deferred contract is retained but unevaluated, and says so.
@@ -373,7 +343,7 @@ fn a_saved_output_trace_is_resolved_from_the_receipt_not_the_waveform_names() {
     assert!(
         page_outputs::materialized_traces(&app.state.model, &output)
             .expect_err("a deferred output has no trace")
-            .contains("deferred in the retained dataset"),
+            .contains("not its samples"),
         "the refusal names the status rather than the absence"
     );
 

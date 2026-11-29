@@ -703,7 +703,7 @@ fn add_definition(cx: &mut Cx<'_, SimulateFeature>, definition: SpecificationDef
     }
 }
 
-fn new_definition(measurement: &str, unit: &str) -> SpecificationDefinition {
+pub(crate) fn new_definition(measurement: &str, unit: &str) -> SpecificationDefinition {
     SpecificationDefinition::new_from_projection(&SpecEntry {
         measurement: measurement.to_owned(),
         expression: String::new(),
@@ -815,7 +815,7 @@ fn unlimited_outputs(model: &Model) -> Vec<OfferedOutput> {
 /// The measurement name a specification limiting the output `name` takes:
 /// the output's own name where a specification can take it (`gain db` reads
 /// `gain_db`), numbered past the names already `taken`.
-fn measurement_name_for(name: &str, taken: &[String]) -> Option<String> {
+pub(crate) fn measurement_name_for(name: &str, taken: &[String]) -> Option<String> {
     let mut base = name
         .trim()
         .chars()

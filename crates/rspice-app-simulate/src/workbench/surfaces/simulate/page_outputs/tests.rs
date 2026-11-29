@@ -1,0 +1,351 @@
+//! The Outputs table through the real store: an output added by name and
+//! expression, edits refused with the reason, ticks across a selection, a
+//! limit that is Verify's specification, the Save menu's choices, and
+//! Delete, Duplicate and Paste as one Undo step each.
+
+use rspice_results::specification::SpecificationComparison;
+use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
+
+use super::edit::{self, SaveChoice};
+use super::{Col, OpenCell, Row, begin_add};
+use crate::product::SavedOutputId;
+use crate::state::{OutputSelectionMode, SavedOutput, SavedOutputCompatibility};
+use crate::workbench::framework::feature::harness::FeatureHarness;
+use crate::workbench::simulate::SimulateFeature;
+use crate::workbench::simulate::test_host::SimulateTestHost;
+
+fn plan_id(harness: &FeatureHarness<SimulateFeature>) -> crate::product::SimulationPlanId {
+    edit::plan_id(&harness.model).expect("the test instance has a plan")
+}
+
+fn outputs(harness: &FeatureHarness<SimulateFeature>) -> Vec<SavedOutput> {
+    harness
+        .model
+        .workspace
+        .content
+        .plan_data(plan_id(harness))
+        .map(|payload| payload.saved_outputs.clone())
+        .unwrap_or_default()
+}
+
+fn revision(harness: &FeatureHarness<SimulateFeature>) -> crate::product::ObjectRevision {
+    harness
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .expect("the test instance has a plan")
+        .revision()
+}
+
+/// Type `text` into `col` of `row` and commit it, as Enter does.
+fn type_into(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    row: Row,
+    col: Col,
+    text: &str,
+) -> Result<(), String> {
+    let cell = OpenCell {
+        row,
+        col,
+        text: text.to_owned(),
+        focus: false,
+    };
+    edit::close_cell(&mut harness.cx(), cell)
+}
+
+/// Add an output through the new row, as Add output and two cells do.
+fn add(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    name: &str,
+    expression: &str,
+) -> SavedOutputId {
+    super::add_output(&mut harness.cx(), name, expression).expect("the row is taken");
+    outputs(harness)
+        .iter()
+        .find(|output| output.name == name)
+        .map(|output| output.id)
+        .expect("the row is an output")
+}
+
+#[test]
+fn add_output_opens_the_name_then_the_expression_makes_the_row_an_output() {
+    let mut harness = SimulateTestHost::harness();
+    begin_add(&mut harness.cx());
+    let open = harness.state.outputs.open.clone().expect("the name opens");
+    assert_eq!((open.row, open.col), (Row::New, Col::Name));
+
+    type_into(&mut harness, Row::New, Col::Name, "gain_db").unwrap();
+    assert!(
+        outputs(&harness).is_empty(),
+        "a name alone is no output yet"
+    );
+    let open = harness
+        .state
+        .outputs
+        .open
+        .clone()
+        .expect("the expression opens next");
+    assert_eq!((open.row, open.col), (Row::New, Col::Expression));
+
+    type_into(&mut harness, Row::New, Col::Expression, "dB20(V(out))").unwrap();
+    let added = outputs(&harness);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].name, "gain_db");
+    assert_eq!(added[0].source_expression, "dB20(V(out))");
+    assert_eq!(
+        added[0].compatible_analyses,
+        SavedOutputCompatibility::AllCompatibleAnalyses
+    );
+    assert_eq!(added[0].display_intent, SavedOutputDisplayIntent::Plot);
+    assert!(added[0].save);
+    assert!(harness.state.outputs.adding.is_none());
+    assert_eq!(
+        harness.state.selected_saved_output.as_deref(),
+        Some("gain_db")
+    );
+}
+
+#[test]
+fn a_new_row_with_no_name_is_named_by_its_expression() {
+    let mut harness = SimulateTestHost::harness();
+    begin_add(&mut harness.cx());
+    type_into(&mut harness, Row::New, Col::Name, "").unwrap();
+    type_into(&mut harness, Row::New, Col::Expression, "V(out)").unwrap();
+    assert_eq!(outputs(&harness)[0].name, "V(out)");
+}
+
+#[test]
+fn name_and_expression_are_edited_in_place_and_an_unreadable_expression_is_refused() {
+    let mut harness = SimulateTestHost::harness();
+    let id = add(&mut harness, "gain", "dB20(V(out))");
+    type_into(&mut harness, Row::Stored(id), Col::Name, "gain_db").unwrap();
+    type_into(
+        &mut harness,
+        Row::Stored(id),
+        Col::Expression,
+        "dB20(V(out)/V(in))",
+    )
+    .unwrap();
+    let output = outputs(&harness).remove(0);
+    assert_eq!(output.name, "gain_db");
+    assert_eq!(output.source_expression, "dB20(V(out)/V(in))");
+
+    let before = revision(&harness);
+    let refused = type_into(
+        &mut harness,
+        Row::Stored(id),
+        Col::Expression,
+        "dB20(V(out)",
+    );
+    assert!(
+        refused.is_err(),
+        "an expression the calculator cannot read is refused"
+    );
+    assert_eq!(outputs(&harness)[0].source_expression, "dB20(V(out)/V(in))");
+    assert_eq!(revision(&harness), before, "a refusal changes nothing");
+    let held = harness
+        .state
+        .outputs
+        .refused
+        .clone()
+        .expect("the words are kept");
+    assert_eq!(held.text, "dB20(V(out)");
+    assert!(!held.reason.is_empty(), "with the reason");
+}
+
+#[test]
+fn a_name_another_output_has_is_refused() {
+    let mut harness = SimulateTestHost::harness();
+    add(&mut harness, "vout", "V(out)");
+    let id = add(&mut harness, "vin", "V(in)");
+    let refused = type_into(&mut harness, Row::Stored(id), Col::Name, "VOUT").unwrap_err();
+    assert!(refused.contains("taken"), "{refused}");
+}
+
+#[test]
+fn ticks_and_analyses_change_every_output_they_are_given_as_one_step() {
+    let mut harness = SimulateTestHost::harness();
+    let a = add(&mut harness, "vout", "V(out)");
+    let b = add(&mut harness, "vin", "V(in)");
+    let plan = plan_id(&harness);
+
+    let before = revision(&harness);
+    edit::set_ticks(&mut harness.cx(), plan, Col::Plot, &[a, b], false);
+    assert!(
+        outputs(&harness)
+            .iter()
+            .all(|output| output.display_intent == SavedOutputDisplayIntent::DataBrowserOnly)
+    );
+    assert_eq!(
+        revision(&harness),
+        before.next().unwrap(),
+        "one step for both"
+    );
+
+    edit::set_ticks(&mut harness.cx(), plan, Col::Save, &[a, b], false);
+    assert!(outputs(&harness).iter().all(|output| !output.save));
+
+    let analysis = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .unwrap()
+        .instances()[0]
+        .id();
+    edit::set_analyses(&mut harness.cx(), plan, &[a, b], Some((analysis, true)));
+    assert!(outputs(&harness).iter().all(|output| {
+        output.compatible_analyses
+            == SavedOutputCompatibility::Chosen {
+                analyses: vec![analysis],
+            }
+    }));
+    // Taking out the last chosen analysis leaves every analysis.
+    edit::set_analyses(&mut harness.cx(), plan, &[a], Some((analysis, false)));
+    edit::set_analyses(&mut harness.cx(), plan, &[b], None);
+    assert!(outputs(&harness).iter().all(|output| {
+        output.compatible_analyses == SavedOutputCompatibility::AllCompatibleAnalyses
+    }));
+}
+
+#[test]
+fn a_limit_typed_in_outputs_is_the_specification_verify_shows_and_clearing_removes_it() {
+    let mut harness = SimulateTestHost::harness();
+    let id = add(&mut harness, "gain_db", "dB20(V(out))");
+    type_into(&mut harness, Row::Stored(id), Col::Limit, "> 60").unwrap();
+    let definitions = harness
+        .model
+        .workspace
+        .content
+        .plan_data(plan_id(&harness))
+        .unwrap()
+        .specification_definitions
+        .clone();
+    assert_eq!(definitions.len(), 1);
+    let definition = &definitions[0];
+    assert_eq!(definition.output, Some(id));
+    assert_eq!(definition.requirement_name, "gain_db");
+    assert_eq!(
+        definition.comparison,
+        SpecificationComparison::Minimum { limit: 60.0 }
+    );
+    // The same specification Verify edits.
+    let verify = crate::workbench::surfaces::verify::specification_edit::plan_definition(
+        &harness.model,
+        &definition.measurement,
+    )
+    .expect("Verify finds it");
+    assert_eq!(verify.id, definition.id);
+
+    // A bare number keeps the direction it had.
+    type_into(&mut harness, Row::Stored(id), Col::Limit, "70").unwrap();
+    let limit = |harness: &FeatureHarness<SimulateFeature>| {
+        harness
+            .model
+            .workspace
+            .content
+            .plan_data(plan_id(harness))
+            .unwrap()
+            .specification_definitions
+            .clone()
+    };
+    assert_eq!(
+        limit(&harness)[0].comparison,
+        SpecificationComparison::Minimum { limit: 70.0 }
+    );
+
+    type_into(&mut harness, Row::Stored(id), Col::Limit, "").unwrap();
+    assert!(limit(&harness).is_empty(), "clearing the limit removes it");
+}
+
+#[test]
+fn deleting_outputs_takes_their_limits_with_them_in_one_step() {
+    let mut harness = SimulateTestHost::harness();
+    let a = add(&mut harness, "gain_db", "dB20(V(out))");
+    let b = add(&mut harness, "vout", "V(out)");
+    type_into(&mut harness, Row::Stored(a), Col::Limit, "> 60").unwrap();
+    let before = revision(&harness);
+    let plan = plan_id(&harness);
+    edit::delete(&mut harness.cx(), plan, &[a]);
+    assert_eq!(
+        outputs(&harness)
+            .iter()
+            .map(|output| output.id)
+            .collect::<Vec<_>>(),
+        vec![b]
+    );
+    assert!(
+        harness
+            .model
+            .workspace
+            .content
+            .plan_data(plan_id(&harness))
+            .unwrap()
+            .specification_definitions
+            .is_empty()
+    );
+    assert_eq!(revision(&harness), before.next().unwrap());
+}
+
+#[test]
+fn duplicate_copies_under_a_free_name_and_paste_adds_copied_rows() {
+    let mut harness = SimulateTestHost::harness();
+    let a = add(&mut harness, "vout", "V(out)");
+    let plan = plan_id(&harness);
+    edit::duplicate(&mut harness.cx(), plan, a);
+    let names = outputs(&harness)
+        .iter()
+        .map(|output| output.name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
+
+    let pasted = "\tName\tExpression\tAnalyses\tPlot\tSave\n\tidd\tavg(I(VDD))\tAll\t\t\u{2713}\n";
+    edit::paste_rows(&mut harness.cx(), plan, pasted);
+    let idd = outputs(&harness)
+        .into_iter()
+        .find(|output| output.name == "idd")
+        .expect("the pasted row is an output");
+    assert_eq!(idd.source_expression, "avg(I(VDD))");
+    assert_eq!(
+        idd.display_intent,
+        SavedOutputDisplayIntent::DataBrowserOnly
+    );
+    assert!(idd.save);
+}
+
+#[test]
+fn the_save_menu_choices_are_the_tests_and_each_is_one_step() {
+    let mut harness = SimulateTestHost::harness();
+    let default = harness.model.sim_setup.save_policy;
+    assert_eq!(default.output_selection_mode, OutputSelectionMode::SaveAll);
+    assert!(default.live_streaming_enabled, "plot while running is on");
+    assert!(
+        default.retain_failure_diagnostics,
+        "failed runs keep waveforms"
+    );
+
+    harness.runs.preflight.report = Some(crate::state::PreflightReport::retained_for_test(
+        harness.model.workspace.content.project.revision().get(),
+    ));
+    let before = revision(&harness);
+    edit::apply_save_choice(
+        &mut harness.cx(),
+        SaveChoice::Mode(OutputSelectionMode::ExplicitOnly),
+    );
+    assert_eq!(
+        harness.model.sim_setup.save_policy.output_selection_mode,
+        OutputSelectionMode::ExplicitOnly
+    );
+    assert_ne!(revision(&harness), before);
+    assert!(
+        harness.runs.preflight.report.is_none(),
+        "the check is stale"
+    );
+
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::PlotWhileRunning(false));
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::KeepFailedWaveforms(false));
+    let policy = harness.model.sim_setup.save_policy;
+    assert!(!policy.live_streaming_enabled);
+    assert!(!policy.retain_failure_diagnostics);
+}

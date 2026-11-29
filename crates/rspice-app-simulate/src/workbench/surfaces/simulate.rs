@@ -17,7 +17,6 @@ pub mod page_kit;
 pub mod page_models;
 pub mod page_outputs;
 pub mod page_runset;
-pub mod page_save;
 pub(crate) mod page_solver;
 pub(crate) mod page_variables;
 pub mod pages;
@@ -70,16 +69,13 @@ use crate::workbench::framework::feature::{CommandSet, Cx};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{
-    ClonePlanDraft, SavedOutputDraft, SimulationPlanManagerDraft, SimulationPlanManagerMode,
+    ClonePlanDraft, SimulationPlanManagerDraft, SimulationPlanManagerMode,
     SimulationWorkflowDialog, WorkbenchSession, Workspace,
 };
-use rspice_simulation::output_contract::SavedOutputSemanticStatus;
-use rspice_simulation::output_contract::SavedOutputStorageEstimate;
 use rspice_simulation::runner::{TfRunConfig, infer_tf_run_config};
 
 use super::super::design_system::{
     StatusMark, WorkbenchIcon, property_row, property_row_control_columns, property_row_problem,
-    property_row_wrapped,
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 
@@ -161,12 +157,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             split_analysis_route(ui, cx, surface_width, responsive_width);
             return;
         }
-        // The Variables and Corners & sweeps pages are tables that scroll
-        // their own rows, flush to the surface's four edges: no page gutter
-        // and no surface scroll.
+        // The Variables, Outputs and Corners & sweeps pages are tables that
+        // scroll their own rows, flush to the surface's four edges: no page
+        // gutter and no surface scroll.
         if page == SimulationPage::Variables {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.push_id(page.label(), |ui| page_variables::show(ui, cx));
+            return;
+        }
+        if page == SimulationPage::Outputs {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.push_id(page.label(), |ui| page_outputs::show(ui, cx));
             return;
         }
         if page == SimulationPage::RunSet {

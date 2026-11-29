@@ -664,7 +664,6 @@ const SETUP_MENU: &[MenuEntry] = &[
     simulate(SimulateCommand::Page(SimulationPage::Models)).access('M'),
     simulate(SimulateCommand::Page(SimulationPage::ConnectRules)).access('N'),
     simulate(SimulateCommand::Page(SimulationPage::Solver)).access('P'),
-    simulate(SimulateCommand::Page(SimulationPage::Save)).access('S'),
     Separator,
     command(ShellCommand::ConfigurationSets).access('C'),
     command_as(

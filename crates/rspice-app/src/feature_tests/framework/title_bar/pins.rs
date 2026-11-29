@@ -503,7 +503,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Models | simulation-models |  | on",
             "  Connect rules | simulation-connect-rules |  | on",
             "  Options | simulation-solver |  | on",
-            "  Save | simulation-save-policy |  | on",
             "  ---",
             "  Configuration sets… | configuration-sets |  | on",
             "  Stimulus library | stimulus | Alt+4 | on",

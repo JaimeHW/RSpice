@@ -340,7 +340,6 @@ fn populate_workbench(
     state.simulate.selected_specification = Some("gain".to_owned());
     state.simulate.selected_design_variable = Some("rload".to_owned());
     state.simulate.selected_saved_output = Some("vout".to_owned());
-    state.simulate.selected_capture_group = Some(rspice_app_state::product::CaptureGroupId::new());
     state.simulate.selected_run_set_dimension = Some("temperature".to_owned());
     state.models.selected_model = Some("nch".to_owned());
     state

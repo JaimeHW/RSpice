@@ -22,7 +22,8 @@ pub fn reads_foreign_answers(page: SimulationPage) -> bool {
 }
 
 /// Render the selected setup page. The surface draws the Analyses route and
-/// the Variables page itself, so they never reach here.
+/// the Variables, Outputs and Corners & sweeps pages itself, so they never
+/// reach here.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
     // Resolving either list walks the design's nets, so only the page that
     // shows them pays for it.
@@ -44,15 +45,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
         setup_page(ui, |ui| match page {
             SimulationPage::Analyses
             | SimulationPage::Variables
+            | SimulationPage::Outputs
             | SimulationPage::RunSet
             | SimulationPage::Solver => {}
             SimulationPage::Excitations => {
                 super::page_excitations::show(ui, cx, &excitations, &rf_ports);
             }
-            SimulationPage::Outputs => super::page_outputs::show(ui, cx),
             SimulationPage::Models => super::page_models::show(ui, cx),
             SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
-            SimulationPage::Save => super::page_save::show(ui, cx),
         });
     });
 }
@@ -108,13 +108,4 @@ pub fn preflight_currency(model: &Model, runs: &RunsState) -> PreflightCurrency 
         &topology_closure,
         model.active_plan_revision(),
     )
-}
-
-/// Open the dialog that adds a saved output.
-pub(super) fn open_output_dialog(cx: &mut Cx<'_, SimulateFeature>) {
-    cx.state.simulation_workflow = Some(
-        crate::workbench::state::SimulationWorkflowDialog::SavedOutput(
-            crate::workbench::state::SavedOutputDraft::default(),
-        ),
-    );
 }

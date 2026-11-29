@@ -86,7 +86,6 @@ fn the_rail_lists_the_tests_over_the_pages_of_the_open_one() {
             "Models",
             "Stimuli",
             "Options",
-            "Save",
         ],
         "an analog design lists no Connect rules"
     );

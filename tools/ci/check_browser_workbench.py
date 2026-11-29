@@ -763,7 +763,7 @@ def configuration_opening_input(browser):
                         for control in controls(browser.snapshot())), "the schematic canvas")
 
 
-SAVE_PAGE = "Save"
+RUN_LIST = "Datasets, "
 KEPT = "kept in this browser's storage"
 HELD_ELSEWHERE = "another tab holds this project's results store"
 UNREAD = "cannot be read"
@@ -771,14 +771,15 @@ BROWSER_FILE_OPERATION = "Browser file operation"
 
 
 def results_storage(rendered):
-    """The Save page's Results storage statement: what the page holds in memory, and whether the
-    project's results store in the browser's own storage keeps it."""
+    """The run list's results storage statement, at the foot of the Results data browser's
+    Datasets tab: what the page holds in memory, and whether the project's results store in the
+    browser's own storage keeps it."""
     # A wrapped label also lists each of its lines as a text run; the label holds the whole statement.
     statements = {text for control in rendered if control.get("role") != "textRun"
                   for text in (control["label"], control["value"])
                   if " in this page's memory · " in text}
     if len(statements) > 1:
-        raise AssertionError(f"The Save page states its results storage twice: {sorted(statements)}")
+        raise AssertionError(f"The run list states its results storage twice: {sorted(statements)}")
     return next(iter(statements), None)
 
 
@@ -822,9 +823,18 @@ def results_store_files(browser, store):
     return sorted(result["files"])
 
 
+def open_run_list(browser):
+    """The Results data browser's Datasets tab: the run list, with the results storage statement
+    at its foot."""
+    choose_command(browser, "Open results workspace")
+    tabs = wait_for(lambda: [c for c in controls(browser.snapshot()) if c["label"].startswith(RUN_LIST)],
+                    "the run list's tab")
+    click_control(browser, tabs[0])
+
+
 def stated_storage(browser, wanted, description, timeout=120):
-    """The Save page's statement once it says `wanted`. A page just loaded may still be opening
-    its project's store, so the page is opened again until it states the storage."""
+    """The run list's statement once it says `wanted`. A page just loaded may still be opening
+    its project's store, so the run list is opened again until it states the storage."""
     deadline = time.monotonic() + timeout
 
     def statement():
@@ -833,7 +843,7 @@ def stated_storage(browser, wanted, description, timeout=120):
 
     while True:
         try:
-            choose_command(browser, SAVE_PAGE, group="Simulate › Setup")
+            open_run_list(browser)
             return wait_for(statement, description, min(20, max(1, deadline - time.monotonic())))
         except AssertionError as error:
             if not str(error).startswith("Timed out waiting for") or time.monotonic() >= deadline:
@@ -886,7 +896,7 @@ def results_survive_reload(browser):
 
 
 def held(statement):
-    """The Save page's statement counts the run the page reads: its figure for the page's memory
+    """The run list's statement counts the run the page reads: its figure for the page's memory
     is not nothing while the page holds the run's samples."""
     if statement.startswith("0 B of "):
         raise AssertionError(f"The page states it holds nothing of the run it reads: {statement!r}")

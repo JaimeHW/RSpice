@@ -64,12 +64,6 @@ pub struct SimulateState {
     pub selected_design_variable: Option<String>,
     /// Selected saved-output row on the outputs page, by exact name.
     pub selected_saved_output: Option<String>,
-    /// Selected capture group on the Save page, by its stable identity.
-    ///
-    /// By identity rather than by name because the page offers reordering, and
-    /// order is this registry's precedence: a position would follow the wrong
-    /// group the moment one was raised.
-    pub selected_capture_group: Option<crate::product::CaptureGroupId>,
     /// Selected run-set dimension on the PVT, sweeps & variation page, by its
     /// stable identity. Identities survive reordering, which is a command the
     /// page offers, where a position would not.
@@ -84,18 +78,9 @@ pub struct SimulateState {
     /// The Options page: the field it last refused and its two grids.
     /// Runtime-only: a refused value is never plan data.
     pub options: crate::workbench::surfaces::simulate::page_solver::OptionsPage,
-    /// In-progress edit of the selected saved output's name. Runtime-only: a
-    /// half-typed name must never be restored as the record's identity.
-    pub saved_output_name_draft: Option<String>,
-    /// In-progress edit of the selected saved output's source expression.
-    pub saved_output_expression_draft: Option<String>,
-    /// Filter over the saved-output registry on the outputs page.
-    ///
-    /// Runtime-only, like the drafts above but for a different reason: a
-    /// filter narrows what one reader is looking at and changes nothing the
-    /// plan holds. Restoring it would reopen the project on someone's partial
-    /// reading of the registry and make the missing rows look deleted.
-    pub saved_output_filter: String,
+    /// The Outputs page: its table, the cell open for entry and the rows as
+    /// drawn. Runtime-only: a half-typed cell is never plan data.
+    pub outputs: crate::workbench::surfaces::simulate::page_outputs::OutputsPage,
 }
 
 /// Written out because the plan opens on the transient analysis, not on the
@@ -120,14 +105,11 @@ impl Default for SimulateState {
             selected_specification: None,
             selected_design_variable: None,
             selected_saved_output: None,
-            selected_capture_group: None,
             selected_run_set_dimension: None,
             run_set: Default::default(),
             variables: Default::default(),
             options: Default::default(),
-            saved_output_name_draft: None,
-            saved_output_expression_draft: None,
-            saved_output_filter: String::new(),
+            outputs: Default::default(),
         }
     }
 }

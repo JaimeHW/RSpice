@@ -208,24 +208,19 @@ fn the_run_set_route_derives_its_space_once_a_frame() {
     );
 }
 
-/// The two routes that read the run set without owning it pay for it once too.
-///
-/// Outputs prices its capture groups against the declared space and Save prices
-/// its retention forecast; neither is the page that declares it, and both were
-/// asking more than once.
+/// The Outputs route reads the run set without owning it and pays for it
+/// once too: its values are judged at the declared points.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_outputs_and_save_routes_derive_the_space_once_a_frame() {
+fn the_outputs_route_derives_the_space_once_a_frame() {
     use rspice_app_state::state::SimulationPage;
 
-    for page in [SimulationPage::Outputs, SimulationPage::Save] {
-        let (expansions, validations, _) = derivations_for_route(page);
-        assert!(
-            expansions <= 1 && validations <= 1,
-            "the {page:?} route expanded the space {expansions} times and validated it \
-             {validations} times in one frame"
-        );
-    }
+    let (expansions, validations, _) = derivations_for_route(SimulationPage::Outputs);
+    assert!(
+        expansions <= 1 && validations <= 1,
+        "the Outputs route expanded the space {expansions} times and validated it \
+         {validations} times in one frame"
+    );
 }
 
 /// The Excitations route walks the whole design once a frame.

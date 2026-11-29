@@ -1,9 +1,6 @@
-//! Destructive review before a plan removal that orphans something, pressed
-//! on the drawn registries: a removal with dependents stops for review, a
-//! confirmed one commits with the receipt the immediate route writes, one
-//! that orphans nothing opens no modal, an analysis something is bound to is
-//! refused rather than reviewed, and a design variable is deleted with one
-//! key that Undo takes back.
+//! Plan removals pressed on the drawn pages: an analysis something is bound
+//! to is refused rather than reviewed, and a design variable or an output is
+//! deleted with one key that Undo takes back.
 
 use super::stage::show_on_stage;
 use crate::workbench::{AppState, RSpiceApp};
@@ -14,8 +11,7 @@ use rspice_app_simulate::workbench::surfaces::simulate::lifecycle;
 use rspice_app_state::product::SimulationPlanId;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::state::{
-    CaptureGroup, CaptureGroupRule, DesignVariable, DesignVariableQuantity, InstancePath,
-    SavedOutput, SavedOutputCompatibility, SpecEntry,
+    DesignVariable, DesignVariableQuantity, SavedOutput, SavedOutputCompatibility,
 };
 
 /// One setup page, rendered with its controls announced so a test can press
@@ -165,22 +161,6 @@ impl Registry {
         self.app.state.simulate.plan_removal_review.target.is_some()
     }
 
-    /// Answer the review the way the dialog's primary action answers it, then
-    /// run the frame that applies it. The dialog itself is drawn by the
-    /// application shell, which these stage-only passes do not run.
-    fn confirm(&mut self) {
-        assert!(self.review_open(), "no review is staged to confirm");
-        self.app.state.simulate.plan_removal_review.confirmed = true;
-        self.pass(Vec::new());
-    }
-
-    /// Answer it the way Cancel answers it.
-    fn cancel(&mut self) {
-        assert!(self.review_open(), "no review is staged to cancel");
-        self.app.state.simulate.plan_removal_review.close();
-        self.pass(Vec::new());
-    }
-
     fn receipt(&self) -> String {
         self.app
             .state
@@ -236,23 +216,6 @@ impl Registry {
                     .saved_outputs
                     .iter()
                     .map(|output| output.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn groups(&self) -> Vec<String> {
-        self.app
-            .state
-            .model
-            .workspace
-            .content
-            .plan_data(self.plan())
-            .map(|payload| {
-                payload
-                    .capture_groups
-                    .iter()
-                    .map(|group| group.name.clone())
                     .collect()
             })
             .unwrap_or_default()
@@ -360,193 +323,36 @@ fn deleting_a_variable_is_one_key_and_undo_brings_it_back() {
     );
 }
 
-/// Removing an output a specification is measured from is stopped.
+/// Deleting an output is one key and one step of Undo, and takes the limit
+/// written on it with it.
 #[test]
-fn removing_an_output_a_specification_reads_opens_the_review() {
+fn deleting_an_output_is_one_key_and_undo_brings_it_back() {
     let mut registry = Registry::open(SimulationPage::Outputs, |state| {
         seed_output(state, "vout", "V(out)");
-        let id = plan_of(state);
-        let payload = state
-            .model
-            .workspace
-            .content
-            .plan_data_mut(id)
-            .expect("the plan has a payload");
-        payload.specs.push(SpecEntry {
-            measurement: "vout".to_owned(),
-            expression: "MAX V(out)".to_owned(),
-            min: None,
-            max: Some(3.3),
-            unit: "V".to_owned(),
-            scope: rspice_app_state::state::SpecPointScope::AllPoints,
-        });
     });
-    registry.click("Remove");
-
-    assert!(
-        registry.review_open(),
-        "an output a requirement is judged from must be reviewed before it is removed"
-    );
-    assert_eq!(registry.outputs(), vec!["vout".to_owned()]);
-
-    registry.cancel();
-    assert_eq!(
-        registry.outputs(),
-        vec!["vout".to_owned()],
-        "cancelling the review must leave the registry exactly as it was"
-    );
-}
-
-/// Confirming it commits the removal, through the same plan transaction.
-#[test]
-fn a_confirmed_output_removal_commits_with_its_receipt() {
-    let mut registry = Registry::open(SimulationPage::Outputs, |state| {
-        seed_output(state, "vout", "V(out)");
-        let id = plan_of(state);
-        let mut group = CaptureGroup::new("Rails").expect("group name");
-        group.rules.push(CaptureGroupRule::for_scope(
-            InstancePath::parse("/").expect("scope"),
-        ));
-        state
-            .model
-            .workspace
-            .content
-            .add_capture_group(id, group)
-            .expect("the plan accepts the group");
-    });
-    registry.click("Remove");
-    assert!(
-        registry.review_open(),
-        "an output a capture group holds must be reviewed before it is removed"
-    );
-
-    registry.confirm();
-    assert!(
-        registry.outputs().is_empty(),
-        "a confirmed removal must actually remove the output"
-    );
-    assert!(
-        registry.receipt().contains("Removed saved output vout"),
-        "the confirmed removal must produce the registry's own receipt, got: {}",
-        registry.receipt()
-    );
-}
-
-/// An output no group holds and no requirement names is removed at once.
-#[test]
-fn removing_an_unheld_unread_output_needs_no_review() {
-    let mut registry = Registry::open(SimulationPage::Outputs, |state| {
-        seed_output(state, "vout", "V(out)")
-    });
-    registry.click("Remove");
+    // A click opens vout's name; Escape closes it and hands the table the
+    // keyboard, on vout's row.
+    registry.click("Edit Name: vout");
+    registry.key(egui::Key::Escape);
+    registry.key(egui::Key::Delete);
 
     assert!(
         !registry.review_open(),
-        "an output nothing in the plan is built on must not raise a modal"
+        "deleting an output must not raise a modal"
     );
+    assert!(registry.outputs().is_empty());
     assert!(
-        registry.outputs().is_empty(),
-        "it must be removed by the click that asked for it"
-    );
-    assert!(
-        registry.receipt().contains("Removed saved output vout"),
-        "the immediate removal keeps its receipt, got: {}",
+        registry.receipt().contains("Removed output vout"),
+        "the deletion keeps its receipt, got: {}",
         registry.receipt()
     );
-}
 
-/// A group with members, selected on the Save page.
-fn seed_capture_group(state: &mut AppState, name: &str, holding: bool) {
-    let id = plan_of(state);
-    if holding {
-        seed_output(state, "vout", "V(out)");
-    }
-    let mut group = CaptureGroup::new(name).expect("group name");
-    group.rules.push(CaptureGroupRule::for_scope(
-        InstancePath::parse("/").expect("scope"),
+    assert!(matches!(
+        registry.app.state.model.undo_simulation_setup(),
+        Some(Ok(_))
     ));
-    group.save = Some(true);
-    let group_id = state
-        .model
-        .workspace
-        .content
-        .add_capture_group(id, group)
-        .expect("the plan accepts the group");
-    state.simulate.selected_capture_group = Some(group_id);
-}
-
-/// Removing a group that holds outputs is stopped, and cancelling keeps it.
-///
-/// It committed on the first click. Every output under the group reverts to its
-/// own record's save policy, precision and streaming the instant the group
-/// goes, which changes what the run stores and what it costs — and none of it
-/// is legible from the strip that removes the group.
-#[test]
-fn removing_a_capture_group_that_holds_outputs_opens_the_review() {
-    let mut registry = Registry::open(SimulationPage::Save, |state| {
-        seed_capture_group(state, "Rails", true);
-    });
-    registry.click("Remove");
-
-    assert!(
-        registry.review_open(),
-        "a group holding outputs must be reviewed before it is removed"
-    );
-    assert_eq!(registry.groups(), vec!["Rails".to_owned()]);
-
-    registry.cancel();
-    assert_eq!(
-        registry.groups(),
-        vec!["Rails".to_owned()],
-        "cancelling the review must leave the group list exactly as it was"
-    );
-}
-
-/// Confirming it commits the removal, through the same plan transaction.
-#[test]
-fn a_confirmed_capture_group_removal_commits_with_its_receipt() {
-    let mut registry = Registry::open(SimulationPage::Save, |state| {
-        seed_capture_group(state, "Rails", true);
-    });
-    registry.click("Remove");
-    registry.confirm();
-
-    assert!(
-        registry.groups().is_empty(),
-        "a confirmed removal must actually remove the group"
-    );
-    assert!(
-        registry.receipt().contains("Removed capture group Rails"),
-        "the confirmed removal must produce the registry's own receipt, got: {}",
-        registry.receipt()
-    );
-    assert!(
-        registry.outputs().contains(&"vout".to_owned()),
-        "removing a group removes a policy, never an output"
-    );
-}
-
-/// An empty group is a policy with nothing under it, and goes on one click.
-#[test]
-fn removing_an_empty_capture_group_needs_no_review() {
-    let mut registry = Registry::open(SimulationPage::Save, |state| {
-        seed_capture_group(state, "Rails", false);
-    });
-    registry.click("Remove");
-
-    assert!(
-        !registry.review_open(),
-        "a group holding nothing must not raise a modal"
-    );
-    assert!(
-        registry.groups().is_empty(),
-        "it must be removed by the click that asked for it"
-    );
-    assert!(
-        registry.receipt().contains("Removed capture group Rails"),
-        "the immediate removal keeps its receipt, got: {}",
-        registry.receipt()
-    );
+    registry.pass(Vec::new());
+    assert_eq!(registry.outputs(), vec!["vout".to_owned()]);
 }
 
 /// A plan with one analysis bound to another, both named distinctly.
@@ -756,55 +562,5 @@ fn the_plan_transaction_refuses_a_blocked_removal_and_names_the_analyses() {
     assert!(
         status.contains(&prerequisite.to_string()) && status.contains(&dependent.to_string()),
         "and must keep the identities the plan actually refused on, got: {status}"
-    );
-}
-
-/// One page's confirmed answer is never taken by another page.
-///
-/// Every registry reads the same review, and a page that took an answer it did
-/// not stage would discard the removal the page that did stage it is waiting to
-/// apply — silently, because a taken answer leaves nothing behind to notice.
-#[test]
-fn a_registry_only_takes_the_answer_it_staged() {
-    let mut app = RSpiceApp::test_instance();
-    let plan = plan_id(&app.state.model);
-    let group = rspice_app_state::product::CaptureGroupId::new();
-    app.state.simulate.plan_removal_review.open(
-        rspice_app_simulate::workbench::app::dialogs::plan_removal::PlanRemovalTarget::CaptureGroup {
-            plan,
-            id: group,
-        },
-        "filter signals".to_owned(),
-        Vec::new(),
-    );
-    app.state.simulate.plan_removal_review.confirmed = true;
-
-    assert!(
-        app.state
-            .simulate
-            .plan_removal_review
-            .take_confirmed_analysis()
-            .is_none(),
-        "the analysis stack must not claim a capture group's answer"
-    );
-    assert!(
-        app.state
-            .simulate
-            .plan_removal_review
-            .take_confirmed_capture_group(SimulationPlanId::new())
-            .is_none(),
-        "a capture-group card of another plan must not claim this plan's answer"
-    );
-    assert_eq!(
-        app.state
-            .simulate
-            .plan_removal_review
-            .take_confirmed_capture_group(plan),
-        Some(group),
-        "the card that staged it must still find its answer"
-    );
-    assert!(
-        app.state.simulate.plan_removal_review.target.is_none(),
-        "an answer is taken exactly once"
     );
 }

@@ -59,9 +59,17 @@ const APPLICATION_GATE: &[GateRow] = &[
         );
     }),
     ("workbench.simulation_workflow", |state| {
+        let plan = state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("the test instance has a plan")
+            .id();
         state.simulate.simulation_workflow = Some(
-            rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog::SavedOutput(
-                rspice_app_simulate::workbench::state::workflow_drafts::SavedOutputDraft::default(),
+            rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog::ClonePlan(
+                rspice_app_simulate::workbench::state::workflow_drafts::ClonePlanDraft::for_source(
+                    plan, "Test",
+                ),
             ),
         );
     }),

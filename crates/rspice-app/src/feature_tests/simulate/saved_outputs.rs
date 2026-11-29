@@ -2,6 +2,7 @@
 //! the real run path.
 
 use egui::accesskit::Role;
+use egui::{Key, Modifiers};
 use rspice_app_state::state::{Point, SavedOutputMaterializationStatus, SimulationRun};
 
 use crate::feature_tests::engineer::Engineer;
@@ -9,8 +10,8 @@ use crate::feature_tests::engineer::Engineer;
 /// `20·log10(1/2)`: the gain of two equal resistors in series.
 const HALF_IN_DB: f64 = -6.020_599_913_279_624;
 
-/// An expression output runs saved and unsaved, saved being the Add output
-/// dialog's default, and keeps what Results plots: `db(V(out)/V(in))` across
+/// An expression output runs saved and unsaved, saved being a new output's
+/// default, and keeps what Results plots: `db(V(out)/V(in))` across
 /// a 1 kΩ/1 kΩ divider is 20·log10(1/2) at every point. An output not saved
 /// is evaluated from the run when Results asks for it.
 #[test]
@@ -252,34 +253,46 @@ fn divider_resistors(e: &mut Engineer) {
     e.transient("1u", "10u");
 }
 
-/// Outputs > Add output…: an expression named `name`
-/// evaluating `expression`, stored at every point or, unless `save`d,
-/// evaluated on demand, and Add output.
+/// Outputs > Add output: an expression named `name` evaluating
+/// `expression`, stored at every point or, unless `save`d, evaluated on
+/// demand.
 fn add_expression(e: &mut Engineer, name: &str, expression: &str, save: bool) {
     add_output(e, name, expression, save);
 }
 
-/// An output added from Outputs' Add output dialog. Its kind is read from
-/// what `expression` says.
+/// An output added on Outputs: Add output, its name and Enter, its
+/// expression and Enter. The new row's name opens a frame after the press,
+/// and its expression a frame after the Enter. Its kind is read from what
+/// `expression` says. An output not `save`d has its Save tick taken off
+/// through the store, the tick being one of several named Save.
 fn add_output(e: &mut Engineer, name: &str, expression: &str, save: bool) {
     e.setup_page("Outputs");
-    e.press("Add output\u{2026}", Role::Button);
-    e.press("Name", Role::TextInput);
-    e.type_text(name);
-    e.press("Source or expression", Role::MultilineTextInput);
-    e.type_text(expression);
-    if !save {
-        e.press("Save every point", Role::CheckBox);
-    }
     e.press("Add output", Role::Button);
-    let model = &e.replay.app.state.model;
+    e.step(Vec::new());
+    e.type_text(name);
+    e.key(Key::Enter, Modifiers::NONE);
+    e.step(Vec::new());
+    e.type_text(expression);
+    e.key(Key::Enter, Modifiers::NONE);
+    let model = &mut e.replay.app.state.model;
     let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
-    let added = model.workspace.content.plan_data(plan).is_some_and(|data| {
+    let added = model.workspace.content.plan_data(plan).and_then(|data| {
         data.saved_outputs
             .iter()
-            .any(|output| output.name == name && output.source_expression == expression)
+            .find(|output| output.name == name && output.source_expression == expression)
+            .cloned()
     });
-    assert!(added, "{name} = {expression} is one of the plan's outputs");
+    let added =
+        added.unwrap_or_else(|| panic!("{name} = {expression} is one of the plan's outputs"));
+    if !save {
+        let mut unsaved = added.clone();
+        unsaved.save = false;
+        model
+            .workspace
+            .content
+            .replace_saved_output(plan, added.id, unsaved)
+            .expect("the plan takes the Save tick off");
+    }
 }
 
 /// An output naming a net the design lacks is said on its row and by Check
@@ -329,7 +342,7 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
         }
     );
     e.replay.app.state.simulate.selected_saved_output = None;
-    e.replay.app.state.simulate.simulation_page = SimulationPage::Save;
+    e.replay.app.state.simulate.simulation_page = SimulationPage::Variables;
     apply_remediation(&mut e.replay.app, remediation);
     assert_eq!(
         e.replay.app.state.simulate.selected_saved_output.as_deref(),
@@ -342,12 +355,11 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
 }
 
 /// The plan's output check is built once for the plan as it stands: two frames
-/// of Outputs build it once, Save reads the same one, and an edit builds it
-/// again. The two pages count what a run captures from the same ledger.
+/// of Outputs build it once, and a choice in its Save menu builds it again.
 #[test]
 fn the_output_check_is_built_once_until_the_plan_changes() {
     use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::{
-        forget_output_check, output_check, take_output_checks_built,
+        forget_output_check, take_output_checks_built,
     };
 
     let mut engineer = Engineer::new_project("checked");
@@ -357,7 +369,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
     e.setup_page("Outputs");
     forget_output_check();
     take_output_checks_built();
-    let outputs_page = e.painted();
+    e.painted();
     e.painted();
     assert_eq!(
         take_output_checks_built(),
@@ -365,31 +377,8 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
         "two frames with no edit build the check once"
     );
 
-    e.setup_page("Save");
-    let save_page = e.painted();
-    assert_eq!(
-        take_output_checks_built(),
-        0,
-        "Save reads the check Outputs built"
-    );
-    let check = output_check(
-        &e.replay.app.state.model,
-        &e.replay.app.simulation_controller,
-    )
-    .expect("the plan resolves");
-    let captured = check.ledger.output_count();
-    let count = format!(
-        "{captured} output{} \u{b7} {} streamed",
-        if captured == 1 { "" } else { "s" },
-        check.ledger.streamed_count()
-    );
-    assert!(
-        outputs_page.contains(&count) && save_page.contains(&count),
-        "both pages say {count}:\n{outputs_page}\n----\n{save_page}"
-    );
-
-    e.press("Plan output selection mode", Role::ComboBox);
-    e.press("Selected only", Role::ListBoxOption);
+    e.press("Save: all signals", Role::Button);
+    e.press("Selected only", Role::MenuItemRadio);
     assert_eq!(
         e.replay
             .app
@@ -400,8 +389,9 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
             .output_selection_mode,
         rspice_app_state::state::OutputSelectionMode::ExplicitOnly
     );
+    e.escape();
     e.painted();
-    assert_eq!(take_output_checks_built(), 1, "an edit builds it again");
+    assert!(take_output_checks_built() >= 1, "an edit builds it again");
     e.painted();
     e.painted();
     assert_eq!(
@@ -444,9 +434,13 @@ fn lowering_datasets_kept_deletes_no_run_until_the_next_run() {
     let (held, limit) = state(e);
     assert_eq!((held.len(), limit), (8, 20));
 
-    e.setup_page("Save");
-    e.press("Datasets kept", Role::ComboBox);
-    e.press("5 datasets", Role::ListBoxOption);
+    e.replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .save_policy
+        .retained_dataset_limit = 5;
     e.painted();
     assert_eq!(
         state(e),

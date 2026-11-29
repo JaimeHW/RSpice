@@ -28,8 +28,6 @@
 pub enum SimulationWorkflowDialog {
     PlanManager(SimulationPlanManagerDraft),
     ClonePlan(ClonePlanDraft),
-    SavedOutput(SavedOutputDraft),
-    CaptureGroup(CaptureGroupDraft),
     DesignVariableImport(DesignVariableImportDraft),
 }
 
@@ -288,53 +286,6 @@ impl DesignVariableImportDraft {
     }
 }
 
-/// One capture group being authored or edited.
-///
-/// `group` is `None` while the group is being created and `Some` once it names
-/// an existing record, which is what lets one dialog serve both routes without
-/// a mode flag that could disagree with the field it is supposed to describe.
-///
-/// One membership rule, as the editor holds it.
-///
-/// `scope` is authored text so a half-typed instance path is a refusal the
-/// dialog can state rather than a parse that has to succeed on every keystroke.
-/// A rule stating neither a scope nor a kind is not a rule — it claims every
-/// output — and is dropped on the way out rather than committed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CaptureGroupRuleDraft {
-    pub scope: String,
-    /// Index into the saved-output kind list, or absent for a rule that does
-    /// not narrow by kind.
-    pub kind: Option<usize>,
-}
-
-/// The policy axes are `Option<usize>` rather than `usize`: absent is the group
-/// leaving that decision to each member's own contract, and it is a different
-/// state from any choice, so it cannot be encoded as an index into the choice
-/// list.
-///
-/// Every field is an index or plain text, so the draft names no capture-group
-/// type at all — which is what keeps this module at its declared rank. The
-/// surface that opens the dialog converts in both directions.
-#[derive(Debug, Clone, Default)]
-pub struct CaptureGroupDraft {
-    pub group: Option<crate::product::CaptureGroupId>,
-    pub name: String,
-    /// Every rule the group states, in authored order.
-    ///
-    /// A `Vec` rather than one rule because the model holds a disjunction and
-    /// resolution reads all of it: a group's rules are evaluated in the order
-    /// they are written, and an editor holding only the first would commit a
-    /// group whose membership it had never shown. Rules are *not* the group's
-    /// explicitly named members, which are a decision made elsewhere and are
-    /// carried through untouched.
-    pub rules: Vec<CaptureGroupRuleDraft>,
-    /// The Save tick imposed on members, as an index into the dialog's
-    /// choices; `None` leaves each member's own.
-    pub save: Option<usize>,
-    pub validation_error: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct ClonePlanDraft {
     pub source_plan_id: crate::product::SimulationPlanId,
@@ -370,37 +321,6 @@ pub struct DesignVariableDraft {
     pub allowed_range: String,
     /// Whether the optimizer may tune it.
     pub tunable: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct SavedOutputDraft {
-    /// Names a signal in the user's own design, so a new draft opens empty
-    /// rather than pre-filled with a node nothing here has seen. Which is what
-    /// `String::default` already is, so the whole impl is derived.
-    pub name: String,
-    /// The same, for the expression the output evaluates.
-    pub expression: String,
-    /// Every compatible analysis, or the chosen set.
-    pub compatible_analyses: crate::state::SavedOutputCompatibility,
-    /// Plotted, or kept for the data browser.
-    pub plot: bool,
-    /// Stored at every point, or evaluated on demand.
-    pub save: bool,
-    pub validation_error: Option<String>,
-}
-
-/// A new output plots and is stored at every point, as the record does.
-impl Default for SavedOutputDraft {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            expression: String::new(),
-            compatible_analyses: crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-            plot: true,
-            save: true,
-            validation_error: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

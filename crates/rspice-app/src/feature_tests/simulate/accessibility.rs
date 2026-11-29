@@ -473,8 +473,7 @@ fn the_analysis_catalogue_is_hosted_by_the_frame_on_every_route() {
 /// against the enum rather than trusting the sentence.
 pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     use rspice_app_simulate::workbench::state::workflow_drafts::{
-        CaptureGroupDraft, ClonePlanDraft, SavedOutputDraft, SimulationPlanManagerDraft,
-        SimulationWorkflowDialog,
+        ClonePlanDraft, SimulationPlanManagerDraft, SimulationWorkflowDialog,
     };
     use rspice_app_state::simulation::plan::{
         AnalysisKind, AnalysisNumericOverride, NumericOverrideOption, SolverOwnership,
@@ -524,13 +523,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     ));
     overlays.push(("plan manager".to_owned(), app));
 
-    // A new saved output.
-    let mut app = studio_route(SimulationPage::Outputs, None);
-    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::SavedOutput(
-        SavedOutputDraft::default(),
-    ));
-    overlays.push(("saved output".to_owned(), app));
-
     // Cloning the plan, from the header that offers it.
     let mut app = studio_route(SimulationPage::Analyses, None);
     let plan_id = app
@@ -545,13 +537,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         ClonePlanDraft::for_source(plan_id, &plan_name),
     ));
     overlays.push(("clone plan".to_owned(), app));
-
-    // A new capture group, on the page that holds them.
-    let mut app = studio_route(SimulationPage::Save, None);
-    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::CaptureGroup(
-        CaptureGroupDraft::default(),
-    ));
-    overlays.push(("capture group".to_owned(), app));
 
     // The guided variable import, opened through its own entry point on a
     // sheet carrying a resolvable row and an unreadable one — both panes of
@@ -600,22 +585,14 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                 .map(|workflow| match workflow {
                     SimulationWorkflowDialog::PlanManager(_) => "PlanManager",
                     SimulationWorkflowDialog::ClonePlan(_) => "ClonePlan",
-                    SimulationWorkflowDialog::SavedOutput(_) => "SavedOutput",
-                    SimulationWorkflowDialog::CaptureGroup(_) => "CaptureGroup",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
                 })
         })
         .collect();
-    let missing: Vec<&str> = [
-        "PlanManager",
-        "ClonePlan",
-        "SavedOutput",
-        "CaptureGroup",
-        "DesignVariableImport",
-    ]
-    .into_iter()
-    .filter(|variant| !opened.contains(variant))
-    .collect();
+    let missing: Vec<&str> = ["PlanManager", "ClonePlan", "DesignVariableImport"]
+        .into_iter()
+        .filter(|variant| !opened.contains(variant))
+        .collect();
     assert!(
         missing.is_empty(),
         "these workflow dialogs are outside every overlay sweep: {missing:?}"
@@ -692,7 +669,7 @@ fn every_studio_text_field_and_switch_announces_a_name() {
          reaching the surfaces it claims to check"
     );
     assert!(
-        swept >= studio_routes().len() + 6 + analysis_catalogue_fixtures().len(),
+        swept >= studio_routes().len() + 4 + analysis_catalogue_fixtures().len(),
         "the sweep ran {swept} surfaces; every route and every overlay is one"
     );
 }

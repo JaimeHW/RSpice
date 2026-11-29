@@ -795,7 +795,7 @@ mod tests {
         let stored = "\"simulation_page\":\"Outputs\"";
         assert!(session.contains(stored), "the session names its page");
 
-        let restored = relaunch(session.replace(stored, "\"simulation_page\":\"Specifications\""));
+        let restored = relaunch(session.replace(stored, "\"simulation_page\":\"Save\""));
         assert_eq!(
             restored.simulate.simulation_page,
             SimulationPage::NAVIGATION[0]
