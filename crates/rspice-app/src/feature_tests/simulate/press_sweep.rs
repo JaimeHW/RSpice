@@ -750,7 +750,7 @@ const HELD_SELECTION_CEILING: usize = 5;
 /// is its evidence. Exact, like the others: if the harness ever grows a way to
 /// see either, its entry has to go.
 const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
-    "Analyses/Transient: Button \"Import transient checkpoint…\"",
+    "Analyses/Transient: Button \"Import…\"",
     "Variables: Button \"Import…\"",
 ];
 
@@ -1386,7 +1386,7 @@ fn transient_checkpoint_import_answers_without_a_dialog() {
     use rspice_core::engine::{TransientCheckpointEncoding, TransientStartupMode};
 
     const SURFACE: &str = "Analyses/Transient";
-    const IMPORT: &str = "Import transient checkpoint\u{2026}";
+    const IMPORT: &str = "Import\u{2026}";
     let index = (0..surface_count())
         .find(|&index| sweep_surface(index).0 == SURFACE)
         .expect("the sweep covers the transient form");

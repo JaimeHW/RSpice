@@ -967,6 +967,12 @@ fn analysis_form_body(
                     selected,
                 )
                 .map(checkpoint_exchange::Action::Transient);
+                analysis_form::transient_noise(
+                    ui,
+                    setup,
+                    model.preferences.quantity_presentation_policy(),
+                    wb.number_locale,
+                );
             }
             *option_fields = analysis_form::options::fields(
                 ui,

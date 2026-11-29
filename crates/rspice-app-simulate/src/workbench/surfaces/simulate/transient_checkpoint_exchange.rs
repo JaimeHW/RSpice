@@ -134,7 +134,7 @@ pub fn poll(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
                         Ok(inserted) => {
                             invalidate_preflight(cx);
                             cx.wb.prompt(if inserted {
-                                format!("Imported {name}; select it under Resume transient.")
+                                format!("Imported {name}; choose it under Resume from.")
                             } else {
                                 format!("{name} is already imported.")
                             });

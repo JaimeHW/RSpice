@@ -18,6 +18,7 @@ mod harmonic_balance;
 mod monte_carlo;
 pub(super) use monte_carlo::checkpoint_sources;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;
+pub(super) use transient::noise_block as transient_noise;
 mod name_domain;
 mod noise;
 mod operating_point;
