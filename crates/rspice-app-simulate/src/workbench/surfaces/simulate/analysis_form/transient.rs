@@ -163,11 +163,7 @@ fn accuracy_hover(setup: &TranSetup, facts: &AccuracyFacts, stated: &[&str]) -> 
         let ceiling = stop.map_or_else(
             || format!("a {}th of the stop time", preset.stop_divisions()),
             |stop| {
-                rspice_results::number_format::fmt_si_significant(
-                    preset.step_ceiling(stop),
-                    "s",
-                    4,
-                )
+                rspice_results::number_format::fmt_si_significant(preset.step_ceiling(stop), "s", 4)
             },
         );
         lines.push(format!(
