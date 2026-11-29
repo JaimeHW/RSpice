@@ -223,7 +223,7 @@ fn newest_run(model: &Model) -> Option<(usize, bool)> {
 
 /// The analysis of the plan a run's task was made from: a task expanded per
 /// point, or derived for a role, carries its own id.
-fn authored(task: &crate::state::PreparedRunTaskReceipt) -> AnalysisInstanceId {
+fn authored(task: &rspice_results::run_receipt::PreparedRunTaskReceipt) -> AnalysisInstanceId {
     task.derived_from()
         .map_or(task.instance_id(), |derived| derived.authored())
 }
