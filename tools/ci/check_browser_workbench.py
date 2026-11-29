@@ -773,7 +773,9 @@ BROWSER_FILE_OPERATION = "Browser file operation"
 def results_storage(rendered):
     """The Save page's Results storage statement: what the page holds in memory, and whether the
     project's results store in the browser's own storage keeps it."""
-    statements = {text for control in rendered for text in (control["label"], control["value"])
+    # A wrapped label also lists each of its lines as a text run; the label holds the whole statement.
+    statements = {text for control in rendered if control["role"] != "textRun"
+                  for text in (control["label"], control["value"])
                   if " in this page's memory · " in text}
     if len(statements) > 1:
         raise AssertionError(f"The Save page states its results storage twice: {sorted(statements)}")
