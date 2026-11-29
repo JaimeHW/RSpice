@@ -4,12 +4,13 @@ use super::super::page_solver;
 use super::{OptionsDialogState, SimulationOptions};
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
-/// An accuracy level sets the relative, voltage and current tolerances and
-/// nothing else: the plan's temperature, TNOM, seed and iteration limits are
-/// the engineer's own and reach the deck unchanged, and the level shows as
-/// chosen while the plan holds its three tolerances.
+/// A preset is one of the engine's four and decides the tolerances,
+/// iteration limits and convergence aids: Accurate's tight tolerances reach
+/// the deck, while the plan's temperature, TNOM and seed are the engineer's
+/// own and reach it unchanged. The plan then is Accurate; a field edited
+/// away from it is no preset at all.
 #[test]
-fn an_accuracy_level_sets_its_three_tolerances_and_leaves_the_temperature_alone() {
+fn a_preset_sets_what_it_decides_and_leaves_the_temperature_alone() {
     let mut harness = SimulateTestHost::harness();
     crate::workbench::simulate::chrome::commit_reference_pvt(
         &mut harness.cx(),
@@ -22,18 +23,24 @@ fn an_accuracy_level_sets_its_three_tolerances_and_leaves_the_temperature_alone(
     page_solver::commit_field(&mut harness.cx(), page_solver::Field::Seed, "42")
         .expect("the seed takes 42");
 
-    assert!(page_solver::apply_accuracy(&mut harness.cx(), 0));
+    let offered: Vec<&str> = SimulationOptions::PRESETS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(offered, ["Fast", "Balanced", "Accurate", "Robust"]);
+    assert!(page_solver::apply_preset(&mut harness.cx(), 2));
 
     let options = &harness.model.sim_setup.options;
+    assert_eq!(options.preset_name(), Some("Accurate"));
+    let accurate = SimulationOptions::accurate();
     assert_eq!(
-        (options.reltol, options.vntol, options.iabstol),
-        (1e-4, 1e-7, 1e-14)
-    );
-    let untouched = SimulationOptions::default();
-    assert_eq!(
-        (options.itl1, options.chgtol, options.damping),
-        (untouched.itl1, untouched.chgtol, untouched.damping),
-        "a level sets three tolerances, not a whole preset"
+        (options.reltol, options.vntol, options.iabstol, options.itl1),
+        (
+            accurate.reltol,
+            accurate.vntol,
+            accurate.iabstol,
+            accurate.itl1
+        )
     );
     let deck = rspice_simulation::analysis_preparation::apply_simulation_options_to_netlist(
         "accuracy\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n",
@@ -47,21 +54,28 @@ fn an_accuracy_level_sets_its_three_tolerances_and_leaves_the_temperature_alone(
         "+ RELTOL=1e-4",
         "+ VNTOL=1e-7",
         "+ IABSTOL=1e-14",
+        "+ ITL1=100",
     ] {
         assert!(lines.contains(&line), "the deck lacks {line}:\n{deck}");
     }
-    assert!(
-        !lines.iter().any(|line| line.starts_with("+ ITL1")),
-        "{deck}"
+
+    page_solver::commit_field(&mut harness.cx(), page_solver::Field::Reltol, "2e-4")
+        .expect("RELTOL takes 2e-4");
+    assert_eq!(harness.model.sim_setup.options.preset_name(), None);
+    assert!(page_solver::apply_preset(&mut harness.cx(), 3));
+    assert_eq!(
+        harness.model.sim_setup.options.preset_name(),
+        Some("Robust"),
+        "Robust is offered too"
     );
 }
 
 /// The plan holds one current tolerance: the number the page shows, the deck
-/// states and the engine's convergence test reads, whichever accuracy level came first.
+/// states and the engine's convergence test reads, whichever preset came first.
 #[test]
 fn the_current_tolerance_is_one_stored_number_the_engine_reads() {
     let mut harness = SimulateTestHost::harness();
-    assert!(page_solver::apply_accuracy(&mut harness.cx(), 2));
+    assert!(page_solver::apply_preset(&mut harness.cx(), 0));
     harness.model.sim_setup.session.options_draft.iabstol = "1e-10".to_owned();
     page_solver::commit_draft(&mut harness.cx());
 

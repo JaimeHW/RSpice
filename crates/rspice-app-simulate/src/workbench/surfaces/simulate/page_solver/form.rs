@@ -459,37 +459,23 @@ fn homotopy_words(on: [bool; 4]) -> String {
     )
 }
 
-/// The accuracy levels and the tolerances each sets, from the tightest.
-pub(crate) const ACCURACY: [&str; 3] = ["Conservative", "Moderate", "Liberal"];
-
-fn accuracy_levels() -> [SimulationOptions; 3] {
-    [
-        SimulationOptions::accurate(),
-        SimulationOptions::default(),
-        SimulationOptions::fast(),
-    ]
+/// The engine's named presets, in the order it offers them.
+fn preset_names() -> Vec<&'static str> {
+    SimulationOptions::PRESETS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect()
 }
 
-/// The level whose three tolerances `options` hold, if any.
-fn accuracy_of(options: &SimulationOptions) -> Option<usize> {
-    accuracy_levels().iter().position(|level| {
-        level.reltol == options.reltol
-            && level.vntol == options.vntol
-            && level.iabstol == options.iabstol
-    })
-}
-
-/// Set the relative, voltage and current tolerances to accuracy level
-/// `level`'s, and nothing else. Returns whether the plan changed.
-pub(crate) fn apply_accuracy(cx: &mut Cx<'_, SimulateFeature>, level: usize) -> bool {
-    let Some(preset) = accuracy_levels().into_iter().nth(level) else {
+/// Apply the engine's preset at `index`: it decides the tolerances, the
+/// iteration limits and the convergence aids, and keeps the temperatures,
+/// seed, step limits and startup rows. Returns whether the plan changed.
+pub(crate) fn apply_preset(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> bool {
+    let Some((_, build)) = SimulationOptions::PRESETS.get(index) else {
         return false;
     };
-    let mut options = cx.model.sim_setup.options.clone();
-    options.reltol = preset.reltol;
-    options.vntol = preset.vntol;
-    options.iabstol = preset.iabstol;
-    commit_options(cx, &options, "Accuracy")
+    let options = cx.model.sim_setup.options.with_preset(*build);
+    commit_options(cx, &options, "Preset")
 }
 
 /// Make `options` the plan's, or say why the plan did not take them, naming
@@ -598,7 +584,7 @@ pub(crate) fn commit_open_field(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), 
 /// A row of the form.
 #[derive(Clone, Copy)]
 enum Row {
-    Accuracy,
+    Preset,
     Homotopy,
     Typed(Field),
     Chosen(Choice),
@@ -610,7 +596,7 @@ const LEFT: [Section; 2] = [
     (
         "Tolerances",
         &[
-            Row::Accuracy,
+            Row::Preset,
             Row::Typed(Field::Reltol),
             Row::Typed(Field::Vntol),
             Row::Typed(Field::Iabstol),
@@ -672,7 +658,7 @@ pub(super) fn column(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, right: bool)
             section_header(ui, title, None);
             for row in *rows {
                 match *row {
-                    Row::Accuracy => accuracy_row(ui, cx),
+                    Row::Preset => preset_row(ui, cx),
                     Row::Homotopy => homotopy_row(ui, cx),
                     Row::Typed(field) => {
                         ui.push_id(field.option(), |ui| typed_row(ui, cx, field))
@@ -685,19 +671,27 @@ pub(super) fn column(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, right: bool)
     });
 }
 
-fn accuracy_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    let mut chosen = accuracy_of(&cx.model.sim_setup.options).unwrap_or(usize::MAX);
-    let picked = property_row_control(ui, "Accuracy", |ui| {
+fn preset_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let names = preset_names();
+    // A field edited away from every preset leaves no segment filled.
+    let mut chosen = cx
+        .model
+        .sim_setup
+        .options
+        .preset_name()
+        .and_then(|name| names.iter().position(|offered| *offered == name))
+        .unwrap_or(usize::MAX);
+    let picked = property_row_control(ui, "Preset", |ui| {
         segmented(
             ui,
-            "simulation.options.accuracy",
-            &ACCURACY,
+            "simulation.options.preset",
+            &names,
             &mut chosen,
             SegmentedWidth::Equal,
         )
     });
     if picked {
-        apply_accuracy(cx, chosen);
+        apply_preset(cx, chosen);
     }
 }
 

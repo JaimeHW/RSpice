@@ -729,17 +729,17 @@ const DEAD_CONTROLS: &[&str] = &[];
 ///
 /// Four: the analysis stack's selected instance on each of the two Analyses
 /// fixtures that select one the other does not, the plan manager's active plan,
-/// and the Options page's Moderate accuracy. A stack row announces a fresh identity per
+/// and the Options page's Balanced preset. A stack row announces a fresh identity per
 /// fixture, so the operating point's own selected row is a second control of the
 /// same shape rather than the same control seen twice — it arrived with the
 /// analysis-options surface, which moved from the Solver route, where no stack
 /// rail is drawn, to the Analyses route, where one is. The Options entry is also
-/// asserted by name below: reselecting the accuracy the tolerances already
-/// match changes nothing.
+/// asserted by name below: reselecting the preset the plan already holds
+/// changes nothing.
 ///
 /// Five since the operating point's temperature became three side-by-side
 /// choices: its selected "Follow run set" holds its selection like the
-/// Options page's accuracy does.
+/// Options page's preset does.
 const HELD_SELECTION_CEILING: usize = 5;
 
 /// Presses whose whole product leaves this process.
@@ -1061,8 +1061,8 @@ fn press_every_control_on(index: usize, surface: &str) {
     if surface == "Solver" {
         assert_eq!(
             held,
-            ["Solver: RadioButton \"Moderate\""],
-            "only the already-selected accuracy may hold its selection without mutation"
+            ["Solver: RadioButton \"Balanced\""],
+            "only the already-selected preset may hold its selection without mutation"
         );
     }
     assert!(

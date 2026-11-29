@@ -210,10 +210,11 @@ fn the_options_page_carries_every_option_the_engine_reads() {
     let rendered = render(SimulationPage::Solver, 1200.0);
     for words in [
         "Tolerances",
-        "Accuracy",
-        "Conservative",
-        "Moderate",
-        "Liberal",
+        "Preset",
+        "Fast",
+        "Balanced",
+        "Accurate",
+        "Robust",
         "Relative tolerance",
         "Voltage tolerance",
         "Current tolerance",

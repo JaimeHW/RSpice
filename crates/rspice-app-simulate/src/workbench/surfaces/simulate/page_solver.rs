@@ -30,7 +30,7 @@ mod startup;
 
 pub(crate) use form::commit_open_field;
 #[cfg(test)]
-pub(crate) use form::{Field, apply_accuracy, commit_field, reset_field};
+pub(crate) use form::{Field, apply_preset, commit_field, reset_field};
 
 /// What the page keeps between frames. Runtime-only: a half-typed or refused
 /// value is never plan data.
