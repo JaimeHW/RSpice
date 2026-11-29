@@ -104,12 +104,9 @@ impl PointTable {
     }
 }
 
-/// The named corner a point belongs to.
-///
-/// None until the run set names its corners: a point of a named corner then
-/// carries the corner, and this reads its name.
-fn corner_name(_point: &RunSetPoint<'_>) -> Option<String> {
-    None
+/// The name of the corner that made a point; None for a swept combination.
+fn corner_name(point: &RunSetPoint<'_>) -> Option<String> {
+    point.corner.map(|corner| corner.name.clone())
 }
 
 /// A value as its axis's column shows it: the text it was written as, with
@@ -299,14 +296,44 @@ mod tests {
         assert_eq!(table.matching("").len(), 200);
     }
 
-    /// A corner's name picks that corner's points.
+    /// A named corner's point shows the corner's name, the swept points
+    /// show none, and the name typed in the filter picks the corner's point.
     #[test]
-    fn a_corner_name_typed_in_the_filter_picks_its_points() {
-        let mut table = PointTable::of(&two_hundred_points());
-        table.rows[28].corner = Some("slow_hot".to_owned());
-        table.rows[29].corner = Some("fast_cold".to_owned());
+    fn a_named_corners_points_show_its_name_and_the_filter_picks_them_by_it() {
+        let mut state = two_hundred_points();
+        apply(
+            &mut state,
+            RunSetAction::AddCorner {
+                name: "slow_hot".to_owned(),
+            },
+        );
+        let corner = state
+            .corners
+            .last()
+            .expect("the corner was added")
+            .id
+            .clone();
+        for (kind, text) in [
+            (RunSetDimensionKind::Temperature, "125"),
+            (RunSetDimensionKind::Supply, "0.9"),
+        ] {
+            let dimension_id = axis(&state, kind);
+            apply(
+                &mut state,
+                RunSetAction::SetCornerValue {
+                    id: corner.clone(),
+                    dimension_id,
+                    text: text.to_owned(),
+                },
+            );
+        }
 
-        assert_eq!(table.matching("SLOW"), [28]);
-        assert_eq!(table.matching("fast_cold"), [29]);
+        let table = PointTable::of(&state);
+        assert_eq!(table.rows[0].corner.as_deref(), Some("slow_hot"));
+        assert!(
+            table.rows[1..].iter().all(|row| row.corner.is_none()),
+            "a swept point names no corner"
+        );
+        assert_eq!(table.matching("SLOW"), [0]);
     }
 }
