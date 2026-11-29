@@ -372,11 +372,56 @@ impl XyStrip {
     ) -> bool {
         self.analysis == analysis && self.unit == unit && &self.abscissa == abscissa
     }
+
+    /// The strip's identity, which names it whatever else of the list moves.
+    pub fn key(&self) -> XyStripKey {
+        XyStripKey {
+            analysis: self.analysis,
+            unit: self.unit.clone(),
+            abscissa: self.abscissa.clone(),
+        }
+    }
 }
 
 /// The strips drawn against a signal or an expression, in the order the
 /// reader made them.
 pub type XyStrips = Vec<XyStrip>;
+
+/// A strip drawn against a signal or an expression, by what it draws: its
+/// analysis, its unit pane and its abscissa.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct XyStripKey {
+    pub analysis: AnalysisPresentationKey,
+    pub unit: String,
+    pub abscissa: rspice_results::visualization_document::Abscissa,
+}
+
+/// What a strip drawn against a signal last drew, which the sheet's bar
+/// reads to act on it: the window it showed and whether its abscissa could
+/// be read over decades.
+#[derive(Debug, Clone, PartialEq)]
+pub struct XyDrawn {
+    /// The abscissa and ordinate ranges drawn.
+    pub x: (f64, f64),
+    pub y: (f64, f64),
+    /// Whether the ordinate was drawn over decades.
+    pub log_y: bool,
+    /// Why the abscissa cannot be read over decades, when it cannot.
+    pub log_x_refusal: Option<String>,
+}
+
+/// Which strip drawn against a signal the reader works in and which stands
+/// maximized, and what each last drew. Transient.
+#[derive(Debug, Clone, Default)]
+pub struct XyStripFocus {
+    /// The strip the bar's tools act on, while `active_wave_pane` names the
+    /// pane it plots: a press in it makes it so, and a press in a strip drawn
+    /// against the sweep hands the tools back.
+    pub active: Option<XyStripKey>,
+    /// The strip that stands alone on the sheet, its analysis maximized.
+    pub maximized: Option<XyStripKey>,
+    pub drawn: HashMap<XyStripKey, XyDrawn>,
+}
 
 /// A strip a document pane keeps drawn against a signal or an expression.
 #[derive(Debug, Clone, PartialEq)]
@@ -1207,6 +1252,9 @@ pub struct ResultViewerState {
     /// The strips that draw a unit pane against a signal or an expression,
     /// each after its analysis' strip. Boxed, as the X scales are.
     pub xy_strips: Box<XyStrips>,
+    /// Which of them the reader works in and which stands maximized.
+    /// Boxed, as the strips are.
+    pub xy_focus: Box<XyStripFocus>,
     /// The style and name the view being drawn gives each signal's trace
     /// beyond its colour.
     pub waveform_looks: HashMap<SourceWaveformPresentationKey, WaveformLook>,
@@ -1527,6 +1575,36 @@ impl ResultViewerState {
         if self.x_scales.get(&analysis) != Some(&scale) {
             self.x_scales.insert(analysis, scale);
         }
+    }
+
+    /// The strip drawn against a signal the bar's tools act on, by its place
+    /// in `xy_strips`: the one the reader works in, while the active pane is
+    /// of its analysis.
+    pub fn active_xy_strip(&self) -> Option<usize> {
+        let key = self.xy_focus.active.as_ref()?;
+        if self.active_wave_pane.as_ref()?.analysis != key.analysis {
+            return None;
+        }
+        self.xy_strips.iter().position(|strip| strip.key() == *key)
+    }
+
+    /// Make the strip at `index` the one the reader works in: the bar's tools
+    /// act on it, and the active pane is `pane`, the one it plots.
+    pub fn activate_xy_strip(&mut self, index: usize, pane: WavePanePresentationKey) {
+        if let Some(strip) = self.xy_strips.get(index) {
+            self.xy_focus.active = Some(strip.key());
+            self.active_wave_pane = Some(pane);
+        }
+    }
+
+    /// The strip drawn against a signal that stands alone on the sheet, by
+    /// its place in `xy_strips`: maximized, as its analysis is.
+    pub fn maximized_xy_strip(&self) -> Option<usize> {
+        let key = self.xy_focus.maximized.as_ref()?;
+        if self.maximized_strip != Some(key.analysis) {
+            return None;
+        }
+        self.xy_strips.iter().position(|strip| strip.key() == *key)
     }
 
     /// Show the strips a document pane keeps drawn against a signal or an

@@ -219,7 +219,7 @@ impl SimulationOptions {
 
     /// How the Solver page labels [`Self::connect_rules`], so a finding that
     /// names the setting names the field the reader will find.
-    pub const CONNECT_RULES_LABEL: &'static str = "Connect rules \u{b7} CONNECTRULES";
+    pub const CONNECT_RULES_LABEL: &'static str = "Rule set";
 
     /// These options with a named preset applied.
     ///

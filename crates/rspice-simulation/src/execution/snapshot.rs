@@ -1751,7 +1751,8 @@ impl PreparedRunSnapshot {
                 None,
             ),
         };
-        saved_outputs::bind_decks(&mut parts.tasks, &parsed_netlist, limits, abort, progress)?;
+        saved_outputs::bind_decks(&mut parts.tasks, &parsed_netlist, limits, abort, progress)
+            .map_err(|error| error.about(crate::preparation::PreparationSubject::Outputs))?;
         let model_bin_config = rspice_core::SimulationConfig {
             resource_limits: limits,
             temperature: rspice_core::constants::celsius_to_kelvin(
@@ -2279,15 +2280,19 @@ fn derive_pvt_points(
         if let Some(error) = validation.errors.first() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                format!("Run Set is not executable: {}", error.message),
-            ));
+                format!("Corners and sweeps will not run: {}", error.message),
+            )
+            .about(crate::preparation::PreparationSubject::RunSet {
+                dimension_id: error.dimension_id.clone(),
+            }));
         }
         let points =
             rspice_simulation_contract::run_set::resolve(&run_set.state).ok_or_else(|| {
                 PreparationError::new(
                     PreparationStage::AnalysisPlan,
-                    "Run Set could not be expanded into exact execution points",
+                    "The corners and sweeps do not make a set of points to run",
                 )
+                .about(crate::preparation::PreparationSubject::RunSet { dimension_id: None })
             })?;
         // On the reader's own machine the run set is as large as the machine
         // holds; where the host cannot say what it has, the engine's fixed

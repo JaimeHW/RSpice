@@ -1,7 +1,7 @@
 //! Run on the Netlist workspace, in whole applications: what Run runs as
 //! tabs come to the front, the check that is Run's first step, where that
 //! check found the deck's includes, how the toolbar names what runs, and
-//! what Check and netlist checks there.
+//! what Check checks there.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::code::commands::SourceCommand;
@@ -650,11 +650,7 @@ fn run_and_check_leave_problems_current_after_an_edit() {
 
     edit_deck(&mut replay.app, &deck.replacen('\n', "\n* edited\n", 1));
     replay.app.execute_command_key(ids::CHECK_AND_NETLIST);
-    assert_eq!(
-        dropped_at(&replay.app),
-        ["line 7"],
-        "Check and netlist's check"
-    );
+    assert_eq!(dropped_at(&replay.app), ["line 7"], "Check's check");
 
     edit_deck(
         &mut replay.app,

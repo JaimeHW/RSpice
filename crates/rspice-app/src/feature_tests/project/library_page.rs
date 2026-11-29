@@ -885,7 +885,7 @@ fn the_palettes_library_manager_opens_the_library_page() {
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Project);
     assert_eq!(replay.app.state.project.project_page, ProjectPage::Library);
 
-    replay.choose_command("Models");
+    replay.choose_command_under("Models", "Tools");
     replay.frames(Vec::new());
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Models);
 }

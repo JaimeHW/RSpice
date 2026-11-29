@@ -1,9 +1,7 @@
-//! The Simulate and Verify workspaces' navigator and inspector, over what
-//! the feature lends the docks that draw them.
+//! The Simulate and Verify workspaces' navigators and Verify's inspector,
+//! over what the feature lends the docks that draw them.
 
-use crate::workbench::docks::inspector::simulation::{
-    SimulateInspector, simulate as simulate_inspector,
-};
+use crate::workbench::app_state::Model;
 use crate::workbench::docks::inspector::verify::verify as verify_inspector;
 use crate::workbench::docks::navigator::simulate::{
     SimulateNavigator, simulate as simulate_navigator,
@@ -15,12 +13,11 @@ use crate::workbench::state::Workspace;
 use crate::workbench::surfaces::verify::set_reference_run;
 
 use super::SimulateFeature;
-use super::commands::SimulateCommand;
 
 /// The navigator of the workspace in front: the Verify flows, or the
-/// Simulate setup routes. What the reader asked of it is carried out once it
-/// has drawn: a route opens in place, and Add analysis is raised as the
-/// command, which the shell answers before the next point draws.
+/// Simulate tests and pages. What the reader asked of it is carried out once
+/// it has drawn: a page opens in place, and another test opens in place of
+/// the one that is.
 pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui) {
     if cx.wb.workspace == Workspace::Verify {
         refresh_verification(cx);
@@ -48,12 +45,14 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
         }
         return;
     }
+    let discrete_side = discrete_side(ui, cx.model);
     let asked = simulate_navigator(
         ui,
         &SimulateNavigator {
             model: cx.model,
             page: cx.state.simulation_page,
-            filter: cx.wb.navigator_filter(),
+            report: cx.runs.preflight.report.as_ref(),
+            discrete_side,
         },
     );
     if let Some(page) = asked.open {
@@ -64,29 +63,71 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
         }
         cx.wb.close_drawer();
     }
-    if asked.add_analysis {
-        cx.execute(SimulateCommand::AddAnalysis.key());
+    if let Some(test) = asked.test {
+        // The same: the open field commits before the test it belongs to
+        // goes. A test that opens says nothing; one that cannot says why.
+        if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_ok()
+            && let Err(error) =
+                crate::workbench::surfaces::simulate::plan_manager::lifecycle::commit_activate_plan(
+                    cx, test,
+                )
+        {
+            super::record_plan_refusal(cx, error);
+        }
+        cx.wb.close_drawer();
     }
 }
 
-/// The inspector of the workspace in front: the Verify flow's details, or
-/// the selected analysis and its last run. Opening that run's results is
-/// raised as the command once the inspector has drawn.
+/// Whether the design has a discrete side for connect rules to convert at:
+/// a Verilog or Verilog-AMS view among the project's sources, or a
+/// connectrules block a source or a bound library declares. Read once per
+/// source revision, library revision and binding, not once a frame.
+fn discrete_side(ui: &egui::Ui, model: &Model) -> bool {
+    let sources = &model.workspace.content.project_sources;
+    let bindings = &model.sim_setup.model_bindings;
+    let id = sources.iter_bundles().fold(
+        egui::Id::new(("simulate.discrete-side", model.library_manager.revision())),
+        |id, bundle| id.with((bundle.id(), bundle.revision().get())),
+    );
+    let id = bindings.iter().fold(id, |id, binding| {
+        id.with((&binding.library_name, binding.source_digest))
+    });
+    if let Some(known) = ui.data(|data| data.get_temp::<bool>(id)) {
+        return known;
+    }
+    let discrete_view = sources.iter_bundles().any(|bundle| {
+        let crate::state::ProjectSourceOwner::CellView { reference } = bundle.owner() else {
+            return false;
+        };
+        model
+            .library_manager
+            .get_library(&reference.library)
+            .and_then(|library| library.get_cell(&reference.cell))
+            .and_then(|cell| cell.get_view(&reference.view))
+            .is_some_and(|view| {
+                matches!(
+                    view.view_type,
+                    crate::state::ViewType::Verilog | crate::state::ViewType::VerilogAms
+                )
+            })
+    });
+    let known = discrete_view
+        || !crate::simulation::plan::connect_rules::declared_blocks(
+            sources,
+            &model.model_library_manager,
+            bindings,
+        )
+        .is_empty();
+    ui.data_mut(|data| data.insert_temp(id, known));
+    known
+}
+
+/// Verify's inspector: the flow's details. Simulate keeps none; each of its
+/// pages edits its selected row itself.
 pub(super) fn show_inspector(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui) {
     if cx.wb.workspace == Workspace::Verify {
         refresh_verification(cx);
         verify_inspector(ui, cx);
-        return;
-    }
-    let open_results = simulate_inspector(
-        ui,
-        &mut SimulateInspector {
-            model: cx.model,
-            active_analysis_instance: &mut cx.state.active_analysis_instance,
-        },
-    );
-    if open_results {
-        cx.execute(ids::RESULTS_WORKSPACE);
     }
 }
 

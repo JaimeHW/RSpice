@@ -61,6 +61,19 @@ struct PreparationAsides {
     /// What the machine lacks, when the failure refuses a run that needs
     /// more memory than the machine has installed.
     shortfall: Option<crate::execution::run_memory::MemoryShortfall>,
+    /// The part of the test the failure is about, when the stage alone does
+    /// not say: the corners and sweeps, or the outputs.
+    subject: Option<PreparationSubject>,
+}
+
+/// The part of a test a failure is about, where the reader changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparationSubject {
+    /// The corners and sweeps, on the dimension the failure names when it
+    /// names one.
+    RunSet { dimension_id: Option<String> },
+    /// The outputs.
+    Outputs,
 }
 
 /// What a failure that refuses a deck, rather than finding it wrong, says
@@ -114,6 +127,20 @@ impl PreparationError {
         };
         let message = format!("{at}, line {}: {}", place.line, self.finding());
         self.said_as(message).on_directive_note(place)
+    }
+
+    /// The same failure, about `subject`.
+    pub fn about(mut self, subject: PreparationSubject) -> Self {
+        self.asides.get_or_insert_with(Box::default).subject = Some(subject);
+        self
+    }
+
+    /// The part of the test the failure is about, when the stage alone does
+    /// not say.
+    pub fn subject(&self) -> Option<&PreparationSubject> {
+        self.asides
+            .as_ref()
+            .and_then(|asides| asides.subject.as_ref())
     }
 
     /// The SPICE directive note line the failure is on, if a note wrote the

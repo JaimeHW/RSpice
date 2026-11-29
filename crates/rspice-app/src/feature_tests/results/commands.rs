@@ -220,7 +220,7 @@ fn show_plot_is_truthfully_gated_by_context_and_materialized_evidence() {
     app.state.workbench.activate(Workspace::Results);
     assert_eq!(
         app.command_availability(command),
-        CommandAvailability::Disabled("open Design, Netlist, or Simulation setup")
+        CommandAvailability::Disabled("open Design, Netlist, or Simulate")
     );
 }
 

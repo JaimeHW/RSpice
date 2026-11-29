@@ -688,9 +688,9 @@ fn the_editor_clones_reorders_and_removes_the_instance_it_is_open_on() {
 
 /// Adding an analysis from a route that is not the one it lands on.
 ///
-/// The navigator's creating action is drawn on all nine setup routes, and the
-/// catalogue it arms was drawn by the Analyses rail — so on the other eight the
-/// press set `palette_open` with nothing to render it. That flag is a term of
+/// Add analysis… is offered on every route, by the menu, the palette and the
+/// run chip, and the catalogue it arms was drawn by the Analyses rail — so on
+/// the other routes the command set `palette_open` with nothing to render it. That flag is a term of
 /// `AppState::application_modal_open`, which gates the whole shortcut
 /// dispatcher, so a reader who pressed it from Solver lost every keyboard
 /// shortcut in the application and had no painted modal to press Escape on.
@@ -701,7 +701,6 @@ fn the_editor_clones_reorders_and_removes_the_instance_it_is_open_on() {
 /// it, and no modal claim standing behind them.
 #[test]
 fn adding_an_analysis_from_another_route_opens_the_catalogue_and_lands_on_the_new_instance() {
-    use crate::workbench::commands::vocabulary::command_registry;
     use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 
     let app = RSpiceApp::test_instance();
@@ -720,7 +719,12 @@ fn adding_an_analysis_from_another_route_opens_the_catalogue_and_lands_on_the_ne
         "nothing is open before the press"
     );
 
-    studio.click(|label| label == command_registry().label(SimulateCommand::AddAnalysis.key()));
+    // As the menu raises it, from the Solver route.
+    studio
+        .app
+        .execute_command_key(SimulateCommand::AddAnalysis.key());
+    studio.pass(Vec::new());
+    studio.pass(Vec::new());
     assert!(
         studio.app.state.model.sim_setup.session.palette_open,
         "the press arms the catalogue"

@@ -42,7 +42,7 @@ impl Page {
     }
 }
 
-const CONNECT_RULES: &str = "Connect rules \u{b7} CONNECTRULES";
+const CONNECT_RULES: &str = "Rule set";
 
 /// The deck the run would execute, as Inspect netlist shows it.
 fn deck(app: &RSpiceApp) -> String {

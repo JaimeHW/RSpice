@@ -81,33 +81,19 @@ impl SimulationPage {
         Self::Save,
     ];
 
+    /// The page's one name, wherever the reader meets it: the navigator, the
+    /// page's own bar, the menu, the palette and a link.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Analyses => "Analyses",
-            Self::Excitations => "Excitations",
-            Self::Variables => "Design variables",
-            Self::Outputs => "Outputs & expressions",
-            Self::RunSet => "PVT, sweeps & variation",
-            Self::Models => "Models & sections",
+            Self::Excitations => "Stimuli",
+            Self::Variables => "Variables",
+            Self::Outputs => "Outputs",
+            Self::RunSet => "Corners & sweeps",
+            Self::Models => "Models",
             Self::ConnectRules => "Connect rules",
-            Self::Solver => "Solver & convergence",
-            Self::Save => "Save & streaming policy",
-        }
-    }
-
-    /// Page heading. Longer than the navigation label where the page owns more
-    /// than its label implies.
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Analyses => "Analyses",
-            Self::Excitations => "Excitations & the analyses that read them",
-            Self::Variables => "Design variables",
-            Self::Outputs => "Outputs & expressions",
-            Self::RunSet => "PVT, sweeps & variation",
-            Self::Models => "Models & sections",
-            Self::ConnectRules => "Connect rules & inserted converters",
-            Self::Solver => "Solver & convergence",
-            Self::Save => "Save, streaming & retention policy",
+            Self::Solver => "Options",
+            Self::Save => "Save",
         }
     }
 }

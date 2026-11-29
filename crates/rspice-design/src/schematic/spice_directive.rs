@@ -53,7 +53,7 @@ impl RefusedDirectiveLine {
                 "{keyword} is an analysis, and the plan owns analyses: add it in Simulate ▸ Analyses"
             ),
             DirectiveRefusal::Sweep => format!(
-                "{keyword} is a sweep, and the plan owns sweeps: set it in Simulate ▸ PVT, sweeps & variation"
+                "{keyword} is a sweep, and the plan owns sweeps: set it in Simulate ▸ Corners & sweeps"
             ),
             DirectiveRefusal::End => "the netlist would end at this .end: delete it".to_owned(),
         }
@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(refused[0].card, ".TRAN 1n 1u");
         assert_eq!(
             refused[1].to_string(),
-            "Line 5: .step is a sweep, and the plan owns sweeps: set it in Simulate ▸ PVT, sweeps & variation"
+            "Line 5: .step is a sweep, and the plan owns sweeps: set it in Simulate ▸ Corners & sweeps"
         );
     }
 

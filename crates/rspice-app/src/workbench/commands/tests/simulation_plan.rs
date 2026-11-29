@@ -122,9 +122,7 @@ fn managing_simulation_plans_is_disabled_without_a_stable_analysis_plan() {
     assert!(!app.command_key_enabled(manage));
     assert_eq!(
         app.command_availability(manage),
-        CommandAvailability::Disabled(
-            "the active simulation plan has no stable analysis identity to manage"
-        )
+        CommandAvailability::Disabled("no test is open")
     );
 
     app.execute_command_key(manage);
@@ -140,7 +138,7 @@ fn managing_simulation_plans_is_a_global_route_not_a_simulation_workspace_one() 
     let spec = SimulateCommand::ManagePlans.declared_spec();
     assert_eq!(spec.context, ShortcutContext::Global);
     assert_eq!(spec.key.as_str(), "manage-simulation-plans");
-    assert_eq!(spec.label, "Manage simulation plans\u{2026}");
+    assert_eq!(spec.label, "Tests\u{2026}");
     assert_eq!(spec.group, "Simulate");
     let registry = command_registry();
     assert!(registry.order().contains(&spec.key));

@@ -416,9 +416,7 @@ impl Host for RSpiceApp {
                     no_project_tools, project_tools,
                 };
                 use rspice_app_results::workbench::chrome::toolbar::results::offered_tool_groups;
-                use rspice_app_simulate::workbench::chrome::toolbar::simulate::{
-                    simulation_tools, verification_tools,
-                };
+                use rspice_app_simulate::workbench::chrome::toolbar::simulate::verification_tools;
                 use rspice_app_workbench::workbench::chrome::toolbar::feature_tools;
                 use rspice_app_workbench::workbench::chrome::toolbar::{
                     context_separator, toolbar_icon_command,
@@ -488,7 +486,9 @@ impl Host for RSpiceApp {
                                 layout,
                             );
                         }
-                        Workspace::Simulate => simulation_tools(ui, app, layout),
+                        // Simulate's commands are its pages' own and the
+                        // run controls': the bar holds nothing of its own.
+                        Workspace::Simulate => {}
                         Workspace::Stimulus => {
                             features::show_toolbar::<DesignFeature>(
                                 app,
@@ -548,7 +548,9 @@ impl Host for RSpiceApp {
         let title: std::borrow::Cow<'static, str> = match workspace {
             Workspace::Project => "Project".into(),
             Workspace::Design => "Design navigator".into(),
-            Workspace::Simulate => "Simulation setup".into(),
+            // The rail's first list heads it: the tests, over the open
+            // one's pages.
+            Workspace::Simulate => "Tests".into(),
             Workspace::Stimulus => "Library browser".into(),
             Workspace::Results => "Data browser".into(),
             // The views, then the plan's runs under their own header.
@@ -559,7 +561,7 @@ impl Host for RSpiceApp {
         let placeholder: std::borrow::Cow<'static, str> = match workspace {
             Workspace::Project => "".into(),
             Workspace::Design => "Find instance, net or port…".into(),
-            Workspace::Simulate => "Filter setup…".into(),
+            Workspace::Simulate => "".into(),
             Workspace::Stimulus => "Search definitions…".into(),
             Workspace::Results => "Find signal, expression or run…".into(),
             // The filter narrows the open view's rows, so it names them.
@@ -580,12 +582,12 @@ impl Host for RSpiceApp {
             // it, because the query and the kind/sort facets filter the tab
             // that is showing — a search above the tabs would read as
             // filtering all three at once.
-            // A deck project's Simulate page lists no setup to filter.
-            container_draws_search: match workspace {
-                Workspace::Design | Workspace::Results => false,
-                Workspace::Simulate => !app.state.is_netlist_first_without_schematic(),
-                _ => true,
-            },
+            // Simulate's rail is its tests and a page list short enough to
+            // read whole, so it keeps no filter.
+            container_draws_search: !matches!(
+                workspace,
+                Workspace::Design | Workspace::Results | Workspace::Simulate
+            ),
             pins_scroll_bar: match workspace {
                 Workspace::Verify => Some(
                     rspice_app_simulate::workbench::docks::navigator::verify::verification_navigator_requires_scroll,
@@ -712,7 +714,14 @@ impl Host for RSpiceApp {
                     .to_owned()
             }
             Workspace::Design => design_title_cell(&app.state.model),
-            Workspace::Simulate => "Simulation plan".to_owned(),
+            // The test in front, as the run chip and the page bar name it.
+            Workspace::Simulate => app
+                .state
+                .model
+                .sim_setup
+                .active_plan_name()
+                .as_str()
+                .to_owned(),
             Workspace::Stimulus => "Stimulus Library".to_owned(),
             Workspace::Results => "Results".to_owned(),
             Workspace::Verify => workspace.label().to_owned(),
@@ -1209,15 +1218,15 @@ impl DocumentHost for AppState {
         use rspice_app_models::workbench::chrome::document_bar::models::models_documents;
         use rspice_app_project::workbench::chrome::document_bar::project::project_documents;
         use rspice_app_results::workbench::chrome::document_bar::results::result_documents;
-        use rspice_app_simulate::workbench::chrome::document_bar::simulate::{
-            simulation_plan_documents, verification_documents,
-        };
+        use rspice_app_simulate::workbench::chrome::document_bar::simulate::verification_documents;
 
         let state = self;
         match workspace {
             Workspace::Project => project_documents(),
             Workspace::Design => design_documents(&state.model),
-            Workspace::Simulate => simulation_plan_documents(),
+            // Simulate's pages are its navigator's rows; a tab naming the
+            // test would be a document nothing opens or closes.
+            Workspace::Simulate => Vec::new(),
             // The library is one project-owned record, and the shell has no
             // document identity for it yet — the instrument that edits a
             // definition is what will open one. Naming a tab here before that
@@ -1513,7 +1522,7 @@ mod tests {
         for (id, command) in [
             (ids::RUN_SIMULATION, SimulateCommand::Run),
             (ids::STOP_SIMULATION, SimulateCommand::Stop),
-            (ids::CHECK_AND_NETLIST, SimulateCommand::Preflight),
+            (ids::CHECK_AND_NETLIST, SimulateCommand::Check),
             (
                 ids::SIMULATION_ANALYSES,
                 SimulateCommand::Page(SimulationPage::Analyses),

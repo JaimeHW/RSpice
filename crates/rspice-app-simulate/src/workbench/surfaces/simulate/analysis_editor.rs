@@ -664,7 +664,7 @@ fn analysis_form_header(
         || selected.contextual_dependency_error.is_some()
         || validation_error.is_some();
     let status = if blocked {
-        Some("preflight blocked")
+        Some("cannot run")
     } else {
         Some(availability_label(selected.kind)).filter(|label| *label != "Production")
     };
@@ -787,9 +787,6 @@ fn lifecycle_toolbar(
                     .clicked()
                 {
                     *action = Some(AnalysisAction::Later(selected.position + 1));
-                }
-                if Button::new("Validate").icon(Icon::Check).show(ui).clicked() {
-                    *action = Some(AnalysisAction::Validate);
                 }
                 if Button::new("Remove").show(ui).clicked() {
                     *action = Some(AnalysisAction::Remove);

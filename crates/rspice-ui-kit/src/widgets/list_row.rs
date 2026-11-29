@@ -1,9 +1,10 @@
 //! A compact list row: one line naming one thing in a list a page or a
 //! navigator reads down, such as a test, a page or a catalogue item.
 //!
-//! The row the reader has open is marked by its name alone, in full ink and
-//! semibold, every other name dim: no fill, outline or chip marks it, and the
-//! only fill a row takes is the pointer's hover. What leads the name, a check
+//! The row the reader has open takes the subtle amber a selected table row
+//! takes, across the list's full width, and its name stands in full ink and
+//! semibold, every other name dim; no outline or chip marks it, and any other
+//! row takes only the pointer's hover. What leads the name, a check
 //! box for whether the thing takes part or a glyph for its kind, stands on
 //! the inset; what the row reports, a count or a short state, stands at the
 //! right end in faint mono, behind a problem's mark when it is one.
@@ -132,7 +133,10 @@ impl<'a> ListRow<'a> {
         });
         let mut checked = None;
         if ui.is_rect_visible(rect) {
-            if response.contains_pointer() {
+            if self.open {
+                ui.painter()
+                    .rect_filled(panel_bleed(ui, rect), 0.0, t.color.accent_dim);
+            } else if response.contains_pointer() {
                 ui.painter()
                     .rect_filled(panel_bleed(ui, rect), 0.0, t.color.bg_hover);
             }

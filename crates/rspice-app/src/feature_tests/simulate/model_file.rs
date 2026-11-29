@@ -1,4 +1,4 @@
-//! Models & sections > Add library > From file…, worked from the window: a
+//! Models > Add library > From file…, worked from the window: a
 //! model file the project has never held is imported and bound to the plan
 //! in one gesture, its row names the file and the section it runs, and the
 //! run reads the card of the section the row picks. A model file that cannot
@@ -111,7 +111,7 @@ fn a_model_file_from_the_page_is_bound_and_runs_the_section_its_row_picks() {
         anode(1e-14)
     );
 
-    e.setup_page("Models & sections");
+    e.setup_page("Models");
     e.model_section("ff");
     let binding = &e.replay.app.state.model.sim_setup.model_bindings[0];
     assert_eq!(binding.selected_corner.as_deref(), Some("ff"));

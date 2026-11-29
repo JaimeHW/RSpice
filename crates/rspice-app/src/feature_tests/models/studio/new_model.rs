@@ -242,7 +242,7 @@ fn a_new_level_one_nmos_is_created_bound_run_and_kept() {
         "the card is published as a project revision"
     );
 
-    replay.choose_command("Models");
+    replay.choose_command_under("Models", "Tools");
     replay.click("Bind to MN…", Role::Button);
     // The binding names the card and the library that holds it.
     let bound = |state: &AppState| {

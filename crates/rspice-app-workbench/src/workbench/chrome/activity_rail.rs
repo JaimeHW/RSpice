@@ -175,9 +175,7 @@ const fn activity_workspace_label(workspace: Workspace) -> &'static str {
     match workspace {
         Workspace::Project => "Project",
         Workspace::Design => "Schematic",
-        // The workspace, not the first of its eight routes: every other entry
-        // here names a whole workspace rather than one page inside it.
-        Workspace::Simulate => "Simulation Studio",
+        Workspace::Simulate => "Simulate",
         Workspace::Stimulus => "Stimulus Library",
         Workspace::Results => "Results",
         Workspace::Verify => Workspace::Verify.label(),

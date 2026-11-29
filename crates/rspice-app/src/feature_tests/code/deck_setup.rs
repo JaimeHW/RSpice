@@ -67,8 +67,9 @@ fn the_simulate_page_of_a_deck_project_is_one_table_of_its_setup_and_offers_no_p
     app.state.workbench.inspector_visible = true;
 
     let text = painted_application(&mut app);
-    // The page's bar, the table's heads and rows, the toolbar's two
-    // actions, and the deck's facts in the inspector.
+    // The page's bar, the table's heads and rows, and the toolbar's two
+    // actions. Simulate keeps no right dock; the deck's facts stand in
+    // Design's inspector.
     for expected in [
         "Deck setup",
         "2 analyses · 0 settings",
@@ -80,7 +81,6 @@ fn the_simulate_page_of_a_deck_project_is_one_table_of_its_setup_and_offers_no_p
         ".op",
         "Open in Netlist",
         "Run deck",
-        "Subcircuits",
     ] {
         assert!(
             text.lines().any(|line| line == expected),
