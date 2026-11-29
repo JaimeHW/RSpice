@@ -548,7 +548,9 @@ impl Host for RSpiceApp {
         let title: std::borrow::Cow<'static, str> = match workspace {
             Workspace::Project => "Project".into(),
             Workspace::Design => "Design navigator".into(),
-            Workspace::Simulate => "Simulate".into(),
+            // The rail's first list heads it: the tests, over the open
+            // one's pages.
+            Workspace::Simulate => "Tests".into(),
             Workspace::Stimulus => "Library browser".into(),
             Workspace::Results => "Data browser".into(),
             // The views, then the plan's runs under their own header.

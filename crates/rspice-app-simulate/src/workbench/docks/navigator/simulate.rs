@@ -62,10 +62,8 @@ pub(in crate::workbench) fn simulate(
         .id_salt("workbench.simulation.navigator")
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            // The dock's own header names the tests, which come first.
             let tests = tests(navigator.model);
-            if !tests.is_empty() {
-                section_header(ui, "Tests", None);
-            }
             let (findings, worst) = test_findings(navigator.report);
             for test in &tests {
                 // The open test reports what the last check found in it; a
