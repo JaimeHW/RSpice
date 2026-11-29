@@ -20,7 +20,8 @@ use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 use rspice_simulation_contract::run_set::{
-    self, RunSetAction, RunSetCorner, RunSetDimension, RunSetState, RunSetTargets, RunSetValidation,
+    self, RunMode, RunSetAction, RunSetCorner, RunSetDimension, RunSetState, RunSetTargets,
+    RunSetValidation,
 };
 
 use super::run_points::{PointTable, axis_units};
@@ -28,6 +29,7 @@ use super::run_points::{PointTable, axis_units};
 mod axes;
 mod bar;
 mod exchange;
+mod optimization;
 mod points;
 #[cfg(test)]
 mod tests;
@@ -43,6 +45,7 @@ pub struct RunSetPage {
     memo: RunSetExpansionMemo,
     axes: axes::AxesTable,
     points: points::PointsTable,
+    optimization: optimization::OptimizationPage,
     /// What was pressed on the page's buttons in Simulate's bar this frame,
     /// applied once the tables have been drawn.
     pressed: BarPresses,
@@ -50,10 +53,14 @@ pub struct RunSetPage {
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     exchange::poll(ui.ctx(), cx);
-    let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
     let pressed = std::mem::take(&mut cx.state.run_set.pressed);
-    axes::show(ui, cx, &frame.validation);
-    points::show(ui, cx, &frame);
+    if cx.model.sim_setup.run_set.mode == RunMode::Optimization {
+        optimization::show(ui, cx);
+    } else {
+        let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
+        axes::show(ui, cx, &frame.validation);
+        points::show(ui, cx, &frame);
+    }
     // After the tables, so a cell the press took the keyboard from has been
     // committed first.
     bar::apply(ui.ctx(), cx, pressed);

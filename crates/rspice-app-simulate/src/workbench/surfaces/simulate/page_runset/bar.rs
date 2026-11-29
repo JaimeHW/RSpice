@@ -1,26 +1,31 @@
-//! The page's buttons in Simulate's bar: Add row, Add corner, how the axes
-//! combine, Import… and Export….
+//! The page's buttons in Simulate's bar: the run mode, then for sweeps and
+//! corners Add row, Add corner, how the axes combine, Import… and Export…,
+//! and for an optimization Add goal and Use best values.
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
-    RunSetAction, RunSetCompositionMode, RunSetDimensionKind, read_value,
+    RunMode, RunSetAction, RunSetCompositionMode, RunSetDimensionKind, read_value,
 };
 
-use crate::ui::widgets::{Button, menu_button, menu_radio_rows};
+use crate::ui::widgets::{Button, SegmentedWidth, menu_button, menu_radio_rows, segmented};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
 use super::axes::{add_corner, select_axis};
-use super::{commit_edit, commit_one, exchange};
+use super::{commit_edit, commit_one, exchange, optimization};
 
 /// What was pressed in Simulate's bar for this page.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BarPresses {
+    mode: Option<RunMode>,
     add: Option<AddRow>,
     add_corner: bool,
     combination: Option<RunSetCompositionMode>,
     import: bool,
     export: bool,
+    /// Add goal, and where its button stands, for the new goal's picker.
+    add_goal: Option<egui::Pos2>,
+    use_best: bool,
 }
 
 /// A row Add row adds.
@@ -48,6 +53,39 @@ const COMBINATIONS: [(&str, RunSetCompositionMode); 2] = [
 pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let mut presses = BarPresses::default();
     ui.push_id("run-set-bar", |ui| {
+        let mode = cx.model.sim_setup.run_set.mode;
+        let mut chosen = RunMode::ALL
+            .iter()
+            .position(|held| *held == mode)
+            .unwrap_or(0);
+        let names = RunMode::ALL.map(RunMode::label);
+        if segmented(
+            ui,
+            "simulate.run_set.mode",
+            &names,
+            &mut chosen,
+            SegmentedWidth::Natural,
+        ) {
+            presses.mode = Some(RunMode::ALL[chosen]).filter(|picked| *picked != mode);
+        }
+        if mode == RunMode::Optimization {
+            let add = Button::new("Add goal")
+                .show(ui)
+                .on_hover_text("Add a goal on one of the test's outputs.");
+            if add.clicked() {
+                presses.add_goal = Some(add.rect.left_bottom());
+            }
+            let best = optimization::has_best_values(cx.model);
+            presses.use_best = Button::new("Use best values")
+                .enabled(best)
+                .show(ui)
+                .on_hover_text(
+                    "Write the best values the last optimization found into the variables.",
+                )
+                .on_disabled_hover_text("No optimization of this test has a best point yet.")
+                .clicked();
+            return;
+        }
         let add = Button::new("Add row").menu().show(ui);
         egui::Popup::menu(&add).show(|ui| {
             presses.add = add_menu(ui, cx);
@@ -205,6 +243,15 @@ pub(crate) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses
 
 /// Apply what was pressed in the bar.
 pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
+    if let Some(mode) = presses.mode {
+        let _ = commit_one(cx, RunSetAction::SetMode(mode));
+    }
+    if let Some(at) = presses.add_goal {
+        optimization::add_goal(cx, at);
+    }
+    if presses.use_best {
+        optimization::use_best_values(cx);
+    }
     if let Some(row) = presses.add {
         add_row(cx, row);
     }

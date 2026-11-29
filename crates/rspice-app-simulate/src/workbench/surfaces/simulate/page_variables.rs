@@ -554,7 +554,7 @@ fn place_in_range(
 }
 
 /// The unit a variable's label prints its readings in.
-const fn unit_of(quantity: DesignVariableQuantity) -> &'static str {
+pub(super) const fn unit_of(quantity: DesignVariableQuantity) -> &'static str {
     match quantity {
         DesignVariableQuantity::Resistance => "\u{3a9}",
         DesignVariableQuantity::Capacitance => "F",
@@ -578,7 +578,7 @@ pub(super) fn resolved_text(value: f64, quantity: DesignVariableQuantity, digits
 }
 
 /// A reading in the primary text, its unit muted.
-fn reading_cell(value: f64, quantity: DesignVariableQuantity, digits: usize) -> Cell {
+pub(super) fn reading_cell(value: f64, quantity: DesignVariableQuantity, digits: usize) -> Cell {
     let text = resolved_text(value, quantity, digits);
     let unit = unit_of(quantity);
     let runs = reading_runs(&text, unit);
@@ -587,7 +587,7 @@ fn reading_cell(value: f64, quantity: DesignVariableQuantity, digits: usize) -> 
 
 /// A number as it was typed, a bound or a value, the unit it was written in
 /// muted.
-fn bound_cell(text: &str, quantity: DesignVariableQuantity) -> Cell {
+pub(super) fn bound_cell(text: &str, quantity: DesignVariableQuantity) -> Cell {
     let unit = number_written_with_unit(text, quantity)
         .and_then(|_| written_unit(text, quantity))
         .filter(|unit| unit.len() < text.len());
@@ -661,7 +661,7 @@ fn plain(error: &SimulationConfigurationError) -> String {
 }
 
 /// The active plan, when it resolves.
-fn plan_id(model: &Model) -> Option<SimulationPlanId> {
+pub(super) fn plan_id(model: &Model) -> Option<SimulationPlanId> {
     model
         .sim_setup
         .stable_analysis_plan()
@@ -669,7 +669,7 @@ fn plan_id(model: &Model) -> Option<SimulationPlanId> {
         .map(|plan| plan.id())
 }
 
-fn variables(model: &Model, plan_id: SimulationPlanId) -> &[DesignVariable] {
+pub(super) fn variables(model: &Model, plan_id: SimulationPlanId) -> &[DesignVariable] {
     model
         .workspace
         .content
@@ -684,7 +684,7 @@ fn variable(model: &Model, id: DesignVariableId) -> Option<&DesignVariable> {
         .find(|variable| variable.id == id)
 }
 
-fn significant_digits(model: &Model) -> usize {
+pub(super) fn significant_digits(model: &Model) -> usize {
     usize::from(
         model
             .preferences
@@ -1608,7 +1608,7 @@ fn replace(
 
 /// Apply `change` to the plan as one step of Undo, or say in the page's words
 /// why the plan refused it.
-fn commit(
+pub(super) fn commit(
     cx: &mut Cx<'_, SimulateFeature>,
     plan_id: SimulationPlanId,
     detail: &str,

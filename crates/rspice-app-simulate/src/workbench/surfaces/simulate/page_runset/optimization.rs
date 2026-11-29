@@ -1,0 +1,942 @@
+//! Corners & sweeps in Optimization mode: how the run searches, the test's
+//! tunable variables with their bounds, and the goals set on its outputs,
+//! each with the best value the last optimization found.
+//!
+//! The variables are the ones ticked Tunable on the Variables page, with
+//! their value as the start and their Min and Max as the bounds; nothing
+//! about them is kept here. A goal reads one of the test's outputs. Every
+//! edit is one run-set transaction, so it is one step of Undo.
+
+use egui::{Key, Ui};
+use rspice_simulation_contract::run_set::{
+    GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup,
+    RunSetAction,
+};
+use rspice_ui_kit::panels::{panel_body, property_row_control, property_row_input, section_header};
+
+use crate::product::{DesignVariableId, SavedOutputId, SimulationPlanId};
+use crate::state::{
+    AnalysisResultFamilyMetadata, AnalysisType, DesignVariableQuantity, PreparedRunReceipt,
+};
+use crate::ui::widgets::table::{
+    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun,
+    fitted_standard_width,
+};
+use crate::ui::widgets::{Problem, SegmentedWidth, menu_radio_rows, segmented};
+use crate::workbench::app_state::Model;
+use crate::workbench::framework::feature::Cx;
+use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+
+use super::super::{page_kit, page_variables};
+use super::commit_one;
+
+#[cfg(test)]
+mod tests;
+
+const VARIABLES_ID: &str = "workbench.simulate.run_set.tunable";
+const GOALS_ID: &str = "workbench.simulate.run_set.goals";
+
+/// What the page keeps between frames: the tables' selection and scroll,
+/// the cell open for entry, and the picker that is up.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OptimizationPage {
+    variables: TableState,
+    goals: TableState,
+    open: Option<OpenCell>,
+    picker: Option<Picker>,
+    /// What Steps holds while it is typed in, and why it was refused.
+    steps: Option<(String, Option<String>)>,
+}
+
+/// A goal's number cell open for entry.
+#[derive(Debug, Clone)]
+struct OpenCell {
+    goal: String,
+    field: NumberField,
+    text: String,
+    focus: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumberField {
+    Target,
+    Weight,
+}
+
+/// A picker up over a goal's cell, or the row menu.
+#[derive(Debug, Clone)]
+struct Picker {
+    goal: String,
+    kind: PickerKind,
+    at: egui::Pos2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerKind {
+    Output,
+    Goal,
+    Row,
+}
+
+/// The goals table's columns, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GoalCol {
+    Output,
+    Goal,
+    Target,
+    Weight,
+    Best,
+    Status,
+}
+
+const GOAL_COLS: [GoalCol; 6] = [
+    GoalCol::Output,
+    GoalCol::Goal,
+    GoalCol::Target,
+    GoalCol::Weight,
+    GoalCol::Best,
+    GoalCol::Status,
+];
+
+impl GoalCol {
+    const fn head(self) -> &'static str {
+        match self {
+            Self::Output => "Output",
+            Self::Goal => "Goal",
+            Self::Target => "Target",
+            Self::Weight => "Weight",
+            Self::Best => "Best",
+            Self::Status => "Status",
+        }
+    }
+
+    const fn numeric(self) -> bool {
+        matches!(self, Self::Target | Self::Weight | Self::Best)
+    }
+}
+
+/// The tunable variables table's heads, and which hold numbers.
+const VARIABLE_COLS: [(&str, bool); 6] = [
+    ("Variable", false),
+    ("Start", true),
+    ("Min", true),
+    ("Max", true),
+    ("Best", true),
+    ("Status", false),
+];
+
+/// One output a goal can read: its name, the unit its value is in, and the
+/// goal its Verify limit offers.
+#[derive(Debug, Clone)]
+pub(super) struct OutputChoice {
+    pub(super) id: SavedOutputId,
+    pub(super) name: String,
+    unit: String,
+    pub(super) limit: Option<(GoalKind, f64)>,
+}
+
+struct VariableRow {
+    name: String,
+    quantity: DesignVariableQuantity,
+    start: String,
+    min: String,
+    max: String,
+    best: Option<f64>,
+    /// The bound the best value stands on.
+    pinned: Option<&'static str>,
+}
+
+struct GoalRow {
+    id: String,
+    output: Option<OutputChoice>,
+    goal: OptimizationGoal,
+    best: Option<f64>,
+}
+
+/// What the last optimization of this test found.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Best {
+    pub(super) variables: Vec<(String, f64)>,
+    /// Each goal output's reading at the best candidate, by output name.
+    pub(super) readings: Vec<(String, f64)>,
+}
+
+impl Best {
+    /// What the newest run of the test `plan` holding an optimization found.
+    pub(super) fn of(model: &Model, plan: SimulationPlanId) -> Self {
+        // Retained runs stand newest first.
+        for run in &model.simulation.retained.runs {
+            if run
+                .prepared_receipt()
+                .and_then(PreparedRunReceipt::simulation_plan_id)
+                != Some(plan)
+            {
+                continue;
+            }
+            let found = run.analyses.iter().find_map(|analysis| {
+                match (&analysis.analysis_type, analysis.family_metadata.as_ref()) {
+                    (
+                        AnalysisType::Optimization,
+                        Some(AnalysisResultFamilyMetadata::Optimization {
+                            best_cost,
+                            best_variables,
+                            ..
+                        }),
+                    ) => Some((analysis, *best_cost, best_variables)),
+                    _ => None,
+                }
+            });
+            let Some((analysis, best_cost, variables)) = found else {
+                continue;
+            };
+            let traces = || {
+                analysis
+                    .waveforms
+                    .iter()
+                    .map(AsRef::<rspice_results::waveform::RetainedWaveform>::as_ref)
+            };
+            let best_index = traces()
+                .find(|waveform| waveform.name == "OPT_COST")
+                .and_then(|cost| {
+                    (0..cost.y.len()).find(|&index| {
+                        cost.y.sample(index).map(f64::to_bits) == Some(best_cost.to_bits())
+                    })
+                });
+            let prefix = rspice_results::optimization::history::GOAL_PREFIX;
+            let readings = best_index.map_or_else(Vec::new, |index| {
+                traces()
+                    .filter_map(|waveform| {
+                        let name = waveform.name.strip_prefix(prefix)?;
+                        let value = waveform.y.sample(index).filter(|value| value.is_finite())?;
+                        Some((name.to_owned(), value))
+                    })
+                    .collect()
+            });
+            return Self {
+                variables: variables
+                    .iter()
+                    .map(|(name, value)| (name.clone(), *value))
+                    .collect(),
+                readings,
+            };
+        }
+        Self::default()
+    }
+
+    fn variable(&self, name: &str) -> Option<f64> {
+        self.variables
+            .iter()
+            .find(|(held, _)| held.eq_ignore_ascii_case(name))
+            .map(|(_, value)| *value)
+    }
+
+    fn reading(&self, output: &str) -> Option<f64> {
+        self.readings
+            .iter()
+            .find(|(held, _)| held == output)
+            .map(|(_, value)| *value)
+    }
+}
+
+/// The test's outputs, each with its unit and the goal its limit offers.
+pub(super) fn output_choices(model: &Model) -> Vec<OutputChoice> {
+    use rspice_results::specification::SpecificationComparison as Limit;
+    let Some(data) =
+        page_variables::plan_id(model).and_then(|plan| model.workspace.content.plan_data(plan))
+    else {
+        return Vec::new();
+    };
+    data.saved_outputs
+        .iter()
+        .map(|output| {
+            let limit = data
+                .specification_definitions
+                .iter()
+                .find(|definition| definition.output == Some(output.id))
+                .and_then(|definition| match definition.comparison {
+                    Limit::Minimum { limit } | Limit::Range { minimum: limit, .. } => {
+                        Some((GoalKind::AtLeast, limit))
+                    }
+                    Limit::Maximum { limit } => Some((GoalKind::AtMost, limit)),
+                    Limit::EqualWithin { target, .. } => Some((GoalKind::Target, target)),
+                    Limit::Tracked => None,
+                });
+            OutputChoice {
+                id: output.id,
+                name: output.name.clone(),
+                unit: output.value_unit(),
+                limit,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let Some(plan) = page_variables::plan_id(cx.model) else {
+        return;
+    };
+    let digits = page_variables::significant_digits(cx.model);
+    let best = Best::of(cx.model, plan);
+    let outputs = output_choices(cx.model);
+    panel_body(ui, |ui| {
+        section_header(ui, "Search", None);
+        // The form stands in the page's left half, as a column of the
+        // Options page does.
+        let half = ui.available_width() * 0.5;
+        ui.scope(|ui| {
+            ui.set_max_width(half);
+            search(ui, cx);
+        });
+        section_header(ui, "Tunable variables", Some("Ticked Tunable on Variables"));
+        variables(ui, cx, plan, &best, digits);
+        section_header(ui, "Goals", None);
+        goals(ui, cx, &outputs, &best, digits);
+    });
+    pickers(ui, cx, &outputs);
+}
+
+/// How the run searches: its method, how many candidates it may simulate,
+/// and whether it ends at the first that meets every goal.
+fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let setup = cx.model.sim_setup.run_set.optimization.clone();
+    let mut chosen = OptimizationMethod::ALL
+        .iter()
+        .position(|method| *method == setup.method)
+        .unwrap_or(0);
+    let names = OptimizationMethod::ALL.map(OptimizationMethod::label);
+    let picked = property_row_control(ui, "Method", |ui| {
+        segmented(
+            ui,
+            "simulate.optimization.method",
+            &names,
+            &mut chosen,
+            SegmentedWidth::Equal,
+        )
+    });
+    if picked {
+        edit(
+            cx,
+            OptimizationEdit::SetMethod(OptimizationMethod::ALL[chosen]),
+        );
+    }
+
+    let (mut text, refused) = cx
+        .state
+        .run_set
+        .optimization
+        .steps
+        .take()
+        .unwrap_or_else(|| (setup.steps.to_string(), None));
+    let response = property_row_input(ui, "Steps", &mut text, refused.is_some());
+    let response = match &refused {
+        Some(reason) => response.on_hover_text(reason.as_str()),
+        None => response.on_hover_text("The most candidates the run simulates."),
+    };
+    let escaped = ui.input(|input| input.key_pressed(Key::Escape));
+    let released = response.lost_focus()
+        || (response.has_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
+    if released && !escaped {
+        match text.trim().parse::<u32>() {
+            Ok(steps) if steps == setup.steps => {}
+            Ok(steps) if steps > 0 => edit(cx, OptimizationEdit::SetSteps(steps)),
+            _ => {
+                let reason = "Steps must be a whole number of 1 or more.".to_owned();
+                record_plan_refusal(cx, reason.clone());
+                cx.state.run_set.optimization.steps = Some((text, Some(reason)));
+            }
+        }
+    } else if !escaped && (response.has_focus() || refused.is_some()) {
+        cx.state.run_set.optimization.steps = Some((text, refused));
+    }
+
+    let mut stop = setup.stop_when_met;
+    let changed = property_row_control(ui, "Stop when every goal is met", |ui| {
+        page_kit::switch_cell(ui, "Stop when every goal is met", &mut stop).changed()
+    });
+    if changed {
+        edit(cx, OptimizationEdit::SetStopWhenMet(stop));
+    }
+}
+
+/// The variables the run tunes, as the Variables page holds them.
+fn variables(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan: SimulationPlanId,
+    best: &Best,
+    digits: usize,
+) {
+    let rows: Vec<VariableRow> = page_variables::variables(cx.model, plan)
+        .iter()
+        .filter(|variable| variable.tunable)
+        .map(|variable| {
+            let (min, max) = variable
+                .allowed_range
+                .as_ref()
+                .map(|range| (range.minimum.clone(), range.maximum.clone()))
+                .unwrap_or_default();
+            let best = best.variable(&variable.name);
+            let bound = |text: &str| {
+                rspice_simulation_contract::design_variable_quantity::read_number(
+                    text,
+                    variable.quantity,
+                )
+                .ok()
+            };
+            let pinned = best.and_then(|value| {
+                let on = |edge: Option<f64>| {
+                    edge.is_some_and(|edge| (value - edge).abs() <= edge.abs() * 1e-6)
+                };
+                if on(bound(&min)) {
+                    Some("At its Min")
+                } else if on(bound(&max)) {
+                    Some("At its Max")
+                } else {
+                    None
+                }
+            });
+            VariableRow {
+                name: variable.name.clone(),
+                quantity: variable.quantity,
+                start: variable.expression.clone(),
+                min,
+                max,
+                best,
+                pinned,
+            }
+        })
+        .collect();
+    if rows.is_empty() {
+        let _ = page_kit::card_empty(
+            ui,
+            "No variable is ticked Tunable. Tick one on the Variables page.",
+        );
+        return;
+    }
+    let cells: Vec<Vec<Cell>> = rows
+        .iter()
+        .map(|row| {
+            let bound = |text: &str| {
+                if text.trim().is_empty() {
+                    Cell::empty()
+                } else {
+                    page_variables::bound_cell(text, row.quantity)
+                }
+            };
+            let unbounded = row.min.trim().is_empty() || row.max.trim().is_empty();
+            vec![
+                Cell::text(row.name.clone()),
+                page_variables::bound_cell(&row.start, row.quantity),
+                bound(&row.min),
+                bound(&row.max),
+                row.best.map_or_else(Cell::empty, |value| {
+                    page_variables::reading_cell(value, row.quantity, digits)
+                }),
+                match (unbounded, row.pinned) {
+                    (true, _) => Cell::problem(
+                        "Give it a Min and a Max on the Variables page",
+                        Problem::Failure,
+                    ),
+                    (false, Some(pinned)) => Cell::text(pinned),
+                    (false, None) => Cell::empty(),
+                },
+            ]
+        })
+        .collect();
+    let heads = VARIABLE_COLS.map(|(head, _)| head);
+    let numeric = VARIABLE_COLS.map(|(_, numeric)| numeric);
+    let columns = fitted_columns(ui, &heads, &numeric, &cells);
+    let keys: Vec<RowKey> = rows
+        .iter()
+        .map(|row| RowKey::from(row.name.as_str()))
+        .collect();
+    let height = table_height(ui, rows.len());
+    let page = &mut cx.state.run_set.optimization;
+    let _ = DataTable::new(VARIABLES_ID, &columns, rows.len())
+        .state(&mut page.variables)
+        .keys(&keys)
+        .standard_rows()
+        .max_height(height)
+        .show(ui, |index| cells[index].clone());
+}
+
+/// The goals, one row per goal, each on one of the test's outputs.
+fn goals(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    outputs: &[OutputChoice],
+    best: &Best,
+    digits: usize,
+) {
+    let rows: Vec<GoalRow> = cx
+        .model
+        .sim_setup
+        .run_set
+        .optimization
+        .goals
+        .iter()
+        .map(|goal| {
+            let output = outputs
+                .iter()
+                .find(|output| output.id == goal.output)
+                .cloned();
+            let best = output
+                .as_ref()
+                .and_then(|output| best.reading(&output.name));
+            GoalRow {
+                id: goal.id.clone(),
+                output,
+                goal: goal.clone(),
+                best,
+            }
+        })
+        .collect();
+    if rows.is_empty() {
+        let _ = page_kit::card_empty(
+            ui,
+            if outputs.is_empty() {
+                "No goals. Add an output on the Outputs page, then a goal on it."
+            } else {
+                "No goals. Add one on an output with Add goal."
+            },
+        );
+        return;
+    }
+    let cells: Vec<Vec<Cell>> = rows.iter().map(|row| goal_cells(row, digits)).collect();
+    let heads = GOAL_COLS.map(GoalCol::head);
+    let numeric = GOAL_COLS.map(GoalCol::numeric);
+    let columns = fitted_columns(ui, &heads, &numeric, &cells);
+    let keys: Vec<RowKey> = rows
+        .iter()
+        .map(|row| RowKey::from(row.id.as_str()))
+        .collect();
+
+    let page = &mut cx.state.run_set.optimization;
+    let mut open = page
+        .open
+        .take()
+        .filter(|open| rows.iter().any(|row| row.id == open.goal));
+    let editor = open.as_mut().and_then(|open| {
+        let row = rows.iter().position(|row| row.id == open.goal)?;
+        let field = match open.field {
+            NumberField::Target => GoalCol::Target,
+            NumberField::Weight => GoalCol::Weight,
+        };
+        let column = GOAL_COLS.iter().position(|col| *col == field)?;
+        Some(CellEditor {
+            row,
+            column,
+            text: &mut open.text,
+            focus: std::mem::take(&mut open.focus),
+        })
+    });
+    let height = ui.available_height();
+    let response = DataTable::new(GOALS_ID, &columns, rows.len())
+        .state(&mut page.goals)
+        .keys(&keys)
+        .cell_selection()
+        .standard_rows()
+        .max_height(height)
+        .editing(editor)
+        .show(ui, |index| cells[index].clone());
+
+    match response.edited {
+        Some(EditOutcome::Cancel) => open = None,
+        Some(EditOutcome::Commit) => {
+            if let Some(typed) = open.take()
+                && commit_number(cx, &rows, &typed).is_err()
+            {
+                open = Some(OpenCell {
+                    focus: true,
+                    ..typed
+                });
+            }
+        }
+        None => {}
+    }
+    if let Some((index, column)) = response.edit {
+        let row = &rows[index];
+        let at = ui
+            .ctx()
+            .input(|input| input.pointer.interact_pos())
+            .unwrap_or_else(|| ui.min_rect().left_top());
+        let picker = |kind| {
+            Some(Picker {
+                goal: row.id.clone(),
+                kind,
+                at,
+            })
+        };
+        match GOAL_COLS.get(column) {
+            Some(GoalCol::Output) => {
+                cx.state.run_set.optimization.picker = picker(PickerKind::Output);
+            }
+            Some(GoalCol::Goal) => {
+                cx.state.run_set.optimization.picker = picker(PickerKind::Goal);
+            }
+            Some(GoalCol::Target) if row.goal.kind.takes_target() => {
+                open = Some(OpenCell {
+                    goal: row.id.clone(),
+                    field: NumberField::Target,
+                    text: row
+                        .goal
+                        .target
+                        .map(|target| written(target, unit(row)))
+                        .unwrap_or_default(),
+                    focus: true,
+                });
+            }
+            Some(GoalCol::Weight) => {
+                open = Some(OpenCell {
+                    goal: row.id.clone(),
+                    field: NumberField::Weight,
+                    text: written(row.goal.weight, ""),
+                    focus: true,
+                });
+            }
+            _ => {}
+        }
+    }
+    if let Some(request) = response.context_menu {
+        cx.state.run_set.optimization.picker = Some(Picker {
+            goal: rows[request.cell.row].id.clone(),
+            kind: PickerKind::Row,
+            at: request.position,
+        });
+    }
+    let delete = response.delete && open.is_none();
+    cx.state.run_set.optimization.open = open;
+    if delete && let Some(row) = cx.state.run_set.optimization.goals.selected_row() {
+        let id = rows[row].id.clone();
+        edit(cx, OptimizationEdit::RemoveGoal { id });
+    }
+}
+
+/// One goal's cells, in the table's order.
+fn goal_cells(row: &GoalRow, digits: usize) -> Vec<Cell> {
+    let unit = unit(row);
+    let goal = &row.goal;
+    let met = row
+        .best
+        .and_then(|best| goal.met_by(best, OptimizationSetup::TARGET_TOLERANCE));
+    let untargeted = goal.kind.takes_target() && goal.target.is_none();
+    // Only a row that fails carries a mark, before the words that say what
+    // to change; a goal met says nothing.
+    let status = if row.output.is_none() {
+        Cell::problem("Pick an output", Problem::Failure)
+    } else if untargeted {
+        Cell::problem("Give it a target", Problem::Failure)
+    } else {
+        match (met, row.best.and_then(|best| goal.shortfall(best))) {
+            (Some(false), Some(miss)) => {
+                let words = match goal.kind {
+                    GoalKind::AtMost => "Over by",
+                    GoalKind::Target => "Off by",
+                    _ => "Short by",
+                };
+                let miss = reading_words(miss.abs(), unit, digits);
+                Cell::problem(format!("{words} {miss}"), Problem::Warning)
+            }
+            _ => Cell::empty(),
+        }
+    };
+    vec![
+        match &row.output {
+            Some(output) => Cell::text(output.name.clone()),
+            None => Cell::faint("No output"),
+        }
+        .editable(),
+        Cell::text(goal.kind.label()).editable(),
+        match goal.target.filter(|_| goal.kind.takes_target()) {
+            Some(target) => reading_cell(target, unit, digits).editable(),
+            None if goal.kind.takes_target() => Cell::empty().editable(),
+            None => Cell::absent(),
+        },
+        Cell::number(written(goal.weight, ""))
+            .sort_by(SortKey::Number(goal.weight))
+            .editable(),
+        row.best
+            .map_or_else(Cell::empty, |best| reading_cell(best, unit, digits)),
+        status,
+    ]
+}
+
+fn unit(row: &GoalRow) -> &str {
+    row.output
+        .as_ref()
+        .map_or("", |output| output.unit.as_str())
+}
+
+/// A reading in its unit at the readout digits: `48.73 MHz`.
+fn reading_words(value: f64, unit: &str, digits: usize) -> String {
+    rspice_results::number_format::fmt_column_reading(value, unit, digits)
+}
+
+/// A reading in the primary text, its unit (and prefix) muted.
+fn reading_cell(value: f64, unit: &str, digits: usize) -> Cell {
+    let text = reading_words(value, unit, digits);
+    let split = text
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_ascii_digit() || *ch == '.')
+        .map_or(text.len(), |(index, ch)| index + ch.len_utf8());
+    let (number, suffix) = text.split_at(split);
+    let mut runs = vec![TextRun::Value(number.to_owned())];
+    if !suffix.trim().is_empty() {
+        runs.push(TextRun::Muted(suffix.to_owned()));
+    }
+    Cell::runs(runs).sort_by(SortKey::Number(value))
+}
+
+/// A number as a cell opens for entry: every digit, with its unit.
+fn written(value: f64, unit: &str) -> String {
+    let plain = format!("{value}");
+    let number = if plain.len() > 12 {
+        format!("{value:e}")
+    } else {
+        plain
+    };
+    if unit.is_empty() {
+        number
+    } else {
+        format!("{number} {unit}")
+    }
+}
+
+/// Commit what was typed into a goal's Target or Weight, or say why not.
+fn commit_number(
+    cx: &mut Cx<'_, SimulateFeature>,
+    rows: &[GoalRow],
+    typed: &OpenCell,
+) -> Result<(), String> {
+    let Some(row) = rows.iter().find(|row| row.id == typed.goal) else {
+        return Ok(());
+    };
+    let text = typed.text.trim();
+    let unit = unit(row);
+    let stem = text
+        .strip_suffix(unit)
+        .filter(|_| !unit.is_empty())
+        .unwrap_or(text)
+        .trim();
+    let number = crate::quantity::spice_value::parse_spice_value_checked(stem)
+        .ok()
+        .filter(|value| value.is_finite());
+    let change = match (typed.field, number) {
+        (NumberField::Target, _) if text.is_empty() => OptimizationEdit::SetGoalTarget {
+            id: row.id.clone(),
+            target: None,
+        },
+        (NumberField::Target, Some(target)) => OptimizationEdit::SetGoalTarget {
+            id: row.id.clone(),
+            target: Some(target),
+        },
+        (NumberField::Weight, Some(weight)) => OptimizationEdit::SetGoalWeight {
+            id: row.id.clone(),
+            weight,
+        },
+        (_, None) => {
+            let reason = format!("{text} is not a number.");
+            record_plan_refusal(cx, reason.clone());
+            return Err(reason);
+        }
+    };
+    commit_one(cx, RunSetAction::Optimization(change))
+}
+
+/// The output and goal pickers, and the row menu.
+fn pickers(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, outputs: &[OutputChoice]) {
+    let Some(picker) = cx.state.run_set.optimization.picker.clone() else {
+        return;
+    };
+    let Some(goal) = cx
+        .model
+        .sim_setup
+        .run_set
+        .optimization
+        .goal(&picker.goal)
+        .cloned()
+    else {
+        cx.state.run_set.optimization.picker = None;
+        return;
+    };
+    let menu_id = egui::Id::new((GOALS_ID, "picker"));
+    let mut open = true;
+    let mut chosen = None;
+    egui::Popup::new(
+        menu_id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(picker.at),
+        egui::LayerId::new(egui::Order::Foreground, menu_id),
+    )
+    .kind(egui::PopupKind::Menu)
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| match picker.kind {
+        PickerKind::Output => {
+            let names: Vec<&str> = outputs.iter().map(|output| output.name.as_str()).collect();
+            let held = outputs
+                .iter()
+                .position(|output| output.id == goal.output)
+                .unwrap_or(usize::MAX);
+            if let Some(index) = menu_radio_rows(ui, &names, held, false) {
+                chosen = Some(OptimizationEdit::SetGoalOutput {
+                    id: goal.id.clone(),
+                    output: outputs[index].id,
+                })
+                .filter(|_| index != held);
+                ui.close();
+            }
+        }
+        PickerKind::Goal => {
+            let names = GoalKind::ALL.map(GoalKind::label);
+            let held = GoalKind::ALL
+                .iter()
+                .position(|kind| *kind == goal.kind)
+                .unwrap_or(usize::MAX);
+            if let Some(index) = menu_radio_rows(ui, &names, held, false) {
+                chosen = Some(OptimizationEdit::SetGoalKind {
+                    id: goal.id.clone(),
+                    kind: GoalKind::ALL[index],
+                })
+                .filter(|_| index != held);
+                ui.close();
+            }
+        }
+        PickerKind::Row => {
+            if ui
+                .add(egui::Button::new("Delete").shortcut_text("Del"))
+                .clicked()
+            {
+                chosen = Some(OptimizationEdit::RemoveGoal {
+                    id: goal.id.clone(),
+                });
+                ui.close();
+            }
+        }
+    });
+    if !open || chosen.is_some() {
+        cx.state.run_set.optimization.picker = None;
+    }
+    if let Some(change) = chosen {
+        edit(cx, change);
+    }
+}
+
+/// Add a goal on the first output no goal reads yet (the first output when
+/// every one is read), starting from its Verify limit, and open its Output
+/// cell's picker at `at`.
+pub(super) fn add_goal(cx: &mut Cx<'_, SimulateFeature>, at: egui::Pos2) {
+    let outputs = output_choices(cx.model);
+    let goals = &cx.model.sim_setup.run_set.optimization.goals;
+    let Some(output) = outputs
+        .iter()
+        .find(|output| !goals.iter().any(|goal| goal.output == output.id))
+        .or_else(|| outputs.first())
+        .cloned()
+    else {
+        record_plan_refusal(cx, "Add an output on the Outputs page first.".to_owned());
+        return;
+    };
+    let (kind, target) = output
+        .limit
+        .map_or((GoalKind::Minimize, None), |(kind, limit)| {
+            (kind, Some(limit))
+        });
+    let added = commit_one(
+        cx,
+        RunSetAction::Optimization(OptimizationEdit::AddGoal {
+            output: output.id,
+            kind,
+            target,
+        }),
+    );
+    let goals = &cx.model.sim_setup.run_set.optimization.goals;
+    if added.is_ok()
+        && let Some(goal) = goals.last()
+    {
+        let (row, goal) = (goals.len() - 1, goal.id.clone());
+        let page = &mut cx.state.run_set.optimization;
+        page.goals.select(row, Some(RowKey::from(goal.as_str())));
+        page.picker = Some(Picker {
+            goal,
+            kind: PickerKind::Output,
+            at,
+        });
+    }
+}
+
+/// Write the last optimization's best values into the tunable variables'
+/// values, as one step of Undo.
+pub(super) fn use_best_values(cx: &mut Cx<'_, SimulateFeature>) {
+    let Some(plan) = page_variables::plan_id(cx.model) else {
+        return;
+    };
+    let best = Best::of(cx.model, plan);
+    let digits = page_variables::significant_digits(cx.model);
+    let mut updates: Vec<(DesignVariableId, String)> = Vec::new();
+    let mut said = Vec::new();
+    for variable in page_variables::variables(cx.model, plan) {
+        if let Some(value) = best.variable(&variable.name) {
+            said.push(format!(
+                "{} = {}",
+                variable.name,
+                page_variables::resolved_text(value, variable.quantity, digits)
+            ));
+            updates.push((variable.id, written(value, "")));
+        }
+    }
+    if updates.is_empty() {
+        record_plan_refusal(
+            cx,
+            "No optimization of this test has a best point yet.".to_owned(),
+        );
+        return;
+    }
+    let detail = format!("Used the best values: {}.", said.join(", "));
+    if let Err(reason) = page_variables::commit(cx, plan, &detail, move |workspace, plan| {
+        workspace
+            .content
+            .update_design_variable_expressions(plan, &updates)
+            .map(|_| ())
+    }) {
+        record_plan_refusal(cx, reason);
+    }
+}
+
+/// Whether the last optimization of the active test has best values to use.
+pub(super) fn has_best_values(model: &Model) -> bool {
+    page_variables::plan_id(model).is_some_and(|plan| !Best::of(model, plan).variables.is_empty())
+}
+
+/// Apply one change to the optimization setup, as one step of Undo.
+fn edit(cx: &mut Cx<'_, SimulateFeature>, change: OptimizationEdit) {
+    let _ = commit_one(cx, RunSetAction::Optimization(change));
+}
+
+/// Columns as wide as the widest of their head and cells; the last takes
+/// the rest.
+fn fitted_columns(ui: &Ui, heads: &[&str], numeric: &[bool], cells: &[Vec<Cell>]) -> Vec<Column> {
+    let last = heads.len() - 1;
+    heads
+        .iter()
+        .zip(numeric)
+        .enumerate()
+        .map(|(index, (head, numeric))| {
+            let width =
+                fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(index)));
+            match (index == last, numeric) {
+                (true, _) => Column::name(*head, width),
+                (false, true) => Column::number(*head, width),
+                (false, false) => Column::words(*head, width),
+            }
+        })
+        .collect()
+}
+
+/// The height a table of `rows` rows takes: its head and every row, within
+/// what is left of the page.
+fn table_height(ui: &Ui, rows: usize) -> f32 {
+    let t = crate::ui::tokens::Tokens::get(ui.ctx());
+    (t.metrics.row_h * (rows as f32 + 1.0) + 2.0).min(ui.available_height())
+}
