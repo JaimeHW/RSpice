@@ -8,8 +8,9 @@
 //! value; QSPICE has no netlist form of a generic op-amp to vote with.
 
 use rspice_core::NoAbort;
-use rspice_core::engine::{Engine, TransientResult};
+use rspice_core::engine::{Engine, SimulationConfig, TransientResult};
 use rspice_core::netlist::Netlist;
+use rspice_core::notice::{EngineNotice, NoticeCollector};
 
 fn parse(deck: &str) -> Netlist {
     Netlist::parse(deck).unwrap_or_else(|error| panic!("deck parses: {error}\n{deck}"))
@@ -304,6 +305,39 @@ RL out 0 {rload}
 .param rser=1.6k cfilt=10n rload=10k
 .end
 ";
+
+#[test]
+fn op_amp_follower_filter_operating_point_is_a_direct_newton_solve() {
+    // The direct solve alone, with no GMIN or source stepping to fall back on.
+    let mut direct_only = SimulationConfig::default();
+    let aids = &mut direct_only.convergence_config;
+    aids.gmin_stepping = false;
+    aids.source_stepping = false;
+    aids.pseudo_transient = false;
+    aids.arc_length = false;
+    let op = Engine::new(direct_only)
+        .run_dc_op(&parse(FOLLOWER_FILTER))
+        .unwrap_or_else(|error| panic!("the direct Newton solve converges: {error}"));
+    // LTspice 26.1.1 batch: "Direct Newton iteration succeeded in finding
+    // operating point", V(out) = 1.649991708524 (the gain error of AVOL=200k
+    // under the 1.65 V bias).
+    let out = op.try_voltage_named("out").expect("out solved");
+    assert_close("V(out)", out, 1.649_991_708_524, 1e-9);
+
+    // A transient's own operating point records no aid either.
+    let collector = NoticeCollector::new();
+    let _installed = collector.install();
+    transient(FOLLOWER_FILTER, 1e-4, 1e-6);
+    let aids = collector
+        .take()
+        .into_iter()
+        .filter_map(|recorded| match recorded.notice {
+            EngineNotice::ConvergenceAid(aid) => Some(aid),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(aids.is_empty(), "the operating point needed {aids:?}");
+}
 
 #[test]
 fn op_amp_follower_filter_reaches_its_periodic_steady_state() {

@@ -314,6 +314,28 @@ fn vector_connection_len(connection: &PortConnection) -> Option<usize> {
     }
 }
 
+/// Whether an output of this type drives a current between its terminals.
+fn is_current_output(port_type: PortType) -> bool {
+    matches!(
+        port_type,
+        PortType::Current
+            | PortType::DifferentialCurrent
+            | PortType::Conductance
+            | PortType::DifferentialConductance
+    )
+}
+
+/// One current output of a memoryless instance at one sample: the current it
+/// drives from node `pos` through the instance to node `neg` (zero is
+/// ground), and that current's partials by zero-based solution column.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MemorylessCurrent {
+    pub(crate) pos: usize,
+    pub(crate) neg: usize,
+    pub(crate) current: Value,
+    pub(crate) partials: Vec<(usize, Value)>,
+}
+
 fn port_declares_event_type(port: &PortSpec) -> bool {
     if port.allowed_types.is_empty() {
         port.default_type.is_event_driven()
@@ -1886,6 +1908,139 @@ impl XspiceInstance {
             "a port that is not a scalar analog terminal carries values no period map holds"
                 .to_string()
         })
+    }
+
+    /// Why this instance cannot be sampled as memoryless currents
+    /// ([`Self::sample_memoryless_currents`]), or `None`. Beside
+    /// [`Self::periodic_refusal`], a sample reads each input as a node voltage
+    /// and gives each output as a current between two nodes, so the instance
+    /// needs no branch of its own.
+    pub fn memoryless_sampling_refusal(&self) -> Option<String> {
+        if let Some(refusal) = self.periodic_refusal() {
+            return Some(refusal);
+        }
+        for (port, connection) in self.ports.iter().zip(&self.connections) {
+            let output = port.direction != super::PortDirection::In;
+            let sampled = match connection {
+                PortConnection::Null => true,
+                PortConnection::Analog(_) | PortConnection::Differential(..) => {
+                    !output || is_current_output(connection.output_type(port.default_type))
+                }
+                PortConnection::VoltageOutput { .. } => !output,
+                PortConnection::CurrentOutput { .. } => output,
+                _ => false,
+            };
+            if !sampled {
+                return Some(format!(
+                    "port '{}' is a branch current or a voltage output, which a memoryless \
+                     sample has no branch row for",
+                    port.name
+                ));
+            }
+        }
+        None
+    }
+
+    /// The current outputs of a memoryless instance at `solution`, the
+    /// complete circuit solution with node voltages first: for each, the
+    /// current it drives from its `pos` node through the instance to its
+    /// `neg` node and that current's partials by zero-based solution column.
+    /// The current and partials are the ones the transient stamp linearizes,
+    /// with the output's self-conductance included. Only an instance
+    /// [`Self::memoryless_sampling_refusal`] admits may be sampled.
+    pub(crate) fn sample_memoryless_currents(
+        &mut self,
+        solution: &[Value],
+        time: Value,
+    ) -> CmResult<Vec<MemorylessCurrent>> {
+        let voltage = |node: usize| {
+            node.checked_sub(1)
+                .and_then(|index| solution.get(index))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        for (port, connection) in self.ports.iter().zip(&self.connections) {
+            if port.direction == super::PortDirection::Out {
+                continue;
+            }
+            match connection {
+                PortConnection::Analog(node) => {
+                    self.context.set_input_analog(&port.name, voltage(*node));
+                }
+                PortConnection::Differential(pos, neg)
+                | PortConnection::VoltageOutput { pos, neg } => {
+                    self.context
+                        .set_input_analog(&port.name, voltage(*pos) - voltage(*neg));
+                }
+                _ => {}
+            }
+        }
+        self.evaluate(
+            time,
+            0.0,
+            AnalysisType::Transient,
+            EvaluationPhase::RollbackableProbe,
+        )?;
+        if self.context.has_deferred_contributions()
+            || self.context.has_static_deferred_contributions()
+        {
+            return Err(CmError::EvaluationError(format!(
+                "{} queued an explicit matrix stamp, which a memoryless model publishes \
+                 through its outputs and partials instead",
+                self.name
+            )));
+        }
+        let mut currents = Vec::new();
+        for (index, port) in self.ports.iter().enumerate() {
+            if port.direction == super::PortDirection::In {
+                continue;
+            }
+            let (pos, neg) = match &self.connections[index] {
+                PortConnection::Analog(node) => (*node, 0),
+                PortConnection::Differential(pos, neg)
+                | PortConnection::CurrentOutput { pos, neg } => (*pos, *neg),
+                _ => continue,
+            };
+            let Some((conductance, value)) = self.get_analog_contribution(index) else {
+                continue;
+            };
+            let conductance = if is_current_output(port.default_type) {
+                conductance
+            } else {
+                0.0
+            };
+            let mut partials = Vec::new();
+            let mut column = |node: usize, partial: Value| {
+                if node > 0 && partial != 0.0 {
+                    partials.push((node - 1, partial));
+                }
+            };
+            column(pos, conductance);
+            column(neg, -conductance);
+            for (control, partial) in self.output_input_partials(&port.name) {
+                match self.connection(&control) {
+                    Some(PortConnection::Analog(node)) => column(*node, partial),
+                    Some(
+                        PortConnection::Differential(cpos, cneg)
+                        | PortConnection::VoltageOutput {
+                            pos: cpos,
+                            neg: cneg,
+                        },
+                    ) => {
+                        column(*cpos, partial);
+                        column(*cneg, -partial);
+                    }
+                    _ => {}
+                }
+            }
+            currents.push(MemorylessCurrent {
+                pos,
+                neg,
+                current: value + conductance * (voltage(pos) - voltage(neg)),
+                partials,
+            });
+        }
+        Ok(currents)
     }
 
     /// Whether this instance needs global conservative Newton damping.

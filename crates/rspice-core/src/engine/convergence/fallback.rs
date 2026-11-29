@@ -928,7 +928,9 @@ impl Engine {
     /// This solves the circuit with only linear devices (nonlinear devices
     /// replaced by very high resistances) to establish DC source voltages
     /// through the resistor network. This provides a much better starting
-    /// point for Newton iteration than all zeros.
+    /// point for Newton iteration than all zeros. A memoryless code model
+    /// enters as its linearization at the zero solution, so feedback built
+    /// from code models holds in the guess.
     pub(in crate::engine::convergence) fn linear_presolve_for_guess_with_linear_stamp<F>(
         &self,
         circuit: &mut CircuitData,
@@ -944,6 +946,7 @@ impl Engine {
         matrix.clear_values();
         let mut rhs = vec![0.0; size];
         linear_stamp(circuit, matrix, &mut rhs);
+        circuit.stamp_memoryless_xspice_at_rest(matrix, &mut rhs);
 
         for i in 0..num_nodes {
             if let Some(idx) = matrix.get_index(i, i) {

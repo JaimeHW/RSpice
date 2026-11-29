@@ -3688,6 +3688,55 @@ impl CircuitData {
         }
     }
 
+    /// Stamp each code model that declares itself memoryless as its
+    /// linearization at the zero solution, for the operating point's linear
+    /// presolve. Such a model's output currents are a function of its present
+    /// inputs alone, so about the zero solution it is the affine source
+    /// Newton's first step from zero would see. Left out, an amplifier built
+    /// from code models seeds Newton with its inputs biased and its output at
+    /// zero, deep in its limiter where its gain and its feedback are gone.
+    pub(crate) fn stamp_memoryless_xspice_at_rest(
+        &self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+    ) {
+        let rest = vec![0.0; rhs.len()];
+        for slot in &self.xspice_instances {
+            if slot.memoryless_sampling_refusal().is_some() {
+                continue;
+            }
+            let mut probe = crate::xspice::XspiceInstance::clone(slot);
+            let Ok(currents) = probe.sample_memoryless_currents(&rest, 0.0) else {
+                continue;
+            };
+            for output in currents {
+                let finite = output.current.is_finite()
+                    && output
+                        .partials
+                        .iter()
+                        .all(|(_, partial)| partial.is_finite());
+                if !finite {
+                    continue;
+                }
+                // The current leaves `pos` and enters `neg`; at the zero
+                // solution its linearization is the current itself.
+                for (node, sign) in [(output.pos, 1.0), (output.neg, -1.0)] {
+                    let Some(row) = node.checked_sub(1) else {
+                        continue;
+                    };
+                    for &(column, partial) in &output.partials {
+                        if matrix.get_index(row, column).is_some() {
+                            matrix.add(row, column, sign * partial);
+                        }
+                    }
+                    if let Some(entry) = rhs.get_mut(row) {
+                        *entry -= sign * output.current;
+                    }
+                }
+            }
+        }
+    }
+
     /// Add the static-only residual retained by the last accepted XSPICE
     /// evaluation to a probe RHS.  Applying queued stamps directly to the
     /// residual avoids rebuilding matrix topology for every accepted step.
