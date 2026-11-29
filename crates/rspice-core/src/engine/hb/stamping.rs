@@ -116,6 +116,14 @@ impl Engine {
                 .map_err(super::hb_kernel_error)?;
         }
 
+        // The capability gate admits only memoryless code models the
+        // collocation sampler reads through node voltages.
+        for instance in &circuit.xspice_instances {
+            solver
+                .add_code_model(crate::xspice::XspiceInstance::clone(instance))
+                .map_err(super::hb_kernel_error)?;
+        }
+
         for jfet in &circuit.jfets {
             let drain = Self::hb_node_to_solver_index(jfet.drain, num_nodes);
             let gate = Self::hb_node_to_solver_index(jfet.gate, num_nodes);

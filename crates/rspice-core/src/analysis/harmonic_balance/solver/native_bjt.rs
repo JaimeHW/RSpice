@@ -208,6 +208,7 @@ impl HbSolver {
             || !self.native_bsim3.is_empty()
             || !self.native_bsim4.is_empty()
             || !self.native_mos.is_empty()
+            || self.has_code_models()
             || !self.behavioral_sources.is_empty()
             || !self.periodic_capacitors.is_empty()
             || self.has_veriloga_devices()
@@ -801,6 +802,13 @@ impl HbSolver {
             NativeStamp::verdict(f, q, || {
                 format!("generated Verilog-A device '{}'", device.name())
             })?;
+        }
+        for device in &mut self.code_models {
+            if selected.is_some_and(|rows| !device.nodes().iter().any(|&node| rows[node - 1])) {
+                continue;
+            }
+            device.stamp_periodic_f(solution, time, f)?;
+            NativeStamp::verdict(f, q, || format!("XSPICE instance '{}'", device.name()))?;
         }
         let prescribed = if let Some(prescribed) = &self.quasi_prescribed_integrals {
             prescribed.sample(

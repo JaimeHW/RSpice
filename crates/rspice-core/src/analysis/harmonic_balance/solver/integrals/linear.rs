@@ -165,6 +165,11 @@ impl HbSolver {
                 exclude_node(node);
             }
         }
+        for device in &self.code_models {
+            for &node in device.nodes() {
+                exclude_node(node);
+            }
+        }
         for capacitor in &self.periodic_capacitors {
             if capacitor.branch.is_none() {
                 exclude_node(capacitor.pos);

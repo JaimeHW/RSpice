@@ -397,6 +397,12 @@ const GENERATED_VERILOGA_PSS_STATE: &str = "a model whose generator proved its r
 /// instance answers from its model's declaration and its ports.
 const XSPICE_MEMORYLESS: &str = "a code model that declares itself memoryless, its outputs \
      and partials a function of its present analog inputs alone, on scalar analog terminals";
+/// The condition behind an XSPICE instance's collocation samples: a
+/// memoryless instance read through node voltages, whose outputs are
+/// currents between nodes.
+const XSPICE_SAMPLED: &str = "a code model that declares itself memoryless, its outputs and \
+     partials a function of its present analog inputs alone, whose inputs are node voltages \
+     and whose outputs are currents between nodes";
 /// One reason covers all six contracts for a mixed Verilog-AMS module, so it
 /// is stated once instead of six near-identical times.
 const MIXED_SIGNAL_INTERLEAVE: &str = "periodic steady state with running discrete state: a mixed Verilog-AMS module's \
@@ -708,14 +714,14 @@ pub(crate) const fn periodic_capability_descriptor(
         // its ports (`XspiceInstance::periodic_refusal`), so a model that
         // keeps accepted-step or event state refuses with its own reason.
         F::XspiceInstance => PeriodicCapabilityDescriptor {
-            residual_jacobian: Inapplicable,
+            residual_jacobian: Restricted(XSPICE_SAMPLED),
             dynamic_state: Restricted(
                 "model must declare complete dynamic-state descriptor equations",
             ),
-            small_signal: Absent("XSPICE code-model equations"),
-            noise: Inapplicable,
+            small_signal: Restricted(XSPICE_SAMPLED),
+            noise: Absent("cyclostationary XSPICE port noise"),
             pss_state: Restricted(XSPICE_MEMORYLESS),
-            envelope: Absent(ENVELOPE_LINEAR_SUBSET),
+            envelope: Restricted(XSPICE_SAMPLED),
         },
         F::RuntimeVerilogA => PeriodicCapabilityDescriptor {
             // The analysis capability gate decides the condition per instance
@@ -1155,6 +1161,11 @@ fn periodic_residual_gaps_in_context(circuit: &CircuitData, carrier: bool) -> Ve
         }
     }
 
+    gaps.extend(xspice_gaps(
+        circuit,
+        crate::xspice::XspiceInstance::memoryless_sampling_refusal,
+    ));
+
     // Families whose exact periodic residual is absent outright, reported in
     // declaration order so the summary is stable.
     for family in PeriodicDeviceFamily::ALL {
@@ -1242,6 +1253,10 @@ fn periodic_descriptor_gaps_in_context(circuit: &CircuitData, carrier: bool) -> 
                         ));
                     }
                 }
+                F::XspiceInstance => gaps.extend(xspice_gaps(
+                    circuit,
+                    crate::xspice::XspiceInstance::memoryless_sampling_refusal,
+                )),
                 _ => {}
             },
         }
@@ -1485,7 +1500,14 @@ pub(in crate::engine) fn envelope_gaps(circuit: &CircuitData) -> Vec<CapabilityG
             Inapplicable | Complete => {}
             Absent(_) => gaps.push(CapabilityGap::new(family, family.label())),
             Restricted(_) => {
-                if family == F::Resistor && circuit.resistors.thermal.iter().any(Option::is_some) {
+                if family == F::XspiceInstance {
+                    gaps.extend(xspice_gaps(
+                        circuit,
+                        crate::xspice::XspiceInstance::memoryless_sampling_refusal,
+                    ));
+                } else if family == F::Resistor
+                    && circuit.resistors.thermal.iter().any(Option::is_some)
+                {
                     gaps.push(CapabilityGap::new(
                         family,
                         "thermal resistor accepted temperature state",

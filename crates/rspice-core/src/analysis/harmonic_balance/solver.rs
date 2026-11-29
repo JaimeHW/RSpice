@@ -13,6 +13,7 @@ use crate::abort_signal::NoAbort;
 use num_complex::Complex64;
 
 mod capacitors;
+mod code_models;
 mod currents;
 mod dc;
 mod devices;
@@ -1143,6 +1144,8 @@ pub struct HbSolver {
     native_bsim3: Vec<crate::device::mosfet::bsim3v3::Bsim3v3Device>,
     native_bsim4: Vec<crate::device::mosfet::bsim4v8::Bsim4v8Device>,
     native_mos: Vec<crate::device::Mosfet>,
+    /// Memoryless code models, sampled through their node voltages.
+    code_models: Vec<code_models::HbCodeModel>,
     periodic_capacitors: Vec<capacitors::PeriodicCapacitor>,
 
     /// Bound constitutive expressions over the complete physical/integral basis.

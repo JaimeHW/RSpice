@@ -335,6 +335,13 @@ impl HbSolver {
                 }
             }
         }
+        for device in &self.code_models {
+            for &row in device.nodes() {
+                for &col in device.nodes() {
+                    insert(row - 1, col - 1)?;
+                }
+            }
+        }
         let response_start = self.num_nodes + self.ac_response_branch_start();
         for row in response_start..self.num_nodes + self.exact_mna_branches().len() {
             insert(row, row)?;

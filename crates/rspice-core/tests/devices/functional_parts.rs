@@ -380,6 +380,106 @@ fn op_amp_follower_filter_reaches_its_periodic_steady_state() {
 }
 
 #[test]
+fn op_amp_follower_filter_harmonic_balance_is_its_ac_response_on_its_bias() {
+    // The OTA stages are sampled at the collocation points like any
+    // nonlinear device; at 0.1 V the follower stays linear, so the orbit is
+    // the operating point plus the AC response at the tone.
+    let netlist = parse(FOLLOWER_FILTER);
+    let hb = Engine::default()
+        .run_hb(
+            &netlist,
+            rspice_core::analysis::harmonic_balance::HbConfig::new(1e3).with_harmonics(20),
+        )
+        .unwrap_or_else(|error| panic!("HB solves: {error}"));
+    let out = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|voltage| voltage.node_name.eq_ignore_ascii_case("out"))
+        .expect("out solved");
+    // LTspice 26.1.1 batch: operating point V(out) = 1.649991708524, AC at
+    // 1 kHz V(out) = 0.9094235152 - 0.2694998705j per volt; the spectrum is
+    // cosine-referenced, the tone a 0.1 V sine.
+    let expected = 0.1
+        * num_complex::Complex64::new(0.909_423_515_2, -0.269_499_870_5)
+        * num_complex::Complex64::new(0.0, -1.0);
+    assert_close("DC", out.coefficients[0].re, 1.649_991_708_524, 1e-9);
+    assert_close("fundamental re", out.coefficients[1].re, expected.re, 1e-9);
+    assert_close("fundamental im", out.coefficients[1].im, expected.im, 1e-9);
+    for (harmonic, coefficient) in out.coefficients.iter().enumerate().skip(2) {
+        assert!(
+            coefficient.norm() < 1e-9,
+            "harmonic {harmonic} is {:e}",
+            coefficient.norm()
+        );
+    }
+
+    // Periodic AC about the orbit: no conversion between sidebands, and the
+    // through response is the AC response at the offset. LTspice 26.1.1 AC
+    // at 10 kHz: V(out) = 7.940593261e-4 - 0.3304661783j per volt.
+    use rspice_core::analysis::{PacConfig, PacSweepType};
+    let pac = Engine::default()
+        .run_pac(
+            &netlist,
+            PacConfig::new()
+                .with_fundamental(1e3)
+                .with_sweep(1e4, 1e4, 1)
+                .with_sweep_type(PacSweepType::Linear)
+                .with_sidebands(-1, 1)
+                .with_input_source("vin")
+                .with_output_node("out"),
+        )
+        .unwrap_or_else(|error| panic!("PAC solves: {error}"));
+    let through = pac
+        .result
+        .conversion_matrix
+        .get(0, 0, 0)
+        .expect("sideband 0");
+    assert_close("PAC re", through.re, 7.940_593_261e-4, 1e-9);
+    assert_close("PAC im", through.im, -0.330_466_178_3, 1e-9);
+    for sideband in [-1, 1] {
+        let converted = pac
+            .result
+            .conversion_matrix
+            .get(0, sideband, 0)
+            .expect("sideband");
+        assert!(converted.norm() < 1e-9, "sideband {sideband}: {converted}");
+    }
+}
+
+#[test]
+fn op_amp_follower_filter_envelope_continues_from_its_carrier() {
+    // A slow source on its own branch, frozen for the carrier and released
+    // at slow time zero: the continuation starts on the carrier's orbit.
+    let deck = FOLLOWER_FILTER.replace(
+        ".end",
+        "VSLOW slow 0 PWL(0 0 1m 0.1)\nRSLOW slow 0 1k\n.end",
+    );
+    let result = Engine::default()
+        .run_envelope_with_abort(
+            &parse(&deck),
+            rspice_core::analysis::harmonic_balance::HbConfig::new(1e3).with_harmonics(8),
+            &["VSLOW".into()],
+            2e-3,
+            1e-5,
+            &NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("envelope solves: {error}"));
+    let transient = result.continued_transient();
+    let out = waveform(transient, "out");
+    // The orbit at phase zero, from the same LTspice operating point and AC
+    // response: 1.649991709 + 0.1 * Re((0.9094235 - 0.2694999j) * -j).
+    let start = 1.649_991_709 - 0.1 * 0.269_499_870_5;
+    assert_close("V(out) at slow time zero", out[0], start, 1e-6);
+    assert_close(
+        "V(out) two periods on",
+        *out.last().expect("rows"),
+        start,
+        2e-5,
+    );
+}
+
+#[test]
 fn every_functional_subcircuit_parses_and_its_default_instance_solves() {
     // Each part with its defaults, its positive supply pin at 5 V, its
     // negative or ground pin at ground and every other pin loaded to ground.
