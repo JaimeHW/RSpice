@@ -150,8 +150,8 @@ pub(super) fn show_datasets(
 }
 
 /// The row of the run at `run_at` in `runs`: a click or Up and Down show a
-/// run, its overlay toggle lays it over the sheet, and its menu holds what
-/// else a run offers.
+/// run, its overlay toggle lays it over the sheet, its pin keeps it past
+/// retention as a baseline, and its menu holds what else a run offers.
 fn run_row(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,
@@ -183,15 +183,6 @@ fn run_row(
         ""
     };
     let overlaid = state.model.simulation.is_dataset_overlaid(run.dataset_id);
-    let pinned_meta;
-    let run_meta = match (pinned, run_meta.is_empty()) {
-        (false, _) => run_meta,
-        (true, true) => "pinned",
-        (true, false) => {
-            pinned_meta = format!("pinned \u{b7} {run_meta}");
-            pinned_meta.as_str()
-        }
-    };
     let responses = result_dataset_row(
         ui,
         run_row_id(run.dataset_id),
@@ -204,6 +195,7 @@ fn run_row(
         run_active,
         run_meta,
         overlaid,
+        retained.is_some().then_some(pinned),
         mark.as_ref().map(|mark| mark.width(ui)),
     );
     if let (Some(mark), Some(slot)) = (&mark, responses.mark) {
@@ -290,6 +282,12 @@ fn run_row(
         if log {
             open_run_log(state.model, state.workbench, run_id);
         }
+    }
+    // The glyph says what the pin did; only a refusal has words.
+    if responses.pin.is_some_and(|response| response.clicked())
+        && let Err(reason) = super::results_runs::set_run_pinned(state, run.dataset_id, !pinned)
+    {
+        state.workbench.prompt(reason);
     }
     if responses.overlay.is_some_and(|response| response.clicked()) {
         let enabled = state

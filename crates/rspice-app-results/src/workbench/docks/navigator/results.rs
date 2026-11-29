@@ -2234,6 +2234,8 @@ pub(super) struct ResultRun {
 pub(super) struct ResultDatasetRowResponses {
     pub(super) selection: Response,
     pub(super) overlay: Option<Response>,
+    /// The run's pin, which keeps it past retention as a baseline.
+    pub(super) pin: Option<Response>,
     /// Where the run's mark stands, after its label, when it has one.
     pub(super) mark: Option<egui::Rect>,
 }
@@ -2286,6 +2288,7 @@ pub(super) fn result_dataset_row(
     selected: bool,
     meta: &str,
     overlaid: bool,
+    pinned: Option<bool>,
     mark_width: Option<f32>,
 ) -> ResultDatasetRowResponses {
     let t = Tokens::get(ui.ctx());
@@ -2295,9 +2298,16 @@ pub(super) fn result_dataset_row(
         egui::Sense::hover(),
     );
     let overlay_width = if selected { 0.0 } else { 30.0 };
-    let selection_rect = egui::Rect::from_min_max(
+    let pin_width = if pinned.is_some() { RUN_PIN_WIDTH } else { 0.0 };
+    // The band a hover or the selection fills: the row up to its overlay
+    // toggle, the pin included.
+    let band = egui::Rect::from_min_max(
         rect.left_top(),
         egui::pos2(rect.right() - overlay_width, rect.bottom()),
+    );
+    let selection_rect = egui::Rect::from_min_max(
+        rect.left_top(),
+        egui::pos2(band.right() - pin_width, rect.bottom()),
     );
     let selection = ui.interact(selection_rect, id, egui::Sense::click());
     selection.widget_info(|| {
@@ -2308,11 +2318,29 @@ pub(super) fn result_dataset_row(
             label,
         )
     });
-    let overlay = (!selected).then(|| {
-        let overlay_rect = egui::Rect::from_min_max(
+    let pin = pinned.map(|pinned| {
+        let pin_rect = egui::Rect::from_min_max(
             egui::pos2(selection_rect.right(), rect.top()),
-            rect.right_bottom(),
+            egui::pos2(band.right(), rect.bottom()),
         );
+        let response = ui.interact(
+            pin_rect,
+            ui.id().with(("result-dataset-pin", label)),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                pinned,
+                format!("Pin {label}"),
+            )
+        });
+        (pin_rect, pinned, response)
+    });
+    let overlay = (!selected).then(|| {
+        let overlay_rect =
+            egui::Rect::from_min_max(egui::pos2(band.right(), rect.top()), rect.right_bottom());
         let response = ui.interact(
             overlay_rect,
             ui.id().with(("result-dataset-overlay", label)),
@@ -2353,9 +2381,12 @@ pub(super) fn result_dataset_row(
                 format!("Overlay {label} on the active result sheet")
             })
     });
-    if selected || selection.hovered() {
+    let pin_hovered = pin
+        .as_ref()
+        .is_some_and(|(_, _, response)| response.hovered());
+    if selected || selection.hovered() || pin_hovered {
         ui.painter().rect_filled(
-            selection_rect,
+            band,
             0.0,
             if selected {
                 t.color.accent_dim
@@ -2364,6 +2395,31 @@ pub(super) fn result_dataset_row(
             },
         );
     }
+    // A pinned run shows its pin; any other row offers one while the pointer
+    // is on it.
+    let pin = pin.map(|(pin_rect, pinned, response)| {
+        if pinned || selection.hovered() || response.hovered() || response.has_focus() {
+            WorkbenchIcon::Pin.paint(
+                ui.painter(),
+                egui::Rect::from_center_size(pin_rect.center(), egui::vec2(13.0, 13.0)),
+                if response.hovered() {
+                    t.color.text
+                } else if pinned {
+                    t.color.text_dim
+                } else {
+                    t.color.text_faint
+                },
+            );
+        }
+        theme::paint_focus_ring(ui, &response, pin_rect);
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if pinned {
+                format!("Unpin {label}; retention may then discard it")
+            } else {
+                format!("Pin {label}, so retention never discards it")
+            })
+    });
     if selected {
         ui.painter().rect_filled(
             egui::Rect::from_min_max(
@@ -2455,12 +2511,16 @@ pub(super) fn result_dataset_row(
     ResultDatasetRowResponses {
         selection,
         overlay,
+        pin,
         mark,
     }
 }
 
 /// The gap between a run's name and its mark.
 pub(super) const RUN_MARK_GAP: f32 = 6.0;
+
+/// How wide a run row's pin stands.
+const RUN_PIN_WIDTH: f32 = 22.0;
 
 /// Where a run row `row` sets its mark `width` wide from `left`: a control
 /// one point inside the row at its top and foot.

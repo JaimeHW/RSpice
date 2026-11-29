@@ -1081,3 +1081,49 @@ fn a_new_run_of_the_plan_shown_shows_unless_an_older_run_was_picked() {
         "the newest run picked, the plan's next run shows"
     );
 }
+
+/// A run's pin stands on its own row on the data browser's Datasets tab:
+/// pressing it pins the run, so retention keeps it as a baseline, and
+/// pressing it again releases it. Nothing else on the row flips it.
+#[test]
+fn a_runs_pin_on_its_row_pins_and_releases_it() {
+    use egui::accesskit::Toggled;
+
+    let mut desk = Desk::new(session_with_a_run());
+    let (datasets, _) = desk
+        .nodes()
+        .into_iter()
+        .find(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.starts_with("Datasets,"))
+        })
+        .expect("the Datasets tab");
+    desk.click(datasets);
+    let pin = |desk: &mut Desk| {
+        desk.nodes()
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button
+                    && node
+                        .label()
+                        .is_some_and(|label| label.starts_with("Pin Run "))
+            })
+            .map(|(id, node)| (id, node.toggled()))
+            .expect("the run's row offers its pin")
+    };
+    let pinned = |desk: &Desk| {
+        desk.app.state.model.simulation.retained.runs[0]
+            .retention()
+            .is_pinned()
+    };
+
+    let (button, toggled) = pin(&mut desk);
+    assert_eq!(toggled, Some(Toggled::False));
+    assert!(!pinned(&desk));
+    desk.click(button);
+    assert!(pinned(&desk), "the pin keeps the run");
+    let (button, toggled) = pin(&mut desk);
+    assert_eq!(toggled, Some(Toggled::True));
+    desk.click(button);
+    assert!(!pinned(&desk), "pressed again, the pin lets the run go");
+}

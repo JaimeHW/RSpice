@@ -10,8 +10,8 @@ mod groups;
 use egui::Ui;
 
 use crate::product::RunId;
+use crate::state::CaptureGroupMembership;
 use crate::state::SimulationPage;
-use crate::state::{CaptureGroupMembership, RunRetention};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -154,17 +154,16 @@ const RETENTION_NOTE: &str = "A dataset is sealed against the plan that produced
                               for it.";
 
 /// The rules that mean nothing until there is a dataset to act on.
-const RETENTION_LIST_NOTE: &str = "The highlighted row is the active dataset. Selecting a row \
-                                   pins it as a golden baseline or releases it: a baseline \
-                                   survives the limit, and a released one becomes eligible for \
-                                   the next run to discard. Releasing never destroys the dataset \
-                                   on the spot, so a project can sit over its limit until it runs \
-                                   again. The baseline selected by Golden Regression is locked \
-                                   here until a different baseline is selected there.";
+const RETENTION_LIST_NOTE: &str = "The highlighted row is the active dataset. Pin a run on its \
+                                   row in Results to keep it past the limit as a golden \
+                                   baseline; a run unpinned there becomes eligible for the next \
+                                   run to discard, never on the spot, so a project can sit over \
+                                   its limit until it runs again. The baseline selected by Golden \
+                                   Regression stays pinned until a different one is selected \
+                                   there.";
 
 /// One retained dataset, as the retention card states it.
 struct RetentionRow {
-    run_id: RunId,
     dataset: String,
     analyses: String,
     /// What this dataset's retained executed decks cost, formatted, or the
@@ -356,7 +355,6 @@ fn retention_ledger(
         }
         decks.listed = decks.listed.saturating_add(deck_bytes.unwrap_or(0));
         rows.push(RetentionRow {
-            run_id: run.run_id,
             dataset: format!("Run {}", run.id),
             analyses: run.analyses.len().to_string(),
             decks: deck_bytes.map_or_else(|| "not retained".to_owned(), format_bytes),
@@ -516,7 +514,6 @@ fn retention_contract(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .collect();
     let selected = format!("{limit} datasets");
     let mut picked = None;
-    let mut reclassified = None;
     card(
         ui,
         "Retention",
@@ -565,7 +562,7 @@ fn retention_contract(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     &["Dataset", "Analyses", "Deck", "Retention"],
                 );
                 for row in &rows {
-                    let response = ledger_row(
+                    let _ = ledger_row(
                         ui,
                         &DATASET_COLUMNS,
                         &[
@@ -581,29 +578,10 @@ fn retention_contract(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                             },
                         ],
                         row.active,
-                        // The active regression baseline is reclassified in
-                        // Verification, not here, so its row refuses the press
-                        // rather than offering one it will not answer.
-                        if row.regression_baseline {
-                            RowPress::Ignored
-                        } else {
-                            RowPress::Taken
-                        },
+                        // A run is pinned, or released, on its own row in
+                        // Results; this table only reads its class out.
+                        RowPress::Ignored,
                     );
-                    if row.regression_baseline {
-                        response.on_hover_text(
-                            "This run is the plan's active Golden Regression baseline. Select a different baseline in Verification before releasing it.",
-                        );
-                    } else if response.clicked() {
-                        reclassified = Some((
-                            row.run_id,
-                            if row.pinned {
-                                RunRetention::Pruneable
-                            } else {
-                                RunRetention::GoldenBaseline
-                            },
-                        ));
-                    }
                 }
                 if summarized > 0 {
                     ledger_group(
@@ -618,9 +596,6 @@ fn retention_contract(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             card_note(ui, &note);
         },
     );
-    if let Some((run_id, retention)) = reclassified {
-        cx.model.simulation.set_run_retention(run_id, retention);
-    }
     if let Some(index) = picked
         && let Some(depth) = RETENTION_CHOICES.get(index)
     {
