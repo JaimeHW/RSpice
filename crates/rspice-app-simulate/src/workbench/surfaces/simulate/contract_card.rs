@@ -38,10 +38,12 @@ const STATEMENT_ROUND_TRIP_TOLERANCE: f64 = 1e-12;
 /// The card writer spells every number with `f64`'s own `Display`, so this
 /// respells each numeric token — bare or after `KEY=` — with the deck spelling
 /// [`crate::quantity::format_engineering_value`] gives (`Meg`, `u`), which is
-/// what a SPICE parser reads back. A spelling that does not re-parse to the
-/// same number keeps the digits as written. Integers below a million stay as
-/// written too: those are counts (`.ac dec 10`, `.mc 1000`) as often as
-/// quantities, and a count respelled `1k` reads as a quantity.
+/// what a SPICE parser reads back. Where the short spelling would round, the
+/// number keeps every digit on the same decade (`4.8828125u`, a 1024th of
+/// `5m`); a number neither spelling re-parses to keeps the digits as written.
+/// Integers below a million stay as written too: those are counts (`.ac dec
+/// 10`, `.mc 1000`) as often as quantities, and a count respelled `1k` reads
+/// as a quantity.
 pub fn engineering_statement(statement: &str) -> String {
     statement
         .split(' ')
@@ -60,12 +62,16 @@ fn engineering_token(token: &str) -> String {
     if !value.is_finite() || (value.fract() == 0.0 && value.abs() < 1e6) {
         return token.to_owned();
     }
-    let spelled = crate::quantity::format_engineering_value(value);
-    let round_trips = crate::quantity::parse_engineering_value(&spelled)
-        .is_ok_and(|parsed| (parsed - value).abs() <= value.abs() * STATEMENT_ROUND_TRIP_TOLERANCE);
-    if round_trips {
-        spelled
-    } else {
-        token.to_owned()
-    }
+    use crate::quantity::EngineeringPrecision::{Adaptive, UpTo};
+    [Adaptive, UpTo(12)]
+        .into_iter()
+        .map(|precision| {
+            crate::quantity::engineering::format_engineering_value_with(value, precision)
+        })
+        .find(|spelled| {
+            crate::quantity::parse_engineering_value(spelled).is_ok_and(|parsed| {
+                (parsed - value).abs() <= value.abs() * STATEMENT_ROUND_TRIP_TOLERANCE
+            })
+        })
+        .unwrap_or_else(|| token.to_owned())
 }

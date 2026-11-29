@@ -117,8 +117,13 @@ fn a_displayed_statement_is_spelled_in_engineering_notation_the_engine_accepts()
     );
     assert_eq!(
         engineering_statement(".tran 0.0000000012345678901 1"),
-        ".tran 0.0000000012345678901 1",
-        "a number engineering notation would round keeps its digits"
+        ".tran 1.2345678901n 1",
+        "a number the short spelling would round keeps every digit on its decade"
+    );
+    assert_eq!(
+        engineering_statement(".tran 1e-6 0.005 0 0.0000048828125"),
+        ".tran 1u 5m 0 4.8828125u",
+        "an accuracy preset's ceiling, a 1024th of the stop time, reads on its decade"
     );
 
     let mut app = RSpiceApp::test_instance();
