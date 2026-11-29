@@ -191,7 +191,8 @@ fn field(
             let current = row.effective.clone();
             option_field(ui, shown, &tooltip, |ui| {
                 let salt = format!("analysis-option-{}", row.option.key());
-                select(ui, &salt, label, &current, &choices, ui.available_width())
+                let width = super::choice_width(ui, &choices);
+                select(ui, &salt, label, &current, &choices, width)
                     .and_then(|index| choices.get(index).cloned())
             })
             .and_then(|chosen| advanced_options::setting_edit(row, &chosen))
@@ -204,7 +205,7 @@ fn field(
                     |(_, text)| text.to_owned(),
                 );
             let response = option_field(ui, shown, &tooltip, |ui| {
-                super::defaulted_input(ui, label, &mut text, ui.available_width())
+                super::defaulted_input(ui, label, &mut text, super::value_width(ui))
                     .on_hover_text(&tooltip)
             });
             if response.has_focus() {

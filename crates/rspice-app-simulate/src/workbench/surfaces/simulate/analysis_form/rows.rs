@@ -6,12 +6,39 @@ use rspice_ui_kit::widgets::control_height;
 
 const XF_ENABLED_CHOICES: &[&str] = &["Enabled", "Disabled"];
 
+/// The width of a well that holds a number or a short value: a quantity, a
+/// count, a tolerance, a word such as `auto`.
+pub(crate) const VALUE_WELL_WIDTH: f32 = 140.0;
+
+/// The width of a well that holds a name, an expression or a list: two value
+/// wells and the gap between them, so a picker beside a value fills it.
+pub(crate) const NAME_WELL_WIDTH: f32 = 2.0 * VALUE_WELL_WIDTH + tokens::FORM_ROW_GAP;
+
+/// How wide a value's well stands in the row `ui` lays out.
+pub(crate) fn value_width(ui: &Ui) -> f32 {
+    VALUE_WELL_WIDTH.min(ui.available_width())
+}
+
+/// How wide a name's well stands in the row `ui` lays out.
+pub(crate) fn name_width(ui: &Ui) -> f32 {
+    NAME_WELL_WIDTH.min(ui.available_width())
+}
+
+/// How wide a chooser of `options` stands: as its longest choice needs, never
+/// narrower than a value's well nor wider than a name's.
+pub(crate) fn choice_width(ui: &Ui, options: &[String]) -> f32 {
+    crate::ui::widgets::select_width(ui, options)
+        .clamp(VALUE_WELL_WIDTH, NAME_WELL_WIDTH)
+        .min(ui.available_width())
+}
+
 /// One field of a form: the kit's property row, its label in the label
 /// column, its control in the value column at the row's field height, so the
 /// form's rows keep the panel's rhythm and stand a form gap apart. `helper`
 /// is a word or two the label cannot carry (the notation, where an empty
-/// value comes from); hovering the row shows it.
-pub(super) fn field_cell<R>(
+/// value comes from); hovering the row shows it. The control is a name's
+/// well wide at most: no field stretches across the editor.
+pub(in crate::workbench::surfaces::simulate) fn field_cell<R>(
     ui: &mut Ui,
     label: &str,
     helper: Option<&str>,
@@ -21,7 +48,7 @@ pub(super) fn field_cell<R>(
     let row = ui
         .scope(|ui| {
             inner = Some(property_row_control(ui, label, |ui| {
-                ui.set_width(ui.available_width());
+                ui.set_width(name_width(ui));
                 add_control(ui)
             }));
         })
@@ -115,7 +142,10 @@ pub(super) fn full_width_field<R>(
     );
     let field = Rect::from_min_max(
         egui::pos2(rect.left() + value_left, rect.top()),
-        egui::pos2(rect.right() - label_left, rect.bottom()),
+        egui::pos2(
+            (rect.left() + value_left + NAME_WELL_WIDTH).min(rect.right() - label_left),
+            rect.bottom(),
+        ),
     );
     let mut cell = ui.new_child(
         UiBuilder::new()
@@ -153,7 +183,54 @@ pub(in crate::workbench::surfaces) fn input_row(
     value: &mut String,
 ) -> Response {
     field_cell(ui, label, None, |ui| {
-        mono_input(ui, label, value, ui.available_width())
+        mono_input(ui, label, value, value_width(ui))
+    })
+}
+
+/// [`input_row`] for a name, an expression or a list: a name's well.
+pub(super) fn name_input_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
+    field_cell(ui, label, None, |ui| {
+        mono_input(ui, label, value, name_width(ui))
+    })
+}
+
+/// [`name_input_row`], offered or withheld by the mode that reads it.
+pub(super) fn name_input_row_enabled(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    enabled: bool,
+) -> Response {
+    field_cell(ui, label, None, |ui| {
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, name_width(ui)))
+            .inner
+    })
+}
+
+/// [`name_input_row`] whose hover states a rule, as [`hinted_input_row`]'s
+/// does.
+pub(super) fn hinted_name_input_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+) -> Response {
+    field_cell(ui, label, Some(hint), |ui| {
+        mono_input(ui, label, value, name_width(ui))
+    })
+}
+
+/// [`hinted_name_input_row`], offered or withheld by the mode that reads it.
+pub(super) fn hinted_name_input_row_enabled(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    enabled: bool,
+) -> Response {
+    field_cell(ui, label, Some(hint), |ui| {
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, name_width(ui)))
+            .inner
     })
 }
 
@@ -164,10 +241,8 @@ pub(in crate::workbench::surfaces) fn input_row_enabled(
     enabled: bool,
 ) -> Response {
     field_cell(ui, label, None, |ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            mono_input(ui, label, value, ui.available_width())
-        })
-        .inner
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, value_width(ui)))
+            .inner
     })
 }
 
@@ -186,7 +261,7 @@ pub(super) fn hinted_input_row(
     hint: &str,
 ) -> Response {
     field_cell(ui, label, Some(hint), |ui| {
-        mono_input(ui, label, value, ui.available_width())
+        mono_input(ui, label, value, value_width(ui))
     })
 }
 
@@ -199,10 +274,8 @@ pub(super) fn hinted_input_row_enabled(
     enabled: bool,
 ) -> Response {
     field_cell(ui, label, Some(hint), |ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            mono_input(ui, label, value, ui.available_width())
-        })
-        .inner
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, value_width(ui)))
+            .inner
     })
 }
 
@@ -237,7 +310,7 @@ pub(super) fn hinted_quantity_input_row(
     locale: UiNumberLocale,
 ) -> Response {
     let response = field_cell(ui, label, Some(helper), |ui| {
-        mono_input(ui, label, value, ui.available_width())
+        mono_input(ui, label, value, value_width(ui))
     });
     normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
     response
@@ -259,10 +332,8 @@ pub(super) fn hinted_quantity_input_row_enabled(
     enabled: bool,
 ) -> Response {
     let response = field_cell(ui, label, Some(helper), |ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            mono_input(ui, label, value, ui.available_width())
-        })
-        .inner
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, value_width(ui)))
+            .inner
     });
     if enabled {
         normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
@@ -318,7 +389,8 @@ pub(in crate::workbench::surfaces) fn choice_row(
             .get(*value)
             .map_or("Schema unavailable", String::as_str);
         let salt = format!("analysis-field-{}-{label}", ui.id().value());
-        if let Some(index) = select(ui, &salt, label, current, &options, ui.available_width()) {
+        let width = choice_width(ui, &options);
+        if let Some(index) = select(ui, &salt, label, current, &options, width) {
             *value = index;
             true
         } else {
@@ -336,7 +408,7 @@ pub(in crate::workbench::surfaces) fn choice_row(
 /// A written value is this analysis's own and needs no word beside it.
 pub(super) fn plan_policy_tolerance_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
     field_cell(ui, label, None, |ui| {
-        defaulted_input(ui, label, value, ui.available_width())
+        defaulted_input(ui, label, value, value_width(ui))
     })
 }
 
@@ -398,15 +470,10 @@ pub(super) fn choice_row_with_disabled(
             .get(*value)
             .map_or("Schema unavailable", String::as_str);
         let salt = format!("analysis-field-disabled-{}-{label}", ui.id().value());
-        if let Some(index) = select_with_disabled(
-            ui,
-            &salt,
-            label,
-            current,
-            &options,
-            disabled,
-            ui.available_width(),
-        ) {
+        let width = choice_width(ui, &options);
+        if let Some(index) =
+            select_with_disabled(ui, &salt, label, current, &options, disabled, width)
+        {
             *value = index;
             true
         } else {
@@ -422,13 +489,15 @@ pub(super) fn mono_input_with_suffix(
     suffix: &'static str,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
-    let width = ui.available_width();
     let suffix_font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let suffix_width = ui
         .painter()
         .layout_no_wrap(suffix.to_owned(), suffix_font.clone(), t.color.text_dim)
         .size()
         .x;
+    // A value's well, and its unit after it.
+    let width =
+        (VALUE_WELL_WIDTH + ENVELOPE_INLINE_CONTROL_GAP + suffix_width).min(ui.available_width());
     ui.allocate_ui_with_layout(
         vec2(width, control_height(ui)),
         Layout::left_to_right(Align::Center),

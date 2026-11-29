@@ -11,7 +11,7 @@ use egui::Ui;
 
 use crate::simulation::plan::AcDataDraft;
 
-use super::{field_advisory, field_note, hinted_input_row, input_row};
+use super::{field_advisory, field_note, hinted_name_input_row, name_input_row};
 
 /// Render the AC frequency-table fields.
 pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
@@ -24,10 +24,10 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
     ) {
         setup.from_netlist = source == 1;
     }
-    input_row(ui, "Table", &mut setup.table_name);
+    name_input_row(ui, "Table", &mut setup.table_name);
     if setup.from_netlist {
     } else {
-        hinted_input_row(
+        hinted_name_input_row(
             ui,
             "Frequencies",
             &mut setup.frequencies,
@@ -37,8 +37,8 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
         for (index, column) in setup.parameter_columns.iter_mut().enumerate() {
             ui.push_id(("ac-data-column", index), |ui| {
                 super::sub_header(ui, &format!("Parameter column {}", index + 1));
-                hinted_input_row(ui, "Parameter", &mut column.name, "e.g. load or R1:R");
-                hinted_input_row(
+                hinted_name_input_row(ui, "Parameter", &mut column.name, "e.g. load or R1:R");
+                hinted_name_input_row(
                     ui,
                     "Values",
                     &mut column.values,

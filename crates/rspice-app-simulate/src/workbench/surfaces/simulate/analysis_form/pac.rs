@@ -8,8 +8,8 @@ use crate::simulation::dialog::PacDialogState;
 
 use super::{
     QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, hinted_input_row,
-    hinted_input_row_enabled, input_row, plan_policy_tolerance_row, quantity_input_row,
-    sweep_point_field_label, switch_row,
+    hinted_input_row_enabled, input_row, name_input_row, plan_policy_tolerance_row,
+    quantity_input_row, sweep_point_field_label, switch_row,
 };
 
 /// Render the periodic AC fields.
@@ -41,9 +41,9 @@ pub(super) fn fields(
         &mut setup.num_points,
     );
     choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
-    input_row(ui, "Input source", &mut setup.input_source);
-    input_row(ui, "Output", &mut setup.output_node);
-    input_row(ui, "Output ref", &mut setup.output_ref);
+    name_input_row(ui, "Input source", &mut setup.input_source);
+    name_input_row(ui, "Output", &mut setup.output_node);
+    name_input_row(ui, "Output ref", &mut setup.output_ref);
     input_row(ui, "Magnitude", &mut setup.pac_magnitude);
     // The card states the sideband range in one of two ways and refuses both
     // at once, so the symmetric field is withheld while either end below is

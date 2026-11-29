@@ -12,8 +12,8 @@ use egui::Ui;
 use crate::simulation::dialog::McDialogState;
 
 use super::{
-    choice_row, choice_row_with_disabled, field_note, hinted_input_row_enabled, input_row,
-    input_row_enabled,
+    choice_row, choice_row_with_disabled, field_note, hinted_input_row_enabled,
+    hinted_name_input_row_enabled, input_row, input_row_enabled, name_input_row,
 };
 
 /// Render the Monte Carlo fields.
@@ -29,7 +29,7 @@ pub(super) fn fields(
         "Operating point: all node voltages",
     );
     let configured = setup.base_analysis.is_some();
-    hinted_input_row_enabled(
+    hinted_name_input_row_enabled(
         ui,
         "Measurements",
         &mut setup.measurements,
@@ -71,7 +71,7 @@ pub(super) fn fields(
     // The subset narrows only the stated-spread source. A deck that states its
     // own statistics names what it varies itself, and the engine refuses a
     // generic filter beside them, so the field goes quiet with the two above.
-    hinted_input_row_enabled(
+    hinted_name_input_row_enabled(
         ui,
         "Vary only",
         &mut setup.vary_only,
@@ -119,7 +119,7 @@ fn custom_statistics(ui: &mut Ui, setup: &mut McDialogState) {
     let mut remove = None;
     for (index, row) in setup.variations.iter_mut().enumerate() {
         ui.push_id(("mc-variation", index), |ui| {
-            input_row(ui, "Parameter", &mut row.parameter);
+            name_input_row(ui, "Parameter", &mut row.parameter);
             choice_row(ui, "Scope", &["Process", "Mismatch"], &mut row.scope);
             choice_row(
                 ui,
@@ -163,7 +163,7 @@ fn custom_statistics(ui: &mut Ui, setup: &mut McDialogState) {
     for (index, row) in setup.correlations.iter_mut().enumerate() {
         ui.push_id(("mc-correlation", index), |ui| {
             choice_row(ui, "Scope", &["Process", "Mismatch"], &mut row.scope);
-            input_row(ui, "Parameters", &mut row.parameters);
+            name_input_row(ui, "Parameters", &mut row.parameters);
             input_row(ui, "Correlation", &mut row.coefficient);
             if super::action_line(ui, "Remove correlation") {
                 remove = Some(index);

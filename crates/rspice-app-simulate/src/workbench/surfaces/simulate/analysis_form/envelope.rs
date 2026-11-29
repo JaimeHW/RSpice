@@ -14,8 +14,8 @@ use crate::simulation::dialog::EnvelopeDialogState;
 
 use super::{
     QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row, mono_input,
-    mono_input_with_suffix, named_periodic_source_row, normalize_quantity_on_focus_loss,
-    select_mono_with_response,
+    mono_input_with_suffix, name_input_row, named_periodic_source_row,
+    normalize_quantity_on_focus_loss, select_mono_with_response,
 };
 
 pub(super) const ENVELOPE_FIELD_LABELS: [&str; 7] = [
@@ -60,7 +60,7 @@ pub(super) fn envelope_harmonic_order_row(ui: &mut Ui, value: &mut String) -> Re
         ui,
         ENVELOPE_FIELD_LABELS[3],
         Some(ENVELOPE_HARMONIC_ORDER_HELPER),
-        |ui| mono_input(ui, ENVELOPE_FIELD_LABELS[3], value, ui.available_width()),
+        |ui| mono_input(ui, ENVELOPE_FIELD_LABELS[3], value, super::value_width(ui)),
     )
 }
 
@@ -122,7 +122,7 @@ pub(super) fn fields(
     locale: UiNumberLocale,
 ) {
     super::switch_row(ui, "Multirate solver", &mut setup.multirate_enabled);
-    input_row(ui, ENVELOPE_FIELD_LABELS[0], &mut setup.carrier_tones);
+    name_input_row(ui, ENVELOPE_FIELD_LABELS[0], &mut setup.carrier_tones);
     envelope_time_input_row(
         ui,
         ENVELOPE_FIELD_LABELS[1],

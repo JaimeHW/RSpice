@@ -213,6 +213,7 @@ fn select_row(
         prerequisite.stable_id()
     );
     rspice_ui_kit::panels::property_row_control(ui, label, |ui| {
-        crate::ui::widgets::select(ui, &salt, label, current, options, ui.available_width())
+        let width = super::choice_width(ui, options);
+        crate::ui::widgets::select(ui, &salt, label, current, options, width)
     })
 }

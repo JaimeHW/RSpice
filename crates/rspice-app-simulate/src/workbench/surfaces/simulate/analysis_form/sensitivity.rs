@@ -17,7 +17,7 @@ use crate::simulation::dialog::SensDialogState;
 
 use super::{
     QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, choice_row_enabled,
-    field_cell, hinted_quantity_input_row_enabled, input_row, input_row_enabled, mono_input,
+    field_cell, hinted_quantity_input_row_enabled, input_row_enabled, mono_input, name_input_row,
     quantity_input_row_enabled, sweep_point_field_label,
 };
 
@@ -39,7 +39,7 @@ pub(super) fn fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    input_row(ui, "Output", &mut setup.output_expr);
+    name_input_row(ui, "Output", &mut setup.output_expr);
     choice_row(ui, "Mode", &["DC", "AC"], &mut setup.sens_type_idx);
     field_cell(ui, "Filter", Some(FILTER_HINT), |ui| {
         mono_input(ui, "Filter", &mut setup.filter, ui.available_width()).on_hover_text(FILTER_HELP)

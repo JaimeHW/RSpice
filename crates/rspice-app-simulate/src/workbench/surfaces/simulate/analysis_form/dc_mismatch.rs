@@ -5,7 +5,7 @@ use egui::Ui;
 
 use crate::simulation::plan::DcMismatchDraft;
 
-use super::{hinted_input_row, switch_row};
+use super::{hinted_input_row, hinted_name_input_row, switch_row};
 
 /// Render the DC mismatch fields.
 pub(super) fn fields(ui: &mut Ui, setup: &mut DcMismatchDraft) {
@@ -13,7 +13,7 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcMismatchDraft) {
     // pair and a branch current as well as a node, so the row says which
     // spellings it takes rather than leaving the reader to guess from one
     // example.
-    hinted_input_row(
+    hinted_name_input_row(
         ui,
         "Output expression",
         &mut setup.output_expression,

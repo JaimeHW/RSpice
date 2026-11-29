@@ -24,7 +24,8 @@ use crate::simulation::dialog::HbDialogState;
 
 use super::{
     QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row, hinted_input_row,
-    hinted_switch_row, input_row, input_row_enabled, quantity_input_row, sub_header, switch_row,
+    hinted_switch_row, input_row, input_row_enabled, name_input_row, quantity_input_row,
+    sub_header, switch_row,
 };
 
 /// The order and wording of the harmonic-balance form's own fields.
@@ -140,7 +141,7 @@ pub(super) fn fields(
             locale,
         );
         input_row(ui, "Harmonics", &mut tone.harmonics);
-        input_row(ui, "Source", &mut tone.source);
+        name_input_row(ui, "Source", &mut tone.source);
         if action_line(ui, "Remove tone") {
             remove = Some(idx);
         }

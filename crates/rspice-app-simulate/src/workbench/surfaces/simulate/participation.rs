@@ -325,8 +325,14 @@ pub(super) fn participation_row(
     let current = run_at_value(entry, matrix);
     // The panel's width, which the point table spans.
     let span = ui.max_rect().x_range();
+    // As wide as the longest thing it can say for this run set.
+    let says = [
+        RUN_AT_CHOICES[0].to_owned(),
+        RUN_AT_CHOICES[1].to_owned(),
+        format!("{}: {matrix} of {matrix}", RUN_AT_CHOICES[2]),
+    ];
     let picked = rspice_ui_kit::panels::property_row_control(ui, "Points", |ui| {
-        let width = ui.available_width();
+        let width = super::analysis_form::choice_width(ui, &says);
         crate::ui::widgets::select_panel(
             ui,
             "analysis-run-at",

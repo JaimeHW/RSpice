@@ -7,7 +7,7 @@ use crate::simulation::plan::NumericOverrideOption;
 use crate::ui::widgets::problem_line;
 use crate::workbench::state::{DraftEdit, OpenDraft, OpenField};
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
-use rspice_ui_kit::panels::{panel_body, property_row_input, section_header};
+use rspice_ui_kit::panels::{panel_body, section_header};
 
 #[derive(Clone)]
 pub(super) struct SelectedAnalysis {
@@ -732,11 +732,28 @@ fn name_row(ui: &mut Ui, selected: &SelectedAnalysis) -> Option<String> {
     let mut text = ui
         .data_mut(|data| data.get_temp::<String>(key))
         .unwrap_or_else(|| selected.name.clone());
-    // An explicit identity, so the refusal line above it cannot move it.
+    // An explicit identity, so the refusal line above it cannot move it. A
+    // name is words, so it is set in the proportional face; values below it
+    // stay in the mono one.
     let response = ui
         .scope_builder(
             egui::UiBuilder::new().id(egui::Id::new("analysis-editor-name-row")),
-            |ui| property_row_input(ui, "Name", &mut text, false),
+            |ui| {
+                analysis_form::field_cell(ui, "Name", None, |ui| {
+                    let response = ui.add_sized(
+                        egui::vec2(
+                            analysis_form::name_width(ui),
+                            rspice_ui_kit::widgets::control_height(ui),
+                        ),
+                        egui::TextEdit::singleline(&mut text)
+                            .font(theme::field_sans())
+                            .vertical_align(egui::Align::Center)
+                            .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
+                    );
+                    crate::ui::widgets::name_control(ui, &response, "Name");
+                    response
+                })
+            },
         )
         .inner
         .on_hover_text("Empty gives the analysis its kind's name");

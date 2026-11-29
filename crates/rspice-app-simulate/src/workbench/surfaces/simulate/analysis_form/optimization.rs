@@ -15,7 +15,10 @@ use egui::Ui;
 
 use crate::simulation::dialog::OptimizationDialogState;
 
-use super::{choice_row, hinted_input_row, input_row, input_row_enabled, sub_header};
+use super::{
+    choice_row, hinted_input_row, input_row, input_row_enabled, name_input_row,
+    name_input_row_enabled, sub_header,
+};
 
 /// Render the optimization fields.
 pub(super) fn fields(
@@ -37,20 +40,20 @@ pub(super) fn fields(
     if weighted {
         weighted_objectives(ui, setup);
     }
-    super::hinted_input_row_enabled(
+    super::hinted_name_input_row_enabled(
         ui,
         "Measurement",
         &mut setup.objective_measurement,
         "A .MEAS name, scalar:name, last:signal or bin:index:quantity[:signal]",
         configured && !weighted,
     );
-    input_row(ui, "Variables", &mut setup.variables_text)
+    name_input_row(ui, "Variables", &mut setup.variables_text)
         .on_hover_text("One per line or comma, spelled name:min:max[:initial].");
     variable_domains(ui, setup);
     if configured {
         constraints(ui, setup);
     }
-    super::hinted_input_row_enabled(
+    super::hinted_name_input_row_enabled(
         ui,
         "Expression",
         &mut setup.objective_expression,
@@ -58,8 +61,8 @@ pub(super) fn fields(
         !configured,
     );
     let node_objective = !configured && setup.objective_expression.trim().is_empty();
-    input_row_enabled(ui, "Objective", &mut setup.objective_node, node_objective);
-    input_row_enabled(ui, "Obj ref", &mut setup.objective_ref, node_objective);
+    name_input_row_enabled(ui, "Objective", &mut setup.objective_node, node_objective);
+    name_input_row_enabled(ui, "Obj ref", &mut setup.objective_ref, node_objective);
     super::choice_row_enabled(
         ui,
         "Goal",
@@ -136,7 +139,7 @@ fn weighted_objectives(ui: &mut Ui, setup: &mut OptimizationDialogState) {
     for (index, term) in setup.objective_terms.iter_mut().enumerate() {
         ui.push_id(("optimization-objective", index), |ui| {
             sub_header(ui, &format!("Objective {}", index + 1));
-            input_row(ui, "Measurement", &mut term.measurement);
+            name_input_row(ui, "Measurement", &mut term.measurement);
             super::hinted_input_row(ui, "Unit", &mut term.unit, "blank: native; e.g. mV, ns, mW");
             choice_row(
                 ui,
@@ -165,7 +168,7 @@ fn variable_domains(ui: &mut Ui, setup: &mut OptimizationDialogState) {
     let mut remove = None;
     for (index, row) in setup.variable_domains.iter_mut().enumerate() {
         ui.push_id(("optimization-domain", index), |ui| {
-            input_row(ui, "Variable", &mut row.name);
+            name_input_row(ui, "Variable", &mut row.name);
             choice_row(
                 ui,
                 "Domain",
@@ -173,7 +176,7 @@ fn variable_domains(ui: &mut Ui, setup: &mut OptimizationDialogState) {
                 &mut row.mode,
             );
             input_row_enabled(ui, "Grid step", &mut row.step, row.mode == 2);
-            input_row_enabled(ui, "Allowed values", &mut row.values, row.mode == 3);
+            name_input_row_enabled(ui, "Allowed values", &mut row.values, row.mode == 3);
             if super::action_line(ui, "Remove variable domain") {
                 remove = Some(index);
             }
@@ -192,7 +195,7 @@ fn constraints(ui: &mut Ui, setup: &mut OptimizationDialogState) {
     let mut remove = None;
     for (index, row) in setup.constraints.iter_mut().enumerate() {
         ui.push_id(("optimization-constraint", index), |ui| {
-            input_row(ui, "Measurement", &mut row.measurement);
+            name_input_row(ui, "Measurement", &mut row.measurement);
             super::hinted_input_row(ui, "Unit", &mut row.unit, "blank: native; e.g. mV, ns, mW");
             input_row(ui, "Lower limit", &mut row.lower);
             input_row(ui, "Upper limit", &mut row.upper);

@@ -7,7 +7,7 @@ use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::PnoiseDialogState;
 
 use super::{
-    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, input_row,
+    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, input_row, name_input_row,
     quantity_input_row, sweep_point_field_label, switch_row,
 };
 
@@ -40,10 +40,10 @@ pub(super) fn fields(
         &mut setup.num_points,
     );
     choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
-    input_row(ui, "Output", &mut setup.output_node);
-    input_row(ui, "Output ref", &mut setup.output_ref);
+    name_input_row(ui, "Output", &mut setup.output_node);
+    name_input_row(ui, "Output ref", &mut setup.output_ref);
     ui.add_enabled_ui(setup.noise_ref_idx == 1, |ui| {
-        input_row(ui, "Input source", &mut setup.input_source);
+        name_input_row(ui, "Input source", &mut setup.input_source);
         input_row(ui, "Input sideband", &mut setup.input_sideband);
     });
     ui.add_enabled_ui(
@@ -80,8 +80,8 @@ pub(super) fn fields(
             2 | 3 => {
                 edge_fields(ui, &mut setup.sampling.edge, false);
                 if setup.sampling.mode_idx == 3 {
-                    input_row(ui, "Reference signal", &mut setup.sampling.reference_node);
-                    input_row(ui, "Reference return", &mut setup.sampling.reference_ref);
+                    name_input_row(ui, "Reference signal", &mut setup.sampling.reference_node);
+                    name_input_row(ui, "Reference return", &mut setup.sampling.reference_ref);
                     edge_fields(ui, &mut setup.sampling.reference_edge, true);
                     input_row(ui, "Added periods", &mut setup.sampling.periods);
                 }

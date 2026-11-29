@@ -19,7 +19,7 @@ use egui::Ui;
 use crate::ui::widgets::editable_select_mono;
 use crate::workbench::app_state::DcSetup;
 
-use super::{choice_row, field_cell, input_row, switch_row};
+use super::{choice_row, field_cell, input_row, name_input_row, switch_row};
 
 /// The design's names a DC sweep can step, which its name row offers.
 #[derive(Debug, Clone, Copy, Default)]
@@ -187,7 +187,7 @@ fn name_row(ui: &mut Ui, label: &str, hint: &str, offered: &[String], value: &mu
 /// a stop and a step or a count per decade or octave.
 fn value_rows(ui: &mut Ui, suffix: &str, setup: &mut DcAxis<'_>) {
     if setup.mode == 1 {
-        input_row(ui, &format!("Values{suffix}"), setup.values);
+        name_input_row(ui, &format!("Values{suffix}"), setup.values);
         return;
     }
     input_row(ui, &format!("Start{suffix}"), setup.start);

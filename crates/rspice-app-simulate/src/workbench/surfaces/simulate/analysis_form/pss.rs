@@ -32,7 +32,7 @@ use crate::simulation::dialog::{IntegrationMethod, PssDialogState};
 
 use super::{
     QuantityPresentationPolicy, UiNumberLocale, choice_row, enabled_choice_row, hinted_input_row,
-    hinted_input_row_enabled, hinted_switch_row, input_row, input_row_enabled,
+    hinted_input_row_enabled, hinted_switch_row, input_row, name_input_row_enabled,
     named_periodic_source_row, quantity_input_row,
 };
 
@@ -113,7 +113,7 @@ pub(super) fn fields(
     enabled_choice_row(ui, PSS_FIELD_LABELS[6], &mut setup.osc_mode);
     // The oscillator field is a stable member of the grid. Toggling autonomous
     // mode changes enablement, not the position of every field that follows it.
-    input_row_enabled(ui, PSS_FIELD_LABELS[7], &mut setup.osc_node, setup.osc_mode)
+    name_input_row_enabled(ui, PSS_FIELD_LABELS[7], &mut setup.osc_node, setup.osc_mode)
         .on_hover_text(OSCILLATOR_NODE_HINT);
     input_row(ui, PSS_FIELD_LABELS[8], &mut setup.num_harmonics);
     hinted_input_row(

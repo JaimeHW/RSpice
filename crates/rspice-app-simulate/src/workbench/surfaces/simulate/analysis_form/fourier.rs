@@ -14,8 +14,8 @@ use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::FourierDialogState;
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, action_line, hinted_input_row, input_row,
-    quantity_input_row, sub_header, switch_row,
+    QuantityPresentationPolicy, UiNumberLocale, action_line, hinted_name_input_row, input_row,
+    name_input_row, quantity_input_row, sub_header, switch_row,
 };
 
 /// Render the Fourier fields.
@@ -37,8 +37,8 @@ pub(super) fn fields(
     input_row(ui, "Periods", &mut setup.periods).on_hover_text(
         "Complete fundamental periods ending at To; From is the earliest allowed start.",
     );
-    input_row(ui, "Output", &mut setup.output_node);
-    input_row(ui, "Output ref", &mut setup.output_ref);
+    name_input_row(ui, "Output", &mut setup.output_node);
+    name_input_row(ui, "Output ref", &mut setup.output_ref);
     quantity_input_row(
         ui,
         "From",
@@ -60,7 +60,7 @@ pub(super) fn fields(
     let mut remove: Option<usize> = None;
     for (idx, output) in setup.additional_outputs.iter_mut().enumerate() {
         sub_header(ui, &format!("Output {}", idx + 2));
-        hinted_input_row(
+        hinted_name_input_row(
             ui,
             "Output",
             output,

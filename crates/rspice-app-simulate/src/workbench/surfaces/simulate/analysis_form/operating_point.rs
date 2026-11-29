@@ -10,7 +10,10 @@ use egui::Ui;
 
 use crate::simulation::dialog::OpDialogState;
 
-use super::{OpContextAvailability, choice_row, choice_row_with_disabled, field_cell, mono_input};
+use super::{
+    OpContextAvailability, choice_row, choice_row_with_disabled, field_cell, mono_input,
+    value_width,
+};
 use crate::ui::widgets::{SegmentedWidth, segmented};
 
 pub(super) const OP_FIELD_LABELS: [&str; 8] = [
@@ -149,7 +152,7 @@ pub(super) fn op_temperature_row(
         return;
     }
     let value = |ui: &mut Ui, temperature: &mut String| {
-        mono_input(ui, OP_FIXED_TEMPERATURE, temperature, ui.available_width())
+        mono_input(ui, OP_FIXED_TEMPERATURE, temperature, value_width(ui))
     };
     field_cell(ui, OP_FIXED_TEMPERATURE, Some("\u{00b0}C"), |ui| {
         value(ui, &mut setup.temperature)

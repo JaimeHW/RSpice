@@ -13,7 +13,7 @@ use crate::simulation::plan::{HbNoiseDraft, NetworkPortDraft, PeriodicNetworkDra
 
 use super::{
     QuantityPresentationPolicy, UiNumberLocale, action_line, frequency_sweep_fields, input_row,
-    sub_header, switch_row,
+    name_input_row, sub_header, switch_row,
 };
 
 /// Render the scattering fields PSP and HBSP share.
@@ -32,8 +32,8 @@ pub(super) fn fields(
     if setup.noise_parameters {
         switch_row(ui, "Noise parameters", &mut setup.noise.report_parameters);
         if setup.noise.report_parameters {
-            input_row(ui, "Noise input port", &mut setup.noise.input_port);
-            input_row(ui, "Noise output port", &mut setup.noise.output_port);
+            name_input_row(ui, "Noise input port", &mut setup.noise.input_port);
+            name_input_row(ui, "Noise output port", &mut setup.noise.output_port);
             input_row(ui, "Noise input sideband", &mut setup.noise.input_sideband);
             input_row(
                 ui,
@@ -76,8 +76,8 @@ pub(super) fn fields(
 /// One port of the scattering network: its two nodes and its reference Z0.
 pub(super) fn network_port_fields(ui: &mut Ui, index: usize, port: &mut NetworkPortDraft) {
     sub_header(ui, &format!("Port {}", index + 1));
-    input_row(ui, "Node +", &mut port.node_pos);
-    input_row(ui, "Node −", &mut port.node_neg);
+    name_input_row(ui, "Node +", &mut port.node_pos);
+    name_input_row(ui, "Node −", &mut port.node_neg);
     input_row(ui, "Reference Z0", &mut port.z0);
 }
 
@@ -89,9 +89,9 @@ pub(super) fn noise_fields(
     locale: UiNumberLocale,
 ) {
     frequency_sweep_fields(ui, &mut setup.sweep, policy, locale);
-    input_row(ui, "Output", &mut setup.output_node);
-    input_row(ui, "Output ref", &mut setup.output_ref);
-    input_row(ui, "Input source", &mut setup.input_source);
+    name_input_row(ui, "Output", &mut setup.output_node);
+    name_input_row(ui, "Output ref", &mut setup.output_ref);
+    name_input_row(ui, "Input source", &mut setup.input_source);
     input_row(ui, "Input sideband", &mut setup.input_sideband);
     input_row(ui, "Output sideband", &mut setup.output_sideband);
     input_row(ui, "Max sideband", &mut setup.max_sideband);

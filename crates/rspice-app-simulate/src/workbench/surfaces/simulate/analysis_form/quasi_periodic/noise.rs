@@ -26,7 +26,7 @@ pub(super) fn fields(
     } else {
         Axis::Offset
     };
-    input_row(
+    name_input_row(
         ui,
         "Explicit frequencies (Hz, optional)",
         &mut s.explicit_frequencies,
@@ -73,7 +73,7 @@ pub(super) fn fields(
     ui.small("Each tuple has one signed integer per QPSS tone. Voltage and retained branch-current outputs retain their mutual complex noise correlations.");
     switch_row(ui, "Input-referred noise", &mut s.input_referral);
     if s.input_referral {
-        input_row(ui, "Input source", &mut s.input_source);
+        name_input_row(ui, "Input source", &mut s.input_source);
         input_row(ui, "Input signal tuple", &mut s.input_lattice);
         ui.small("Referral uses a unit input voltage or current. A zero transfer retains an unavailable value while output noise remains valid.");
     }
@@ -103,10 +103,10 @@ pub(super) fn fields(
     match s.lattice_selection {
         Lattice::AllRetained => {}
         Lattice::Range => {
-            input_row(ui, "Ranges (min:max per tone)", &mut s.lattice_products);
+            name_input_row(ui, "Ranges (min:max per tone)", &mut s.lattice_products);
         }
         Lattice::MaxOrders => {
-            input_row(ui, "Maximum orders", &mut s.max_orders);
+            name_input_row(ui, "Maximum orders", &mut s.max_orders);
         }
         Lattice::Explicit => {
             transfer_list(ui, "Noise tuples, one per line", &mut s.explicit_lattices)
@@ -220,10 +220,10 @@ fn observation_fields(
     );
     *current = quantity == 1;
     if *current {
-        input_row(ui, "Current branch", branch);
+        name_input_row(ui, "Current branch", branch);
     } else {
-        input_row(ui, "Output", node);
-        input_row(ui, "Reference node", reference);
+        name_input_row(ui, "Output", node);
+        name_input_row(ui, "Reference node", reference);
     }
     input_row(ui, "Output tuple", lattice);
 }

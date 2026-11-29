@@ -13,7 +13,7 @@ use crate::simulation::plan::FftDraft;
 
 use crate::quantity::{QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale};
 
-use super::{field_advisory, hinted_quantity_input_row, input_row, sub_header};
+use super::{field_advisory, hinted_quantity_input_row, name_input_row, sub_header};
 
 /// The three `FORMAT=` positions. Index 0 writes no keyword at all, which is
 /// the engine's own `Option<FftFormat>`: the mode decides.
@@ -34,7 +34,7 @@ pub(super) fn fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    input_row(ui, "Output", &mut setup.output);
+    name_input_row(ui, "Output", &mut setup.output);
     hinted_quantity_input_row(
         ui,
         "From",
