@@ -208,7 +208,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             browser = Mock(output=Path(directory))
             with (patch("check_browser_workbench.choose_command") as choose,
                   patch("check_browser_workbench.edit_transient") as edit,
-                  patch("check_browser_workbench.controls", return_value=[{"value": "Run 1 finished"}]),
+                  patch("check_browser_workbench.controls", return_value=[{"label": "Run 1 complete · 0.198 s", "value": ""}]),
                   patch("check_browser_workbench.time.time_ns", return_value=105_000_000),
                   patch("check_browser_workbench.checkpoint_records",
                         side_effect=[before, before, snapshot_only, published]) as read):

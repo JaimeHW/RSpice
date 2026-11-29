@@ -485,7 +485,7 @@ def run_with_saved_provider(browser, decision):
     # the next frame shows. The Simulation workspace states the plan's newest
     # run either way, so read the outcome there rather than race the hop.
     choose_command(browser, "Open Simulate workspace")
-    wait_for(lambda: any(c["value"] == "Run 1 finished"
+    wait_for(lambda: any(c["label"].startswith("Run 1 complete")
                         for c in controls(browser.snapshot())), "the saved-provider simulation", 120)
     browser.capture("provider-run-completed")
     choose_command(browser, "History")
