@@ -1722,6 +1722,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "navigator"),
             ("lib.rs", "plan_removal"),
             ("lib.rs", "run_config_chip"),
+            ("lib.rs", "setup_panel"),
             ("lib.rs", "simulate"),
             ("lib.rs", "simulate_session"),
             ("lib.rs", "simulation"),
