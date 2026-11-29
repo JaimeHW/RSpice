@@ -1,3 +1,7 @@
+//! The tests list's operations through the real model: each is one Undo
+//! step, a step the list has moved past is refused, and Undo on a Simulate
+//! page takes whichever of the open test's and the list's steps came last.
+
 use super::*;
 use crate::state::pdk_config::PdkConfig;
 use rspice_simulation_contract::design_variable::DesignVariable;

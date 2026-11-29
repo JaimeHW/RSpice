@@ -96,7 +96,17 @@ fn the_rail_lists_the_tests_over_the_pages_of_the_open_one() {
 #[test]
 fn a_finding_marks_its_page_and_the_open_test_counts_it() {
     let mut app = simulate_app();
+    // The check read the open test as it stands.
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the project has a test");
+    let (plan_id, plan_revision) = (plan.id(), plan.revision());
     app.state.runs.preflight.report = Some(PreflightReport {
+        simulation_plan_id: Some(plan_id),
+        simulation_plan_revision: Some(plan_revision),
         blockers: vec![PreflightIssue {
             check: "Outputs".to_owned(),
             headline: None,
