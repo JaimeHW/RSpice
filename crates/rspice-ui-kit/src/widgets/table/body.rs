@@ -22,52 +22,29 @@ use super::{
 
 /// Side of the fold mark in front of a group's label.
 const FOLD_MARK_SIDE: f32 = 12.0;
-/// A meter's length, its thickness, and the least gap between it and the
-/// words beside it.
-const METER_W: f32 = 56.0;
-const METER_H: f32 = 4.0;
-const METER_GAP: f32 = 12.0;
+/// A meter's thickness, and its gap above the row's bottom edge.
+const METER_H: f32 = 2.0;
+const METER_LIFT: f32 = 4.0;
 
-/// A meter beside a cell's words: a faint track up to `METER_W` long at the
-/// far end of the span from them, centred on their line, and `used` of it
-/// drawn over the track from its left in `tone`'s ink. Where the words leave
-/// it less than half its length, it is not drawn.
-fn paint_meter(
-    ui: &Ui,
-    (cell, clip): (Rect, Rect),
-    (span, words): (egui::Rangef, Option<Rect>),
-    align: Align,
-    (used, tone): (f32, Tone),
-) {
-    let room = match (align, words) {
-        (Align::Right, Some(words)) => egui::Rangef::new(span.min, words.left() - METER_GAP),
-        (Align::Left, Some(words)) => egui::Rangef::new(words.right() + METER_GAP, span.max),
-        (_, None) => span,
-    };
-    let length = METER_W.min(room.span());
-    if length < METER_W * 0.5 {
-        return;
-    }
-    let left = match align {
-        Align::Right => room.min,
-        Align::Left => room.max - length,
-    };
+/// A meter under a cell's words, which landed at `words`: a thin faint track
+/// exactly as wide as they are, and `used` of it drawn over the track from
+/// its left in `tone`'s ink, brighter than the track.
+fn paint_meter(ui: &Ui, (cell, clip): (Rect, Rect), words: Rect, (used, tone): (f32, Tone)) {
     let t = Tokens::get(ui.ctx());
     let painter = ui.painter().with_clip_rect(clip);
-    let middle = cell.center().y;
-    let track = Rect::from_x_y_ranges(
-        left..=left + length,
-        middle - METER_H * 0.5..=middle + METER_H * 0.5,
-    );
-    let round = METER_H * 0.5;
-    painter.rect_filled(track, round, t.color.border_strong);
+    let bottom = cell.bottom() - METER_LIFT;
+    let track = Rect::from_x_y_ranges(words.x_range(), bottom - METER_H..=bottom);
+    painter.rect_filled(track, 1.0, t.color.border);
     let ink = match tone {
-        Tone::Neutral => t.color.text_dim,
+        Tone::Neutral => t.color.text_faint,
         Tone::Caution => t.color.warn,
         Tone::Error => t.color.err,
     };
-    let used = Rect::from_x_y_ranges(left..=left + length * used, track.y_range());
-    painter.rect_filled(used, round, ink);
+    let used = Rect::from_x_y_ranges(
+        track.left()..=track.left() + track.width() * used,
+        track.y_range(),
+    );
+    painter.rect_filled(used, 1.0, ink);
 }
 
 /// Radius of the selection mark a coarse pointer finds before each row.
@@ -150,9 +127,6 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
     }
     if cell.unsaved {
         words += UNSAVED_ROOM;
-    }
-    if cell.meter.is_some() {
-        words += METER_GAP + METER_W;
     }
     if cell.trailing.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
@@ -608,9 +582,8 @@ impl DataTable<'_> {
             } else {
                 paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
             };
-            if let Some(meter) = cell.meter {
-                let words = painted.map(|painted| painted.landed);
-                paint_meter(ui, (cell_rect, clip), (span, words), column.align, meter);
+            if let (Some(meter), Some(painted)) = (cell.meter, painted) {
+                paint_meter(ui, (cell_rect, clip), painted.landed, meter);
             }
             // A suffix follows whole words in what they leave of the span;
             // behind words cut short it is not shown, and the tip has it.
