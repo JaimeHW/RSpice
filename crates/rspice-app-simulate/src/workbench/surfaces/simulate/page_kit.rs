@@ -669,11 +669,14 @@ pub(super) fn paint_text(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, co
     );
 }
 
-/// One choice in a [`command_popup`]: what it is called, and why it cannot be
-/// taken. A disabled choice stays listed rather than vanishing — the authored
-/// domain is the point, and a list that silently shortens teaches nothing.
+/// One choice in a [`command_popup`]: what it is called, what it is besides
+/// its name, and why it cannot be taken. A disabled choice stays listed rather
+/// than vanishing — the authored domain is the point, and a list that
+/// silently shortens teaches nothing.
 pub(super) struct PopupChoice {
     pub(super) label: String,
+    /// Muted words after the name, such as where a library came from.
+    pub(super) detail: Option<&'static str>,
     pub(super) unavailable: Option<&'static str>,
 }
 
@@ -707,17 +710,19 @@ pub(super) fn command_popup(
         egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
     let mut picked = None;
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let measure = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), c.text)
+            .size()
+            .x
+    };
+    // A detail sits one word space after its name.
+    let gap = measure(" ");
     let widest = choices
         .iter()
         .map(|choice| {
-            ui.painter()
-                .layout_no_wrap(
-                    choice.label.clone(),
-                    theme::sans(tokens::FS_0, FontWeight::Regular),
-                    c.text,
-                )
-                .size()
-                .x
+            measure(&choice.label) + choice.detail.map_or(0.0, |detail| gap + measure(detail))
         })
         .fold(response.rect.width(), f32::max)
         + 24.0;
@@ -765,17 +770,26 @@ pub(super) fn command_popup(
                         if row_response.hovered() {
                             ui.painter().rect_filled(row, t.radius, c.bg_hover);
                         }
-                        ui.painter().text(
+                        let named = ui.painter().text(
                             egui::pos2(row.left() + 8.0, row.center().y),
                             egui::Align2::LEFT_CENTER,
                             &choice.label,
-                            theme::sans(tokens::FS_0, FontWeight::Regular),
+                            font.clone(),
                             if choice.unavailable.is_some() {
                                 c.text_faint
                             } else {
                                 c.text
                             },
                         );
+                        if let Some(detail) = choice.detail {
+                            ui.painter().text(
+                                egui::pos2(named.right() + gap, row.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                detail,
+                                font.clone(),
+                                c.text_faint,
+                            );
+                        }
                         theme::paint_focus_ring(ui, &row_response, row);
                         if choice.unavailable.is_none()
                             && row_response
@@ -952,10 +966,12 @@ mod tests {
                 choices: vec![
                     super::PopupChoice {
                         label: AVAILABLE.to_owned(),
+                        detail: None,
                         unavailable: None,
                     },
                     super::PopupChoice {
                         label: BLOCKED.to_owned(),
+                        detail: None,
                         unavailable: Some("already declared"),
                     },
                 ],

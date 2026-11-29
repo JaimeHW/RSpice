@@ -4,9 +4,10 @@
 //! One table, flush to the surface: each file's tick, its place in that
 //! order, its path as the project stores it, the section the run reads from
 //! it and, only where something is wrong, what. An unticked file keeps its
-//! place and the run leaves it out. Simulate's bar adds files and moves or
-//! removes the selected ones; the row menu, Delete, Alt+Up, Alt+Down and
-//! Space do the same from the table. Each change is one undo step.
+//! place and the run leaves it out. Simulate's bar adds files, adds the
+//! libraries the project holds without a file on disk, and moves or removes
+//! the selected ones; the row menu, Delete, Alt+Up, Alt+Down and Space do the
+//! same from the table. Each change is one undo step.
 //!
 //! A file is read off the interface thread through `model_file`, the same
 //! import the Models workspace runs.
@@ -101,9 +102,11 @@ impl ModelsPage {
 }
 
 /// What was pressed in Simulate's bar for this page.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct BarPresses {
     add: bool,
+    /// The library the project holds that Add from project took.
+    from_project: Option<String>,
     up: bool,
     down: bool,
     remove: bool,
@@ -261,6 +264,18 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if pressed.add {
         add_files(ui.ctx(), cx);
     }
+    if let Some(library) = pressed.from_project {
+        apply_model_binding_action(cx, ModelBindingAction::Attach(library.clone()));
+        if cx
+            .model
+            .sim_setup
+            .model_bindings
+            .iter()
+            .any(|binding| binding.library_name == library)
+        {
+            cx.state.models.show_library(library);
+        }
+    }
 }
 
 /// The selected rows, in the page's order, that are rows.
@@ -287,9 +302,11 @@ fn can_move(selected: &[usize], count: usize, step: Step) -> bool {
     }
 }
 
-/// The page's buttons in Simulate's bar: Add file…, then Move up, Move down
-/// and Remove, which act on the selected rows. Returns what was pressed,
-/// which [`hold_presses`] keeps for the page to apply after its table.
+/// The page's buttons in Simulate's bar: Add file…, Add from project… when
+/// the project holds a library without a file on disk that the test does not
+/// list, then Move up, Move down and Remove, which act on the selected rows.
+/// Returns what was pressed, which [`hold_presses`] keeps for the page to
+/// apply after its table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let count = cx.model.sim_setup.model_bindings.len();
     let selected = selected_rows(&cx.state.models.table, count);
@@ -300,6 +317,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .on_hover_text("Add model files to this test; the run reads them in list order.")
         .on_disabled_hover_text(reading.unwrap_or_default())
         .clicked();
+    let from_project = add_from_project(ui, cx);
     let up = Button::new("Move up")
         .enabled(can_move(&selected, count, Step::Up))
         .show(ui)
@@ -314,10 +332,37 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .clicked();
     BarPresses {
         add,
+        from_project,
         up,
         down,
         remove,
     }
+}
+
+/// Add from project…: a list of the libraries the project holds without a
+/// file on disk that the test does not list yet, each named with where it
+/// came from; not drawn when there are none. The library taken, if one was.
+fn add_from_project(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<String> {
+    let offered = cx.model.plan_model_libraries_to_add();
+    if offered.is_empty() {
+        return None;
+    }
+    let choices = offered
+        .iter()
+        .map(|(library, origin)| super::page_kit::PopupChoice {
+            label: library.clone(),
+            detail: Some(origin.words()),
+            unavailable: None,
+        })
+        .collect::<Vec<_>>();
+    let taken = super::page_kit::command_popup(
+        ui,
+        "workbench.simulate.models.from-project",
+        Button::new("Add from project\u{2026}"),
+        "",
+        &choices,
+    )?;
+    offered.into_iter().nth(taken).map(|(library, _)| library)
 }
 
 /// Keep what was pressed in the bar for the page to apply after its table

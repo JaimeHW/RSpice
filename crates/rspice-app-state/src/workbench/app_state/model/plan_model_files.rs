@@ -55,7 +55,8 @@ pub enum PlanModelOrigin {
 }
 
 impl PlanModelOrigin {
-    /// The words a row says after the library's name.
+    /// The words a row and the Add from project list say after the
+    /// library's name.
     pub const fn words(self) -> &'static str {
         match self {
             Self::Imported => "imported",
@@ -99,6 +100,26 @@ impl Model {
         self.model_library_manager
             .get_library(&binding.library_name)
             .and_then(|library| PlanModelOrigin::of(library.source_authority))
+    }
+
+    /// The libraries the project holds that are no file on disk and that the
+    /// active test does not list yet, in name order, each with where it came
+    /// from: what Add from project offers.
+    pub fn plan_model_libraries_to_add(&self) -> Vec<(String, PlanModelOrigin)> {
+        let listed = &self.sim_setup.model_bindings;
+        self.model_library_manager
+            .libraries_sorted()
+            .into_iter()
+            .filter(|library| {
+                !listed
+                    .iter()
+                    .any(|binding| binding.library_name.eq_ignore_ascii_case(&library.name))
+            })
+            .filter_map(|library| {
+                PlanModelOrigin::of(library.source_authority)
+                    .map(|origin| (library.name.clone(), origin))
+            })
+            .collect()
     }
 
     /// The sections the file of `binding` declares, in name order; none when

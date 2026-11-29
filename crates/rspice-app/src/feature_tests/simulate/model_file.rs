@@ -2,7 +2,8 @@
 //! never held is imported and listed on the test in one gesture, its row
 //! names the file and the section it runs, and the run reads the card of the
 //! section the row picks. A model file that cannot be read is refused by
-//! name.
+//! name. Models > Add from project… lists a library the project holds with
+//! no file on disk, and its row names it and where it came from.
 
 use egui::accesskit::Role;
 use rspice_app_state::state::SimulationRun;
@@ -312,4 +313,188 @@ fn models_draws_one_table_and_none_of_the_cards_that_restated_it() {
     ] {
         assert!(!painted.contains(gone), "{gone} is not drawn:\n{painted}");
     }
+}
+
+/// One diode card with no sections.
+const BARE: &str = "* One diode.\n.model dx d(is=1e-14)\n";
+
+/// The diode of `dx` on its anode's net, fed from 5 V through 1 kΩ, and a
+/// transient over it.
+fn diode_on_its_anode(e: &mut Engineer) {
+    e.top_sheet();
+    let source = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Instance", "v1"), ("DC voltage, V", "5")],
+    );
+    e.connect(&source, &["in", "0"]);
+    let resistor = e.place(
+        "resistor",
+        "Resistor",
+        (250, 100),
+        &[("Instance", "r1"), ("Resistance, Ω", "1k")],
+    );
+    e.connect(&resistor, &["in", "a"]);
+    let diode = e.place(
+        "diode",
+        "Diode",
+        (400, 100),
+        &[("Instance", "d1"), ("Model", "dx")],
+    );
+    e.connect(&diode, &["a", "0"]);
+    e.transient("10n", "100n");
+}
+
+/// Whether Models draws a button named `label`.
+fn draws_button(e: &mut Engineer, label: &str) -> bool {
+    e.step(Vec::new())
+        .iter()
+        .any(|control| control.role == Role::Button && control.label == label)
+}
+
+/// Models > Add from project…, the list answered with `library`.
+fn add_from_project(e: &mut Engineer, library: &str) {
+    e.setup_page("Models");
+    e.press("Add from project\u{2026}", Role::Button);
+    e.press(library, Role::Button);
+}
+
+/// The libraries the test lists, in order.
+fn listed(e: &Engineer) -> Vec<String> {
+    e.replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .model_bindings
+        .iter()
+        .map(|binding| binding.library_name.clone())
+        .collect()
+}
+
+/// A library imported from bytes, with no file on disk: Add from project…
+/// offers it, taking it lists it as one undo step, its row names it as
+/// imported and never by the place the project keeps its bytes, and the run
+/// reads its card. With nothing left to add, the button is not drawn.
+#[test]
+fn an_imported_library_is_added_from_the_project_and_runs() {
+    let mut e = Engineer::new_project("imported");
+    e.setup_page("Models");
+    assert!(
+        !draws_button(&mut e, "Add from project\u{2026}"),
+        "a project holding no such library draws no Add from project\u{2026}"
+    );
+    let library = e
+        .replay
+        .app
+        .state
+        .model
+        .model_library_manager
+        .load_library_bytes("diodes.lib", BARE.as_bytes().to_vec(), None)
+        .expect("the bytes are imported");
+
+    add_from_project(&mut e, &library);
+    assert_eq!(listed(&e), [library.clone()]);
+    let row = row_of(&mut e, &library);
+    assert!(
+        row.label.contains("imported") && !row.label.contains("rspice-browser"),
+        "the row names the library as imported: {}",
+        row.label
+    );
+    assert!(
+        !draws_button(&mut e, "Add from project\u{2026}"),
+        "nothing is left to add"
+    );
+
+    assert!(
+        e.replay
+            .app
+            .state
+            .model
+            .undo_simulation_setup()
+            .is_some_and(|undone| undone.is_ok()),
+        "the addition is on the test's history"
+    );
+    assert!(listed(&e).is_empty(), "one undo takes it back");
+
+    add_from_project(&mut e, &library);
+    diode_on_its_anode(&mut e);
+    let held = held_at(&e.run(), "a", 50e-9);
+    assert!(
+        (held - anode(1e-14)).abs() <= 1e-3,
+        "V(a) {held} against {}",
+        anode(1e-14)
+    );
+}
+
+/// A model definition written in the Models workspace: Add from project…
+/// offers it, its row names it as written in Models and never by the place
+/// the project keeps it, its row menu offers no Locate file…, and the run
+/// reads its card.
+#[test]
+fn a_definition_written_in_models_is_added_from_the_project_and_runs() {
+    use std::collections::BTreeMap;
+
+    use rspice_app_state::state::model_library::ProjectModelDefinition;
+
+    let mut e = Engineer::new_project("written");
+    let library = e
+        .replay
+        .app
+        .state
+        .model
+        .model_library_manager
+        .create_project_model(
+            "diode definitions",
+            &ProjectModelDefinition {
+                name: "dx".to_owned(),
+                spice_type: "D".to_owned(),
+                description: "One diode".to_owned(),
+                numeric_parameters: BTreeMap::from([("is".to_owned(), 1e-14)]),
+                string_parameters: BTreeMap::new(),
+            },
+        )
+        .expect("the definition is written")
+        .library_name;
+
+    add_from_project(&mut e, &library);
+    assert_eq!(listed(&e), [library.clone()]);
+    let row = row_of(&mut e, &library);
+    assert!(
+        row.label.contains("written in Models") && !row.label.contains("__rspice_project__"),
+        "the row names the library as written in Models: {}",
+        row.label
+    );
+
+    let at = row.center;
+    let secondary = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    e.step(vec![egui::Event::PointerMoved(at), secondary(true)]);
+    e.step(vec![secondary(false)]);
+    let menu = e.step(Vec::new()).to_vec();
+    assert!(
+        menu.iter()
+            .any(|control| control.role == Role::Button && control.label == "Copy path"),
+        "the row menu is open"
+    );
+    assert!(
+        !menu
+            .iter()
+            .any(|control| control.label == "Locate file\u{2026}"),
+        "a library with no file offers no Locate file\u{2026}"
+    );
+    e.escape();
+
+    diode_on_its_anode(&mut e);
+    let held = held_at(&e.run(), "a", 50e-9);
+    assert!(
+        (held - anode(1e-14)).abs() <= 1e-3,
+        "V(a) {held} against {}",
+        anode(1e-14)
+    );
 }

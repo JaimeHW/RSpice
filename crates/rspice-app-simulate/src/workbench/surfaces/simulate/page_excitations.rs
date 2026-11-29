@@ -420,6 +420,7 @@ fn source_row_verbs(
         .iter()
         .map(|verb| page_kit::PopupChoice {
             label: verb.row_label(source.provenance),
+            detail: None,
             unavailable: match verb {
                 SourceVerb::Properties | SourceVerb::Readopt(_) => unreachable,
                 SourceVerb::OpenDefinition(_) => None,
