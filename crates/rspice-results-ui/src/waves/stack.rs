@@ -540,6 +540,37 @@ pub fn model_is_visible(
     }
 }
 
+/// How many strips the Results sheet stands, as [`show`] lays them out: each
+/// analysis' strip it shows and the strips drawn against a signal after it,
+/// or the one strip drawn against a signal that stands maximized.
+pub fn sheet_strip_count(models: &[StripModel], results: &ResultViewerState) -> usize {
+    let shown: Vec<&StripModel> = models
+        .iter()
+        .filter(|model| model_is_visible(model, models, results))
+        .collect();
+    let alone = results
+        .maximized_xy_strip()
+        .and_then(|index| results.xy_strips.get(index))
+        .is_some_and(|strip| {
+            shown
+                .iter()
+                .any(|model| model.analysis_key == strip.analysis)
+        });
+    if alone {
+        return 1;
+    }
+    shown
+        .iter()
+        .map(|model| {
+            1 + results
+                .xy_strips
+                .iter()
+                .filter(|strip| strip.analysis == model.analysis_key)
+                .count()
+        })
+        .sum()
+}
+
 /// What draws the strips a tool acts on, which decides whether a strip is
 /// there to act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

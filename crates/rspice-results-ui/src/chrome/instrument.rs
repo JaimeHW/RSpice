@@ -55,7 +55,8 @@ pub struct InstrumentAvailability {
 }
 
 /// What the bar's strip tools read for the active strip: whether one is
-/// active for them to act on, its X scale, and whether a strip is maximized.
+/// active for them to act on, its X scale, whether a strip is maximized and
+/// whether the sheet stands more than one.
 #[derive(Debug, Clone, Default)]
 pub struct StripTools {
     /// Whether a strip is active for the tools to act on.
@@ -66,6 +67,9 @@ pub struct StripTools {
     pub log_x_refusal: Option<String>,
     /// Whether a strip stands maximized.
     pub maximized: bool,
+    /// Whether the sheet stands more than one strip, so that one could
+    /// stand alone.
+    pub several_strips: bool,
 }
 
 /// A request applied by the host to its current active pane and local tools.
@@ -625,20 +629,25 @@ fn bar_controls(
                 || Some(InstrumentAction::ToggleLogX),
             )
         });
-        let (glyph, name) = if tools.maximized {
-            (Icon::Restore, "Restore strips")
-        } else {
-            (Icon::Maximize, "Maximize strip")
-        };
-        bar.push(control(
-            WINDOW_GROUP,
-            ControlKind::Latch(glyph),
-            name,
-            name,
-            tools.maximized,
-            tools.active || tools.maximized,
-            || Some(InstrumentAction::ToggleMaximize),
-        ));
+        // Maximize stands one strip alone: a sheet of one strip has nothing
+        // for it to do until a strip stands maximized, when it restores the
+        // rest.
+        if tools.maximized || tools.several_strips {
+            let (glyph, name) = if tools.maximized {
+                (Icon::Restore, "Restore strips")
+            } else {
+                (Icon::Maximize, "Maximize strip")
+            };
+            bar.push(control(
+                WINDOW_GROUP,
+                ControlKind::Latch(glyph),
+                name,
+                name,
+                tools.maximized,
+                tools.active || tools.maximized,
+                || Some(InstrumentAction::ToggleMaximize),
+            ));
+        }
     }
     let hidden = host.hidden_strip_count();
     if hidden > 0 {

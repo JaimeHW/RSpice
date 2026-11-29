@@ -1153,8 +1153,8 @@ fn bar_tool(
         })
 }
 
-/// The active strip's tools, + Trace, log X and maximize, stand on the
-/// document's bar, each once and centred on the band above the bar's rule.
+/// The active strip's tools, + Trace and log X, stand on the document's bar,
+/// each once and centred on the band above the bar's rule.
 /// No row of the strip's own stands over its panes: nothing but the bar
 /// offers them, and no control row names the analysis.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1166,7 +1166,7 @@ fn the_strips_tools_stand_on_the_bar_and_no_control_row_is_drawn() {
     let nodes = window.settled_frames();
     let (_, bar) =
         labelled(&nodes, Role::Toolbar, "Plot instrument controls").expect("the document's bar");
-    for tool in ["+ Trace", "Logarithmic X axis", "Maximize strip"] {
+    for tool in ["+ Trace", "Logarithmic X axis"] {
         let offered: Vec<egui::Rect> = nodes
             .iter()
             .filter(|(_, node)| node.role() != Role::Label && node.label() == Some(tool))
@@ -1199,9 +1199,8 @@ fn the_strips_tools_stand_on_the_bar_and_no_control_row_is_drawn() {
 }
 
 /// The bar's strip tools act on the document's active pane: log X turns its
-/// X axis to decades, which the document keeps, and reads lit; maximize
-/// trades its glyph for restore and back; + Trace opens the expression
-/// editor on the strip.
+/// X axis to decades, which the document keeps, and reads lit; + Trace opens
+/// the expression editor on the strip.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_bars_strip_tools_act_on_the_documents_active_pane() {
@@ -1239,16 +1238,6 @@ fn the_bars_strip_tools_act_on_the_documents_active_pane() {
     assert!(
         bar_tool(&nodes, "Logarithmic X axis").is_some_and(|(_, _, lit)| lit),
         "log X reads lit"
-    );
-
-    let (maximize, _, _) = bar_tool(&nodes, "Maximize strip").expect("the bar offers maximize");
-    let nodes = window.click(maximize);
-    let (restore, _, _) =
-        bar_tool(&nodes, "Restore strips").expect("a maximized strip offers to restore");
-    let nodes = window.click(restore);
-    assert!(
-        bar_tool(&nodes, "Maximize strip").is_some(),
-        "restored, the strips offer maximize again"
     );
 
     let (expression, _, _) = bar_tool(&nodes, "+ Trace").expect("the bar offers + Trace");
@@ -1433,6 +1422,88 @@ fn the_active_pane_section_speaks_for_the_strip_drawn_against_a_signal() {
     assert!(value(&nodes, "Limit mask").is_some());
     assert_eq!(value(&nodes, "X scale"), None);
     assert_eq!(value(&nodes, "X range").as_deref(), Some("0 \u{2026} 1 ms"));
+}
+
+/// The bar offers maximize only where a strip could stand alone: not on the
+/// run's sheet of one strip, nor on a document of one pane, and on the
+/// run's sheet once a strip drawn against a signal stands after its strip.
+/// A strip standing alone offers to restore the rest.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_bar_offers_maximize_only_where_a_strip_could_stand_alone() {
+    use rspice_results::result_presentation::AnalysisPresentationKey;
+    use rspice_results::visualization_document::Abscissa;
+    const MAXIMIZE: &str = "Maximize strip";
+    const LOG_X: &str = "Logarithmic X axis";
+    let mut run = SimulationRun::new(7);
+    run.lifecycle = SimulationRunLifecycle::Completed;
+    let x = vec![0.0, 0.5, 1.0];
+    run.analyses.push(
+        AnalysisResult::new(11, AnalysisType::Transient, "analysis").with_waveforms(vec![
+            RetainedTrace::new("V(in)", x.clone(), vec![0.0, 1.0, 0.0], "#55aaff").with_unit("V"),
+            RetainedTrace::new("V(out)", x, vec![1.0, 0.0, 1.0], "#ffaa55").with_unit("V"),
+        ]),
+    );
+    let mut window = ResultsWindow::over(run);
+    let nodes = window.settled_frames();
+    assert!(
+        bar_tool(&nodes, LOG_X).is_some(),
+        "the bar carries the strip's tools"
+    );
+    assert!(
+        bar_tool(&nodes, MAXIMIZE).is_none(),
+        "a sheet of one strip offers no maximize"
+    );
+
+    let analysis = {
+        let run = window
+            .app
+            .state
+            .model
+            .simulation
+            .active_run()
+            .expect("the run");
+        AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0])
+    };
+    let session = &mut window.app.state.results.results.session;
+    session
+        .xy_strips
+        .push(rspice_results_ui::session::XyStrip::new(
+            analysis,
+            "V",
+            Abscissa::Signal {
+                name: "V(in)".to_owned(),
+            },
+        ));
+    let nodes = window.settled_frames();
+    let (maximize, _, _) =
+        bar_tool(&nodes, MAXIMIZE).expect("two strips offer maximize: one could stand alone");
+    let nodes = window.click(maximize);
+    let (restore, _, _) =
+        bar_tool(&nodes, "Restore strips").expect("a maximized strip offers to restore the rest");
+    let nodes = window.click(restore);
+    assert!(
+        bar_tool(&nodes, MAXIMIZE).is_some(),
+        "restored, maximize again"
+    );
+
+    window.app.state.results.results.session.xy_strips.clear();
+    window
+        .create_in(
+            "One pane",
+            ResultDocumentLayout::SinglePane,
+            &["V(in)", "V(out)"],
+        )
+        .expect("document commits");
+    let nodes = window.settled_frames();
+    assert!(
+        bar_tool(&nodes, LOG_X).is_some(),
+        "the document's bar carries its strip's tools"
+    );
+    assert!(
+        bar_tool(&nodes, MAXIMIZE).is_none(),
+        "a document of one pane offers no maximize"
+    );
 }
 
 /// A run of one transient whose V(out) and I(R1) stand in panes of their

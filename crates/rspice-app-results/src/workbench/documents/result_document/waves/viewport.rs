@@ -323,8 +323,8 @@ pub(crate) fn active_strip_field(ui: &mut Ui, state: &mut ResultsParts<'_>, t: &
 }
 
 /// What the bar's strip tools read: whether a strip `surface` draws is
-/// active for them, its X scale and why it cannot be logarithmic, and
-/// whether a strip stands maximized.
+/// active for them, its X scale and why it cannot be logarithmic, whether a
+/// strip stands maximized and whether the sheet stands more than one.
 pub(crate) fn active_strip_tools(
     state: &mut ResultsParts<'_>,
     t: &Tokens,
@@ -339,6 +339,7 @@ pub(crate) fn active_strip_tools(
         t,
     );
     let session = &state.results.session;
+    let several_strips = rspice_results_ui::waves::stack::sheet_strip_count(&models, session) > 1;
     if let Some((index, _, _)) = active_xy(&models, session, surface) {
         let strip = &session.xy_strips[index];
         let drawn = session.xy_focus.drawn.get(&strip.key());
@@ -348,6 +349,7 @@ pub(crate) fn active_strip_tools(
             log_x: strip.log_x && log_x_refusal.is_none(),
             log_x_refusal,
             maximized,
+            several_strips,
         };
     }
     match active_pane(&models, session, surface) {
@@ -356,9 +358,11 @@ pub(crate) fn active_strip_tools(
             log_x: model.x_scale == XScale::Log10,
             log_x_refusal: rspice_results_ui::waves::stack::log_x_refusal(model),
             maximized,
+            several_strips,
         },
         None => rspice_results_ui::chrome::instrument::StripTools {
             maximized,
+            several_strips,
             ..Default::default()
         },
     }
