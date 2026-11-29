@@ -1,4 +1,4 @@
-//! A deck's run, or a campaign's start, that waits for a
+//! A deck's run, or the enabled tests' start, that waits for a
 //! Verilog-A compile instead of holding the frame.
 //!
 //! Both are prepared in the frame that takes the press. A PDK's or a model
@@ -17,43 +17,34 @@ use crate::product::SimulationPlanId;
 pub struct WaitingPreparations {
     /// Run, pressed for the deck the Netlist workspace runs.
     pub deck_run: bool,
-    /// A campaign's start.
-    pub campaign: Option<WaitingCampaign>,
-}
-
-/// A campaign's start that waits: what the campaign dialog committed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WaitingCampaign {
-    pub name: String,
-    pub member_ids: Vec<SimulationPlanId>,
+    /// The enabled tests' start: the tests, in the order they run.
+    pub enabled_tests: Option<Vec<SimulationPlanId>>,
 }
 
 impl WaitingPreparations {
     /// Whether nothing waits.
     pub fn is_empty(&self) -> bool {
-        !self.deck_run && self.campaign.is_none()
+        !self.deck_run && self.enabled_tests.is_none()
     }
 
     /// Drop everything that waits. Returns what was dropped, each as the
     /// reader would name it, for the log line that says so.
     pub fn cancel(&mut self) -> Vec<String> {
         let deck_run = std::mem::take(&mut self.deck_run).then(|| "the deck's run".to_owned());
-        let campaign = self
-            .campaign
+        let tests = self
+            .enabled_tests
             .take()
-            .map(|campaign| format!("campaign '{}'", campaign.name));
-        deck_run.into_iter().chain(campaign).collect()
+            .map(|_| "the enabled tests".to_owned());
+        deck_run.into_iter().chain(tests).collect()
     }
 
     /// What the status bar says while something waits.
     pub fn status(&self) -> Option<String> {
-        let what = match (self.deck_run, &self.campaign) {
-            (false, None) => return None,
-            (true, None) => "Running the deck".to_owned(),
-            (false, Some(campaign)) => format!("Campaign {}", campaign.name),
-            (true, Some(campaign)) => {
-                format!("Running the deck and campaign {}", campaign.name)
-            }
+        let what = match (self.deck_run, self.enabled_tests.is_some()) {
+            (false, false) => return None,
+            (true, false) => "Running the deck",
+            (false, true) => "Running the enabled tests",
+            (true, true) => "Running the deck and the enabled tests",
         };
         Some(format!("{what} \u{b7} waiting for the Verilog-A compile"))
     }

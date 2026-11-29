@@ -623,6 +623,7 @@ const SIMULATE_MENU: &[MenuEntry] = &[
     Separator,
     simulate(SimulateCommand::Check).access('C'),
     simulate(SimulateCommand::Run).access('R'),
+    simulate(SimulateCommand::RunEnabledTests).access('E'),
     simulate(SimulateCommand::Stop).access('S'),
     code(SourceCommand::GenerateNetlist).access('G'),
     MenuEntry::Only(

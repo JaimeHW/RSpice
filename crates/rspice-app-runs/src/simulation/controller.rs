@@ -110,31 +110,39 @@ pub use transient_post::{DerivedViewerLoadState, build_eye_from_waveform};
 
 use self::live_transient::LiveTransientAccumulator;
 
+/// One enabled test, prepared and waiting for its turn.
 #[derive(Clone)]
 pub struct PreparedCampaignMember {
     plan_name: String,
+    /// Its place among the enabled tests, from 1.
+    member_index: u32,
     snapshot: crate::simulation::execution::PreparedRunSnapshot,
 }
 
+/// The enabled tests being run, one after another.
 pub struct ActiveSimulationCampaign {
     id: crate::product::SimulationCampaignId,
-    name: String,
     member_count: u32,
-    dispatched_count: u32,
+    /// Runs that ended, failed ones included.
     completed_count: u32,
     failed_count: u32,
+    /// Tests that never became a run.
+    skipped_count: u32,
     cancelled: bool,
     pub pending: VecDeque<PreparedCampaignMember>,
-    /// When the campaign was queued, for the time its summary reports.
+    /// When the tests started, for the time their summary reports.
     started: crate::time_compat::Instant,
 }
 
-/// Reviewed forecast returned after a campaign has been frozen and its first
-/// member has been submitted to the local execution queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SimulationCampaignDispatchReceipt {
+/// What a start of the enabled tests did: how many started, and each test
+/// skipped with why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestsDispatchReceipt {
     pub campaign_id: crate::product::SimulationCampaignId,
-    pub member_count: usize,
+    /// Tests prepared to run, the first of them running.
+    pub started: usize,
+    /// Tests that cannot start, by name, with what to change.
+    pub skipped: Vec<(String, String)>,
     pub task_count: usize,
 }
 
@@ -321,8 +329,9 @@ pub struct SimulationController {
     deck_preparation_hold: Option<deck_preparation::WorkerHold>,
     /// Run-bound automatic export policy captured by immutable preflight.
     touchstone_export_policy: TouchstoneExportPolicy,
-    /// Frozen, declared-order multi-plan campaign. Each member is an
-    /// independent prepared run; this record only schedules and rolls them up.
+    /// The enabled tests being run, frozen and in the tests list's order.
+    /// Each is an independent prepared run; this record only schedules them
+    /// and sums them up.
     pub active_campaign: Option<ActiveSimulationCampaign>,
 }
 
@@ -643,7 +652,7 @@ impl SimulationController {
 
     /// Open a run for an authorized dispatch and start its first task.
     ///
-    /// A campaign member names its membership and the plan it runs. A manual
+    /// One of the enabled tests names its membership and the test. A manual
     /// deck's run keeps the text of `prepared_deck`, the deck its snapshot
     /// was prepared from, as the text it ran, and is named by it when a Run
     /// press took it.
@@ -778,8 +787,7 @@ impl SimulationController {
                 Some(run_id),
                 LogSeverity::Info,
                 format!(
-                    "Campaign '{}', member {} of {}: plan '{plan}'",
-                    membership.name(),
+                    "Enabled tests, {} of {}: {plan}",
                     membership.member_index(),
                     membership.member_count()
                 ),

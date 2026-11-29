@@ -151,10 +151,12 @@ pub use state_model::{
     SimulationSourceState, SimulationState, SimulationViewState, StartedTask, TaskProgress,
 };
 
-/// Why a campaign member never became a run: what the run controller reports
-/// when it files the member's refusal with the diagnostic store.
+/// Why one of the enabled tests never became a run: what the run controller
+/// reports when it files the test's refusal with the diagnostic store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CampaignMemberRefusal {
+    /// It could not be prepared: the reason says what to change in it.
+    Preparation,
     /// Its frozen snapshot could not be authorized for dispatch.
     Authorization,
     /// It could not be started: its place in the campaign could not be

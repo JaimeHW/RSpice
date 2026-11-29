@@ -24,6 +24,8 @@ pub enum SimulateCommand {
     Stop,
     /// Check the active test as Run would, without running it.
     Check,
+    /// Run every ticked test of the tests list, one after another.
+    RunEnabledTests,
     /// Open the analysis catalogue over whatever workspace the reader is on.
     ///
     /// The navigator's creating action, the empty analysis rail and the
@@ -81,6 +83,11 @@ const CHECK: &[ShortcutBinding] = &[
     primary(chord(Key::F5, true, false, false, "Ctrl+F5"), DESKTOP),
     alternate(chord(Key::Enter, true, true, false, "Ctrl+Alt+Enter"), HOST),
 ];
+// Run's key with Ctrl and Shift: every ticked test rather than the open one.
+const RUN_ENABLED_TESTS: &[ShortcutBinding] = &[primary(
+    chord(Key::F5, true, false, true, "Ctrl+Shift+F5"),
+    DESKTOP,
+)];
 const STOP: &[ShortcutBinding] = &[
     primary(chord(Key::F5, false, false, true, "Shift+F5"), DESKTOP),
     alternate(
@@ -91,8 +98,9 @@ const STOP: &[ShortcutBinding] = &[
 
 impl SimulateCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Run,
+        Self::RunEnabledTests,
         Self::Stop,
         Self::Check,
         Self::AddAnalysis,
@@ -120,6 +128,7 @@ impl SimulateCommand {
             Self::Run => ids::RUN_SIMULATION,
             Self::Stop => ids::STOP_SIMULATION,
             Self::Check => CommandKey::new("check"),
+            Self::RunEnabledTests => CommandKey::new("run-enabled-tests"),
             Self::AddAnalysis => CommandKey::new("add-analysis"),
             Self::Page(SimulationPage::Analyses) => ids::SIMULATION_ANALYSES,
             Self::Page(SimulationPage::Excitations) => ids::SIMULATION_EXCITATIONS,
@@ -165,6 +174,15 @@ impl SimulateCommand {
                 commits.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
                 ShortcutContext::RunnableProject,
                 RUN,
+            ),
+            // Its desktop chord is Run's with Ctrl and Shift, which no
+            // browser keeps for itself.
+            Self::RunEnabledTests => (
+                "Run enabled tests",
+                "Simulate",
+                navigates,
+                ShortcutContext::RunnableProject,
+                RUN_ENABLED_TESTS,
             ),
             Self::Stop => (
                 "Stop",

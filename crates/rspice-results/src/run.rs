@@ -18,15 +18,15 @@ use rspice_vocabulary::product::{
 };
 use rspice_vocabulary::run_log::RunLog;
 
-/// Immutable membership of one run in a reviewed multi-plan campaign.
+/// Immutable membership of one run in a run of the enabled tests: which run
+/// of tests it belongs to, and its place among them.
 ///
-/// A campaign groups independently authenticated plan runs. It never replaces
-/// their run, job, dataset, or prepared-snapshot identity.
+/// It groups the tests' own runs. It never replaces their run, job, dataset,
+/// or prepared-snapshot identity.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationCampaignMembership {
     campaign_id: SimulationCampaignId,
-    name: String,
     member_index: u32,
     member_count: u32,
 }
@@ -34,13 +34,11 @@ pub struct SimulationCampaignMembership {
 impl SimulationCampaignMembership {
     pub fn new(
         campaign_id: SimulationCampaignId,
-        name: impl Into<String>,
         member_index: u32,
         member_count: u32,
     ) -> Result<Self, String> {
         let membership = Self {
             campaign_id,
-            name: name.into().trim().to_owned(),
             member_index,
             member_count,
         };
@@ -49,15 +47,6 @@ impl SimulationCampaignMembership {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.name.is_empty() {
-            return Err("simulation campaign name must not be empty".to_owned());
-        }
-        if self.name.chars().count() > 160 {
-            return Err("simulation campaign name must not exceed 160 characters".to_owned());
-        }
-        if self.member_count < 2 {
-            return Err("simulation campaign must contain at least two plan members".to_owned());
-        }
         if self.member_index == 0 || self.member_index > self.member_count {
             return Err(format!(
                 "simulation campaign member index {} is outside 1..={}",
@@ -70,11 +59,6 @@ impl SimulationCampaignMembership {
     #[must_use]
     pub const fn campaign_id(&self) -> SimulationCampaignId {
         self.campaign_id
-    }
-
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
     }
 
     #[must_use]
@@ -261,7 +245,7 @@ pub struct SimulationRun<A = AnalysisResult> {
     /// frozen specifications, or for a run that has not reached a terminal
     /// lifecycle yet.
     specification_verdicts: Option<Vec<SpecificationVerdict>>,
-    /// Optional immutable grouping identity for a multi-plan campaign.
+    /// Its place in a run of the enabled tests, when it was one of them.
     campaign_membership: Option<SimulationCampaignMembership>,
     /// What the run said about itself and what the engines it drove said,
     /// in order. Kept from `Preparing` on, so a run that failed or was

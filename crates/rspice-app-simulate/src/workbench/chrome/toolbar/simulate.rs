@@ -43,6 +43,8 @@ pub(in crate::workbench) struct RunControls<'a> {
     pub(in crate::workbench) held_for_memory: bool,
     /// Run, or Run deck where Run runs a deck.
     pub(in crate::workbench) primary: RunEntry,
+    /// Run enabled tests, its count of ticked tests in its label.
+    pub(in crate::workbench) enabled_tests: RunEntry,
     pub(in crate::workbench) stop: RunEntry,
     pub(in crate::workbench) check: RunEntry,
     pub(in crate::workbench) options: RunEntry,
@@ -59,7 +61,7 @@ pub(in crate::workbench) struct RunControls<'a> {
 /// it, or nothing.
 pub(in crate::workbench) struct RunEntry {
     pub(in crate::workbench) key: CommandKey,
-    pub(in crate::workbench) label: &'static str,
+    pub(in crate::workbench) label: String,
     pub(in crate::workbench) enabled: bool,
     pub(in crate::workbench) shortcut: String,
 }
@@ -223,7 +225,14 @@ pub(in crate::workbench) fn run_controls(
                     .ui(ui, |ui| {
                         ui.set_min_width(210.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for entry in [&controls.primary, &controls.check, &controls.stop] {
+                        // A deck runs alone: the enabled tests are tests.
+                        let enabled_tests =
+                            controls.deck.is_none().then_some(&controls.enabled_tests);
+                        for entry in [Some(&controls.primary), enabled_tests]
+                            .into_iter()
+                            .flatten()
+                            .chain([&controls.check, &controls.stop])
+                        {
                             if run_menu_item(ui, entry) {
                                 pressed = Some(RunPress::Command(entry.key));
                             }
@@ -311,7 +320,7 @@ pub(in crate::workbench) fn run_controls(
 fn run_menu_item(ui: &mut egui::Ui, entry: &RunEntry) -> bool {
     let shortcut = &entry.shortcut;
     let label = if shortcut.is_empty() {
-        entry.label.to_owned()
+        entry.label.clone()
     } else {
         format!("{} ({shortcut})", entry.label)
     };

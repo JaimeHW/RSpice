@@ -292,7 +292,7 @@ fn a_member_refused_at_authorization_stands_until_a_later_run_supersedes_it() {
     let mut sibling = rspice_app_state::state::SimulationRun::new(5);
     sibling
         .set_campaign_membership(
-            rspice_app_state::state::SimulationCampaignMembership::new(campaign, "Nightly", 2, 2)
+            rspice_app_state::state::SimulationCampaignMembership::new(campaign, 2, 2)
                 .expect("the fixture membership is valid"),
         )
         .expect("a fresh run joins its campaign");
@@ -315,8 +315,8 @@ fn a_member_refused_at_authorization_stands_until_a_later_run_supersedes_it() {
         state.model.diagnostics.published_member_refusals(),
         [(
             "simulation-run/member-1".to_owned(),
-            "Slow corner · campaign member 1".to_owned(),
-            "The member could not be authorized: could not authorize member: permit \
+            "Slow corner".to_owned(),
+            "It could not start: could not authorize member: permit \
              generation exhausted"
                 .to_owned(),
         )],

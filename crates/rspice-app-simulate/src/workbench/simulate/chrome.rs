@@ -137,7 +137,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
     let primary = SimulateCommand::Run.key();
     let entry = |key: CommandKey| RunEntry {
         key,
-        label: cx.commands.label(key),
+        label: cx.commands.label(key).to_owned(),
         enabled: cx.foreign_available(key),
         shortcut: cx.model.preferences.shortcuts().resolved_label(
             cx.commands,
@@ -150,8 +150,15 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
     let (unreadable, deck) = run_deck(cx.wb.workspace, cx.peers.code(), cx.model);
     // The menu names what Run runs: a deck is not the active plan.
     if deck.is_some() && primary.key == SimulateCommand::Run.key() {
-        primary.label = RUN_DECK;
+        primary.label = RUN_DECK.to_owned();
     }
+    // "Run enabled tests (3)": how many it runs.
+    let mut enabled_tests = entry(SimulateCommand::RunEnabledTests.key());
+    enabled_tests.label = format!(
+        "{} ({})",
+        enabled_tests.label,
+        super::enabled_tests::enabled_tests(cx.model).len()
+    );
     let unavailable_reason = (!primary.enabled).then(|| match unreadable {
         Some(deck) if !execution_active => missing_deck_reason(cx, deck),
         _ => unavailable_reason(cx, primary.key, execution_active),
@@ -162,6 +169,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         preparing_deck,
         held_for_memory,
         primary,
+        enabled_tests,
         stop: entry(SimulateCommand::Stop.key()),
         check: entry(SimulateCommand::Check.key()),
         options: entry(SimulateCommand::Page(SimulationPage::Solver).key()),

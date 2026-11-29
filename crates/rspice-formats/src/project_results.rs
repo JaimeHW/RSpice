@@ -325,8 +325,8 @@ pub struct ProjectSimulationRun {
     pub provenance_mode: PersistedField<ProjectRunProvenanceMode>,
     #[serde(default, skip_serializing_if = "PersistedField::is_missing")]
     pub prepared_receipt: PersistedField<ProjectPreparedRunReceipt>,
-    /// Optional immutable grouping identity for a multi-plan campaign. The
-    /// member run remains independently authenticated by `prepared_receipt`.
+    /// Which run of the enabled tests this was, when it was one. The run
+    /// remains independently authenticated by `prepared_receipt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub campaign_membership: Option<rspice_results::run::SimulationCampaignMembership>,
     /// Retention classification. Absent is `Pruneable`, which is what every
@@ -1516,7 +1516,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 53;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 54;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {

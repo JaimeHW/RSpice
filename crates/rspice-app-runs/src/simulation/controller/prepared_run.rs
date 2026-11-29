@@ -366,28 +366,26 @@ impl FrozenRunInputs {
     }
 }
 
-/// A campaign outcome for the shell to announce.
+/// An outcome of the enabled tests' run for the shell to announce.
 ///
-/// A member that never became a run, and the end of the campaign itself,
-/// are not runs a frame can watch reach their end, so the controller hands
-/// the shell the fact rather than leaving it to a Console line.
+/// A test that never became a run, and the end of the enabled tests
+/// themselves, are not runs a frame can watch reach their end, so the
+/// controller hands the shell the fact rather than leaving it to a Console
+/// line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CampaignOutcome {
-    /// A member that could not be started, with the Console line that says
-    /// why.
+    /// A test that was skipped, with why and the Console line that says it.
     MemberRefused {
-        campaign: String,
-        plan: String,
+        test: String,
         reason: String,
         log_id: u64,
     },
-    /// A campaign that ran out of members without being cancelled, with the
-    /// Console line that sums it up. `completed` and `failed` count each
-    /// member once.
+    /// The enabled tests ran out without being stopped, with the Console line
+    /// that sums them up. Each test is counted once.
     Finished {
-        name: String,
         completed: u32,
         failed: u32,
+        skipped: u32,
         elapsed_seconds: f64,
         log_id: u64,
     },
@@ -496,7 +494,7 @@ fn activate_campaign_plan(
             .inactive_plans()
             .iter()
             .find(|plan| plan.id() == plan_id)
-            .ok_or_else(|| format!("Simulation plan {plan_id} does not exist"))?;
+            .ok_or_else(|| "the test was deleted".to_owned())?;
         stored.name().to_string()
     };
     if current_id != plan_id {
@@ -899,98 +897,120 @@ impl SimulationController {
         Ok(())
     }
 
-    /// Freeze and start a declared-order campaign of independent simulation
-    /// plans. Every member is prepared in a frozen copy of the host before any
-    /// engine work begins, so a later member never observes edits made while
-    /// an earlier member is executing.
-    pub fn prepare_and_start_campaign(
+    /// Freeze and start the tests `test_ids`, one after another in that
+    /// order. Every test is prepared in a frozen copy of the host before any
+    /// engine work begins, so a later test never reads edits made while an
+    /// earlier one runs. A test that cannot be prepared is skipped: the
+    /// Console and the Problems page keep why, and the rest run.
+    pub fn prepare_and_start_tests(
         &mut self,
         state: &mut impl RunHost,
-        name: &str,
-        member_ids: &[crate::product::SimulationPlanId],
-    ) -> Result<super::SimulationCampaignDispatchReceipt, String> {
-        const MAX_CAMPAIGN_MEMBERS: usize = 64;
-
-        let name = name.trim();
-        if name.is_empty() {
-            return Err("Campaign name must not be empty".to_owned());
-        }
-        if name.chars().count() > 160 {
-            return Err("Campaign name must not exceed 160 characters".to_owned());
-        }
-        let mut seen = HashSet::with_capacity(member_ids.len());
-        let member_ids = member_ids
+        test_ids: &[crate::product::SimulationPlanId],
+    ) -> Result<super::TestsDispatchReceipt, String> {
+        let mut seen = HashSet::with_capacity(test_ids.len());
+        let test_ids = test_ids
             .iter()
             .copied()
             .filter(|id| seen.insert(*id))
             .collect::<Vec<_>>();
-        if member_ids.len() < 2 {
-            return Err("A simulation campaign requires at least two distinct plans".to_owned());
+        if test_ids.is_empty() {
+            return Err("No test is ticked: tick the tests to run in the tests list.".to_owned());
         }
-        if member_ids.len() > MAX_CAMPAIGN_MEMBERS {
-            return Err(format!(
-                "A simulation campaign may contain at most {MAX_CAMPAIGN_MEMBERS} plans"
-            ));
-        }
+        let member_count = u32::try_from(test_ids.len()).unwrap_or(u32::MAX);
 
         let mut frozen_state = state.freeze();
-        let mut members = VecDeque::with_capacity(member_ids.len());
+        let mut members = VecDeque::with_capacity(test_ids.len());
+        let mut skipped = Vec::new();
         let mut task_count = 0_usize;
-        for plan_id in member_ids {
-            let plan_name = activate_campaign_plan(frozen_state.model_mut(), plan_id)?;
-            let snapshot =
-                Self::build_prepared_snapshot(&frozen_state, SimulationRunIntent::SimulateRunSet)
-                    .map_err(|error| {
-                    format!("Campaign member '{plan_name}' is not runnable: {error}")
-                })?;
-            if snapshot.simulation_plan_id() != Some(plan_id) {
-                return Err(format!(
-                    "Campaign member '{plan_name}' prepared under the wrong simulation-plan identity"
-                ));
+        for (index, plan_id) in test_ids.into_iter().enumerate() {
+            let member_index = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            let plan_name = frozen_state
+                .model_mut()
+                .sim_setup
+                .plan_name(plan_id)
+                .map_or_else(
+                    || "A deleted test".to_owned(),
+                    |name| name.as_str().to_owned(),
+                );
+            let prepared =
+                activate_campaign_plan(frozen_state.model_mut(), plan_id).and_then(|_| {
+                    Self::build_prepared_snapshot(
+                        &frozen_state,
+                        SimulationRunIntent::SimulateRunSet,
+                    )
+                    .map_err(|error| error.to_string())
+                });
+            match prepared {
+                Ok(snapshot) if snapshot.simulation_plan_id() == Some(plan_id) => {
+                    task_count = task_count.saturating_add(snapshot.metadata().task_count);
+                    members.push_back(super::PreparedCampaignMember {
+                        plan_name,
+                        member_index,
+                        snapshot,
+                    });
+                }
+                Ok(_) => skipped.push((
+                    member_index,
+                    plan_name,
+                    "it was prepared as another test; run it again".to_owned(),
+                )),
+                Err(reason) => skipped.push((member_index, plan_name, reason)),
             }
-            task_count = task_count.saturating_add(snapshot.metadata().task_count);
-            members.push_back(super::PreparedCampaignMember {
-                plan_name,
-                snapshot,
-            });
         }
 
         let campaign_id = crate::product::SimulationCampaignId::new();
-        let member_count = members.len();
+        let started = members.len();
         self.clear_prepared_run();
         state.runs_mut().preflight.invalidate();
         self.design_execution_epoch = state.model().design_execution_epoch;
-        // A campaign asked for while a run goes waits behind it.
-        let behind_another = self.has_active_batch() || self.active_campaign.is_some();
-        let campaign = super::ActiveSimulationCampaign {
+        let mut campaign = super::ActiveSimulationCampaign {
             id: campaign_id,
-            name: name.to_owned(),
-            member_count: member_count as u32,
-            dispatched_count: 0,
+            member_count,
             completed_count: 0,
             failed_count: 0,
+            skipped_count: 0,
             cancelled: false,
             pending: members,
             started: crate::time_compat::Instant::now(),
         };
-        if behind_another {
-            self.queue_campaign(state.model_mut(), campaign, task_count);
-            return Ok(super::SimulationCampaignDispatchReceipt {
-                campaign_id,
-                member_count,
-                task_count,
-            });
-        }
-        self.active_campaign = Some(campaign);
         state.model_mut().record(
             LogSeverity::Info,
             crate::diagnostics::LogSource::Run,
-            format!("Campaign '{name}' queued: {member_count} plans, {task_count} analyses"),
+            format!("Running {member_count} enabled tests, {task_count} analyses"),
         );
-        self.dispatch_next_campaign_member(state)?;
-        Ok(super::SimulationCampaignDispatchReceipt {
+        // A test that cannot be prepared is skipped at the press, whether the
+        // tests start now or wait.
+        for (member_index, plan_name, reason) in &skipped {
+            let line = state.model_mut().record(
+                LogSeverity::Error,
+                crate::diagnostics::LogSource::Run,
+                format!("{plan_name} was skipped: {reason}"),
+            );
+            campaign.skipped_count = campaign.skipped_count.saturating_add(1);
+            Self::report_refused_member(
+                state,
+                campaign_id,
+                *member_index,
+                plan_name,
+                CampaignMemberRefusal::Preparation,
+                reason,
+                line,
+            );
+        }
+        // The enabled tests asked for while a run goes wait behind it.
+        if self.has_active_batch() || self.active_campaign.is_some() {
+            self.queue_campaign(state.model_mut(), campaign, task_count);
+        } else {
+            self.active_campaign = Some(campaign);
+            self.dispatch_next_campaign_member(state)?;
+        }
+        Ok(super::TestsDispatchReceipt {
             campaign_id,
-            member_count,
+            started,
+            skipped: skipped
+                .into_iter()
+                .map(|(_, plan_name, reason)| (plan_name, reason))
+                .collect(),
             task_count,
         })
     }
@@ -1004,65 +1024,65 @@ impl SimulationController {
                 return Ok(());
             };
             let Some(member) = campaign.pending.pop_front() else {
+                let failed = campaign.failed_count;
+                let skipped = campaign.skipped_count;
                 let (outcome, severity) = if campaign.cancelled {
-                    ("cancelled", LogSeverity::Warning)
-                } else if campaign.failed_count == 0 {
-                    ("completed", LogSeverity::Info)
+                    ("stopped", LogSeverity::Warning)
+                } else if failed == 0 && skipped == 0 {
+                    ("finished", LogSeverity::Info)
                 } else {
-                    ("completed with errors", LogSeverity::Error)
+                    ("finished with errors", LogSeverity::Error)
                 };
-                // Every member that finished is counted in `completed_count`,
-                // the failed ones too; the summary counts each member once.
-                let completed = campaign
-                    .completed_count
-                    .saturating_sub(campaign.failed_count);
+                // Every run that ended is counted in `completed_count`, the
+                // failed ones too; the summary counts each test once.
+                let completed = campaign.completed_count.saturating_sub(failed);
+                let skipped_words = if skipped == 0 {
+                    String::new()
+                } else {
+                    format!(", {skipped} skipped")
+                };
                 let summary = state.model_mut().record(
                     severity,
                     crate::diagnostics::LogSource::Run,
                     format!(
-                        "Campaign '{}' {outcome}: {completed} completed, {} failed",
-                        campaign.name, campaign.failed_count
+                        "Enabled tests {outcome}: {completed} completed, {failed} failed{skipped_words}"
                     ),
                 );
-                state.model_mut().simulation.execution.status = format!("Campaign {outcome}");
-                // A campaign the reader cancelled is not news to them.
+                state.model_mut().simulation.execution.status = format!("Enabled tests {outcome}");
+                // Tests the reader stopped are not news to them.
                 if !campaign.cancelled {
                     state
                         .runs_mut()
                         .run_watch
                         .campaign_outcome(CampaignOutcome::Finished {
-                            name: campaign.name,
                             completed,
-                            failed: campaign.failed_count,
+                            failed,
+                            skipped,
                             elapsed_seconds: campaign.started.elapsed().as_secs_f64(),
                             log_id: summary,
                         });
                 }
                 return Ok(());
             };
-            campaign.dispatched_count = campaign.dispatched_count.saturating_add(1);
+            let member_name = member.plan_name;
+            let member_index = member.member_index;
             let membership = match crate::state::SimulationCampaignMembership::new(
                 campaign.id,
-                campaign.name.clone(),
-                campaign.dispatched_count,
+                member_index,
                 campaign.member_count,
             ) {
                 Ok(membership) => membership,
                 Err(error) => {
-                    let member_index = campaign.dispatched_count;
                     self.active_campaign = Some(campaign);
                     let line = state.model_mut().record(
                         LogSeverity::Error,
                         crate::diagnostics::LogSource::Run,
-                        format!(
-                            "Campaign member '{}' could not start: {error}",
-                            member.plan_name
-                        ),
+                        format!("{member_name} could not start: {error}"),
                     );
                     self.refuse_campaign_member(
                         state,
                         member_index,
-                        &member.plan_name,
+                        &member_name,
                         CampaignMemberRefusal::Start,
                         &error,
                         line,
@@ -1070,7 +1090,6 @@ impl SimulationController {
                     continue;
                 }
             };
-            let member_name = member.plan_name;
             let dispatch = self
                 .run_authorization
                 .authorize_campaign_member(member.snapshot);
@@ -1081,11 +1100,11 @@ impl SimulationController {
                     let line = state.model_mut().record(
                         LogSeverity::Error,
                         crate::diagnostics::LogSource::Run,
-                        format!("Campaign member '{member_name}' could not be authorized: {error}"),
+                        format!("{member_name} could not start: {error}"),
                     );
                     self.refuse_campaign_member(
                         state,
-                        membership.member_index(),
+                        member_index,
                         &member_name,
                         CampaignMemberRefusal::Authorization,
                         &error,
@@ -1094,7 +1113,6 @@ impl SimulationController {
                     continue;
                 }
             };
-            let member_index = membership.member_index();
             match self.start_authorized_dispatch(
                 state,
                 dispatch,
@@ -1106,7 +1124,7 @@ impl SimulationController {
                     let line = state.model_mut().record(
                         LogSeverity::Error,
                         crate::diagnostics::LogSource::Run,
-                        format!("Campaign member '{member_name}' could not start: {error}"),
+                        format!("{member_name} could not start: {error}"),
                     );
                     self.refuse_campaign_member(
                         state,
@@ -1121,15 +1139,14 @@ impl SimulationController {
         }
     }
 
-    /// Count a member that never became a run among the campaign's failures,
-    /// and file it where its failures would have been filed had it run.
+    /// Count a test that never became a run among the skipped, and file it
+    /// where its failures would have been filed had it run.
     ///
     /// The Console line is the caller's, which knows what refused it, and it
-    /// is the event. This is the condition the event leaves: the campaign's
-    /// outcome is short one member, the Problems page names that member
-    /// beside the ones that ran until a later run supersedes them all, and
-    /// the shell announces it as a member that failed, since no run of it
-    /// will ever end for the shell to see.
+    /// is the event. This is the condition the event leaves: the summary
+    /// counts the test as skipped, the Problems page names it beside the
+    /// tests that ran until a later run supersedes them all, and the shell
+    /// announces it, since no run of it will ever end for the shell to see.
     fn refuse_campaign_member(
         &mut self,
         state: &mut impl RunHost,
@@ -1142,12 +1159,33 @@ impl SimulationController {
         let campaign = self
             .active_campaign
             .as_mut()
-            .expect("a member is refused while its campaign is installed");
-        campaign.completed_count = campaign.completed_count.saturating_add(1);
-        campaign.failed_count = campaign.failed_count.saturating_add(1);
+            .expect("a test is skipped while the enabled tests run");
+        campaign.skipped_count = campaign.skipped_count.saturating_add(1);
+        Self::report_refused_member(
+            state,
+            campaign.id,
+            member_index,
+            member_name,
+            refusal,
+            error,
+            line,
+        );
+    }
+
+    /// File the skipped test `member_name` of the enabled tests `campaign`
+    /// with the Problems page and the status bar.
+    fn report_refused_member(
+        state: &mut impl RunHost,
+        campaign: crate::product::SimulationCampaignId,
+        member_index: u32,
+        member_name: &str,
+        refusal: CampaignMemberRefusal,
+        error: &str,
+        line: u64,
+    ) {
         let facts = state.slot_facts();
         state.model_mut().publish_campaign_member_refusal(
-            campaign.id,
+            campaign,
             member_index,
             member_name,
             refusal,
@@ -1158,9 +1196,8 @@ impl SimulationController {
             .runs_mut()
             .run_watch
             .campaign_outcome(CampaignOutcome::MemberRefused {
-                campaign: campaign.name.clone(),
-                plan: member_name.to_owned(),
-                reason: format!("It could not be started: {error}"),
+                test: member_name.to_owned(),
+                reason: error.to_owned(),
                 log_id: line,
             });
     }
@@ -1177,10 +1214,10 @@ impl SimulationController {
             state.model_mut().record(
                 LogSeverity::Error,
                 crate::diagnostics::LogSource::Run,
-                format!("Campaign stopped: {error}"),
+                format!("The enabled tests stopped: {error}"),
             );
             self.active_campaign = None;
-            state.model_mut().simulation.execution.status = "Campaign stopped".to_owned();
+            state.model_mut().simulation.execution.status = "Enabled tests stopped".to_owned();
         }
     }
 

@@ -127,9 +127,7 @@ impl AnalysisPlanIssue {
 impl fmt::Display for AnalysisPlanIssue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoEnabledInstances => {
-                formatter.write_str("Enable at least one analysis instance.")
-            }
+            Self::NoEnabledInstances => formatter.write_str("Switch on at least one analysis."),
             Self::DuplicateInstanceId { id } => {
                 write!(formatter, "Analysis identity {id} appears more than once.")
             }

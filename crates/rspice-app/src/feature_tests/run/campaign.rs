@@ -1,4 +1,4 @@
-//! A campaign member saved with the project it ran in.
+//! One of the enabled tests' runs saved with the project it ran in.
 
 use super::session_of;
 use rspice_app_runs::simulation::controller::SimulationController;
@@ -6,21 +6,18 @@ use rspice_app_runs::simulation::controller::prepared_run::fixtures::two_plan_ca
 use rspice_app_services::workbench::lifecycle::project_lifecycle;
 
 #[test]
-fn campaign_freezes_distinct_plan_members_without_switching_the_live_editor() {
+fn the_enabled_tests_freeze_each_test_without_switching_the_open_one() {
     let (state, first_plan_id, second_plan_id) = two_plan_campaign_state();
     let mut state = session_of(state);
     let live_plan_before_dispatch = state.model.sim_setup.stable_analysis_plan().unwrap().id();
     let mut controller = SimulationController::new();
 
     let receipt = controller
-        .prepare_and_start_campaign(
-            &mut state,
-            "Nightly characterization",
-            &[first_plan_id, second_plan_id],
-        )
-        .expect("freeze and dispatch campaign");
+        .prepare_and_start_tests(&mut state, &[first_plan_id, second_plan_id])
+        .expect("both tests freeze and the first runs");
 
-    assert_eq!(receipt.member_count, 2);
+    assert_eq!(receipt.started, 2);
+    assert!(receipt.skipped.is_empty(), "{:?}", receipt.skipped);
     assert_eq!(
         state.model.sim_setup.stable_analysis_plan().unwrap().id(),
         live_plan_before_dispatch

@@ -304,11 +304,11 @@ fn duplicate_open_test(app: &mut RSpiceApp, name: &str) -> SimulationPlanId {
         .expect("the test duplicates")
 }
 
-/// Run `plans` as one campaign, to its end.
-fn run_campaign(app: &mut RSpiceApp, plans: &[SimulationPlanId]) {
+/// Run `plans` as the enabled tests, to their end.
+fn run_enabled_tests(app: &mut RSpiceApp, plans: &[SimulationPlanId]) {
     app.simulation_controller
-        .prepare_and_start_campaign(&mut app.state, "Two designs", plans)
-        .expect("each plan prepares under its own configuration");
+        .prepare_and_start_tests(&mut app.state, plans)
+        .expect("each test prepares under its own configuration");
     let deadline = Instant::now() + Duration::from_secs(300);
     while app.simulation_controller.active_campaign.is_some()
         || app
@@ -320,7 +320,7 @@ fn run_campaign(app: &mut RSpiceApp, plans: &[SimulationPlanId]) {
             .iter()
             .any(|run| !run.lifecycle.is_terminal())
     {
-        assert!(Instant::now() < deadline, "the campaign never finished");
+        assert!(Instant::now() < deadline, "the tests never finished");
         std::thread::sleep(Duration::from_millis(1));
         app.simulation_controller
             .update(&mut app.state, &*app.export_workflow_io);
@@ -382,7 +382,7 @@ fn two_plans_on_two_configurations_run_together_and_each_result_names_its_own() 
     pick(&ctx, &mut app, &output, "Configuration", VENDOR);
     assert_eq!(design(&app), DesignConfiguration::Named(vendor));
 
-    run_campaign(&mut app, &[first, second]);
+    run_enabled_tests(&mut app, &[first, second]);
 
     let catalog = app.state.model.workspace.content.configuration_sets.clone();
     let revision_of = |id| catalog.find(id).expect("it exists").revision();

@@ -11,6 +11,8 @@ mod capture_groups;
 mod checkpoint_exchange;
 mod clicks;
 mod commit_rule;
+#[cfg(not(target_arch = "wasm32"))]
+mod enabled_tests;
 mod engine_saves;
 mod excitations;
 mod field_editing;

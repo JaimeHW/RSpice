@@ -4,6 +4,7 @@
 pub mod chrome;
 pub mod commands;
 mod docks;
+pub mod enabled_tests;
 pub mod run_host;
 #[cfg(test)]
 pub(crate) mod test_host;
@@ -32,14 +33,15 @@ impl Feature for SimulateFeature {
     /// on the Netlist workspace the shell runs that page's deck in place
     /// of the active plan. The Analyses route's heading states why the
     /// split stage will not open, in the dispatcher's own words. The
-    /// toolbar's run controls and run chip offer Run or Stop, Check,
-    /// Options and Add analysis as the dispatcher answers them,
+    /// toolbar's run controls and run chip offer Run or Stop, Run enabled
+    /// tests, Check, Options and Add analysis as the dispatcher answers them,
     /// its guards included, and the deck chip that stands in for the run chip
     /// where Run runs a deck offers Show deck.
     const FOREIGN_AVAILABILITY: &'static [CommandKey] = &[
         SimulateCommand::Run.key(),
         SimulateCommand::Stop.key(),
         ids::SHOW_PLOT,
+        SimulateCommand::RunEnabledTests.key(),
         SimulateCommand::Check.key(),
         SimulateCommand::Page(SimulationPage::Solver).key(),
         SimulateCommand::AddAnalysis.key(),
@@ -96,8 +98,24 @@ impl CommandSet for SimulateCommand {
         let simulation = &reads.model.simulation;
         let runs_its_deck = reads.model.is_netlist_first_without_schematic();
         let (enabled, reason) = match self {
-            Self::AddAnalysis | Self::Page(_) if runs_its_deck => {
+            Self::AddAnalysis | Self::RunEnabledTests | Self::Page(_) if runs_its_deck => {
                 (false, "this project runs its deck, not a test")
+            }
+            // As Run: the enabled tests asked for while a run goes wait
+            // behind it; only a press not yet started holds the next back.
+            Self::RunEnabledTests => {
+                if simulation.execution.trigger_simulation
+                    || reads.runs.preparing_deck.is_some()
+                    || reads.runs.preflight.held_for_memory.is_some()
+                    || reads.runs.waiting.enabled_tests.is_some()
+                {
+                    (false, "the last Run is still starting")
+                } else {
+                    (
+                        !enabled_tests::enabled_tests(reads.model).is_empty(),
+                        "no test is ticked",
+                    )
+                }
             }
             // A Run pressed while a run goes waits behind it; only a press
             // not yet prepared holds the next one back.
@@ -175,6 +193,11 @@ impl CommandSet for SimulateCommand {
                     && let Err(error) = cx.model.simulation.request_abort_active_run()
                 {
                     cx.wb.prompt(error);
+                }
+            }
+            Self::RunEnabledTests => {
+                if drafts::commit_open_drafts(cx).is_ok() {
+                    enabled_tests::run_enabled_tests(cx);
                 }
             }
             Self::Check => {

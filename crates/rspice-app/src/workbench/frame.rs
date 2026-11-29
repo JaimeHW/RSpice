@@ -41,12 +41,17 @@ use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
 
 pub(in crate::workbench) mod dialog_order;
 
-/// Carry out a deck's run or a campaign's start that waits for a Verilog-A
-/// compile, once it has ended. Nothing is lent while nothing waits.
+/// Carry out a deck's run or the enabled tests' start that waits for a
+/// Verilog-A compile, once it has ended. Nothing is lent while nothing waits.
 fn poll_waiting_preparations(app: &mut RSpiceApp) {
     if app.state.runs.waiting.deck_run {
         rspice_app_code::workbench::code::deck_run::poll_waiting_deck_run(&mut features::cx::<
             rspice_app_code::workbench::code::SourceFeature,
+        >(app));
+    }
+    if app.state.runs.waiting.enabled_tests.is_some() {
+        rspice_app_simulate::workbench::simulate::enabled_tests::poll_waiting(&mut features::cx::<
+            rspice_app_simulate::workbench::simulate::SimulateFeature,
         >(app));
     }
 }
@@ -88,8 +93,8 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     // is finished, or stopped, on whichever frame finds it so, whatever that
     // frame shows.
     preflight::poll(&mut app.state, &mut app.simulation_controller);
-    // So is a manual deck's validation, or a campaign's start, that waits for
-    // a Verilog-A compile: it is carried out on the first frame after the
+    // So is a manual deck's validation, or the enabled tests' start, that
+    // waits for a Verilog-A compile: it is carried out on the first frame after the
     // compile ends.
     poll_waiting_preparations(app);
     // Reported failures are toasted before the mirror runs, so it meets their
@@ -388,14 +393,14 @@ fn answer_result_requests(ctx: &Context, app: &mut RSpiceApp) {
     });
 }
 
-/// Announce each run the moment it stops running, and each campaign when it
-/// ends, and offer what they left.
+/// Announce each run the moment it stops running, and the enabled tests when
+/// they end, and offer what they left.
 ///
 /// The console already records the batch outcome, but a console line is not a
 /// notice and carries nowhere to go. This watches every run's lifecycle
 /// rather than reading the log, so the offer is bound to a run identity
-/// instead of to the wording of a message. A campaign's end is not a run, so
-/// the controller reports it.
+/// instead of to the wording of a message. The enabled tests' end is not a
+/// run, so the controller reports it.
 /// Remember the page Run was pressed on, when the press started a run or
 /// waits on the engine's check to start one. A press the gate refused, or one
 /// made while a run was going, leaves nothing to follow.
@@ -727,7 +732,8 @@ fn attention_request(
     })
 }
 
-/// One run or campaign outcome, in the words the shell announces it with.
+/// One run's outcome, or the enabled tests', in the words the shell
+/// announces it with.
 struct RunNotice {
     kind: rspice_app_workbench::ui::widgets::ToastKind,
     title: String,
@@ -767,7 +773,7 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         .and_then(|receipt| receipt.simulation_plan_id())
         .and_then(|plan_id| state.model.sim_setup.plan_name(plan_id))
         .map(|name| name.as_str().to_owned());
-    // A campaign member's plan is in its title instead.
+    // One of the enabled tests is named in its title instead.
     let saved = saved_detail(
         plan.as_deref().filter(|_| membership.is_none()),
         retained,
@@ -799,8 +805,8 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
                 .map(rspice_app_state::workbench::app_state::diagnostic_store::run_notices::storage_stop_message)
                 .unwrap_or_default(),
         ),
-        // A member that finished is counted in its campaign's summary; a
-        // notice per member would bury the one that failed.
+        // One of the enabled tests that finished is counted in their
+        // summary; a notice per test would bury the one that failed.
         Lifecycle::Completed if membership.is_some() => return None,
         Lifecycle::Completed => match run.log.count(LogSeverity::Warning) {
             0 => (
@@ -852,15 +858,14 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         ),
         _ => return None,
     };
-    // A member that failed is announced as its campaign's, under the plan
-    // the reader queued; what the run itself would have said follows.
+    // One of the enabled tests that failed is announced by the test; what
+    // the run itself would have said follows.
     let (title, detail) = match membership {
         Some(member) if kind == ToastKind::Error => (
             match &plan {
-                Some(plan) => format!("Campaign '{}': '{plan}' failed", member.name()),
+                Some(plan) => format!("{plan} failed"),
                 None => format!(
-                    "Campaign '{}': member {} of {} failed",
-                    member.name(),
+                    "Enabled test {} of {} failed",
                     member.member_index(),
                     member.member_count()
                 ),
@@ -891,8 +896,8 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
     })
 }
 
-/// What a campaign outcome the controller reported announces. Both offer the
-/// Console line that says what happened.
+/// What an outcome of the enabled tests the controller reported announces.
+/// Both offer the Console line that says what happened.
 fn campaign_notice(
     outcome: rspice_app_runs::simulation::controller::prepared_run::CampaignOutcome,
 ) -> RunNotice {
@@ -901,33 +906,37 @@ fn campaign_notice(
 
     match outcome {
         CampaignOutcome::MemberRefused {
-            campaign,
-            plan,
+            test,
             reason,
             log_id,
         } => RunNotice {
             kind: ToastKind::Error,
-            title: format!("Campaign '{campaign}': '{plan}' failed"),
+            title: format!("{test} was skipped"),
             detail: reason,
             action: Some(NotificationAction::ShowInConsole { log_id }),
-            // Refused before it ran; the campaign's end speaks for the wait.
+            // Skipped before it ran; the tests' end speaks for the wait.
             elapsed_seconds: 0.0,
         },
         CampaignOutcome::Finished {
-            name,
             completed,
             failed,
+            skipped,
             elapsed_seconds,
             log_id,
         } => RunNotice {
-            kind: if failed == 0 {
+            kind: if failed == 0 && skipped == 0 {
                 ToastKind::Success
             } else {
                 ToastKind::Error
             },
-            title: format!("Campaign '{name}' finished"),
+            title: "Enabled tests finished".to_owned(),
             detail: format!(
-                "{completed} completed, {failed} failed \u{b7} {}",
+                "{completed} completed, {failed} failed{} \u{b7} {}",
+                if skipped == 0 {
+                    String::new()
+                } else {
+                    format!(", {skipped} skipped")
+                },
                 rspice_app_state::quantity::format_elapsed(elapsed_seconds)
             ),
             action: Some(NotificationAction::ShowInConsole { log_id }),
@@ -2111,12 +2120,12 @@ mod tests {
         );
     }
 
-    /// A campaign is announced by what the reader has to act on: a member
-    /// that failed, as it fails, and the campaign's end. A member that
+    /// The enabled tests are announced by what the reader has to act on: a
+    /// test that failed, as it fails, and the tests' end. A test that
     /// finished cleanly is counted in the summary and raises nothing of its
     /// own, so the failure is not buried among a column of successes.
     #[test]
-    fn a_two_member_campaign_announces_its_failed_member_and_its_end() {
+    fn two_enabled_tests_announce_the_failed_one_and_their_end() {
         use rspice_app_runs::simulation::controller::prepared_run::CampaignOutcome;
         use rspice_app_state::diagnostics::LogAnchor;
         use rspice_app_state::state::{
@@ -2147,8 +2156,7 @@ mod tests {
                 .start_prepared_run(plan_receipt(plan))
                 .expect("a member run");
             run.set_campaign_membership(
-                SimulationCampaignMembership::new(campaign, "Nightly", index, 2)
-                    .expect("a membership"),
+                SimulationCampaignMembership::new(campaign, index, 2).expect("a membership"),
             )
             .expect("the run joins the campaign");
             run.lifecycle = Lifecycle::Running;
@@ -2183,7 +2191,7 @@ mod tests {
 
         let activity = app.state.workbench.toasts.activity();
         assert_eq!(activity.len(), 1, "the failed member, as it fails");
-        assert_eq!(activity[0].title(), "Campaign 'Nightly': 'Bias' failed");
+        assert_eq!(activity[0].title(), "Bias failed");
         assert_eq!(activity[0].kind(), ToastKind::Error);
         assert_eq!(
             activity[0].message(),
@@ -2206,15 +2214,15 @@ mod tests {
         let summary = app.state.model.log_buffer.log(
             LogSeverity::Error,
             LogSource::Run,
-            "Campaign 'Nightly' completed with errors: 1 completed, 1 failed",
+            "Enabled tests finished with errors: 1 completed, 1 failed",
         );
         app.state
             .runs
             .run_watch
             .campaign_outcome(CampaignOutcome::Finished {
-                name: "Nightly".to_owned(),
                 completed: 1,
                 failed: 1,
+                skipped: 0,
                 elapsed_seconds: 42.5,
                 log_id: summary,
             });
@@ -2231,8 +2239,8 @@ mod tests {
                 .map(|record| record.title())
                 .collect::<Vec<_>>()
         );
-        assert_eq!(activity[0].title(), "Campaign 'Nightly' finished");
-        assert_eq!(activity[0].kind(), ToastKind::Error, "a member failed");
+        assert_eq!(activity[0].title(), "Enabled tests finished");
+        assert_eq!(activity[0].kind(), ToastKind::Error, "a test failed");
         assert_eq!(
             activity[0].message(),
             "1 completed, 1 failed \u{b7} 42.50 s"
@@ -2242,14 +2250,14 @@ mod tests {
             Some(NotificationAction::ShowInConsole { log_id: summary })
         );
 
-        // A campaign nothing failed in finished as a success.
+        // Tests nothing failed in finished as a success.
         app.state
             .runs
             .run_watch
             .campaign_outcome(CampaignOutcome::Finished {
-                name: "Nightly".to_owned(),
                 completed: 2,
                 failed: 0,
+                skipped: 0,
                 elapsed_seconds: 40.0,
                 log_id: summary,
             });
@@ -2257,6 +2265,25 @@ mod tests {
         assert_eq!(
             app.state.workbench.toasts.activity()[0].kind(),
             ToastKind::Success
+        );
+
+        // A test skipped is not a success, and the summary counts it.
+        app.state
+            .runs
+            .run_watch
+            .campaign_outcome(CampaignOutcome::Finished {
+                completed: 2,
+                failed: 0,
+                skipped: 1,
+                elapsed_seconds: 40.0,
+                log_id: summary,
+            });
+        announce_run_completion(&ctx, &mut app);
+        let newest = &app.state.workbench.toasts.activity()[0];
+        assert_eq!(newest.kind(), ToastKind::Error);
+        assert_eq!(
+            newest.message(),
+            "2 completed, 0 failed, 1 skipped \u{b7} 40.00 s"
         );
     }
 

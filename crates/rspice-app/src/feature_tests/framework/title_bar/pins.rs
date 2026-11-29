@@ -508,6 +508,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "---",
             "Check | check | Ctrl+F5 | on",
             "Run | start-run | F5 | on",
+            "Run enabled tests | run-enabled-tests | Ctrl+Shift+F5 | on",
             "Stop | stop-run | Shift+F5 | off: no simulation is running",
             "Open generated netlist | generated-netlist | Ctrl+L | on",
             "---",

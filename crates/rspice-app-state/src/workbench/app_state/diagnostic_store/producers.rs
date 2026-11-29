@@ -122,13 +122,13 @@ impl Model {
         self.state_refusal(published);
     }
 
-    /// One record for a campaign member that never became a run.
+    /// One record for an enabled test that never became a run.
     ///
-    /// Filed as the members that ran file their failures — scoped to the
-    /// member's place in the campaign and named by the plan it was to run —
-    /// so the Problems page lists it beside them, and a later run supersedes
-    /// it as it supersedes theirs. It used to reach only the Console, which
-    /// left a campaign with a refused member reading as clean on the page.
+    /// Filed as the tests that ran file their failures — scoped to the
+    /// test's place among the enabled tests and named by the test — so the
+    /// Problems page lists it beside them, and a later run supersedes it as
+    /// it supersedes theirs. It used to reach only the Console, which left a
+    /// run of the enabled tests with a skipped test reading as clean.
     ///
     /// A refusal is an attempt to measure the design all the same, so it
     /// supersedes what earlier runs and campaigns reported before it is
@@ -144,13 +144,17 @@ impl Model {
         facts: SlotFacts,
     ) {
         let (code, message) = match refusal {
+            CampaignMemberRefusal::Preparation => (
+                "RUN-MEMBER-NOT-PREPARED",
+                format!("It was skipped: {error}"),
+            ),
             CampaignMemberRefusal::Authorization => (
                 "RUN-MEMBER-UNAUTHORIZED",
-                format!("The member could not be authorized: {error}"),
+                format!("It could not start: {error}"),
             ),
             CampaignMemberRefusal::Start => (
                 "RUN-MEMBER-NOT-STARTED",
-                format!("The member could not be started: {error}"),
+                format!("It could not start: {error}"),
             ),
         };
         let key = FindingKey::new(RUN_PRODUCER, code, member_scope(member_index), member);
@@ -166,10 +170,7 @@ impl Model {
         let record = DiagnosticRecord::new(
             canonical,
             DiagnosticLevel::Error,
-            DiagnosticSubject::new(
-                self.workspace.content.project.id(),
-                format!("{member} · campaign member {member_index}"),
-            ),
+            DiagnosticSubject::new(self.workspace.content.project.id(), member.to_owned()),
             message,
         )
         .keyed(key);

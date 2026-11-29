@@ -2,14 +2,14 @@
 //!
 //! Run while a run goes is not refused: the press is checked and prepared as
 //! any press is, against the design and the test as they stand then, and the
-//! run it makes waits behind the running one, as a campaign does. When the
+//! run it makes waits behind the running one, as the enabled tests do. When the
 //! running run ends and its tasks have stopped, the first waiting run
 //! starts. A waiting run can be removed before it starts.
 
 use super::*;
 use crate::simulation::execution::AuthorizedRunDispatch;
 
-/// A run, or a campaign of runs, waiting for the running one to end.
+/// A run, or the enabled tests' runs, waiting for the running one to end.
 #[allow(
     clippy::large_enum_variant,
     reason = "a waiting run is moved once, into the queue and out of it"
@@ -38,7 +38,7 @@ impl QueuedWork {
     fn name(&self) -> &str {
         match self {
             Self::Run { name, .. } => name,
-            Self::Campaign { campaign, .. } => &campaign.name,
+            Self::Campaign { .. } => "Enabled tests",
         }
     }
 
@@ -105,7 +105,7 @@ impl SimulationController {
         self.publish_pool(state.model_mut());
     }
 
-    /// Put a campaign behind the running run.
+    /// Put the enabled tests behind the running run.
     pub(super) fn queue_campaign(
         &mut self,
         model: &mut Model,
@@ -116,10 +116,7 @@ impl SimulationController {
         model.record(
             LogSeverity::Info,
             crate::diagnostics::LogSource::Run,
-            format!(
-                "Campaign '{}' waits for the running run to end, then runs",
-                campaign.name
-            ),
+            "The enabled tests wait for the running run to end, then run",
         );
         self.run_queue.push_back(QueuedWork::Campaign {
             ticket,
@@ -162,7 +159,6 @@ impl SimulationController {
                 }
             }
             QueuedWork::Campaign { mut campaign, .. } => {
-                let name = campaign.name.clone();
                 // Its time is from when it starts, not from when it was queued.
                 campaign.started = crate::time_compat::Instant::now();
                 self.active_campaign = Some(campaign);
@@ -170,7 +166,7 @@ impl SimulationController {
                     state.model_mut().record(
                         LogSeverity::Error,
                         crate::diagnostics::LogSource::Run,
-                        format!("Campaign '{name}' could not start: {error}"),
+                        format!("The enabled tests could not start: {error}"),
                     );
                 }
             }
