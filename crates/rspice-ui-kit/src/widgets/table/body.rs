@@ -1021,6 +1021,7 @@ impl DataTable<'_> {
             rows,
             folded,
             foldable,
+            fold_room,
         } = head;
         let (rect, response) = ui.allocate_exact_size(
             vec2(geometry.content_width(), height),
@@ -1081,7 +1082,7 @@ impl DataTable<'_> {
             let count = rows.map(|rows| {
                 painter.layout_no_wrap(rows.to_string(), count_font, t.color.text_faint)
             });
-            let words_left = if foldable {
+            let words_left = if foldable || fold_room {
                 mark.right() + CELL_PAD * 0.5
             } else {
                 shown.left() + TABLE_EDGE_INSET
@@ -1122,6 +1123,10 @@ pub(super) struct GroupHead<'a> {
     pub(super) rows: Option<usize>,
     pub(super) folded: bool,
     pub(super) foldable: bool,
+    /// The label stands after a fold mark's room, whether or not the band
+    /// draws the mark: its table's other bands, or the table it continues,
+    /// fold.
+    pub(super) fold_room: bool,
 }
 
 /// The next editable cell of `cells` from `column`, one way or the other.

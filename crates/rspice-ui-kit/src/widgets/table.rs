@@ -909,6 +909,9 @@ struct Continued {
     frozen: usize,
     scrolls_x: bool,
     offset: f32,
+    /// Its group bands carry fold marks, so their labels stand after a
+    /// mark's room.
+    folds: bool,
 }
 
 /// Where the table built as `DataTable::new(table, ..)` leaves its columns.
@@ -1200,8 +1203,10 @@ impl<'a> DataTable<'a> {
     /// The same table continued under `first`, a table drawn above it this
     /// frame with the same columns: no head of its own, and its columns
     /// stand where `first`'s stand, at the widths `first` gave them, the
-    /// reader's sizing included, and scrolled sideways with it. Two blocks
-    /// of rows read as one table: a corner table's axes, then its points.
+    /// reader's sizing included, and scrolled sideways with it. Its group
+    /// bands' labels stand where `first`'s do, after a fold mark's room
+    /// where `first`'s bands fold, though its own may not. Two blocks of
+    /// rows read as one table: a corner table's axes, then its points.
     pub fn continues(mut self, first: &'a str) -> Self {
         self.continues = Some(first);
         self
@@ -1664,6 +1669,10 @@ impl<'a> DataTable<'a> {
             .flatten();
         let focused = state.is_some() && ui.memory(|memory| memory.has_focus(table_id));
         response.focused = focused;
+        // A band folds in a table with state; a continuation's bands keep
+        // the room of the folds of the table it continues.
+        let folds = state.is_some() && !self.groups.is_empty();
+        let fold_room = folds || continued.as_ref().is_some_and(|first| first.folds);
         let mut keyed_menu = false;
         let mut copy = self.copy;
         if let Some(state) = state.as_deref_mut()
@@ -1959,6 +1968,7 @@ impl<'a> DataTable<'a> {
                                     .as_deref()
                                     .is_some_and(|state| state.is_folded(label)),
                                 foldable: state.is_some(),
+                                fold_room,
                             };
                             if self.group_head(ui, view, &geometry, row_h, head) {
                                 folds.push(label.clone());
@@ -2050,6 +2060,7 @@ impl<'a> DataTable<'a> {
                         frozen: geometry.frozen(),
                         scrolls_x,
                         offset: view.offset,
+                        folds,
                     }),
                 );
             });
