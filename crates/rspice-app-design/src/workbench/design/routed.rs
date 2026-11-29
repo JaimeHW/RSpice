@@ -627,6 +627,9 @@ enum CancelStep {
     /// The shape being drawn in the symbol editor, keeping its tool armed;
     /// with nothing part drawn, the tool itself.
     SymbolDraft,
+    /// A pick another workspace armed on the schematic: the reader goes back
+    /// to the field that asked, with nothing picked.
+    SchematicPick,
     InlineEdit,
     /// A pointer edit on the schematic: the innermost active interaction.
     SchematicDrag,
@@ -651,6 +654,8 @@ fn cancel_step(state: &DesignState, model: &Model, wb: &WorkbenchSession) -> Opt
         } else {
             CancelStep::SymbolDraft
         }
+    } else if wb.workspace == Workspace::Design && wb.schematic_pick.armed().is_some() {
+        CancelStep::SchematicPick
     } else if wb.workspace == Workspace::Design && wb.inline_edit.is_open() {
         CancelStep::InlineEdit
     } else if state.interaction.drag.owner.is_some() {
@@ -687,6 +692,11 @@ fn cancel(cx: &mut Cx<'_, DesignFeature>) {
             super::navigation(cx).request_symbol_in_place_exit(SymbolInPlaceExit::Parent);
         }
         CancelStep::SymbolDraft => finish_cancel(&mut cx.state.symbol.editor),
+        CancelStep::SchematicPick => {
+            if let Some(pick) = cx.wb.schematic_pick.cancel() {
+                cx.wb.activate(pick.return_to);
+            }
+        }
         CancelStep::InlineEdit => cx.wb.inline_edit.discard_all(),
         CancelStep::SchematicDrag => {
             cx.state.interaction.drag.cancel_schematic_drag(cx.model);
