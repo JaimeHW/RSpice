@@ -4,6 +4,7 @@
 //! the run's deck follows it; a refused one leaves the test and its revision
 //! as they were.
 
+use crate::feature_tests::engineer::Scratch;
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
     ModelBindingAction, Step, apply_model_binding_action,
@@ -281,5 +282,45 @@ fn a_section_picked_on_a_row_reaches_the_deck() {
         card(&app, "first_nch").contains("kp=1e-3"),
         "{}",
         deck(&app)
+    );
+}
+
+/// A file under the project's folder reads relative to it, with forward
+/// slashes; a file anywhere else reads whole, as a reader writes it.
+#[test]
+fn a_file_under_the_projects_folder_reads_relative_to_it() {
+    let file = Scratch::new("cmos180.lib", ".model nch180 NMOS (LEVEL=1 KP=1e-3)\n");
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.model_library_manager =
+        rspice_app_state::state::model_library::ModelLibraryManager::new();
+    let library = app
+        .state
+        .model
+        .model_library_manager
+        .load_library_file(&file.0, None)
+        .expect("the file reads");
+    act(&mut app, ModelBindingAction::Attach(library));
+    let models = std::fs::canonicalize(file.0.parent().expect("the file's folder"))
+        .expect("the folder is there");
+    let project = models.parent().expect("the folder above it").to_owned();
+    let folder = models
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a named folder")
+        .to_owned();
+
+    app.state.model.workspace.content.project.path = Some(project.join("design.rspiceproj"));
+    let binding = app.state.model.sim_setup.model_bindings[0].clone();
+    assert_eq!(
+        app.state.model.plan_model_file(&binding),
+        format!("{folder}/cmos180.lib")
+    );
+
+    app.state.model.workspace.content.project.path =
+        Some(models.join("elsewhere").join("design.rspiceproj"));
+    let whole = app.state.model.plan_model_file(&binding);
+    assert!(
+        whole.ends_with("cmos180.lib") && whole.contains(&folder) && !whole.starts_with(r"\\?\"),
+        "{whole}"
     );
 }

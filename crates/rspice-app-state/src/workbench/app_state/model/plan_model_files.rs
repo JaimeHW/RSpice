@@ -41,14 +41,19 @@ impl PlanModelProblem {
 }
 
 impl Model {
-    /// The path the row of `binding` names, as the project stores it: the
-    /// file the library was read from, or its name when the project no
-    /// longer holds it.
+    /// The path the row of `binding` names: the file the library was read
+    /// from, relative to the project's folder with forward slashes when it
+    /// sits under it and whole when it does not; or the library's name when
+    /// the project no longer holds it.
     pub fn plan_model_file(&self, binding: &SimulationPlanModelBinding) -> String {
+        let project = self.workspace.content.project.path.as_deref();
         self.model_library_manager
             .get_library(&binding.library_name)
             .and_then(|library| library.root_path.as_deref())
-            .map_or_else(|| binding.library_name.clone(), written)
+            .map_or_else(
+                || binding.library_name.clone(),
+                |path| shown_path(path, project),
+            )
     }
 
     /// The sections the file of `binding` declares, in name order; none when
@@ -119,6 +124,38 @@ fn written(path: &Path) -> String {
     match shown.strip_prefix(r"\\?\") {
         Some(local) => local.to_owned(),
         None => shown,
+    }
+}
+
+/// `path` as a model file's row shows it: under the folder of
+/// `project_file`, relative to that folder with forward slashes, as
+/// `models/cmos180.lib`; anywhere else, or with no project file, whole.
+fn shown_path(path: &Path, project_file: Option<&Path>) -> String {
+    let whole = written(path);
+    let Some(folder) = project_file
+        .and_then(Path::parent)
+        .map(written)
+        .filter(|folder| !folder.is_empty())
+    else {
+        return whole;
+    };
+    let under = format!("{}/", folder.replace('\\', "/").trim_end_matches('/'));
+    let slashed = whole.replace('\\', "/");
+    match slashed.get(..under.len()) {
+        Some(head) if same_path_text(head, &under) && slashed.len() > under.len() => {
+            slashed[under.len()..].to_owned()
+        }
+        _ => whole,
+    }
+}
+
+/// Whether two spellings of a path name the same place, as the host
+/// compares them: a Windows path ignores case.
+fn same_path_text(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
     }
 }
 
