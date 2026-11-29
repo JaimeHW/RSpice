@@ -1081,3 +1081,89 @@ fn an_imported_measurement_card_still_measures_and_is_judged() {
     e.field("Minimum", "0.6");
     assert_eq!(judged(e, "vmid"), (Some(RowStatus::Fail), 1));
 }
+
+/// Outputs > Pick on schematic takes the schematic's clicks until Escape: a
+/// pin adds its net's voltage and a source's body its current, each one
+/// step of Undo, and Escape brings the reader back to Outputs.
+#[test]
+fn signals_picked_on_the_schematic_are_outputs_one_undo_step_each() {
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut engineer = Engineer::new_project("picked");
+    let e = &mut engineer;
+    divider(e);
+    let pins_of = |e: &mut Engineer, name: &str| {
+        let part = e
+            .replay
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|part| part.spice_instance_name().eq_ignore_ascii_case(name))
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is drawn"));
+        e.pins_of(&part)
+    };
+    let out = pins_of(e, "r2")[0].1;
+    let source = pins_of(e, "vin");
+    let body = Point::new(
+        (source[0].1.x + source[1].1.x) / 2,
+        (source[0].1.y + source[1].1.y) / 2,
+    );
+    let expressions = |e: &Engineer| {
+        let model = &e.replay.app.state.model;
+        let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
+        model
+            .workspace
+            .content
+            .plan_data(plan)
+            .map(|data| {
+                data.saved_outputs
+                    .iter()
+                    .map(|output| output.source_expression.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    e.setup_page("Outputs");
+    let before = expressions(e).len();
+
+    e.press("Pick on schematic", Role::Button);
+    let workspace = |e: &Engineer| e.replay.app.state.workbench.workspace;
+    assert_eq!(
+        workspace(e),
+        Workspace::Design,
+        "the schematic takes the clicks"
+    );
+    e.tap(out);
+    e.tap(body);
+    assert_eq!(
+        workspace(e),
+        Workspace::Design,
+        "the pick keeps taking clicks"
+    );
+    e.escape();
+    assert_eq!(
+        workspace(e),
+        Workspace::Simulate,
+        "Escape goes back to Outputs"
+    );
+    e.step(Vec::new());
+
+    let added = expressions(e).split_off(before);
+    assert_eq!(added.len(), 2, "{added:?}");
+    assert_eq!(added[0], "V(out)", "a pin adds its net's voltage");
+    assert!(
+        added[1].starts_with("I(") && added[1].to_ascii_lowercase().contains("vin"),
+        "a source's body adds its current: {added:?}"
+    );
+    e.command("Undo");
+    assert_eq!(
+        expressions(e).split_off(before),
+        ["V(out)"],
+        "one step of Undo each"
+    );
+}

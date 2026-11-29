@@ -619,6 +619,58 @@ pub(super) fn delete(
     }
 }
 
+/// A signal picked on the schematic, `V(out)` or `I(V1)`, as a new output
+/// named by its expression, one step of Undo, and select it. A signal the
+/// test already has as an output is selected instead of added twice.
+pub(super) fn add_picked(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    expression: &str,
+) {
+    let list = outputs(cx.model, plan_id);
+    if let Some(present) = list
+        .iter()
+        .find(|output| output.source_expression.eq_ignore_ascii_case(expression))
+    {
+        cx.state.selected_saved_output = Some(present.name.clone());
+        cx.state.outputs.reveal = true;
+        return;
+    }
+    let taken = |candidate: &str| {
+        list.iter()
+            .any(|output| output.name.eq_ignore_ascii_case(candidate))
+    };
+    let name = if taken(expression) {
+        unique_copy_name(expression, taken)
+    } else {
+        expression.to_owned()
+    };
+    let output = match SavedOutput::new(
+        name.clone(),
+        expression.to_owned(),
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    ) {
+        Ok(output) => output,
+        Err(reason) => {
+            record_plan_refusal(cx, sentence(&reason));
+            return;
+        }
+    };
+    let detail = format!("Added output {name}.");
+    match commit(cx, plan_id, &detail, move |workspace, plan_id| {
+        workspace
+            .content
+            .add_saved_output(plan_id, output)
+            .map_err(|error| plain(&error))
+    }) {
+        Ok(()) => {
+            cx.state.selected_saved_output = Some(name);
+            cx.state.outputs.reveal = true;
+        }
+        Err(reason) => record_plan_refusal(cx, reason),
+    }
+}
+
 /// Copy the output `id` under the first free name, as one step of Undo, and
 /// select the copy.
 pub(super) fn duplicate(

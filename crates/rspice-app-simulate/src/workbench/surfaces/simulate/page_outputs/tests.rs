@@ -1,18 +1,22 @@
 //! The Outputs table through the real store: an output added by name and
 //! expression, edits refused with the reason, ticks across a selection, a
-//! limit that is Verify's specification, the Save menu's choices, and
-//! Delete, Duplicate and Paste as one Undo step each.
+//! limit that is Verify's specification, the Save menu's choices, signals
+//! picked on the schematic, and Delete, Duplicate and Paste as one Undo step
+//! each.
 
 use rspice_results::specification::SpecificationComparison;
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 
+use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
+
 use super::edit::{self, SaveChoice};
-use super::{Col, OpenCell, Row, begin_add};
+use super::{Col, OpenCell, PICK_OWNER, Row, begin_add, take_picks};
 use crate::product::SavedOutputId;
 use crate::state::{OutputSelectionMode, SavedOutput, SavedOutputCompatibility};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::simulate::test_host::SimulateTestHost;
+use crate::workbench::state::Workspace;
 
 fn plan_id(harness: &FeatureHarness<SimulateFeature>) -> crate::product::SimulationPlanId {
     edit::plan_id(&harness.model).expect("the test instance has a plan")
@@ -161,6 +165,59 @@ fn a_name_another_output_has_is_refused() {
     let id = add(&mut harness, "vin", "V(in)");
     let refused = type_into(&mut harness, Row::Stored(id), Col::Name, "VOUT").unwrap_err();
     assert!(refused.contains("taken"), "{refused}");
+}
+
+#[test]
+fn signals_picked_on_the_schematic_are_outputs_one_step_each_and_never_twice() {
+    let mut harness = SimulateTestHost::harness();
+    add(&mut harness, "vout", "V(out)");
+    let plan = plan_id(&harness);
+    harness.wb.schematic_pick.arm(PickRequest {
+        kind: PickKind::Signal,
+        owner: PICK_OWNER.to_owned(),
+        field: 0,
+        label: "new outputs".to_owned(),
+        repeat: true,
+        return_to: Workspace::Simulate,
+    });
+    for name in ["V(in)", "I(V1)", "v(OUT)"] {
+        assert_eq!(
+            harness.wb.schematic_pick.answer(name),
+            None,
+            "it keeps picking"
+        );
+    }
+    harness.wb.workspace = Workspace::Simulate;
+    let before = revision(&harness);
+    take_picks(&mut harness.cx(), Some(plan));
+
+    let named: Vec<_> = outputs(&harness)
+        .into_iter()
+        .map(|output| (output.name, output.source_expression))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("vout".to_owned(), "V(out)".to_owned()),
+            ("V(in)".to_owned(), "V(in)".to_owned()),
+            ("I(V1)".to_owned(), "I(V1)".to_owned()),
+        ],
+        "a net adds its voltage and a part its current; a signal already there is not added again"
+    );
+    assert_eq!(
+        revision(&harness),
+        before.next().unwrap().next().unwrap(),
+        "one step of Undo each"
+    );
+    assert_eq!(
+        harness.state.selected_saved_output.as_deref(),
+        Some("vout"),
+        "the signal already there is selected"
+    );
+    assert!(
+        harness.wb.schematic_pick.armed().is_none(),
+        "back on the page, the pick is over"
+    );
 }
 
 #[test]

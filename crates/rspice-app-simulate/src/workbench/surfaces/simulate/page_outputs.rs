@@ -13,7 +13,10 @@
 //! Analyses cell opens a tick list of the test's analyses. Several rows may
 //! be selected: a tick, the Analyses list, Delete and the row menu act on
 //! every selected row. Add output appends a row with its name open; the row
-//! is an output once its expression is typed. Ctrl+C copies the selected
+//! is an output once its expression is typed. Pick on schematic takes the
+//! schematic's clicks until Escape: each wire or pin clicked adds its
+//! voltage, `V(out)`, and each part its current, `I(V1)`, one step of Undo
+//! each. Ctrl+C copies the selected
 //! rows under their heads and Ctrl+V adds such rows, from this test or
 //! another, as one step.
 //!
@@ -36,6 +39,10 @@ use crate::ui::widgets::table::{
 use crate::ui::widgets::{Button, MenuRow, PROBLEM_MARK_SIDE, PageBarFilter};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
+use crate::workbench::state::Workspace;
+use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
+
+use super::name_field;
 
 pub use check::{OutputCheck, materialized_traces, open_materialized_traces, output_check};
 #[cfg(any(test, feature = "test-support"))]
@@ -43,6 +50,8 @@ pub use check::{forget_output_check, take_output_checks_built};
 pub use edit::SaveChoice;
 
 const TABLE_ID: &str = "workbench.simulate.outputs";
+/// Who the bar's pick on the schematic answers.
+const PICK_OWNER: &str = "workbench.simulate.outputs";
 /// The leading mark column's width: its mark between the table's edge inset
 /// and a cell's pad, as Verify's tables have it.
 const MARK_COLUMN_W: f32 = TABLE_EDGE_INSET + PROBLEM_MARK_SIDE + CELL_PAD;
@@ -131,6 +140,7 @@ pub struct OutputsPage {
 pub(super) struct BarPresses {
     filter: Option<String>,
     add: bool,
+    pick: bool,
     save: Option<SaveChoice>,
 }
 
@@ -222,6 +232,7 @@ impl View {
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let plan = edit::plan_id(cx.model);
+    take_picks(cx, plan);
     // Every view of the run reads one judged sheet; built again only when
     // the run or the limits changed.
     {
@@ -283,11 +294,45 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(choice) = pressed.save {
         edit::apply_save_choice(cx, choice);
     }
+    if pressed.pick && plan.is_some() {
+        name_field::pick_on_schematic(
+            cx.wb,
+            PickRequest {
+                kind: PickKind::Signal,
+                owner: PICK_OWNER.to_owned(),
+                field: 0,
+                label: "new outputs".to_owned(),
+                repeat: true,
+                return_to: Workspace::Simulate,
+            },
+        );
+    }
 }
 
-/// The page's controls in Simulate's bar: the filter, Add output, and the
-/// Save menu. Returns what was pressed, which [`hold_presses`] keeps for the
-/// page to apply after its table.
+/// The signals the bar's pick named on the schematic, each a new output, one
+/// step of Undo each. A pick still armed for the page once the reader is
+/// back on it is over.
+fn take_picks(cx: &mut Cx<'_, SimulateFeature>, plan: Option<SimulationPlanId>) {
+    if cx.wb.workspace == Workspace::Simulate
+        && cx
+            .wb
+            .schematic_pick
+            .armed()
+            .is_some_and(|pick| pick.owner == PICK_OWNER)
+    {
+        cx.wb.schematic_pick.cancel();
+    }
+    let picked = name_field::take_picked_names(cx.wb, PICK_OWNER);
+    if let Some(plan_id) = plan {
+        for answer in picked {
+            edit::add_picked(cx, plan_id, &answer.name);
+        }
+    }
+}
+
+/// The page's controls in Simulate's bar: the filter, Add output, Pick on
+/// schematic and the Save menu. Returns what was pressed, which
+/// [`hold_presses`] keeps for the page to apply after its table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     const NO_PLAN: &str = "Add an analysis first: outputs belong to its test.";
     let plan = edit::plan_id(cx.model).is_some();
@@ -302,8 +347,22 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .show(ui)
         .on_disabled_hover_text(NO_PLAN)
         .clicked();
+    let pick = Button::new("Pick on schematic")
+        .enabled(plan)
+        .show(ui)
+        .on_hover_text(
+            "Each wire or pin you click on the schematic adds its voltage, and each part its \
+             current, until you press Escape",
+        )
+        .on_disabled_hover_text(NO_PLAN)
+        .clicked();
     let save = save_menu(ui, cx);
-    BarPresses { filter, add, save }
+    BarPresses {
+        filter,
+        add,
+        pick,
+        save,
+    }
 }
 
 /// The Save menu: what a run keeps beside the outputs, and the two choices
