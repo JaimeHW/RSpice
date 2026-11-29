@@ -1,8 +1,8 @@
 //! Design variables.
 //!
 //! One table of the plan's variables, each cell edited where it stands, a
-//! leading mark saying whether each resolves and a meter under its reading
-//! saying where it sits between its bounds. Every edit is one step of Undo.
+//! leading cross on each that does not resolve and a meter under a bounded
+//! reading saying where it sits between its bounds. Every edit is one step of Undo.
 //! A cell the plan refuses keeps what was typed behind the failure mark,
 //! with the reason, until it is corrected or let go.
 //! Add variable appends a row with its name open; the row is a variable once
@@ -31,7 +31,7 @@ use crate::ui::widgets::table::{
     CHECK_HEAD_ROOM, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
     TextRun, Tone, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, CheckState, Outcome, Problem};
+use crate::ui::widgets::{Button, CheckState, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -332,15 +332,13 @@ fn row_cells(
     ]
 }
 
-/// The row's mark, standing alone in its leading column: the neutral tick of
-/// a value that resolves, the failure's cross of one that does not, whose
-/// reason Resolved states; nothing before the row is a variable.
+/// The row's mark, standing alone in its leading column: the failure's cross
+/// of a value that does not resolve, whose reason Resolved states. A row
+/// that resolves shows nothing, as does the new row; a sort on the column
+/// still puts the crosses together.
 fn mark_cell(resolved: Option<&Result<f64, Unresolved>>) -> Cell {
     match resolved {
-        Some(Ok(_)) => Cell::empty()
-            .outcome(Outcome::Passed)
-            .hint("Resolves")
-            .sort_by(SortKey::Status(0)),
+        Some(Ok(_)) => Cell::empty().sort_by(SortKey::Status(0)),
         Some(Err(_)) => Cell::problem("", Problem::Failure)
             .hint("Does not resolve")
             .sort_by(SortKey::Status(4)),
