@@ -1777,6 +1777,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "cell_usage"),
             ("lib.rs", "design_checks"),
             ("lib.rs", "design_history"),
+            ("lib.rs", "design_parameter_uses"),
             ("lib.rs", "diagnostic_store"),
             ("lib.rs", "diagnostics"),
             ("lib.rs", "edit_authority"),
