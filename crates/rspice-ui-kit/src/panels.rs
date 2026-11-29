@@ -1274,6 +1274,46 @@ pub fn fact_rows_on(ui: &mut Ui, facts: &[Fact<'_>], label_width: f32) -> Option
     followed
 }
 
+/// A row of a [`fact_rows_on`] list whose value is a control its caller
+/// draws, such as a figure the reader drags or types: the label on the
+/// list's label column `label_width` wide, and `control` laid out where the
+/// list's values start, a field tall, so the settings the facts depend on
+/// read as part of the same list.
+pub fn fact_row_control_on<R>(
+    ui: &mut Ui,
+    label: &str,
+    label_width: f32,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let t = Tokens::get(ui.ctx());
+    let font = fact_font();
+    let (slot, _) = row_slot(ui, Some(label_width), Sense::hover());
+    let words = elide_text(ui, label, &font, slot.label.width());
+    ui.painter().with_clip_rect(slot.label).text(
+        Pos2::new(slot.label.left(), slot.label.center().y),
+        Align2::LEFT_CENTER,
+        words,
+        font.clone(),
+        t.color.text_dim,
+    );
+    let field = slot.field();
+    let inner = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(field)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                // A figure typed in the row is set as the facts' values are.
+                ui.style_mut().override_font_id = Some(font);
+                ui.spacing_mut().interact_size.y = field.height();
+                control(ui)
+            },
+        )
+        .inner;
+    slot.close(ui);
+    inner
+}
+
 /// The one face a [`fact_rows`] list sets its labels and values in.
 fn fact_font() -> egui::FontId {
     theme::sans(tokens::FS_1, FontWeight::Regular)

@@ -249,17 +249,20 @@ class BrowserWorkbenchTests(unittest.TestCase):
         self.assertEqual(original["workspace"]["circuit"]["resistance"], "10k")
 
     def test_results_storage_is_the_run_list_statement_and_only_one(self):
-        def rendered(*texts):
-            return [{"label": text, "value": ""} for text in texts]
+        def rendered(memory, kept):
+            return [{"label": "Runs kept", "value": "20"}, {"label": "In memory", "value": memory},
+                    {"label": "Browser storage", "value": kept}]
 
-        kept = "1.2 MiB of 32 MiB in this page's memory \u00b7 4.0 KiB kept in this browser's storage"
-        self.assertEqual(results_storage(rendered("Results storage", kept)), kept)
-        self.assertIsNone(results_storage(rendered("Results storage", "Retention")))
-        held = "0 B of 32 MiB in this page's memory \u00b7 another tab holds this project's results store"
+        memory = "1.2 MiB of 32 MiB in this page's memory"
+        kept = "4.0 KiB kept in this browser's storage"
+        statement = f"{memory} \u00b7 {kept}"
+        self.assertEqual(results_storage(rendered(memory, kept)), statement)
+        self.assertIsNone(results_storage(rendered(memory, kept)[:2]))
+        held = "another tab holds this project's results store, so results do not survive a reload"
         with self.assertRaisesRegex(AssertionError, "twice"):
-            results_storage(rendered(kept, held))
-        first_line = {"label": "", "value": kept.split("·")[0] + "· ", "role": "textRun"}
-        self.assertEqual(results_storage([*rendered(kept), first_line]), kept)
+            results_storage([*rendered(memory, kept), {"label": "Browser storage", "value": held}])
+        painted = {"label": "Browser storage", "value": "4.0 KiB kept", "role": "textRun"}
+        self.assertEqual(results_storage([*rendered(memory, kept), painted]), statement)
 
     def test_a_saved_run_names_its_segments_and_samples_in_the_file_fail(self):
         window = {"segment": "ab" * 32, "column": 1, "column_rows": 3, "first": 0, "rows": 3}

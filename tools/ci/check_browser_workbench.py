@@ -770,17 +770,24 @@ UNREAD = "cannot be read"
 BROWSER_FILE_OPERATION = "Browser file operation"
 
 
+MEMORY = "In memory"
+STORAGE = "Browser storage"
+
+
 def results_storage(rendered):
-    """The run list's results storage statement, at the foot of the Results data browser's
-    Datasets tab: what the page holds in memory, and whether the project's results store in the
-    browser's own storage keeps it."""
-    # A wrapped label also lists each of its lines as a text run; the label holds the whole statement.
-    statements = {text for control in rendered if control.get("role") != "textRun"
-                  for text in (control["label"], control["value"])
-                  if " in this page's memory · " in text}
-    if len(statements) > 1:
-        raise AssertionError(f"The run list states its results storage twice: {sorted(statements)}")
-    return next(iter(statements), None)
+    """The run list's results storage, at the foot of the Results data browser's Datasets tab,
+    as one statement: what the page holds in memory, then whether the project's results store in
+    the browser's own storage keeps it. The bar states each as a row of facts, whose value is the
+    whole of what the row says."""
+    def stated(label):
+        values = {control["value"] for control in rendered
+                  if control.get("role") != "textRun" and control["label"] == label}
+        if len(values) > 1:
+            raise AssertionError(f"The run list states its results storage twice: {sorted(values)}")
+        return next(iter(values), None)
+
+    memory, kept = stated(MEMORY), stated(STORAGE)
+    return f"{memory} · {kept}" if memory and kept else None
 
 
 def segments_named(project):
