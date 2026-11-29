@@ -20,7 +20,7 @@ use super::{
     ENVELOPE_INLINE_CONTROL_GAP, FormNames, QuantityPresentationPolicy, SWEEP_KINDS,
     SWEEP_POINT_NEUTRAL_LABEL, UiNumberLocale, choice_row, design_name_row, field_cell,
     input_row_enabled, mono_input, noise_point_field_label, noise_sweep_control_widths,
-    quantity_input_row_enabled, select_mono_with_response,
+    quantity_input_row_enabled, select_mono_with_response, variable_sweep,
 };
 
 pub(super) const NOISE_FIELD_LABELS: [&str; 8] = [
@@ -118,32 +118,35 @@ pub(super) fn fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    noise_sweep_row(ui, &mut setup.sweep, &mut setup.explicit_frequencies);
-    let fixed_grid = !matches!(setup.sweep, NoiseSweepType::ExplicitFrequencyList);
-    input_row_enabled(
-        ui,
-        noise_point_field_label(setup.sweep),
-        &mut setup.points,
-        fixed_grid,
-    );
-    quantity_input_row_enabled(
-        ui,
-        NOISE_FIELD_LABELS[2],
-        &mut setup.fstart,
-        QuantityInputKind::Frequency,
-        policy,
-        locale,
-        fixed_grid,
-    );
-    quantity_input_row_enabled(
-        ui,
-        NOISE_FIELD_LABELS[3],
-        &mut setup.fstop,
-        QuantityInputKind::Frequency,
-        policy,
-        locale,
-        fixed_grid,
-    );
+    let over_frequency = variable_sweep::rows(ui, &mut setup.over, names, policy, locale);
+    if over_frequency {
+        noise_sweep_row(ui, &mut setup.sweep, &mut setup.explicit_frequencies);
+        let fixed_grid = !matches!(setup.sweep, NoiseSweepType::ExplicitFrequencyList);
+        input_row_enabled(
+            ui,
+            noise_point_field_label(setup.sweep),
+            &mut setup.points,
+            fixed_grid,
+        );
+        quantity_input_row_enabled(
+            ui,
+            NOISE_FIELD_LABELS[2],
+            &mut setup.fstart,
+            QuantityInputKind::Frequency,
+            policy,
+            locale,
+            fixed_grid,
+        );
+        quantity_input_row_enabled(
+            ui,
+            NOISE_FIELD_LABELS[3],
+            &mut setup.fstop,
+            QuantityInputKind::Frequency,
+            policy,
+            locale,
+            fixed_grid,
+        );
+    }
     let previous_output = setup.output.clone();
     design_name_row(
         ui,
@@ -175,12 +178,15 @@ pub(super) fn fields(
     {
         setup.contribution_detail = detail;
     }
-    if let Some(selection) = noise_enum_choice_row(
+    // A density at one frequency has no band to integrate over.
+    let mut integration = setup.integration_mode.selection_index();
+    if super::choice_row_enabled(
         ui,
         NOISE_FIELD_LABELS[7],
         &NOISE_INTEGRATION_CHOICES,
-        setup.integration_mode.selection_index(),
-    ) && let Some(mode) = NoiseIntegrationMode::from_selection_index(selection)
+        &mut integration,
+        over_frequency,
+    ) && let Some(mode) = NoiseIntegrationMode::from_selection_index(integration)
     {
         setup.integration_mode = mode;
     }

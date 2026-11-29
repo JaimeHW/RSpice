@@ -794,8 +794,12 @@ impl FormContext {
         // the design's names of its kind and checks what it holds against them.
         // They are listed once per design.
         let design_names = model.design_names();
-        // A DC sweep also steps the test's design variables.
-        let design_variables = if matches!(draft, AnalysisDraft::DcSweep(_)) {
+        // A DC sweep, an AC and a noise analysis also step the test's design
+        // variables.
+        let design_variables = if matches!(
+            draft,
+            AnalysisDraft::DcSweep(_) | AnalysisDraft::Ac(_) | AnalysisDraft::Noise(_)
+        ) {
             model
                 .sim_setup
                 .stable_analysis_plan()

@@ -51,6 +51,7 @@ mod stb_probe;
 mod sweep_point_label;
 mod transfer_function;
 mod transient;
+mod variable_sweep;
 
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
@@ -128,7 +129,7 @@ pub(super) fn form(
             transient::fields(ui, setup, &facts.accuracy, policy, locale)
         }
         AnalysisDraft::Ac(setup) => {
-            ac::fields(ui, setup, policy, locale);
+            ac::fields(ui, setup, names, policy, locale);
             small_signal_at::rows(ui, &mut setup.at, &facts.transients, None);
         }
         AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, names),
