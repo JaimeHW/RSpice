@@ -98,6 +98,8 @@ pub const CELL_PAD: f32 = 8.0;
 /// The narrowest the reader can drag a column: room for a letter and an
 /// ellipsis between its pads.
 const MIN_COLUMN_W: f32 = 2.0 * CELL_PAD + 16.0;
+/// What parts a head's words from its note.
+const HEAD_NOTE_GAP: &str = "  ";
 /// The widest a table reads the way a phone does: the width the
 /// application's own layout turns to bottom navigation at. A table no wider
 /// than this freezes its first column only, and shows its pinned column
@@ -196,6 +198,8 @@ pub struct Column {
     /// The column is a column of check boxes, and its head holds a box
     /// showing this.
     check: Option<crate::widgets::CheckState>,
+    /// Muted words after the head's own, on its line.
+    note: Option<String>,
 }
 
 impl Column {
@@ -208,6 +212,23 @@ impl Column {
             align,
             sortable: true,
             check: None,
+            note: None,
+        }
+    }
+
+    /// The same column with `note` muted after its head's words, on their
+    /// line: the limit its values are read against, say. Size the column to
+    /// [`Column::head_words`].
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into()).filter(|note: &String| !note.trim().is_empty());
+        self
+    }
+
+    /// The words the head shows: its own, then its note.
+    pub fn head_words(&self) -> String {
+        match &self.note {
+            Some(note) => format!("{}{HEAD_NOTE_GAP}{note}", self.head),
+            None => self.head.clone(),
         }
     }
 
@@ -457,6 +478,9 @@ pub struct Cell {
     runs: Vec<TextRun>,
     /// The row names something switched off: its words are faint.
     dimmed: bool,
+    /// A meter beside the words: how much of its limit the value uses, from
+    /// none to all of it, in its tone.
+    meter: Option<(f32, Tone)>,
 }
 
 /// Whether a cell's row opens and closes in a tree.
@@ -495,6 +519,7 @@ impl Cell {
             prefix_slot: false,
             runs: Vec::new(),
             dimmed: false,
+            meter: None,
         }
     }
 
@@ -702,6 +727,15 @@ impl Cell {
     /// enough to read them on.
     pub fn wash(mut self, wash: egui::Color32) -> Self {
         self.wash = Some(wash);
+        self
+    }
+
+    /// The same words beside a meter: a short faint track at the far side of
+    /// the cell from them, centred on their line, `used` of it drawn over the
+    /// track from its left in `tone`, from nothing at 0 to all of it at 1.
+    /// How much of its limit a value uses. A fitted column makes room for it.
+    pub fn meter(mut self, used: f32, tone: Tone) -> Self {
+        self.meter = Some((used.clamp(0.0, 1.0), tone));
         self
     }
 
@@ -1298,7 +1332,8 @@ impl<'a> DataTable<'a> {
     /// under a head as tall as a form's section band and in its grey: a list a
     /// page reads on its own, beside a form, rather than a dense results grid.
     /// Its words are a size up, so size its columns with
-    /// [`fitted_standard_width`], and only its head is ruled between columns.
+    /// [`fitted_standard_width`], and only its head is ruled between columns:
+    /// its rows keep the frozen edge ([`DataTable::freeze`]) alone.
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
@@ -2050,17 +2085,12 @@ impl<'a> DataTable<'a> {
         }
         if geometry.frozen() > 0 {
             let edge = viewport_left + geometry.freeze_edge();
-            // The edge stops under the last row: below the rows there are no
-            // columns for it to divide.
-            let rows_bottom = (output.inner_rect.top() + output.content_size.y
-                - output.state.offset.y)
+            // The edge runs down every row, a standard table's too, though
+            // it rules its other columns in the head alone: it divides what
+            // a row is from what it is read against. It stops under the
+            // last row: below the rows there are no columns for it to divide.
+            let bottom = (output.inner_rect.top() + output.content_size.y - output.state.offset.y)
                 .min(output.inner_rect.bottom());
-            // A standard table rules its columns in the head alone.
-            let bottom = if self.standard {
-                head_block.bottom()
-            } else {
-                rows_bottom
-            };
             ui.painter().vline(
                 edge,
                 head_block.top()..=bottom,
@@ -2468,7 +2498,7 @@ fn paint_words(
         problem,
         slot,
     } = words;
-    if text.is_empty() {
+    if text.is_empty() && problem.is_none() {
         return None;
     }
     let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };

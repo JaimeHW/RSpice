@@ -14,7 +14,9 @@ use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
 use super::geometry::Columns;
-use super::{Align, CELL_PAD, DataTable, Sort, SortDirection, View, Words, paint_words};
+use super::{
+    Align, CELL_PAD, DataTable, Sort, SortDirection, TextRun, View, Words, paint_runs, paint_words,
+};
 
 /// The width of a sort mark, and the room it takes beside a head's words,
 /// which a page sizing a column to its head adds to them.
@@ -175,20 +177,30 @@ impl DataTable<'_> {
                     Align::Right => span.min = (span.min + SORT_MARK_ROOM).min(span.max),
                 }
             }
-            let landed = paint_words(
-                ui,
-                cell,
-                clip,
-                span,
-                Words {
-                    text: &column.head,
-                    font: theme::sans(tokens::FS_0, FontWeight::Medium),
-                    align: column.align,
-                    color: t.color.text_dim,
-                    problem: None,
-                    slot: 0.0,
-                },
-            )
+            let words = Words {
+                text: &column.head,
+                font: theme::sans(tokens::FS_0, FontWeight::Medium),
+                align: column.align,
+                color: t.color.text_dim,
+                problem: None,
+                slot: 0.0,
+            };
+            // A note follows the words on their line, muted.
+            let landed = match &column.note {
+                Some(note) => paint_runs(
+                    ui,
+                    cell,
+                    clip,
+                    span,
+                    words,
+                    &[
+                        TextRun::Value(column.head.clone()),
+                        TextRun::Muted(format!("{}{note}", super::HEAD_NOTE_GAP)),
+                    ],
+                    t.color.text_faint,
+                ),
+                None => paint_words(ui, cell, clip, span, words),
+            }
             .map(|painted| painted.landed);
             if let Some(direction) = direction {
                 let centre_x = match (column.align, landed) {
