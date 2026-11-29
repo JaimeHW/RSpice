@@ -27,6 +27,7 @@ mod plan_issue_wording;
 pub mod plan_manager;
 mod run_points;
 mod shared_fields;
+pub(crate) mod tests_list;
 mod title_row;
 pub mod transient_checkpoint_exchange;
 pub mod variable_import;
@@ -50,6 +51,7 @@ pub(crate) use analysis_list::{
 };
 pub use contract_card::{engineering_statement, plan_statement_for};
 pub use pages::reads_foreign_answers;
+pub use tests_list::TestsListState;
 
 use std::collections::HashSet;
 

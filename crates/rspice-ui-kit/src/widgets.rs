@@ -78,7 +78,7 @@ pub use form::{
     choice_row, field_label, input_row, kv_row, mono_input, mono_input_with_unit, switch_row,
     text_field, value_row,
 };
-pub use list_row::{ListLead, ListRow, ListRowResponse};
+pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse};
 pub use measurement_table::measurement_table;
 pub use menu_button::menu_button;
 pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};

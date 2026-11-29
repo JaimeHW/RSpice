@@ -10,14 +10,15 @@ use crate::workbench::docks::navigator::verify::{VerifyNavigator, verify as veri
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::Workspace;
+use crate::workbench::surfaces::simulate::tests_list::{TestsAction, apply_tests_actions};
 use crate::workbench::surfaces::verify::set_reference_run;
 
 use super::SimulateFeature;
 
 /// The navigator of the workspace in front: the Verify flows, or the
 /// Simulate tests and pages. What the reader asked of it is carried out once
-/// it has drawn: a page opens in place, and another test opens in place of
-/// the one that is.
+/// it has drawn: a page opens in place, and what they asked of the tests
+/// list is done.
 pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui) {
     if cx.wb.workspace == Workspace::Verify {
         refresh_verification(cx);
@@ -54,6 +55,7 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
             report: cx.runs.preflight.report.as_ref(),
             discrete_side,
         },
+        &mut cx.state.tests_list,
     );
     if let Some(page) = asked.open {
         // The open field commits first; text there that does not read keeps
@@ -63,19 +65,14 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
         }
         cx.wb.close_drawer();
     }
-    if let Some(test) = asked.test {
-        // The same: the open field commits before the test it belongs to
-        // goes. A test that opens says nothing; one that cannot says why.
-        if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_ok()
-            && let Err(error) =
-                crate::workbench::surfaces::simulate::plan_manager::lifecycle::commit_activate_plan(
-                    cx, test,
-                )
-        {
-            super::record_plan_refusal(cx, error);
-        }
+    if asked
+        .tests
+        .iter()
+        .any(|action| matches!(action, TestsAction::Open(_)))
+    {
         cx.wb.close_drawer();
     }
+    apply_tests_actions(cx, asked.tests);
 }
 
 /// Whether the design has a discrete side for connect rules to convert at:

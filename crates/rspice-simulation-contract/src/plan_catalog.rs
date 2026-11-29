@@ -15,7 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// "Lab characterization", a name nobody chose, carried into the plan
 /// chip, the plan manager and every run in the history.
 const DEFAULT_PLAN_NAME: &str = "Default plan";
-const MAX_PLAN_NAME_CHARACTERS: usize = 96;
+pub(crate) const MAX_PLAN_NAME_CHARACTERS: usize = 96;
 
 /// Failure to normalize a user-visible simulation-plan name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

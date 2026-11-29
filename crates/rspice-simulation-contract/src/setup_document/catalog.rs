@@ -4,9 +4,9 @@ use super::SimulationSetupDocument;
 use crate::design_configuration::DesignConfiguration;
 use crate::options::SimulationOptions;
 use crate::plan_catalog::{
-    RemovedSimulationPlan, SimulationPlanCatalogError, SimulationPlanCloneOptions,
-    SimulationPlanCloneOutcome, SimulationPlanImportDocument, SimulationPlanLineage,
-    SimulationPlanName, StoredSimulationPlan, validate_model_binding_list,
+    MAX_PLAN_NAME_CHARACTERS, RemovedSimulationPlan, SimulationPlanCatalogError,
+    SimulationPlanCloneOptions, SimulationPlanCloneOutcome, SimulationPlanImportDocument,
+    SimulationPlanLineage, SimulationPlanName, StoredSimulationPlan, validate_model_binding_list,
 };
 use crate::plan_model::SimulationPlan;
 use crate::plan_payload::SimulationPlanPayload;
@@ -45,6 +45,41 @@ impl SimulationSetupDocument {
             .iter()
             .find(|plan| plan.id() == id)
             .map(StoredSimulationPlan::name)
+    }
+
+    /// `base`, else `base 2`, `base 3` and on: the first a test may take,
+    /// no test holding it yet. Characters a name cannot hold are dropped and
+    /// a long `base` is shortened to leave its number room; an empty one
+    /// reads "Test".
+    #[must_use]
+    pub fn unused_plan_name(&self, base: &str) -> String {
+        let taken = self
+            .plan_order()
+            .into_iter()
+            .filter_map(|id| self.plan_name(id))
+            .map(SimulationPlanName::uniqueness_key)
+            .collect::<HashSet<_>>();
+        let base = base
+            .chars()
+            .filter(|character| !character.is_control())
+            .collect::<String>();
+        let base = match base.trim() {
+            "" => "Test",
+            trimmed => trimmed,
+        };
+        (1_usize..)
+            .map(|number| {
+                let suffix = if number == 1 {
+                    String::new()
+                } else {
+                    format!(" {number}")
+                };
+                let room = MAX_PLAN_NAME_CHARACTERS.saturating_sub(suffix.chars().count());
+                let stem = base.chars().take(room).collect::<String>();
+                format!("{}{suffix}", stem.trim_end())
+            })
+            .find(|name| !taken.contains(&name.to_lowercase()))
+            .unwrap_or_default()
     }
 
     #[must_use]

@@ -20,6 +20,9 @@ pub struct SimulateState {
     /// Stable analysis instance whose configuration is shown in the plan.
     pub active_analysis_instance: Option<crate::product::AnalysisInstanceId>,
     pub analysis_list: crate::workbench::surfaces::simulate::AnalysisListState,
+    /// The tests list: its selection, the name being typed into a row and
+    /// what the last checks found in each test.
+    pub tests_list: crate::workbench::surfaces::simulate::TestsListState,
     /// Device-local Simulation Studio viewport. Keeping this outside egui's
     /// transient widget memory prevents a committed form edit from snapping
     /// the editor back to the top when the selected instance is rebuilt.
@@ -100,6 +103,7 @@ impl Default for SimulateState {
             verification: Default::default(),
             active_analysis_instance: None,
             analysis_list: Default::default(),
+            tests_list: Default::default(),
             simulation_surface_scroll_y: 0.0,
             simulation_surface_pending_scroll_delta_y: 0.0,
             simulation_surface_editor_anchor_y: None,

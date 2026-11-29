@@ -418,6 +418,26 @@ fn a_duplicate_copies_every_part_of_the_setup() {
 
 /// A test left out of the enabled tests stays out while another is open and
 /// once it is opened again, and the project file keeps it out.
+/// A name for a new test is the one asked for, else the first numbered one
+/// no test holds, whatever its case.
+#[test]
+fn an_unused_name_is_numbered_past_the_ones_taken() {
+    let mut setup = new_setup();
+    let first = setup.analysis_plan.as_ref().unwrap().id();
+    setup.rename_plan(first, "Test").unwrap();
+    assert_eq!(setup.unused_plan_name("ota_ac"), "ota_ac");
+    assert_eq!(setup.unused_plan_name("test"), "test 2");
+    setup.create_plan("Test 2").unwrap();
+    assert_eq!(setup.unused_plan_name("Test"), "Test 3");
+    assert_eq!(setup.unused_plan_name("  "), "Test 3");
+    let long = "x".repeat(200);
+    let name = setup.unused_plan_name(&long);
+    assert_eq!(name.chars().count(), 96);
+    setup.create_plan(&name).unwrap();
+    let next = setup.unused_plan_name(&long);
+    assert!(next.ends_with(" 2") && next.chars().count() == 96, "{next}");
+}
+
 #[test]
 fn a_disabled_test_stays_out_wherever_it_is() {
     let mut setup = new_setup();

@@ -3,14 +3,17 @@
 //!
 //! The row the reader has open takes the subtle amber a selected table row
 //! takes, across the list's full width, and its name stands in full ink and
-//! semibold, every other name dim; no outline or chip marks it, and any other
-//! row takes only the pointer's hover. What leads the name, a check
-//! box for whether the thing takes part or a glyph for its kind, stands on
-//! the inset; what the row reports, a count or a short state, stands at the
-//! right end in faint mono, behind a problem's mark when it is one.
+//! semibold, every other name dim; no outline or chip marks it. A row the
+//! reader selected besides it takes the same amber, and any other row takes
+//! only the pointer's hover. What leads the name, a check box for whether
+//! the thing takes part or a glyph for its kind, stands on the inset; what
+//! the row reports, a count or a short state, stands at the right end in
+//! faint mono, behind a problem's mark when it is one. A row being renamed
+//! holds a field in place of its name.
 
 use egui::{Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
+use super::table::EditOutcome;
 use super::{
     CHECK_BOX_SIDE, CheckState, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_check_box,
     paint_problem_mark,
@@ -41,16 +44,32 @@ pub struct ListRowResponse {
     /// The state the reader asked the lead's check box for, when they
     /// pressed it.
     pub checked: Option<bool>,
+    /// How the rename field was closed this frame, if it was: Enter or the
+    /// field letting go of the keyboard keeps what was typed, Escape does
+    /// not.
+    pub renamed: Option<EditOutcome>,
+}
+
+/// A name being typed into a row in place of its label.
+#[derive(Debug)]
+pub struct ListRename<'t> {
+    /// What the field holds.
+    pub text: &'t mut String,
+    /// Take the keyboard and select the whole name: the frame the rename
+    /// starts.
+    pub focus: bool,
 }
 
 /// One compact row of a list.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct ListRow<'a> {
     label: &'a str,
     lead: Option<ListLead>,
     meta: Option<&'a str>,
     problem: Option<Problem>,
     open: bool,
+    selected: bool,
+    rename: Option<ListRename<'a>>,
 }
 
 impl<'a> ListRow<'a> {
@@ -63,6 +82,8 @@ impl<'a> ListRow<'a> {
             meta: None,
             problem: None,
             open: false,
+            selected: false,
+            rename: None,
         }
     }
 
@@ -102,6 +123,21 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The row is among those the reader selected, which a command on the
+    /// list acts on together.
+    #[must_use]
+    pub const fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// A field holding the name being typed, in place of the label.
+    #[must_use]
+    pub fn renaming(mut self, rename: Option<ListRename<'a>>) -> Self {
+        self.rename = rename;
+        self
+    }
+
     /// Lay the row across the available width.
     pub fn show(self, ui: &mut Ui) -> ListRowResponse {
         let t = Tokens::get(ui.ctx());
@@ -127,13 +163,14 @@ impl<'a> ListRow<'a> {
             WidgetInfo::selected(
                 WidgetType::SelectableLabel,
                 ui.is_enabled(),
-                self.open,
+                self.open || self.selected,
                 &spoken,
             )
         });
         let mut checked = None;
-        if ui.is_rect_visible(rect) {
-            if self.open {
+        let mut renamed = None;
+        if ui.is_rect_visible(rect) || self.rename.is_some() {
+            if self.open || self.selected {
                 ui.painter()
                     .rect_filled(panel_bleed(ui, rect), 0.0, t.color.accent_dim);
             } else if response.contains_pointer() {
@@ -198,18 +235,80 @@ impl<'a> ListRow<'a> {
                 FontWeight::Regular
             };
             let font = theme::sans(tokens::FS_1, weight);
-            let shown = elide_text(ui, self.label, &font, (right - left).max(0.0));
-            ui.painter().text(
-                pos2(left, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                shown,
-                font,
-                ink,
-            );
+            if let Some(rename) = self.rename {
+                let field = Rect::from_x_y_ranges(
+                    (left - f32::from(RENAME_MARGIN))..=right.max(left),
+                    rect.y_range(),
+                )
+                .shrink2(vec2(0.0, 1.0));
+                renamed = rename_field(ui, response.id, field, rename, font);
+            } else {
+                let shown = elide_text(ui, self.label, &font, (right - left).max(0.0));
+                ui.painter().text(
+                    pos2(left, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    shown,
+                    font,
+                    ink,
+                );
+            }
         }
-        theme::paint_focus_ring(ui, &response, rect);
-        ListRowResponse { response, checked }
+        // The ring shows where Tab moved the keyboard, not where a press
+        // gave it.
+        if theme::focus_is_visible(ui.ctx(), &response) {
+            theme::paint_focus_ring(ui, &response, rect);
+        }
+        ListRowResponse {
+            response,
+            checked,
+            renamed,
+        }
     }
+}
+
+/// How far the rename field's words stand in from its edge: the field
+/// starts this far before the name, so the typed name stands where the
+/// label stood.
+const RENAME_MARGIN: i8 = 4;
+
+/// The field a row's name is typed into, over `field`, in the label's own
+/// font; how it was closed this frame, if it was.
+fn rename_field(
+    ui: &mut Ui,
+    row_id: egui::Id,
+    field: Rect,
+    rename: ListRename<'_>,
+    font: egui::FontId,
+) -> Option<EditOutcome> {
+    let id = row_id.with("rename");
+    if rename.focus {
+        ui.memory_mut(|memory| memory.request_focus(id));
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(rename.text.chars().count()),
+            )));
+        state.store(ui.ctx(), id);
+    }
+    let mut place = ui.new_child(egui::UiBuilder::new().max_rect(field));
+    let response = place.put(
+        field,
+        egui::TextEdit::singleline(rename.text)
+            .id(id)
+            .font(font)
+            .vertical_align(egui::Align::Center)
+            .margin(egui::Margin::symmetric(RENAME_MARGIN, 0))
+            .desired_width(field.width()),
+    );
+    response.lost_focus().then(|| {
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            EditOutcome::Cancel
+        } else {
+            EditOutcome::Commit
+        }
+    })
 }
 
 /// The lead's check box in `slot`: its target the box and the row's inset

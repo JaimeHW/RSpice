@@ -6,7 +6,8 @@ use egui::{ScrollArea, Ui};
 use crate::state::{PreflightRemediation, PreflightReport, SimulationPage};
 use crate::ui::widgets::{ListRow, Problem};
 use crate::workbench::app_state::Model;
-use rspice_vocabulary::product::SimulationPlanId;
+use crate::workbench::surfaces::simulate::TestsListState;
+use crate::workbench::surfaces::simulate::tests_list::{TestsAction, tests_list};
 
 use super::super::super::design_system::{WorkbenchIcon, section_header};
 
@@ -21,11 +22,11 @@ pub(in crate::workbench) struct SimulateNavigator<'a> {
 }
 
 /// What the reader asked of the Simulate navigator while it drew: a page to
-/// open, or a test to open in place of the one that is.
+/// open, and what they asked of the tests list.
 #[derive(Default)]
 pub(in crate::workbench) struct SimulateNavigatorAsked {
     pub(in crate::workbench) open: Option<SimulationPage>,
-    pub(in crate::workbench) test: Option<SimulationPlanId>,
+    pub(in crate::workbench) tests: Vec<TestsAction>,
 }
 
 /// The pages in the order a test is set up: what it runs, what it varies
@@ -43,18 +44,10 @@ const PAGES: [SimulationPage; 8] = [
     SimulationPage::ConnectRules,
 ];
 
-/// One test as its row names it.
-struct TestRow {
-    id: SimulationPlanId,
-    name: String,
-    open: bool,
-    /// The sequence of its newest kept run.
-    last_run: Option<u64>,
-}
-
 pub(in crate::workbench) fn simulate(
     ui: &mut Ui,
     navigator: &SimulateNavigator<'_>,
+    tests: &mut TestsListState,
 ) -> SimulateNavigatorAsked {
     let mut asked = SimulateNavigatorAsked::default();
     ScrollArea::vertical()
@@ -62,30 +55,7 @@ pub(in crate::workbench) fn simulate(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             // The dock's own header names the tests, which come first.
-            let tests = tests(navigator.model);
-            let (findings, worst) = test_findings(navigator.report);
-            for test in &tests {
-                // The open test reports what the last check found in it; a
-                // test the check did not read reports its newest run.
-                let (meta, problem) = if test.open && findings > 0 {
-                    (problem_count(findings), worst)
-                } else {
-                    (
-                        test.last_run
-                            .map(|sequence| format!("Run {sequence}"))
-                            .unwrap_or_default(),
-                        None,
-                    )
-                };
-                let mut row = ListRow::new(&test.name).open(test.open).problem(problem);
-                if !meta.is_empty() {
-                    row = row.meta(&meta);
-                }
-                let row = row.show(ui);
-                if row.response.clicked() && !test.open {
-                    asked.test = Some(test.id);
-                }
-            }
+            asked.tests = tests_list(ui, navigator.model, navigator.report, tests);
             section_header(ui, "Setup", None);
             for page in PAGES {
                 if page == SimulationPage::ConnectRules
@@ -105,68 +75,6 @@ pub(in crate::workbench) fn simulate(
             }
         });
     asked
-}
-
-/// The project's tests, open or put away, by name; an archived test is not
-/// one the reader works in.
-fn tests(model: &Model) -> Vec<TestRow> {
-    let setup = &model.sim_setup;
-    let last_run = |id: SimulationPlanId| {
-        model.simulation.retained.runs.iter().find_map(|run| {
-            (run.prepared_receipt()
-                .and_then(crate::state::PreparedRunReceipt::simulation_plan_id)
-                == Some(id))
-            .then_some(run.id)
-        })
-    };
-    let mut rows = setup
-        .stable_analysis_plan()
-        .ok()
-        .map(|plan| TestRow {
-            id: plan.id(),
-            name: setup.active_plan_name().as_str().to_owned(),
-            open: true,
-            last_run: last_run(plan.id()),
-        })
-        .into_iter()
-        .chain(
-            setup
-                .inactive_plans()
-                .iter()
-                .filter(|plan| !plan.archived())
-                .map(|plan| TestRow {
-                    id: plan.id(),
-                    name: plan.name().as_str().to_owned(),
-                    open: false,
-                    last_run: last_run(plan.id()),
-                }),
-        )
-        .collect::<Vec<_>>();
-    rows.sort_by_key(|row| row.name.to_lowercase());
-    rows
-}
-
-/// How many findings the last check made, and the mark of the worst.
-fn test_findings(report: Option<&PreflightReport>) -> (usize, Option<Problem>) {
-    let Some(report) = report else {
-        return (0, None);
-    };
-    let worst = if !report.blockers.is_empty() {
-        Some(Problem::Failure)
-    } else if !report.advisories.is_empty() {
-        Some(Problem::Warning)
-    } else {
-        None
-    };
-    (report.blockers.len() + report.advisories.len(), worst)
-}
-
-fn problem_count(count: usize) -> String {
-    if count == 1 {
-        "1 problem".to_owned()
-    } else {
-        format!("{count} problems")
-    }
 }
 
 /// The mark of the worst finding the last check made on `page`.
