@@ -17,7 +17,7 @@ use crate::ui::widgets::{Outcome, PROBLEM_MARK_SIDE};
 
 /// Width of the leading column: its mark between the table's edge inset and
 /// a cell's pad.
-const MARK_COLUMN_W: f32 = TABLE_EDGE_INSET + PROBLEM_MARK_SIDE + CELL_PAD;
+pub(in super::super) const MARK_COLUMN_W: f32 = TABLE_EDGE_INSET + PROBLEM_MARK_SIDE + CELL_PAD;
 /// The id the Summary rows continue.
 const TABLE_ID: &str = "verify.corners.points";
 
@@ -81,7 +81,7 @@ fn mark_cell(status: Option<CellStatus>) -> Cell {
 }
 
 /// A value as its number and its muted unit.
-fn reading(value: f64, unit: &str) -> Vec<TextRun> {
+pub(in super::super) fn reading(value: f64, unit: &str) -> Vec<TextRun> {
     let words = format_value(value, unit);
     match words.rsplit_once(' ') {
         Some((number, unit)) => vec![
@@ -125,10 +125,15 @@ fn toned(runs: Vec<TextRun>, tone: Tone) -> Cell {
     }
 }
 
+/// The faint red a failing value's cell is washed in.
+pub(in super::super) fn failure_wash(t: &Tokens) -> egui::Color32 {
+    t.color.err.gamma_multiply(0.14)
+}
+
 /// One specification's value at one point: the number bright and the unit
 /// muted, in the cell's tone, over its meter, and washed red where it fails;
 /// the value in full, its limit and its margin on hover.
-fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Color32) -> Cell {
+pub(in super::super) fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Color32) -> Cell {
     let Some(value) = cell.value else {
         return value_cell(row, cell);
     };
@@ -149,7 +154,7 @@ fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Color32) -> Cell {
 
 /// A limit's words as runs: its numbers bright and the words around them
 /// muted, so `≤ 5 mA` reads as a muted `≤`, a bright `5` and a muted unit.
-fn limit_runs(text: &str) -> Vec<TextRun> {
+pub(in super::super) fn limit_runs(text: &str) -> Vec<TextRun> {
     let mut runs = Vec::new();
     let mut muted = String::new();
     for (index, word) in text.split(' ').enumerate() {
@@ -240,7 +245,7 @@ pub(super) fn points_table(
     state: &mut TableState,
 ) -> Asked {
     let t = Tokens::get(ui.ctx());
-    let wash = t.color.err.gamma_multiply(0.14);
+    let wash = failure_wash(&t);
     let axes = point_axes(sheet);
     let leading = point_leading(sheet);
     let Grouping { order, groups } = grouping(sheet, shown);

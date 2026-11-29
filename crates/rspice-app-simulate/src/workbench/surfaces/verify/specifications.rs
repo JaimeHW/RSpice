@@ -1,12 +1,16 @@
 //! Specifications: every specification of the plan, judged against the run.
 //!
 //! One row per specification, in plan order — under a head naming the
-//! analysis that produces it when the plan names more than one — with its
-//! limit, the value at the nominal point, the worst value and where it was,
-//! the margin the worst value leaves, its yield when trials answered it, and
-//! its status. Every value is the verification sheet's; this view only lays it
-//! out. A run that cannot answer the plan's limits keeps the same rows, with
-//! dashes where a verdict would be, and the summary says why.
+//! analysis that produces it when the plan names more than one — led by its
+//! mark where it has something to say, with its limit, the value at the
+//! nominal point, the worst value over a meter of how much of the limit it
+//! uses, the margin the worst value leaves, its yield when trials answered
+//! it, and where the worst value was. The table is Corners' own: standard
+//! rows, numbers bright and units muted, every column as wide as what it
+//! holds and the last words column taking the rest. Every value is the
+//! verification sheet's; this view only lays it out. A run that cannot answer
+//! the plan's limits keeps the same rows, with dashes where a value would be,
+//! and the summary says why.
 //!
 //! The name and the limit are typed into their cells; everything else about a
 //! specification is the inspector's. Every edit is one plan change through
@@ -16,13 +20,15 @@
 use egui::{Key, Modifiers, Ui};
 use rspice_results::family_measurements::FamilyMemberId;
 use rspice_results::specification::SpecificationComparison;
-use rspice_results::verification::{LimitsSinceRun, PointSource, Row, RowStatus, Sheet};
+use rspice_results::verification::{
+    Cell as SheetCell, CellStatus, LimitsSinceRun, PointSource, Row, RowStatus, Sheet,
+};
 
 use crate::io::file_exchange::{self, FileKind};
 use crate::state::{SpecEntry, SpecPointScope, SpecificationDefinition, VerificationPage};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::Problem;
+use crate::ui::widgets::{Outcome, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::elide_text;
 use crate::workbench::framework::command_registry::ids;
@@ -32,14 +38,18 @@ use crate::workbench::state::{
     SpecificationCell, SpecificationCellDraft, SpecificationsMenu, SpecificationsMenuKind,
 };
 
+use super::corners::{
+    MARK_COLUMN_W, TRACKED_HINT, failure_wash, limit_runs, reading, reading_cell, reading_words,
+    with_guard_band,
+};
 use super::specification_edit::{
     definition_index, edit_specifications, limit_spelling, limit_text, parse_limit, set_limit,
 };
 use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, empty_line};
-use super::verdict::{Verdict, VerdictCell};
-use super::{difference_text, format_bound, format_value, record_action, verification_plan_id};
+use super::{difference_text, format_value, record_action, verification_plan_id};
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TABLE_EDGE_INSET,
+    TextRun, fitted_standard_width,
 };
 
 const TABLE_ID: &str = "verify.specifications";
@@ -71,32 +81,51 @@ fn focus_mark() -> egui::Id {
 /// A column the view can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Col {
+    /// The row's mark, where it has something to say: the home of what a
+    /// status column would spell.
+    Mark,
     Specification,
     Limit,
     Nominal,
     Worst,
-    At,
     Margin,
     Yield,
-    Status,
+    At,
 }
 
 impl Col {
-    fn column(self) -> Column {
+    /// The words over the column; the mark's column has none.
+    const fn head(self) -> &'static str {
         match self {
-            Self::Specification => Column::name("Specification", 150.0),
-            Self::Limit => Column::number("Limit", 120.0).tooltip(
+            Self::Mark => "",
+            Self::Specification => "Specification",
+            Self::Limit => "Limit",
+            Self::Nominal => "Nominal",
+            Self::Worst => "Worst",
+            Self::Margin => "Margin",
+            Self::Yield => "Yield",
+            Self::At => "At",
+        }
+    }
+
+    /// The column `width` wide; the last words column, `rest`, takes the
+    /// width the others leave.
+    fn column(self, width: f32, rest: bool) -> Column {
+        let column = match self {
+            Self::Mark => Column::words("", MARK_COLUMN_W),
+            Self::Specification | Self::At if rest => Column::name(self.head(), width),
+            Self::Specification | Self::At => Column::words(self.head(), width),
+            _ => Column::number(self.head(), width),
+        };
+        match self {
+            Self::Limit => column.tooltip(
                 "Select a row, then click its limit or press F2: \u{2265} 40 dB, \u{2264} 1.2 mA, \
                  10M..20M, 50 \u{b1} 1.",
             ),
-            Self::Nominal => Column::number("Nominal", 96.0),
-            Self::Worst => Column::number("Worst", 96.0),
-            Self::At => Column::words("At", 110.0),
-            Self::Margin => Column::number("Margin", 96.0).tooltip(
+            Self::Margin => column.tooltip(
                 "Room the worst value leaves to the limit, in its unit; negative once broken.",
             ),
-            Self::Yield => Column::number("Yield", 76.0),
-            Self::Status => Column::words("Status", 96.0),
+            _ => column,
         }
     }
 }
@@ -114,6 +143,8 @@ struct RowView {
     name: String,
     unit: String,
     comparison: SpecificationComparison,
+    /// What the row's mark stands for, which a file spells.
+    status: Option<RowStatus>,
     cells: Vec<Cell>,
 }
 
@@ -150,7 +181,8 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     poll_export(ui.ctx(), cx);
     let selected = cx.state.selected_specification.clone();
-    let view = sheet_view(cx.model, selected.as_deref());
+    let wash = failure_wash(&Tokens::get(ui.ctx()));
+    let view = sheet_view(cx.model, selected.as_deref(), wash);
     // Escape closes an open menu, and only that.
     let menu_open = cx.state.verification.specifications_menu.is_some();
     menus(ui, cx, &view);
@@ -245,10 +277,24 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
         && !menu_open
         && ui.input(|input| input.key_pressed(Key::Escape));
 
+    // Every column as wide as the widest of its head and its cells; the
+    // last words column takes the rest.
+    let rest = view
+        .columns
+        .iter()
+        .rposition(|col| matches!(col, Col::Specification | Col::At));
     let columns = view
         .columns
         .iter()
-        .map(|col| col.column())
+        .enumerate()
+        .map(|(index, col)| {
+            let width = fitted_standard_width(
+                ui,
+                col.head(),
+                view.rows.iter().filter_map(|row| row.cells.get(index)),
+            );
+            col.column(width, rest == Some(index))
+        })
         .collect::<Vec<_>>();
     let editor = draft.as_mut().and_then(|draft| {
         Some(CellEditor {
@@ -261,16 +307,13 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
             focus: std::mem::take(&mut draft.focus),
         })
     });
-    let mut table = DataTable::new(TABLE_ID, &columns, view.rows.len())
+    let response = DataTable::new(TABLE_ID, &columns, view.rows.len())
         .state(&mut cx.state.verification.specifications_table)
         .keys(&view.keys)
         .groups(&view.groups)
-        .freeze(1);
-    if let Some(status) = view.column(Col::Status) {
-        table = table.pin_when_narrow(status);
-    }
-    let response = table
+        .freeze(2)
         .cell_selection()
+        .standard_rows()
         .max_height(ui.available_height())
         .editing(editor)
         .show(ui, |index| view.rows[index].cells.clone());
@@ -815,10 +858,14 @@ fn sheet_csv(view: &SheetView, filter: &str) -> String {
             text.to_owned()
         }
     };
+    // The mark's column is a status in a file, spelled out.
     let mut lines = vec![
         view.columns
             .iter()
-            .map(|col| field(col.column().head()))
+            .map(|col| match col {
+                Col::Mark => "Status".to_owned(),
+                col => field(col.head()),
+            })
             .collect::<Vec<_>>()
             .join(","),
     ];
@@ -832,9 +879,13 @@ fn sheet_csv(view: &SheetView, filter: &str) -> String {
             continue;
         }
         lines.push(
-            row.cells
+            view.columns
                 .iter()
-                .map(|cell| field(&cell.text))
+                .zip(&row.cells)
+                .map(|(col, cell)| match col {
+                    Col::Mark => row.status.map_or("", status_word).to_owned(),
+                    _ => field(&cell.text),
+                })
                 .collect::<Vec<_>>()
                 .join(","),
         );
@@ -1089,8 +1140,8 @@ const fn status_severity(status: RowStatus) -> u8 {
 }
 
 /// Lay the sheet out for this frame, with the row `selected` names open to
-/// editing.
-fn sheet_view(model: &Model, selected: Option<&str>) -> SheetView {
+/// editing and a failing worst value washed in `wash`.
+fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> SheetView {
     let editable = verification_plan_id(model).is_some();
     let Some(sheet) = model.simulation.verification_sheet() else {
         return SheetView {
@@ -1115,20 +1166,20 @@ fn sheet_view(model: &Model, selected: Option<&str>) -> SheetView {
     });
     let statistics = sheet.rows.iter().any(|row| row.statistics.is_some());
     // A run that marks no point nominal has no nominal value to state, and a
-    // column of dashes on every row would say only that.
-    let mut columns = vec![Col::Specification, Col::Limit];
+    // column of dashes on every row would say only that. Where the worst
+    // value fell is read last, after the value and the room it leaves.
+    let mut columns = vec![Col::Mark, Col::Specification, Col::Limit];
     if sheet.points.iter().any(|point| point.nominal) {
         columns.push(Col::Nominal);
     }
     columns.push(Col::Worst);
-    if sheet.points.len() > 1 || trials {
-        columns.push(Col::At);
-    }
     columns.push(Col::Margin);
     if statistics {
         columns.push(Col::Yield);
     }
-    columns.push(Col::Status);
+    if sheet.points.len() > 1 || trials {
+        columns.push(Col::At);
+    }
 
     let (order, groups) = grouped_order(model, sheet);
     let rows = order
@@ -1142,9 +1193,10 @@ fn sheet_view(model: &Model, selected: Option<&str>) -> SheetView {
                 name: row.name.clone(),
                 unit: row.unit.clone(),
                 comparison: row.comparison.clone(),
+                status: row.status,
                 cells: columns
                     .iter()
-                    .map(|col| cell(sheet, row, *col, open))
+                    .map(|col| cell(sheet, row, *col, (open, wash)))
                     .collect(),
             }
         })
@@ -1215,17 +1267,87 @@ fn grouped_order(model: &Model, sheet: &Sheet) -> (Vec<usize>, Vec<Group>) {
     (order, groups)
 }
 
-/// One cell of `row` in `col`; the name and the limit open for entry when the
-/// row is selected and the plan can take an edit.
-fn cell(sheet: &Sheet, row: &Row, col: Col, open: bool) -> Cell {
-    let unit = row.unit.as_str();
-    let value = |value: Option<f64>| {
-        value.map_or_else(Cell::absent, |value| {
-            Cell::number(format_value(value, unit)).sort_by(SortKey::Number(value))
-        })
+/// A row's mark, alone in its leading column, as Corners marks a point: the
+/// warning of a near miss, the cross of a failure, the mark of a failed
+/// measurement, and the dash of a specification nothing measured; nothing
+/// for a pass, which would repeat one tick down the table, for a value only
+/// tracked, or for a waived failure, which says under whose waiver on hover.
+/// Sorted by severity, a pass under the marks.
+fn mark(row: &Row) -> Cell {
+    let Some(status) = row.status else {
+        return Cell::empty();
     };
+    let severity = SortKey::Status(status_severity(status));
+    let cell = match status {
+        RowStatus::Pass | RowStatus::Tracked => Cell::empty(),
+        RowStatus::Waived => match &row.waiver {
+            Some(waiver) => Cell::empty().hint(format!("Waived under {}", waiver.reference)),
+            None => Cell::empty().hint("Waived"),
+        },
+        RowStatus::Near => Cell::problem("", Problem::Warning).hint("Passes, near a limit"),
+        RowStatus::NotMeasured => Cell::empty()
+            .outcome(Outcome::NotRun)
+            .hint("Not measured: nothing in the run answered it"),
+        RowStatus::Fail => Cell::empty().outcome(Outcome::Failed).hint("Fails"),
+        RowStatus::Error => Cell::problem("", Problem::Failure).hint(
+            row.failure
+                .clone()
+                .unwrap_or_else(|| "A measurement failed".to_owned()),
+        ),
+    };
+    cell.sort_by(severity)
+}
+
+/// A row's worst value as Corners holds a point's: the value, its margin and
+/// the status of the point it fell at, or the row's own where no point
+/// holds it; `None` for a row nothing measured.
+fn worst_reading(row: &Row) -> Option<SheetCell> {
+    let worst = row.worst.as_ref()?;
+    let at = worst.point.and_then(|point| row.cells.get(point));
+    let status = at.map_or(
+        match row.status {
+            Some(RowStatus::Near) => CellStatus::Near,
+            Some(RowStatus::Fail | RowStatus::Waived) => CellStatus::Fail,
+            Some(RowStatus::Error) => CellStatus::Error,
+            Some(RowStatus::NotMeasured) | None if worst.value.is_none() => CellStatus::Absent,
+            _ => CellStatus::Pass,
+        },
+        |cell| cell.status,
+    );
+    Some(SheetCell {
+        status,
+        value: worst.value,
+        signed_margin: worst.signed_margin,
+        evidence_count: at.map_or(1, |cell| cell.evidence_count),
+        failure: row.failure.clone(),
+    })
+}
+
+/// What the worst value says on hover, as Corners' value does: in full, then
+/// how far inside or over its limit it is, and near its limit where it is.
+fn worst_words(row: &Row) -> Option<String> {
+    reading_words(row, &worst_reading(row)?)
+}
+
+/// A number and its muted unit, from words that end in the unit.
+fn number_runs(words: String) -> Vec<TextRun> {
+    match words.rsplit_once(' ') {
+        Some((number, unit)) => vec![
+            TextRun::Value(number.to_owned()),
+            TextRun::Muted(format!(" {unit}")),
+        ],
+        None => vec![TextRun::Value(words)],
+    }
+}
+
+/// One cell of `row` in `col`; the name and the limit open for entry when the
+/// row is selected and the plan can take an edit, and a failing worst value
+/// washed in `wash`.
+fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32)) -> Cell {
+    let unit = row.unit.as_str();
     let editable = |cell: Cell| if open { cell.editable() } else { cell };
     match col {
+        Col::Mark => mark(row),
         Col::Specification => {
             let cell = Cell::text(&row.name);
             let cell = if row.name.eq_ignore_ascii_case(&row.measurement) {
@@ -1236,25 +1358,19 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, open: bool) -> Cell {
             editable(cell)
         }
         Col::Limit => {
-            let cell = limit_text(&row.comparison, unit)
-                .map_or_else(Cell::absent, Cell::number)
-                .sort_by(SortKey::Text(String::new()));
-            let cell = if row.guard_band > 0.0 {
-                cell.hint(format!("Guard band {}", format_bound(row.guard_band, unit)))
-            } else {
-                cell
+            let cell = match limit_text(&row.comparison, unit) {
+                Some(text) => with_guard_band(row, Cell::runs(limit_runs(&text))),
+                None => Cell::empty().hint(TRACKED_HINT),
             };
-            editable(cell)
+            editable(cell.sort_by(SortKey::Text(String::new())))
         }
-        Col::Nominal => value(row.nominal_value),
-        Col::Worst => {
-            let cell = value(row.worst.as_ref().and_then(|worst| worst.value));
-            match row.status {
-                Some(RowStatus::Fail | RowStatus::Error) => cell.judged(Verdict::Fail),
-                Some(RowStatus::Near) => cell.judged(Verdict::Near),
-                _ => cell,
-            }
-        }
+        Col::Nominal => row.nominal_value.map_or_else(Cell::absent, |value| {
+            Cell::runs(reading(value, unit)).sort_by(SortKey::Number(value))
+        }),
+        Col::Worst => match worst_reading(row) {
+            Some(worst) => reading_cell(row, &worst, wash),
+            None => Cell::absent(),
+        },
         Col::At => row
             .worst
             .as_ref()
@@ -1265,7 +1381,8 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, open: bool) -> Cell {
             .as_ref()
             .and_then(|worst| worst.value.zip(worst.signed_margin))
             .map_or_else(Cell::absent, |(value, margin)| {
-                Cell::number(difference_text(margin, value, unit)).sort_by(SortKey::Number(margin))
+                Cell::runs(number_runs(difference_text(margin, value, unit)))
+                    .sort_by(SortKey::Number(margin))
             }),
         Col::Yield => row
             .statistics
@@ -1273,8 +1390,8 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, open: bool) -> Cell {
             .and_then(|statistics| statistics.yield_count)
             .map_or_else(Cell::absent, |count| {
                 let percent = count.percent();
-                let cell =
-                    Cell::number(format!("{percent:.1} %")).sort_by(SortKey::Number(percent));
+                let cell = Cell::runs(number_runs(format!("{percent:.1} %")))
+                    .sort_by(SortKey::Number(percent));
                 match count.interval {
                     Some((low, high)) => cell.hint(format!(
                         "{} of {} trials hold \u{b7} 95 % interval {low:.1} % \u{2026} {high:.1} %",
@@ -1283,23 +1400,6 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, open: bool) -> Cell {
                     None => cell,
                 }
             }),
-        Col::Status => row.status.map_or_else(Cell::absent, |status| {
-            let cell = Cell::text(status_word(status));
-            let cell = match status {
-                RowStatus::Error => match &row.failure {
-                    Some(why) => cell.judged(Verdict::Fail).hint(why.clone()),
-                    None => cell.judged(Verdict::Fail),
-                },
-                RowStatus::Fail => cell.judged(Verdict::Fail),
-                RowStatus::Near => cell.judged(Verdict::Near),
-                RowStatus::Waived => match &row.waiver {
-                    Some(waiver) => cell.hint(format!("Waived under {}", waiver.reference)),
-                    None => cell,
-                },
-                _ => cell,
-            };
-            cell.sort_by(SortKey::Status(status_severity(status)))
-        }),
     }
 }
 
