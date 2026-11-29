@@ -1,7 +1,12 @@
-//! The dock's Measurements page: what the shown view keeps and what the
+//! The dock's Measurements page: what the shown view keeps, the outputs of
+//! the test that made the shown run that read one number, and what the
 //! netlist measured, in one table with a column per run shown, the active
 //! run's first, then each run drawn behind it, as EZwave's measurement tool
 //! and ADE's results list one value per history.
+//!
+//! A test's output is the test's: the page reads the value each run kept of
+//! it (or, for one added after the run, the reading taken of it since), and
+//! the Outputs page in Simulate is where it is edited.
 //!
 //! A kept measurement is its definition: it is read on each run shown, over
 //! its window (the whole record, the visible range or between the cursors,
@@ -41,6 +46,8 @@ struct Row {
     definition: Option<(String, MeasurementWindow)>,
     /// Whether a kept one reports a family's statistic.
     family: bool,
+    /// Whether it is an output of the test that made the shown run.
+    output: bool,
     readings: Vec<Reading>,
 }
 
@@ -52,6 +59,8 @@ struct Page {
     rows: Vec<Row>,
     /// The view whose measurements the kept rows are.
     view: Option<ResultDocumentId>,
+    /// The test whose outputs follow the kept rows.
+    test: Option<String>,
 }
 
 impl Page {
@@ -99,9 +108,106 @@ fn row_text(row: &Row) -> Vec<String> {
 fn from(row: &Row) -> &'static str {
     if row.kept.is_some() {
         "view"
+    } else if row.output {
+        "test"
     } else {
         "netlist"
     }
+}
+
+/// The outputs of the open test, when it made the shown run, that read one
+/// number on a run shown, each a row read on every run shown, and the
+/// test's name.
+fn output_rows(
+    state: ResultsReads<'_>,
+    runs: &[&SimulationRun],
+    digits: usize,
+) -> (Option<String>, Vec<Row>) {
+    use crate::state::SavedOutputMaterializationStatus as Status;
+    let simulation = &state.model.simulation;
+    let Some(plan) = state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .map(|plan| plan.id())
+        .filter(|plan| {
+            simulation.active_run().is_some_and(|run| {
+                run.evidence_domain(Some(*plan)) == crate::state::EvidenceDomain::ThisPlan
+            })
+        })
+    else {
+        return (None, Vec::new());
+    };
+    let outputs = state
+        .model
+        .workspace
+        .content
+        .plan_data(plan)
+        .map_or(&[][..], |payload| payload.saved_outputs.as_slice());
+    let rows = outputs
+        .iter()
+        .filter_map(|output| {
+            let mut read = false;
+            let readings = runs
+                .iter()
+                .map(|run| {
+                    let late = simulation
+                        .late_output_receipts(run)
+                        .any(|(_, receipt)| receipt.output_id == output.id);
+                    let receipts = simulation.output_receipts(run, output.id);
+                    let value = receipts
+                        .iter()
+                        .find_map(|(_, receipt)| match &receipt.status {
+                            Status::Evaluated { value } => Some(value.value()),
+                            _ => None,
+                        });
+                    if let Some(value) = value {
+                        read = true;
+                        return Reading::Value(rspice_results::number_format::fmt_column_reading(
+                            value,
+                            &output.value_unit(),
+                            digits,
+                        ));
+                    }
+                    // A reading taken since the run that found no number says
+                    // why; what the run kept of a waveform is not a reading.
+                    let why = late
+                        .then(|| {
+                            receipts
+                                .iter()
+                                .find_map(|(_, receipt)| match &receipt.status {
+                                    Status::Unavailable { reason } => Some(reason.clone()),
+                                    _ => None,
+                                })
+                        })
+                        .flatten();
+                    match why {
+                        Some(why) => {
+                            read = true;
+                            Reading::Failed(why)
+                        }
+                        None => Reading::Absent,
+                    }
+                })
+                .collect();
+            read.then(|| Row {
+                name: output.name.clone(),
+                kept: None,
+                definition: Some((
+                    output.source_expression.clone(),
+                    MeasurementWindow::WholeRecord,
+                )),
+                family: false,
+                output: true,
+                readings,
+            })
+        })
+        .collect();
+    (
+        Some(state.model.sim_setup.active_plan_name().as_str().to_owned()),
+        rows,
+    )
 }
 
 /// The runs the page reads: the shown run, then each drawn behind it.
@@ -141,6 +247,21 @@ fn revision(state: ResultsReads<'_>) -> u64 {
         run.dataset_id.hash(&mut hasher);
     }
     digits(state).hash(&mut hasher);
+    // The test's outputs, and what was read of them since the run.
+    state
+        .model
+        .simulation
+        .retained
+        .late_outputs
+        .revision()
+        .hash(&mut hasher);
+    if let Ok(plan) = state.model.sim_setup.stable_analysis_plan()
+        && let Some(payload) = state.model.workspace.content.plan_data(plan.id())
+    {
+        for output in &payload.saved_outputs {
+            (&output.name, &output.source_expression).hash(&mut hasher);
+        }
+    }
     hasher.finish()
 }
 
@@ -190,10 +311,13 @@ fn read_page(state: ResultsReads<'_>) -> Page {
                 kept: Some(measurement.id),
                 definition: Some((expression.to_owned(), measurement.window)),
                 family: measurement.family.is_some(),
+                output: false,
                 readings,
             });
         }
     }
+    let (test, outputs) = output_rows(state, &runs, digits);
+    rows.extend(outputs);
     let mut names: Vec<&str> = Vec::new();
     for run in &runs {
         for analysis in &run.analyses {
@@ -236,6 +360,7 @@ fn read_page(state: ResultsReads<'_>) -> Page {
             kept: None,
             definition: None,
             family: false,
+            output: false,
             readings,
         });
     }
@@ -243,6 +368,7 @@ fn read_page(state: ResultsReads<'_>) -> Page {
         runs: runs.iter().map(|run| format!("Run {}", run.id)).collect(),
         rows,
         view,
+        test,
     }
 }
 
@@ -307,7 +433,8 @@ pub fn measurements_count(state: ResultsReads<'_>) -> Option<usize> {
             names.push(&measured.name);
         }
     }
-    Some(kept + names.len())
+    let (_, outputs) = output_rows(state, &runs, digits(state));
+    Some(kept + outputs.len() + names.len())
 }
 
 /// Draw the Measurements page over the shown result. `false` when no run is
@@ -322,7 +449,16 @@ pub fn measurements_page(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
             ui.spacing_mut().item_spacing.x = 6.0;
             let label = "Add measurement\u{2026}";
             let add = compact_chip(ui, label, false, chip_width(ui, label))
-                .on_hover_text("Keep a measurement with this view, read on every run it shows")
+                .on_hover_text(match &page.test {
+                    Some(test) => {
+                        format!(
+                            "Add a measurement to the outputs of {test}, read on every run of it"
+                        )
+                    }
+                    None => {
+                        "Keep a measurement with this view, read on every run it shows".to_owned()
+                    }
+                })
                 .clicked();
             let copy = ui
                 .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -524,6 +660,14 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
         .iter()
         .map(|row| {
             let mut cells = match &row.definition {
+                // The test's own: edited on Simulate's Outputs page.
+                Some((expression, window)) if row.output => vec![
+                    Cell::text(named(row).unwrap_or_default())
+                        .hint("An output of the test; Simulate's Outputs page names it"),
+                    Cell::text(expression)
+                        .hint("An output of the test; Simulate's Outputs page edits it"),
+                    Cell::text(window.label()).hint("An output reads the whole record"),
+                ],
                 Some((expression, window)) => vec![
                     Cell::text(named(row).unwrap_or_default())
                         .editable()
@@ -556,12 +700,21 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
         })
         .collect();
     let kept = page.kept();
+    let outputs = page.rows[kept..]
+        .iter()
+        .take_while(|row| row.output)
+        .count();
     let mut groups = Vec::new();
     if kept > 0 {
         groups.push(Group::new("Kept with this view", 0));
     }
-    if kept < page.rows.len() {
-        groups.push(Group::new("From the netlist", kept));
+    if outputs > 0
+        && let Some(test) = &page.test
+    {
+        groups.push(Group::new(format!("Outputs of {test}"), kept));
+    }
+    if kept + outputs < page.rows.len() {
+        groups.push(Group::new("From the netlist", kept + outputs));
     }
 
     let id = "rspice.results.measurements";
