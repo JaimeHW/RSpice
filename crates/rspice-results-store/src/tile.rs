@@ -3,10 +3,11 @@
 //! A pixel's value is the min and max over the rows that fall in it. Rows are taken in units: the
 //! buckets of the coarsest summary level with at least 2N buckets over the view, read straight from
 //! the `SUMMARY` frames. A unit whose x span touches one or two pixels contributes its min and max
-//! to them; a unit that spans three or more (sparse rows: large steps) is refined into the 16 units
-//! of the level below, down to single rows. So a pixel's envelope holds every row whose x lies in
-//! it, plus at most one unit's rows from a neighbour straddling its edge, and a view costs reads of
-//! a few hundred summary blocks however long the run. When at most 2N rows fall in the view, the
+//! to them; a unit that spans three or more (sparse rows: large steps), or reaches past an edge of
+//! the view, is refined into the 16 units of the level below, down to single rows. So a pixel's
+//! envelope holds every row whose x lies in it, plus at most one unit's rows from a neighbour
+//! straddling its edge inside the view, and never a row outside the view; a view costs reads of a
+//! few hundred summary blocks however long the run. When at most 2N rows fall in the view, the
 //! rows themselves are returned.
 //!
 //! A view may be limited to a range of rows (a waveform's window of the run), and reads every
@@ -79,24 +80,19 @@ impl Pixels {
         }
     }
 
-    /// Offer a unit spanning `lo ..= hi` in x with values `min ..= max`.
+    /// Offer a unit spanning `lo ..= hi` in x with values `min ..= max`. A unit reaching past
+    /// either edge of the view is refined, so no row outside the view reaches the edge pixel: a
+    /// bucket reaching a decade back from a one-pixel view would stand all its values there.
     fn unit(&mut self, lo: f64, hi: f64, min: f64, max: f64) -> Fit {
         if !(hi >= self.x0 && lo <= self.x1) {
             return Fit::Outside;
         }
+        if lo < self.x0 || hi > self.x1 {
+            return Fit::Refine;
+        }
         let pixels = self.min.len();
-        let first = pixel_of(
-            if lo > self.x0 { lo } else { self.x0 },
-            self.x0,
-            self.x1,
-            pixels,
-        );
-        let last = pixel_of(
-            if hi < self.x1 { hi } else { self.x1 },
-            self.x0,
-            self.x1,
-            pixels,
-        );
+        let first = pixel_of(lo, self.x0, self.x1, pixels);
+        let last = pixel_of(hi, self.x0, self.x1, pixels);
         if last - first >= 2 {
             return Fit::Refine;
         }

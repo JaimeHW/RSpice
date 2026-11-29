@@ -61,7 +61,7 @@ struct Brute<'a> {
 
 impl Brute<'_> {
     /// The tile's definition, from the raw rows: units of `level`, refined below where they span
-    /// three or more pixels or lie only partly in `r0 .. r1`.
+    /// three or more pixels, reach past an edge of the view, or lie only partly in `r0 .. r1`.
     fn visit(&mut self, level: u8, r0: usize, r1: usize) {
         let width = if level == 0 {
             1
@@ -85,7 +85,8 @@ impl Brute<'_> {
                 let n = self.min.len();
                 let first = pixel_of(lo.max(self.x0), self.x0, self.x1, n);
                 let last = pixel_of(hi.min(self.x1), self.x0, self.x1, n);
-                if level > 0 && (partial || last - first >= 2) {
+                let straddles = lo < self.x0 || hi > self.x1;
+                if level > 0 && (partial || straddles || last - first >= 2) {
                     self.visit(level - 1, start, end);
                 } else {
                     for pixel in first..=last {
@@ -256,6 +257,56 @@ fn tiles_match_a_brute_force_pass_at_every_level_and_at_the_edges() {
             levels.contains(&level),
             "level {level} not reached: {levels:?}"
         );
+    }
+}
+
+/// An AC sweep of forty rows a decade from 1 Hz to a hair past 1 MHz, as an AC run's axis ends,
+/// of a second-order low-pass's gain in dB: a view whose edge cuts through a summary bucket holds
+/// the rows inside the view and none from the part of the bucket outside it. The first view is
+/// the sliver a decade axis reads past its last whole decade, where a bucket reaching from 63 kHz
+/// to the axis' end stood all its gains: a stroke 48 dB tall where the curve ends.
+#[test]
+fn a_view_whose_edge_cuts_a_bucket_holds_no_row_outside_the_view() {
+    use crate::{Axis, Schema, Signal, SignalKind};
+    let schema = Schema {
+        x: Axis {
+            name: "frequency".into(),
+            unit: "Hz".into(),
+        },
+        signals: vec![Signal::new("gain_db", "dB", SignalKind::Real)],
+    };
+    let mut x: Vec<f64> = (0..=240).map(|k| 10f64.powf(f64::from(k) / 40.0)).collect();
+    x[240] = 1_000_000.000_000_001_4;
+    let y: Vec<f64> = x
+        .iter()
+        .map(|f| -10.0 * (1.0 + (f / 1.0e3).powi(4)).log10())
+        .collect();
+    let mut writer = SegmentWriter::create(MemoryIo::new(), &schema, &meta()).unwrap();
+    for (&f, &gain) in x.iter().zip(&y) {
+        writer.push_row(f, &[gain]).unwrap();
+    }
+    let (_, io) = writer.finish(RunStatus::Completed).unwrap();
+    let reader = SegmentReader::open(io).unwrap();
+    for (x0, x1) in [(1.0e6, x[240]), (x[230], x[240]), (x[100], x[150])] {
+        let inside: Vec<f64> = (0..x.len())
+            .filter(|&row| x[row] >= x0 && x[row] <= x1)
+            .map(|row| y[row])
+            .collect();
+        let least = inside.iter().copied().fold(f64::NAN, fold_min);
+        let greatest = inside.iter().copied().fold(f64::NAN, fold_max);
+        match reader.tile(0, x0, x1, 1).unwrap() {
+            Tile::Envelope {
+                level, min, max, ..
+            } => {
+                assert!(level > 0, "the view is read from the summaries");
+                assert_eq!(
+                    (min[0], max[0]),
+                    (least, greatest),
+                    "the pixel over [{x0}, {x1}] holds its own rows alone"
+                );
+            }
+            Tile::Samples { .. } => panic!("241 rows over one pixel are drawn from summaries"),
+        }
     }
 }
 
