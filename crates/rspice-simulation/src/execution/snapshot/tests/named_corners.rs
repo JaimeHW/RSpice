@@ -112,7 +112,7 @@ C1 out 0 {CLOAD}\n\
     let error = PreparedRunSnapshot::new(run).expect_err("the run set does not run");
     let message = error.to_string();
     assert!(
-        message.contains("Run Set is not executable: big_load: "),
+        message.contains("Corners and sweeps will not run: big_load: "),
         "{message}"
     );
 }
