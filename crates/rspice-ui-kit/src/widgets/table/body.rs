@@ -367,6 +367,9 @@ impl DataTable<'_> {
                     .in_view(view.offset, view.width)
                     .any(|shown| shown == *column)
             });
+        // Where the open cell's field stands: a right-click there is the
+        // field's, not the row's.
+        let mut open_field = None;
         for column_index in geometry.in_view(view.offset, view.width).chain(open_column) {
             let (Some(column), Some(cell)) =
                 (self.columns.get(column_index), cells.get(column_index))
@@ -472,6 +475,7 @@ impl DataTable<'_> {
                 .filter(|editor| editor.column == column_index)
             {
                 let (outcome, onward) = self.edit_cell(ui, index, column, after_lead, clip, open);
+                open_field = Some(after_lead.intersect(clip));
                 answered.edited = outcome;
                 if let Some(next) =
                     onward.and_then(|onward| next_editable(cells, column_index, onward))
@@ -673,6 +677,25 @@ impl DataTable<'_> {
                 selected,
                 name,
             );
+        }
+        // A right-click on what takes a press of its own, an editable cell, a
+        // check box, a twist or the selection mark, still asks for the row's
+        // menu: the press is the cell's, and the menu is the row's.
+        if self.clickable && answered.context.is_none() {
+            let at = ui.input(|input| {
+                input
+                    .pointer
+                    .secondary_clicked()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
+            if let Some(at) = at
+                && ui.rect_contains_pointer(rect)
+                && !open_field.is_some_and(|field: Rect| field.contains(at))
+            {
+                answered.context = Some(at);
+                answered.column = geometry.column_at(at.x - view.left, view.offset);
+            }
         }
         // A row ending on the body's edge leaves its rule to what the table
         // ends on, when that draws one; plain rows draw none.
