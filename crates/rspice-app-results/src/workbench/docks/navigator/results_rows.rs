@@ -204,15 +204,6 @@ pub fn retained_result_artifacts(
         }
     }
     if let Some(payload) = &analysis.result_payload {
-        // A test variable keeps its own spelling; the temperature, the one
-        // axis with a unit, reads as a common noun.
-        let swept_name = analysis.swept_variable_axis().map(|(axis, unit)| {
-            if unit.is_empty() {
-                format!("Curves against {axis}")
-            } else {
-                format!("Curves against {}", axis.to_lowercase())
-            }
-        });
         let (canonical, name, kind, count, value, viewer) = match payload {
             AnalysisResultPayload::Stb { response } => (
                 "payload/stb",
@@ -310,17 +301,14 @@ pub fn retained_result_artifacts(
                 )),
                 ResultViewer::Table,
             ),
-            // An AC or noise swept over a variable: its curves against that
-            // variable, and the one frequency each value was solved at.
-            AnalysisResultPayload::SweptVariable { frequency_hz, .. } => (
+            // An AC or noise swept over a variable: its curves, which are
+            // the signals listed above it (no row of its own, below).
+            AnalysisResultPayload::SweptVariable { .. } => (
                 "payload/swept-variable",
-                swept_name.as_deref().unwrap_or("Swept curves"),
+                "Swept curves",
                 ResultArtifactKind::Array,
                 analysis.waveforms.len(),
-                Some(format!(
-                    "at {}",
-                    crate::ui::plot::fmt_column_reading(*frequency_hz, "Hz", 4)
-                )),
+                None,
                 ResultViewer::Table,
             ),
             AnalysisResultPayload::OperatingPoint { mna_solution, .. } => (
@@ -526,8 +514,13 @@ pub fn retained_result_artifacts(
         // DC metadata alone lives in the inspector; this table route requires
         // retained curves to display. The raw MNA solution is the node
         // voltages and branch currents listed above it, so it has no row of
-        // its own.
-        let duplicates_a_row = matches!(payload, AnalysisResultPayload::OperatingPoint { .. });
+        // its own, and neither has a sweep over a variable, whose curves are
+        // the signals listed above it and whose axis the caption states.
+        let duplicates_a_row = matches!(
+            payload,
+            AnalysisResultPayload::OperatingPoint { .. }
+                | AnalysisResultPayload::SweptVariable { .. }
+        );
         let needs_curves = matches!(payload, AnalysisResultPayload::DcSweep { .. }) && count == 0;
         if !duplicates_a_row && !needs_curves {
             push(canonical, name.to_owned(), kind, count, "", value, viewer);
@@ -1883,15 +1876,26 @@ pub(super) fn result_analysis_browser_status(
 ///
 /// The interval comes from the retained abscissa rather than the requested
 /// setup, so a run that stopped early states the range it actually solved.
+/// An AC or noise swept over a variable at one frequency states that
+/// variable, `swept` naming it and its unit, instead of its kind's axis.
 pub(super) fn result_analysis_domain(
     analysis_type: crate::state::AnalysisType,
+    swept: Option<(&str, &str)>,
     first_waveform: Option<&crate::state::RetainedTrace>,
 ) -> String {
-    let (sweep, unit, ..) = analysis_type.axis_info();
-    if sweep.is_empty() {
-        return "scalar solution".to_owned();
-    }
-    let sweep = sweep.to_lowercase();
+    let (sweep, unit) = match swept {
+        // A test variable keeps its own spelling; the temperature, the one
+        // axis with a unit, reads as a common noun.
+        Some((axis, "")) => (axis.to_owned(), ""),
+        Some((axis, unit)) => (axis.to_lowercase(), unit),
+        None => {
+            let (sweep, unit, ..) = analysis_type.axis_info();
+            if sweep.is_empty() {
+                return "scalar solution".to_owned();
+            }
+            (sweep.to_lowercase(), unit)
+        }
+    };
     let span = first_waveform.and_then(|waveform| {
         let (start, end) = waveform.x.ends()?;
         (start.is_finite() && end.is_finite()).then(|| {

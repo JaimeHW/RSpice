@@ -346,6 +346,7 @@ pub(in crate::workbench) fn results(
                     matches_analysis.then(|| ResultAnalysis {
                         domain: result_analysis_domain(
                             analysis.analysis_type,
+                            analysis.swept_variable_axis(),
                             analysis.waveforms.first(),
                         ),
                         // Hidden internal nodes are not part of what the
