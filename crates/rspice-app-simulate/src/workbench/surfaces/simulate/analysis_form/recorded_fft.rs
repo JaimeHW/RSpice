@@ -8,12 +8,14 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::simulation::config::{FFT_WINDOWS, fft_point_counts, window_keyword};
 use crate::simulation::plan::FftDraft;
 
 use crate::quantity::{QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale};
 
-use super::{field_advisory, hinted_quantity_input_row, name_input_row, sub_header};
+use super::{FormNames, design_name_row, field_advisory, hinted_quantity_input_row, sub_header};
 
 /// The three `FORMAT=` positions. Index 0 writes no keyword at all, which is
 /// the engine's own `Option<FftFormat>`: the mode decides.
@@ -31,10 +33,18 @@ fn format_index(draft: &FftDraft) -> usize {
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut FftDraft,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    name_input_row(ui, "Output", &mut setup.output);
+    design_name_row(
+        ui,
+        "Output",
+        DesignNameKind::Signal,
+        false,
+        &mut setup.output,
+        names,
+    );
     hinted_quantity_input_row(
         ui,
         "From",

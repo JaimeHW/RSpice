@@ -7,18 +7,22 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::PxfDialogState;
 
 use super::{
-    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, input_row, name_input_row,
-    plan_policy_tolerance_row, quantity_input_row, sweep_point_field_label,
+    FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row,
+    design_name_row, input_row, plan_policy_tolerance_row, quantity_input_row,
+    sweep_point_field_label,
 };
 
 /// Render the periodic transfer fields.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut PxfDialogState,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -44,10 +48,31 @@ pub(super) fn fields(
         &mut setup.num_points,
     );
     choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
-    name_input_row(ui, "Output", &mut setup.output_node);
-    name_input_row(ui, "Output ref", &mut setup.output_ref);
+    design_name_row(
+        ui,
+        "Output",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_node,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Output ref",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_ref,
+        names,
+    );
     input_row(ui, "Out sideband", &mut setup.output_sideband);
-    name_input_row(ui, "Input source", &mut setup.input_source);
+    design_name_row(
+        ui,
+        "Input source",
+        DesignNameKind::Source,
+        false,
+        &mut setup.input_source,
+        names,
+    );
     // Both ends of the transfer, each next to the probe it belongs to.
     // The input sideband was pinned to 1 in the run-configuration
     // builder, so a mixer's down-conversion path was not authorable

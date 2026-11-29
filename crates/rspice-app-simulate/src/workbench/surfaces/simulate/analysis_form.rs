@@ -48,7 +48,6 @@ mod sweep_point_label;
 mod transfer_function;
 mod transient;
 
-pub(crate) use dc_sweep::DcSweepNames;
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
 use prerequisites::study_base_row;
@@ -86,12 +85,6 @@ pub(super) struct OpContextAvailability {
     pub soa_violations: bool,
 }
 
-/// Whether `draft`'s form chooses its probe from the loop probes the drawing
-/// places, which the page has to gather for it.
-pub(super) fn offers_placed_loop_probes(draft: &AnalysisDraft) -> bool {
-    matches!(draft, AnalysisDraft::Stb(_) | AnalysisDraft::Pstb(_))
-}
-
 /// Render the form for `draft`.
 pub(super) fn form(
     ui: &mut Ui,
@@ -99,20 +92,19 @@ pub(super) fn form(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
     envelope_modulation_sources: &[String],
-    placed_loop_probes: &[String],
     // The RF ports the design places, resolved once by the caller. The
     // S-parameter form reads these rather than keeping a copy: an editable
     // second declaration of the same ports is what this list replaces.
     placed_rf_ports: &[crate::simulation::placed_sources::PlacedRfPort],
-    noise_domain: NoiseDomain<'_>,
+    // The design's names, which every field naming a net, a part, a source
+    // or a loop probe offers and checks against.
+    names: FormNames<'_>,
     // What the design deck offers the transfer-function form's two ports, or
     // why it offers nothing. Resolved once per design by the caller, and
     // `None` for every analysis that is not a transfer function.
     tf_inference: Option<&Result<TfRunConfig, String>>,
     op_context: OpContextAvailability,
     study_bases: &[(crate::product::AnalysisInstanceId, String)],
-    // What a DC sweep can step, resolved by the caller for a DC sweep only.
-    dc_names: DcSweepNames<'_>,
 ) {
     // Each row keeps its own form gap above it.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -120,44 +112,60 @@ pub(super) fn form(
         AnalysisDraft::OperatingPoint(setup) => operating_point::fields(ui, setup, op_context),
         AnalysisDraft::Transient(setup) => transient::fields(ui, setup, policy, locale),
         AnalysisDraft::Ac(setup) => ac::fields(ui, setup, policy, locale),
-        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, dc_names),
-        AnalysisDraft::Noise(setup) => noise::fields(ui, setup, noise_domain, policy, locale),
-        AnalysisDraft::PoleZero(setup) => pole_zero::fields(ui, setup),
-        AnalysisDraft::Sensitivity(setup) => sensitivity::fields(ui, setup, policy, locale),
+        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, names),
+        AnalysisDraft::Noise(setup) => noise::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::PoleZero(setup) => pole_zero::fields(ui, setup, names),
+        AnalysisDraft::Sensitivity(setup) => sensitivity::fields(ui, setup, names, policy, locale),
         AnalysisDraft::MonteCarlo(setup) => monte_carlo::fields(ui, setup, study_bases),
-        AnalysisDraft::Pss(setup) => {
-            pss::fields(ui, setup, envelope_modulation_sources, policy, locale)
-        }
-        AnalysisDraft::Stb(setup) => stb::fields(ui, setup, placed_loop_probes, policy, locale),
+        AnalysisDraft::Pss(setup) => pss::fields(
+            ui,
+            setup,
+            envelope_modulation_sources,
+            names,
+            policy,
+            locale,
+        ),
+        AnalysisDraft::Stb(setup) => stb::fields(ui, setup, names, policy, locale),
         AnalysisDraft::HarmonicBalance(setup) => {
-            harmonic_balance::fields(ui, setup, policy, locale)
+            harmonic_balance::fields(ui, setup, names, policy, locale)
         }
         AnalysisDraft::SParameter(setup) => {
             s_parameter::fields(ui, setup, placed_rf_ports, policy, locale)
         }
-        AnalysisDraft::Pac(setup) => pac::fields(ui, setup, policy, locale),
-        AnalysisDraft::Pnoise(setup) => pnoise::fields(ui, setup, policy, locale),
-        AnalysisDraft::Pxf(setup) => pxf::fields(ui, setup, policy, locale),
-        AnalysisDraft::Pstb(setup) => pstb::fields(ui, setup, placed_loop_probes),
+        AnalysisDraft::Pac(setup) => pac::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Pnoise(setup) => pnoise::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Pxf(setup) => pxf::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Pstb(setup) => pstb::fields(ui, setup, names),
         AnalysisDraft::TransferFunction(setup) => {
-            transfer_function::fields(ui, setup, noise_domain, tf_inference)
+            transfer_function::fields(ui, setup, names, tf_inference)
         }
-        AnalysisDraft::Envelope(setup) => {
-            envelope::fields(ui, setup, envelope_modulation_sources, policy, locale)
-        }
-        AnalysisDraft::Fourier(setup) => fourier::fields(ui, setup, policy, locale),
+        AnalysisDraft::Envelope(setup) => envelope::fields(
+            ui,
+            setup,
+            envelope_modulation_sources,
+            names,
+            policy,
+            locale,
+        ),
+        AnalysisDraft::Fourier(setup) => fourier::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Optimization(setup) => optimization::fields(ui, setup, study_bases),
         AnalysisDraft::Disto(setup) => disto::fields(ui, setup, policy, locale),
-        AnalysisDraft::Qpss(setup) => quasi_periodic::shooting_fields(ui, setup),
-        AnalysisDraft::Hbsp(setup) => periodic_network::fields(ui, setup, policy, locale),
-        AnalysisDraft::Hbnoise(setup) => periodic_network::noise_fields(ui, setup, policy, locale),
-        AnalysisDraft::Psp(setup) => periodic_network::fields(ui, setup, policy, locale),
-        AnalysisDraft::Qpac(setup) => quasi_periodic::ac_fields(ui, setup, policy, locale),
-        AnalysisDraft::Qpnoise(setup) => quasi_periodic::noise_fields(ui, setup, policy, locale),
-        AnalysisDraft::Qpxf(setup) => quasi_periodic::transfer_fields(ui, setup, policy, locale),
-        AnalysisDraft::DcMismatch(setup) => dc_mismatch::fields(ui, setup),
+        AnalysisDraft::Qpss(setup) => quasi_periodic::shooting_fields(ui, setup, names),
+        AnalysisDraft::Hbsp(setup) => periodic_network::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Hbnoise(setup) => {
+            periodic_network::noise_fields(ui, setup, names, policy, locale)
+        }
+        AnalysisDraft::Psp(setup) => periodic_network::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Qpac(setup) => quasi_periodic::ac_fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Qpnoise(setup) => {
+            quasi_periodic::noise_fields(ui, setup, names, policy, locale)
+        }
+        AnalysisDraft::Qpxf(setup) => {
+            quasi_periodic::transfer_fields(ui, setup, names, policy, locale)
+        }
+        AnalysisDraft::DcMismatch(setup) => dc_mismatch::fields(ui, setup, names),
         AnalysisDraft::AcData(setup) => ac_data::fields(ui, setup),
-        AnalysisDraft::Fft(setup) => recorded_fft::fields(ui, setup, policy, locale),
+        AnalysisDraft::Fft(setup) => recorded_fft::fields(ui, setup, names, policy, locale),
     }
 }
 

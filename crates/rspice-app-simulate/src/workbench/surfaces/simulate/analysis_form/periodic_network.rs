@@ -9,17 +9,20 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::simulation::plan::{HbNoiseDraft, NetworkPortDraft, PeriodicNetworkDraft};
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, action_line, frequency_sweep_fields, input_row,
-    name_input_row, sub_header, switch_row,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, design_name_row,
+    frequency_sweep_fields, input_row, name_input_row, sub_header, switch_row,
 };
 
 /// Render the scattering fields PSP and HBSP share.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut PeriodicNetworkDraft,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -60,10 +63,12 @@ pub(super) fn fields(
     let port_count = setup.ports.len();
     let mut remove = None;
     for (index, port) in setup.ports.iter_mut().enumerate() {
-        network_port_fields(ui, index, port);
-        if port_count > 1 && action_line(ui, "Remove port") {
-            remove = Some(index);
-        }
+        ui.push_id(("network-port", index), |ui| {
+            network_port_fields(ui, index, port, names);
+            if port_count > 1 && action_line(ui, "Remove port") {
+                remove = Some(index);
+            }
+        });
     }
     if let Some(index) = remove {
         setup.ports.remove(index);
@@ -74,10 +79,29 @@ pub(super) fn fields(
 }
 
 /// One port of the scattering network: its two nodes and its reference Z0.
-pub(super) fn network_port_fields(ui: &mut Ui, index: usize, port: &mut NetworkPortDraft) {
+pub(super) fn network_port_fields(
+    ui: &mut Ui,
+    index: usize,
+    port: &mut NetworkPortDraft,
+    names: FormNames<'_>,
+) {
     sub_header(ui, &format!("Port {}", index + 1));
-    name_input_row(ui, "Node +", &mut port.node_pos);
-    name_input_row(ui, "Node −", &mut port.node_neg);
+    design_name_row(
+        ui,
+        "Node +",
+        DesignNameKind::Net,
+        false,
+        &mut port.node_pos,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Node −",
+        DesignNameKind::Net,
+        false,
+        &mut port.node_neg,
+        names,
+    );
     input_row(ui, "Reference Z0", &mut port.z0);
 }
 
@@ -85,13 +109,35 @@ pub(super) fn network_port_fields(ui: &mut Ui, index: usize, port: &mut NetworkP
 pub(super) fn noise_fields(
     ui: &mut Ui,
     setup: &mut HbNoiseDraft,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
     frequency_sweep_fields(ui, &mut setup.sweep, policy, locale);
-    name_input_row(ui, "Output", &mut setup.output_node);
-    name_input_row(ui, "Output ref", &mut setup.output_ref);
-    name_input_row(ui, "Input source", &mut setup.input_source);
+    design_name_row(
+        ui,
+        "Output",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_node,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Output ref",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_ref,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Input source",
+        DesignNameKind::Source,
+        false,
+        &mut setup.input_source,
+        names,
+    );
     input_row(ui, "Input sideband", &mut setup.input_sideband);
     input_row(ui, "Output sideband", &mut setup.output_sideband);
     input_row(ui, "Max sideband", &mut setup.max_sideband);

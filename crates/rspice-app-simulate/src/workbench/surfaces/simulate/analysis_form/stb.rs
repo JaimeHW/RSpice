@@ -7,7 +7,7 @@ use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::StbDialogState;
 
 use super::{
-    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, input_row,
+    FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, input_row,
     quantity_input_row, stb_probe, sweep_point_field_label, switch_row,
 };
 
@@ -15,13 +15,13 @@ use super::{
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut StbDialogState,
-    placed_loop_probes: &[String],
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
     stb_probe::row(
         ui,
-        placed_loop_probes,
+        names,
         &mut setup.probe_source,
         &mut setup.probe_reference,
     );

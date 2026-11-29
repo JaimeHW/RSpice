@@ -26,13 +26,14 @@
 //! configuration to refuse.
 
 use egui::Ui;
+use rspice_simulation_contract::design_names::DesignNameKind;
 
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::{IntegrationMethod, PssDialogState};
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, choice_row, enabled_choice_row, hinted_input_row,
-    hinted_input_row_enabled, hinted_switch_row, input_row, name_input_row_enabled,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_row, design_name_row_enabled,
+    enabled_choice_row, hinted_input_row, hinted_input_row_enabled, hinted_switch_row, input_row,
     named_periodic_source_row, quantity_input_row,
 };
 
@@ -79,6 +80,7 @@ pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut PssDialogState,
     circuit_sources: &[String],
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -96,12 +98,13 @@ pub(super) fn fields(
         policy,
         locale,
     );
+    let stale = names.stale(DesignNameKind::Source, true, &setup.tone_sources);
     named_periodic_source_row(
         ui,
         PSS_FIELD_LABELS[2],
-        "pss-tones",
         &mut setup.tone_sources,
         circuit_sources,
+        stale,
     )
     .on_hover_text(tone_hint(setup.osc_mode));
     input_row(ui, PSS_FIELD_LABELS[3], &mut setup.tstab_periods);
@@ -113,8 +116,15 @@ pub(super) fn fields(
     enabled_choice_row(ui, PSS_FIELD_LABELS[6], &mut setup.osc_mode);
     // The oscillator field is a stable member of the grid. Toggling autonomous
     // mode changes enablement, not the position of every field that follows it.
-    name_input_row_enabled(ui, PSS_FIELD_LABELS[7], &mut setup.osc_node, setup.osc_mode)
-        .on_hover_text(OSCILLATOR_NODE_HINT);
+    design_name_row_enabled(
+        ui,
+        PSS_FIELD_LABELS[7],
+        DesignNameKind::Net,
+        &mut setup.osc_node,
+        names,
+        setup.osc_mode,
+    )
+    .on_hover_text(OSCILLATOR_NODE_HINT);
     input_row(ui, PSS_FIELD_LABELS[8], &mut setup.num_harmonics);
     hinted_input_row(
         ui,

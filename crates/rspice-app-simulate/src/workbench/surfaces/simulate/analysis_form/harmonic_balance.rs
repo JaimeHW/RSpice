@@ -19,13 +19,15 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::HbDialogState;
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row, hinted_input_row,
-    hinted_switch_row, input_row, input_row_enabled, name_input_row, quantity_input_row,
-    sub_header, switch_row,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row,
+    design_name_row, hinted_input_row, hinted_switch_row, input_row, input_row_enabled,
+    quantity_input_row, sub_header, switch_row,
 };
 
 /// The order and wording of the harmonic-balance form's own fields.
@@ -63,6 +65,7 @@ const HB_KRYLOV_CHOICE: usize = 1;
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut HbDialogState,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -131,20 +134,29 @@ pub(super) fn fields(
     );
     let mut remove: Option<usize> = None;
     for (idx, tone) in setup.additional_tones.iter_mut().enumerate() {
-        sub_header(ui, &format!("Tone {}", idx + 2));
-        quantity_input_row(
-            ui,
-            "Frequency",
-            &mut tone.frequency,
-            QuantityInputKind::Frequency,
-            policy,
-            locale,
-        );
-        input_row(ui, "Harmonics", &mut tone.harmonics);
-        name_input_row(ui, "Source", &mut tone.source);
-        if action_line(ui, "Remove tone") {
-            remove = Some(idx);
-        }
+        ui.push_id(("hb-tone", idx), |ui| {
+            sub_header(ui, &format!("Tone {}", idx + 2));
+            quantity_input_row(
+                ui,
+                "Frequency",
+                &mut tone.frequency,
+                QuantityInputKind::Frequency,
+                policy,
+                locale,
+            );
+            input_row(ui, "Harmonics", &mut tone.harmonics);
+            design_name_row(
+                ui,
+                "Source",
+                DesignNameKind::Source,
+                false,
+                &mut tone.source,
+                names,
+            );
+            if action_line(ui, "Remove tone") {
+                remove = Some(idx);
+            }
+        });
     }
     if let Some(idx) = remove {
         setup.additional_tones.remove(idx);

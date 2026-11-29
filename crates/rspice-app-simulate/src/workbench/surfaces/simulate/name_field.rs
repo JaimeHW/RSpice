@@ -1,0 +1,770 @@
+//! One name field for nets, parts, sources and probes.
+//!
+//! The well takes a name typed in full. While it has the keyboard, what is
+//! typed filters every name of the field's kind the design holds, matched
+//! anywhere in the name, nets inside an instance in the address the engine
+//! knows them by (`x1.out`); the arrows walk the list, Enter or a click takes
+//! the row, and Escape closes it. The list holds every match, however many
+//! the design has. A name the design does not hold is outlined as an error
+//! and says what is missing, never kept quietly.
+//!
+//! The button beside the well picks the name on the schematic: the drawing
+//! takes its next click, names what is under it, and hands the name back
+//! here. [`pick_on_schematic`] is the one way any page asks for that.
+
+use egui::{
+    Align, Id, Layout, Response, Sense, Stroke, TextEdit, Ui, WidgetInfo, WidgetType, vec2,
+};
+
+use crate::ui::icons::Icon;
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::workbench::state::{WorkbenchSession, Workspace};
+use rspice_app_workbench::workbench::state::schematic_pick::{PickAnswer, PickKind, PickRequest};
+use rspice_ui_kit::widgets::control_height;
+
+/// From the well to the pick button.
+const PICK_GAP: f32 = 6.0;
+/// Room under the list for the window's edge.
+const LIST_MARGIN: f32 = 8.0;
+/// The fewest rows the list shows when it has them, wherever the field stands.
+const LIST_MIN_ROWS: f32 = 4.0;
+
+/// Arm a pick on the schematic for `request` and show the drawing: its next
+/// click names what is under it for `request.owner`'s field, and Escape
+/// gives the pick up. The names come back through [`take_picked_names`].
+pub(crate) fn pick_on_schematic(wb: &mut WorkbenchSession, request: PickRequest) {
+    let prompt = format!(
+        "Click {} on the schematic for {}, or press Escape to cancel.",
+        request.kind.what(),
+        request.label
+    );
+    wb.schematic_pick.arm(request);
+    wb.activate(Workspace::Design);
+    wb.prompt(prompt);
+}
+
+/// The names picked on the schematic for `owner` that it has not taken yet,
+/// in the order they were picked.
+pub(crate) fn take_picked_names(wb: &mut WorkbenchSession, owner: &str) -> Vec<PickAnswer> {
+    wb.schematic_pick.take_answers(owner)
+}
+
+/// A pick a field asked for this frame: the page that drew it arms it.
+/// `field` is the field's key, which its answer comes back under.
+#[derive(Debug, Clone)]
+pub(crate) struct PickAsk {
+    pub field: u64,
+    pub kind: PickKind,
+    pub label: String,
+}
+
+fn ask_slot() -> Id {
+    Id::new("rspice.name-field.pick-ask")
+}
+
+fn armed_slot() -> Id {
+    Id::new("rspice.name-field.pick-armed")
+}
+
+fn answer_slot() -> Id {
+    Id::new("rspice.name-field.pick-answers")
+}
+
+/// Before a form draws: which of its fields has a pick armed, and the names
+/// picked for its fields, each under its field's key.
+pub(crate) fn begin_form(ui: &Ui, armed: Option<u64>, answers: Vec<(u64, String)>) {
+    ui.data_mut(|data| {
+        data.remove::<PickAsk>(ask_slot());
+        match armed {
+            Some(field) => {
+                data.insert_temp(armed_slot(), field);
+            }
+            None => data.remove::<u64>(armed_slot()),
+        }
+        data.insert_temp(answer_slot(), answers);
+    });
+}
+
+/// After a form drew: the pick one of its fields asked for, if one did.
+pub(crate) fn end_form(ui: &Ui) -> Option<PickAsk> {
+    ui.data_mut(|data| {
+        data.remove::<u64>(armed_slot());
+        data.remove::<Vec<(u64, String)>>(answer_slot());
+        let ask = data.get_temp::<PickAsk>(ask_slot());
+        data.remove::<PickAsk>(ask_slot());
+        ask
+    })
+}
+
+/// What one name field offers and states.
+pub(crate) struct NameFieldSpec<'a> {
+    /// Every name of the field's kind the design holds.
+    pub offered: &'a [String],
+    /// The field holds several names separated by commas; the list filters
+    /// and replaces the last of them.
+    pub list: bool,
+    /// What the design does not hold of what the field names.
+    pub stale: Option<&'a str>,
+    /// What a pick on the schematic names, when the field offers one.
+    pub pick: Option<PickKind>,
+    /// What the list says when the design offers nothing to list.
+    pub empty: &'a str,
+}
+
+/// The list's state between frames.
+#[derive(Debug, Clone, Default)]
+struct ListState {
+    open: bool,
+    highlight: Option<usize>,
+    /// The list's scroll, and where the arrows asked it to go.
+    offset: f32,
+    scroll_to: Option<f32>,
+    /// How tall the list's rows showed last frame, which the window may
+    /// hold under the height they asked for.
+    viewport: f32,
+}
+
+/// The name the field holds is one of `names`: the whole value, or the last
+/// of a list.
+fn last_token(value: &str, list: bool) -> &str {
+    if list {
+        value.rsplit(',').next().unwrap_or(value).trim()
+    } else {
+        value.trim()
+    }
+}
+
+/// `value` with `name` taking its last name's place.
+fn with_token(value: &str, name: &str, list: bool) -> String {
+    match value.rfind(',').filter(|_| list) {
+        Some(at) => format!("{}, {name}", value[..at].trim_end()),
+        None => name.to_owned(),
+    }
+}
+
+/// The offered names whose text holds `query` anywhere, ignoring case.
+fn matching<'a>(offered: &'a [String], query: &str) -> Vec<&'a String> {
+    let query = query.to_lowercase();
+    offered
+        .iter()
+        .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+        .collect()
+}
+
+/// The part of `name` the reader reads first: the leaf after the instance
+/// address and inside a probe's parentheses.
+fn leaf_range(name: &str) -> std::ops::Range<usize> {
+    let close = name.rfind(')').unwrap_or(name.len());
+    let inner = &name[..close];
+    let start = inner
+        .rfind(['.', '(', ','])
+        .map_or(0, |at| at + 1)
+        .min(close);
+    start..close
+}
+
+/// Draw the field, `width` wide with its pick button, under the form's
+/// commit rule. `label` is what its row states and what a refusal names.
+pub(crate) fn name_field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    spec: &NameFieldSpec<'_>,
+    width: f32,
+) -> Response {
+    let height = control_height(ui);
+    let pick_room = if spec.pick.is_some() {
+        height + PICK_GAP
+    } else {
+        0.0
+    };
+    let well_width = (width - pick_room).max(1.0);
+    ui.allocate_ui_with_layout(
+        vec2(width, height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = PICK_GAP;
+            let well_id = ui.make_persistent_id(("rspice.name-field", label));
+            let well = well(ui, label, value, spec, well_id, well_width);
+            if let Some(kind) = spec.pick {
+                pick_button(ui, label, kind, well_id.value(), height);
+            }
+            well
+        },
+    )
+    .inner
+}
+
+fn well(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    spec: &NameFieldSpec<'_>,
+    well_id: Id,
+    width: f32,
+) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let state_id = well_id.with("list");
+    let popup_id = well_id.with("popup");
+    let mut state = ui
+        .data(|data| data.get_temp::<ListState>(state_id))
+        .unwrap_or_default();
+
+    // A name picked on the schematic for this field.
+    let picked = ui.data_mut(|data| {
+        let answers = data.get_temp_mut_or_default::<Vec<(u64, String)>>(answer_slot());
+        let at = answers
+            .iter()
+            .position(|(field, _)| *field == well_id.value())?;
+        Some(answers.remove(at).1)
+    });
+    if let Some(name) = picked {
+        *value = with_token(value, &name, spec.list);
+        state.open = false;
+    }
+
+    // The list's keys, taken before the well can read them: the arrows and
+    // Escape belong to the list while it is open.
+    let focused = ui.memory(|memory| memory.has_focus(well_id));
+    let shown = matching(spec.offered, last_token(value, spec.list));
+    if focused {
+        let (down, up, escape, enter) = ui.input_mut(|input| {
+            let open = state.open;
+            (
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                open && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                open && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                open && input.key_pressed(egui::Key::Enter),
+            )
+        });
+        let last = shown.len().checked_sub(1);
+        if down {
+            state.open = true;
+            state.highlight = match (state.highlight, last) {
+                (_, None) => None,
+                (None, Some(_)) => Some(0),
+                (Some(at), Some(last)) => Some((at + 1).min(last)),
+            };
+            state.scroll_to = state.highlight.map(|at| at as f32);
+        }
+        if up {
+            state.highlight = state.highlight.map(|at| at.saturating_sub(1));
+            state.scroll_to = state.highlight.map(|at| at as f32);
+        }
+        if escape {
+            state.open = false;
+        }
+        if enter && let Some(name) = state.highlight.and_then(|at| shown.get(at)) {
+            // Enter also lets the well go, which commits the name.
+            *value = with_token(value, name, spec.list);
+            state.open = false;
+        }
+    }
+
+    let value_font = theme::field_mono();
+    let list_open = state.open;
+    let mut response = crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
+        let response = ui.add_sized(
+            vec2(width, control_height(ui)),
+            TextEdit::singleline(value)
+                .id(well_id)
+                .font(value_font.clone())
+                .vertical_align(Align::Center)
+                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
+        );
+        crate::ui::widgets::name_control(ui, &response, label);
+        if list_open {
+            // Escape closes an open list and keeps the keyboard in the well;
+            // with the list closed it lets the well go.
+            ui.memory_mut(|memory| {
+                memory.set_focus_lock_filter(
+                    well_id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        tab: false,
+                        escape: true,
+                    },
+                );
+            });
+        }
+        response
+    });
+    if let Some(reason) = spec.stale {
+        ui.painter().rect_stroke(
+            response.rect,
+            t.radius,
+            Stroke::new(1.0, c.err),
+            egui::StrokeKind::Inside,
+        );
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(reason.to_owned());
+            node.set_invalid(egui::accesskit::Invalid::True);
+        });
+        response = response.on_hover_text(reason);
+    }
+
+    // A click in the well opens the list on what it holds; typing opens it
+    // on what is typed. The exact match is lit.
+    if (response.changed() || response.clicked()) && response.has_focus() {
+        let token = last_token(value, spec.list);
+        state.open = true;
+        state.highlight = matching(spec.offered, token)
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(token));
+        state.scroll_to = state.highlight.map(|at| at as f32);
+    }
+    // A press in the list takes the keyboard from the well before the
+    // release picks the row, so the list stays while the pointer is on it.
+    let pointer_on_list = ui
+        .ctx()
+        .read_response(popup_id)
+        .zip(ui.ctx().pointer_hover_pos())
+        .is_some_and(|(list, pointer)| list.rect.contains(pointer));
+    if !response.has_focus() && !pointer_on_list {
+        state.open = false;
+    }
+
+    if state.open {
+        let token = last_token(value, spec.list).to_owned();
+        let shown = matching(spec.offered, &token);
+        if let Some(name) = list(ui, &response, popup_id, spec, &shown, &mut state) {
+            *value = with_token(value, &name, spec.list);
+            state.open = false;
+            response.mark_changed();
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(state_id, state));
+    response
+}
+
+/// The open list under the well. Returns the name a click took.
+fn list(
+    ui: &Ui,
+    well: &Response,
+    popup_id: Id,
+    spec: &NameFieldSpec<'_>,
+    shown: &[&String],
+    state: &mut ListState,
+) -> Option<String> {
+    let t = Tokens::get(ui.ctx());
+    let row_h = if t.metrics.is_touch() {
+        t.metrics.touch_target()
+    } else {
+        t.metrics.row_h
+    };
+    let room = (ui.ctx().content_rect().bottom() - well.rect.bottom() - LIST_MARGIN)
+        .max(row_h * LIST_MIN_ROWS);
+    let mut picked = None;
+    egui::Popup::from_response(well)
+        .id(popup_id)
+        .open(true)
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+        .align(egui::RectAlign::BOTTOM_START)
+        .width(well.rect.width())
+        .layout(Layout::top_down_justified(Align::LEFT))
+        .show(|ui| {
+            ui.set_min_width(well.rect.width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if shown.is_empty() {
+                let text = if spec.offered.is_empty() {
+                    spec.empty
+                } else {
+                    "Nothing matches"
+                };
+                empty_row(ui, text, row_h);
+                return;
+            }
+            let height = (shown.len() as f32 * row_h).min(room);
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt(popup_id.with("rows"))
+                .max_height(height)
+                .auto_shrink([false, true]);
+            if let Some(row) = state.scroll_to.take() {
+                // Keep the lit row in view, moving the list as little as it can.
+                let view = if state.viewport > 0.0 {
+                    state.viewport.min(height)
+                } else {
+                    height
+                };
+                let top = row * row_h;
+                let offset = if top < state.offset {
+                    top
+                } else if top + row_h > state.offset + view {
+                    top + row_h - view
+                } else {
+                    state.offset
+                };
+                area = area.vertical_scroll_offset(offset);
+            }
+            let output = area.show_rows(ui, row_h, shown.len(), |ui, range| {
+                for at in range {
+                    if name_row(ui, shown[at], state.highlight == Some(at), row_h) {
+                        picked = Some(shown[at].clone());
+                    }
+                }
+            });
+            state.offset = output.state.offset.y;
+            state.viewport = output.inner_rect.height();
+        });
+    picked
+}
+
+fn empty_row(ui: &mut Ui, text: &str, row_h: f32) {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), text));
+    ui.painter().text(
+        egui::pos2(rect.left() + tokens::FIELD_TEXT_INSET, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        t.color.text_faint,
+    );
+}
+
+/// One name in the list, its address muted and its leaf in full ink. True
+/// when it was clicked.
+fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), lit, name)
+    });
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::ListBoxOption);
+        node.set_selected(lit);
+    });
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if lit {
+            painter.rect_filled(rect, 0.0, c.accent_dim);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 0.0, c.bg_hover);
+        }
+        let font = theme::field_mono();
+        let leaf = leaf_range(name);
+        let mut job = egui::text::LayoutJob::default();
+        let mut part = |text: &str, color| {
+            if !text.is_empty() {
+                job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
+            }
+        };
+        part(&name[..leaf.start], c.text_dim);
+        part(&name[leaf.clone()], c.text);
+        part(&name[leaf.end..], c.text_dim);
+        let galley = painter.layout_job(job);
+        painter.galley(
+            egui::pos2(
+                rect.left() + tokens::FIELD_TEXT_INSET,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            c.text,
+        );
+    }
+    theme::paint_focus_ring(ui, &response, rect);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// The square button that picks the field's name on the schematic, lit
+/// while its pick is armed.
+fn pick_button(ui: &mut Ui, label: &str, kind: PickKind, field: u64, side: f32) {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let armed = ui.data(|data| data.get_temp::<u64>(armed_slot())) == Some(field);
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    let spoken = format!("Pick {label} on the schematic");
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), armed, &spoken));
+    if ui.is_rect_visible(rect) {
+        let hover = ui.ctx().animate_bool_with_time(
+            response.id,
+            response.hovered(),
+            ui.style().animation_time,
+        );
+        let (fill, stroke) = if armed || response.is_pointer_button_down_on() {
+            (c.bg_active, c.border_strong)
+        } else {
+            (
+                theme::mix(c.bg_panel_2, c.bg_hover, hover),
+                theme::mix(c.border, c.border_strong, hover),
+            )
+        };
+        ui.painter().rect(
+            rect,
+            t.radius,
+            fill,
+            Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        Icon::Select.paint(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), vec2(13.0, 13.0)),
+            if armed { c.text } else { c.text_dim },
+        );
+    }
+    theme::paint_focus_ring(ui, &response, rect);
+    if response.on_hover_text("Pick on the schematic").clicked() {
+        let ask = PickAsk {
+            field,
+            kind,
+            label: label.to_owned(),
+        };
+        ui.data_mut(|data| data.insert_temp(ask_slot(), ask));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_filters_by_any_part_of_the_name() {
+        let offered = ["out".to_owned(), "x1.out".to_owned(), "x1.n2".to_owned()];
+        let shown: Vec<_> = matching(&offered, "X1.").into_iter().cloned().collect();
+        assert_eq!(shown, ["x1.out", "x1.n2"]);
+        let shown: Vec<_> = matching(&offered, "ut").into_iter().cloned().collect();
+        assert_eq!(shown, ["out", "x1.out"]);
+    }
+
+    #[test]
+    fn a_list_field_filters_and_replaces_its_last_name() {
+        assert_eq!(last_token("VIN, VL", true), "VL");
+        assert_eq!(with_token("VIN, VL", "VLO", true), "VIN, VLO");
+        assert_eq!(with_token("V1,V2", "V3", false), "V3");
+    }
+
+    #[test]
+    fn the_leaf_is_what_follows_the_address_and_sits_inside_the_probe() {
+        assert_eq!(&"x1.out"[leaf_range("x1.out")], "out");
+        assert_eq!(&"V(x1.out)"[leaf_range("V(x1.out)")], "out");
+        assert_eq!(&"I(R1)"[leaf_range("I(R1)")], "R1");
+        assert_eq!(&"out"[leaf_range("out")], "out");
+    }
+
+    /// One thing the reader does to the field.
+    enum Step<'a> {
+        Focus,
+        Type(&'a str),
+        Key(egui::Key),
+        Press(&'a str),
+    }
+
+    /// What one frame of the field published, and the pick it asked for.
+    struct Frame {
+        nodes: Vec<egui::accesskit::Node>,
+        asked: Option<PickAsk>,
+    }
+
+    /// Draw the "Output" field over `offered`, doing each of `steps` in turn,
+    /// then, when `answer` names one, with that name picked for it on the
+    /// schematic. What the last frame published.
+    fn drawn(
+        offered: &[String],
+        stale: Option<&str>,
+        value: &mut String,
+        steps: &[Step<'_>],
+        answer: Option<&str>,
+    ) -> Frame {
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let spec = NameFieldSpec {
+            offered,
+            list: false,
+            stale,
+            pick: Some(PickKind::Net),
+            empty: "The design has no nets",
+        };
+        let well = std::cell::Cell::new(0_u64);
+        let pass = |value: &mut String, events: Vec<egui::Event>, answers: Vec<(u64, String)>| {
+            let mut asked = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        begin_form(ui, None, answers.clone());
+                        let response = name_field(ui, "Output", value, &spec, 300.0);
+                        well.set(response.id.value());
+                        asked = end_form(ui);
+                    });
+                },
+            );
+            let nodes = output
+                .platform_output
+                .accesskit_update
+                .expect("the field publishes an AccessKit tree")
+                .nodes;
+            (nodes, asked)
+        };
+        let action = |target, action| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            })
+        };
+        let (mut nodes, mut asked) = pass(value, Vec::new(), Vec::new());
+        for step in steps {
+            let find = |label: &str| {
+                nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(label))
+                    .map(|(id, _)| *id)
+                    .unwrap_or_else(|| panic!("nothing announces {label:?}"))
+            };
+            let events = match step {
+                Step::Focus => vec![action(find("Output"), egui::accesskit::Action::Focus)],
+                Step::Type(text) => vec![egui::Event::Text((*text).to_owned())],
+                Step::Key(key) => vec![egui::Event::Key {
+                    key: *key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                Step::Press(label) => vec![action(find(label), egui::accesskit::Action::Click)],
+            };
+            (_, asked) = pass(value, events, Vec::new());
+            if asked.is_some() {
+                break;
+            }
+            (nodes, _) = pass(value, Vec::new(), Vec::new());
+        }
+        if let Some(name) = answer {
+            pass(value, Vec::new(), vec![(well.get(), name.to_owned())]);
+            (nodes, _) = pass(value, Vec::new(), Vec::new());
+        }
+        Frame {
+            nodes: nodes.into_iter().map(|(_, node)| node).collect(),
+            asked,
+        }
+    }
+
+    /// The names the open list shows, and the one lit.
+    fn listed(frame: &Frame) -> (Vec<String>, Option<String>) {
+        let options = frame
+            .nodes
+            .iter()
+            .filter(|node| node.role() == egui::accesskit::Role::ListBoxOption);
+        let names = options
+            .clone()
+            .filter_map(|node| node.label().map(str::to_owned))
+            .collect();
+        let lit = options
+            .filter(|node| node.is_selected() == Some(true))
+            .find_map(|node| node.label().map(str::to_owned));
+        (names, lit)
+    }
+
+    fn nets(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn typing_an_instance_address_lists_the_nets_inside_it() {
+        let offered = nets(&["0", "out", "x1.out", "x1.n2", "x2.out"]);
+        let mut value = String::new();
+        let frame = drawn(
+            &offered,
+            None,
+            &mut value,
+            &[Step::Focus, Step::Type("x1.")],
+            None,
+        );
+        let mut names = listed(&frame).0;
+        names.sort();
+        assert_eq!(names, ["x1.n2", "x1.out"]);
+        assert_eq!(value, "x1.");
+    }
+
+    #[test]
+    fn every_name_is_listed_however_many_the_design_has() {
+        let offered: Vec<String> = (0..100).map(|at| format!("n{at}")).collect();
+        let mut value = String::new();
+        let mut steps = vec![Step::Focus];
+        steps.extend((0..100).map(|_| Step::Key(egui::Key::ArrowDown)));
+        let frame = drawn(&offered, None, &mut value, &steps, None);
+        assert_eq!(listed(&frame).1.as_deref(), Some("n99"));
+        steps.push(Step::Key(egui::Key::Enter));
+        let mut value = String::new();
+        drawn(&offered, None, &mut value, &steps, None);
+        assert_eq!(value, "n99", "the hundredth name is taken like the first");
+    }
+
+    #[test]
+    fn escape_closes_the_list_and_keeps_what_was_typed() {
+        let offered = nets(&["out", "x1.out"]);
+        let mut value = String::new();
+        let open = drawn(
+            &offered,
+            None,
+            &mut value,
+            &[Step::Focus, Step::Type("x1")],
+            None,
+        );
+        assert_eq!(listed(&open).0, ["x1.out"]);
+        let mut value = String::new();
+        let closed = drawn(
+            &offered,
+            None,
+            &mut value,
+            &[Step::Focus, Step::Type("x1"), Step::Key(egui::Key::Escape)],
+            None,
+        );
+        assert!(listed(&closed).0.is_empty(), "Escape closes the list");
+        assert_eq!(value, "x1");
+    }
+
+    #[test]
+    fn the_pick_button_asks_for_its_field_and_the_picked_name_lands_there() {
+        let offered = nets(&["out", "x1.out"]);
+        let mut value = "out".to_owned();
+        let frame = drawn(
+            &offered,
+            None,
+            &mut value,
+            &[Step::Press("Pick Output on the schematic")],
+            None,
+        );
+        let asked = frame.asked.expect("the button asks for a pick");
+        assert_eq!(asked.kind, PickKind::Net);
+        assert_eq!(asked.label, "Output");
+        let mut value = "out".to_owned();
+        drawn(&offered, None, &mut value, &[], Some("x1.out"));
+        assert_eq!(value, "x1.out");
+    }
+
+    #[test]
+    fn a_stale_name_is_marked_and_says_what_is_missing() {
+        let offered = nets(&["out"]);
+        let mut value = "vref".to_owned();
+        let frame = drawn(&offered, Some("No net vref in amp"), &mut value, &[], None);
+        let field = frame
+            .nodes
+            .iter()
+            .find(|node| {
+                node.role() == egui::accesskit::Role::TextInput && node.label() == Some("Output")
+            })
+            .expect("the well is announced");
+        assert!(field.invalid().is_some());
+        assert_eq!(field.description(), Some("No net vref in amp"));
+        assert_eq!(value, "vref", "a stale name is kept as typed");
+    }
+}

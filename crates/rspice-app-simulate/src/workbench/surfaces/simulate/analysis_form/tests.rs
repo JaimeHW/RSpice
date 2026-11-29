@@ -15,7 +15,7 @@ use super::operating_point::{
 use super::pss::{PSS_ENGINE_DEFAULT_METHOD, PSS_FIELD_LABELS, pss_integration_method_choices};
 use super::transfer_function::XF_FIELD_LABELS;
 #[cfg(not(target_arch = "wasm32"))]
-use super::transfer_function::{XF_INFER_LABEL, xf_output_presets};
+use super::transfer_function::XF_INFER_LABEL;
 use super::*;
 
 #[test]
@@ -24,10 +24,8 @@ fn hbnoise_form_exposes_source_reference_when_noise_figure_is_enabled() {
     let mut setup = crate::simulation::plan::HbNoiseDraft::default();
     for enabled in [false, true] {
         setup.noise_figure = enabled;
-        let (_, painted) = render_analysis_form(
-            AnalysisDraft::Hbnoise(setup.clone()),
-            NoiseDomain::default(),
-        );
+        let (_, painted) =
+            render_analysis_form(AnalysisDraft::Hbnoise(setup.clone()), FormNames::default());
         for field in ["Source resistor", "Reference temperature (K)"] {
             assert_eq!(
                 painted.iter().filter(|text| text.as_str() == field).count(),
@@ -40,8 +38,6 @@ fn hbnoise_form_exposes_source_reference_when_noise_figure_is_enabled() {
 #[cfg(not(target_arch = "wasm32"))]
 use crate::simulation::dialog::HbDialogState;
 use crate::simulation::plan::AnalysisKind;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::simulation::plan::NoiseDraft;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_simulation_contract::hb_draft::HbConfig;
 
@@ -78,7 +74,7 @@ fn operating_point_startup_choices_match_the_execution_contract() {
 /// satisfy an assertion about the resolver, and would still paint the wrong
 /// units beside the mode selector.
 #[cfg(not(target_arch = "wasm32"))]
-fn render_analysis_form(draft: AnalysisDraft, noise_domain: NoiseDomain<'_>) -> (f32, Vec<String>) {
+fn render_analysis_form(draft: AnalysisDraft, noise_domain: FormNames<'_>) -> (f32, Vec<String>) {
     render_analysis_form_against(draft, noise_domain, &[])
 }
 
@@ -87,7 +83,7 @@ fn render_analysis_form(draft: AnalysisDraft, noise_domain: NoiseDomain<'_>) -> 
 #[cfg(not(target_arch = "wasm32"))]
 fn render_analysis_form_against(
     mut draft: AnalysisDraft,
-    noise_domain: NoiseDomain<'_>,
+    noise_domain: FormNames<'_>,
     placed_rf_ports: &[crate::simulation::placed_sources::PlacedRfPort],
 ) -> (f32, Vec<String>) {
     render_analysis_form_into(
@@ -113,7 +109,7 @@ const VIEWPORT_HEIGHT: f32 = 600.0;
 #[cfg(not(target_arch = "wasm32"))]
 fn render_analysis_form_into(
     draft: &mut AnalysisDraft,
-    noise_domain: NoiseDomain<'_>,
+    noise_domain: FormNames<'_>,
     placed_rf_ports: &[crate::simulation::placed_sources::PlacedRfPort],
     tf_inference: Option<&Result<TfRunConfig, String>>,
     viewport_height: f32,
@@ -140,13 +136,11 @@ fn render_analysis_form_into(
                         QuantityPresentationPolicy::default(),
                         UiNumberLocale::default(),
                         &["VIN_AM".to_owned(), "VIN_IQ".to_owned()],
-                        &["VLOOP1".to_owned()],
                         placed_rf_ports,
                         noise_domain,
                         tf_inference,
                         OpContextAvailability::default(),
                         &[],
-                        DcSweepNames::default(),
                     );
                     height = ui.cursor().top() - top;
                 });
@@ -199,10 +193,8 @@ fn pss_integration_methods_are_the_engines_own() {
 #[test]
 fn every_hb_solver_control_is_painted_by_the_form() {
     let setup = HbDialogState::from_config(&HbConfig::default());
-    let (_, painted) = render_analysis_form(
-        AnalysisDraft::HarmonicBalance(setup),
-        NoiseDomain::default(),
-    );
+    let (_, painted) =
+        render_analysis_form(AnalysisDraft::HarmonicBalance(setup), FormNames::default());
     for label in HB_FIELD_LABELS {
         assert_eq!(
             painted.iter().filter(|line| *line == label).count(),
@@ -210,71 +202,6 @@ fn every_hb_solver_control_is_painted_by_the_form() {
             "the HB form paints {label} exactly once: {painted:?}"
         );
     }
-}
-
-/// A domain that could not be measured says why, where the reader is.
-///
-/// The form knew the elaboration diagnostic and painted only "design nodes
-/// unavailable", which tells an engineer that something is wrong and nothing
-/// about what: the reason was carried into the form and dropped there. It is
-/// now stated under the two rows it is about, and the form is allowed to be
-/// taller for it — a reason folded into the field's own caption would be
-/// clipped to the cell or painted over the label.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn an_unmeasured_noise_domain_states_why_it_could_not_be_measured() {
-    const REASON: &str = "the design has no top-level cell bound";
-    let (available_height, available_lines) = render_analysis_form(
-        AnalysisDraft::Noise(NoiseDraft::default()),
-        NoiseDomain {
-            nodes: &[],
-            sources: &[],
-            unavailable: None,
-        },
-    );
-    assert!(
-        !available_lines.iter().any(|line| line.contains(REASON)),
-        "a measured domain has no reason to state"
-    );
-
-    let (height, lines) = render_analysis_form(
-        AnalysisDraft::Noise(NoiseDraft::default()),
-        NoiseDomain {
-            nodes: &[],
-            sources: &[],
-            unavailable: Some(REASON),
-        },
-    );
-    assert!(
-        lines.iter().any(|line| line.contains(REASON)),
-        "the form states why the domain is unavailable; it painted {lines:?}"
-    );
-    assert!(
-        height > available_height,
-        "the advisory is laid out, not painted over the rows: {height} vs \
-         {available_height}"
-    );
-}
-
-/// The row says what it is offering. A truncated list must not describe
-/// itself as the design, and an unmeasured one must not read as an empty
-/// design.
-#[test]
-fn a_noise_domain_row_states_which_kind_of_empty_it_has() {
-    assert_eq!(
-        noise_domain_hint("nodes", 0, 0, true),
-        "design nodes unavailable"
-    );
-    assert_eq!(noise_domain_hint("nodes", 0, 0, false), "no design nodes");
-    assert_eq!(
-        noise_domain_hint("sources", 0, 0, false),
-        "no design sources"
-    );
-    assert_eq!(noise_domain_hint("nodes", 7, 7, false), "design nodes");
-    assert_eq!(
-        noise_domain_hint("nodes", 64, 812, false),
-        "64 of 812 nodes"
-    );
 }
 
 /// Where a form pairs a point count with a graded [`SWEEP_KINDS`] mode,
@@ -338,7 +265,7 @@ fn every_graded_sweep_form_names_what_a_point_is() {
                 continue;
             }
             let painted =
-                render_analysis_form(AnalysisDraft::for_kind(kind), NoiseDomain::default()).1;
+                render_analysis_form(AnalysisDraft::for_kind(kind), FormNames::default()).1;
             for label in graded_labels.iter().chain([&SWEEP_POINT_NEUTRAL_LABEL]) {
                 assert!(
                     !painted.iter().any(|line| line == label),
@@ -351,7 +278,7 @@ fn every_graded_sweep_form_names_what_a_point_is() {
         for (mode, expected) in graded_labels.iter().enumerate() {
             let mut draft = AnalysisDraft::for_kind(kind);
             assert!(select_graded_sweep_mode(&mut draft, mode));
-            let painted = render_analysis_form(draft, NoiseDomain::default()).1;
+            let painted = render_analysis_form(draft, FormNames::default()).1;
             assert!(
                 painted.iter().any(|line| line == expected),
                 "{kind:?} in {} mode painted no `{expected}` row: {painted:?}",
@@ -403,7 +330,7 @@ fn every_catalog_kind_draws_a_form() {
     let mut blank = Vec::new();
     for kind in AnalysisKind::ALL {
         let (height, painted) =
-            render_analysis_form(AnalysisDraft::for_kind(kind), NoiseDomain::default());
+            render_analysis_form(AnalysisDraft::for_kind(kind), FormNames::default());
         if painted.is_empty() || height <= 0.0 {
             blank.push(format!("{} ({kind:?})", kind.label()));
         }
@@ -413,25 +340,6 @@ fn every_catalog_kind_draws_a_form() {
         "catalog kinds whose form paints nothing:\n  {}",
         blank.join("\n  ")
     );
-}
-
-/// The page gathers the drawing's loop probes for exactly the forms that offer
-/// them. It gathered them for STB alone, so the periodic form was handed an
-/// empty list, said no probe was placed beside a drawn one, and could only
-/// name its probe by hand.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn every_form_with_a_probe_picker_is_handed_the_placed_probes() {
-    for kind in AnalysisKind::ALL {
-        let draft = AnalysisDraft::for_kind(kind);
-        let offered = super::offers_placed_loop_probes(&draft);
-        let (_, painted) = render_analysis_form(draft, NoiseDomain::default());
-        let picks = painted.iter().any(|line| line == "entered by hand");
-        assert_eq!(
-            offered, picks,
-            "{kind:?}: the page's gathering and the form's picker disagree"
-        );
-    }
 }
 
 /// Both loop-stability forms designate their probe the same way.
@@ -447,24 +355,31 @@ fn every_form_with_a_probe_picker_is_handed_the_placed_probes() {
 #[test]
 fn both_loop_stability_forms_offer_the_probes_the_drawing_holds() {
     use crate::simulation::dialog::StbProbeReference;
+    use crate::workbench::app_state::design_names::DesignNames;
 
+    let design = DesignNames::listed(
+        "amp",
+        vec!["0".to_owned()],
+        Vec::new(),
+        Vec::new(),
+        vec!["VLOOP1".to_owned()],
+    );
+    let names = FormNames {
+        names: &design,
+        variables: &[],
+    };
     for kind in [AnalysisKind::Stb, AnalysisKind::Pstb] {
-        let (_, painted) =
-            render_analysis_form(AnalysisDraft::for_kind(kind), NoiseDomain::default());
+        let (_, painted) = render_analysis_form(AnalysisDraft::for_kind(kind), names);
         assert!(
             painted.iter().any(|line| line == "Probe"),
             "{kind:?} paints no probe row: {painted:?}"
         );
-        // The fixture hands both forms one placed probe, and a fresh draft has
+        // The design holds one placed probe, and a fresh draft has
         // not been shown a drawing, so both must report the entered form and
         // both must offer the placed one to switch to.
         assert!(
             painted.iter().any(|line| line == "entered by hand"),
             "{kind:?} must say where its probe name came from: {painted:?}"
-        );
-        assert!(
-            painted.iter().any(|line| line == "Enter name"),
-            "{kind:?} must offer the hand-entered choice beside the placed ones: {painted:?}"
         );
     }
 
@@ -485,7 +400,7 @@ fn both_loop_stability_forms_offer_the_probes_the_drawing_holds() {
 
     for draft in [stb, pstb] {
         let kind = draft.kind();
-        let (_, painted) = render_analysis_form(draft, NoiseDomain::default());
+        let (_, painted) = render_analysis_form(draft, names);
         assert!(
             painted.iter().any(|line| line == "1 placed"),
             "{kind:?} must state how many probes the drawing holds: {painted:?}"
@@ -535,7 +450,7 @@ fn the_port_source_defaults_to_whichever_declaration_the_design_makes() {
     let bench = placed_ports(&[("P1", "port=1 z0=50"), ("P2", "port=2 z0=75")]);
     let (_, painted) = render_analysis_form_against(
         AnalysisDraft::SParameter(sp_setup()),
-        NoiseDomain::default(),
+        FormNames::default(),
         &bench,
     );
     assert!(
@@ -547,10 +462,8 @@ fn the_port_source_defaults_to_whichever_declaration_the_design_makes() {
         "and the ad-hoc node table goes quiet: {painted:?}"
     );
 
-    let (_, painted) = render_analysis_form(
-        AnalysisDraft::SParameter(sp_setup()),
-        NoiseDomain::default(),
-    );
+    let (_, painted) =
+        render_analysis_form(AnalysisDraft::SParameter(sp_setup()), FormNames::default());
     assert!(
         painted.iter().any(|line| line == "Ad-hoc node ports"),
         "a design that places none keeps the node table: {painted:?}"
@@ -566,7 +479,7 @@ fn placed_mode_states_each_placed_port_without_offering_to_edit_it() {
     let bench = placed_ports(&[("PIN", "port=1 ac_mag=1 z0=50"), ("POUT", "port=2 z0=75")]);
     let (_, painted) = render_analysis_form_against(
         AnalysisDraft::SParameter(sp_setup()),
-        NoiseDomain::default(),
+        FormNames::default(),
         &bench,
     );
 
@@ -609,7 +522,7 @@ fn a_placed_roster_that_cannot_run_says_so_on_the_form() {
 
         let (_, painted) = render_analysis_form_against(
             AnalysisDraft::SParameter(setup.clone()),
-            NoiseDomain::default(),
+            FormNames::default(),
             &placed,
         );
         assert!(
@@ -636,7 +549,7 @@ fn ad_hoc_mode_beside_placed_ports_states_that_the_table_is_not_what_runs() {
     // egui does not paint what it can see is off-screen.
     let (_, painted) = render_analysis_form_into(
         &mut AnalysisDraft::SParameter(setup),
-        NoiseDomain::default(),
+        FormNames::default(),
         &bench,
         None,
         1200.0,
@@ -656,7 +569,7 @@ fn drawing_the_form_does_not_stamp_a_port_source_choice() {
     let mut draft = AnalysisDraft::SParameter(sp_setup());
     render_analysis_form_into(
         &mut draft,
-        NoiseDomain::default(),
+        FormNames::default(),
         &placed_ports(&[("P1", "port=1"), ("P2", "port=2")]),
         None,
         VIEWPORT_HEIGHT,
@@ -682,7 +595,7 @@ fn drawing_the_form_does_not_stamp_a_port_source_choice() {
 #[cfg(not(target_arch = "wasm32"))]
 fn xf_form_frames(
     draft: &mut AnalysisDraft,
-    noise_domain: NoiseDomain<'_>,
+    noise_domain: FormNames<'_>,
     inference: &Result<TfRunConfig, String>,
     press: Option<&str>,
 ) -> (Vec<String>, Vec<egui::accesskit::Node>) {
@@ -711,12 +624,10 @@ fn xf_form_frames(
                             UiNumberLocale::default(),
                             &[],
                             &[],
-                            &[],
                             noise_domain,
                             Some(inference),
                             OpContextAvailability::default(),
                             &[],
-                            DcSweepNames::default(),
                         );
                     });
             },
@@ -783,7 +694,7 @@ fn the_transfer_function_form_fills_both_ports_from_the_deck() {
     });
     let mut draft = AnalysisDraft::for_kind(AnalysisKind::TransferFunction);
 
-    let (offered, _) = xf_form_frames(&mut draft, NoiseDomain::default(), &inference, None);
+    let (offered, _) = xf_form_frames(&mut draft, FormNames::default(), &inference, None);
     assert!(
         offered
             .iter()
@@ -798,7 +709,7 @@ fn the_transfer_function_form_fills_both_ports_from_the_deck() {
 
     let (painted, nodes) = xf_form_frames(
         &mut draft,
-        NoiseDomain::default(),
+        FormNames::default(),
         &inference,
         Some(XF_INFER_LABEL),
     );
@@ -817,71 +728,71 @@ fn the_transfer_function_form_fills_both_ports_from_the_deck() {
     );
 }
 
-/// The two ports are picked from the design, not typed against it.
-///
-/// A transfer function asks for exactly what the noise form asks for — one
-/// independent source in, one measured expression out — and asked for both by
-/// free text while the noise rows offered the elaborated vocabulary for the
-/// same two quantities. A name this design does not carry is not a
-/// suggestion; it is a run that fails at validation.
-///
-/// The output picker offers `V(node)` rather than the bare node, because that
-/// is what `simulation::dialog::xf` admits; anything else — a
-/// differential pair, a branch current — goes through the escape beside it.
+/// The two ports name the design's own source and nodes, and a name the
+/// design does not hold is marked where it is typed, saying what is missing
+/// from where, rather than kept for the run to fail on.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_transfer_function_ports_are_picked_from_the_designs_own_vocabulary() {
-    let design_nodes = vec!["MID".to_owned(), "OUT".to_owned()];
-    let design_sources = vec!["VDD".to_owned(), "VIN".to_owned()];
-    let domain = || NoiseDomain {
-        nodes: &design_nodes,
-        sources: &design_sources,
-        unavailable: None,
+fn a_transfer_function_port_the_design_does_not_hold_is_marked_stale() {
+    use crate::workbench::app_state::design_names::DesignNames;
+
+    let design = DesignNames::listed(
+        "amp",
+        vec!["0".to_owned(), "MID".to_owned(), "OUT".to_owned()],
+        vec!["VDD".to_owned(), "VIN".to_owned()],
+        vec!["VDD".to_owned(), "VIN".to_owned(), "R1".to_owned()],
+        Vec::new(),
+    );
+    let names = FormNames {
+        names: &design,
+        variables: &[],
     };
     let inference = Ok(TfRunConfig {
         input_source: "VIN".to_owned(),
         output_expression: "V(OUT)".to_owned(),
         ..TfRunConfig::default()
     });
-    let mut draft = AnalysisDraft::for_kind(AnalysisKind::TransferFunction);
-
-    let picker = |nodes: &[egui::accesskit::Node], label: &str| {
+    let field = |nodes: &[egui::accesskit::Node], label: &str| {
         nodes
             .iter()
             .find(|node| {
-                node.role() == egui::accesskit::Role::ComboBox && node.label() == Some(label)
+                node.role() == egui::accesskit::Role::TextInput && node.label() == Some(label)
             })
-            .unwrap_or_else(|| panic!("{label} publishes no picker"))
-            .value()
-            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("{label} publishes no field"))
+            .clone()
     };
 
-    let (_, empty) = xf_form_frames(&mut draft, domain(), &inference, None);
-    assert_eq!(
-        picker(&empty, XF_FIELD_LABELS[0]),
-        Some(NOISE_INPUT_CUSTOM_CHOICE.to_owned()),
-        "an unfilled port rests on the escape, with its editor live"
-    );
-    assert_eq!(
-        picker(&empty, XF_FIELD_LABELS[1]),
-        Some(NOISE_OUTPUT_CUSTOM_CHOICE.to_owned())
-    );
-
-    // The deck-inference action still writes into the same two fields, and
-    // what it writes is in both offered lists — which is what proves the
-    // presets are the design's own names rather than a second vocabulary.
-    let (_, filled) = xf_form_frames(&mut draft, domain(), &inference, Some(XF_INFER_LABEL));
+    let mut draft = AnalysisDraft::for_kind(AnalysisKind::TransferFunction);
+    let (_, filled) = xf_form_frames(&mut draft, names, &inference, Some(XF_INFER_LABEL));
     assert_eq!(xf_ports(&draft), ("VIN".to_owned(), "V(OUT)".to_owned()));
-    assert_eq!(picker(&filled, XF_FIELD_LABELS[0]), Some("VIN".to_owned()));
+    for label in [XF_FIELD_LABELS[0], XF_FIELD_LABELS[1]] {
+        assert!(
+            field(&filled, label).invalid().is_none(),
+            "{label}: a name the design holds is not marked"
+        );
+    }
+
+    if let AnalysisDraft::TransferFunction(setup) = &mut draft {
+        setup.input_source = "V9".to_owned();
+        setup.output_expression = "V(OUT,vref)".to_owned();
+    }
+    let (painted, stale) = xf_form_frames(&mut draft, names, &inference, None);
+    for (label, reason) in [
+        (XF_FIELD_LABELS[0], "No source V9 in amp"),
+        (XF_FIELD_LABELS[1], "No net vref in amp"),
+    ] {
+        let node = field(&stale, label);
+        assert!(node.invalid().is_some(), "{label} is marked stale");
+        assert_eq!(node.description(), Some(reason));
+        assert!(
+            painted.iter().any(|line| line == reason),
+            "{label}: the reason is said under the field: {painted:?}"
+        );
+    }
     assert_eq!(
-        picker(&filled, XF_FIELD_LABELS[1]),
-        Some("V(OUT)".to_owned()),
-        "the output picker offers the voltage at a node, which is what the \
-         analysis reads"
-    );
-    assert_eq!(
-        xf_output_presets(&design_nodes),
-        ["V(MID)".to_owned(), "V(OUT)".to_owned()]
+        xf_ports(&draft),
+        ("V9".to_owned(), "V(OUT,vref)".to_owned()),
+        "a stale name is shown, not quietly replaced"
     );
 }
 
@@ -895,7 +806,7 @@ fn the_transfer_function_form_refuses_a_deck_that_names_no_single_input() {
     let inference = Err(REFUSAL.to_owned());
     let mut draft = AnalysisDraft::for_kind(AnalysisKind::TransferFunction);
 
-    let (painted, nodes) = xf_form_frames(&mut draft, NoiseDomain::default(), &inference, None);
+    let (painted, nodes) = xf_form_frames(&mut draft, FormNames::default(), &inference, None);
 
     assert!(painted.iter().any(|line| line == REFUSAL), "{painted:?}");
     let action = nodes
@@ -1010,7 +921,7 @@ fn envelope_initializer_form_paints_each_active_solver_control() {
         if let AnalysisDraft::Envelope(setup) = &mut draft {
             setup.initial_periodic_solve_idx = method;
         }
-        let (_, painted) = render_analysis_form(draft, NoiseDomain::default());
+        let (_, painted) = render_analysis_form(draft, FormNames::default());
         for label in [
             "Iteration limit",
             "Relative tolerance",

@@ -8,12 +8,13 @@
 //! has been misread.
 
 use egui::{Response, Ui};
+use rspice_simulation_contract::design_names::DesignNameKind;
 
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::EnvelopeDialogState;
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row, mono_input,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row, mono_input,
     mono_input_with_suffix, name_input_row, named_periodic_source_row,
     normalize_quantity_on_focus_loss, select_mono_with_response,
 };
@@ -103,14 +104,10 @@ pub(super) fn envelope_modulation_source_row(
     ui: &mut Ui,
     value: &mut String,
     circuit_sources: &[String],
+    names: FormNames<'_>,
 ) {
-    named_periodic_source_row(
-        ui,
-        ENVELOPE_FIELD_LABELS[4],
-        "envelope-modulation",
-        value,
-        circuit_sources,
-    );
+    let stale = names.stale(DesignNameKind::Source, true, value);
+    named_periodic_source_row(ui, ENVELOPE_FIELD_LABELS[4], value, circuit_sources, stale);
 }
 
 /// Render the envelope-following fields.
@@ -118,6 +115,7 @@ pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut EnvelopeDialogState,
     envelope_modulation_sources: &[String],
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -144,6 +142,7 @@ pub(super) fn fields(
         ui,
         &mut setup.modulation_sources,
         envelope_modulation_sources,
+        names,
     );
     if !setup.multirate_enabled {
         envelope_choice_row(

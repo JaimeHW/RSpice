@@ -2,18 +2,20 @@
 //! itself offers for them, and which derived quantities the run reports.
 //!
 //! The ports are the same two quantities the noise form asks for — one
-//! independent source in, one measured expression out — so they are offered
-//! from the same elaborated vocabulary rather than typed blind.
+//! independent source in, one measured expression out — so they are named the
+//! same way: typed, picked from every one the design holds, or picked on the
+//! schematic.
 
 use egui::Ui;
 
 use crate::simulation::dialog::XfDialogState;
 use rspice_simulation::runner::TfRunConfig;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use super::{
-    NOISE_DOMAIN_PRESET_LIMIT, NOISE_INPUT_CUSTOM_CHOICE, NOISE_OUTPUT_CUSTOM_CHOICE, NoiseDomain,
-    action_line, action_line_enabled, choice_row, enabled_choice_row, field_advisory, field_note,
-    noise_domain_advisory, noise_domain_hint, noise_domain_row, property_row,
+    FormNames, action_line, action_line_enabled, choice_row, design_name_row, enabled_choice_row,
+    field_advisory, field_note, property_row,
 };
 
 pub(super) const XF_FIELD_LABELS: [&str; 8] = [
@@ -36,22 +38,6 @@ pub(super) const XF_NORMALIZATION_CHOICES: &[&str] =
     &["Disabled", "Relative to nominal", "Per source unit"];
 
 pub(super) const XF_ACCURACY_CHOICES: &[&str] = &["Fast", "Balanced", "Accurate", "Robust"];
-
-/// The output presets the transfer-function form offers: every elaborated
-/// node, spelled as the voltage measured there.
-///
-/// The field takes an expression, not a node — `validate_output_expression`
-/// admits `V(node)`, `V(node,ref)` and `I(element)` and nothing else — so a
-/// picker that offered bare node names would be one whose every choice fails
-/// validation. A differential pair or a branch current is typed through the
-/// exact-expression escape beside the selector.
-pub(super) fn xf_output_presets(nodes: &[String]) -> Vec<String> {
-    nodes
-        .iter()
-        .take(NOISE_DOMAIN_PRESET_LIMIT)
-        .map(|node| format!("V({node})"))
-        .collect()
-}
 
 /// The design's own answer to the transfer-function form's two ports.
 ///
@@ -111,51 +97,28 @@ pub(super) fn xf_inference_action(
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut XfDialogState,
-    noise_domain: NoiseDomain<'_>,
+    names: FormNames<'_>,
     tf_inference: Option<&Result<TfRunConfig, String>>,
 ) {
-    // The two ports are the same two quantities the noise form asks
-    // for — one independent source in, one measured expression out —
-    // so they are offered from the same elaborated vocabulary the
-    // noise rows read rather than typed blind against a design the
-    // form already knows. A name this design does not carry is not a
-    // suggestion; it is a run that fails at validation.
-    let offered_sources = noise_domain
-        .sources
-        .get(..NOISE_DOMAIN_PRESET_LIMIT)
-        .unwrap_or(noise_domain.sources);
-    noise_domain_row(
+    // The output is an expression, not a node: `V(node)`, `V(node,ref)` or
+    // `I(element)`, so the field offers each net as the voltage measured
+    // there and each part as the current through it.
+    design_name_row(
         ui,
         XF_FIELD_LABELS[0],
-        "xf-input",
-        &noise_domain_hint(
-            "sources",
-            offered_sources.len(),
-            noise_domain.sources.len(),
-            noise_domain.unavailable.is_some(),
-        ),
-        offered_sources,
-        NOISE_INPUT_CUSTOM_CHOICE,
+        DesignNameKind::Source,
+        false,
         &mut setup.input_source,
+        names,
     );
-    let offered_outputs = xf_output_presets(noise_domain.nodes);
-    noise_domain_row(
+    design_name_row(
         ui,
         XF_FIELD_LABELS[1],
-        "xf-output",
-        &noise_domain_hint(
-            "nodes",
-            offered_outputs.len(),
-            noise_domain.nodes.len(),
-            noise_domain.unavailable.is_some(),
-        ),
-        &offered_outputs,
-        NOISE_OUTPUT_CUSTOM_CHOICE,
+        DesignNameKind::Signal,
+        false,
         &mut setup.output_expression,
+        names,
     );
-    if let Some(reason) = noise_domain.unavailable {
-        noise_domain_advisory(ui, reason);
-    }
     xf_inference_action(ui, setup, tf_inference);
     property_row(ui, XF_FIELD_LABELS[2], XF_SOLVE_POINT);
     enabled_choice_row(ui, XF_FIELD_LABELS[3], &mut setup.transfer_gain);

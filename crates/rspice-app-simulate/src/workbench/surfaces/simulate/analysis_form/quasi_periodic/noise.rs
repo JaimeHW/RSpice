@@ -5,9 +5,11 @@ use crate::simulation::plan::{
 };
 use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Method;
 use rspice_core::engine::{QpnoiseFrequencyAxis as Axis, QpnoiseIntegrationMethod as Integration};
+use rspice_simulation_contract::design_names::DesignNameKind;
 pub(super) fn fields(
     ui: &mut Ui,
     s: &mut QuasiPeriodicNoiseDraft,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -42,6 +44,7 @@ pub(super) fn fields(
         &mut s.output_ref,
         &mut s.output_branch,
         &mut s.output_lattice,
+        names,
     );
     let mut remove = None;
     for (index, output) in s.additional_outputs.iter_mut().enumerate() {
@@ -55,6 +58,7 @@ pub(super) fn fields(
                 &mut output.reference,
                 &mut output.branch,
                 &mut output.lattice,
+                names,
             );
             if action_line(ui, "Remove output") {
                 remove = Some(index);
@@ -73,7 +77,14 @@ pub(super) fn fields(
     ui.small("Each tuple has one signed integer per QPSS tone. Voltage and retained branch-current outputs retain their mutual complex noise correlations.");
     switch_row(ui, "Input-referred noise", &mut s.input_referral);
     if s.input_referral {
-        name_input_row(ui, "Input source", &mut s.input_source);
+        design_name_row(
+            ui,
+            "Input source",
+            DesignNameKind::Source,
+            false,
+            &mut s.input_source,
+            names,
+        );
         input_row(ui, "Input signal tuple", &mut s.input_lattice);
         ui.small("Referral uses a unit input voltage or current. A zero transfer retains an unavailable value while output noise remains valid.");
     }
@@ -210,6 +221,7 @@ fn observation_fields(
     reference: &mut String,
     branch: &mut String,
     lattice: &mut String,
+    names: FormNames<'_>,
 ) {
     let mut quantity = usize::from(*current);
     choice_row(
@@ -220,10 +232,24 @@ fn observation_fields(
     );
     *current = quantity == 1;
     if *current {
-        name_input_row(ui, "Current branch", branch);
+        design_name_row(
+            ui,
+            "Current branch",
+            DesignNameKind::Instance,
+            false,
+            branch,
+            names,
+        );
     } else {
-        name_input_row(ui, "Output", node);
-        name_input_row(ui, "Reference node", reference);
+        design_name_row(ui, "Output", DesignNameKind::Net, false, node, names);
+        design_name_row(
+            ui,
+            "Reference node",
+            DesignNameKind::Net,
+            false,
+            reference,
+            names,
+        );
     }
     input_row(ui, "Output tuple", lattice);
 }

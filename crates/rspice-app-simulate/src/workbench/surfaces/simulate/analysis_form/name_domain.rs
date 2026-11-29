@@ -1,147 +1,17 @@
-//! The rows that pick a name from the design: noise output and input presets from
-//! the elaborated nodes and sources, and the periodic source a form modulates.
+//! The rows that name something in the design: a net, a probe expression, a
+//! source, a part or a loop probe, each typed or picked from every name of
+//! its kind the design holds, or picked on the schematic.
 
 use super::*;
+use crate::workbench::app_state::design_names::DesignNames;
+use crate::workbench::surfaces::simulate::name_field::{NameFieldSpec, name_field};
+use rspice_app_workbench::workbench::state::schematic_pick::PickKind;
+use rspice_simulation_contract::design_names::DesignNameKind;
 
-pub(super) const NOISE_OUTPUT_CUSTOM_CHOICE: &str = "Custom expression\u{2026}";
-pub(super) const NOISE_INPUT_CUSTOM_CHOICE: &str = "Custom source name\u{2026}";
-/// How many elaborated names one noise row offers as presets.
-///
-/// The select paints one row per option with no scroll of its own, so a design
-/// with thousands of nodes would open a popup taller than the screen. The
-/// presets are a shortcut, not the domain: the exact-entry field accepts
-/// anything the design contains, and the row states how much of the design it
-/// is showing whenever it shows less than all of it.
-pub(super) const NOISE_DOMAIN_PRESET_LIMIT: usize = 64;
+static NO_NAMES: DesignNames = DesignNames::empty();
 
-const ENVELOPE_DECLARED_SOURCES_CHOICE: &str = "Declared list...";
+/// The two controls of a row that holds a selector and a well side by side.
 const NOISE_SWEEP_CONTROL_COUNT: usize = 2;
-
-/// The elaborated vocabulary the noise form offers as presets.
-///
-/// Noise refers a result to an excitation by name: the engine resolves the
-/// output against the elaborated node map and the input against the
-/// elaborated independent sources, so those two collections are the only
-/// honest preset lists this form has. A name the design does not carry is not
-/// a suggestion, it is a run that fails at validation.
-///
-/// A design with no nodes and a design that could not be elaborated are
-/// different facts, and [`noise_domain_hint`] states which one the row has.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct NoiseDomain<'a> {
-    /// Elaborated node names, in the order the row should offer them.
-    pub nodes: &'a [String],
-    /// Elaborated independent voltage and current sources.
-    pub sources: &'a [String],
-    /// Why the design could not be elaborated, when it could not be; neither
-    /// list was measured in that case, and it is not the same as both being
-    /// empty. The reason travels with the fact, because a form that says a
-    /// vocabulary is unavailable and not why leaves the reader with nothing to
-    /// go and fix.
-    pub unavailable: Option<&'a str>,
-}
-
-/// What a noise domain row is offering, stated in the row itself.
-///
-/// `offered` is what the select paints, `total` what the elaborated design
-/// carries. Saying "design nodes" while showing 64 of 812 of them would be the
-/// same fabrication in a smaller font, so a truncated list says so.
-pub(super) fn noise_domain_hint(
-    kind: &str,
-    offered: usize,
-    total: usize,
-    unavailable: bool,
-) -> String {
-    if unavailable {
-        // The reason is not here: this caption is painted right-aligned on the
-        // field's label row and clipped to the cell, so an elaboration
-        // diagnostic put in it would be cut off or land on the label. It goes
-        // under the two rows it explains, in `field_advisory`.
-        format!("design {kind} unavailable")
-    } else if total == 0 {
-        format!("no design {kind}")
-    } else if offered < total {
-        format!("{offered} of {total} {kind}")
-    } else {
-        format!("design {kind}")
-    }
-}
-
-fn noise_domain_control(
-    ui: &mut Ui,
-    label: &str,
-    id_namespace: &str,
-    names: &[String],
-    custom_choice: &str,
-    value: &mut String,
-) {
-    let preset = names
-        .iter()
-        .position(|name| name.eq_ignore_ascii_case(value.trim()));
-    let custom_index = names.len();
-    let selected = preset.unwrap_or(custom_index);
-    let mut custom_selected = selected == custom_index;
-    let mut options = names.to_vec();
-    options.push(custom_choice.to_owned());
-    let current = options.get(selected).map_or(custom_choice, String::as_str);
-    let width = ui.available_width();
-    let (selector_width, editor_width) = noise_sweep_control_widths(width);
-    ui.allocate_ui_with_layout(
-        vec2(width, rspice_ui_kit::widgets::control_height(ui)),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = ENVELOPE_INLINE_CONTROL_GAP;
-            let salt = format!("analysis-noise-{id_namespace}-{}", ui.id().value());
-            if let Some(index) =
-                select_mono_with_response(ui, &salt, label, current, &options, selector_width)
-                    .picked
-            {
-                if let Some(name) = names.get(index) {
-                    *value = name.clone();
-                    custom_selected = false;
-                } else if selected != custom_index {
-                    value.clear();
-                    custom_selected = true;
-                }
-            }
-            ui.add_enabled_ui(custom_selected, |ui| {
-                mono_input(ui, label, value, editor_width);
-            });
-        },
-    );
-}
-
-/// What a form says when the elaborated vocabulary could not be measured.
-///
-/// The reason travels with the fact: a form that says a vocabulary is
-/// unavailable and not why leaves the reader with nothing to go and fix.
-/// Noise and the transfer function ask for the same two quantities from the
-/// same catalog, so they state its absence in the same words rather than in
-/// two sentences that would drift apart.
-pub(super) fn noise_domain_advisory(ui: &mut Ui, reason: &str) {
-    field_advisory(
-        ui,
-        &format!(
-            "The elaborated node and source lists are unavailable: {reason}. Both \r
-             fields still take a name typed in full, and the run checks it against \r
-             the design before it starts."
-        ),
-    );
-}
-
-pub(super) fn noise_domain_row(
-    ui: &mut Ui,
-    label: &str,
-    id_namespace: &str,
-    hint: &str,
-    names: &[String],
-    custom_choice: &str,
-    value: &mut String,
-) {
-    stated_field(ui, label, hint, |ui| {
-        noise_domain_control(ui, label, id_namespace, names, custom_choice, value);
-    });
-}
 
 pub(super) fn noise_sweep_control_widths(available_width: f32) -> (f32, f32) {
     let content_width =
@@ -150,60 +20,231 @@ pub(super) fn noise_sweep_control_widths(available_width: f32) -> (f32, f32) {
     (selector_width, content_width - selector_width)
 }
 
-fn envelope_modulation_control_widths(available_width: f32) -> (f32, f32) {
-    let content_width = (available_width - ENVELOPE_INLINE_CONTROL_GAP).max(2.0);
-    let selector_width = content_width * 0.58;
-    (selector_width, content_width - selector_width)
+/// What the design offers the form's name rows: its names by kind, and the
+/// test's design variables, which a DC sweep may step.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FormNames<'a> {
+    pub names: &'a DesignNames,
+    pub variables: &'a [String],
 }
 
-/// Returns the selector's own response, so a caller with a constraint to state
-/// about this field can hang it on the control rather than under the form.
+impl Default for FormNames<'_> {
+    fn default() -> Self {
+        Self {
+            names: &NO_NAMES,
+            variables: &[],
+        }
+    }
+}
+
+impl FormNames<'_> {
+    /// The stale reason of `value` in a field of `kind`.
+    pub(super) fn stale(&self, kind: DesignNameKind, list: bool, value: &str) -> Option<String> {
+        self.names.stale(kind, list, value, self.variables)
+    }
+}
+
+/// What a pick on the schematic names for a field of `kind`.
+pub(crate) const fn pick_kind(kind: DesignNameKind) -> PickKind {
+    match kind {
+        DesignNameKind::Net => PickKind::Net,
+        DesignNameKind::Signal => PickKind::Signal,
+        DesignNameKind::Source | DesignNameKind::Swept => PickKind::Source,
+        DesignNameKind::Instance => PickKind::Instance,
+        DesignNameKind::Probe => PickKind::Probe,
+    }
+}
+
+/// What the list says when the design holds nothing of `kind`.
+fn nothing_of(kind: DesignNameKind, names: &DesignNames) -> String {
+    if let Some(reason) = names.unavailable_reason() {
+        return format!("The design's names are unavailable: {reason}");
+    }
+    let what = match kind {
+        DesignNameKind::Net | DesignNameKind::Signal => "nets",
+        DesignNameKind::Source | DesignNameKind::Swept => "sources",
+        DesignNameKind::Instance => "parts",
+        DesignNameKind::Probe => "loop probes",
+    };
+    format!("The design has no {what}")
+}
+
+/// A field naming something of `kind` in the design, typed or picked, and
+/// under it what the design does not hold of what it names.
+pub(super) fn design_name_row(
+    ui: &mut Ui,
+    label: &str,
+    kind: DesignNameKind,
+    list: bool,
+    value: &mut String,
+    names: FormNames<'_>,
+) -> Response {
+    hinted_design_name_row(ui, label, None, kind, list, value, names)
+}
+
+/// [`design_name_row`] with the spellings the field takes on its label row.
+pub(super) fn hinted_design_name_row(
+    ui: &mut Ui,
+    label: &str,
+    hint: Option<&str>,
+    kind: DesignNameKind,
+    list: bool,
+    value: &mut String,
+    names: FormNames<'_>,
+) -> Response {
+    offered_name_row(
+        ui,
+        label,
+        hint,
+        value,
+        NameRow {
+            offered: names.names.offered(kind),
+            list,
+            stale: names.stale(kind, list, value),
+            pick: Some(pick_kind(kind)),
+            empty: nothing_of(kind, names.names),
+        },
+        true,
+    )
+}
+
+/// [`design_name_row`], offered or withheld by the mode that reads it.
+pub(super) fn design_name_row_enabled(
+    ui: &mut Ui,
+    label: &str,
+    kind: DesignNameKind,
+    value: &mut String,
+    names: FormNames<'_>,
+    enabled: bool,
+) -> Response {
+    offered_name_row(
+        ui,
+        label,
+        None,
+        value,
+        NameRow {
+            offered: names.names.offered(kind),
+            list: false,
+            stale: enabled.then(|| names.stale(kind, false, value)).flatten(),
+            pick: Some(pick_kind(kind)),
+            empty: nothing_of(kind, names.names),
+        },
+        enabled,
+    )
+}
+
+/// One name row as its caller resolved it.
+pub(super) struct NameRow<'a> {
+    pub offered: &'a [String],
+    pub list: bool,
+    pub stale: Option<String>,
+    pub pick: Option<PickKind>,
+    pub empty: String,
+}
+
+/// The field, a name's well wide, and the line under it that says what the
+/// design does not hold.
+pub(super) fn offered_name_row(
+    ui: &mut Ui,
+    label: &str,
+    hint: Option<&str>,
+    value: &mut String,
+    row: NameRow<'_>,
+    enabled: bool,
+) -> Response {
+    let response = field_cell(ui, label, hint, |ui| {
+        name_row_control(ui, label, value, &row, enabled)
+    });
+    if let Some(reason) = &row.stale {
+        stale_line(ui, reason);
+    }
+    response
+}
+
+/// The field of a name row, as wide as its cell.
+pub(super) fn name_row_control(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    row: &NameRow<'_>,
+    enabled: bool,
+) -> Response {
+    let width = ui.available_width();
+    ui.add_enabled_ui(enabled, |ui| {
+        name_field(
+            ui,
+            label,
+            value,
+            &NameFieldSpec {
+                offered: row.offered,
+                list: row.list,
+                stale: row.stale.as_deref(),
+                pick: row.pick,
+                empty: &row.empty,
+            },
+            width,
+        )
+    })
+    .inner
+}
+
+/// What the design does not hold, under the field that names it: the error
+/// mark, then the sentence, in the field's column.
+pub(super) fn stale_line(ui: &mut Ui, reason: &str) {
+    property_row_control(ui, "", |ui| {
+        let t = Tokens::get(ui.ctx());
+        let side = rspice_ui_kit::widgets::PROBLEM_MARK_SIDE;
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(ui.available_width(), ui.available_height()),
+            egui::Sense::hover(),
+        );
+        let announced = rspice_ui_kit::widgets::Problem::Failure.announce(reason);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &announced)
+        });
+        rspice_ui_kit::widgets::paint_problem_mark(
+            ui.painter(),
+            Rect::from_center_size(
+                egui::pos2(rect.left() + side * 0.5, rect.center().y),
+                vec2(side, side),
+            ),
+            rspice_ui_kit::widgets::Problem::Failure,
+        );
+        let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+        let left = rect.left() + rspice_ui_kit::widgets::PROBLEM_MARK_ADVANCE;
+        let shown =
+            rspice_ui_kit::panels::elide_text(ui, reason, &font, (rect.right() - left).max(0.0));
+        ui.painter().text(
+            egui::pos2(left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            shown,
+            font,
+            t.color.text_dim,
+        );
+    });
+}
+
+/// The row that names the periodic sources a form modulates or tones on: a
+/// list of names from the design's periodic sources.
 pub(super) fn named_periodic_source_row(
     ui: &mut Ui,
     label: &str,
-    id_namespace: &str,
     value: &mut String,
     circuit_sources: &[String],
+    stale: Option<String>,
 ) -> Response {
-    let catalog_selection = circuit_sources
-        .iter()
-        .position(|source| source.eq_ignore_ascii_case(value.trim()));
-    let declared_index = circuit_sources.len();
-    let mut selected = catalog_selection.unwrap_or(declared_index);
-    let add_control = |ui: &mut Ui| {
-        let mut options = circuit_sources.to_vec();
-        options.push(ENVELOPE_DECLARED_SOURCES_CHOICE.to_owned());
-        let current = options
-            .get(selected)
-            .map_or(ENVELOPE_DECLARED_SOURCES_CHOICE, String::as_str);
-        let width = ui.available_width();
-        let (selector_width, editor_width) = envelope_modulation_control_widths(width);
-        ui.allocate_ui_with_layout(
-            vec2(width, rspice_ui_kit::widgets::control_height(ui)),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = ENVELOPE_INLINE_CONTROL_GAP;
-                let salt = format!("analysis-{id_namespace}-source-{}", ui.id().value());
-                let picker =
-                    select_mono_with_response(ui, &salt, label, current, &options, selector_width);
-                if let Some(index) = picker.picked {
-                    selected = index;
-                    if let Some(source) = circuit_sources.get(index) {
-                        *value = source.clone();
-                    } else if catalog_selection.is_some() {
-                        value.clear();
-                    }
-                }
-                if selected == declared_index {
-                    mono_input(ui, label, value, editor_width);
-                } else {
-                    ui.allocate_exact_size(vec2(editor_width, 1.0), egui::Sense::hover());
-                }
-                picker.response
-            },
-        )
-        .inner
-    };
-
-    field_cell(ui, label, None, add_control)
+    offered_name_row(
+        ui,
+        label,
+        None,
+        value,
+        NameRow {
+            offered: circuit_sources,
+            list: true,
+            stale,
+            pick: Some(PickKind::Source),
+            empty: "The design has no periodic sources".to_owned(),
+        },
+        true,
+    )
 }

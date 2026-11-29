@@ -9,6 +9,7 @@ pub mod checkpoint_exchange;
 mod contract_card;
 pub(crate) mod drafts;
 pub mod lifecycle;
+pub(crate) mod name_field;
 mod output_evidence;
 mod page_connect_rules;
 mod page_excitations;

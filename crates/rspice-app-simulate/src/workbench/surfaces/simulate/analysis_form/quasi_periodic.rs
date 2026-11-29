@@ -6,18 +6,20 @@ mod noise;
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::simulation::plan::{
     QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft, QuasiPeriodicTransferDraft,
 };
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row, frequency_sweep_fields,
-    full_width_field, input_row, input_row_enabled, name_input_row, name_input_row_enabled,
-    sub_header, switch_row,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row,
+    design_name_row, design_name_row_enabled, frequency_sweep_fields, full_width_field, input_row,
+    input_row_enabled, name_input_row, sub_header, switch_row,
 };
 
 /// Render the QPSS fields.
-pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft) {
+pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNames<'_>) {
     ui.small("QPSS resolves independent tones and their mixing products. Autonomous mode solves one free-running frequency while keeping the other tones fixed.");
     name_input_row(ui, "Tone frequencies", &mut setup.tones);
     name_input_row(ui, "Harmonic orders", &mut setup.harmonics);
@@ -100,10 +102,12 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft) {
     // mode: a row that disappears takes its reason with it, and moves every
     // row below it.
     let autonomous = setup.autonomous;
-    name_input_row_enabled(
+    design_name_row_enabled(
         ui,
         "Oscillator node",
+        DesignNameKind::Net,
         &mut setup.oscillator_node,
+        names,
         autonomous,
     );
     input_row_enabled(
@@ -151,6 +155,7 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft) {
 pub(super) fn ac_fields(
     ui: &mut Ui,
     setup: &mut QuasiPeriodicAcDraft,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -163,9 +168,30 @@ pub(super) fn ac_fields(
         frequency_sweep_fields(ui, &mut setup.sweep, policy, locale);
     });
     ui.small("Offsets are in Hz. Enter an increasing list, or leave it blank to generate a sweep. A tuple k selects the physical frequency offset + k·tones.");
-    name_input_row(ui, "Input source", &mut setup.input_source);
-    name_input_row(ui, "Output", &mut setup.output_node);
-    name_input_row(ui, "Output ref", &mut setup.output_ref);
+    design_name_row(
+        ui,
+        "Input source",
+        DesignNameKind::Source,
+        false,
+        &mut setup.input_source,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Output",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_node,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Output ref",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_ref,
+        names,
+    );
     name_input_row(ui, "Input lattice", &mut setup.input_lattice);
     name_input_row(ui, "Output lattice", &mut setup.output_lattice);
     ui.small("Enter one signed integer per QPSS tone. Both tuples must be retained by the selected QPSS analysis.");
@@ -222,16 +248,18 @@ pub(super) fn ac_fields(
 pub(super) fn noise_fields(
     ui: &mut Ui,
     setup: &mut QuasiPeriodicNoiseDraft,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    noise::fields(ui, setup, policy, locale);
+    noise::fields(ui, setup, names, policy, locale);
 }
 
 /// Render all QPXF sweep, source, observation, lattice and numerical controls.
 pub(super) fn transfer_fields(
     ui: &mut Ui,
     setup: &mut QuasiPeriodicTransferDraft,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -279,7 +307,14 @@ pub(super) fn transfer_fields(
     };
     match setup.source_selection {
         Sources::Single => {
-            name_input_row(ui, "Input source", &mut setup.input_source);
+            design_name_row(
+                ui,
+                "Input source",
+                DesignNameKind::Source,
+                false,
+                &mut setup.input_source,
+                names,
+            );
         }
         Sources::Named => {
             transfer_list(ui, "Source names, one per line", &mut setup.input_sources);
@@ -296,11 +331,32 @@ pub(super) fn transfer_fields(
     );
     setup.current_output = output == 1;
     if setup.current_output {
-        name_input_row(ui, "Current branch", &mut setup.output_branch);
+        design_name_row(
+            ui,
+            "Current branch",
+            DesignNameKind::Instance,
+            false,
+            &mut setup.output_branch,
+            names,
+        );
         ui.small("Select a voltage source/current probe, inductor, or another retained branch current. Insert a current probe before running QPSS to measure a branch without its own current unknown.");
     } else {
-        name_input_row(ui, "Output", &mut setup.output_node);
-        name_input_row(ui, "Reference node", &mut setup.output_ref);
+        design_name_row(
+            ui,
+            "Output",
+            DesignNameKind::Net,
+            false,
+            &mut setup.output_node,
+            names,
+        );
+        design_name_row(
+            ui,
+            "Reference node",
+            DesignNameKind::Net,
+            false,
+            &mut setup.output_ref,
+            names,
+        );
     }
     let mut sidebands = match setup.sideband_selection {
         Sidebands::Single => 0,

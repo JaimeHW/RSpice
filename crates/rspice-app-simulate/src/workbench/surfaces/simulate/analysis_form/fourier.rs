@@ -10,18 +10,21 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::FourierDialogState;
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, action_line, hinted_name_input_row, input_row,
-    name_input_row, quantity_input_row, sub_header, switch_row,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, design_name_row,
+    hinted_design_name_row, input_row, quantity_input_row, sub_header, switch_row,
 };
 
 /// Render the Fourier fields.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut FourierDialogState,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -37,8 +40,22 @@ pub(super) fn fields(
     input_row(ui, "Periods", &mut setup.periods).on_hover_text(
         "Complete fundamental periods ending at To; From is the earliest allowed start.",
     );
-    name_input_row(ui, "Output", &mut setup.output_node);
-    name_input_row(ui, "Output ref", &mut setup.output_ref);
+    design_name_row(
+        ui,
+        "Output",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_node,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Output ref",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_ref,
+        names,
+    );
     quantity_input_row(
         ui,
         "From",
@@ -59,16 +76,21 @@ pub(super) fn fields(
     switch_row(ui, "Normalize", &mut setup.normalize);
     let mut remove: Option<usize> = None;
     for (idx, output) in setup.additional_outputs.iter_mut().enumerate() {
-        sub_header(ui, &format!("Output {}", idx + 2));
-        hinted_name_input_row(
-            ui,
-            "Output",
-            output,
-            "V(node), V(node+, node-) or I(device)",
-        );
-        if action_line(ui, "Remove output") {
-            remove = Some(idx);
-        }
+        ui.push_id(("fourier-output", idx), |ui| {
+            sub_header(ui, &format!("Output {}", idx + 2));
+            hinted_design_name_row(
+                ui,
+                "Output",
+                Some("V(node), V(node+, node-) or I(device)"),
+                DesignNameKind::Signal,
+                false,
+                output,
+                names,
+            );
+            if action_line(ui, "Remove output") {
+                remove = Some(idx);
+            }
+        });
     }
     if let Some(idx) = remove {
         setup.additional_outputs.remove(idx);

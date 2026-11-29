@@ -3,21 +3,26 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::simulation::plan::DcMismatchDraft;
 
-use super::{hinted_input_row, hinted_name_input_row, switch_row};
+use super::{FormNames, hinted_design_name_row, hinted_input_row, switch_row};
 
 /// Render the DC mismatch fields.
-pub(super) fn fields(ui: &mut Ui, setup: &mut DcMismatchDraft) {
+pub(super) fn fields(ui: &mut Ui, setup: &mut DcMismatchDraft, names: FormNames<'_>) {
     // The probe grammar is the engine card's, and it accepts a differential
     // pair and a branch current as well as a node, so the row says which
     // spellings it takes rather than leaving the reader to guess from one
     // example.
-    hinted_name_input_row(
+    hinted_design_name_row(
         ui,
         "Output expression",
+        Some("V(n[,ref]) or I(elem)"),
+        DesignNameKind::Signal,
+        false,
         &mut setup.output_expression,
-        "V(n[,ref]) or I(elem)",
+        names,
     );
     hinted_input_row(
         ui,

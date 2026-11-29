@@ -5,7 +5,8 @@
 use super::*;
 use crate::simulation::plan::NumericOverrideOption;
 use crate::ui::widgets::problem_line;
-use crate::workbench::state::{DraftEdit, OpenDraft, OpenField};
+use crate::workbench::state::{DraftEdit, OpenDraft, OpenField, Workspace};
+use rspice_app_workbench::workbench::state::schematic_pick::PickRequest;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_ui_kit::panels::{panel_body, section_header};
 
@@ -168,106 +169,6 @@ fn build_envelope_source_catalog_with_digest(
     }
 }
 
-/// The elaborated node and independent-source vocabulary the noise form
-/// offers, and the devices a DC sweep can step, measured from the same
-/// design deck the run would execute.
-#[derive(Clone)]
-struct NoiseDomainCatalog {
-    source_digest: ContentDigest,
-    nodes: Vec<String>,
-    sources: Vec<String>,
-    /// The deck's resistors, capacitors and inductors, each spelled as the
-    /// parameter a DC sweep of it steps.
-    devices: Vec<String>,
-    /// Why the design could not be elaborated, when it could not be.
-    diagnostic: Option<String>,
-}
-
-impl NoiseDomainCatalog {
-    fn domain(&self) -> analysis_form::NoiseDomain<'_> {
-        analysis_form::NoiseDomain {
-            nodes: &self.nodes,
-            sources: &self.sources,
-            unavailable: self.diagnostic.as_deref(),
-        }
-    }
-}
-
-/// Elaborating a design costs a full circuit build, so the catalog is keyed by
-/// the same cheap digest the periodic-source catalog uses and rebuilt only
-/// when the design behind it changes.
-fn noise_domain_catalog(ui: &Ui, model: &Model) -> std::sync::Arc<NoiseDomainCatalog> {
-    let source_digest = envelope_source_catalog_input_digest(model);
-    let cache_id = egui::Id::new("simulation-noise-domain-catalog");
-    if let Some(cached) = ui
-        .ctx()
-        .data(|data| data.get_temp::<std::sync::Arc<NoiseDomainCatalog>>(cache_id))
-        && cached.source_digest == source_digest
-    {
-        return cached;
-    }
-
-    let catalog = std::sync::Arc::new(build_noise_domain_catalog_with_digest(model, source_digest));
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(cache_id, std::sync::Arc::clone(&catalog)));
-    catalog
-}
-
-fn build_noise_domain_catalog_with_digest(
-    model: &Model,
-    source_digest: ContentDigest,
-) -> NoiseDomainCatalog {
-    let catalog = (|| -> Result<NoiseDomainCatalog, String> {
-        let source =
-            crate::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
-                model,
-            )
-            .map_err(|error| error.to_string())?;
-        let netlist = rspice_core::Netlist::parse(&source).map_err(|error| error.to_string())?;
-        let circuit = rspice_core::Engine::new(rspice_core::SimulationConfig::default())
-            .build_circuit(&netlist)
-            .map_err(|error| error.to_string())?;
-        // The parameter the engine steps when a sweep names the device alone.
-        let devices = netlist
-            .elements
-            .iter()
-            .filter_map(|element| {
-                let parameter = match element.kind {
-                    rspice_core::netlist::ElementKind::Resistor { .. } => "R",
-                    rspice_core::netlist::ElementKind::Capacitor { .. } => "C",
-                    rspice_core::netlist::ElementKind::Inductor { .. } => "L",
-                    _ => return None,
-                };
-                Some(format!("{}:{parameter}", element.name))
-            })
-            .collect();
-        // `node_names_sorted` orders by MNA index, which is deck order. A
-        // picker is read by eye, so the offered prefix is alphabetical -- the
-        // same case-insensitive order the elaborated source list already
-        // arrives in.
-        let mut nodes = circuit.node_names_sorted();
-        nodes.sort_by(|left, right| {
-            left.to_ascii_lowercase()
-                .cmp(&right.to_ascii_lowercase())
-                .then_with(|| left.cmp(right))
-        });
-        Ok(NoiseDomainCatalog {
-            source_digest,
-            nodes,
-            sources: circuit.independent_source_names(),
-            devices,
-            diagnostic: None,
-        })
-    })();
-    catalog.unwrap_or_else(|error| NoiseDomainCatalog {
-        source_digest,
-        nodes: Vec::new(),
-        sources: Vec::new(),
-        devices: Vec::new(),
-        diagnostic: Some(error),
-    })
-}
-
 /// What the transfer-function form's "Infer from deck" action would fill, or
 /// why the design offers it nothing.
 ///
@@ -428,6 +329,24 @@ pub(super) fn analysis_editor(
         _ => selected.draft.clone(),
     };
     drafts::begin_form(ui, held);
+    // The names picked on the schematic for this analysis's fields. A pick
+    // the reader came back from without a click is given up: its field is in
+    // view again, and a later click on the drawing must not land in it.
+    let pick_owner = pick_owner(selected.id);
+    if cx.wb.workspace == Workspace::Simulate
+        && cx
+            .wb
+            .schematic_pick
+            .armed()
+            .is_some_and(|pick| pick.owner == pick_owner)
+    {
+        cx.wb.schematic_pick.cancel();
+    }
+    let picked = name_field::take_picked_names(cx.wb, &pick_owner)
+        .into_iter()
+        .map(|answer| (answer.field, answer.name))
+        .collect();
+    name_field::begin_form(ui, None, picked);
     let mut action = None;
     let mut name_commit = None;
     let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
@@ -485,6 +404,19 @@ pub(super) fn analysis_editor(
         })
     });
     let open_field = drafts::end_form(ui);
+    if let Some(ask) = name_field::end_form(ui) {
+        name_field::pick_on_schematic(
+            cx.wb,
+            PickRequest {
+                kind: ask.kind,
+                owner: pick_owner,
+                field: ask.field,
+                label: ask.label,
+                repeat: false,
+                return_to: Workspace::Simulate,
+            },
+        );
+    }
     if let Some(action) = checkpoint_action {
         checkpoint_exchange::apply(ui.ctx(), cx, action);
     }
@@ -850,17 +782,10 @@ fn analysis_form_body(
         compatible_previous_state,
         soa_violations,
     };
-    // The noise and transfer-function forms ask for the same two quantities —
-    // one independent source, one measured expression — so they offer the one
-    // elaborated vocabulary rather than a copy each, and a DC sweep picks its
-    // source or device from it. Measuring it costs a circuit build, so it is
-    // keyed by the design digest and every other analysis leaves it
-    // unmeasured.
-    let noise_domain = matches!(
-        draft,
-        AnalysisDraft::Noise(_) | AnalysisDraft::TransferFunction(_) | AnalysisDraft::DcSweep(_)
-    )
-    .then(|| noise_domain_catalog(ui, model));
+    // Every field that names a net, a part, a source or a loop probe offers
+    // the design's names of its kind and checks what it holds against them.
+    // They are listed once per design.
+    let design_names = model.design_names();
     // A DC sweep also steps the test's design variables.
     let design_variables = if matches!(draft, AnalysisDraft::DcSweep(_)) {
         model
@@ -876,13 +801,6 @@ fn analysis_form_body(
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    // Only the stability forms offer the drawing's loop probes, and the scan
-    // allocates. Every other analysis leaves it unmeasured.
-    let placed_loop_probes = if analysis_form::offers_placed_loop_probes(draft) {
-        model.schematic.placed_loop_probe_names()
     } else {
         Vec::new()
     };
@@ -934,23 +852,14 @@ fn analysis_form_body(
                 model.preferences.quantity_presentation_policy(),
                 wb.number_locale,
                 envelope_sources.map_or(&[], |catalog| catalog.names.as_slice()),
-                &placed_loop_probes,
                 &placed_rf_ports,
-                noise_domain
-                    .as_ref()
-                    .map(|catalog| catalog.domain())
-                    .unwrap_or_default(),
+                analysis_form::FormNames {
+                    names: &design_names,
+                    variables: &design_variables,
+                },
                 tf_inference.as_ref().map(|catalog| &catalog.inference),
                 op_context,
                 &study_bases,
-                noise_domain
-                    .as_ref()
-                    .map(|catalog| analysis_form::DcSweepNames {
-                        sources: &catalog.sources,
-                        variables: &design_variables,
-                        devices: &catalog.devices,
-                    })
-                    .unwrap_or_default(),
             );
             // Under the analysis's own parameters, because that is what
             // they are: a bound this analysis states, in the same grid and
@@ -985,6 +894,11 @@ fn analysis_form_body(
         },
     );
     top
+}
+
+/// Who a pick on the schematic for one of `analysis`'s fields answers.
+fn pick_owner(analysis: AnalysisInstanceId) -> String {
+    format!("analysis/{analysis}")
 }
 
 pub(super) fn analysis_validation_error(

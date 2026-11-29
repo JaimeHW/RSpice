@@ -3,9 +3,10 @@
 //!
 //! The sweep row holds two controls, because an explicit frequency list is an
 //! axis in its own right and a retained list has to stay readable while a
-//! graded sweep is selected. Output and input are offered from the design's
-//! own elaborated vocabulary rather than typed blind: a name the design does
-//! not carry is not a suggestion, it is a run that fails at validation.
+//! graded sweep is selected. Output and input name a node and a source of the
+//! design, typed, picked from every one the design holds, or picked on the
+//! schematic: a name the design does not hold is a run that fails, so the
+//! field says so before it is run.
 
 use egui::Ui;
 
@@ -13,13 +14,13 @@ use crate::quantity::QuantityInputKind;
 use crate::simulation::config::{NoiseContributionDetail, NoiseIntegrationMode, NoiseSweepType};
 use crate::simulation::plan::NoiseDraft;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use super::{
-    ENVELOPE_INLINE_CONTROL_GAP, NOISE_DOMAIN_PRESET_LIMIT, NOISE_INPUT_CUSTOM_CHOICE,
-    NOISE_OUTPUT_CUSTOM_CHOICE, NoiseDomain, QuantityPresentationPolicy, SWEEP_KINDS,
-    SWEEP_POINT_NEUTRAL_LABEL, UiNumberLocale, choice_row, field_cell, input_row_enabled,
-    mono_input, noise_domain_advisory, noise_domain_hint, noise_domain_row,
-    noise_point_field_label, noise_sweep_control_widths, quantity_input_row_enabled,
-    select_mono_with_response,
+    ENVELOPE_INLINE_CONTROL_GAP, FormNames, QuantityPresentationPolicy, SWEEP_KINDS,
+    SWEEP_POINT_NEUTRAL_LABEL, UiNumberLocale, choice_row, design_name_row, field_cell,
+    input_row_enabled, mono_input, noise_point_field_label, noise_sweep_control_widths,
+    quantity_input_row_enabled, select_mono_with_response,
 };
 
 pub(super) const NOISE_FIELD_LABELS: [&str; 8] = [
@@ -113,7 +114,7 @@ pub(super) fn noise_sweep_row(
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut NoiseDraft,
-    noise_domain: NoiseDomain<'_>,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -143,51 +144,28 @@ pub(super) fn fields(
         locale,
         fixed_grid,
     );
-    let offered_nodes = noise_domain
-        .nodes
-        .get(..NOISE_DOMAIN_PRESET_LIMIT)
-        .unwrap_or(noise_domain.nodes);
-    let offered_sources = noise_domain
-        .sources
-        .get(..NOISE_DOMAIN_PRESET_LIMIT)
-        .unwrap_or(noise_domain.sources);
     let previous_output = setup.output.clone();
-    noise_domain_row(
+    design_name_row(
         ui,
         NOISE_FIELD_LABELS[4],
-        "output",
-        &noise_domain_hint(
-            "nodes",
-            offered_nodes.len(),
-            noise_domain.nodes.len(),
-            noise_domain.unavailable.is_some(),
-        ),
-        offered_nodes,
-        NOISE_OUTPUT_CUSTOM_CHOICE,
+        DesignNameKind::Net,
+        true,
         &mut setup.output,
+        names,
     );
     if setup.output != previous_output {
-        // Once the exact output-expression field is edited it owns
-        // both nodes; a hidden legacy reference must not leak into it.
+        // Once the output field is edited it owns both nodes; a hidden
+        // legacy reference must not leak into it.
         setup.reference = "0".to_owned();
     }
-    noise_domain_row(
+    design_name_row(
         ui,
         NOISE_FIELD_LABELS[5],
-        "input",
-        &noise_domain_hint(
-            "sources",
-            offered_sources.len(),
-            noise_domain.sources.len(),
-            noise_domain.unavailable.is_some(),
-        ),
-        offered_sources,
-        NOISE_INPUT_CUSTOM_CHOICE,
+        DesignNameKind::Source,
+        false,
         &mut setup.input,
+        names,
     );
-    if let Some(reason) = noise_domain.unavailable {
-        noise_domain_advisory(ui, reason);
-    }
     if let Some(selection) = noise_enum_choice_row(
         ui,
         NOISE_FIELD_LABELS[6],

@@ -8,12 +8,14 @@
 //! run that failed in the solver, naming a source the schematic had never
 //! heard of.
 //!
-//! The field therefore offers the loop probes the drawing actually holds, and
-//! records which of the two kinds of answer it was given. A chosen probe is a
-//! reference to an object that can be deleted, and a plan still pointing at a
-//! deleted one is refused by name. A typed name is a claim about a deck this
-//! application did not draw and cannot check — it is kept because hand-written
-//! decks are a real workflow, and refusing it here would break them.
+//! The field therefore offers the loop probes the drawing actually holds,
+//! picked from the list or on the schematic, and records which of the two
+//! kinds of answer it was given. A chosen probe is a reference to an object
+//! that can be deleted, and a plan still pointing at a deleted one is refused
+//! by name. A typed name is a claim about a deck this application did not
+//! draw: the field marks it when the design does not hold it, and keeps it,
+//! because hand-written decks are a real workflow and the engine is the one
+//! entitled to refuse it.
 //!
 //! Both loop-stability analyses use it. PSTB breaks the same loop at the same
 //! element — a 0 V source in the feedback path, looked up by name — and its
@@ -22,17 +24,13 @@
 //! the reference rather than a dialog state, which is what lets one widget
 //! serve two drafts without either growing a copy of the other's fields.
 
-use egui::{Align, Layout, Ui, vec2};
+use egui::Ui;
 
 use crate::simulation::dialog::StbProbeReference;
+use rspice_app_workbench::workbench::state::schematic_pick::PickKind;
+use rspice_simulation_contract::design_names::DesignNameKind;
 
-use super::{
-    ENVELOPE_INLINE_CONTROL_GAP, mono_input, noise_sweep_control_widths, select_mono_with_response,
-    stated_field,
-};
-
-/// The selector entry that hands the name back to the engineer.
-const ENTERED_CHOICE: &str = "Enter name";
+use super::{FormNames, NameRow, name_row_control, stale_line, stated_field};
 
 /// What the field says about where its name came from, beside the label.
 fn hint(placed: &[String], reference: StbProbeReference) -> String {
@@ -45,72 +43,45 @@ fn hint(placed: &[String], reference: StbProbeReference) -> String {
     }
 }
 
-/// What the selector shows as chosen: the placed probe the name designates,
-/// which a plan saved under the probe's drawn name (`LOOP1`) spells
-/// differently from the card it is offered as (`VLOOP1`).
-///
-/// A stale reference is shown as the name it still holds rather than being
-/// quietly folded into the entered form. The engineer has to see which probe
-/// went missing, and the plan refuses under that same name.
-fn chosen(placed: &[String], name: &str, reference: StbProbeReference) -> String {
-    if reference == StbProbeReference::Entered {
-        return ENTERED_CHOICE.to_owned();
+/// The reference a name just typed or picked makes: a placed probe when the
+/// drawing holds it, a name entered by hand otherwise.
+fn reference_of(placed: &[String], name: &str) -> StbProbeReference {
+    if rspice_design::schematic::component_edit::placed_loop_probe(placed, name).is_some() {
+        StbProbeReference::Placed
+    } else {
+        StbProbeReference::Entered
     }
-    rspice_design::schematic::component_edit::placed_loop_probe(placed, name)
-        .unwrap_or(name.trim())
-        .to_owned()
 }
 
-/// A placed loop probe chosen from the drawing, or a name entered by hand.
-fn control(
-    ui: &mut Ui,
-    label: &str,
-    placed: &[String],
-    name: &mut String,
-    reference: &mut StbProbeReference,
-) {
-    let mut options = placed.to_vec();
-    options.push(ENTERED_CHOICE.to_owned());
-    let current = chosen(placed, name, *reference);
-    let width = ui.available_width();
-    let (selector_width, editor_width) = noise_sweep_control_widths(width);
-    ui.allocate_ui_with_layout(
-        vec2(width, rspice_ui_kit::widgets::control_height(ui)),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = ENVELOPE_INLINE_CONTROL_GAP;
-            let salt = format!("analysis-stb-probe-{}", ui.id().value());
-            if let Some(index) =
-                select_mono_with_response(ui, &salt, label, &current, &options, selector_width)
-                    .picked
-            {
-                match placed.get(index) {
-                    Some(chosen) => {
-                        name.clone_from(chosen);
-                        *reference = StbProbeReference::Placed;
-                    }
-                    None => *reference = StbProbeReference::Entered,
-                }
-            }
-            ui.add_enabled_ui(*reference == StbProbeReference::Entered, |ui| {
-                mono_input(ui, label, name, editor_width);
-            });
-        },
-    );
-}
-
-/// Draw the probe row in whichever column layout the form is using.
+/// Draw the probe row: the field, offering the drawing's loop probes.
 pub(super) fn row(
     ui: &mut Ui,
-    placed: &[String],
+    names: FormNames<'_>,
     name: &mut String,
     reference: &mut StbProbeReference,
 ) {
     let label = "Probe";
+    let placed = names.names.offered(DesignNameKind::Probe);
     let hint = hint(placed, *reference);
+    let before = name.clone();
+    let row = NameRow {
+        offered: placed,
+        list: false,
+        stale: names.stale(DesignNameKind::Probe, false, &before),
+        pick: Some(PickKind::Probe),
+        empty: "The design has no loop probes".to_owned(),
+    };
     stated_field(ui, label, &hint, |ui| {
-        control(ui, label, placed, name, reference);
+        name_row_control(ui, label, name, &row, true)
     });
+    if let Some(reason) = &row.stale {
+        stale_line(ui, reason);
+    }
+    // Only a name that changed is read again: a placed probe since deleted
+    // stays a placed reference, which the run refuses by name.
+    if *name != before {
+        *reference = reference_of(placed, name);
+    }
 }
 
 #[cfg(test)]
@@ -128,24 +99,10 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_saved_under_its_drawn_name_shows_as_the_card_it_is_offered_as() {
+    fn a_name_the_drawing_holds_is_a_placed_reference() {
         let placed = ["VLOOP1".to_owned()];
-        assert_eq!(
-            chosen(&placed, "LOOP1", StbProbeReference::Placed),
-            "VLOOP1"
-        );
-        assert_eq!(
-            chosen(&placed, "VLOOP1", StbProbeReference::Placed),
-            "VLOOP1"
-        );
-        assert_eq!(
-            chosen(&placed, " LOOP9 ", StbProbeReference::Placed),
-            "LOOP9",
-            "a deleted probe keeps the name the plan refuses under"
-        );
-        assert_eq!(
-            chosen(&placed, "LOOP1", StbProbeReference::Entered),
-            ENTERED_CHOICE
-        );
+        assert_eq!(reference_of(&placed, "LOOP1"), StbProbeReference::Placed);
+        assert_eq!(reference_of(&placed, "vloop1"), StbProbeReference::Placed);
+        assert_eq!(reference_of(&placed, "VPROBE"), StbProbeReference::Entered);
     }
 }

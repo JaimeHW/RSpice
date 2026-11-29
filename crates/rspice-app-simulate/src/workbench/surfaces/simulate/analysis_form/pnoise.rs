@@ -3,18 +3,22 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::PnoiseDialogState;
 
 use super::{
-    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, input_row, name_input_row,
-    quantity_input_row, sweep_point_field_label, switch_row,
+    FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row,
+    design_name_row, design_name_row_enabled, input_row, quantity_input_row,
+    sweep_point_field_label, switch_row,
 };
 
 /// Render the periodic noise fields.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut PnoiseDialogState,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -40,10 +44,32 @@ pub(super) fn fields(
         &mut setup.num_points,
     );
     choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
-    name_input_row(ui, "Output", &mut setup.output_node);
-    name_input_row(ui, "Output ref", &mut setup.output_ref);
-    ui.add_enabled_ui(setup.noise_ref_idx == 1, |ui| {
-        name_input_row(ui, "Input source", &mut setup.input_source);
+    design_name_row(
+        ui,
+        "Output",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_node,
+        names,
+    );
+    design_name_row(
+        ui,
+        "Output ref",
+        DesignNameKind::Net,
+        false,
+        &mut setup.output_ref,
+        names,
+    );
+    let referred = setup.noise_ref_idx == 1;
+    design_name_row_enabled(
+        ui,
+        "Input source",
+        DesignNameKind::Source,
+        &mut setup.input_source,
+        names,
+        referred,
+    );
+    ui.add_enabled_ui(referred, |ui| {
         input_row(ui, "Input sideband", &mut setup.input_sideband);
     });
     ui.add_enabled_ui(
@@ -80,8 +106,22 @@ pub(super) fn fields(
             2 | 3 => {
                 edge_fields(ui, &mut setup.sampling.edge, false);
                 if setup.sampling.mode_idx == 3 {
-                    name_input_row(ui, "Reference signal", &mut setup.sampling.reference_node);
-                    name_input_row(ui, "Reference return", &mut setup.sampling.reference_ref);
+                    design_name_row(
+                        ui,
+                        "Reference signal",
+                        DesignNameKind::Net,
+                        false,
+                        &mut setup.sampling.reference_node,
+                        names,
+                    );
+                    design_name_row(
+                        ui,
+                        "Reference return",
+                        DesignNameKind::Net,
+                        false,
+                        &mut setup.sampling.reference_ref,
+                        names,
+                    );
                     edge_fields(ui, &mut setup.sampling.reference_edge, true);
                     input_row(ui, "Added periods", &mut setup.sampling.periods);
                 }

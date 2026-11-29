@@ -12,13 +12,15 @@
 
 use egui::Ui;
 
+use rspice_simulation_contract::design_names::DesignNameKind;
+
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::SensDialogState;
 
 use super::{
-    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, choice_row_enabled,
-    field_cell, hinted_quantity_input_row_enabled, input_row_enabled, mono_input, name_input_row,
-    quantity_input_row_enabled, sweep_point_field_label,
+    FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row,
+    choice_row_enabled, design_name_row, field_cell, hinted_quantity_input_row_enabled,
+    input_row_enabled, mono_input, quantity_input_row_enabled, sweep_point_field_label,
 };
 
 /// The notations the filter accepts, one of each kind it can address.
@@ -36,10 +38,18 @@ const STOP_HINT: &str = "empty = one frequency";
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut SensDialogState,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    name_input_row(ui, "Output", &mut setup.output_expr);
+    design_name_row(
+        ui,
+        "Output",
+        DesignNameKind::Signal,
+        false,
+        &mut setup.output_expr,
+        names,
+    );
     choice_row(ui, "Mode", &["DC", "AC"], &mut setup.sens_type_idx);
     field_cell(ui, "Filter", Some(FILTER_HINT), |ui| {
         mono_input(ui, "Filter", &mut setup.filter, ui.available_width()).on_hover_text(FILTER_HELP)

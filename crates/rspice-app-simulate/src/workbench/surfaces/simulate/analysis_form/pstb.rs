@@ -5,20 +5,15 @@ use egui::Ui;
 
 use crate::simulation::dialog::PstbDialogState;
 
-use super::{input_row, stb_probe, switch_row};
+use super::{FormNames, input_row, stb_probe, switch_row};
 
 /// Render the periodic loop-stability fields.
-pub(super) fn fields(ui: &mut Ui, setup: &mut PstbDialogState, placed_loop_probes: &[String]) {
+pub(super) fn fields(ui: &mut Ui, setup: &mut PstbDialogState, names: FormNames<'_>) {
     // The same element STB designates, chosen the same way. It was
     // free text here long after the stability form's stopped being
     // one, so a probe name that matched nothing on the drawing failed
     // in the solver instead of being refused by name.
-    stb_probe::row(
-        ui,
-        placed_loop_probes,
-        &mut setup.probe,
-        &mut setup.probe_reference,
-    );
+    stb_probe::row(ui, names, &mut setup.probe, &mut setup.probe_reference);
     input_row(ui, "Harmonics", &mut setup.max_harmonics);
     input_row(ui, "Unstable above", &mut setup.stability_threshold);
     switch_row(ui, "Detect subharmonics", &mut setup.detect_subharmonics);
