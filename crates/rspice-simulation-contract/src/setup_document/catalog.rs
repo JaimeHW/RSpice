@@ -207,7 +207,7 @@ impl SimulationSetupDocument {
         Ok(RemovedSimulationPlan {
             position,
             was_active,
-            plan,
+            plan: *plan,
         })
     }
 
@@ -230,7 +230,7 @@ impl SimulationSetupDocument {
         }
         let mut candidate = self.clone();
         let mut slots = candidate.take_slots();
-        slots.insert(removed.position, Slot::Stored(removed.plan));
+        slots.insert(removed.position, Slot::Stored(Box::new(removed.plan)));
         candidate.put_slots(slots);
         if removed.was_active {
             candidate.activate_plan(id)?;
@@ -624,7 +624,7 @@ impl SimulationSetupDocument {
     fn take_slots(&mut self) -> Vec<Slot> {
         let mut slots = std::mem::take(&mut self.inactive_plans)
             .into_iter()
-            .map(Slot::Stored)
+            .map(|plan| Slot::Stored(Box::new(plan)))
             .collect::<Vec<_>>();
         if self.analysis_plan.is_some() {
             let position = self.active_plan_position.min(slots.len());
@@ -638,7 +638,7 @@ impl SimulationSetupDocument {
         for (position, slot) in slots.into_iter().enumerate() {
             match slot {
                 Slot::Active => self.active_plan_position = position,
-                Slot::Stored(plan) => self.inactive_plans.push(plan),
+                Slot::Stored(plan) => self.inactive_plans.push(*plan),
             }
         }
     }
@@ -702,7 +702,7 @@ fn take_active_plan_for_storage(
 /// One place in the tests list.
 enum Slot {
     Active,
-    Stored(StoredSimulationPlan),
+    Stored(Box<StoredSimulationPlan>),
 }
 
 #[cfg(test)]

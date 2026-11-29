@@ -532,11 +532,7 @@ fn differences_table(ui: &mut Ui, differences: &[Difference], (first, second): (
                 .map(|first_row| Group::new(*label, first_row))
         })
         .collect::<Vec<_>>();
-    let value = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map_or_else(Cell::absent, |text| Cell::text(text))
-    };
+    let value = |value: &Option<String>| value.as_deref().map_or_else(Cell::absent, Cell::text);
     DataTable::new("simulate.compare.differences", &columns, differences.len())
         .groups(&groups)
         .standard_rows()
