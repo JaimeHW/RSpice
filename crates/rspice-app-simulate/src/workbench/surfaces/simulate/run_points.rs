@@ -3,7 +3,6 @@
 //! narrowed by what is typed in its filter. Run at picks an analysis's
 //! points from it, and the Corners & sweeps page can show the same rows.
 
-use crate::ui::widgets::CheckState;
 use crate::ui::widgets::table::{
     Align as ColumnAlign, Cell, Column, DataTable, RowKey, TableState, fitted_standard_width,
 };
@@ -119,8 +118,10 @@ fn axis_value(dimension: &RunSetDimension, value: &RunSetValue) -> String {
 }
 
 /// The table of the rows `shown`, each with a box ticked while `ticked`
-/// holds its point, `max_height` tall at most before it scrolls. A box
-/// pressed, or the head's box pressed for every row shown, changes
+/// holds its point, `max_height` tall at most before it scrolls. Rows are
+/// selected as in any table, Ctrl+A selecting every row shown, and a box
+/// pressed, or Space, ticks or clears every selected row together, so one
+/// change chooses a whole filtered set. No head holds a box. Changes
 /// `ticked`, which keeps the run set's order. Whether it changed.
 pub fn tick_table(
     ui: &mut Ui,
@@ -159,13 +160,7 @@ pub fn tick_table(
     let fitted = |head: &str, column: usize| {
         fitted_standard_width(ui, head, laid.iter().map(|cells| &cells[column]))
     };
-    let on = rows.iter().filter(|row| ticked.contains(&row.key)).count();
-    // The head's box stands where the rows' boxes do, so the head's word
-    // needs a box's room beside it too: what a box adds to a cell.
-    let measured = |cell: Cell| fitted_standard_width(ui, "", [&cell]);
-    let sample = "Point Point Point";
-    let box_room = measured(Cell::text(sample).check(false)) - measured(Cell::text(sample));
-    let point_width = fitted("Point", 0) + box_room;
+    let point_width = fitted("Point", 0);
     // The corner's name takes the width left over; without corners the
     // point's number does, which keeps the values at the table's right.
     let point = if corners {
@@ -173,7 +168,7 @@ pub fn tick_table(
     } else {
         Column::name("Point", point_width)
     };
-    let mut columns = vec![point.checks(CheckState::of(on, rows.len())).unsortable()];
+    let mut columns = vec![point.unsortable()];
     if corners {
         columns.push(Column::name("Corner", fitted("Corner", 1)).unsortable());
     }
@@ -194,24 +189,28 @@ pub fn tick_table(
         .state(&mut state)
         .keys(&keys)
         .standard_rows()
+        .multi_select()
         .max_height(max_height)
         .show(ui, |index| laid[index].clone());
-    ui.data_mut(|data| data.insert_temp(state_id, state));
     let mut chosen = ticked.clone();
-    if let Some((index, on)) = response.checked
-        && let Some(row) = rows.get(index)
-    {
-        chosen.retain(|key| *key != row.key);
+    if let Some((index, on)) = response.checked {
+        // Every selected row when the box is one of theirs, else its own.
+        let reached = if state.is_selected(index) {
+            state.selected_rows()
+        } else {
+            vec![index]
+        };
+        let keys = reached
+            .into_iter()
+            .filter_map(|index| rows.get(index))
+            .map(|row| row.key.clone())
+            .collect::<Vec<_>>();
+        chosen.retain(|key| !keys.contains(key));
         if on {
-            chosen.push(row.key.clone());
+            chosen.extend(keys);
         }
     }
-    if let Some((_, on)) = response.checked_all {
-        chosen.retain(|key| !rows.iter().any(|row| row.key == *key));
-        if on {
-            chosen.extend(rows.iter().map(|row| row.key.clone()));
-        }
-    }
+    ui.data_mut(|data| data.insert_temp(state_id, state));
     if chosen == *ticked {
         return false;
     }
