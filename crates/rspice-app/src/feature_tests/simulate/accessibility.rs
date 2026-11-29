@@ -488,7 +488,7 @@ fn the_analysis_catalogue_is_hosted_by_the_frame_on_every_route() {
 /// exactly those two places. A gate that cannot reach a surface is not a gate
 /// over it.
 ///
-/// "Every workflow dialog" was five of the eight. The clone, the capture group
+/// "Every workflow dialog" was five of the eight there were. The clone, the capture group
 /// and the guided variable import were never listed here, so every sweep that
 /// reads this was silent about them for as long as they existed — the same
 /// defect one level up, which is why
@@ -496,8 +496,8 @@ fn the_analysis_catalogue_is_hosted_by_the_frame_on_every_route() {
 /// against the enum rather than trusting the sentence.
 pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     use rspice_app_simulate::workbench::state::workflow_drafts::{
-        CaptureGroupDraft, ClonePlanDraft, DesignVariableDraft, RenameAnalysisDraft,
-        SavedOutputDraft, SimulationPlanManagerDraft, SimulationWorkflowDialog,
+        CaptureGroupDraft, ClonePlanDraft, RenameAnalysisDraft, SavedOutputDraft,
+        SimulationPlanManagerDraft, SimulationWorkflowDialog,
     };
     use rspice_app_state::simulation::plan::{
         AnalysisKind, AnalysisNumericOverride, NumericOverrideOption, SolverOwnership,
@@ -561,13 +561,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     participation::open_point_picker(&mut crate::workbench::features::cx(&mut app), instance);
     overlays.push(("run points".to_owned(), app));
 
-    // A new design variable.
-    let mut app = studio_route(SimulationPage::Variables, None);
-    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::DesignVariable(
-        DesignVariableDraft::default(),
-    ));
-    overlays.push(("design variable".to_owned(), app));
-
     // A new saved output.
     let mut app = studio_route(SimulationPage::Outputs, None);
     app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::SavedOutput(
@@ -627,7 +620,7 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
 /// Every workflow draft the studio owns is opened by a fixture above.
 ///
 /// The sweeps that read [`studio_overlays`] are only as wide as the list they
-/// are handed, and three of the eight drafts were never in it. A count against
+/// are handed, and three of the drafts were once never in it. A count against
 /// the enum is what stops a ninth from being added and quietly missed the same
 /// way: a new variant fails to compile here until it has a fixture.
 #[test]
@@ -644,7 +637,6 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                 .map(|workflow| match workflow {
                     SimulationWorkflowDialog::PlanManager(_) => "PlanManager",
                     SimulationWorkflowDialog::ClonePlan(_) => "ClonePlan",
-                    SimulationWorkflowDialog::DesignVariable(_) => "DesignVariable",
                     SimulationWorkflowDialog::SavedOutput(_) => "SavedOutput",
                     SimulationWorkflowDialog::RenameAnalysis(_) => "RenameAnalysis",
                     SimulationWorkflowDialog::CaptureGroup(_) => "CaptureGroup",
@@ -656,7 +648,6 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
     let missing: Vec<&str> = [
         "PlanManager",
         "ClonePlan",
-        "DesignVariable",
         "SavedOutput",
         "RenameAnalysis",
         "CaptureGroup",

@@ -194,12 +194,6 @@ impl WorkflowDraft for ClonePlanDraft {
     }
 }
 
-impl WorkflowDraft for DesignVariableDraft {
-    fn set_error(&mut self, error: String) {
-        self.validation_error = Some(error);
-    }
-}
-
 impl WorkflowDraft for SavedOutputDraft {
     fn set_error(&mut self, error: String) {
         self.validation_error = Some(error);
@@ -237,12 +231,6 @@ pub(super) fn set_workflow_error(draft: &mut impl WorkflowDraft, error: String) 
 impl From<ClonePlanDraft> for SimulationWorkflowDialog {
     fn from(draft: ClonePlanDraft) -> Self {
         Self::ClonePlan(draft)
-    }
-}
-
-impl From<DesignVariableDraft> for SimulationWorkflowDialog {
-    fn from(draft: DesignVariableDraft) -> Self {
-        Self::DesignVariable(draft)
     }
 }
 

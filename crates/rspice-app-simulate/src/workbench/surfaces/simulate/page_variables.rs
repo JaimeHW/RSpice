@@ -3,6 +3,8 @@
 //! One table of the plan's variables, each cell edited where it stands. Every
 //! edit is one step of Undo. A cell the plan refuses keeps what was typed
 //! behind the failure mark, with the reason, until it is corrected or let go.
+//! Add variable appends a row with its name open; the row is a variable once
+//! its value is typed.
 
 use egui::Ui;
 use rspice_project::SimulationConfigurationError;
@@ -10,6 +12,7 @@ use rspice_simulation_contract::design_variable_quantity::{
     number_written_with_unit, quantity_written, read_number,
 };
 use rspice_simulation_contract::design_variable_resolution::resolve_design_variables;
+use rspice_vocabulary::text_validation::validate_parameter_name;
 
 use crate::product::{DesignVariableId, SimulationPlanId};
 use crate::state::{DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace};
@@ -95,12 +98,31 @@ pub struct VariablesPage {
     half_range: Option<HalfRange>,
     /// The row whose menu is up, and where.
     menu: Option<(DesignVariableId, egui::Pos2)>,
+    /// The row Add variable appended, while it is no variable yet.
+    adding: Option<NewRow>,
+    /// Scroll the selected row into view on the next frame.
+    reveal: bool,
     view: View,
+}
+
+/// Which row a cell is on: a stored variable's, or the new row, which is no
+/// variable until its value is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Stored(DesignVariableId),
+    New,
+}
+
+/// What has been typed into the new row so far.
+#[derive(Debug, Clone, Default)]
+struct NewRow {
+    name: String,
+    value: String,
 }
 
 #[derive(Debug, Clone)]
 struct OpenCell {
-    id: DesignVariableId,
+    row: Row,
     col: Col,
     text: String,
     focus: bool,
@@ -108,7 +130,7 @@ struct OpenCell {
 
 #[derive(Debug, Clone)]
 struct RefusedCell {
-    id: DesignVariableId,
+    row: Row,
     col: Col,
     text: String,
     reason: String,
@@ -131,6 +153,7 @@ struct View {
     /// a reading is printed to.
     source: Option<(SimulationPlanId, Vec<DesignVariable>, usize)>,
     rows: Vec<Vec<Cell>>,
+    /// One key per row, and one more for the new row after them.
     keys: Vec<RowKey>,
     /// Each column's least width, measured once per change of the rows.
     widths: Option<[f32; 7]>,
@@ -164,6 +187,7 @@ impl View {
         self.keys = variables
             .iter()
             .map(|variable| RowKey::Text(variable.id.to_string()))
+            .chain(std::iter::once(RowKey::Text(String::new())))
             .collect();
         self.source = Some((plan_id, variables.to_vec(), digits));
         self.widths = None;
@@ -197,6 +221,35 @@ impl View {
             .iter()
             .position(|variable| variable.name == name)
     }
+
+    /// Where `row` is drawn: the new row after every stored one.
+    fn index(&self, row: Row, adding: bool) -> Option<usize> {
+        match row {
+            Row::Stored(id) => self.row_of(id),
+            Row::New => adding.then(|| self.rows.len()),
+        }
+    }
+
+    /// The row drawn at `index`.
+    fn row_at(&self, index: usize) -> Row {
+        self.variables()
+            .get(index)
+            .map_or(Row::New, |variable| Row::Stored(variable.id))
+    }
+}
+
+/// The new row's cells: only its name and value open, and nothing it holds
+/// resolves until it is a variable.
+fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
+    vec![
+        Cell::text(adding.name.clone()).editable(),
+        Cell::code(adding.value.clone()).editable(),
+        Cell::absent(),
+        Cell::absent(),
+        Cell::absent(),
+        Cell::empty(),
+        Cell::empty(),
+    ]
 }
 
 /// One variable's cells, as stored.
@@ -406,24 +459,71 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     } else {
         bar
     };
-    let import = bar.show(ui, |ui| {
-        Button::new("Import\u{2026}")
+    let (add, import) = bar.show(ui, |ui| {
+        let add = Button::new("Add variable")
+            .enabled(plan.is_some())
+            .show(ui)
+            .clicked();
+        let import = Button::new("Import\u{2026}")
             .enabled(plan.is_some())
             .show(ui)
             .on_hover_text(
                 "Add the variables a CSV file lists. A row that does not read is named by its \
                  line, and nothing is added.",
             )
-            .clicked()
+            .clicked();
+        (add, import)
     });
 
     if let Some(plan_id) = plan {
         table(ui, cx, plan_id);
         row_menu(ui, cx, plan_id);
+        // After the table, so a cell the press took the keyboard from has
+        // been committed first.
+        if add {
+            begin_add(cx, plan_id);
+        }
     }
     if import {
         super::variable_import::import_from_file(ui.ctx(), cx);
     }
+}
+
+/// Append the new row with its name open, or go back to it when it is there.
+fn begin_add(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
+    if let Some(cell) = cx.state.variables.open.take() {
+        let _ = close_cell(cx, plan_id, cell);
+    }
+    let page = &mut cx.state.variables;
+    let adding = page.adding.get_or_insert_with(NewRow::default);
+    let col = if adding.name.is_empty()
+        || page
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.row == Row::New && refused.col == Col::Name)
+    {
+        Col::Name
+    } else {
+        Col::Value
+    };
+    let text = match page
+        .refused
+        .as_ref()
+        .filter(|refused| refused.row == Row::New && refused.col == col)
+    {
+        Some(refused) => refused.text.clone(),
+        None if col == Col::Name => adding.name.clone(),
+        None => adding.value.clone(),
+    };
+    page.open = Some(OpenCell {
+        row: Row::New,
+        col,
+        text,
+        focus: true,
+    });
+    page.reveal = true;
+    page.view.revision += 1;
+    cx.state.selected_design_variable = None;
 }
 
 /// Let go of an open, refused or half-typed cell whose variable has gone,
@@ -431,17 +531,18 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 fn forget_what_is_gone(cx: &mut Cx<'_, SimulateFeature>) {
     let page = &mut cx.state.variables;
     let view = &page.view;
+    let adding = page.adding.is_some();
     if page
         .open
         .as_ref()
-        .is_some_and(|open| view.row_of(open.id).is_none())
+        .is_some_and(|open| view.index(open.row, adding).is_none())
     {
         page.open = None;
     }
     if page
         .refused
         .as_ref()
-        .is_some_and(|refused| view.row_of(refused.id).is_none())
+        .is_some_and(|refused| view.index(refused.row, adding).is_none())
     {
         page.refused = None;
         page.view.revision += 1;
@@ -468,9 +569,9 @@ enum Act {
     Select(Option<String>),
     Commit(OpenCell),
     Cancel(OpenCell),
-    Open(DesignVariableId, Col),
+    Open(Row, Col),
     Tunable(DesignVariableId, bool),
-    Delete(DesignVariableId),
+    Delete(Row),
     Menu(DesignVariableId, egui::Pos2),
 }
 
@@ -481,15 +582,20 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         open,
         refused,
         half_range,
+        adding,
+        reveal,
         view,
         ..
     } = &mut cx.state.variables;
+    let count = view.rows.len() + usize::from(adding.is_some());
 
-    // The table selects the variable every surface has selected.
-    match selected_name
-        .as_deref()
-        .and_then(|name| view.row_named(name))
-    {
+    // The table selects the variable every surface has selected, and the new
+    // row while nothing else is.
+    let wanted = match selected_name.as_deref() {
+        Some(name) => view.row_named(name),
+        None => view.index(Row::New, adding.is_some()),
+    };
+    match wanted {
         Some(row) if table.selected_row() != Some(row) => {
             table.select(row, view.keys.get(row).cloned());
         }
@@ -501,7 +607,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     let columns = columns(&widths);
     let open_at = open
         .as_ref()
-        .and_then(|cell| Some((view.row_of(cell.id)?, cell.col)));
+        .and_then(|cell| Some((view.index(cell.row, adding.is_some())?, cell.col)));
     let editor = match (open.as_mut(), open_at) {
         (Some(cell), Some((row, col))) => Some(CellEditor {
             row,
@@ -512,23 +618,31 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         _ => None,
     };
     let held = (refused.as_ref(), half_range.as_ref());
-    let response = DataTable::new(TABLE_ID, &columns, view.rows.len())
+    let new_row = adding.as_ref();
+    let response = DataTable::new(TABLE_ID, &columns, count)
         .state(table)
-        .keys(&view.keys)
+        .keys(&view.keys[..count])
         .standard_rows()
         .cell_selection()
         .max_height(ui.available_height())
         .revision(view.revision)
+        .reveal_selection(std::mem::take(reveal))
         .editing(editor)
-        .show(ui, |row| {
-            let mut cells = view.rows[row].clone();
-            if let Some(variable) = view.variables().get(row) {
-                overlay(&mut cells, variable, held.0, held.1);
-            }
+        .show(ui, |index| {
+            let mut cells = match (view.rows.get(index), new_row) {
+                (Some(cells), _) => cells.clone(),
+                (None, Some(adding)) => new_row_cells(adding),
+                (None, None) => Vec::new(),
+            };
+            overlay(&mut cells, view.row_at(index), held.0, held.1);
             cells
         });
 
-    let ids = |row: usize| view.variables().get(row).map(|variable| variable.id);
+    let rows = |index: usize| (index < count).then(|| view.row_at(index));
+    let ids = |index: usize| match rows(index) {
+        Some(Row::Stored(id)) => Some(id),
+        _ => None,
+    };
     let mut acts = Vec::new();
     if response.selection_changed {
         acts.push(Act::Select(
@@ -543,10 +657,10 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         Some(EditOutcome::Cancel) => acts.extend(open.take().map(Act::Cancel)),
         None => {}
     }
-    if let Some((row, column)) = response.edit
-        && let (Some(id), Some(col)) = (ids(row), Col::at(column))
+    if let Some((index, column)) = response.edit
+        && let (Some(row), Some(col)) = (rows(index), Col::at(column))
     {
-        acts.push(Act::Open(id, col));
+        acts.push(Act::Open(row, col));
     }
     if let Some((row, on)) = response.checked
         && let Some(id) = ids(row)
@@ -555,9 +669,9 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     }
     if response.delete
         && open.is_none()
-        && let Some(id) = table.selected_row().and_then(ids)
+        && let Some(row) = table.selected_row().and_then(rows)
     {
-        acts.push(Act::Delete(id));
+        acts.push(Act::Delete(row));
     }
     if let Some(request) = response.context_menu
         && let Some(id) = ids(request.cell.row)
@@ -577,7 +691,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
             }
             Act::Cancel(cell) => cancel_cell(cx, &cell),
             // A cell the commit opened, the other end of a range, comes first.
-            Act::Open(id, col) if cx.state.variables.open.is_none() => open_cell(cx, id, col),
+            Act::Open(row, col) if cx.state.variables.open.is_none() => open_cell(cx, row, col),
             Act::Open(..) => {}
             Act::Tunable(id, on) => {
                 let detail = format!("Set the tunable mark of {}.", name_of(cx.model, id));
@@ -587,7 +701,8 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
                     record_plan_refusal(cx, reason);
                 }
             }
-            Act::Delete(id) => delete(cx, plan_id, id),
+            Act::Delete(Row::Stored(id)) => delete(cx, plan_id, id),
+            Act::Delete(Row::New) => let_new_row_go(cx),
             Act::Menu(id, position) => {
                 cx.state.variables.menu = Some((id, position));
                 ui.ctx().request_repaint();
@@ -630,16 +745,16 @@ fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 7] {
 /// the failure mark, and an end of a range waiting for the other.
 fn overlay(
     cells: &mut [Cell],
-    variable: &DesignVariable,
+    row: Row,
     refused: Option<&RefusedCell>,
     half_range: Option<&HalfRange>,
 ) {
-    if let Some(half) = half_range.filter(|half| half.id == variable.id)
+    if let Some(half) = half_range.filter(|half| row == Row::Stored(half.id))
         && let Some(cell) = cells.get_mut(half.col.index())
     {
         *cell = Cell::runs(vec![TextRun::Value(half.text.clone())]).editable();
     }
-    if let Some(refused) = refused.filter(|refused| refused.id == variable.id)
+    if let Some(refused) = refused.filter(|refused| refused.row == row)
         && let Some(cell) = cells.get_mut(refused.col.index())
     {
         let words = if refused.col == Col::Value {
@@ -658,19 +773,40 @@ fn name_of(model: &Model, id: DesignVariableId) -> String {
     variable(model, id).map_or_else(String::new, |variable| variable.name.clone())
 }
 
-/// Open `col` of `id` for entry, seeded with what it holds: the refused text
+/// Open `col` of `row` for entry, seeded with what it holds: the refused text
 /// when the plan refused the last entry there.
-fn open_cell(cx: &mut Cx<'_, SimulateFeature>, id: DesignVariableId, col: Col) {
+fn open_cell(cx: &mut Cx<'_, SimulateFeature>, row: Row, col: Col) {
+    let page = &cx.state.variables;
+    let refused = page
+        .refused
+        .as_ref()
+        .filter(|refused| refused.row == row && refused.col == col)
+        .map(|refused| refused.text.clone());
+    let id = match row {
+        Row::Stored(id) => id,
+        Row::New => {
+            let Some(adding) = page.adding.as_ref() else {
+                return;
+            };
+            let text = match col {
+                Col::Name => refused.unwrap_or_else(|| adding.name.clone()),
+                Col::Value => refused.unwrap_or_else(|| adding.value.clone()),
+                _ => return,
+            };
+            cx.state.variables.open = Some(OpenCell {
+                row,
+                col,
+                text,
+                focus: true,
+            });
+            return;
+        }
+    };
     let Some(stored) = variable(cx.model, id) else {
         return;
     };
-    let page = &cx.state.variables;
-    let text = if let Some(refused) = page
-        .refused
-        .as_ref()
-        .filter(|refused| refused.id == id && refused.col == col)
-    {
-        refused.text.clone()
+    let text = if let Some(refused) = refused {
+        refused
     } else if let Some(half) = page
         .half_range
         .as_ref()
@@ -694,7 +830,7 @@ fn open_cell(cx: &mut Cx<'_, SimulateFeature>, id: DesignVariableId, col: Col) {
         }
     };
     cx.state.variables.open = Some(OpenCell {
-        id,
+        row,
         col,
         text,
         focus: true,
@@ -702,13 +838,17 @@ fn open_cell(cx: &mut Cx<'_, SimulateFeature>, id: DesignVariableId, col: Col) {
 }
 
 /// Escape: the cell keeps what it held, and a refusal or a half-typed range
-/// there is let go with it.
+/// there is let go with it. On the new row, the row goes.
 fn cancel_cell(cx: &mut Cx<'_, SimulateFeature>, cell: &OpenCell) {
+    if cell.row == Row::New {
+        let_new_row_go(cx);
+        return;
+    }
     let page = &mut cx.state.variables;
     if page
         .refused
         .as_ref()
-        .is_some_and(|refused| refused.id == cell.id && refused.col == cell.col)
+        .is_some_and(|refused| refused.row == cell.row && refused.col == cell.col)
     {
         page.refused = None;
         page.view.revision += 1;
@@ -716,11 +856,28 @@ fn cancel_cell(cx: &mut Cx<'_, SimulateFeature>, cell: &OpenCell) {
     if page
         .half_range
         .as_ref()
-        .is_some_and(|half| half.id == cell.id)
+        .is_some_and(|half| cell.row == Row::Stored(half.id))
     {
         page.half_range = None;
         page.view.revision += 1;
     }
+}
+
+/// Take the new row away, with anything open or refused on it.
+fn let_new_row_go(cx: &mut Cx<'_, SimulateFeature>) {
+    let page = &mut cx.state.variables;
+    page.adding = None;
+    if page.open.as_ref().is_some_and(|open| open.row == Row::New) {
+        page.open = None;
+    }
+    if page
+        .refused
+        .as_ref()
+        .is_some_and(|refused| refused.row == Row::New)
+    {
+        page.refused = None;
+    }
+    page.view.revision += 1;
 }
 
 /// Apply what was typed into `cell`. A refusal keeps the text on the cell,
@@ -730,13 +887,17 @@ fn close_cell(
     plan_id: SimulationPlanId,
     cell: OpenCell,
 ) -> Result<(), String> {
-    match apply_cell(cx, plan_id, cell.id, cell.col, &cell.text) {
+    let applied = match cell.row {
+        Row::Stored(id) => apply_cell(cx, plan_id, id, cell.col, &cell.text),
+        Row::New => apply_new(cx, plan_id, cell.col, &cell.text),
+    };
+    match applied {
         Ok(()) => {
             let page = &mut cx.state.variables;
             if page
                 .refused
                 .as_ref()
-                .is_some_and(|refused| refused.id == cell.id && refused.col == cell.col)
+                .is_some_and(|refused| refused.row == cell.row && refused.col == cell.col)
             {
                 page.refused = None;
                 page.view.revision += 1;
@@ -746,7 +907,7 @@ fn close_cell(
         Err(reason) => {
             let page = &mut cx.state.variables;
             page.refused = Some(RefusedCell {
-                id: cell.id,
+                row: cell.row,
                 col: cell.col,
                 text: cell.text,
                 reason: reason.clone(),
@@ -755,6 +916,85 @@ fn close_cell(
             Err(reason)
         }
     }
+}
+
+/// Apply `text` to `col` of the new row. A name that reads opens the value;
+/// a value that reads makes the row a variable, as one step of Undo.
+fn apply_new(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    col: Col,
+    text: &str,
+) -> Result<(), String> {
+    let text = text.trim().to_owned();
+    let Some(mut adding) = cx.state.variables.adding.clone() else {
+        return Ok(());
+    };
+    match col {
+        Col::Name => {
+            if text.is_empty() && adding.value.is_empty() {
+                // Nothing was typed: the row was never wanted.
+                let_new_row_go(cx);
+                return Ok(());
+            }
+            validate_parameter_name(&text).map_err(|reason| sentence(&reason))?;
+            if variables(cx.model, plan_id)
+                .iter()
+                .any(|variable| variable.name.eq_ignore_ascii_case(&text))
+            {
+                return Err(format!("{text} is taken by another variable."));
+            }
+            adding.name = text;
+        }
+        Col::Value => adding.value = text,
+        _ => return Ok(()),
+    }
+    let page = &mut cx.state.variables;
+    page.adding = Some(adding.clone());
+    page.view.revision += 1;
+    let missing = if adding.name.is_empty() {
+        Some(Col::Name)
+    } else if adding.value.is_empty() {
+        Some(Col::Value)
+    } else {
+        None
+    };
+    match missing {
+        // The value is the one cell left: it opens, and an empty value
+        // committed is refused there.
+        Some(Col::Value) if col == Col::Value => Err(format!("{} needs a value.", adding.name)),
+        Some(next) => {
+            page.open = Some(OpenCell {
+                row: Row::New,
+                col: next,
+                text: String::new(),
+                focus: true,
+            });
+            Ok(())
+        }
+        None => add_new(cx, plan_id, adding),
+    }
+}
+
+/// Make the new row a variable, as one step of Undo, and select it. A value
+/// written with a unit labels it with that unit's quantity.
+fn add_new(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    adding: NewRow,
+) -> Result<(), String> {
+    let NewRow { name, value } = adding;
+    let quantity = quantity_written(&value).unwrap_or(DesignVariableQuantity::Dimensionless);
+    let variable = DesignVariable::new(name.clone(), value, quantity, "", None, false)
+        .map_err(|reason| sentence(&reason))?;
+    let detail = format!("Created design variable {name}.");
+    commit(cx, plan_id, &detail, move |workspace, plan_id| {
+        workspace.content.add_design_variable(plan_id, variable)
+    })?;
+    let_new_row_go(cx);
+    cx.state.selected_design_variable = Some(name);
+    cx.state.variables.reveal = true;
+    Ok(())
 }
 
 /// Apply `text` to `col` of the variable `id`, as one step of Undo.
@@ -847,7 +1087,7 @@ fn apply_bound(
         (None, None) => {
             cx.state.variables.half_range = Some(HalfRange { id, col, text });
             cx.state.variables.open = Some(OpenCell {
-                id,
+                row: Row::Stored(id),
                 col: other_end,
                 text: String::new(),
                 focus: true,
@@ -1029,7 +1269,11 @@ pub(super) fn commit_open_cell(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), S
     // The other end of a half-typed range, still empty, is waiting to be
     // typed: it keeps the keyboard rather than letting the range go.
     let waiting = match (&mut page.open, &page.half_range) {
-        (Some(open), Some(half)) if open.id == half.id && open.text.trim().is_empty() => {
+        // An empty cell of the new row is said below, not refused.
+        (Some(open), _) if open.row == Row::New && open.text.trim().is_empty() => true,
+        (Some(open), Some(half))
+            if open.row == Row::Stored(half.id) && open.text.trim().is_empty() =>
+        {
             open.focus = true;
             true
         }
@@ -1040,6 +1284,36 @@ pub(super) fn commit_open_cell(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), S
         && let Some(plan_id) = plan_id(cx.model)
     {
         let _ = close_cell(cx, plan_id, cell);
+    }
+    // A new row with nothing typed was never wanted; one half typed waits,
+    // its empty cell taking the keyboard back.
+    if let Some(adding) = cx.state.variables.adding.clone() {
+        if adding.name.is_empty() && adding.value.is_empty() {
+            let_new_row_go(cx);
+        } else if !cx
+            .state
+            .variables
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.row == Row::New)
+        {
+            let col = if adding.name.is_empty() {
+                Col::Name
+            } else {
+                Col::Value
+            };
+            cx.state.variables.open = Some(OpenCell {
+                row: Row::New,
+                col,
+                text: String::new(),
+                focus: true,
+            });
+            return Err(if col == Col::Name {
+                "The new variable needs a name.".to_owned()
+            } else {
+                format!("{} needs a value before it is added.", adding.name)
+            });
+        }
     }
     let page = &cx.state.variables;
     if let Some(half) = page.half_range.as_ref()
@@ -1060,14 +1334,19 @@ pub(super) fn commit_open_cell(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), S
     let Some(refused) = page.refused.as_ref() else {
         return Ok(());
     };
-    let Some(stored) = variable(cx.model, refused.id) else {
-        cx.state.variables.refused = None;
-        return Ok(());
+    let name = match refused.row {
+        Row::Stored(id) => match variable(cx.model, id) {
+            Some(stored) => stored.name.clone(),
+            None => {
+                cx.state.variables.refused = None;
+                return Ok(());
+            }
+        },
+        Row::New => "the new variable".to_owned(),
     };
     Err(format!(
-        "The {} of {} was not set: {}",
+        "The {} of {name} was not set: {}",
         refused.col.noun(),
-        stored.name,
         refused.reason
     ))
 }

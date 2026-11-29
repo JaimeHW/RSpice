@@ -43,6 +43,7 @@ mod statement;
 mod studio;
 mod transient_checkpoint_exchange;
 mod variable_import;
+mod variables_page;
 mod variables_resolve;
 mod verify;
 mod verify_fixtures;

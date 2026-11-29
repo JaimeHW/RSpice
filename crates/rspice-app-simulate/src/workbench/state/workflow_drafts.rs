@@ -28,7 +28,6 @@
 pub enum SimulationWorkflowDialog {
     PlanManager(SimulationPlanManagerDraft),
     ClonePlan(ClonePlanDraft),
-    DesignVariable(DesignVariableDraft),
     SavedOutput(SavedOutputDraft),
     RenameAnalysis(RenameAnalysisDraft),
     CaptureGroup(CaptureGroupDraft),
@@ -455,33 +454,16 @@ impl ClonePlanDraft {
     }
 }
 
-#[derive(Debug, Clone)]
+/// One spec-sheet row as the import reads it, before it is a variable.
+#[derive(Debug, Clone, Default)]
 pub struct DesignVariableDraft {
     pub name: String,
     pub expression: String,
     pub quantity: usize,
     pub description: String,
     pub allowed_range: String,
-    /// Whether the optimizer may tune it. A new variable is not tunable until
-    /// its author says so.
+    /// Whether the optimizer may tune it.
     pub tunable: bool,
-    pub validation_error: Option<String>,
-}
-
-/// A new draft opens empty: the variable, its value, what it is for and its
-/// bounds are the author's, so none is written in for them to delete.
-impl Default for DesignVariableDraft {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            expression: String::new(),
-            quantity: 0,
-            description: String::new(),
-            allowed_range: String::new(),
-            tunable: false,
-            validation_error: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

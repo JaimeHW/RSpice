@@ -2,10 +2,10 @@
 //!
 //! Design variables arrive from a spec sheet, and typing forty of them one
 //! dialog at a time is not an authoring workflow. The import is nonetheless
-//! held to the same contract as a hand-typed variable: every row becomes a
-//! [`DesignVariableDraft`] and clears `design_variable_from_draft_categorized`,
-//! so there is one definition of a valid variable rather than a second, laxer
-//! one reached through a file.
+//! held to the same contract as a typed variable: every row becomes a
+//! [`DesignVariableDraft`] and clears `DesignVariable::new_defect`, so there
+//! is one definition of a valid variable rather than a second, laxer one
+//! reached through a file.
 //!
 //! **The import is guided rather than blind.** It used to be a single act —
 //! pick a file, and either the whole sheet landed or one prose sentence came
@@ -45,10 +45,63 @@ use crate::workbench::state::{
 };
 
 use super::workflows::{
-    commit_plan_change, design_variable_from_draft_categorized, finish_workflow_choice,
-    workflow_section_heading, workflow_setting_row, workflow_split_over,
-    workflow_validation_message,
+    commit_plan_change, finish_workflow_choice, workflow_section_heading, workflow_setting_row,
+    workflow_split_over, workflow_validation_message,
 };
+
+/// The variable a row's draft describes, or the contract it breaks and why.
+///
+/// The selections a draft carries are indices into option lists this import
+/// owns, so an index no list claims is a defect of the *record* rather than of
+/// the variable. A half-written allowed range is a bound; everything past the
+/// conversion is `DesignVariable::validate_defect`'s answer, unchanged.
+fn design_variable_from_draft_categorized(
+    draft: &DesignVariableDraft,
+) -> Result<crate::state::DesignVariable, (DesignVariableDefect, String)> {
+    use crate::state::DesignVariable;
+
+    let record = |message: String| (DesignVariableDefect::Record, message);
+    let quantity = DesignVariableQuantity::ALL
+        .get(draft.quantity)
+        .copied()
+        .ok_or_else(|| record("Quantity selection is invalid.".to_owned()))?;
+    let allowed_range = parse_design_variable_range(&draft.allowed_range)
+        .map_err(|message| (DesignVariableDefect::Bounds, message))?;
+    DesignVariable::new_defect(
+        draft.name.clone(),
+        draft.expression.clone(),
+        quantity,
+        draft.description.clone(),
+        allowed_range,
+        draft.tunable,
+    )
+}
+
+/// The `minimum \u{2026} maximum` a draft carries, as a range.
+fn parse_design_variable_range(
+    value: &str,
+) -> Result<Option<crate::state::DesignVariableRange>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let split = value
+        .split_once('\u{2026}')
+        .or_else(|| value.split_once("..="))
+        .or_else(|| value.split_once(".."));
+    let Some((minimum, maximum)) = split else {
+        return Err("Allowed range must be written as minimum \u{2026} maximum.".to_owned());
+    };
+    let minimum = minimum.trim();
+    let maximum = maximum.trim();
+    if minimum.is_empty() || maximum.is_empty() {
+        return Err("Allowed range requires both a minimum and maximum.".to_owned());
+    }
+    Ok(Some(crate::state::DesignVariableRange {
+        minimum: minimum.to_owned(),
+        maximum: maximum.to_owned(),
+    }))
+}
 
 /// A spec sheet is a table of typed parameters, not a data file. The ceiling
 /// bounds a mis-picked waveform dump before any of it is decoded.
@@ -871,7 +924,6 @@ fn draft_from_row(
         tunable: enumerated("tunable", cell(TUNABLE), &TUNABLE_CHOICES, Some(0))
             .map_err(unknown_option)?
             == 1,
-        validation_error: None,
     })
 }
 

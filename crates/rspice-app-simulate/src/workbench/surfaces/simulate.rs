@@ -67,9 +67,9 @@ use crate::workbench::framework::feature::{CommandSet, Cx};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{
-    AnalysisRunPointsDraft, ClonePlanDraft, DesignVariableDraft, RenameAnalysisDraft,
-    SavedOutputDraft, SimulationPlanManagerDraft, SimulationPlanManagerMode,
-    SimulationWorkflowDialog, WorkbenchSession, Workspace,
+    AnalysisRunPointsDraft, ClonePlanDraft, RenameAnalysisDraft, SavedOutputDraft,
+    SimulationPlanManagerDraft, SimulationPlanManagerMode, SimulationWorkflowDialog,
+    WorkbenchSession, Workspace,
 };
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation::output_contract::SavedOutputStorageEstimate;

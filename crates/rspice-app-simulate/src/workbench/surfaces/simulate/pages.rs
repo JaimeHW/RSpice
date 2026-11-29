@@ -377,27 +377,19 @@ type PageCommand = fn(&mut Cx<'_, SimulateFeature>);
 
 fn primary_action(page: SimulationPage) -> Option<(&'static str, PageCommand)> {
     match page {
-        SimulationPage::Variables => Some(("Add variable…", open_variable_dialog)),
         SimulationPage::Outputs => Some(("Add output…", open_output_dialog)),
         // Excitations has no primary action: a source is placed on the
         // schematic, and offering "Add source…" here would open a drawing tool
         // from a page that cannot show the drawing.
         SimulationPage::Analyses
         | SimulationPage::Excitations
+        | SimulationPage::Variables
         | SimulationPage::RunSet
         | SimulationPage::Models
         | SimulationPage::ConnectRules
         | SimulationPage::Solver
         | SimulationPage::Save => None,
     }
-}
-
-fn open_variable_dialog(cx: &mut Cx<'_, SimulateFeature>) {
-    cx.state.simulation_workflow = Some(
-        crate::workbench::state::SimulationWorkflowDialog::DesignVariable(
-            crate::workbench::state::DesignVariableDraft::default(),
-        ),
-    );
 }
 
 fn open_output_dialog(cx: &mut Cx<'_, SimulateFeature>) {

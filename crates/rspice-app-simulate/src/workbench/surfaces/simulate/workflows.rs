@@ -1,4 +1,4 @@
-//! The plan-editing workflows: clone a plan, add a design variable, save an output.
+//! The plan-editing workflows: clone a plan, save an output, group outputs.
 //!
 //! Each workflow is a draft that is validated before it is committed, so a
 //! dialog can be dismissed at any point without leaving the plan half-edited.
@@ -10,14 +10,12 @@ mod clone_plan;
 mod commit;
 mod output;
 mod rename_analysis;
-mod variable;
 
 pub use capture_group::*;
 pub use clone_plan::*;
 pub use commit::*;
 pub(crate) use output::*;
 use rename_analysis::*;
-pub(crate) use variable::*;
 
 use super::*;
 use crate::workbench::app_state::Model;
@@ -40,7 +38,6 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
             super::plan_manager::plan_manager_dialog(ctx, cx, draft);
         }
         SimulationWorkflowDialog::ClonePlan(draft) => clone_plan_dialog(ctx, cx, draft),
-        SimulationWorkflowDialog::DesignVariable(draft) => design_variable_dialog(ctx, cx, draft),
         SimulationWorkflowDialog::SavedOutput(draft) => saved_output_dialog(ctx, cx, draft),
         SimulationWorkflowDialog::RenameAnalysis(draft) => {
             rename_analysis_dialog(ctx, cx, draft);

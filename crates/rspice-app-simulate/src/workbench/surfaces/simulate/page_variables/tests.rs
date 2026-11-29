@@ -53,10 +53,32 @@ fn type_into(
     let plan_id = plan_id(&harness.model).expect("a stable plan");
     let id = stored(harness, name).id;
     let mut cx = harness.cx();
-    open_cell(&mut cx, id, col);
+    open_cell(&mut cx, Row::Stored(id), col);
     let mut cell = cx.state.variables.open.take().expect("the cell opens");
     cell.text = text.to_owned();
     close_cell(&mut cx, plan_id, cell)
+}
+
+/// Type `text` into the new row's open cell and close it as Enter does.
+fn type_into_new_row(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    text: &str,
+) -> Result<(), String> {
+    let plan_id = plan_id(&harness.model).expect("a stable plan");
+    let mut cx = harness.cx();
+    let mut cell = cx.state.variables.open.take().expect("a cell is open");
+    assert_eq!(cell.row, Row::New, "the open cell is on the new row");
+    cell.text = text.to_owned();
+    close_cell(&mut cx, plan_id, cell)
+}
+
+fn open_at(harness: &FeatureHarness<SimulateFeature>) -> Option<(Row, Col)> {
+    harness
+        .state
+        .variables
+        .open
+        .as_ref()
+        .map(|cell| (cell.row, cell.col))
 }
 
 fn refused(harness: &FeatureHarness<SimulateFeature>) -> Option<(String, String)> {
@@ -115,7 +137,7 @@ fn a_name_that_is_taken_or_not_an_identifier_is_refused_on_its_cell() {
     // The refused text is what the cell opens on again, and Escape lets it go.
     let id = stored(&harness, "W2").id;
     let mut cx = harness.cx();
-    open_cell(&mut cx, id, Col::Name);
+    open_cell(&mut cx, Row::Stored(id), Col::Name);
     let cell = cx.state.variables.open.take().expect("the cell opens");
     assert_eq!(cell.text, "2x");
     cancel_cell(&mut cx, &cell);
@@ -228,13 +250,13 @@ fn the_open_cell_commits_before_the_page_changes_and_a_refused_one_holds_it() {
     let id = stored(&harness, "W1").id;
 
     let mut cx = harness.cx();
-    open_cell(&mut cx, id, Col::Value);
+    open_cell(&mut cx, Row::Stored(id), Col::Value);
     cx.state.variables.open.as_mut().expect("open").text = "6u".to_owned();
     super::super::drafts::commit_open_drafts(&mut cx).expect("a value that reads commits");
     assert_eq!(stored(&harness, "W1").expression, "6u");
 
     let mut cx = harness.cx();
-    open_cell(&mut cx, id, Col::Value);
+    open_cell(&mut cx, Row::Stored(id), Col::Value);
     cx.state.variables.open.as_mut().expect("open").text = "2*(".to_owned();
     let error = super::super::drafts::commit_open_drafts(&mut cx).expect_err("does not read");
     assert!(
@@ -270,4 +292,83 @@ fn resolved_follows_the_variable_it_names_and_rows_are_made_only_on_change() {
     type_into(&mut harness, "W1", Col::Value, "VDD/2").expect("an expression");
     assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
     assert_eq!(resolved(&view, 0), "VDD is not defined");
+}
+
+#[test]
+fn a_variable_added_in_place_is_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+
+    begin_add(&mut harness.cx(), plan_id);
+    assert_eq!(open_at(&harness), Some((Row::New, Col::Name)));
+    type_into_new_row(&mut harness, "RL").expect("a free name");
+    assert_eq!(
+        names(&harness, plan_id),
+        ["W1"],
+        "a name alone is no variable"
+    );
+    assert_eq!(open_at(&harness), Some((Row::New, Col::Value)));
+    type_into_new_row(&mut harness, "10 kohm").expect("a value");
+
+    assert_eq!(names(&harness, plan_id), ["W1", "RL"]);
+    assert_eq!(
+        stored(&harness, "RL").quantity,
+        DesignVariableQuantity::Resistance
+    );
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("RL")
+    );
+    assert!(harness.state.variables.adding.is_none());
+    assert!(
+        harness.state.simulation_workflow.is_none(),
+        "no dialog opens on the way"
+    );
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+    harness.model.redo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1", "RL"]);
+}
+
+#[test]
+fn the_new_rows_name_is_refused_on_its_cell_and_escape_lets_the_row_go() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+
+    begin_add(&mut harness.cx(), plan_id);
+    let taken = type_into_new_row(&mut harness, "w1").expect_err("W1 holds it");
+    assert_eq!(taken, "w1 is taken by another variable.");
+    assert_eq!(refused(&harness), Some(("w1".to_owned(), taken)));
+
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::New, Col::Name);
+    let reopened = cx.state.variables.open.clone().expect("the cell opens");
+    assert_eq!(reopened.text, "w1", "the cell opens on what was refused");
+    let malformed = type_into_new_row(&mut harness, "9x").expect_err("not an identifier");
+    assert!(malformed.contains("must begin with"), "{malformed}");
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::New, Col::Name);
+    let cell = cx.state.variables.open.take().expect("the cell opens");
+    cancel_cell(&mut cx, &cell);
+    assert!(harness.state.variables.adding.is_none(), "the row goes");
+    assert_eq!(refused(&harness), None);
+}
+
+#[test]
+fn a_new_row_with_nothing_typed_goes_and_one_with_no_value_is_refused() {
+    let (mut harness, plan_id) = seeded(&[]);
+
+    begin_add(&mut harness.cx(), plan_id);
+    type_into_new_row(&mut harness, "").expect("nothing typed");
+    assert!(harness.state.variables.adding.is_none());
+
+    begin_add(&mut harness.cx(), plan_id);
+    type_into_new_row(&mut harness, "RL").expect("a free name");
+    let waiting = super::super::drafts::commit_open_drafts(&mut harness.cx())
+        .expect_err("a name with no value is not a variable");
+    assert_eq!(waiting, "RL needs a value before it is added.");
+    let empty = type_into_new_row(&mut harness, " ").expect_err("no value");
+    assert_eq!(empty, "RL needs a value.");
+    assert!(names(&harness, plan_id).is_empty());
 }
