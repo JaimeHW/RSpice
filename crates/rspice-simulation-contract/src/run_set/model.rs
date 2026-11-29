@@ -12,26 +12,68 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ReferencePoint, RunSetComposition, RunSetDimension, RunSetDimensionKind, RunSetReceipt,
+    ReferencePoint, RunSetComposition, RunSetCorner, RunSetDimension, RunSetDimensionKind,
+    RunSetReceipt,
 };
 
 /// The complete run-set working state.
 ///
 /// `revision` moves on every accepted mutation and is what a receipt reports.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredRunSet", into = "StoredRunSet")]
 pub struct RunSetState {
     /// Monotonic working revision.
     pub revision: u32,
-    /// Next identity number handed to a new dimension.
+    /// Next identity number handed to a new dimension or corner.
     pub sequence: u32,
     /// Ordered dimensions.
     pub dimensions: Vec<RunSetDimension>,
+    /// Named corners, in the order they are shown.
+    pub corners: Vec<RunSetCorner>,
     /// How they compose.
     pub composition: RunSetComposition,
     /// Transaction receipts, oldest first. Session evidence: a receipt records
     /// what a user did in this sitting, not a property of the saved plan.
-    #[serde(skip)]
     pub receipts: Vec<RunSetReceipt>,
+}
+
+/// A run set as a project stores it: no receipts, and the corners' values
+/// as written, read against their axes once the whole run set is held.
+#[derive(Serialize, Deserialize)]
+struct StoredRunSet {
+    revision: u32,
+    sequence: u32,
+    dimensions: Vec<RunSetDimension>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    corners: Vec<RunSetCorner>,
+    composition: RunSetComposition,
+}
+
+impl From<StoredRunSet> for RunSetState {
+    fn from(stored: StoredRunSet) -> Self {
+        let mut state = Self {
+            revision: stored.revision,
+            sequence: stored.sequence,
+            dimensions: stored.dimensions,
+            corners: stored.corners,
+            composition: stored.composition,
+            receipts: Vec::new(),
+        };
+        state.read_corners();
+        state
+    }
+}
+
+impl From<RunSetState> for StoredRunSet {
+    fn from(state: RunSetState) -> Self {
+        Self {
+            revision: state.revision,
+            sequence: state.sequence,
+            dimensions: state.dimensions,
+            corners: state.corners,
+            composition: state.composition,
+        }
+    }
 }
 
 /// The declared space, as a step of the setup's history holds it. Receipts
@@ -42,6 +84,7 @@ pub struct RunSetSnapshot {
     pub revision: u32,
     pub sequence: u32,
     pub dimensions: Vec<RunSetDimension>,
+    pub corners: Vec<RunSetCorner>,
     pub composition: RunSetComposition,
 }
 
@@ -52,6 +95,7 @@ impl Default for RunSetState {
             revision: 1,
             sequence: 1,
             dimensions: Vec::new(),
+            corners: Vec::new(),
             composition: RunSetComposition::default(),
             receipts: Vec::new(),
         }
@@ -98,6 +142,7 @@ impl RunSetState {
                     dimension
                 },
             ],
+            corners: Vec::new(),
             composition: RunSetComposition::default(),
             receipts: Vec::new(),
         }
@@ -205,6 +250,7 @@ impl RunSetState {
             revision: self.revision,
             sequence: self.sequence,
             dimensions: self.dimensions.clone(),
+            corners: self.corners.clone(),
             composition: self.composition.clone(),
         }
     }
@@ -216,6 +262,7 @@ impl RunSetState {
         self.revision = self.revision.max(snapshot.revision).saturating_add(1);
         self.sequence = snapshot.sequence;
         self.dimensions = snapshot.dimensions;
+        self.corners = snapshot.corners;
         self.composition = snapshot.composition;
     }
 }

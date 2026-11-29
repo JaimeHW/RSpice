@@ -30,12 +30,22 @@ use super::*;
 /// one rather than silently run everywhere.
 pub(super) type RunSetParticipation = HashMap<AnalysisInstanceId, HashSet<usize>>;
 
+/// A task's label in the Runs list: the analysis, the point's place in the
+/// run, and the point, by the name of the corner that made it where a named
+/// corner did, otherwise by its coordinates.
 pub(super) fn run_set_point_task_label(
     original_label: &str,
     point: &PreparedPvtPoint,
     point_index: usize,
     point_count: usize,
 ) -> String {
+    if let Some(corner) = &point.corner {
+        return format!(
+            "{original_label} \u{00b7} point {}/{} \u{00b7} {corner}",
+            point_index + 1,
+            point_count,
+        );
+    }
     let mut label = format!(
         "{original_label} \u{00b7} point {}/{} \u{00b7} {}",
         point_index + 1,
@@ -202,15 +212,18 @@ pub(super) fn expand_global_run_set_tasks(
 
             let (source_override, nominal_supply_voltage) = &prepared_sources[point_index];
             point_task.executable_netlist_override = source_override.clone();
+            // A named corner's point is a corner even where it sits on the
+            // reference: the nominal point is a swept one.
             point_task.pvt_point = Some(
                 attributed_pvt_point(
                     point,
-                    point_is_nominal(
-                        point,
-                        *nominal_supply_voltage,
-                        reference_process,
-                        reference_temperature_celsius,
-                    ),
+                    point.corner.is_none()
+                        && point_is_nominal(
+                            point,
+                            *nominal_supply_voltage,
+                            reference_process,
+                            reference_temperature_celsius,
+                        ),
                 )
                 .map_err(|error| {
                     PreparationError::new(

@@ -1044,6 +1044,7 @@ impl DataTable<'_> {
             rows,
             folded,
             foldable,
+            fold_room,
         } = head;
         let (rect, response) = ui.allocate_exact_size(
             vec2(geometry.content_width(), height),
@@ -1053,7 +1054,10 @@ impl DataTable<'_> {
                 Sense::hover()
             },
         );
-        let spoken = format!("{label}, {rows} {}", if rows == 1 { "row" } else { "rows" });
+        let spoken = match rows {
+            Some(rows) => format!("{label}, {rows} {}", if rows == 1 { "row" } else { "rows" }),
+            None => label.to_owned(),
+        };
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 if foldable {
@@ -1098,24 +1102,32 @@ impl DataTable<'_> {
                 icon.paint(&painter, mark, t.color.text_dim);
             }
             let count_font = theme::mono(tokens::FS_0, FontWeight::Regular);
-            let count = painter.layout_no_wrap(rows.to_string(), count_font, t.color.text_faint);
-            let words_left = if foldable {
+            let count = rows.map(|rows| {
+                painter.layout_no_wrap(rows.to_string(), count_font, t.color.text_faint)
+            });
+            let words_left = if foldable || fold_room {
                 mark.right() + CELL_PAD * 0.5
             } else {
                 shown.left() + TABLE_EDGE_INSET
             };
-            let room = (shown.right() - TABLE_EDGE_INSET - count.size().x - CELL_PAD - words_left)
-                .max(0.0);
+            let count_room = count
+                .as_ref()
+                .map_or(0.0, |count| count.size().x + CELL_PAD);
+            let room = (shown.right() - TABLE_EDGE_INSET - count_room - words_left).max(0.0);
             let label_font = theme::sans(tokens::FS_0, FontWeight::Medium);
             let words = elide_text(ui, label, &label_font, room);
             let words = painter.layout_no_wrap(words, label_font, t.color.text);
             let words_at = pos2(words_left, shown.center().y - words.size().y * 0.5);
-            let count_at = pos2(
-                words_at.x + words.size().x + CELL_PAD,
-                shown.center().y - count.size().y * 0.5,
-            );
+            let count_at = count.as_ref().map(|count| {
+                pos2(
+                    words_at.x + words.size().x + CELL_PAD,
+                    shown.center().y - count.size().y * 0.5,
+                )
+            });
             painter.galley(words_at, words, t.color.text);
-            painter.galley(count_at, count, t.color.text_faint);
+            if let Some((count, at)) = count.zip(count_at) {
+                painter.galley(at, count, t.color.text_faint);
+            }
             painter.hline(
                 shown.x_range(),
                 rect.bottom() - 0.5,
@@ -1129,10 +1141,15 @@ impl DataTable<'_> {
 /// A group head's words and whether a click folds it.
 pub(super) struct GroupHead<'a> {
     pub(super) label: &'a str,
-    /// How many of its rows the filter keeps.
-    pub(super) rows: usize,
+    /// How many of its rows the filter keeps; `None` for a band that states
+    /// no count.
+    pub(super) rows: Option<usize>,
     pub(super) folded: bool,
     pub(super) foldable: bool,
+    /// The label stands after a fold mark's room, whether or not the band
+    /// draws the mark: its table's other bands, or the table it continues,
+    /// fold.
+    pub(super) fold_room: bool,
 }
 
 /// The next editable cell of `cells` from `column`, one way or the other.

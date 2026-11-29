@@ -159,6 +159,14 @@ impl ResultsFeature {
         );
     }
 
+    /// Draw `output` in the sweep viewer, its plot fitted to it afresh, as a
+    /// hand-off that opens the viewer on one measurement asks.
+    pub fn show_sweep_output(cx: &mut Cx<'_, Self>, output: String) {
+        let session = &mut cx.state.results.session;
+        session.sweep.output = Some(output);
+        session.reset_plot_view(ResultViewer::Sweep, 0);
+    }
+
     /// Hold that the failure banner of run `run_sequence`, or of none, has
     /// its sites marked on the schematic.
     pub fn mark_failure_run(cx: &mut Cx<'_, Self>, run_sequence: Option<u64>) {

@@ -180,7 +180,7 @@ pub(super) fn reconcile_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
         presentation.complex_number_display(),
         t,
     );
-    if active_pane(&models, &state.results.session).is_some() {
+    if active_pane(&models, &state.results.session, StripSurface::Sheet).is_some() {
         return;
     }
 
@@ -224,12 +224,13 @@ pub(super) fn reconcile_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
 /// when the sheet has it, else the first, as the page fits it. While the
 /// page is in front its band's tools act on that strip, so an active pane
 /// of an analysis the page does not draw, or a strip drawn against a signal
-/// it does not draw, hands them to the page's top pane.
+/// it does not draw, hands them to the page's top pane. Returns the
+/// analysis the page draws, none while it has nothing to draw.
 pub(super) fn reconcile_plot_page_pane(
     state: &mut ResultsParts<'_>,
     t: &Tokens,
     shown: Option<AnalysisPresentationKey>,
-) {
+) -> Option<AnalysisPresentationKey> {
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
         &state.model.simulation,
@@ -237,12 +238,9 @@ pub(super) fn reconcile_plot_page_pane(
         presentation.complex_number_display(),
         t,
     );
-    let Some(model) = shown
+    let model = shown
         .and_then(|shown| models.iter().find(|model| model.analysis_key == shown))
-        .or_else(|| models.first())
-    else {
-        return;
-    };
+        .or_else(|| models.first())?;
     let session = &mut state.results.session;
     session.xy_focus.active = None;
     let panes = model.unit_panes();
@@ -255,6 +253,7 @@ pub(super) fn reconcile_plot_page_pane(
             unit: pane.unit.to_owned(),
         });
     }
+    Some(model.analysis_key)
 }
 
 fn matching_spec_limits(
@@ -329,9 +328,9 @@ pub(super) fn spec_limits_available(state: &mut ResultsParts<'_>, t: &Tokens) ->
         presentation.complex_number_display(),
         t,
     );
-    active_pane(&models, &state.results.session).is_some_and(|(model, _, pane)| {
-        !matching_spec_limits(state.results_reads(), model, &pane, t).is_empty()
-    })
+    active_pane(&models, &state.results.session, StripSurface::Sheet).is_some_and(
+        |(model, _, pane)| !matching_spec_limits(state.results_reads(), model, &pane, t).is_empty(),
+    )
 }
 
 pub(super) fn family_envelope_available(state: &mut ResultsParts<'_>, t: &Tokens) -> bool {
@@ -343,7 +342,8 @@ pub(super) fn family_envelope_available(state: &mut ResultsParts<'_>, t: &Tokens
         t,
     );
     let generation = state.results.models.generation();
-    let Some((model, _, pane)) = active_pane(&models, &state.results.session) else {
+    let Some((model, _, pane)) = active_pane(&models, &state.results.session, StripSurface::Sheet)
+    else {
         return false;
     };
     !extent::family_envelopes(&mut state.results.plans.envelopes, generation, model, &pane)
@@ -374,7 +374,7 @@ fn cursor_marker_target(
         .cursors
         .a
         .filter(|value| value.is_finite())?;
-    let (model, _, pane) = active_pane(models, &state.results.session)?;
+    let (model, _, pane) = active_pane(models, &state.results.session, StripSurface::Sheet)?;
     let pane_traces = pane
         .traces
         .iter()
@@ -636,12 +636,33 @@ pub struct ActivePaneFacts {
     /// what the reader is actually looking at rather than on an empty field.
     pub x_extent: Option<(f64, f64)>,
     pub y_extent: Option<(f64, f64)>,
+    /// While the reader works in a strip drawn against a signal, what it
+    /// draws and the scale of its own X axis: the facts above are then that
+    /// strip's, its window and units, not those of the pane it plots.
+    pub xy: Option<XyPaneFacts>,
+}
+
+/// What the Active pane section states of a strip drawn against a signal
+/// beyond what it states of any pane.
+pub struct XyPaneFacts {
+    /// Its curves and what they are drawn against, "V(out) vs V(in)".
+    pub name: String,
+    /// The scale its X axis is drawn on, its own and not its analysis'.
+    pub x_scale: &'static str,
 }
 
 pub fn active_pane_facts(tokens: &Tokens, state: &mut ResultsParts<'_>) -> ActivePaneFacts {
+    let analysis = active_pane_analysis(tokens, state);
+    let limit_mask = if state.results.session.show_spec_limits {
+        "specification limits"
+    } else {
+        "off"
+    };
+    if let Some(facts) = active_xy_pane_facts(tokens, state, analysis.clone(), limit_mask) {
+        return facts;
+    }
     let x_unit = active_pane_x_unit(tokens, state);
     let (x_extent, y_extent) = active_pane_extents(tokens, state);
-    let analysis = active_pane_analysis(tokens, state);
     let unit = active_pane_axis_unit(tokens, state);
     let scale = active_pane_log_y(tokens, state).map(scale_name);
     ActivePaneFacts {
@@ -649,13 +670,10 @@ pub fn active_pane_facts(tokens: &Tokens, state: &mut ResultsParts<'_>) -> Activ
         x_unit,
         analysis,
         scale,
-        limit_mask: if state.results.session.show_spec_limits {
-            "specification limits"
-        } else {
-            "off"
-        },
+        limit_mask,
         x_extent,
         y_extent,
+        xy: None,
     }
 }
 
@@ -904,8 +922,17 @@ fn active_pane_extents(
     (x, y)
 }
 
-/// Whether the active pane's axis carries an explicit interval.
+/// Whether the active pane's axis carries an explicit interval: the
+/// window of the strip drawn against a signal the reader works in, while
+/// they work in one.
 pub(crate) fn active_pane_axis_is_pinned(results: &ResultsState, axis: super::PaneAxis) -> bool {
+    if let Some(strip) = focused_xy(&results.session).map(|index| &results.session.xy_strips[index])
+    {
+        return match axis {
+            super::PaneAxis::X => strip.x_view.is_some(),
+            super::PaneAxis::Y => strip.y_view.is_some(),
+        };
+    }
     let Some(key) = results.session.active_wave_pane.as_ref() else {
         return false;
     };
@@ -924,15 +951,14 @@ pub(crate) fn active_pane_axis_is_pinned(results: &ResultsState, axis: super::Pa
 /// one abscissa, so an explicit X writes through every pane the way a drag
 /// on the shared strip does. Y is the pane's own, because each pane carries
 /// its own unit and one interval across volts and amps would mean nothing.
+/// A strip drawn against a signal the reader works in holds both axes of
+/// its own window, as its zoom does.
 pub(crate) fn set_active_pane_axis_range(
     tokens: &Tokens,
     state: &mut ResultsParts<'_>,
     axis: super::PaneAxis,
     range: Option<(f64, f64)>,
 ) -> bool {
-    let Some(key) = state.results.session.active_wave_pane.clone() else {
-        return false;
-    };
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
         &state.model.simulation,
@@ -940,6 +966,17 @@ pub(crate) fn set_active_pane_axis_range(
         presentation.complex_number_display(),
         tokens,
     );
+    if let Some((index, _, _)) = active_xy(&models, &state.results.session, StripSurface::Sheet) {
+        let held = &mut state.results.session.xy_strips[index];
+        match axis {
+            super::PaneAxis::X => held.x_view = range,
+            super::PaneAxis::Y => held.y_view = range,
+        }
+        return true;
+    }
+    let Some(key) = state.results.session.active_wave_pane.clone() else {
+        return false;
+    };
     let Some(model) = models
         .iter()
         .find(|model| model.analysis_key == key.analysis)

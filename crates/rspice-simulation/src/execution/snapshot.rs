@@ -620,6 +620,10 @@ struct PreparedPvtPoint {
     /// expansion mints one; a corner or temperature declaration owns its own
     /// space, which no per-analysis participation addresses.
     run_set_point_key: Option<String>,
+    /// The name the run set gives this point where a named corner made it:
+    /// the corner's name, then the coordinates that tell it from the
+    /// corner's other points.
+    corner: Option<String>,
 }
 
 /// Read-only fields rendered by the existing mockup preflight surface.
@@ -2301,6 +2305,7 @@ fn derive_pvt_points(
         let mut prepared = Vec::with_capacity(points.len());
         for point in points {
             let run_set_point_key = point.point_key();
+            let corner = point.corner.map(|_| point.label());
             let mut process = reference_process;
             let mut voltage = None;
             let mut supply_source_names = Vec::new();
@@ -2357,6 +2362,7 @@ fn derive_pvt_points(
                 source_overrides,
                 corner_contract: Some(run_set.corner_contract.clone()),
                 run_set_point_key: Some(run_set_point_key),
+                corner,
             });
         }
         if prepared.is_empty() {
@@ -2466,6 +2472,7 @@ fn reference_pvt_point(process: ProcessCorner, temperature_celsius: f64) -> Prep
         source_overrides: Vec::new(),
         corner_contract: None,
         run_set_point_key: None,
+        corner: None,
     }
 }
 

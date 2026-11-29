@@ -212,11 +212,12 @@ pub struct VerificationSessionState {
     /// The Corners table's selected cell, sort and sideways scroll.
     #[serde(skip)]
     pub corners_table: crate::ui::widgets::table::TableState,
-    /// Corners lists the points as rows and the specifications as columns.
+    /// Corners is transposed, as Transpose shows pressed: the specifications
+    /// as rows and the points as columns. It opens with the points as rows.
     #[serde(default)]
     pub corners_transposed: bool,
-    /// Corners hides the specifications with no failing cell; transposed,
-    /// the points with none.
+    /// Corners hides the points with no failing cell; transposed, the
+    /// specifications with none.
     #[serde(default)]
     pub corners_failing_only: bool,
     /// The Monte Carlo table's selected specification, sort and scroll.

@@ -325,7 +325,7 @@ M1 d g 0 0 NM W=10u L=1u
         .expect("the transient carries its SOA verdicts");
     assert_eq!(evaluations.len(), 1);
     let rule = &evaluations[0];
-    assert_eq!(rule["parameter"], "Id");
+    assert_eq!(rule["parameter"], "drain_current");
     assert_eq!(rule["unit"], "A");
     let samples = rule["sample_count"].as_u64().unwrap();
     assert!(samples > 0 && samples <= time.len() as u64);

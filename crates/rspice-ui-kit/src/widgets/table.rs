@@ -918,6 +918,8 @@ pub struct DataTable<'a> {
     /// The table drawn above this one this frame, whose columns this one
     /// continues.
     continues: Option<&'a str>,
+    /// Copy the selected rows this frame, as Ctrl+C does.
+    copy: bool,
 }
 
 /// Where a table's columns stood the frame it last drew, for a table that
@@ -928,6 +930,9 @@ struct Continued {
     frozen: usize,
     scrolls_x: bool,
     offset: f32,
+    /// Its group bands carry fold marks, so their labels stand after a
+    /// mark's room.
+    folds: bool,
 }
 
 /// Where the table built as `DataTable::new(table, ..)` leaves its columns.
@@ -1212,14 +1217,17 @@ impl<'a> DataTable<'a> {
             revision: None,
             ends_on_rule: false,
             continues: None,
+            copy: false,
         }
     }
 
     /// The same table continued under `first`, a table drawn above it this
     /// frame with the same columns: no head of its own, and its columns
     /// stand where `first`'s stand, at the widths `first` gave them, the
-    /// reader's sizing included, and scrolled sideways with it. Two blocks
-    /// of rows read as one table: a corner table's axes, then its points.
+    /// reader's sizing included, and scrolled sideways with it. Its group
+    /// bands' labels stand where `first`'s do, after a fold mark's room
+    /// where `first`'s bands fold, though its own may not. Two blocks of
+    /// rows read as one table: a corner table's axes, then its points.
     pub fn continues(mut self, first: &'a str) -> Self {
         self.continues = Some(first);
         self
@@ -1332,12 +1340,21 @@ impl<'a> DataTable<'a> {
     /// under a head as tall as a form's section band and in its grey: a list a
     /// page reads on its own, beside a form, rather than a dense results grid.
     /// Its words are a size up, so size its columns with
-    /// [`fitted_standard_width`], and only its head is ruled between columns:
-    /// its rows keep the frozen edge ([`DataTable::freeze`]) alone, which
-    /// breaks at each group's band so the band runs the table's full width.
+    /// [`fitted_standard_width`], and only its head is ruled between columns;
+    /// it draws no frozen edge ([`DataTable::freeze`]), the head's rule
+    /// standing where its frozen columns end.
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
+        self
+    }
+
+    /// Copy the selected rows this frame under their heads, as Ctrl+C does:
+    /// a row menu's Copy, whose choice the page learns after the table is
+    /// drawn and so asks for the frame after. Only a table with state has a
+    /// selection to copy.
+    pub fn copy_selection(mut self, now: bool) -> Self {
+        self.copy = now;
         self
     }
 
@@ -1673,7 +1690,12 @@ impl<'a> DataTable<'a> {
             .flatten();
         let focused = state.is_some() && ui.memory(|memory| memory.has_focus(table_id));
         response.focused = focused;
+        // A band folds in a table with state; a continuation's bands keep
+        // the room of the folds of the table it continues.
+        let bands_fold = state.is_some() && !self.groups.is_empty();
+        let fold_room = bands_fold || continued.as_ref().is_some_and(|first| first.folds);
         let mut keyed_menu = false;
+        let mut copy = self.copy;
         if let Some(state) = state.as_deref_mut()
             && focused
         {
@@ -1822,22 +1844,28 @@ impl<'a> DataTable<'a> {
                 }
             }
             response.delete = keys.delete && state.selection.is_some();
-            if keys.copy && state.selection.is_some() {
-                let (named, heads) = self.copied_heads();
-                let lines = shown
-                    .iter()
-                    .filter(|row| state.is_selected(**row))
-                    .map(|row| self.copied_line(&named, rows.get(*row)))
-                    .collect::<Vec<_>>();
-                ui.ctx().copy_text(
-                    heads
-                        .into_iter()
-                        .chain(lines)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-            }
+            copy |= keys.copy;
             keyed_menu = keys.menu && state.selection.is_some();
+        }
+        // Ctrl+C, or the page's own Copy, copies the selected rows under
+        // their heads.
+        if copy
+            && let Some(state) = state.as_deref()
+            && state.selection.is_some()
+        {
+            let (named, heads) = self.copied_heads();
+            let lines = shown
+                .iter()
+                .filter(|row| state.is_selected(**row))
+                .map(|row| self.copied_line(&named, rows.get(*row)))
+                .collect::<Vec<_>>();
+            ui.ctx().copy_text(
+                heads
+                    .into_iter()
+                    .chain(lines)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
         }
         let reveal_y = reveal
             .and_then(|row| lines.iter().position(|line| *line == Line::Row(row)))
@@ -1900,8 +1928,6 @@ impl<'a> DataTable<'a> {
             .unwrap_or_default();
         let modifiers = ui.input(|input| input.modifiers);
         let mut folds = Vec::new();
-        // Where each group's band was drawn, top to bottom.
-        let mut band_rows = Vec::new();
         let mut take_focus = false;
         // The table's one stop holds its rows for a reader: made before
         // them, so they find it.
@@ -1952,19 +1978,18 @@ impl<'a> DataTable<'a> {
             }
             ui.scope_builder(builder, |ui| {
                 ui.skip_ahead_auto_ids(first);
-                for (place, line) in (first..).zip(&lines[first..last]) {
+                for line in &lines[first..last] {
                     match *line {
                         Line::Group { group, rows: count } => {
-                            let line_top = top + place as f32 * row_h;
-                            band_rows.push(egui::Rangef::new(line_top, line_top + row_h));
                             let label = &self.groups[group].label;
                             let head = body::GroupHead {
                                 label,
-                                rows: count,
+                                rows: self.groups[group].counted.then_some(count),
                                 folded: state
                                     .as_deref()
                                     .is_some_and(|state| state.is_folded(label)),
                                 foldable: state.is_some(),
+                                fold_room,
                             };
                             if self.group_head(ui, view, &geometry, row_h, head) {
                                 folds.push(label.clone());
@@ -2056,6 +2081,7 @@ impl<'a> DataTable<'a> {
                         frozen: geometry.frozen(),
                         scrolls_x,
                         offset: view.offset,
+                        folds: bands_fold,
                     }),
                 );
             });
@@ -2088,37 +2114,19 @@ impl<'a> DataTable<'a> {
                 }
             }
         }
-        if geometry.frozen() > 0 {
+        // A standard table rules its columns in the head alone and draws no
+        // frozen edge: the head's rule stands where its frozen columns end.
+        if geometry.frozen() > 0 && !self.standard {
             let edge = viewport_left + geometry.freeze_edge();
-            // The edge runs down every row, a standard table's too, though
-            // it rules its other columns in the head alone: it divides what
-            // a row is from what it is read against. It stops under the
-            // last row: below the rows there are no columns for it to divide.
+            // The edge stops under the last row: below the rows there are no
+            // columns for it to divide.
             let bottom = (output.inner_rect.top() + output.content_size.y - output.state.offset.y)
                 .min(output.inner_rect.bottom());
-            // A standard table's group bands run its full width, so its edge
-            // breaks at each of them.
-            let breaks = if self.standard {
-                band_rows.as_slice()
-            } else {
-                &[]
-            };
-            let stroke = egui::Stroke::new(1.0, t.color.border_strong);
-            let mut from = head_block.top();
-            for band in breaks {
-                let start = band.min.max(output.inner_rect.top());
-                let end = band.max.min(bottom);
-                if start >= end {
-                    continue;
-                }
-                if start > from {
-                    ui.painter().vline(edge, from..=start, stroke);
-                }
-                from = end;
-            }
-            if bottom > from {
-                ui.painter().vline(edge, from..=bottom, stroke);
-            }
+            ui.painter().vline(
+                edge,
+                head_block.top()..=bottom,
+                egui::Stroke::new(1.0, t.color.border_strong),
+            );
         }
         if self.order.is_some() {
             let page = |column: usize| self.page_column(column);

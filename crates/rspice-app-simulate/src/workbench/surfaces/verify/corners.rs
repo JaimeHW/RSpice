@@ -1,12 +1,14 @@
 //! Corners: every specification at every point the run solved.
 //!
-//! One row per specification and one column per point, the nominal point
-//! first, as the ADE Assembler detail view lays a corner run out. The head
-//! names each point without a legend: one band row for each coordinate that
-//! varies across the run but the last, a run of equal neighbours under one
-//! span, and the head row itself stating the last coordinate. Transposed, the
-//! points are the rows, their coordinates the leading columns, and every
-//! specification a column to sort by.
+//! Corners opens with a point a row, under section bands, the nominal point
+//! first, as the ADE Assembler Detail-Transpose view lays a corner run out:
+//! each point's mark and coordinates lead its row, every specification is a
+//! column to sort by, and each one's limit, worst, least and greatest value
+//! are pinned under the rows. Transposed, a specification is a row and a
+//! point a column; the head names each point without a legend: one band row
+//! for each coordinate that varies across the run but the last, a run of
+//! equal neighbours under one span, and the head row itself stating the last
+//! coordinate.
 //!
 //! Nothing here judges a value. Every cell is the verification sheet's, and
 //! its colour is the sheet's status for it: a failure, an error and a value
@@ -24,13 +26,22 @@ use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::state::FamilyMemberId;
 use crate::ui::widgets::table::{
-    Align, Cell, Column, DataTable, RowKey, Selection, SortKey, Span, TableState,
+    Cell, Column, ContextRequest, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
 };
 use crate::workbench::framework::command_registry::ids;
-use crate::workbench::framework::requests::SetFamilyFilter;
+use crate::workbench::framework::requests::{SetFamilyFilter, ShowSweepOutput};
 use crate::workbench::simulate::commands::SimulateCommand;
 
-/// The plain arrangement's leading columns: Specification, Limit, Min, Max.
+mod grouped;
+
+use grouped::points_table;
+pub(crate) use grouped::specification_facts;
+
+/// The transposed arrangement's table: a specification a row.
+const SPECIFICATIONS_ID: &str = "verify.corners";
+
+/// The transposed arrangement's leading columns: Specification, Limit, Min,
+/// Max.
 /// All four stay put while the points scroll, as ADE Assembler's Detail view
 /// reads a specification's spread across the run before its corners: the
 /// worst case is the row's answer, so it never scrolls out of view.
@@ -50,6 +61,7 @@ fn coordinate(value: f64) -> String {
 /// `125 °C`, `rload = 2k`.
 pub(super) fn axis_value(point: &Point, axis: &PointAxis) -> Option<String> {
     match axis {
+        PointAxis::Corner => point.corner.clone(),
         PointAxis::Process => point.process.clone(),
         PointAxis::Supply => point
             .supply_voltage
@@ -70,13 +82,14 @@ fn axis_number(point: &Point, axis: &PointAxis) -> Option<f64> {
     match axis {
         PointAxis::Supply => point.supply_voltage,
         PointAxis::Temperature => point.temperature_celsius,
-        PointAxis::Process | PointAxis::Swept { .. } => None,
+        PointAxis::Corner | PointAxis::Process | PointAxis::Swept { .. } => None,
     }
 }
 
 /// An axis as a column head names it.
 fn axis_name(axis: &PointAxis) -> String {
     match axis {
+        PointAxis::Corner => "Corner".to_owned(),
         PointAxis::Process => "Process".to_owned(),
         PointAxis::Supply => "Supply".to_owned(),
         PointAxis::Temperature => "Temperature".to_owned(),
@@ -95,8 +108,8 @@ fn marked(point: &Point, text: String) -> String {
 }
 
 /// What a point states on the last axis that varies, or its own name when no
-/// axis does: the head row of the plain arrangement, and the last coordinate
-/// of a transposed row.
+/// axis does: the head row of the transposed arrangement, and the last
+/// coordinate of a point's row.
 fn last_coordinate(point: &Point, axes: &[PointAxis]) -> String {
     let value = axes
         .last()
@@ -124,7 +137,7 @@ fn point_detail(point: &Point) -> String {
     }
 }
 
-/// The plain arrangement's head over the point columns: a band row for each
+/// The transposed arrangement's head over the point columns: a band row for each
 /// varying axis but the last, and the head row's words for each point.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PointHeads {
@@ -175,8 +188,8 @@ const fn is_failing(status: CellStatus) -> bool {
     matches!(status, CellStatus::Fail | CellStatus::Error)
 }
 
-/// The specifications the plain arrangement lists, by their place in the
-/// sheet: every one, or only those with a failing cell.
+/// The specifications the transposed arrangement lists, by their place in
+/// the sheet: every one, or only those with a failing cell.
 pub(super) fn shown_specifications(sheet: &Sheet, failing_only: bool) -> Vec<usize> {
     (0..sheet.rows.len())
         .filter(|row| {
@@ -189,8 +202,8 @@ pub(super) fn shown_specifications(sheet: &Sheet, failing_only: bool) -> Vec<usi
         .collect()
 }
 
-/// The points the transposed arrangement lists: every one, or only those
-/// where some specification fails.
+/// The points Corners lists as it opens: every one, or only those where some
+/// specification fails.
 pub(super) fn shown_points(sheet: &Sheet, failing_only: bool) -> Vec<usize> {
     (0..sheet.points.len())
         .filter(|point| {
@@ -216,14 +229,36 @@ const fn severity(status: CellStatus) -> Option<u8> {
     }
 }
 
-/// A point's status: the worst of its cells.
+/// What `cell` says of its point, as the status bar's count would: its
+/// status where its row has a limit the run answers and no waiver settles
+/// it, and a failed measurement wherever the count counts one; `None` for a
+/// value a specification only tracks, which judges nothing.
+fn judged_status(row: &Row, cell: &SheetCell) -> Option<CellStatus> {
+    let counted = matches!(
+        row.status,
+        Some(
+            RowStatus::Pass
+                | RowStatus::Near
+                | RowStatus::Fail
+                | RowStatus::Error
+                | RowStatus::NotMeasured
+        )
+    );
+    let limited = !matches!(
+        row.comparison,
+        rspice_results::specification::SpecificationComparison::Tracked
+    );
+    (counted && (limited || cell.status == CellStatus::Error) && severity(cell.status).is_some())
+        .then_some(cell.status)
+}
+
+/// A point's status: the worst of its judged cells; `None`, a blank
+/// Status, for a point none of whose specifications has a limit.
 pub(super) fn point_status(sheet: &Sheet, point: usize) -> Option<CellStatus> {
     sheet
         .rows
         .iter()
-        .filter_map(|row| row.cells.get(point))
-        .map(|cell| cell.status)
-        .filter(|status| severity(*status).is_some())
+        .filter_map(|row| judged_status(row, row.cells.get(point)?))
         .max_by_key(|status| severity(*status))
 }
 
@@ -232,14 +267,22 @@ pub(crate) fn limit_text(row: &Row) -> String {
     rspice_results::verification::limit_text(&row.comparison, &row.unit).unwrap_or_default()
 }
 
+/// What a tracked specification's empty limit says on hover.
+const TRACKED_HINT: &str = "Tracked: recorded, not judged.";
+
 /// A limit's cell: its words in mono, the guard band on hover when it has
 /// one, nothing for a specification that only tracks its value.
 fn limit_cell(row: &Row) -> Cell {
     let text = limit_text(row);
     if text.is_empty() {
-        return Cell::empty().hint("Tracked: recorded, not judged.");
+        return Cell::empty().hint(TRACKED_HINT);
     }
-    let cell = Cell::number(text);
+    with_guard_band(row, Cell::number(text))
+}
+
+/// `cell`, a limit's, saying on hover that the limit is tightened by its
+/// guard band when it has one.
+fn with_guard_band(row: &Row, cell: Cell) -> Cell {
     if row.guard_band > 0.0 {
         cell.hint(format!(
             "Judged against the limit tightened by its guard band of {}.",
@@ -250,19 +293,71 @@ fn limit_cell(row: &Row) -> Cell {
     }
 }
 
+/// What a limit's margin is a share of: a one-sided limit's bound, half a
+/// range; `None` for a specification that only tracks its value.
+fn limit_scale(row: &Row) -> Option<f64> {
+    match row.comparison.bounds() {
+        (Some(bound), None) | (None, Some(bound)) => Some(bound.abs()),
+        (Some(min), Some(max)) => Some((max - min) * 0.5),
+        (None, None) => None,
+    }
+}
+
+/// A value as its hover and the inspector state it: in full, then how far
+/// inside or over its limit it is, inside as a share of the limit too, and
+/// near its limit where it is: `872.3 µA: 4.128 mA inside ≤ 5 mA (83 %)`,
+/// `8.723 mA: 3.723 mA over ≤ 5 mA`. A value a specification only tracks
+/// is stated alone; `None` for a cell with no value.
+pub(super) fn reading_words(row: &Row, cell: &SheetCell) -> Option<String> {
+    let value = cell.value?;
+    let shown = format_value(value, &row.unit);
+    let limit = limit_text(row);
+    let Some(margin) = cell.signed_margin.filter(|_| !limit.is_empty()) else {
+        return Some(shown);
+    };
+    let apart = difference_text(margin.abs(), value, &row.unit);
+    let apart = apart.trim_start_matches(['+', '\u{2212}']);
+    let guarded = if row.guard_band > 0.0 {
+        format!(" guarded by {}", format_bound(row.guard_band, &row.unit))
+    } else {
+        String::new()
+    };
+    if margin.is_sign_negative() {
+        return Some(format!("{shown}: {apart} over {limit}{guarded}"));
+    }
+    let share = limit_scale(row)
+        .filter(|scale| *scale > 0.0)
+        .map(|scale| {
+            let percent = margin / scale * 100.0;
+            if percent < 10.0 {
+                format!(" ({percent:.1} %)")
+            } else {
+                format!(" ({percent:.0} %)")
+            }
+        })
+        .unwrap_or_default();
+    let near = if cell.status == CellStatus::Near {
+        ", near its limit"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{shown}: {apart} inside {limit}{guarded}{share}{near}"
+    ))
+}
+
 /// One sheet cell as the table shows it, inked by its status and nothing
-/// else.
-pub(super) fn value_cell(cell: &SheetCell, unit: &str) -> Cell {
+/// else, its value, limit and margin on hover.
+pub(super) fn value_cell(row: &Row, cell: &SheetCell) -> Cell {
+    let unit = row.unit.as_str();
     let number =
         |value: f64| Cell::number(format_value(value, unit)).sort_by(SortKey::Number(value));
-    let margin = |shown: Cell| match cell.value.zip(cell.signed_margin) {
-        Some((value, margin)) => {
-            shown.hint(format!("Margin {}", difference_text(margin, value, unit)))
-        }
+    let margin = |shown: Cell| match reading_words(row, cell) {
+        Some(words) => shown.hint(words),
         None => shown,
     };
     match (cell.status, cell.value) {
-        (CellStatus::Pass, Some(value)) => number(value),
+        (CellStatus::Pass, Some(value)) => margin(number(value)),
         (CellStatus::Near, Some(value)) => margin(number(value).judged(Verdict::Near)),
         (CellStatus::Fail, Some(value)) => margin(number(value).judged(Verdict::Fail)),
         (CellStatus::Fail, None) => Cell::verdict(Verdict::Fail),
@@ -278,19 +373,6 @@ pub(super) fn value_cell(cell: &SheetCell, unit: &str) -> Cell {
             cell
         }
         (CellStatus::Pass | CellStatus::Near | CellStatus::Absent, _) => Cell::absent(),
-    }
-}
-
-/// A point's status as a word, coloured as its worst cell is.
-fn status_cell(status: Option<CellStatus>) -> Cell {
-    match status {
-        Some(CellStatus::Pass) => Cell::verdict(Verdict::Pass),
-        Some(CellStatus::Near) => Cell::verdict(Verdict::Near),
-        Some(CellStatus::Fail) => Cell::verdict(Verdict::Fail),
-        Some(CellStatus::Error) => {
-            Cell::problem("Error", Problem::Failure).sort_by(SortKey::Status(4))
-        }
-        Some(CellStatus::Excluded | CellStatus::Absent) | None => Cell::empty(),
     }
 }
 
@@ -347,10 +429,66 @@ pub(super) fn corners_summary(sheet: &Sheet) -> Summary {
     }
 }
 
-/// The transposed arrangement's leading columns: one per varying axis, or
-/// the point's name when nothing varies, then its status.
-pub(super) fn transposed_leading(sheet: &Sheet) -> usize {
-    sheet.axes.len().max(1) + 1
+/// The axes the points arrangement heads a column with: every varying
+/// axis, and Corner first wherever a point has a corner's name or is the
+/// nominal point, so the nominal mark stands in a column of names and the
+/// coordinate columns hold values only.
+pub(super) fn point_axes(sheet: &Sheet) -> Vec<PointAxis> {
+    let mut axes = sheet.axes.clone();
+    if !axes.is_empty()
+        && !axes.contains(&PointAxis::Corner)
+        && sheet.points.iter().any(|point| point.nominal)
+    {
+        axes.insert(0, PointAxis::Corner);
+    }
+    axes
+}
+
+/// The points arrangement's leading columns: the point's mark, then one
+/// per axis it heads, or the point's name when nothing varies.
+pub(super) fn point_leading(sheet: &Sheet) -> usize {
+    point_axes(sheet).len().max(1) + 1
+}
+
+/// What a point holds on one axis, as its row's cell under that
+/// axis's head: the value alone, its unit muted where the axis has one
+/// (`125 °C`, `1.62 V`, `1k`); under Corner, the corner's name or the
+/// nominal mark.
+pub(super) fn coordinate_cell(point: &Point, axis: &PointAxis) -> Cell {
+    let reading = |value: f64, unit: &str| {
+        Cell::runs(vec![
+            TextRun::Value(coordinate(value)),
+            TextRun::Muted(format!(" {unit}")),
+        ])
+    };
+    let cell = match axis {
+        PointAxis::Corner => match (&point.corner, point.nominal) {
+            (Some(name), _) => Cell::text(name),
+            (None, true) => Cell::text(NOMINAL),
+            (None, false) => Cell::empty(),
+        },
+        PointAxis::Process => point
+            .process
+            .as_deref()
+            .map_or_else(Cell::empty, Cell::text),
+        PointAxis::Supply => point
+            .supply_voltage
+            .map_or_else(Cell::empty, |volts| reading(volts, "V")),
+        PointAxis::Temperature => point
+            .temperature_celsius
+            .map_or_else(Cell::empty, |celsius| reading(celsius, "\u{00b0}C")),
+        PointAxis::Swept { axis, name } => point
+            .swept_values
+            .iter()
+            .find(|value| value.axis == *axis && value.name == *name)
+            .map_or_else(Cell::empty, |value| {
+                Cell::runs(vec![TextRun::Value(value.value.clone())])
+            }),
+    };
+    match axis_number(point, axis) {
+        Some(value) => cell.sort_by(SortKey::Number(value)),
+        None => cell,
+    }
 }
 
 /// The cell the reader selected in Corners: its point, and its
@@ -363,9 +501,9 @@ pub(crate) struct SelectedPoint {
 
 /// The cell Corners' selection names, read through either arrangement.
 ///
-/// Rows are keyed by their place in the sheet, a specification's in the
-/// plain arrangement and a point's transposed, so the selection is the same
-/// cell however the rows are sorted or filtered.
+/// Rows are keyed by their place in the sheet, a point's as Corners opens
+/// and a specification's transposed, so the selection is the same cell
+/// however the rows are sorted or filtered.
 pub(crate) fn selected_point(
     sheet: &Sheet,
     session: &VerificationSessionState,
@@ -378,10 +516,10 @@ pub(crate) fn selected_point(
         return None;
     };
     let key = usize::try_from(key).ok()?;
-    if session.corners_transposed {
+    if !session.corners_transposed {
         let row = selection
             .column
-            .and_then(|column| column.checked_sub(transposed_leading(sheet)))
+            .and_then(|column| column.checked_sub(point_leading(sheet)))
             .filter(|row| *row < sheet.rows.len());
         (key < sheet.points.len()).then_some(SelectedPoint { point: key, row })
     } else {
@@ -394,13 +532,13 @@ pub(crate) fn selected_point(
 }
 
 /// The same cell selected in the other arrangement, once the reader turns the
-/// table: a point with no specification has no cell in the plain one.
+/// table: a point with no specification has no cell in the transposed one.
 fn turned_selection(sheet: &Sheet, selected: SelectedPoint, transposed: bool) -> Option<Selection> {
-    if transposed {
+    if !transposed {
         Some(Selection {
             row: selected.point,
             key: Some(RowKey::Number(selected.point as u64)),
-            column: selected.row.map(|row| transposed_leading(sheet) + row),
+            column: selected.row.map(|row| point_leading(sheet) + row),
         })
     } else {
         let row = selected.row?;
@@ -412,7 +550,8 @@ fn turned_selection(sheet: &Sheet, selected: SelectedPoint, transposed: bool) ->
     }
 }
 
-/// Arrange Corners `transposed` or plain, the selected cell carried across;
+/// Arrange Corners `transposed`, a specification a row, or as it opens, a
+/// point a row, the selected cell carried across;
 /// the sort and the sideways scroll belong to the arrangement left.
 fn arrange(cx: &mut Cx<'_, SimulateFeature>, transposed: bool) {
     let turned = cx.model.simulation.verification_sheet().and_then(|sheet| {
@@ -426,12 +565,12 @@ fn arrange(cx: &mut Cx<'_, SimulateFeature>, transposed: bool) {
     session.corners_table.scroll_x = 0.0;
 }
 
-/// Corners opens transposed on a phone-width window: a point a row and a
-/// specification a column, so a sweep's many points scroll down the screen
-/// and its few specifications across it.
-pub(super) fn open_transposed(cx: &mut Cx<'_, SimulateFeature>) {
-    if !cx.state.verification.corners_transposed {
-        arrange(cx, true);
+/// Corners opens with a point a row on a phone-width window even where the
+/// reader left it transposed, so a sweep's many points scroll down the
+/// screen and its few specifications across it.
+pub(super) fn open_by_point(cx: &mut Cx<'_, SimulateFeature>) {
+    if cx.state.verification.corners_transposed {
+        arrange(cx, false);
     }
 }
 
@@ -543,6 +682,44 @@ pub(super) fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, evidence: Eviden
     }
 }
 
+/// The name Results' sweep viewer draws `row`'s measurement under across
+/// the points of the analysis behind `evidence`; `None` where the analysis
+/// has no other points to plot across, or the viewer does not hold that
+/// measurement and could only draw another.
+fn sweep_output(
+    run: &crate::state::SimulationRun,
+    row: &Row,
+    evidence: Evidence,
+) -> Option<String> {
+    use rspice_results::sweep_table::{OutputKind, has_sweep_table, sweep_table};
+    if !has_sweep_table(&run.analyses, evidence.analysis) {
+        return None;
+    }
+    sweep_table(&run.analyses, evidence.analysis)?
+        .output(&row.measurement)
+        .filter(|output| output.kind != OutputKind::Signal)
+        .map(|output| output.name.clone())
+}
+
+/// Plot one measurement of the run Verify reads in Results across every
+/// point, in Results' sweep viewer over the analysis behind `evidence`, as
+/// ADE plots across corners: `output` is the measurement, by the name the
+/// viewer draws it under.
+fn plot_across_corners(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence, output: String) {
+    if !cx.model.simulation.select_analysis(evidence.analysis) {
+        record_action(
+            &mut cx.state.verification,
+            Err("Nothing was plotted: the analysis is no longer in this run.".to_owned()),
+        );
+        return;
+    }
+    record_action(&mut cx.state.verification, Ok(()));
+    cx.wb.activate(crate::workbench::state::Workspace::Results);
+    cx.execute(ids::RESULT_SWEEP);
+    // The viewer opens on the measurement once its command has run.
+    cx.wb.outbox.push(ShowSweepOutput(output));
+}
+
 /// One section of what the inspector states about a selection.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FactSection {
@@ -594,6 +771,23 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         title: point_name(point),
         rows: conditions,
     }];
+    if selected.row.is_none() && !sheet.rows.is_empty() {
+        // The whole point: what it gave every specification, against the
+        // limit and by the margin.
+        sections.push(FactSection {
+            title: "Values".to_owned(),
+            rows: sheet
+                .rows
+                .iter()
+                .map(|row| {
+                    let cell = &row.cells[selected.point];
+                    let value = reading_words(row, cell)
+                        .unwrap_or_else(|| status_word(cell.status).to_owned());
+                    (row.name.clone(), value)
+                })
+                .collect(),
+        });
+    }
     if let Some(row_index) = selected.row {
         let row = &sheet.rows[row_index];
         let cell = &row.cells[selected.point];
@@ -614,8 +808,8 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         if !limit.is_empty() {
             rows.push(("Limit".to_owned(), limit));
         }
-        if sheet.is_judged() {
-            rows.push(("Status".to_owned(), status_word(cell.status).to_owned()));
+        if let Some(status) = judged_status(row, cell) {
+            rows.push(("Status".to_owned(), status_word(status).to_owned()));
         }
         if let Some(analysis) = model.simulation.active_run().and_then(|run| {
             let evidence = evidence_at(run, sheet, row_index, selected.point)?;
@@ -651,7 +845,7 @@ pub(super) fn corners_csv(sheet: &Sheet, transposed: bool, failing_only: bool) -
             .join(",")
     };
     let mut lines = Vec::new();
-    if transposed {
+    if !transposed {
         let mut head = vec!["Point".to_owned()];
         head.extend(sheet.axes.iter().map(axis_name));
         head.push("Status".to_owned());
@@ -747,11 +941,104 @@ const CORNER_ACTIONS: [CornerAction; 3] = [
     CornerAction::Export,
 ];
 
+/// What the reader can ask of a cell: by its row menu, or by a double-click
+/// or Enter, which open it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellAction {
+    /// Open the analysis that gave the value in Results.
+    Open,
+    /// Plot that analysis in Results across every point.
+    Plot,
+    /// Copy the selected row under its heads.
+    Copy,
+}
+
 /// What the reader asked of the table this frame.
 #[derive(Debug, Clone, Copy, Default)]
 struct Asked {
-    /// The cell double-clicked, as a specification and a point of the sheet.
-    open: Option<(usize, usize)>,
+    /// What was asked of a cell, as a specification and a point of the
+    /// sheet; a copy is answered by the table itself.
+    act: Option<(CellAction, usize, usize)>,
+}
+
+/// The specification a point's mark speaks for: the worst it judged, the
+/// first of equals, else the first.
+fn worst_specification(sheet: &Sheet, point: usize) -> Option<usize> {
+    sheet
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let status = judged_status(row, row.cells.get(point)?)?;
+            Some((index, severity(status)?))
+        })
+        .max_by_key(|(index, severity)| (*severity, std::cmp::Reverse(*index)))
+        .map(|(index, _)| index)
+        .or_else(|| (!sheet.rows.is_empty()).then_some(0))
+}
+
+/// Where a row menu's Copy leaves its ask for the table's next frame.
+fn copy_id(table: &str) -> egui::Id {
+    egui::Id::new((table, "copy asked"))
+}
+
+/// Ask `table` to copy its selection: a row menu's choice is known only
+/// once the table is drawn, so the table copies the frame after.
+fn ask_copy(ui: &Ui, table: &str) {
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(copy_id(table), true));
+    ui.ctx().request_repaint();
+}
+
+/// Whether a row menu asked `table` to copy its selection, answered once.
+fn copy_asked(ui: &Ui, table: &str) -> bool {
+    ui.ctx()
+        .data_mut(|data| data.remove_temp::<bool>(copy_id(table)))
+        .unwrap_or(false)
+}
+
+/// The row menu of a Corners table: Open in Results for the cell `cell_at`
+/// names by its row, as a specification and a point of the sheet, and Plot
+/// across corners where the analysis behind it has other points to plot the
+/// specification's measurement across; Copy for any row, which the table
+/// answers the frame after.
+/// Returns the cell action taken.
+fn cell_menu(
+    ui: &Ui,
+    table: &str,
+    request: Option<ContextRequest>,
+    (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
+    cell_at: impl Fn(usize) -> Option<(usize, usize)>,
+) -> Option<(CellAction, usize, usize)> {
+    let items = |row: usize| {
+        let cell = cell_at(row);
+        let plots = cell.zip(run).is_some_and(|((spec, point), run)| {
+            evidence_at(run, sheet, spec, point).is_some_and(|evidence| {
+                sheet
+                    .rows
+                    .get(spec)
+                    .and_then(|row| sweep_output(run, row, evidence))
+                    .is_some()
+            })
+        });
+        let mut items = Vec::new();
+        if cell.is_some() {
+            items.push(("Open in Results", CellAction::Open));
+        }
+        if plots {
+            items.push(("Plot across corners", CellAction::Plot));
+        }
+        items.push(("Copy", CellAction::Copy));
+        items
+    };
+    let (row, choice) = super::checks::row_menu(ui, table, request, items)?;
+    match items(row).get(choice)?.1 {
+        CellAction::Copy => {
+            ask_copy(ui, table);
+            None
+        }
+        action => cell_at(row).map(|(spec, point)| (action, spec, point)),
+    }
 }
 
 pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
@@ -831,9 +1118,9 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         return;
     }
     let shown = if transposed {
-        shown_points(sheet, failing_only)
-    } else {
         shown_specifications(sheet, failing_only)
+    } else {
+        shown_points(sheet, failing_only)
     };
     if shown.is_empty() {
         let _ = empty_line(
@@ -843,19 +1130,28 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         );
         return;
     }
+    let run = cx.model.simulation.active_run();
     let state = &mut cx.state.verification.corners_table;
     let asked = if transposed {
-        transposed_table(ui, sheet, &shown, state)
+        specifications_table(ui, (run, sheet), &shown, state)
     } else {
-        plain_table(ui, sheet, &shown, state)
+        points_table(ui, (run, sheet), &shown, state)
     };
-    let opened = asked.open.and_then(|(row, point)| {
+    let asked = asked.act.and_then(|(action, row, point)| {
         let run = cx.model.simulation.active_run()?;
         let sheet = cx.model.simulation.verification_sheet()?;
-        evidence_at(run, sheet, row, point)
+        let evidence = evidence_at(run, sheet, row, point)?;
+        let output = (action == CellAction::Plot)
+            .then(|| sweep_output(run, sheet.rows.get(row)?, evidence))
+            .flatten();
+        Some((action, evidence, output))
     });
-    if let Some(evidence) = opened {
-        open_in_results(cx, evidence);
+    match asked {
+        Some((CellAction::Open, evidence, _)) => open_in_results(cx, evidence),
+        Some((CellAction::Plot, evidence, Some(output))) => {
+            plot_across_corners(cx, evidence, output);
+        }
+        Some((CellAction::Plot, _, None) | (CellAction::Copy, ..)) | None => {}
     }
 }
 
@@ -871,27 +1167,13 @@ fn value_column_width(ui: &Ui, head: &str) -> f32 {
     (measured + 24.0).max(VALUE_COLUMN_MIN_W)
 }
 
-/// The width a body cell needs for `words`, set as the table sets values.
-fn cell_text_width(ui: &Ui, words: &str) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let measured = ui
-        .painter()
-        .layout_no_wrap(words.to_owned(), font, t.color.text)
-        .size()
-        .x;
-    measured + 24.0
-}
-
-/// A right-aligned value column that shares the width the fixed columns
-/// leave equally with its siblings, so two specifications turned into
-/// columns stay as wide as each other instead of the last taking the rest.
-fn shared_value_column(head: &str, width: f32) -> Column {
-    Column::name(head, width).align(Align::Right)
-}
-
 /// Specifications down, points across.
-fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableState) -> Asked {
+fn specifications_table(
+    ui: &mut Ui,
+    (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
+    rows: &[usize],
+    state: &mut TableState,
+) -> Asked {
     let heads = point_heads(sheet);
     let mut columns = vec![
         Column::name("Specification", 160.0),
@@ -906,13 +1188,15 @@ fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableStat
         .iter()
         .map(|row| RowKey::Number(*row as u64))
         .collect::<Vec<_>>();
-    let response = DataTable::new("verify.corners", &columns, rows.len())
+    let copy = copy_asked(ui, SPECIFICATIONS_ID);
+    let response = DataTable::new(SPECIFICATIONS_ID, &columns, rows.len())
         .state(state)
         .keys(&keys)
         .freeze(LEADING)
         .bands(&heads.bands)
         .cell_selection()
         .max_height(ui.available_height())
+        .copy_selection(copy)
         .show(ui, |index| {
             let row = &sheet.rows[rows[index]];
             let number = |value: f64| {
@@ -933,116 +1217,37 @@ fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableStat
                 low,
                 high,
             ];
-            cells.extend(row.cells.iter().map(|cell| value_cell(cell, &row.unit)));
+            cells.extend(row.cells.iter().map(|cell| value_cell(row, cell)));
             cells
         });
-    Asked {
-        open: response.double_clicked.and_then(|cell| {
-            let point = cell.column?.checked_sub(LEADING)?;
-            Some((*rows.get(cell.row)?, point))
-        }),
-    }
-}
-
-/// Points down, specifications across.
-fn transposed_table(ui: &mut Ui, sheet: &Sheet, points: &[usize], state: &mut TableState) -> Asked {
-    let leading = transposed_leading(sheet);
-    let last_axis = sheet.axes.len().saturating_sub(1);
-    // The last axis's column carries the nominal mark, so it is as wide as
-    // the marked value.
-    let nominal_words = sheet
-        .points
-        .iter()
-        .find(|point| point.nominal)
-        .and_then(|point| {
-            let axis = sheet.axes.get(last_axis)?;
-            Some(marked(point, axis_value(point, axis)?))
-        });
-    let mut columns = if sheet.axes.is_empty() {
-        vec![Column::name("Point", 160.0)]
-    } else {
-        sheet
-            .axes
-            .iter()
-            .enumerate()
-            .map(|(position, axis)| {
-                let head = axis_name(axis);
-                let marked_w = nominal_words
-                    .as_deref()
-                    .filter(|_| position == last_axis)
-                    .map_or(0.0, |words| cell_text_width(ui, words));
-                match axis {
-                    PointAxis::Process => Column::words(head, marked_w.max(96.0)),
-                    _ => {
-                        let width = value_column_width(ui, &head).max(marked_w);
-                        Column::number(head, width)
-                    }
-                }
-            })
-            .collect()
+    // A cell names its point; a leading column, the point of the row's
+    // worst value.
+    let column = state
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.column);
+    let cell_at = |row: usize| {
+        let spec = *rows.get(row)?;
+        let point = column
+            .and_then(|column| column.checked_sub(LEADING))
+            .filter(|point| *point < sheet.points.len())
+            .or_else(|| sheet.rows.get(spec)?.worst.as_ref()?.point)
+            .unwrap_or(0);
+        Some((spec, point))
     };
-    columns.push(Column::words("Status", 72.0));
-    columns.extend(sheet.rows.iter().map(|row| {
-        let limit = limit_text(row);
-        let column = shared_value_column(&row.name, value_column_width(ui, &row.name));
-        if limit.is_empty() {
-            column
-        } else {
-            column.tooltip(format!("{} \u{00b7} {limit}", row.name))
-        }
-    }));
-    let keys = points
-        .iter()
-        .map(|point| RowKey::Number(*point as u64))
-        .collect::<Vec<_>>();
-    let response = DataTable::new("verify.corners.transposed", &columns, points.len())
-        .state(state)
-        .keys(&keys)
-        .freeze(leading)
-        .cell_selection()
-        .max_height(ui.available_height())
-        .show(ui, |index| {
-            let point_index = points[index];
-            let point = &sheet.points[point_index];
-            let mut cells = if sheet.axes.is_empty() {
-                vec![Cell::text(point_name(point)).hint(point_detail(point))]
-            } else {
-                sheet
-                    .axes
-                    .iter()
-                    .enumerate()
-                    .map(|(position, axis)| {
-                        let words = axis_value(point, axis).unwrap_or_default();
-                        let words = if position == last_axis {
-                            marked(point, words)
-                        } else {
-                            words
-                        };
-                        let cell = match axis {
-                            PointAxis::Process => Cell::text(words),
-                            _ => Cell::number(words),
-                        };
-                        match axis_number(point, axis) {
-                            Some(value) => cell.sort_by(SortKey::Number(value)),
-                            None => cell,
-                        }
-                    })
-                    .collect()
-            };
-            cells.push(status_cell(point_status(sheet, point_index)));
-            cells.extend(
-                sheet
-                    .rows
-                    .iter()
-                    .map(|row| value_cell(&row.cells[point_index], &row.unit)),
-            );
-            cells
-        });
+    let opened = response
+        .activate
+        .and_then(&cell_at)
+        .map(|(spec, point)| (CellAction::Open, spec, point));
+    let menu = cell_menu(
+        ui,
+        SPECIFICATIONS_ID,
+        response.context_menu,
+        (run, sheet),
+        cell_at,
+    );
     Asked {
-        open: response.double_clicked.and_then(|cell| {
-            let row = cell.column?.checked_sub(leading)?;
-            (row < sheet.rows.len()).then_some((row, *points.get(cell.row)?))
-        }),
+        act: opened.or(menu),
     }
 }
 

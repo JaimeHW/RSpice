@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod budgeting;
 mod corner_projection;
+mod corners;
 mod machine;
 mod model;
 mod participation;
@@ -17,6 +18,7 @@ mod validate;
 mod values;
 
 pub use budgeting::{format_bytes, parse_bytes};
+pub use corners::RunSetCorner;
 pub use machine::RunSetMachine;
 pub use model::{RunSetSnapshot, RunSetState};
 pub use participation::{nominal_point_key, participating_point_keys};
