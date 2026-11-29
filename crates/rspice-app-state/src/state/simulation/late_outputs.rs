@@ -1,9 +1,11 @@
-//! What the shown run gives the outputs its test gained after it ran.
+//! What the shown run gives the outputs its test gained or edited after it
+//! ran.
 //!
 //! A run keeps a value for every output its test had when it ran. An output
 //! added since (a measurement written in Results over the run, an expression
-//! sent from the calculator) has none there, and the run is never rewritten
-//! for it: result documents are bound to the run's content. Each such output
+//! sent from the calculator) has none there, nor has one whose expression
+//! was edited since, and the run is never rewritten for either: result
+//! documents are bound to the run's content. Each such output
 //! is read from the run's own data instead, as the run would have kept it,
 //! and the reading is held here beside the run, once per output, until the
 //! run or the output changes. Derived and never saved: the run and the test

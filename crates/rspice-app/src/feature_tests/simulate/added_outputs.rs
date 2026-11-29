@@ -295,3 +295,68 @@ fn a_traces_menu_adds_its_signal_to_the_test() {
     );
     undo_once_restores(e, &before);
 }
+
+/// An output's expression edited after a run is read again on the run,
+/// which stays current: its value is the new expression's, not the one the
+/// run kept.
+#[test]
+fn an_output_edited_after_a_run_is_read_again_on_it() {
+    const BANDWIDTH: &str = "bandwidth(V(out)/V(in))";
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    e.setup_page("Analyses");
+    let workbench = &mut e.replay.app.state.workbench;
+    workbench.open_console();
+    workbench.choose_dock_page(ConsolePage::Measurements, false);
+    e.press("+ Add measurement\u{2026}", Role::Button);
+    e.press("Expression", Role::TextInput);
+    e.type_text(BANDWIDTH);
+    e.press("Add to outputs", Role::Button);
+    e.run();
+    let kept = output_value(&e.replay.app, BANDWIDTH)
+        .expect("the output")
+        .expect("a value the run kept");
+
+    // The expression edited as the Outputs page commits it.
+    let model = &mut e.replay.app.state.model;
+    let plan = model.sim_setup.stable_analysis_plan().expect("a test").id();
+    let before = model.workspace.content.plan_data(plan).cloned();
+    let mut edited = before
+        .as_ref()
+        .and_then(|payload| {
+            payload
+                .saved_outputs
+                .iter()
+                .find(|output| output.source_expression == BANDWIDTH)
+        })
+        .cloned()
+        .expect("the output");
+    let id = edited.id;
+    edited.source_expression = PHASE_MARGIN.to_owned();
+    model
+        .workspace
+        .content
+        .replace_saved_output(plan, id, edited)
+        .expect("the edit");
+    model
+        .sim_setup
+        .commit_active_plan_payload_change(
+            "Edited output bandwidth.",
+            before.as_ref(),
+            model.workspace.content.plan_data(plan),
+        )
+        .expect("the commit");
+    model
+        .simulation
+        .refresh_verification(&model.sim_setup, &model.workspace.content);
+
+    let margin = output_value(&e.replay.app, PHASE_MARGIN)
+        .expect("the output")
+        .expect("a value read again");
+    assert!(
+        (margin - margin_at_one_kilohm()).abs() < 0.05,
+        "{margin}, not the {kept} the run kept"
+    );
+    assert!(!results_say_out_of_date(e));
+}

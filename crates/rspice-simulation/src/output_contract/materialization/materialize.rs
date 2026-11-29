@@ -465,13 +465,14 @@ pub fn materialize_deferred_saved_output<W: OutputWaveform>(
 /// the output when it ran: the one number the expression reads there, or
 /// why it reads none.
 ///
-/// For an output the test gained after the run: a measurement written in
-/// Results over the run, an expression sent from the calculator. The run is
-/// never rewritten for it, since result documents are bound to its content,
-/// so the reading is kept beside the run. `None` where the run kept the
-/// output already, where the output does not apply to the analysis, and
-/// where its expression reads a trace rather than one number: a trace is
-/// drawn from the run's data whenever it is asked for.
+/// For an output the test gained after the run (a measurement written in
+/// Results over the run, an expression sent from the calculator) or one
+/// whose expression was edited since. The run is never rewritten for it,
+/// since result documents are bound to its content, so the reading is kept
+/// beside the run. `None` where the run kept the output as it reads now,
+/// where the output does not apply to the analysis, and where its
+/// expression reads a trace rather than one number: a trace is drawn from
+/// the run's data whenever it is asked for.
 pub fn late_scalar_receipt<W: OutputWaveform>(
     output: &rspice_simulation_contract::saved_output::SavedOutput,
     analysis: &AnalysisResult<W>,
@@ -479,10 +480,9 @@ pub fn late_scalar_receipt<W: OutputWaveform>(
     use rspice_simulation_contract::saved_output::SavedOutputCompatibility;
 
     if output.kind() != SavedOutputKind::DerivedExpression
-        || analysis
-            .saved_output_receipts
-            .iter()
-            .any(|receipt| receipt.output_id == output.id)
+        || analysis.saved_output_receipts.iter().any(|receipt| {
+            receipt.output_id == output.id && receipt.source_expression == output.source_expression
+        })
     {
         return None;
     }

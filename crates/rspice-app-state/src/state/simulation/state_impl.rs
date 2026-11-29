@@ -241,7 +241,11 @@ impl SimulationState {
             let mut data = run.data.clone();
             for (position, receipt) in self.retained.late_outputs.of_run(run.dataset_id) {
                 if let Some(analysis) = data.analyses.get_mut(position) {
-                    analysis.data.saved_output_receipts.push(receipt.clone());
+                    // A reading of an output edited since stands in for
+                    // what the run kept of it.
+                    let receipts = &mut analysis.data.saved_output_receipts;
+                    receipts.retain(|kept| kept.output_id != receipt.output_id);
+                    receipts.push(receipt.clone());
                 }
             }
             data
@@ -274,16 +278,23 @@ impl SimulationState {
     }
 
     /// What `run` gives the output `output`, analysis position by
-    /// position: the values it kept, or, for an output its test gained after
-    /// it ran, the readings taken of it since it was shown.
+    /// position: the readings taken of it since the run was shown, for an
+    /// output its test gained or edited after it ran, else the values it
+    /// kept.
     #[must_use]
     pub fn output_receipts<'a>(
         &'a self,
         run: &'a SimulationRun,
         output: crate::product::SavedOutputId,
     ) -> Vec<(usize, &'a SavedOutputReceipt)> {
-        let kept: Vec<_> = run
-            .analyses
+        let late: Vec<_> = self
+            .late_output_receipts(run)
+            .filter(|(_, receipt)| receipt.output_id == output)
+            .collect();
+        if !late.is_empty() {
+            return late;
+        }
+        run.analyses
             .iter()
             .enumerate()
             .flat_map(|(position, analysis)| {
@@ -293,12 +304,6 @@ impl SimulationState {
                     .filter(move |receipt| receipt.output_id == output)
                     .map(move |receipt| (position, receipt))
             })
-            .collect();
-        if !kept.is_empty() {
-            return kept;
-        }
-        self.late_output_receipts(run)
-            .filter(|(_, receipt)| receipt.output_id == output)
             .collect()
     }
 
