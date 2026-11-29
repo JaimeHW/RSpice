@@ -492,8 +492,8 @@ pub struct DeclaredConnectRules {
 }
 
 /// Every `connectrules` block the project's Verilog-AMS sources declare, in
-/// source order, then every one the model libraries bound to the plan
-/// declare, in binding order: the engine reads both when it builds the
+/// source order, then every one the model libraries the plan binds and
+/// ticks declare, in binding order: the engine reads both when it builds the
 /// run's decks. A source that does not compile on its own (one that includes
 /// another, say) states its blocks to the engine only; its own editor
 /// reports why.
@@ -511,7 +511,7 @@ pub fn declared_blocks(
             blocks_in(file.content(), &origin, file.logical_path(), &mut blocks);
         }
     }
-    for binding in bindings {
+    for binding in bindings.iter().filter(|binding| binding.enabled) {
         let Some(library) = libraries.get_library(&binding.library_name) else {
             continue;
         };

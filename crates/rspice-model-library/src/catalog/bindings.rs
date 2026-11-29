@@ -39,6 +39,7 @@ impl ModelCatalog {
                 library_name: library.name.clone(),
                 source_digest: model_library_source_digest(library),
                 selected_corner: library.selected_corner.clone(),
+                enabled: true,
             })
             .collect()
     }
@@ -60,6 +61,7 @@ impl ModelCatalog {
             library_name: library.name.clone(),
             source_digest: model_library_source_digest(library),
             selected_corner: library.selected_corner.clone(),
+            enabled: true,
         })
     }
 
@@ -70,6 +72,10 @@ impl ModelCatalog {
         self.resolve_simulation_plan_bindings(bindings).map(|_| ())
     }
 
+    /// The libraries the ticked bindings name, in their order, each with the
+    /// section its binding picks. Every binding must be well formed and name
+    /// its library once; an unticked one is left out of the run and is not
+    /// asked to resolve, so a file that went missing can wait unticked.
     pub fn resolve_simulation_plan_bindings(
         &self,
         bindings: &[SimulationPlanModelBinding],
@@ -86,6 +92,9 @@ impl ModelCatalog {
                     "Simulation plan binds model library '{}' more than once",
                     binding.library_name
                 ));
+            }
+            if !binding.enabled {
+                continue;
             }
             let library = self.get_library(&binding.library_name).ok_or_else(|| {
                 format!(

@@ -568,6 +568,7 @@ mod tests {
             library_name: "foundry-models".to_owned(),
             source_digest: ContentDigest::from_bytes([3; 32]),
             selected_corner: Some("TT".to_owned()),
+            enabled: true,
         });
         harness.model.sim_setup = setup;
         assert_ne!(

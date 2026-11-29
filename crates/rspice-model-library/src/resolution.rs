@@ -114,7 +114,10 @@ impl ModelResolutionRecord {
 /// The name is the project-catalog identity, the digest prevents a refreshed
 /// or replaced source from being accepted under an old plan, and the optional
 /// corner is the plan's nominal section override. Vector order is executable
-/// precedence; it is never reconstructed from the manager's hash map.
+/// precedence; it is never reconstructed from the manager's hash map. An
+/// unticked binding stays in the list, in its place, and the run leaves it
+/// out: [`crate::ModelCatalog::resolve_simulation_plan_bindings`] resolves
+/// only the ticked ones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationPlanModelBinding {
@@ -122,6 +125,18 @@ pub struct SimulationPlanModelBinding {
     pub source_digest: ContentDigest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_corner: Option<String>,
+    /// Whether the run reads this library. Written only when unticked.
+    #[serde(default = "ticked", skip_serializing_if = "is_ticked")]
+    pub enabled: bool,
+}
+
+const fn ticked() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_ticked(enabled: &bool) -> bool {
+    *enabled
 }
 
 impl SimulationPlanModelBinding {

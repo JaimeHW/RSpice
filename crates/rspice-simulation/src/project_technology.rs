@@ -60,8 +60,8 @@ impl ProjectTechnologyInputs<'_> {
     }
 
     /// What the reference process decides in this project's run, read from
-    /// the sources the run binds: the plan's model libraries, each with the
-    /// corner its binding selects, and, under a project technology, the
+    /// the sources the run binds: the plan's ticked model libraries, each with
+    /// the corner its binding selects, and, under a project technology, the
     /// processes the pinned PDK contracts model sources for.
     ///
     /// A binding to a library the catalog no longer holds, or a pin no
@@ -73,6 +73,7 @@ impl ProjectTechnologyInputs<'_> {
             .sim_setup
             .model_bindings
             .iter()
+            .filter(|binding| binding.enabled)
             .filter_map(|binding| {
                 let library = self.models.get_library(&binding.library_name)?;
                 Some((library, binding.selected_corner.as_deref()))

@@ -38,6 +38,7 @@ fn a_created_plan_inherits_exactly_what_its_route_committed() {
             library_name: "foundry-models".to_owned(),
             source_digest: crate::product::ContentDigest::from_bytes([3; 32]),
             selected_corner: Some("TT".to_owned()),
+            enabled: true,
         });
     harness.model.sim_setup = setup;
 
@@ -117,6 +118,7 @@ fn a_created_plan_that_inherits_nothing_keeps_the_catalog_defaults() {
             library_name: "foundry-models".to_owned(),
             source_digest: crate::product::ContentDigest::from_bytes([3; 32]),
             selected_corner: Some("TT".to_owned()),
+            enabled: true,
         });
     harness.model.sim_setup = setup;
 

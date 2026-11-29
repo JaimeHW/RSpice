@@ -176,7 +176,11 @@ fn declared_blocks(
             id.with((bundle.id(), bundle.revision().get()))
         });
     let id = bindings.iter().fold(id, |id, binding| {
-        id.with((&binding.library_name, binding.source_digest))
+        id.with((
+            &binding.library_name,
+            binding.source_digest,
+            binding.enabled,
+        ))
     });
     if let Some(blocks) = ui.data(|data| data.get_temp(id)) {
         return blocks;

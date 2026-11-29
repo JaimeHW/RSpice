@@ -90,7 +90,11 @@ fn discrete_side(ui: &egui::Ui, model: &Model) -> bool {
         |id, bundle| id.with((bundle.id(), bundle.revision().get())),
     );
     let id = bindings.iter().fold(id, |id, binding| {
-        id.with((&binding.library_name, binding.source_digest))
+        id.with((
+            &binding.library_name,
+            binding.source_digest,
+            binding.enabled,
+        ))
     });
     if let Some(known) = ui.data(|data| data.get_temp::<bool>(id)) {
         return known;

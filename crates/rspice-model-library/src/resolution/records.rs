@@ -51,9 +51,10 @@ impl ModelResolutionRecords {
 
     /// The provider a run of a plan bound to `bindings` reads for `definition`.
     ///
-    /// A run seals only the libraries its plan binds, so a plan binding exactly
-    /// one provider of a name reads that one whatever else the project holds.
-    /// A plan binding several, or none, falls to the project-global decision.
+    /// A run seals only the libraries its plan binds and ticks, so a plan
+    /// binding exactly one ticked provider of a name reads that one whatever
+    /// else the project holds. A plan binding several, or none, falls to the
+    /// project-global decision.
     pub fn effective_plan_definition_provider(
         &self,
         catalog: &ModelCatalog,
@@ -65,9 +66,9 @@ impl ModelResolutionRecords {
             .definition_providers(scope, definition)
             .into_iter()
             .filter(|provider| {
-                bindings
-                    .iter()
-                    .any(|binding| binding.library_name.eq_ignore_ascii_case(&provider.library))
+                bindings.iter().any(|binding| {
+                    binding.enabled && binding.library_name.eq_ignore_ascii_case(&provider.library)
+                })
             });
         match (bound.next(), bound.next()) {
             (Some(provider), None) => Ok(Some(provider)),

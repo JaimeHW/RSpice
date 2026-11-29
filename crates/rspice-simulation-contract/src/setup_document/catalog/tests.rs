@@ -54,6 +54,7 @@ fn cloning_activates_a_fresh_plan_and_retains_an_independent_source() {
             library_name: "foundry-models".to_owned(),
             source_digest: rspice_vocabulary::product::ContentDigest::from_bytes([7; 32]),
             selected_corner: Some("TT".to_owned()),
+            enabled: true,
         });
     setup
         .analysis_plan
