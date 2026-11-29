@@ -37,8 +37,10 @@ pub struct CatalogXspiceDeviceDescriptor {
     /// its display name: synonyms and the family it belongs to.
     pub keywords: &'static [&'static str],
     /// The functional group the Component shelf files the device under.
-    /// `None` for a code model that duplicates a native part: the shelf offers
-    /// the native part, and the code model stays valid in netlists.
+    /// `None` for a code model the shelf does not offer: one that duplicates a
+    /// native part, or one only an imported netlist has use for (a
+    /// co-simulation hook, a test meter, event-node plumbing, a legacy source
+    /// form). Either way the code model stays valid in netlists.
     pub category: Option<ComponentCategory>,
 }
 
@@ -91,7 +93,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Analog State",
         "xspice_analog_state.svg",
         ["state", "sample delay", "previous value"],
-        Some(ComponentCategory::BehavioralMath),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.aswitch",
@@ -139,7 +141,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Capacitance Meter",
         "xspice_capacitance_meter.svg",
         ["meter", "measure capacitance"],
-        Some(ComponentCategory::ProbesMeters),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.core",
@@ -171,7 +173,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Digital Co-Simulation",
         "xspice_digital_cosim.svg",
         ["cosim", "co simulation", "verilator", "external digital"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.d_dlatch",
@@ -229,7 +231,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "External Digital Process",
         "xspice_digital_process.svg",
         ["external process", "ipc"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.d_pulldown",
@@ -302,7 +304,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Digital-to-Real Bridge",
         "xspice_digital_to_real.svg",
         ["bridge", "digital to real"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.d_xnor",
@@ -376,7 +378,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Inductance Meter",
         "xspice_inductance_meter.svg",
         ["meter", "measure inductance"],
-        Some(ComponentCategory::ProbesMeters),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.memristor",
@@ -440,7 +442,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "PSpice Digital Stimulus",
         "xspice_digital_source.svg",
         ["stimulus", "stim", "digital stimulus"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.pswitch",
@@ -472,7 +474,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Real-Event Delay",
         "xspice_real_delay.svg",
         ["delay", "real event"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.real_gain",
@@ -480,7 +482,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Real-Event Gain",
         "xspice_real_gain.svg",
         ["gain", "real event"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.real_to_v",
@@ -489,7 +491,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Real-to-Voltage Bridge",
         "xspice_real_to_voltage.svg",
         ["bridge", "real to voltage"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.s_h",
@@ -553,7 +555,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "SPICE2 Polynomial Source",
         "xspice_spice2poly.svg",
         ["poly", "polynomial", "controlled source"],
-        Some(ComponentCategory::ControlledSourcesSwitches),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.square",
@@ -601,7 +603,7 @@ const ENGINE_ONLY_XSPICE_DEVICES: &[CatalogXspiceDeviceDescriptor] = &[
         "Analog-to-Real Observer",
         "xspice_adc_bridge.svg",
         ["bridge", "voltage to real", "observer"],
-        Some(ComponentCategory::DigitalEventDriven),
+        None,
     ),
     xspice_device!(
         "rspice.xspice.xfer",
