@@ -115,15 +115,37 @@ pub fn stroke_pt(role: StrokeRole, zoom: f32, ppp: f32, emphasis: Emphasis) -> f
     let ceiling = (limits.ceiling_pt * ppp).max(floor);
     let plain = (limits.nominal_wu * zoom.max(0.0) * ppp).clamp(floor, ceiling);
     let raise = RAISED_ADD_PT * ppp;
-    let mut width = match emphasis {
+    let width = match emphasis {
         Emphasis::Plain => plain,
         Emphasis::Raised => plain + raise,
         Emphasis::Plotted => plain * PLOTTED_SCALE,
         Emphasis::PlottedLit => plain * PLOTTED_SCALE + raise,
     };
-    if width < CRISP_BELOW_DPX {
-        width = width.round().max(floor);
+    if width >= CRISP_BELOW_DPX {
+        return width / ppp;
     }
+    // Whole device pixels, and an emphasised stroke keeps the plain stroke's
+    // parity. Pixel snapping centres an odd width on a pixel and an even one
+    // on a pixel edge, so a two-pixel highlight over a one-pixel wire sat
+    // half a pixel off the pin leads it meets. An emphasis therefore grows
+    // by whole pairs of pixels, and the lit trace stays a pair above the
+    // plotted one.
+    let plain_px = plain.round().max(floor);
+    let same_parity = |px: f32| {
+        let px = px.round().max(floor);
+        if (px - plain_px).rem_euclid(2.0) == 0.0 {
+            px
+        } else {
+            px + 1.0
+        }
+    };
+    let pair_step = same_parity(plain_px + raise) - plain_px;
+    let width = match emphasis {
+        Emphasis::Plain => plain_px,
+        Emphasis::Raised => plain_px + pair_step,
+        Emphasis::Plotted => same_parity(plain * PLOTTED_SCALE),
+        Emphasis::PlottedLit => same_parity(plain * PLOTTED_SCALE) + pair_step,
+    };
     width / ppp
 }
 
