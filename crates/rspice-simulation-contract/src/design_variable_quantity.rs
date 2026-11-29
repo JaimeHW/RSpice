@@ -312,7 +312,9 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{text} is refused by the store: {error}"));
             assert_eq!(
                 resolve_design_variables(&[variable]).value(0),
-                Some(&Err(expected.to_owned())),
+                Some(&Err(crate::design_variable_resolution::Unresolved::Reason(
+                    expected.to_owned()
+                ))),
                 "{text}"
             );
         }

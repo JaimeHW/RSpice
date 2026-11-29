@@ -346,6 +346,20 @@ fn resolved_follows_the_variable_it_names_and_rows_are_made_only_on_change() {
 }
 
 #[test]
+fn a_value_its_bounds_exclude_states_the_value_in_the_readers_digits_then_the_bounds() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "2*W1")]);
+    type_into(&mut harness, "W2", Col::Min, "1u").expect("one end is held");
+    type_into(&mut harness, "W2", Col::Max, "6u").expect("both ends");
+    let resolved = |view: &View| view.rows[1][Col::Resolved.index()].text.clone();
+
+    let mut view = View::default();
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert_eq!(resolved(&view), "8.000 \u{b5} is outside 1u \u{2026} 6u");
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 6));
+    assert_eq!(resolved(&view), "8.00000 \u{b5} is outside 1u \u{2026} 6u");
+}
+
+#[test]
 fn a_variable_added_in_place_is_one_step_of_undo() {
     let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
 

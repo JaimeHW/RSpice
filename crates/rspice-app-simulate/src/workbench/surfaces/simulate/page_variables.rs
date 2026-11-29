@@ -15,7 +15,9 @@ use rspice_project::SimulationConfigurationError;
 use rspice_simulation_contract::design_variable_quantity::{
     number_written_with_unit, quantity_written, read_number,
 };
-use rspice_simulation_contract::design_variable_resolution::resolve_design_variables;
+use rspice_simulation_contract::design_variable_resolution::{
+    Unresolved, resolve_design_variables,
+};
 use rspice_simulation_contract::run_set::{
     AxisTarget, RunSetAction, RunSetDimensionKind, RunSetState, dispatch_for_plan,
 };
@@ -286,7 +288,7 @@ fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
 /// One variable's cells, as stored.
 fn row_cells(
     variable: &DesignVariable,
-    resolved: Option<&Result<f64, String>>,
+    resolved: Option<&Result<f64, Unresolved>>,
     digits: usize,
 ) -> Vec<Cell> {
     let mark = mark_cell(resolved);
@@ -302,7 +304,9 @@ fn row_cells(
                 None => reading,
             }
         }
-        Some(Err(reason)) => Cell::text(reason.clone()).toned(Tone::Error),
+        Some(Err(why)) => {
+            Cell::text(unresolved_text(why, variable.quantity, digits)).toned(Tone::Error)
+        }
         None => Cell::absent(),
     };
     let (minimum, maximum) = variable.allowed_range.as_ref().map_or_else(
@@ -331,7 +335,7 @@ fn row_cells(
 /// The row's mark, standing alone in its leading column: the neutral tick of
 /// a value that resolves, the failure's cross of one that does not, whose
 /// reason Resolved states; nothing before the row is a variable.
-fn mark_cell(resolved: Option<&Result<f64, String>>) -> Cell {
+fn mark_cell(resolved: Option<&Result<f64, Unresolved>>) -> Cell {
     match resolved {
         Some(Ok(_)) => Cell::empty()
             .outcome(Outcome::Passed)
@@ -341,6 +345,22 @@ fn mark_cell(resolved: Option<&Result<f64, String>>) -> Cell {
             .hint("Does not resolve")
             .sort_by(SortKey::Status(4)),
         None => Cell::empty(),
+    }
+}
+
+/// Why a variable has no value, in the page's words: a value its bounds
+/// exclude printed as Resolved prints a value, then the bounds as typed.
+fn unresolved_text(why: &Unresolved, quantity: DesignVariableQuantity, digits: usize) -> String {
+    match why {
+        Unresolved::OutsideRange {
+            value,
+            minimum,
+            maximum,
+        } => format!(
+            "{} is outside {minimum} \u{2026} {maximum}",
+            resolved_text(*value, quantity, digits)
+        ),
+        Unresolved::Reason(reason) => reason.clone(),
     }
 }
 
@@ -1453,7 +1473,7 @@ fn sweep_variable(
 fn add_axis(
     cx: &mut Cx<'_, SimulateFeature>,
     variable: &DesignVariable,
-    resolved: Option<Result<f64, String>>,
+    resolved: Option<Result<f64, Unresolved>>,
 ) -> Result<String, String> {
     // The value the axis starts from: as typed when it is a number, what it
     // resolves to when it names other variables.
@@ -1462,7 +1482,10 @@ fn add_axis(
     } else {
         match resolved {
             Some(Ok(value)) => format!("{value}"),
-            Some(Err(reason)) => return Err(reason),
+            Some(Err(why)) => {
+                let digits = significant_digits(cx.model);
+                return Err(unresolved_text(&why, variable.quantity, digits));
+            }
             None => return Err("it has no value to sweep from".to_owned()),
         }
     };
