@@ -396,9 +396,9 @@ pub(super) fn refused_effective(
             AnalysisDraft::Transient(setup) => {
                 let ceiling = setup.max_step.trim();
                 let auto = ceiling.is_empty() || ceiling.eq_ignore_ascii_case("auto");
-                let preset_ceiling = setup.accuracy.zip(
-                    crate::simulation::dialog::parse_si_value(&setup.stop).ok(),
-                );
+                let preset_ceiling = setup
+                    .accuracy
+                    .zip(crate::simulation::dialog::parse_si_value(&setup.stop).ok());
                 if let (true, Some((accuracy, stop))) = (auto, preset_ceiling) {
                     // `auto` under an accuracy preset is the preset's ceiling.
                     super::page_solver::resolved_step_ceiling(
