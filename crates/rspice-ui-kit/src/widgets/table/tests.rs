@@ -310,6 +310,20 @@ fn enter_or_f2_open_a_cell_tab_moves_on_and_escape_leaves_it() {
         Some((1, 1)),
         "Enter opens the first editable cell"
     );
+    let opened = response
+        .edit_rect
+        .expect("the open cell's place is reported");
+    let column = head(&geometry, 1);
+    assert!(
+        (opened.left() - column.left()).abs() < 0.5
+            && (opened.right() - column.right()).abs() < 0.5,
+        "the open cell spans its column: {opened:?} under {column:?}"
+    );
+    assert!(
+        (opened.top() - row_one.top()).abs() < 0.5
+            && (opened.bottom() - row_one.bottom()).abs() < 0.5,
+        "and its row: {opened:?} on {row_one:?}"
+    );
     let response = draw(&mut state, None, &mut text, vec![key(Key::F2)]);
     assert_eq!(response.edit, Some((1, 1)), "so does F2");
 

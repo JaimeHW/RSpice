@@ -850,6 +850,10 @@ pub struct TableResponse {
     /// The editable cell the reader opened, by a click, Enter, F2 or Tab, as
     /// (row, column).
     pub edit: Option<(usize, usize)>,
+    /// Where the cell [`Self::edit`] opened is drawn, when its row showed
+    /// this frame: a page that answers the open with a menu draws the menu
+    /// under the cell.
+    pub edit_rect: Option<Rect>,
     /// How the open cell was closed this frame, if it was.
     pub edited: Option<EditOutcome>,
     /// The row, and the cell, the reader double-clicked.
@@ -2087,6 +2091,13 @@ impl<'a> DataTable<'a> {
                                 },
                                 row,
                             );
+                            if let Some((opened, column)) = response.edit
+                                && opened == index
+                                && response.edit_rect.is_none()
+                            {
+                                let y = row.rect.y_range();
+                                response.edit_rect = Some(view.cell(&geometry, column, y).0);
+                            }
                             if keyed_menu && selected.as_ref().is_some_and(|s| s.row == index) {
                                 response.context_menu = Some(ContextRequest {
                                     cell: CellRef {

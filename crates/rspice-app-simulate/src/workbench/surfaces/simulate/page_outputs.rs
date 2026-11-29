@@ -111,8 +111,9 @@ pub struct OutputsPage {
     adding: Option<NewRow>,
     /// The row whose menu is up, and where.
     menu: Option<(Row, egui::Pos2)>,
-    /// The outputs whose Analyses tick list is up, and where.
-    analyses: Option<(Vec<SavedOutputId>, egui::Pos2)>,
+    /// The outputs whose Analyses tick list is up, and the cell it hangs
+    /// under.
+    analyses: Option<(Vec<SavedOutputId>, egui::Rect)>,
     /// The frame the row menu's Paste asked for the clipboard on.
     paste_asked: Option<u64>,
     /// The row menu's Copy, answered by the table the next frame.
@@ -570,12 +571,12 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
             acts.push(Act::Paste(text));
         }
     }
-    // The Analyses cell opens its tick list under the pointer that pressed
-    // it, or under the row's left end for a key.
-    let anchor = ui
-        .ctx()
-        .pointer_interact_pos()
-        .map_or_else(|| ui.min_rect().left_top(), |at| at + egui::vec2(0.0, 10.0));
+    // The Analyses cell opens its tick list under itself, the list's left
+    // edge on the cell's; a row the table did not draw this frame (a key
+    // opened it out of view) hangs it from the table's top left.
+    let anchor = response
+        .edit_rect
+        .unwrap_or_else(|| egui::Rect::from_min_size(ui.min_rect().left_top(), egui::Vec2::ZERO));
 
     for act in acts {
         match act {
@@ -853,7 +854,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
 /// The Analyses tick list: every analysis, or the chosen ones. Each tick is
 /// one step of Undo, on every output the list was opened for.
 fn analyses_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
-    let Some((ids, position)) = cx.state.outputs.analyses.clone() else {
+    let Some((ids, cell)) = cx.state.outputs.analyses.clone() else {
         return;
     };
     let Ok(plan) = cx.model.sim_setup.stable_analysis_plan() else {
@@ -890,10 +891,12 @@ fn analyses_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationP
     egui::Popup::new(
         menu_id,
         ui.ctx().clone(),
-        egui::PopupAnchor::Position(position),
+        egui::PopupAnchor::ParentRect(cell),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
     .kind(egui::PopupKind::Menu)
+    .align(egui::RectAlign::BOTTOM_START)
+    .gap(0.0)
     .width(width)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
