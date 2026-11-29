@@ -47,6 +47,7 @@ mod sweep_point_label;
 mod transfer_function;
 mod transient;
 
+pub(crate) use dc_sweep::DcSweepNames;
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
 use prerequisites::study_base_row;
@@ -109,6 +110,8 @@ pub(super) fn form(
     tf_inference: Option<&Result<TfRunConfig, String>>,
     op_context: OpContextAvailability,
     study_bases: &[(crate::product::AnalysisInstanceId, String)],
+    // What a DC sweep can step, resolved by the caller for a DC sweep only.
+    dc_names: DcSweepNames<'_>,
 ) {
     // Each row keeps its own form gap above it.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -116,7 +119,7 @@ pub(super) fn form(
         AnalysisDraft::OperatingPoint(setup) => operating_point::fields(ui, setup, op_context),
         AnalysisDraft::Transient(setup) => transient::fields(ui, setup, policy, locale),
         AnalysisDraft::Ac(setup) => ac::fields(ui, setup, policy, locale),
-        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup),
+        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, dc_names),
         AnalysisDraft::Noise(setup) => noise::fields(ui, setup, noise_domain, policy, locale),
         AnalysisDraft::PoleZero(setup) => pole_zero::fields(ui, setup),
         AnalysisDraft::Sensitivity(setup) => sensitivity::fields(ui, setup, policy, locale),

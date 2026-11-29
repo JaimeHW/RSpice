@@ -1216,3 +1216,63 @@ fn chosen_points_are_ticked_in_the_point_table_among_two_hundred() {
         "the table opens again on the points chosen"
     );
 }
+
+/// What a DC sweep steps is chosen in its Sweep row, and the name under it
+/// is written to the plan as the `.dc` line takes it: the same line the
+/// name typed by hand into the old Source well wrote.
+#[test]
+fn a_dc_sweep_steps_the_kind_its_sweep_row_chooses() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut app = RSpiceApp::test_instance();
+    let sweep = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the test instance has a stable plan")
+        .insert(AnalysisKind::DcSweep)
+        .map(|(id, _)| id)
+        .expect("a DC sweep inserts");
+    app.state.simulate.active_analysis_instance = Some(sweep);
+    let line = |app: &RSpiceApp| match app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("plan")
+        .instance(sweep)
+        .expect("the sweep")
+        .draft()
+    {
+        AnalysisDraft::DcSweep(setup) => setup.to_config().expect("reads").to_spice(),
+        other => panic!("{:?} is not the sweep", other.kind()),
+    };
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    assert_eq!(line(&studio.app), ".dc V1 0 5 0.01");
+
+    studio.click(|label| label == "Sweep");
+    studio.click(|label| label == "Temperature");
+    assert_eq!(line(&studio.app), ".dc TEMP 0 5 0.01");
+    assert!(
+        !studio.announces(|label| label == "Source"),
+        "a temperature has no name to pick"
+    );
+
+    for (kind, row, name) in [
+        ("Design variable", "Variable", "rload"),
+        ("Device parameter", "Parameter", "R1:R"),
+        ("Source", "Source", "VIN"),
+    ] {
+        studio.click(|label| label == "Sweep");
+        studio.click(|label| label == kind);
+        studio.click(|label| label == row);
+        studio.send(vec![egui::Event::Text(name.to_owned())]);
+        studio.press(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(line(&studio.app), format!(".dc {name} 0 5 0.01"), "{kind}");
+        assert!(
+            studio.announces(|label| label == row),
+            "the {row} row stays while it holds {name}"
+        );
+    }
+}

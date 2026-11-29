@@ -164,12 +164,16 @@ fn build_envelope_source_catalog_with_digest(
 }
 
 /// The elaborated node and independent-source vocabulary the noise form
-/// offers, measured from the same design deck the run would execute.
+/// offers, and the devices a DC sweep can step, measured from the same
+/// design deck the run would execute.
 #[derive(Clone)]
 struct NoiseDomainCatalog {
     source_digest: ContentDigest,
     nodes: Vec<String>,
     sources: Vec<String>,
+    /// The deck's resistors, capacitors and inductors, each spelled as the
+    /// parameter a DC sweep of it steps.
+    devices: Vec<String>,
     /// Why the design could not be elaborated, when it could not be.
     diagnostic: Option<String>,
 }
@@ -208,7 +212,7 @@ fn build_noise_domain_catalog_with_digest(
     model: &Model,
     source_digest: ContentDigest,
 ) -> NoiseDomainCatalog {
-    let catalog = (|| -> Result<(Vec<String>, Vec<String>), String> {
+    let catalog = (|| -> Result<NoiseDomainCatalog, String> {
         let source =
             crate::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
                 model,
@@ -218,6 +222,20 @@ fn build_noise_domain_catalog_with_digest(
         let circuit = rspice_core::Engine::new(rspice_core::SimulationConfig::default())
             .build_circuit(&netlist)
             .map_err(|error| error.to_string())?;
+        // The parameter the engine steps when a sweep names the device alone.
+        let devices = netlist
+            .elements
+            .iter()
+            .filter_map(|element| {
+                let parameter = match element.kind {
+                    rspice_core::netlist::ElementKind::Resistor { .. } => "R",
+                    rspice_core::netlist::ElementKind::Capacitor { .. } => "C",
+                    rspice_core::netlist::ElementKind::Inductor { .. } => "L",
+                    _ => return None,
+                };
+                Some(format!("{}:{parameter}", element.name))
+            })
+            .collect();
         // `node_names_sorted` orders by MNA index, which is deck order. A
         // picker is read by eye, so the offered prefix is alphabetical -- the
         // same case-insensitive order the elaborated source list already
@@ -228,18 +246,21 @@ fn build_noise_domain_catalog_with_digest(
                 .cmp(&right.to_ascii_lowercase())
                 .then_with(|| left.cmp(right))
         });
-        Ok((nodes, circuit.independent_source_names()))
+        Ok(NoiseDomainCatalog {
+            source_digest,
+            nodes,
+            sources: circuit.independent_source_names(),
+            devices,
+            diagnostic: None,
+        })
     })();
-    let (nodes, sources, diagnostic) = match catalog {
-        Ok((nodes, sources)) => (nodes, sources, None),
-        Err(error) => (Vec::new(), Vec::new(), Some(error)),
-    };
-    NoiseDomainCatalog {
+    catalog.unwrap_or_else(|error| NoiseDomainCatalog {
         source_digest,
-        nodes,
-        sources,
-        diagnostic,
-    }
+        nodes: Vec::new(),
+        sources: Vec::new(),
+        devices: Vec::new(),
+        diagnostic: Some(error),
+    })
 }
 
 /// What the transfer-function form's "Infer from deck" action would fill, or
@@ -747,14 +768,33 @@ fn analysis_form_body(
     };
     // The noise and transfer-function forms ask for the same two quantities —
     // one independent source, one measured expression — so they offer the one
-    // elaborated vocabulary rather than a copy each. Measuring it costs a
-    // circuit build, so it is keyed by the design digest and every other
-    // analysis leaves it unmeasured.
+    // elaborated vocabulary rather than a copy each, and a DC sweep picks its
+    // source or device from it. Measuring it costs a circuit build, so it is
+    // keyed by the design digest and every other analysis leaves it
+    // unmeasured.
     let noise_domain = matches!(
         draft,
-        AnalysisDraft::Noise(_) | AnalysisDraft::TransferFunction(_)
+        AnalysisDraft::Noise(_) | AnalysisDraft::TransferFunction(_) | AnalysisDraft::DcSweep(_)
     )
     .then(|| noise_domain_catalog(ui, model));
+    // A DC sweep also steps the test's design variables.
+    let design_variables = if matches!(draft, AnalysisDraft::DcSweep(_)) {
+        model
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .and_then(|plan| model.workspace.content.plan_data(plan.id()))
+            .map(|payload| {
+                payload
+                    .design_variables
+                    .iter()
+                    .map(|variable| variable.name.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     // Only the stability forms offer the drawing's loop probes, and the scan
     // allocates. Every other analysis leaves it unmeasured.
     let placed_loop_probes = if analysis_form::offers_placed_loop_probes(draft) {
@@ -819,6 +859,14 @@ fn analysis_form_body(
                 tf_inference.as_ref().map(|catalog| &catalog.inference),
                 op_context,
                 &study_bases,
+                noise_domain
+                    .as_ref()
+                    .map(|catalog| analysis_form::DcSweepNames {
+                        sources: &catalog.sources,
+                        variables: &design_variables,
+                        devices: &catalog.devices,
+                    })
+                    .unwrap_or_default(),
             );
             // Under the analysis's own parameters, because that is what
             // they are: a bound this analysis states, in the same grid and

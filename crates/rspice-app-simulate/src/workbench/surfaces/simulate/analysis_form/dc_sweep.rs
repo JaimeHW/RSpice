@@ -1,4 +1,10 @@
-//! The DC sweep form: its fields, and what a retrace does to them.
+//! The DC sweep form: what it steps, its fields, and what a retrace does to
+//! them.
+//!
+//! What a sweep steps is a kind and a name, and the deck carries only the
+//! name: `.dc TEMP …`, `.dc rload …`, `.dc R1:R …`, `.dc V1 …`. So the kind
+//! is not stored. It is read back from the name the way the engine reads it,
+//! and the row under it offers that kind's names from the design.
 //!
 //! Split out because this one analysis carries two settings that exclude each
 //! other. The exclusion is the reason: a
@@ -10,76 +16,250 @@
 
 use egui::Ui;
 
+use crate::ui::widgets::editable_select_mono;
 use crate::workbench::app_state::DcSetup;
 
-use super::{choice_row, input_row, input_row_enabled, switch_row};
+use super::{choice_row, field_cell, input_row, switch_row};
 
-/// Render the DC sweep fields.
-pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup) {
-    input_row(ui, "Source", &mut setup.source);
-    choice_row(
-        ui,
-        "Sweep",
-        &["Linear", "List", "Decade", "Octave"],
-        &mut setup.mode,
-    );
-    if setup.mode == 1 {
-        input_row(ui, "Values", &mut setup.values);
-    } else {
-        input_row(ui, "Start", &mut setup.start);
-        input_row(ui, "Stop", &mut setup.stop);
-        if setup.mode == 0 {
-            input_row(ui, "Step", &mut setup.step);
-        } else {
-            input_row(
-                ui,
-                if setup.mode == 2 {
-                    "Points per decade"
-                } else {
-                    "Points per octave"
-                },
-                &mut setup.points,
-            );
+/// The design's names a DC sweep can step, which its name row offers.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DcSweepNames<'a> {
+    /// The design's independent voltage and current sources.
+    pub sources: &'a [String],
+    /// The test's design variables.
+    pub variables: &'a [String],
+    /// The design's resistors, capacitors and inductors, each spelled as the
+    /// parameter a sweep of it steps: `R1:R`.
+    pub devices: &'a [String],
+}
+
+/// What a DC sweep steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SweepKind {
+    Source,
+    Temperature,
+    Variable,
+    Device,
+}
+
+impl SweepKind {
+    /// What the first sweep can step, in the Sweep row's order.
+    const ALL: [Self; 4] = [
+        Self::Source,
+        Self::Temperature,
+        Self::Variable,
+        Self::Device,
+    ];
+    /// What a nested sweep can step: its outer loop sets a source or the
+    /// temperature between curves, and nothing else.
+    const OUTER: [Self; 2] = [Self::Source, Self::Temperature];
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Source => "Source",
+            Self::Temperature => "Temperature",
+            Self::Variable => "Design variable",
+            Self::Device => "Device parameter",
         }
     }
+
+    /// The row under the Sweep row: its label, and the name it shows faint
+    /// while empty. A temperature has no name to pick.
+    const fn name_row(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Source => Some(("Source", "V1")),
+            Self::Temperature => None,
+            Self::Variable => Some(("Variable", "name")),
+            Self::Device => Some(("Parameter", "R1:R")),
+        }
+    }
+
+    fn offered<'a>(self, names: &DcSweepNames<'a>) -> &'a [String] {
+        match self {
+            Self::Source => names.sources,
+            Self::Temperature => &[],
+            Self::Variable => names.variables,
+            Self::Device => names.devices,
+        }
+    }
+}
+
+/// How the engine spells a temperature sweep.
+const TEMPERATURE: &str = "TEMP";
+
+/// The spacings a DC sweep steps by, in the order of its mode.
+const SPACINGS: [&str; 4] = ["Linear", "List", "Per decade", "Per octave"];
+
+/// What `source` steps, read as the engine reads a `.dc` name: the
+/// temperature first, then a design variable, then a device parameter, then
+/// a source. A name the design does not hold, and an empty one, step what
+/// was last chosen in the Sweep row (`chosen`), or a source.
+pub(super) fn kind_of(
+    source: &str,
+    names: &DcSweepNames<'_>,
+    chosen: Option<SweepKind>,
+) -> SweepKind {
+    let name = source.trim();
+    let holds = |list: &[String]| {
+        !name.is_empty() && list.iter().any(|held| held.eq_ignore_ascii_case(name))
+    };
+    let device = |spelling: &String| {
+        spelling
+            .split_once(':')
+            .map_or(spelling.as_str(), |(device, _)| device)
+            .eq_ignore_ascii_case(name)
+    };
+    if name.eq_ignore_ascii_case(TEMPERATURE) || name.eq_ignore_ascii_case("TEMPER") {
+        SweepKind::Temperature
+    } else if holds(names.variables) {
+        SweepKind::Variable
+    } else if name.contains([':', '@']) || (!name.is_empty() && names.devices.iter().any(device)) {
+        SweepKind::Device
+    } else if holds(names.sources) {
+        SweepKind::Source
+    } else {
+        chosen.unwrap_or(SweepKind::Source)
+    }
+}
+
+/// The Sweep row and the name row under it, for the axis `suffix` names
+/// ("" for the first, " 2" for the nested one), offering `kinds`. A kind
+/// chosen there empties the name, or for a temperature writes the engine's
+/// spelling of it. Returns what the axis steps now, and whether the Sweep
+/// row changed it.
+fn stepped_rows(
+    ui: &mut Ui,
+    kinds: &[SweepKind],
+    suffix: &str,
+    source: &mut String,
+    names: &DcSweepNames<'_>,
+) -> (SweepKind, bool) {
+    let memory = ui.id().with(("dc-sweep-kind", suffix));
+    let chosen = ui.data(|data| data.get_temp::<SweepKind>(memory));
+    let current = Some(kind_of(source, names, chosen))
+        .filter(|kind| kinds.contains(kind))
+        .unwrap_or(SweepKind::Source);
+    let labels = kinds.iter().map(|kind| kind.label()).collect::<Vec<_>>();
+    let mut index = kinds.iter().position(|kind| *kind == current).unwrap_or(0);
+    let mut kind = current;
+    if choice_row(ui, &format!("Sweep{suffix}"), &labels, &mut index)
+        && let Some(picked) = kinds.get(index).copied()
+        && picked != current
+    {
+        ui.data_mut(|data| data.insert_temp(memory, picked));
+        *source = if picked == SweepKind::Temperature {
+            TEMPERATURE.to_owned()
+        } else {
+            String::new()
+        };
+        kind = picked;
+    }
+    if let Some((row, hint)) = kind.name_row() {
+        name_row(
+            ui,
+            &format!("{row}{suffix}"),
+            hint,
+            kind.offered(names),
+            source,
+        );
+    }
+    (kind, kind != current)
+}
+
+/// A name typed, or picked from `offered`, under the form's commit rule: a
+/// name picked is written at once, a name typed when the well lets go.
+fn name_row(ui: &mut Ui, label: &str, hint: &str, offered: &[String], value: &mut String) {
+    field_cell(ui, label, None, |ui| {
+        let width = ui.available_width();
+        let mut picked = None;
+        crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
+            let output = editable_select_mono(ui, label, label, value, hint, offered, width);
+            picked = output.picked;
+            output.field
+        });
+        if let Some(name) = picked.and_then(|index| offered.get(index)) {
+            value.clone_from(name);
+        }
+    });
+}
+
+/// The rows of one axis's values, for `mode`'s spacing: a list, or a start,
+/// a stop and a step or a count per decade or octave.
+fn value_rows(ui: &mut Ui, suffix: &str, setup: &mut DcAxis<'_>) {
+    if setup.mode == 1 {
+        input_row(ui, &format!("Values{suffix}"), setup.values);
+        return;
+    }
+    input_row(ui, &format!("Start{suffix}"), setup.start);
+    input_row(ui, &format!("Stop{suffix}"), setup.stop);
+    let per = match setup.mode {
+        0 => {
+            input_row(ui, &format!("Step{suffix}"), setup.step);
+            return;
+        }
+        2 => "decade",
+        _ => "octave",
+    };
+    input_row(ui, &format!("Points per {per}{suffix}"), setup.points);
+}
+
+/// One axis of a DC sweep, borrowed from its setup.
+struct DcAxis<'a> {
+    mode: usize,
+    values: &'a mut String,
+    start: &'a mut String,
+    stop: &'a mut String,
+    step: &'a mut String,
+    points: &'a mut String,
+}
+
+/// Render the DC sweep fields, offering `names` to pick what it steps.
+pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, names: DcSweepNames<'_>) {
+    let (kind, changed) = stepped_rows(ui, &SweepKind::ALL, "", &mut setup.source, &names);
+    if changed && kind != SweepKind::Source {
+        // A retrace continues one source's solve, and is refused over
+        // anything else.
+        setup.hysteresis = false;
+    }
+    choice_row(ui, "Spacing", &SPACINGS, &mut setup.mode);
+    value_rows(
+        ui,
+        "",
+        &mut DcAxis {
+            mode: setup.mode,
+            values: &mut setup.values,
+            start: &mut setup.start,
+            stop: &mut setup.stop,
+            step: &mut setup.step,
+            points: &mut setup.points,
+        },
+    );
     // Disabled rather than merely refused: a control that can be set and then
     // rejected at preflight teaches the reader nothing a greyed one does not.
-    ui.add_enabled_ui(!setup.nested, |ui| {
+    // Still offered while it is on, so a retrace over something else can be
+    // turned off where the refusal points.
+    let retraces = kind == SweepKind::Source || setup.hysteresis;
+    ui.add_enabled_ui(!setup.nested && retraces, |ui| {
         super::hinted_switch_row(ui, "Bidirectional", &mut setup.hysteresis, RETRACE);
     });
     ui.add_enabled_ui(!setup.hysteresis, |ui| {
         switch_row(ui, "Nested sweep", &mut setup.nested);
     });
-    // Nested-sweep enablement is a complete field group. Do not pair the first
-    // secondary-sweep value with the checkbox: doing so shifts every following
-    // field by one column and leaves Step 2 stranded on a partial final row.
-    input_row_enabled(ui, "Source 2", &mut setup.source2, setup.nested);
     ui.add_enabled_ui(setup.nested, |ui| {
-        choice_row(
+        stepped_rows(ui, &SweepKind::OUTER, " 2", &mut setup.source2, &names);
+        choice_row(ui, "Spacing 2", &SPACINGS, &mut setup.mode2);
+        value_rows(
             ui,
-            "Sweep 2",
-            &["Linear", "List", "Decade", "Octave"],
-            &mut setup.mode2,
+            " 2",
+            &mut DcAxis {
+                mode: setup.mode2,
+                values: &mut setup.values2,
+                start: &mut setup.start2,
+                stop: &mut setup.stop2,
+                step: &mut setup.step2,
+                points: &mut setup.points2,
+            },
         );
-        if setup.mode2 == 1 {
-            input_row(ui, "Values 2", &mut setup.values2);
-        } else {
-            input_row(ui, "Start 2", &mut setup.start2);
-            input_row(ui, "Stop 2", &mut setup.stop2);
-            if setup.mode2 == 0 {
-                input_row(ui, "Step 2", &mut setup.step2);
-            } else {
-                input_row(
-                    ui,
-                    if setup.mode2 == 2 {
-                        "Points per decade 2"
-                    } else {
-                        "Points per octave 2"
-                    },
-                    &mut setup.points2,
-                );
-            }
-        }
     });
 }
 
@@ -107,6 +287,153 @@ const RETRACE: &str = "Sweeps the source up and then back down in one continued 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draw the form for `setup` against `names`, pressing each of `presses`
+    /// in turn by what its control announces. What the last frame announces.
+    fn pressed(
+        setup: &mut DcSetup,
+        names: DcSweepNames<'_>,
+        presses: &[&str],
+    ) -> Vec<egui::accesskit::Node> {
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let pass = |setup: &mut DcSetup, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(964.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| fields(ui, setup, names));
+                },
+            )
+            .platform_output
+            .accesskit_update
+            .expect("the form publishes an AccessKit tree")
+            .nodes
+        };
+        let mut nodes = pass(setup, Vec::new());
+        for label in presses {
+            let target = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(id, _)| *id)
+                .unwrap_or_else(|| panic!("no control announces {label:?}"));
+            pass(
+                setup,
+                vec![egui::Event::AccessKitActionRequest(
+                    egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Click,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        target_node: target,
+                        data: None,
+                    },
+                )],
+            );
+            nodes = pass(setup, Vec::new());
+        }
+        nodes.into_iter().map(|(_, node)| node).collect()
+    }
+
+    /// The `.dc` line a setup writes with `source` typed as its name.
+    fn typed(source: &str) -> String {
+        DcSetup {
+            source: source.to_owned(),
+            ..DcSetup::default()
+        }
+        .to_config()
+        .expect("the setup reads")
+        .to_spice()
+    }
+
+    /// Each kind the Sweep row offers, with its name picked from the design,
+    /// writes the line its name typed by hand writes, which is the engine's
+    /// `.dc name start stop step`: the temperature as TEMP, a design
+    /// variable by its name, a device parameter as device:parameter, a
+    /// source by its name. Read back, the Sweep row shows the kind.
+    #[test]
+    fn each_kind_picked_writes_the_line_its_name_typed_writes() {
+        let sources = ["V1".to_owned(), "VDD".to_owned()];
+        let variables = ["rload".to_owned()];
+        let devices = ["R1:R".to_owned(), "C1:C".to_owned()];
+        let names = DcSweepNames {
+            sources: &sources,
+            variables: &variables,
+            devices: &devices,
+        };
+        for (presses, name, kind) in [
+            (&["Sweep", "Temperature"][..], "TEMP", "Temperature"),
+            (
+                &["Sweep", "Design variable", "Variable choices", "rload"][..],
+                "rload",
+                "Design variable",
+            ),
+            (
+                &["Sweep", "Device parameter", "Parameter choices", "R1:R"][..],
+                "R1:R",
+                "Device parameter",
+            ),
+            (
+                &[
+                    "Sweep",
+                    "Temperature",
+                    "Sweep",
+                    "Source",
+                    "Source choices",
+                    "VDD",
+                ][..],
+                "VDD",
+                "Source",
+            ),
+        ] {
+            let mut setup = DcSetup::default();
+            let nodes = pressed(&mut setup, names, presses);
+            assert_eq!(setup.source, name, "{presses:?}");
+            assert_eq!(setup.to_config().expect("reads").to_spice(), typed(name));
+            assert_eq!(typed(name), format!(".dc {name} 0 5 0.01"));
+            let shown = nodes
+                .iter()
+                .find(|node| {
+                    node.role() == egui::accesskit::Role::ComboBox && node.label() == Some("Sweep")
+                })
+                .and_then(|node| node.value().map(str::to_owned));
+            assert_eq!(shown.as_deref(), Some(kind), "{presses:?}");
+        }
+    }
+
+    /// A name typed by hand is read as the engine reads it: TEMPER is the
+    /// temperature, a device named alone steps its own parameter, and a name
+    /// the design does not hold steps what the Sweep row last chose.
+    #[test]
+    fn a_typed_name_is_read_as_the_engine_reads_it() {
+        let variables = ["rload".to_owned()];
+        let devices = ["R1:R".to_owned()];
+        let names = DcSweepNames {
+            sources: &[],
+            variables: &variables,
+            devices: &devices,
+        };
+        assert_eq!(kind_of("temper", &names, None), SweepKind::Temperature);
+        assert_eq!(kind_of("RLOAD", &names, None), SweepKind::Variable);
+        assert_eq!(kind_of("r1", &names, None), SweepKind::Device);
+        assert_eq!(kind_of("M3:W", &names, None), SweepKind::Device);
+        assert_eq!(kind_of("V9", &names, None), SweepKind::Source);
+        assert_eq!(
+            kind_of("vth", &names, Some(SweepKind::Variable)),
+            SweepKind::Variable
+        );
+        assert_eq!(
+            kind_of("", &names, Some(SweepKind::Device)),
+            SweepKind::Device
+        );
+    }
 
     /// The hover names the two things a reader cannot see anywhere else: that
     /// the branches are one continued solve, and that they arrive as two
