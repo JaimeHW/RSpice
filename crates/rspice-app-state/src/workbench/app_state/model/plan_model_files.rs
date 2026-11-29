@@ -8,7 +8,9 @@
 
 use std::path::Path;
 
-use crate::state::model_library::{SimulationPlanModelBinding, model_library_source_digest};
+use crate::state::model_library::{
+    ModelSourceAuthority, SimulationPlanModelBinding, model_library_source_digest,
+};
 
 use super::Model;
 
@@ -40,20 +42,63 @@ impl PlanModelProblem {
     }
 }
 
+/// Where a library the project holds came from, when it is no file on disk:
+/// the project keeps its bytes, and the place it reads them from is the
+/// project's own, which no reader chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanModelOrigin {
+    /// Read from bytes: uploaded in a browser, brought in with a drawing, or
+    /// imported in the Models workspace.
+    Imported,
+    /// A definition written in the Models workspace.
+    WrittenInModels,
+}
+
+impl PlanModelOrigin {
+    /// The words a row says after the library's name.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Imported => "imported",
+            Self::WrittenInModels => "written in Models",
+        }
+    }
+
+    /// The origin of a library held with `authority`; none for a file on
+    /// disk or the shipped library.
+    const fn of(authority: ModelSourceAuthority) -> Option<Self> {
+        match authority {
+            ModelSourceAuthority::RetainedImport { .. } => Some(Self::Imported),
+            ModelSourceAuthority::ProjectOwned { .. } => Some(Self::WrittenInModels),
+            ModelSourceAuthority::BuiltIn | ModelSourceAuthority::External => None,
+        }
+    }
+}
+
 impl Model {
     /// The path the row of `binding` names: the file the library was read
     /// from, relative to the project's folder with forward slashes when it
     /// sits under it and whole when it does not; or the library's name when
-    /// the project no longer holds it.
+    /// it is no file on disk or the project no longer holds it.
     pub fn plan_model_file(&self, binding: &SimulationPlanModelBinding) -> String {
         let project = self.workspace.content.project.path.as_deref();
         self.model_library_manager
             .get_library(&binding.library_name)
+            .filter(|library| PlanModelOrigin::of(library.source_authority).is_none())
             .and_then(|library| library.root_path.as_deref())
             .map_or_else(
                 || binding.library_name.clone(),
                 |path| shown_path(path, project),
             )
+    }
+
+    /// Where the library of `binding` came from, when it is no file on disk.
+    pub fn plan_model_origin(
+        &self,
+        binding: &SimulationPlanModelBinding,
+    ) -> Option<PlanModelOrigin> {
+        self.model_library_manager
+            .get_library(&binding.library_name)
+            .and_then(|library| PlanModelOrigin::of(library.source_authority))
     }
 
     /// The sections the file of `binding` declares, in name order; none when

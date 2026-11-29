@@ -324,3 +324,52 @@ fn a_file_under_the_projects_folder_reads_relative_to_it() {
         "{whole}"
     );
 }
+
+/// A library the project holds with no file on disk reads by its name and
+/// where it came from, never by the place the project keeps it.
+#[test]
+fn a_library_held_without_a_file_reads_by_its_name() {
+    use std::collections::BTreeMap;
+
+    use rspice_app_state::state::model_library::ProjectModelDefinition;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.model_library_manager =
+        rspice_app_state::state::model_library::ModelLibraryManager::new();
+    let imported = app
+        .state
+        .model
+        .model_library_manager
+        .load_library_bytes("io_cells.lib", b".model dio D (IS=1e-15)\n".to_vec(), None)
+        .expect("the bytes are imported");
+    let written = app
+        .state
+        .model
+        .model_library_manager
+        .create_project_model(
+            "pad definitions",
+            &ProjectModelDefinition {
+                name: "dpad".to_owned(),
+                spice_type: "D".to_owned(),
+                description: "Pad diode".to_owned(),
+                numeric_parameters: BTreeMap::from([("is".to_owned(), 1e-15)]),
+                string_parameters: BTreeMap::new(),
+            },
+        )
+        .expect("the definition is written")
+        .library_name;
+    act(&mut app, ModelBindingAction::Attach(imported.clone()));
+    act(&mut app, ModelBindingAction::Attach(written.clone()));
+    let bindings = app.state.model.sim_setup.model_bindings.clone();
+    let read = |at: usize| {
+        (
+            app.state.model.plan_model_file(&bindings[at]),
+            app.state
+                .model
+                .plan_model_origin(&bindings[at])
+                .map(|origin| origin.words()),
+        )
+    };
+    assert_eq!(read(0), (imported, Some("imported")));
+    assert_eq!(read(1), (written, Some("written in Models")));
+}

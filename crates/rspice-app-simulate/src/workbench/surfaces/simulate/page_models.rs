@@ -25,7 +25,7 @@ use crate::ui::widgets::table::{
 use crate::ui::widgets::{Button, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
-use crate::workbench::app_state::model::PlanModelProblem;
+use crate::workbench::app_state::model::{PlanModelOrigin, PlanModelProblem};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 
@@ -113,7 +113,10 @@ pub(super) struct BarPresses {
 struct Row {
     library: String,
     enabled: bool,
+    /// The file's path, or the library's name when it is no file on disk.
     file: String,
+    /// Where the library came from, when it is no file on disk.
+    origin: Option<PlanModelOrigin>,
     sections: Vec<String>,
     section: Option<String>,
     problem: Option<PlanModelProblem>,
@@ -125,6 +128,7 @@ impl Row {
             library: binding.library_name.clone(),
             enabled: binding.enabled,
             file: model.plan_model_file(binding),
+            origin: model.plan_model_origin(binding),
             sections: model.plan_model_sections(binding),
             section: binding.selected_corner.clone(),
             problem: model.plan_model_problem(binding),
@@ -160,9 +164,14 @@ impl Row {
                 },
             )
         });
+        // A library held without a file is named, with where it came from.
+        let file = match self.origin {
+            Some(origin) => Cell::code(self.file.clone()).suffix(origin.words()),
+            None => Cell::code(self.file.clone()),
+        };
         vec![
             Cell::runs(vec![TextRun::Muted((order + 1).to_string())]).check(self.enabled),
-            Cell::code(self.file.clone()),
+            file,
             section,
             status,
         ]
@@ -455,7 +464,10 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
 }
 
 /// The row menu: Locate file…, Copy path, Move up, Move down and Remove, on
-/// the selected rows when the row is one of them, else on it alone.
+/// the selected rows when the row is one of them, else on it alone. A
+/// library held without a file on disk has no file to locate, so its row
+/// offers no Locate file…, and Copy path copies only the rows that have a
+/// path.
 fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     let Some((row, position)) = cx.state.models.menu else {
         return;
@@ -478,6 +490,13 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         vec![row]
     };
     let locate_unavailable = add_unavailable(ui.ctx());
+    let paths = reached
+        .iter()
+        .filter_map(|row| rows.get(*row))
+        .filter(|row| row.origin.is_none())
+        .map(|row| row.file.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let mut open = true;
     let mut chosen = None;
@@ -491,16 +510,20 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        if ui
-            .add_enabled(
-                locate_unavailable.is_none() && reached.len() == 1,
-                egui::Button::new("Locate file\u{2026}"),
-            )
-            .clicked()
+        if shown.origin.is_none()
+            && ui
+                .add_enabled(
+                    locate_unavailable.is_none() && reached.len() == 1,
+                    egui::Button::new("Locate file\u{2026}"),
+                )
+                .clicked()
         {
             chosen = Some(Choice::Locate);
         }
-        if ui.button("Copy path").clicked() {
+        if ui
+            .add_enabled(!paths.is_empty(), egui::Button::new("Copy path"))
+            .clicked()
+        {
             chosen = Some(Choice::Copy);
         }
         ui.separator();
@@ -536,15 +559,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     }
     match chosen {
         Some(Choice::Locate) => locate_file(ui.ctx(), cx, &shown.library),
-        Some(Choice::Copy) => {
-            let paths = reached
-                .iter()
-                .filter_map(|row| rows.get(*row))
-                .map(|row| row.file.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            ui.ctx().copy_text(paths);
-        }
+        Some(Choice::Copy) => ui.ctx().copy_text(paths),
         Some(Choice::Move(step)) => {
             apply_model_binding_action(cx, ModelBindingAction::Move(reached, step));
         }
