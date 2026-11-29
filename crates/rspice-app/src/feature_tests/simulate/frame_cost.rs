@@ -115,6 +115,73 @@ fn derivations_for_route(page: rspice_app_state::state::SimulationPage) -> (usiz
     )
 }
 
+/// The Analyses route validates its plan when the plan changes, not on every
+/// frame: a second frame with nothing edited validates nothing, and an edited
+/// plan is validated again. Every frame walked the whole plan for the list's
+/// rows, again for the editor, and tried the editor's repair on a copy of the
+/// plan, all to paint what the frame before had painted.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_analyses_route_validates_its_plan_again_only_when_it_changes() {
+    use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut app = RSpiceApp::test_instance();
+    rspice_app_state::workbench::examples::load_example(
+        "Voltage Divider",
+        &mut app.state.model.schematic,
+    );
+    app.state.sync_active_schematic_to_workspace();
+    app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
+    let frame = |app: &mut RSpiceApp| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| show_on_stage(ui, app));
+            },
+        )
+    };
+
+    reset();
+    frame(&mut app);
+    assert!(
+        count(Derivation::PlanValidation) > 0,
+        "the first frame validates the plan it draws"
+    );
+    reset();
+    frame(&mut app);
+    assert_eq!(
+        count(Derivation::PlanValidation),
+        0,
+        "a frame with nothing edited validates nothing"
+    );
+
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the test instance has a stable plan");
+    let first = plan.instances()[0].id();
+    plan.set_instance_name(first, "Renamed")
+        .expect("the analysis takes a name");
+    reset();
+    frame(&mut app);
+    assert!(
+        count(Derivation::PlanValidation) > 0,
+        "an edited plan is validated again"
+    );
+}
+
 /// The Run Set route derives its space once and validates it once.
 ///
 /// It expanded the declared space six times a frame and validated it seven —

@@ -110,20 +110,25 @@ impl EnvelopeSourceCatalog {
     }
 }
 
-fn envelope_source_catalog(ui: &Ui, model: &Model) -> EnvelopeSourceCatalog {
+/// Shared rather than copied out each frame: the catalog holds the design's
+/// whole deck.
+fn envelope_source_catalog(ui: &Ui, model: &Model) -> std::sync::Arc<EnvelopeSourceCatalog> {
     let source_digest = envelope_source_catalog_input_digest(model);
     let cache_id = egui::Id::new("simulation-envelope-source-catalog");
     if let Some(cached) = ui
         .ctx()
-        .data(|data| data.get_temp::<EnvelopeSourceCatalog>(cache_id))
+        .data(|data| data.get_temp::<std::sync::Arc<EnvelopeSourceCatalog>>(cache_id))
         && cached.source_digest == source_digest
     {
         return cached;
     }
 
-    let catalog = build_envelope_source_catalog_with_digest(model, source_digest);
+    let catalog = std::sync::Arc::new(build_envelope_source_catalog_with_digest(
+        model,
+        source_digest,
+    ));
     ui.ctx()
-        .data_mut(|data| data.insert_temp(cache_id, catalog.clone()));
+        .data_mut(|data| data.insert_temp(cache_id, std::sync::Arc::clone(&catalog)));
     catalog
 }
 
@@ -191,20 +196,20 @@ impl NoiseDomainCatalog {
 /// Elaborating a design costs a full circuit build, so the catalog is keyed by
 /// the same cheap digest the periodic-source catalog uses and rebuilt only
 /// when the design behind it changes.
-fn noise_domain_catalog(ui: &Ui, model: &Model) -> NoiseDomainCatalog {
+fn noise_domain_catalog(ui: &Ui, model: &Model) -> std::sync::Arc<NoiseDomainCatalog> {
     let source_digest = envelope_source_catalog_input_digest(model);
     let cache_id = egui::Id::new("simulation-noise-domain-catalog");
     if let Some(cached) = ui
         .ctx()
-        .data(|data| data.get_temp::<NoiseDomainCatalog>(cache_id))
+        .data(|data| data.get_temp::<std::sync::Arc<NoiseDomainCatalog>>(cache_id))
         && cached.source_digest == source_digest
     {
         return cached;
     }
 
-    let catalog = build_noise_domain_catalog_with_digest(model, source_digest);
+    let catalog = std::sync::Arc::new(build_noise_domain_catalog_with_digest(model, source_digest));
     ui.ctx()
-        .data_mut(|data| data.insert_temp(cache_id, catalog.clone()));
+        .data_mut(|data| data.insert_temp(cache_id, std::sync::Arc::clone(&catalog)));
     catalog
 }
 
@@ -307,6 +312,55 @@ fn tf_inference_catalog(ui: &Ui, model: &Model) -> TfInferenceCatalog {
     catalog
 }
 
+/// The selected analysis as the plan states it, kept between frames with
+/// what it was worked out from: its findings, what it uses, and a trial of
+/// the repair it offers on a copy of the plan are worked out again when the
+/// plan, the selection or the design behind them changes, not on every frame.
+#[derive(Clone)]
+struct KeptSelection {
+    plan: crate::product::SimulationPlanId,
+    revision: crate::product::ObjectRevision,
+    sources: ContentDigest,
+    selected: std::sync::Arc<SelectedAnalysis>,
+}
+
+fn kept_selection(
+    ui: &Ui,
+    model: &Model,
+    state: &SimulateState,
+    sources: &EnvelopeSourceCatalog,
+) -> Result<Option<std::sync::Arc<SelectedAnalysis>>, String> {
+    let Some(id) = state.active_analysis_instance else {
+        return Ok(None);
+    };
+    let plan = model.sim_setup.stable_analysis_plan()?;
+    let slot = egui::Id::new("simulation-selected-analysis");
+    if let Some(kept) = ui
+        .ctx()
+        .data(|data| data.get_temp::<KeptSelection>(slot))
+        .filter(|kept| {
+            kept.selected.id == id
+                && kept.plan == plan.id()
+                && kept.revision == plan.revision()
+                && kept.sources == sources.source_digest
+        })
+    {
+        return Ok(Some(kept.selected));
+    }
+    let Some(selected) = selected_analysis(model, state, sources)? else {
+        return Ok(None);
+    };
+    let selected = std::sync::Arc::new(selected);
+    let kept = KeptSelection {
+        plan: plan.id(),
+        revision: plan.revision(),
+        sources: sources.source_digest,
+        selected: std::sync::Arc::clone(&selected),
+    };
+    ui.ctx().data_mut(|data| data.insert_temp(slot, kept));
+    Ok(Some(selected))
+}
+
 pub(super) fn analysis_editor(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
@@ -338,7 +392,7 @@ pub(super) fn analysis_editor(
         return;
     }
     let dependency_sources = envelope_source_catalog(ui, cx.model);
-    let selected = match selected_analysis(cx.model, cx.state, &dependency_sources) {
+    let selected = match kept_selection(ui, cx.model, cx.state, &dependency_sources) {
         Ok(Some(selected)) => selected,
         Ok(None) => {
             cx.state.simulation_surface_editor_anchor_y = None;
@@ -377,7 +431,7 @@ pub(super) fn analysis_editor(
     let mut action = None;
     let mut name_commit = None;
     let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
-        .then_some(&dependency_sources);
+        .then_some(&*dependency_sources);
     let validation_error = analysis_validation_error(cx.model, &draft, envelope_sources);
     // Distinct fields, borrowed separately, so the projection can be written
     // into the state while the controller that reads it stays shared.
@@ -854,7 +908,7 @@ fn analysis_form_body(
                 &placed_rf_ports,
                 noise_domain
                     .as_ref()
-                    .map(NoiseDomainCatalog::domain)
+                    .map(|catalog| catalog.domain())
                     .unwrap_or_default(),
                 tf_inference.as_ref().map(|catalog| &catalog.inference),
                 op_context,

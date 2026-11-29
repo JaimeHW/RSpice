@@ -347,22 +347,28 @@ fn runs_at(
 }
 
 /// The list's rows, in the order it shows them.
+#[cfg(test)]
 pub(super) fn list_rows(
     model: &Model,
     participation: &participation::PlanParticipation,
 ) -> Result<Vec<ListRow>, String> {
     let setup = &model.sim_setup;
     let plan = setup.stable_analysis_plan()?;
+    let rows = plan_rows(plan, setup.reference_pvt.temperature_celsius);
+    Ok(with_runs(model, plan, participation, &rows))
+}
+
+/// The rows the plan alone decides, in the order the list shows them: what
+/// each analysis is, what it uses and why it cannot run. Where each runs and
+/// how it last ran are [`with_runs`]'s.
+fn plan_rows(plan: &crate::simulation::plan::SimulationPlan, reference: f64) -> Vec<ListRow> {
     let issues = plan.validation_issues();
-    let last = last_runs(model);
-    let reference = setup.reference_pvt.temperature_celsius;
     let instances = plan.instances();
-    Ok(display_order(plan)
+    display_order(plan)
         .into_iter()
         .map(|(position, depth, more)| {
             let instance = &instances[position];
             let id = instance.id();
-            let (runs_at, runs_at_refusal) = runs_at(id, instance.run_at(), participation);
             ListRow {
                 id,
                 kind: instance.kind(),
@@ -370,16 +376,84 @@ pub(super) fn list_rows(
                 enabled: instance.enabled(),
                 hang: (depth > 0).then_some((depth, more)),
                 settings: settings::settings_runs(instance.draft(), reference),
-                runs_at,
-                runs_at_refusal,
-                last_run: last
-                    .iter()
-                    .find(|(other, _)| *other == id)
-                    .map_or(LastRun::NotRun, |(_, state)| state.clone()),
+                runs_at: String::new(),
+                runs_at_refusal: None,
+                last_run: LastRun::NotRun,
                 problem: row_problem(plan, &issues, id),
             }
         })
-        .collect())
+        .collect()
+}
+
+/// `rows` with where each analysis runs and how it last ran, which change
+/// while the plan does not: with the run set, and with the runs.
+fn with_runs(
+    model: &Model,
+    plan: &crate::simulation::plan::SimulationPlan,
+    participation: &participation::PlanParticipation,
+    rows: &[ListRow],
+) -> Vec<ListRow> {
+    let last = last_runs(model);
+    rows.iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if let Some(instance) = plan.instance(row.id) {
+                (row.runs_at, row.runs_at_refusal) =
+                    runs_at(row.id, instance.run_at(), participation);
+            }
+            row.last_run = last
+                .iter()
+                .find(|(other, _)| *other == row.id)
+                .map_or(LastRun::NotRun, |(_, state)| state.clone());
+            row
+        })
+        .collect()
+}
+
+/// The plan's rows, kept between frames with what they were made from: the
+/// plan's findings and what every row uses are worked out when the plan or
+/// the reference temperature its settings are read at changes, not on every
+/// frame.
+#[derive(Clone)]
+struct KeptRows {
+    plan: crate::product::SimulationPlanId,
+    revision: crate::product::ObjectRevision,
+    reference: u64,
+    rows: std::sync::Arc<Vec<ListRow>>,
+}
+
+/// The list's rows, from the plan's rows kept since it last changed.
+fn kept_rows(
+    ui: &Ui,
+    model: &Model,
+    participation: &participation::PlanParticipation,
+) -> Result<Vec<ListRow>, String> {
+    let setup = &model.sim_setup;
+    let plan = setup.stable_analysis_plan()?;
+    let reference = setup.reference_pvt.temperature_celsius;
+    let slot = egui::Id::new(LIST_TABLE).with("plan-rows");
+    let kept = ui
+        .ctx()
+        .data(|data| data.get_temp::<KeptRows>(slot))
+        .filter(|kept| {
+            kept.plan == plan.id()
+                && kept.revision == plan.revision()
+                && kept.reference == reference.to_bits()
+        });
+    let rows = if let Some(kept) = kept {
+        kept.rows
+    } else {
+        let rows = std::sync::Arc::new(plan_rows(plan, reference));
+        let kept = KeptRows {
+            plan: plan.id(),
+            revision: plan.revision(),
+            reference: reference.to_bits(),
+            rows: std::sync::Arc::clone(&rows),
+        };
+        ui.ctx().data_mut(|data| data.insert_temp(slot, kept));
+        rows
+    };
+    Ok(with_runs(model, plan, participation, &rows))
 }
 
 /// The cells of `row`; its name cell open for entry while `renaming`.
@@ -482,7 +556,7 @@ pub(super) fn analysis_list(
     cx: &mut Cx<'_, SimulateFeature>,
     participation: &participation::PlanParticipation,
 ) {
-    let rows = match list_rows(cx.model, participation) {
+    let rows = match kept_rows(ui, cx.model, participation) {
         Ok(rows) => rows,
         Err(error) => {
             flat_notice(ui, |ui| {
