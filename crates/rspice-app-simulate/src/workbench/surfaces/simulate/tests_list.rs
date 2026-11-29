@@ -75,6 +75,10 @@ pub(crate) enum TestsAction {
     Move(SimulationPlanId, isize),
     /// Compare the test with another.
     Compare(SimulationPlanId),
+    /// Write the test's setup to a file.
+    Export(SimulationPlanId),
+    /// Add a test from a setup file.
+    Import,
 }
 
 /// One test as its row names it.
@@ -489,18 +493,30 @@ fn row_menu(
         if menu_item(ui, "Compare with…", "", one.is_some() && rows.len() > 1) {
             action = one.map(TestsAction::Compare);
         }
+        if menu_item(ui, "Export setup…", "", one.is_some()) {
+            action = one.map(TestsAction::Export);
+        }
+        if menu_item(ui, "Import setup…", "", true) {
+            action = Some(TestsAction::Import);
+        }
     });
     action
 }
 
-/// Carry out what the reader asked of the tests list, in order.
-pub(crate) fn apply_tests_actions(cx: &mut Cx<'_, SimulateFeature>, actions: Vec<TestsAction>) {
+/// Carry out what the reader asked of the tests list, in order, and take
+/// a setup file the browser's chooser read since the last frame.
+pub(crate) fn apply_tests_actions(
+    ctx: &egui::Context,
+    cx: &mut Cx<'_, SimulateFeature>,
+    actions: Vec<TestsAction>,
+) {
+    super::tests_exchange::poll(ctx, cx);
     for action in actions {
-        apply(cx, action);
+        apply(ctx, cx, action);
     }
 }
 
-fn apply(cx: &mut Cx<'_, SimulateFeature>, action: TestsAction) {
+fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAction) {
     match action {
         TestsAction::Open(id) => {
             // The open field commits before the test it belongs to goes. A
@@ -603,6 +619,12 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, action: TestsAction) {
             }
         }
         TestsAction::Compare(id) => super::tests_compare::open_compare(cx, id),
+        TestsAction::Export(id) => super::tests_exchange::export_to_file(cx, id),
+        TestsAction::Import => {
+            if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_ok() {
+                super::tests_exchange::import_from_file(ctx, cx);
+            }
+        }
     }
 }
 
@@ -662,7 +684,7 @@ fn delete(cx: &mut Cx<'_, SimulateFeature>, ids: &[SimulationPlanId]) {
 
 /// Another test opened: its editor opens on its first analysis, and what
 /// the last check found no longer stands.
-fn opened(cx: &mut Cx<'_, SimulateFeature>) {
+pub(super) fn opened(cx: &mut Cx<'_, SimulateFeature>) {
     cx.state.active_analysis_instance = cx
         .model
         .sim_setup

@@ -28,6 +28,7 @@ pub mod plan_manager;
 mod run_points;
 mod shared_fields;
 pub(crate) mod tests_compare;
+pub(crate) mod tests_exchange;
 pub(crate) mod tests_list;
 mod title_row;
 pub mod transient_checkpoint_exchange;

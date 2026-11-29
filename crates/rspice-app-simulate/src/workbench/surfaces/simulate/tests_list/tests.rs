@@ -51,7 +51,7 @@ impl Driver {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut cx = harness.cx();
                 let actions = tests_list(ui, cx.model, None, &mut cx.state.tests_list);
-                apply_tests_actions(&mut cx, actions);
+                apply_tests_actions(ui.ctx(), &mut cx, actions);
             });
         })
     }

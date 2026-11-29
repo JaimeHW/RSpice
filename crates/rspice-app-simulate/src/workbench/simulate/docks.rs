@@ -72,7 +72,7 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
     {
         cx.wb.close_drawer();
     }
-    apply_tests_actions(cx, asked.tests);
+    apply_tests_actions(ui.ctx(), cx, asked.tests);
 }
 
 /// Whether the design has a discrete side for connect rules to convert at:
