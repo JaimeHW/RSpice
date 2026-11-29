@@ -82,7 +82,6 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
         ui,
         &mut SimulateInspector {
             model: cx.model,
-            active_analysis: &mut cx.state.active_analysis,
             active_analysis_instance: &mut cx.state.active_analysis_instance,
         },
     );

@@ -2,6 +2,7 @@
 //! feature tests with them.
 
 use rspice_results::provenance::AnalysisResultSourceDomain;
+use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::options::{DampingStrategy, IntegrationMethod, MatrixSolver};
 
@@ -64,35 +65,41 @@ pub fn seal_prepared_run(
 
 pub fn project_with_execution_context() -> ProjectSnapshot {
     use crate::state::model_library::{DeviceModel, ModelLibrary, ModelLibraryManager, ModelType};
-    let ac = AnalysisKind::Ac.singleton_index();
-    let noise = AnalysisKind::Noise.singleton_index();
-    let transient = AnalysisKind::Transient.singleton_index();
-
     let mut design_libraries = LibraryManager::with_primitives();
     let workspace = ProjectWorkspace::new_bootstrapped(&mut design_libraries);
 
     let mut setup = rspice_app_state::workbench::app_state::sim_setup::SimSetupState::new();
-    setup.enabled.extend([ac, noise]);
-    setup.analysis_order = vec![noise, transient, ac];
-    setup.listed.extend([ac, noise]);
     setup
         .set_reference_pvt(crate::product::ProcessCorner::FF, -40.0)
         .expect("fixture PVT is valid");
-    setup.tran.stop = "25u".to_owned();
-    setup.tran.step = "2n".to_owned();
-    setup.tran.start = "1u".to_owned();
-    setup.tran.max_step = "100n".to_owned();
-    setup.tran.uic = true;
-    setup.ac.fstart = "10".to_owned();
-    setup.ac.fstop = "8G".to_owned();
-    setup.ac.points = "77".to_owned();
-    setup.ac.sweep = 1;
-    setup.noise.output = "vout".to_owned();
-    setup.noise.reference = "vref".to_owned();
-    setup.noise.input = "VIN".to_owned();
-    setup.noise.fstart = "10".to_owned();
-    setup.noise.fstop = "5G".to_owned();
-    setup.disto_f2_over_f1 = "0.91".to_owned();
+    let tran = rspice_simulation_contract::drafts::TranSetup {
+        stop: "25u".to_owned(),
+        step: "2n".to_owned(),
+        start: "1u".to_owned(),
+        max_step: "100n".to_owned(),
+        uic: true,
+        ..Default::default()
+    };
+    let ac = rspice_simulation_contract::drafts::AcSetup {
+        fstart: "10".to_owned(),
+        fstop: "8G".to_owned(),
+        points: "77".to_owned(),
+        sweep: 1,
+    };
+    let noise = rspice_simulation_contract::drafts::NoiseDraft {
+        output: "vout".to_owned(),
+        reference: "vref".to_owned(),
+        input: "VIN".to_owned(),
+        fstart: "10".to_owned(),
+        fstop: "5G".to_owned(),
+        points: "77".to_owned(),
+        sweep: rspice_simulation_contract::config::NoiseSweepType::Octave,
+        ..Default::default()
+    };
+    let disto = rspice_simulation_contract::drafts::DistoDraft {
+        sweep: ac.clone(),
+        f2_over_f1: "0.91".to_owned(),
+    };
     setup.options.reltol = 2e-4;
     setup.options.residual_reltol = 3e-4;
     setup.options.vntol = 4e-7;
@@ -127,24 +134,36 @@ pub fn project_with_execution_context() -> ProjectSnapshot {
     model_library.add_model(model);
     model_manager.add_library(model_library);
 
-    // The plan carries the singleton edits above: the enabled analyses in
-    // their authored order, then every other kind disabled.
+    // The plan carries the drafts above: the enabled analyses in their
+    // authored order, then every other kind disabled.
     let plan_id = setup
         .stable_analysis_plan()
         .expect("a new setup has a plan")
         .id();
     let revision = ObjectRevision::INITIAL;
-    let authored = [noise, transient, ac];
+    let authored = [
+        AnalysisDraft::Noise(noise),
+        AnalysisDraft::Transient(tran),
+        AnalysisDraft::Ac(ac),
+    ];
+    let authored_kinds = authored.iter().map(AnalysisDraft::kind).collect::<Vec<_>>();
+    let disabled = AnalysisKind::ALL
+        .into_iter()
+        .filter(|kind| !authored_kinds.contains(kind))
+        .map(|kind| match kind {
+            AnalysisKind::Disto => AnalysisDraft::Disto(disto.clone()),
+            _ => AnalysisDraft::for_kind(kind),
+        });
     let instances = authored
         .into_iter()
-        .chain((0..AnalysisKind::ALL.len()).filter(|index| !authored.contains(index)))
-        .map(|index| {
-            let kind = AnalysisKind::from_singleton_index(index).expect("every index names a kind");
+        .map(|draft| (draft, true))
+        .chain(disabled.map(|draft| (draft, false)))
+        .map(|(draft, enabled)| {
             rspice_simulation_contract::plan_model::AnalysisInstance::supplied(
                 crate::product::AnalysisInstanceId::new(),
-                kind,
-                setup.legacy_analysis_draft(kind),
-                setup.enabled.contains(&index),
+                draft.kind(),
+                draft,
+                enabled,
                 Vec::new(),
                 revision,
                 revision,

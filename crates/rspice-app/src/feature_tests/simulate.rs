@@ -5,6 +5,7 @@
 //! application's state (a project snapshot, a session round trip).
 
 mod accessibility;
+mod analysis_kinds;
 mod capture_groups;
 mod checkpoint_exchange;
 mod clicks;

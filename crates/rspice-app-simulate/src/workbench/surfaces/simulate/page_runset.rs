@@ -1965,7 +1965,6 @@ mod monte_carlo_note_tests {
             position + 1,
         )
         .expect("the plan takes a running Monte Carlo analysis");
-        setup.refresh_legacy_analysis_projections();
 
         assert_eq!(
             monte_carlo_note(&setup).as_deref(),

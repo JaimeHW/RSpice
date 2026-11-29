@@ -51,10 +51,6 @@ pub(super) fn validate_worker_response_before_transport(
         | WorkerSimulationResult::Ac {
             convergence: Some(quality),
             ..
-        }
-        | WorkerSimulationResult::Soa {
-            convergence: Some(quality),
-            ..
         } = result.as_ref()
     {
         quality.validate()?;
@@ -72,7 +68,6 @@ pub(super) fn validate_worker_response_before_transport(
                 )
                 .map_err(|e| e.to_string())?;
         }
-        validate_soa_source_history(result)?;
         if let WorkerSimulationResult::Transient { events, .. } = result.as_ref()
             && let Some(history) = &events.current_impulses
         {
@@ -1101,19 +1096,6 @@ pub(crate) enum WorkerSimulationResultTransport {
         best_constraints: Vec<rspice_results::optimization::OptimizationConstraintObservation>,
         converged: bool,
     },
-    Soa {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source_history: Option<rspice_results::soa_source::SoaSourceHistory<WorkerF64Series>>,
-        convergence: Option<
-            rspice_simulation_contract::convergence_transport::ConvergenceTransport<
-                WorkerF64Series,
-            >,
-        >,
-        time: WorkerF64Series,
-        waveforms: Vec<WorkerWaveformTransport>,
-        violations: Vec<WorkerSoAViolation>,
-        evaluations: Vec<WorkerSoAEvaluation>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1157,32 +1139,6 @@ impl WorkerOpConfigTransport {
         self.config.validate_for_execution()?;
         Ok(self.config)
     }
-}
-
-/// The numerical values and transfer buffers a waveform result (transient,
-/// SOA or AC) takes on the worker transport, or `None` for any other result.
-fn validate_soa_source_history(result: &WorkerSimulationResult) -> Result<(), String> {
-    if let WorkerSimulationResult::Soa {
-        source_history: Some(source),
-        time,
-        waveforms,
-        ..
-    } = result
-    {
-        source.validate_report_columns(
-            time,
-            waveforms.iter().map(|wave| {
-                (
-                    wave.name.as_str(),
-                    wave.x_values.as_slice(),
-                    wave.y_values.as_slice(),
-                    Some(wave.y_unit.as_str()),
-                    wave.is_complex || wave.y_imag.is_some(),
-                )
-            }),
-        )?;
-    }
-    Ok(())
 }
 
 pub(super) fn validate_worker_dc_op_state(

@@ -46,41 +46,15 @@ pub(super) struct ContractDatasets<'a> {
 /// operator reads here is therefore the statement the engine is actually
 /// offered, not a re-spelling of it that happens to look like one.
 ///
-/// The builders read the legacy singleton slots rather than the draft, so the
-/// draft has to be projected into the state first. Projected in place and
-/// restored exactly, rather than onto a cloned model: the model carries the
-/// design, the datasets and the model libraries, and cloning that
-/// once a frame to read one line of text would be the most expensive thing on
-/// this route.
-///
-/// The draft is projected onto a copy of the setup, minus its plan catalog.
-/// Every inactive plan is held there in full — drafts, receipts, tombstones —
-/// and a whole copy carried all of them on every frame the Analyses page drew,
-/// to read one directive line. The copy stands in for the call and the setup
-/// itself is put back as it was, stamp and all, so a frame that draws the line
-/// leaves the project as unedited as it found it; nothing on the directive
-/// route reads the catalog
-/// (`analysis_draft_directive` builds its spec from the legacy analysis slots
-/// and the options block, and the only reader of `inactive_plans` in
-/// `crate::simulation` is the campaign activator).
-///
 /// Takes the two things it needs rather than the whole application: it has no
 /// business reaching the schematic, the workspace or the documents, and saying
 /// so in the signature is what keeps that true.
 pub fn plan_statement_for(
-    model: &mut Model,
+    model: &Model,
     controller: &SimulationController,
     draft: &AnalysisDraft,
 ) -> Result<String, String> {
-    let mut projected = SimSetupState {
-        setup: model.sim_setup.setup.clone_without_inactive_plans(),
-        session: model.sim_setup.session.clone(),
-    };
-    projected.apply_analysis_draft_projection(draft);
-    let setup = std::mem::replace(&mut model.sim_setup, projected);
-    let statement = controller.analysis_draft_directive(model, draft);
-    model.sim_setup = setup;
-    statement
+    controller.analysis_draft_directive(model, draft)
 }
 
 /// How far a re-parsed engineering spelling may sit from the number it was

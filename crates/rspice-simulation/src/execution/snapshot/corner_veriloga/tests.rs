@@ -1,16 +1,15 @@
-//! A corner library's sections binding one alias each to their own Verilog-A:
-//! each corner runs its own, a section binding one alias twice is refused,
-//! and preflight refuses exactly what the run fails.
+//! A corner library's sections binding one alias each to their own Verilog-A,
+//! run at each process corner of the plan's run set: each corner runs its own,
+//! a section binding one alias twice is refused, and preflight refuses exactly
+//! what the run fails.
 
 use rspice_core::NoAbort;
-use rspice_results::analysis_type::AnalysisType;
-use rspice_results::family_metadata::AnalysisResultFamilyMetadata;
 use rspice_vocabulary::product::ProcessCorner;
 
 use crate::execution::{PreparedRunSnapshot, SavePolicy};
 use crate::model_sources::SealedModelExecutionSources;
 use crate::runner::pvt_point_evidence::{
-    DeclarationVerilogA, prepare_corner_declaration, run_prepared_declaration,
+    DeclarationVerilogA, prepare_process_run_set, run_prepared_declaration,
 };
 use crate::sweeps::{CornerBaseMode, CornerRunConfig};
 
@@ -103,7 +102,7 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
         model_bindings: sealed.corner_model_bindings(&CORNERS)?,
         points: Vec::new(),
     };
-    prepare_corner_declaration(
+    prepare_process_run_set(
         &deck,
         contract,
         27.0,
@@ -136,43 +135,35 @@ fn each_corner_runs_the_verilog_a_its_own_section_binds() {
     let run = run_prepared_declaration(snapshot, SavePolicy::RetainEngineProducedResults)
         .expect("the corner run authorizes and runs");
 
-    let family = run
+    let solved = run
         .analyses
         .iter()
-        .find(|analysis| analysis.analysis_type == AnalysisType::Corner)
-        .expect("the declaration assembles a corner family");
-    assert!(
-        family.success,
-        "corner family failed: {:?} {:?}",
-        family.error_message,
-        point_outcomes(&run)
-    );
-    let Some(AnalysisResultFamilyMetadata::Corner {
-        corner_labels,
-        failed_corners,
-        ..
-    }) = &family.family_metadata
-    else {
-        panic!("a corner family: {:?}", family.family_metadata);
-    };
-    assert_eq!(
-        corner_labels,
-        &["TT_1.000000V_27.000000C", "SS_1.000000V_27.000000C"]
-    );
-    assert_eq!(*failed_corners, 0);
-    let out = family
-        .waveforms
-        .iter()
-        .find(|waveform| waveform.name == "V(OUT)")
-        .expect("the family traces V(OUT)");
-    let expected = [0.5, 1.0 / 3.0];
-    assert_eq!(out.y.len(), expected.len(), "{:?}", out.y);
-    for (corner, (solved, expected)) in out.y.in_memory().unwrap().iter().zip(expected).enumerate()
-    {
+        .filter_map(|analysis| {
+            let point = analysis.provenance()?.pvt_point()?;
+            assert!(
+                analysis.success,
+                "{} failed: {:?}",
+                analysis.label, analysis.error_message
+            );
+            let values = crate::sweeps::point_node_values(analysis, &CornerBaseMode::Op)
+                .expect("an operating point reads its node voltages")
+                .expect("each point solved its node voltages");
+            let (_, value) = values
+                .into_iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("OUT"))
+                .expect("each point solves V(OUT)");
+            Some((point.process().to_ascii_uppercase(), value))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(solved.len(), 2, "{solved:?}");
+    for (process, expected) in [("TT", 0.5), ("SS", 1.0 / 3.0)] {
+        let (_, value) = solved
+            .iter()
+            .find(|(solved, _)| solved == process)
+            .unwrap_or_else(|| panic!("{process} ran: {solved:?}"));
         assert!(
-            (solved - expected).abs() < 1.0e-9,
-            "{}: V(OUT) is {solved}, expected {expected}",
-            corner_labels[corner]
+            (value - expected).abs() < 1.0e-9,
+            "{process}: V(OUT) is {value}, expected {expected}"
         );
     }
 }

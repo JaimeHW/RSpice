@@ -638,8 +638,6 @@ impl SimulationPlan {
                 let base = match &mut draft {
                     AnalysisDraft::MonteCarlo(state) => Some(&mut state.base_analysis),
                     AnalysisDraft::Optimization(state) => Some(&mut state.base_analysis),
-                    AnalysisDraft::Temperature(state) => Some(&mut state.base_analysis),
-                    AnalysisDraft::Corner(state) => Some(&mut state.base_analysis),
                     _ => None,
                 };
                 if let Some(Some(target)) = base {
@@ -1114,10 +1112,7 @@ impl SimulationPlan {
             // Retire only those fields; preserve effective solver departures.
             if (matches!(
                 instance.kind,
-                AnalysisKind::MonteCarlo
-                    | AnalysisKind::Optimization
-                    | AnalysisKind::Temperature
-                    | AnalysisKind::Corner
+                AnalysisKind::MonteCarlo | AnalysisKind::Optimization
             ) || matches!(&instance.draft, AnalysisDraft::Envelope(state) if state.multirate_enabled))
                 && let Some(record) = instance.numeric_override.as_mut()
             {

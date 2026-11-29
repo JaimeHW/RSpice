@@ -66,10 +66,9 @@ pub(crate) use rspice_simulation_contract::worker_result_values::{
     WorkerTransferFunctionScalar,
 };
 pub(crate) use rspice_simulation_contract::worker_run_config::{
-    WorkerCornerBaseMode, WorkerCornerRunConfig, WorkerPacRunConfig, WorkerPnoiseRunConfig,
-    WorkerPstbRunConfig, WorkerPxfRunConfig, WorkerTempRunConfig,
+    WorkerCornerBaseMode, WorkerPacRunConfig, WorkerPnoiseRunConfig, WorkerPstbRunConfig,
+    WorkerPxfRunConfig, WorkerTempRunConfig,
 };
-pub(crate) use rspice_simulation_contract::worker_soa::{WorkerSoAEvaluation, WorkerSoAViolation};
 pub(crate) use rspice_simulation_contract::worker_spec::{
     WorkerAnalysisConfig, WorkerAnalysisSpec,
 };
@@ -88,7 +87,6 @@ use super::NetlistInput;
 use super::SimulationRequest;
 use crate::error::SimulationError;
 use crate::execution_options::SpecExecutionOptions;
-use rspice_results::safety::{SoAEvaluation, SoAViolation};
 #[cfg(test)]
 use rspice_results::validation::ResultSchemaMismatch;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
@@ -805,15 +803,6 @@ pub(crate) enum WorkerSimulationResult {
         best_constraints: Vec<rspice_results::optimization::OptimizationConstraintObservation>,
         converged: bool,
     },
-    Soa {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source_history: Option<rspice_results::soa_source::SoaSourceHistory>,
-        convergence: Option<rspice_results::convergence_quality::TransientConvergenceEvidence>,
-        time: Vec<f64>,
-        waveforms: Vec<WorkerWaveform>,
-        violations: Vec<WorkerSoAViolation>,
-        evaluations: Vec<WorkerSoAEvaluation>,
-    },
     MeasurementsOnly {
         measurements: HashMap<String, f64>,
     },
@@ -1501,27 +1490,6 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                     converged,
                 })
             }
-            SimulationResult::Soa {
-                source_history,
-                convergence,
-                time,
-                waveforms,
-                violations,
-                evaluations,
-            } => Ok(Self::Soa {
-                source_history: source_history.map(std::sync::Arc::unwrap_or_clone),
-                convergence: convergence.map(std::sync::Arc::unwrap_or_clone),
-                time,
-                waveforms: worker_waveforms(waveforms),
-                violations: violations
-                    .into_iter()
-                    .map(WorkerSoAViolation::from)
-                    .collect(),
-                evaluations: evaluations
-                    .into_iter()
-                    .map(WorkerSoAEvaluation::from)
-                    .collect(),
-            }),
             SimulationResult::MeasurementsOnly { measurements } => {
                 Ok(Self::MeasurementsOnly { measurements })
             }
@@ -1851,21 +1819,6 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 best_objectives,
                 best_constraints,
                 converged,
-            },
-            WorkerSimulationResult::Soa {
-                source_history,
-                convergence,
-                time,
-                waveforms,
-                violations,
-                evaluations,
-            } => Self::Soa {
-                source_history: source_history.map(std::sync::Arc::new),
-                convergence: convergence.map(std::sync::Arc::new),
-                time,
-                waveforms: waveform_map(waveforms),
-                violations: violations.into_iter().map(SoAViolation::from).collect(),
-                evaluations: evaluations.into_iter().map(SoAEvaluation::from).collect(),
             },
             WorkerSimulationResult::MeasurementsOnly { measurements } => {
                 Self::MeasurementsOnly { measurements }

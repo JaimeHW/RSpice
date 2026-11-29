@@ -15,11 +15,6 @@ use rspice_app_state::state::DigitalEventTraceEvidence;
 use rspice_app_state::state::RetainedTrace;
 use rspice_app_state::state::SimulationRun;
 use rspice_app_state::state::SimulationRunLifecycle;
-use rspice_app_state::state::SoaEvaluationEvidence;
-use rspice_app_state::state::SoaParameterEvidence;
-use rspice_app_state::state::SoaRuleVerdictEvidence;
-use rspice_app_state::state::SoaViolationEvidence;
-use rspice_app_state::state::SoaViolationSeverityEvidence;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_results::document_creation::ResultDocumentLayout;
@@ -484,54 +479,6 @@ fn typed_release_target_campaign_viewers_commit_with_embedded_source_evidence() 
             digital_buses: Vec::new(),
             hdl_sources: Vec::new(),
         });
-    let soa_time = vec![0.0, 1.0e-9];
-    let soa = AnalysisResult::new(22, AnalysisType::Soa, "SOA")
-        .with_family_metadata(AnalysisResultFamilyMetadata::Soa {
-            time: soa_time.clone(),
-        })
-        .with_waveforms(vec![
-            RetainedTrace::new(
-                "SOA_VIOLATION_COUNT",
-                soa_time.clone(),
-                vec![0.0, 0.0],
-                "#ffbd2e",
-            ),
-            RetainedTrace::new(
-                rspice_app_state::results::safety::soa_stress_waveform_name(
-                    "M1",
-                    rspice_app_state::results::safety::SoAParameter::Vds,
-                ),
-                soa_time,
-                vec![2.0, 3.0],
-                "#00aaff",
-            ),
-        ])
-        .with_result_payload(AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations: vec![SoaEvaluationEvidence {
-                duration: None,
-                thresholds: Default::default(),
-                envelope: None,
-                derating: None,
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                worst_actual_value: 3.0,
-                worst_time_s: 1.0e-9,
-                sample_count: 2,
-                unit: "V".to_owned(),
-                description: "Maximum drain-source voltage".to_owned(),
-                verdict: SoaRuleVerdictEvidence::Warning,
-            }],
-            violations: vec![SoaViolationEvidence {
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                actual_value: 3.0,
-                time_s: 1.0e-9,
-                severity: SoaViolationSeverityEvidence::Warning,
-            }],
-        });
     let optimization = AnalysisResult::new(23, AnalysisType::Optimization, "Optimization")
         .with_family_metadata(AnalysisResultFamilyMetadata::Optimization {
             best_objectives: Vec::new(),
@@ -562,7 +509,6 @@ fn typed_release_target_campaign_viewers_commit_with_embedded_source_evidence() 
 
     for (analysis, viewer_id) in [
         (events, "viewer-digital-events"),
-        (soa, "viewer-soa"),
         (optimization, "viewer-optimization"),
         (sweep, "viewer-sweep"),
     ] {

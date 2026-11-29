@@ -48,8 +48,6 @@ pub(super) struct ViewPlans {
     /// The ranking of a retained sensitivity study at the frequency it is
     /// read at, and the sweep-wide scale its frequency profiles share.
     pub(super) study: Option<Arc<super::sensitivity::StudyPlan>>,
-    /// Safe-operating-area per-rule stress facts; see [`super::soa`].
-    pub(super) soa: Option<Arc<super::soa::SoaPlan>>,
     /// The shown analysis's family as rows; see [`super::sweep`].
     pub(super) sweep: Option<Arc<super::sweep::SweepPlan>>,
 }
@@ -75,7 +73,6 @@ impl ViewPlans {
             sensitivity,
             mismatch,
             study,
-            soa,
             sweep,
         } = self;
         manifest.is_none()
@@ -88,7 +85,6 @@ impl ViewPlans {
             && sensitivity.is_none()
             && mismatch.is_none()
             && study.is_none()
-            && soa.is_none()
             && sweep.is_none()
     }
 }

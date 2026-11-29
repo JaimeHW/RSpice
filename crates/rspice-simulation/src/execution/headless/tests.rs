@@ -323,7 +323,7 @@ fn generated_transient_noise_settings_are_present_in_the_dispatched_source() {
         stop_time: 1e-5,
         step_time: 1e-7,
         start_time: 0.0,
-        max_timestep: 1e-7,
+        max_timestep: Some(1e-7),
         seed: Some(123),
         noise_fmax: 1e6,
         noise_fmin: None,

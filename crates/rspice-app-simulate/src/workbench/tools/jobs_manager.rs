@@ -119,9 +119,7 @@ impl RunRow {
         let states_checks =
             run.lifecycle == SimulationRunLifecycle::Completed && run.check_verdict().is_some();
         let (status, tone) = match run.lifecycle {
-            SimulationRunLifecycle::LegacyUnknown => {
-                ("Legacy status not retained".to_owned(), RunTone::Neutral)
-            }
+            SimulationRunLifecycle::Imported => ("Imported".to_owned(), RunTone::Neutral),
             SimulationRunLifecycle::Preparing => ("Preparing".to_owned(), RunTone::Active),
             SimulationRunLifecycle::Running => {
                 let detail = model.simulation.execution.status.trim();
@@ -216,7 +214,7 @@ impl RunRow {
             progress,
             elapsed: if active && !run.lifecycle.is_terminal() {
                 "in progress".to_owned()
-            } else if run.lifecycle == SimulationRunLifecycle::LegacyUnknown {
+            } else if run.lifecycle == SimulationRunLifecycle::Imported {
                 "not retained".to_owned()
             } else {
                 crate::quantity::format_elapsed(run.elapsed_time)
@@ -1358,7 +1356,7 @@ fn pending_task_outcome(
             Lifecycle::Preparing => ("preparing", 0.0, RunTone::Active),
             Lifecycle::Running => ("running", run_progress, RunTone::Active),
             Lifecycle::Cancelling => ("cancelling", run_progress, RunTone::Warning),
-            Lifecycle::LegacyUnknown
+            Lifecycle::Imported
             | Lifecycle::Completed
             | Lifecycle::Failed
             | Lifecycle::Aborted
@@ -1396,7 +1394,7 @@ fn pending_task_outcome(
             }
         }
         Lifecycle::Failed => ("not run", 0.0, RunTone::Neutral),
-        Lifecycle::Completed | Lifecycle::LegacyUnknown => ("not retained", 0.0, RunTone::Neutral),
+        Lifecycle::Completed | Lifecycle::Imported => ("not retained", 0.0, RunTone::Neutral),
     }
 }
 
@@ -1888,7 +1886,7 @@ mod tests {
         let mut run = SimulationRun::new(7);
         run.job_id = None;
         run.execution_target = None;
-        run.lifecycle = SimulationRunLifecycle::LegacyUnknown;
+        run.lifecycle = SimulationRunLifecycle::Imported;
         run.add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "TRAN"));
         run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
             .expect("legacy fixture is valid");

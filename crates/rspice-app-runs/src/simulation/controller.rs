@@ -60,8 +60,6 @@ use rspice_simulation_contract::setup_state::SimulationSetup;
 
 mod analysis_commands;
 mod analysis_plan;
-#[cfg(test)]
-mod analysis_run_config;
 mod analysis_spec_build;
 mod completion;
 use analysis_spec_build::analysis_inputs;

@@ -216,10 +216,6 @@ fn the_per_point_task_cells_price_participation_and_rate() {
 
 #[test]
 fn the_page_forecast_equals_the_prepared_task_count_over_a_declared_space() {
-    // Temperature and Corner are deliberately absent: an analysis that owns an
-    // internal point declaration may not also execute across global axes, so a
-    // plan holding one has no prepared task list to compare against. That
-    // refusal is pinned separately below.
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
     drive_pss_from_the_fixture_supply(&mut app.state);
     let points = enable_only_the_temperature_axis(&mut app.state);
@@ -288,15 +284,10 @@ fn the_save_page_engine_ceiling_counts_the_queue_preparation_mints() {
 
 #[test]
 fn the_page_forecast_equals_the_prepared_task_count_with_no_global_axes() {
-    // Without axes, Temperature and Corner keep their own point declarations
-    // and the page counts them per analysis instead of multiplying. That is
-    // the other half of the derivation, and it has to agree too.
-    let mut app = app_with(&[
-        AnalysisKind::OperatingPoint,
-        AnalysisKind::Temperature,
-        AnalysisKind::Corner,
-        AnalysisKind::Pss,
-    ]);
+    // Without axes every analysis runs once at the reference point, and the
+    // page counts its tasks per analysis instead of multiplying. That is the
+    // other half of the derivation, and it has to agree too.
+    let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
     drive_pss_from_the_fixture_supply(&mut app.state);
     authorize_the_corner_supply_axis(&mut app.state);
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
@@ -315,76 +306,7 @@ fn the_page_forecast_equals_the_prepared_task_count_with_no_global_axes() {
 
     assert_eq!(
         forecast, prepared,
-        "the analysis-owned point declarations must count the same on both sides"
-    );
-}
-
-#[test]
-fn a_nested_point_declaration_under_global_axes_is_refused_by_both_derivations() {
-    // The page still forecasts a number for this plan — a budget figure is
-    // useful even for a plan that will not run — but it must not be a number
-    // the operator can act on without also being told the composition is
-    // prohibited, and preparation must refuse rather than pick one authority.
-    let mut app = app_with(&[
-        AnalysisKind::OperatingPoint,
-        AnalysisKind::Temperature,
-        AnalysisKind::Corner,
-        AnalysisKind::Pss,
-    ]);
-    drive_pss_from_the_fixture_supply(&mut app.state);
-    authorize_the_corner_supply_axis(&mut app.state);
-    enable_only_the_temperature_axis(&mut app.state);
-
-    let kinds = app
-        .state
-        .model
-        .sim_setup
-        .enabled_analysis_instances()
-        .map(AnalysisInstance::kind)
-        .collect::<Vec<_>>();
-    let validation = rspice_simulation_contract::run_set::validate_for_plan(
-        &app.state.model.sim_setup.run_set,
-        &kinds,
-        exact_plan_task_count(&app.state.model).expect("the page can still forecast"),
-        &rspice_simulation_contract::run_set::RunSetTargets::unchecked(),
-    );
-    assert!(
-        validation
-            .errors
-            .iter()
-            .any(|issue| issue.id == "RUNSET-ANALYSIS-COMPOSITION"),
-        "the page must name the prohibited composition"
-    );
-
-    let frozen = app.state.clone();
-    let error = app
-        .simulation_controller
-        .preflight_run_set(&frozen)
-        .expect_err("two point authorities cannot be crossed implicitly");
-    assert!(
-        error.message().contains("global multi-point Run Set"),
-        "{error}"
-    );
-
-    // Both sides, named. The instance that owns an expansion is named the way
-    // every receipt names one — shown name, identity beside it — and the space
-    // it collides with is given its size. A refusal that named only the
-    // analysis would send the reader looking for a nested declaration on a
-    // form that no longer has one.
-    let offender = app
-        .state
-        .model
-        .sim_setup
-        .enabled_analysis_instances()
-        .find(|instance| instance.kind() == AnalysisKind::Temperature)
-        .expect("the fixture plan holds a temperature sweep");
-    assert!(
-        error.message().contains(&offender.id().to_string()),
-        "the refusal must name the instance by identity: {error}"
-    );
-    assert!(
-        error.message().contains("3 points"),
-        "the refusal must state how large the declared space is: {error}"
+        "a reference-only plan must count the same on both sides"
     );
 }
 
@@ -620,8 +542,8 @@ fn the_worst_point_is_priced_at_a_point_the_plan_actually_has() {
 
     let mut rate_sum = 0usize;
     for instance in app.state.model.sim_setup.enabled_analysis_instances() {
-        rate_sum += instance_task_rate(&app.state.model, instance.draft())
-            .expect("every enabled instance has a rate");
+        rate_sum +=
+            instance_task_rate(instance.draft()).expect("every enabled instance has a rate");
     }
     assert!(
         rate_sum > observed,

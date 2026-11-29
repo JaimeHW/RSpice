@@ -72,20 +72,18 @@ fn a_global_run_set_seals_a_derivation_for_every_point() {
     assert_receipt_identities_close_over(&snapshot, &["op"]);
 }
 
-#[test]
-fn a_declared_corner_space_seals_a_derivation_for_every_point() {
-    let snapshot = PreparedRunSnapshot::new(transient_corner_parts()).expect("corner run prepares");
-
-    assert_receipt_identities_close_over(&snapshot, &["corner"]);
-}
-
 /// Preparing the same declaration twice has to land on the same identities, or
 /// an unchanged plan would prepare to a new snapshot digest on every build and
 /// expire its own authorization at dispatch.
 #[test]
 fn the_same_declaration_prepares_to_the_same_derived_identities() {
-    let first = PreparedRunSnapshot::new(transient_corner_parts()).expect("first preparation");
-    let second = PreparedRunSnapshot::new(transient_corner_parts()).expect("second preparation");
+    let prepare = || {
+        let mut run = parts();
+        run.run_set = Some(global_temperature_run_set(&["-40", "125"]));
+        PreparedRunSnapshot::new(run).expect("global Run Set prepares")
+    };
+    let first = prepare();
+    let second = prepare();
 
     assert_eq!(
         first
@@ -119,7 +117,7 @@ fn periodic_op_handoff_snapshot_preserves_source_basis_and_distinct_numerics() {
             Some(options)
         };
         let mut op = configured_op_task(rspice_simulation_contract::config::OpConfig {
-            temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Explicit,
+            temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Fixed,
             temperature_celsius: 37.0,
             ..Default::default()
         });

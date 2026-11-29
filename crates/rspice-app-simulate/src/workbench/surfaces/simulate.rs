@@ -2,7 +2,7 @@
 
 mod advanced_options;
 mod analysis_editor;
-mod analysis_form;
+pub(in crate::workbench::surfaces) mod analysis_form;
 mod analysis_list;
 pub mod catalog;
 pub mod checkpoint_exchange;
@@ -98,18 +98,7 @@ const ANALYSIS_STACK_DESKTOP_MIN_WIDTH: f32 = 190.0;
 const ANALYSIS_EDITOR_TABLET_MIN_WIDTH: f32 = 330.0;
 const ANALYSIS_EDITOR_DESKTOP_MIN_WIDTH: f32 = 360.0;
 const STACKED_WORKSPACE_GAP: f32 = 9.0;
-pub const ANALYSIS_CATEGORY_ORDER: [&str; 10] = [
-    "Core analyses",
-    "Transfer & linearization",
-    "RF & periodic solvers",
-    "Periodic small-signal",
-    "Quasi-periodic small-signal",
-    "Time-domain stochastic",
-    "Sweeps & variation",
-    "Measurements",
-    "Verification checks",
-    "Optimization workflow",
-];
+pub const ANALYSIS_CATEGORY_ORDER: [&str; 6] = AnalysisKind::GROUPS;
 
 #[derive(Debug, Clone, Copy)]
 pub enum AnalysisAction {

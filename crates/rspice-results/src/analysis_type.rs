@@ -48,8 +48,6 @@ pub enum AnalysisType {
     Corner,
     /// Optimization analysis
     Optimization,
-    /// Safety/SOA analysis
-    Soa,
     /// S-parameter analysis
     SParameter,
     /// Envelope analysis
@@ -77,7 +75,7 @@ impl AnalysisType {
     pub const fn is_time_domain(self) -> bool {
         matches!(
             self,
-            Self::Transient | Self::TransientNoise | Self::Pss | Self::Envelope | Self::Soa
+            Self::Transient | Self::TransientNoise | Self::Pss | Self::Envelope
         )
     }
 
@@ -145,7 +143,6 @@ impl AnalysisType {
             AnalysisType::Parametric => ".step",
             AnalysisType::Corner => ".step",
             AnalysisType::Optimization => ".opt",
-            AnalysisType::Soa => ".soa",
             AnalysisType::SParameter => ".sp",
             AnalysisType::Envelope => ".envlp",
             AnalysisType::Fourier => ".four",
@@ -184,7 +181,6 @@ impl AnalysisType {
             AnalysisType::Parametric => "Parametric Sweep",
             AnalysisType::Corner => "Corner Sweep",
             AnalysisType::Optimization => "Optimization",
-            AnalysisType::Soa => "Safety (SOA)",
             AnalysisType::SParameter => "S-Parameter",
             AnalysisType::Envelope => "Envelope",
             AnalysisType::Fourier => "Fourier",
@@ -223,7 +219,6 @@ impl AnalysisType {
             AnalysisType::Parametric => "PAR",
             AnalysisType::Corner => "CRN",
             AnalysisType::Optimization => "OPT",
-            AnalysisType::Soa => "SOA",
             AnalysisType::SParameter => "SP",
             AnalysisType::Envelope => "ENV",
             AnalysisType::Fourier => "FOU",
@@ -246,10 +241,9 @@ impl AnalysisType {
     /// Returns (x_axis_label, x_axis_unit, y_axis_label, y_axis_unit)
     pub fn axis_info(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            AnalysisType::Transient
-            | AnalysisType::Pss
-            | AnalysisType::Envelope
-            | AnalysisType::Soa => ("Time", "s", "Voltage", "V"),
+            AnalysisType::Transient | AnalysisType::Pss | AnalysisType::Envelope => {
+                ("Time", "s", "Voltage", "V")
+            }
             AnalysisType::TransientNoise => ("Time", "s", "Voltage", "V"),
             AnalysisType::Ac
             | AnalysisType::Disto

@@ -518,22 +518,22 @@ impl ProjectSimulationRun {
             format!("runs[{run_idx}].lifecycle is required by simulation results schema v6")
         })?;
         match lifecycle {
-            SimulationRunLifecycle::LegacyUnknown => {
+            SimulationRunLifecycle::Imported => {
                 if self.job_id.is_some() || self.execution_target.is_some() {
                     return Err(format!(
-                        "runs[{run_idx}] is legacy_unknown but carries current execution job/target identity"
+                        "runs[{run_idx}] is imported but carries a native execution job or target"
                     ));
                 }
             }
             _ => {
                 if self.job_id.is_none() {
                     return Err(format!(
-                        "runs[{run_idx}].job_id is required for a non-legacy lifecycle"
+                        "runs[{run_idx}].job_id is required for a native lifecycle"
                     ));
                 }
                 if self.execution_target.is_none() {
                     return Err(format!(
-                        "runs[{run_idx}].execution_target is required for a non-legacy lifecycle"
+                        "runs[{run_idx}].execution_target is required for a native lifecycle"
                     ));
                 }
             }
@@ -556,7 +556,7 @@ impl ProjectSimulationRun {
                     "runs[{run_idx}] lifecycle {lifecycle:?} cannot carry a successful outcome"
                 ));
             }
-            SimulationRunLifecycle::LegacyUnknown
+            SimulationRunLifecycle::Imported
             | SimulationRunLifecycle::Preparing
             | SimulationRunLifecycle::Running
             | SimulationRunLifecycle::Cancelling
@@ -1504,7 +1504,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 50;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 51;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {
@@ -1526,7 +1526,6 @@ fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
         AnalysisType::Parametric => "Parametric",
         AnalysisType::Corner => "Corner",
         AnalysisType::Optimization => "Optimization",
-        AnalysisType::Soa => "Soa",
         AnalysisType::SParameter => "SParameter",
         AnalysisType::Envelope => "Envelope",
         AnalysisType::Fourier => "Fourier",
@@ -1564,7 +1563,6 @@ fn analysis_type_from_key(key: &str) -> Option<AnalysisType> {
         "Parametric" | ".step" => Some(AnalysisType::Parametric),
         "Corner" => Some(AnalysisType::Corner),
         "Optimization" | ".opt" => Some(AnalysisType::Optimization),
-        "Soa" | ".soa" => Some(AnalysisType::Soa),
         "SParameter" | ".sp" => Some(AnalysisType::SParameter),
         "Envelope" | ".envlp" => Some(AnalysisType::Envelope),
         "Fourier" | ".four" => Some(AnalysisType::Fourier),

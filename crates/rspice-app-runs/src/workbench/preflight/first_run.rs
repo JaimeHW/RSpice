@@ -214,7 +214,6 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
         }
     };
     *plan = candidate;
-    model.sim_setup.refresh_legacy_analysis_projections();
     model.record_setup_change("first analysis", step);
     Some(words)
 }

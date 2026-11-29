@@ -158,7 +158,6 @@ fn waveform_axis(
         | Kind::Parametric
         | Kind::Corner
         | Kind::Optimization
-        | Kind::Soa
         | Kind::DcMismatch => Ok(("sweep", "1")),
         Kind::DcOp | Kind::PoleZero | Kind::Tf => {
             Err(CorrelationCsvError::UnsupportedAnalysis(analysis_type))

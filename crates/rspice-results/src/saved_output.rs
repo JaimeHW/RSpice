@@ -128,27 +128,31 @@ impl SavedOutputStreaming {
     }
 }
 
-/// Interpretation of complex source signals in an authored expression.
-/// Missing fields preserve historical magnitude arithmetic. New expressions
-/// opt into rectangular arithmetic; reopening a recipe never changes it.
+/// How an authored expression reads a complex source signal.
+///
+/// `Magnitude`, the default and what every raw output takes, reads each
+/// complex signal as its magnitude and evaluates in real arithmetic.
+/// `Rectangular`, what a new derived expression takes, keeps each signal's
+/// real and imaginary parts. Reopening a recipe never changes its policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComplexExpressionPolicy {
     #[default]
-    LegacyMagnitude,
+    Magnitude,
     Rectangular,
 }
 
 impl ComplexExpressionPolicy {
-    pub const ALL: [Self; 2] = [Self::Rectangular, Self::LegacyMagnitude];
+    pub const ALL: [Self; 2] = [Self::Rectangular, Self::Magnitude];
 
-    pub const fn is_legacy(&self) -> bool {
-        matches!(self, Self::LegacyMagnitude)
+    /// Whether complex source signals are read as their magnitudes.
+    pub const fn reads_magnitudes(&self) -> bool {
+        matches!(self, Self::Magnitude)
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::LegacyMagnitude => "Legacy · magnitude arithmetic",
+            Self::Magnitude => "Real · magnitude arithmetic",
             Self::Rectangular => "Complex · rectangular arithmetic",
         }
     }
@@ -225,7 +229,10 @@ pub struct SavedOutputReceipt {
     pub contract_digest: ContentDigest,
     pub name: String,
     pub source_expression: String,
-    #[serde(default, skip_serializing_if = "ComplexExpressionPolicy::is_legacy")]
+    #[serde(
+        default,
+        skip_serializing_if = "ComplexExpressionPolicy::reads_magnitudes"
+    )]
     pub complex_policy: ComplexExpressionPolicy,
     pub output_kind: SavedOutputKind,
     pub save_policy: SavedOutputPolicy,

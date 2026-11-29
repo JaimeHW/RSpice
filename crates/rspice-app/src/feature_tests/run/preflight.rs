@@ -84,7 +84,6 @@ fn as_the_reader_left_the_plan(state: &mut AppState) {
         }
     })
     .expect("the transient takes its stop time");
-    state.model.sim_setup.refresh_legacy_analysis_projections();
 }
 
 fn disable_global_process_axis(state: &mut AppState) {
@@ -443,10 +442,10 @@ fn a_run_outside_a_corner_s_qualified_range_advises_rather_than_blocks() {
     );
 }
 
-/// The sections an enabled corner analysis will materialize are the plan's, so
-/// preflight states them once — as the plan's demand, not the instance's.
+/// The sections the run set's process axis will materialize are the plan's
+/// demand, and preflight states them.
 #[test]
-fn an_enabled_corner_analysis_demands_the_plans_non_typical_sections() {
+fn the_run_sets_non_typical_sections_demand_a_technology() {
     let mut state = AppState::default();
     state.model.sim_setup.run_set =
         rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
@@ -463,22 +462,6 @@ fn an_enabled_corner_analysis_demands_the_plans_non_typical_sections() {
             _ => {}
         }
     }
-    let plan = state
-        .model
-        .sim_setup
-        .stable_analysis_plan_mut()
-        .expect("a default state owns a stable plan");
-    let position = plan.instances().len();
-    plan.insert_draft_with_id(
-        rspice_app_state::product::AnalysisInstanceId::new(),
-        rspice_app_state::simulation::plan::AnalysisDraft::Corner(
-            rspice_simulation_contract::corner_draft::CornerDialogState::default(),
-        ),
-        true,
-        position,
-    )
-    .expect("a corner analysis has no prerequisites");
-
     let report = collect_report(&state);
 
     let technology = report

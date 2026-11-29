@@ -11,7 +11,6 @@ pub struct SpecExecutionOptions {
     /// Base analysis paired with a design-parameter `.STEP`. `None` retains
     /// the classic operating-point behavior for older prepared requests.
     pub parametric_base: Option<crate::sweeps::CornerBaseMode>,
-    pub corner: Option<crate::sweeps::CornerRunConfig>,
     pub pac: Option<crate::periodic::PacRunConfig>,
     pub pxf: Option<crate::periodic::PxfRunConfig>,
     pub pnoise: Option<crate::periodic::PnoiseRunConfig>,
@@ -24,6 +23,9 @@ pub struct SpecExecutionOptions {
     /// That transient is the same request on the same circuit with this time
     /// in its checkpoint schedule; the image is the one it captured there.
     pub resume_at: Option<f64>,
+    /// The plan's SOA limits, checked on this transient's own solve over its
+    /// own window. `None` checks nothing.
+    pub soa_checks: Option<Box<rspice_simulation_contract::soa_draft::SoaConfig>>,
 }
 
 /// One member of a statistical study or a parameter sweep, solved as an

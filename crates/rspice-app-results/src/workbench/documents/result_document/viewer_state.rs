@@ -463,9 +463,10 @@ impl ResultsState {
             .ok_or_else(|| "The selected result analysis is no longer retained.".to_owned())?;
         let traces = self.session.analysis_exprs.entry(key).or_default();
         if let Some(trace) = traces.iter_mut().find(|trace| trace.text == text) {
-            // Explicitly re-evaluating a historical expression adopts the
-            // current interpretation. Merely opening the document does not.
-            let upgraded = trace.complex_policy.is_legacy();
+            // Explicitly re-evaluating an expression that reads magnitudes
+            // adopts rectangular arithmetic. Merely opening the document
+            // does not.
+            let upgraded = trace.complex_policy.reads_magnitudes();
             trace.complex_policy = crate::state::ComplexExpressionPolicy::Rectangular;
             self.session.sync_expression_projection(key, analysis_index);
             return Ok(upgraded);

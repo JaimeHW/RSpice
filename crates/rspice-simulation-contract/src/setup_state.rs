@@ -1,22 +1,16 @@
-//! Portable setup restoration and compatibility state around the saved document.
-//!
-//! The document remains the only serialized authority. Singleton projections
-//! are rebuilt from it for consumers that still read singleton drafts.
+//! Portable setup around the saved document, which is the only serialized
+//! authority: every analysis is read from its plan instance.
 
-mod legacy_projection;
-#[cfg(test)]
-mod tests;
+mod plan_access;
 
-use crate::drafts::{AcSetup, DcSetup, NoiseSetup, TranSetup};
 use crate::plan_catalog::{
     SimulationPlanCatalogError, SimulationPlanCloneOptions, SimulationPlanCloneOutcome,
     SimulationPlanImportDocument,
 };
 use crate::run_set::{ReferencePoint as ReferencePvtPoint, RunSetDimensionKind};
 use rspice_vocabulary::product::SimulationPlanId;
-use std::collections::BTreeSet;
 
-/// Portable setup with the compatibility projections still used by legacy consumers.
+/// Portable setup: the persisted plan document, stamped.
 ///
 /// Every collection in it is ordered, so two equal setups print alike however
 /// each was built: a run is dispatched only while the setup it was checked
@@ -27,63 +21,6 @@ pub struct SimulationSetup {
     /// or the `DerefMut` below, names the content it leaves behind, so what
     /// is derived from the plan can be reused exactly until it changes.
     document: rspice_vocabulary::stamped::Stamped<crate::setup_document::SimulationSetupDocument>,
-    /// Enabled analysis indices.
-    pub enabled: BTreeSet<usize>,
-    /// Stable execution order. Enabled analyses absent from this vector are
-    /// appended deterministically; disabled entries are ignored and removed
-    /// from the persisted normalized plan.
-    pub analysis_order: Vec<usize>,
-    /// Transient sweep.
-    pub tran: TranSetup,
-    /// AC sweep.
-    pub ac: AcSetup,
-    /// DISTO secondary tone ratio f2/f1 (empty = single-tone HD).
-    pub disto_f2_over_f1: String,
-    /// DC transfer sweep.
-    pub dc: DcSetup,
-    /// Noise analysis.
-    pub noise: NoiseSetup,
-    /// DC operating point.
-    pub op: crate::op_draft::OpDialogState,
-    /// Pole-zero extraction.
-    pub pz: crate::pz_draft::PzDialogState,
-    /// Sensitivity.
-    pub sens: crate::sens_draft::SensDialogState,
-    /// Monte Carlo.
-    pub mc: crate::mc_draft::McDialogState,
-    /// Periodic steady state.
-    pub pss: crate::pss_draft::PssDialogState,
-    /// Loop stability.
-    pub stb: crate::stb_draft::StbDialogState,
-    /// Temperature sweep.
-    pub temp: crate::temp_draft::TempDialogState,
-    /// Harmonic balance.
-    pub hb: crate::hb_draft::HbDialogState,
-    /// S-parameters.
-    pub sp: crate::sp_draft::SpDialogState,
-    /// Periodic AC.
-    pub pac: crate::pac_draft::PacDialogState,
-    /// Periodic noise.
-    pub pnoise: crate::pnoise_draft::PnoiseDialogState,
-    /// Periodic transfer.
-    pub pxf: crate::pxf_draft::PxfDialogState,
-    /// Periodic stability.
-    pub pstb: crate::pstb_draft::PstbDialogState,
-    /// Transfer function.
-    pub xf: crate::xf_draft::XfDialogState,
-    /// Process corners.
-    pub corner: crate::corner_draft::CornerDialogState,
-    /// Envelope transient.
-    pub envelope: crate::envelope_draft::EnvelopeDialogState,
-    /// Fourier.
-    pub fourier: crate::fourier_draft::FourierDialogState,
-    /// Optimization.
-    pub optimization: crate::optimization_draft::OptimizationDialogState,
-    /// Safe operating area.
-    pub soa: crate::soa_draft::SoaDialogState,
-    /// Analyses listed in the run-set card beyond the always-listed core —
-    /// exotics stay listed (dimmed) when unticked, until removed.
-    pub listed: BTreeSet<usize>,
 }
 
 impl std::ops::Deref for SimulationSetup {
@@ -114,7 +51,6 @@ impl<'de> serde::Deserialize<'de> for SimulationSetup {
             )?;
         Ok(Self {
             document: document.into(),
-            ..Self::default()
         })
     }
 }
@@ -147,12 +83,6 @@ impl SimulationSetup {
             .set_reference_pvt(rspice_vocabulary::product::ProcessCorner::TT, 27.0)
             .expect("the built-in reference PVT point is valid");
         setup
-            .enabled
-            .insert(crate::analysis_kind::AnalysisKind::Transient.singleton_index());
-        setup
-            .analysis_order
-            .push(crate::analysis_kind::AnalysisKind::Transient.singleton_index());
-        setup
     }
 
     /// A copy without the plan catalog's stored inactive plans, for a reader
@@ -173,26 +103,6 @@ impl SimulationSetup {
             plan.prepare_after_restore();
         }
         self.prepare_plan_catalog_after_restore();
-        self.op.initialized = true;
-        self.pz.initialized = true;
-        self.sens.initialized = true;
-        self.mc.initialized = true;
-        self.pss.initialized = true;
-        self.stb.initialized = true;
-        self.temp.initialized = true;
-        self.hb.initialized = true;
-        self.sp.initialized = true;
-        self.pac.initialized = true;
-        self.pnoise.initialized = true;
-        self.pxf.initialized = true;
-        self.pstb.initialized = true;
-        self.xf.prepare_after_restore();
-        self.corner.initialized = true;
-        self.envelope.initialized = true;
-        self.fourier.initialized = true;
-        self.optimization.initialized = true;
-        self.soa.initialized = true;
-        self.refresh_legacy_analysis_projections();
     }
 
     /// Select the nominal/reference PVT point consumed by subsequent runs.
@@ -212,8 +122,6 @@ impl SimulationSetup {
             process,
             temperature_celsius,
         };
-        self.op.ensure_initialized();
-        self.op.temperature = temperature_celsius.to_string();
         Ok(())
     }
 
@@ -253,18 +161,14 @@ impl SimulationSetup {
         &mut self,
         name: impl Into<String>,
     ) -> Result<SimulationPlanId, SimulationPlanCatalogError> {
-        let id = self.document.create_plan(name)?;
-        self.refresh_legacy_analysis_projections();
-        Ok(id)
+        self.document.create_plan(name)
     }
 
     pub fn import_plan(
         &mut self,
         document: SimulationPlanImportDocument,
     ) -> Result<SimulationPlanCloneOutcome, SimulationPlanCatalogError> {
-        let outcome = self.document.import_plan(document)?;
-        self.refresh_legacy_analysis_projections();
-        Ok(outcome)
+        self.document.import_plan(document)
     }
 
     pub fn clone_active_plan(
@@ -272,20 +176,13 @@ impl SimulationSetup {
         new_name: impl Into<String>,
         contents: SimulationPlanCloneOptions,
     ) -> Result<SimulationPlanCloneOutcome, SimulationPlanCatalogError> {
-        let outcome = self.document.clone_active_plan(new_name, contents)?;
-        self.refresh_legacy_analysis_projections();
-        Ok(outcome)
+        self.document.clone_active_plan(new_name, contents)
     }
 
     pub fn activate_plan(
         &mut self,
         id: SimulationPlanId,
     ) -> Result<(), SimulationPlanCatalogError> {
-        let previous = self.document.analysis_plan.as_ref().map(|plan| plan.id());
-        self.document.activate_plan(id)?;
-        if previous != Some(id) {
-            self.refresh_legacy_analysis_projections();
-        }
-        Ok(())
+        self.document.activate_plan(id)
     }
 }

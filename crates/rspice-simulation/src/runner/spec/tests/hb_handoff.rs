@@ -18,7 +18,7 @@ fn hb_op_handoff_preserves_environment_for_all_consumers() {
     let consumer_deck = splice_before_terminal_end_card(basis, ".options GMIN=0 TEMP=77");
     let mut op = OpConfig {
         temperature_celsius: 37.0,
-        temperature_mode: OpTemperatureMode::Explicit,
+        temperature_mode: OpTemperatureMode::Fixed,
         ..Default::default()
     };
     op.run_point.supply_voltage = Some(2.0);

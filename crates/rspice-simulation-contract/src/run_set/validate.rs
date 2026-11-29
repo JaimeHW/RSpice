@@ -89,22 +89,6 @@ pub fn validate_for_plan(
             "Enable at least one analysis for the run set to run.",
         );
     }
-    let has_axes = state.enabled_dimensions().next().is_some();
-    if !has_axes {
-        return validation;
-    }
-    for kind in enabled_analysis_kinds.iter().copied() {
-        let nested_declaration = matches!(kind, AnalysisKind::Temperature | AnalysisKind::Corner);
-        if nested_declaration {
-            validation.push_global_error(
-                "RUNSET-ANALYSIS-COMPOSITION",
-                format!(
-                    "{} owns an internal point declaration and cannot also execute across enabled global Run Set axes. Disable the global axes or disable this nested declaration; an implicit cross-product of two point authorities is prohibited.",
-                    kind.label()
-                ),
-            );
-        }
-    }
     validation
 }
 

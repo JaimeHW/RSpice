@@ -16,8 +16,8 @@ fn power_fixture() -> ResultsTestHost {
     );
     run.restore_provenance(crate::state::SimulationRunProvenance::LegacyUnattributed)
         .expect("legacy provenance");
-    run.restore_lifecycle(crate::state::SimulationRunLifecycle::LegacyUnknown, 0.0)
-        .expect("legacy lifecycle");
+    run.restore_lifecycle(crate::state::SimulationRunLifecycle::Imported, 0.0)
+        .expect("an imported lifecycle");
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
     state.model.simulation.view.active_run_idx = Some(0);

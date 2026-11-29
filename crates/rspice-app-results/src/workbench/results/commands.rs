@@ -199,7 +199,7 @@ const PROJECT_HOP: CommandFlags = PROJECT.with(CommandFlags::STATES_ITS_REFUSAL,
 
 impl ResultsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 85] = [
+    pub const ALL: [Self; 84] = [
         Self::ImportResultDataset,
         Self::ExportWaveformsCsv,
         Self::ResultViewer(ResultViewer::Waves),
@@ -240,7 +240,6 @@ impl ResultsCommand {
         Self::ResultViewer(ResultViewer::Scatter),
         Self::ResultViewer(ResultViewer::BoxViolin),
         Self::ResultViewer(ResultViewer::Events),
-        Self::ResultViewer(ResultViewer::Soa),
         Self::ResultViewer(ResultViewer::Optimization),
         Self::ResultViewer(ResultViewer::Sweep),
         Self::AddVisualizationPane,
@@ -704,7 +703,6 @@ const fn viewer_key(viewer: ResultViewer) -> CommandKey {
         ResultViewer::Scatter => CommandKey::new("result-scatter"),
         ResultViewer::BoxViolin => CommandKey::new("result-distribution"),
         ResultViewer::Events => CommandKey::new("result-events"),
-        ResultViewer::Soa => ids::RESULT_SAFE_OPERATING_AREA,
         ResultViewer::Optimization => CommandKey::new("result-optimization"),
         ResultViewer::Sweep => CommandKey::new("result-sweep"),
     }
@@ -740,7 +738,6 @@ const fn viewer_label(viewer: ResultViewer) -> &'static str {
         ResultViewer::Scatter => "Open correlation scatter viewer",
         ResultViewer::BoxViolin => "Open box and violin distribution viewer",
         ResultViewer::Events => "Open event history viewer",
-        ResultViewer::Soa => "Open safe-operating-area viewer",
         ResultViewer::Optimization => "Open optimization viewer",
         ResultViewer::Sweep => "Open sweep viewer",
     }

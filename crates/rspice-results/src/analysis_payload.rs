@@ -21,11 +21,6 @@ use crate::operating_point::{
 use crate::pole_zero::PoleZeroRootSetEvidence;
 use crate::sensitivity::{SensitivityResultMode, SensitivityResultRow, SensitivityStudyEvidence};
 use crate::simulation_values::ComplexResultValue;
-use crate::soa_evidence::{
-    SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence, SoaViolationEvidence,
-    SoaViolationSeverityEvidence,
-};
-use crate::soa_source::SoaSourceHistory;
 use crate::transfer_function::{
     TransferFunctionAccuracyEvidence, TransferFunctionNormalizationEvidence,
     TransferFunctionQuantityEvidence, TransferFunctionRef, TransferFunctionScalarEvidence,
@@ -287,12 +282,6 @@ pub enum AnalysisResultPayload {
         nominal_input: Option<f64>,
         /// Nominal output value used by relative normalization, otherwise absent.
         nominal_output: Option<f64>,
-    },
-    Soa {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source_history: Option<std::sync::Arc<SoaSourceHistory>>,
-        evaluations: Vec<SoaEvaluationEvidence>,
-        violations: Vec<SoaViolationEvidence>,
     },
     /// Committed XSPICE event histories from a transient run.
     ///
@@ -873,192 +862,6 @@ impl AnalysisResultPayload {
                 }
                 .validate()?;
             }
-            Self::Soa {
-                source_history: _,
-                evaluations,
-                violations,
-            } => {
-                if analysis_type != AnalysisType::Soa {
-                    return Err(format!(
-                        "SOA results do not match analysis type {analysis_type:?}"
-                    ));
-                }
-                if evaluations.is_empty() {
-                    return Err("SOA results contain no evaluated rules".to_owned());
-                }
-                let derated_rules = evaluations
-                    .iter()
-                    .filter(|evaluation| {
-                        evaluation.derating.is_some() || evaluation.envelope.is_some()
-                    })
-                    .map(|evaluation| (evaluation.device_id.as_str(), evaluation.parameter))
-                    .collect::<std::collections::BTreeSet<_>>();
-                let thresholds = evaluations
-                    .iter()
-                    .map(|evaluation| {
-                        (
-                            (evaluation.device_id.as_str(), evaluation.parameter),
-                            evaluation.thresholds,
-                        )
-                    })
-                    .collect::<std::collections::BTreeMap<_, _>>();
-                let mut previous_evaluation: Option<&SoaEvaluationEvidence> = None;
-                for evaluation in evaluations {
-                    evaluation.thresholds.validate()?;
-                    if let Some(duration) = evaluation.duration {
-                        duration.validate()?;
-                    }
-                    require_non_empty(&evaluation.device_id, "SOA device identity")?;
-                    require_non_empty(&evaluation.unit, "SOA rule unit")?;
-                    require_non_empty(&evaluation.description, "SOA rule description")?;
-                    for (label, value) in [
-                        ("limit", evaluation.limit_value),
-                        ("worst observed value", evaluation.worst_actual_value),
-                        ("worst-point time", evaluation.worst_time_s),
-                    ] {
-                        if !value.is_finite() {
-                            return Err(format!(
-                                "SOA evaluation for '{}' has non-finite {label}",
-                                evaluation.device_id
-                            ));
-                        }
-                    }
-                    if let Some(derating) = evaluation.derating {
-                        derating.validate()?;
-                        if evaluation.parameter != SoaParameterEvidence::PowerDissipation
-                            || evaluation.unit != "W"
-                        {
-                            return Err("SOA temperature derating requires a power-dissipation rule in watts".into());
-                        }
-                    }
-                    if let Some(envelope) = &evaluation.envelope {
-                        envelope.curve.validate()?;
-                        if !envelope.maximum_current_a.is_finite()
-                            || envelope.maximum_current_a <= 0.0
-                            || evaluation.unit != "A"
-                            || crate::safety::SoaCurrentEnvelope::voltage_parameter(
-                                evaluation.parameter.runtime_parameter(),
-                            )
-                            .is_none()
-                            || evaluation.derating.is_some()
-                        {
-                            return Err("An SOA current/voltage curve needs a positive current cap and an Id/Ic/Ia rule in amperes".into());
-                        }
-                    }
-                    if evaluation.limit_value < 0.0
-                        || (evaluation.limit_value == 0.0
-                            && !evaluation.parameter.is_directional()
-                            && evaluation.derating.is_none()
-                            && evaluation.envelope.is_none())
-                    {
-                        return Err(format!(
-                            "SOA evaluation for '{}' has an invalid limit",
-                            evaluation.device_id
-                        ));
-                    }
-                    if evaluation.worst_actual_value < 0.0
-                        || evaluation.worst_time_s < 0.0
-                        || evaluation.sample_count == 0
-                    {
-                        return Err(format!(
-                            "SOA evaluation for '{}' has an invalid sample count or time",
-                            evaluation.device_id
-                        ));
-                    }
-                    let expected_verdict = soa_rule_verdict(
-                        evaluation.worst_actual_value,
-                        evaluation.limit_value,
-                        evaluation.thresholds,
-                    );
-                    if evaluation.duration.is_none() && evaluation.verdict != expected_verdict {
-                        return Err(format!(
-                            "SOA evaluation for '{}' has a verdict inconsistent with its worst value",
-                            evaluation.device_id
-                        ));
-                    }
-                    if previous_evaluation
-                        .is_some_and(|previous| soa_evaluation_order(previous, evaluation).is_ge())
-                    {
-                        return Err(
-                            "SOA evaluations must have unique canonical rule identities".to_owned()
-                        );
-                    }
-                    previous_evaluation = Some(evaluation);
-                }
-                let duration_rules = evaluations
-                    .iter()
-                    .filter(|evaluation| evaluation.duration.is_some())
-                    .map(|evaluation| (evaluation.device_id.as_str(), evaluation.parameter))
-                    .collect::<std::collections::BTreeSet<_>>();
-                let mut previous: Option<&SoaViolationEvidence> = None;
-                for violation in violations {
-                    require_non_empty(&violation.device_id, "SOA device identity")?;
-                    for (label, value) in [
-                        ("limit", violation.limit_value),
-                        ("observed value", violation.actual_value),
-                        ("time", violation.time_s),
-                    ] {
-                        if !value.is_finite() {
-                            return Err(format!(
-                                "SOA violation for '{}' has non-finite {label}",
-                                violation.device_id
-                            ));
-                        }
-                    }
-                    if violation.time_s < 0.0 {
-                        return Err(format!(
-                            "SOA violation for '{}' has a negative time",
-                            violation.device_id
-                        ));
-                    }
-                    if violation.limit_value < 0.0
-                        || (violation.limit_value == 0.0
-                            && !violation.parameter.is_directional()
-                            && !derated_rules
-                                .contains(&(violation.device_id.as_str(), violation.parameter)))
-                        || violation.actual_value < 0.0
-                    {
-                        return Err(format!(
-                            "SOA violation for '{}' has an invalid magnitude",
-                            violation.device_id
-                        ));
-                    }
-                    let expected_severity = soa_violation_severity(
-                        violation.actual_value,
-                        violation.limit_value,
-                        *thresholds
-                            .get(&(violation.device_id.as_str(), violation.parameter))
-                            .ok_or("SOA event has no matching evaluated rule")?,
-                    )
-                    .ok_or_else(|| {
-                        format!(
-                            "SOA event for '{}' does not meet the warning threshold",
-                            violation.device_id
-                        )
-                    })?;
-                    let duration_warning = duration_rules
-                        .contains(&(violation.device_id.as_str(), violation.parameter))
-                        && violation.severity == SoaViolationSeverityEvidence::Warning
-                        && thresholds[&(violation.device_id.as_str(), violation.parameter)]
-                            .warning_fraction
-                            .is_some();
-                    if violation.severity != expected_severity && !duration_warning {
-                        return Err(format!(
-                            "SOA event for '{}' has a severity inconsistent with its value",
-                            violation.device_id
-                        ));
-                    }
-                    if previous
-                        .is_some_and(|previous| soa_violation_order(previous, violation).is_ge())
-                    {
-                        return Err(
-                            "SOA violations must use unique canonical deterministic order"
-                                .to_owned(),
-                        );
-                    }
-                    previous = Some(violation);
-                }
-            }
             // The source map is a claim about the traces beside it, read by
             // whatever names a trace; it bounds nothing the histories hold.
             Self::TransientEvents {
@@ -1119,7 +922,6 @@ impl AnalysisResultPayload {
                 output_resistance,
                 ..
             } => gain.is_some() || input_resistance.is_some() || output_resistance.is_some(),
-            Self::Soa { evaluations, .. } => !evaluations.is_empty(),
             Self::TransientEvents {
                 digital_traces,
                 real_traces,
@@ -1131,52 +933,4 @@ impl AnalysisResultPayload {
             }
         }
     }
-}
-
-fn soa_rule_verdict(
-    actual: f64,
-    limit: f64,
-    thresholds: crate::safety::SoaThresholds,
-) -> SoaRuleVerdictEvidence {
-    match thresholds.verdict(actual, limit) {
-        crate::safety::SoARuleVerdict::Pass => SoaRuleVerdictEvidence::Pass,
-        crate::safety::SoARuleVerdict::Warning => SoaRuleVerdictEvidence::Warning,
-        crate::safety::SoARuleVerdict::Violation => SoaRuleVerdictEvidence::Violation,
-        crate::safety::SoARuleVerdict::Critical => SoaRuleVerdictEvidence::Critical,
-    }
-}
-
-fn soa_violation_severity(
-    actual: f64,
-    limit: f64,
-    thresholds: crate::safety::SoaThresholds,
-) -> Option<SoaViolationSeverityEvidence> {
-    match soa_rule_verdict(actual, limit, thresholds) {
-        SoaRuleVerdictEvidence::Pass => None,
-        SoaRuleVerdictEvidence::Warning => Some(SoaViolationSeverityEvidence::Warning),
-        SoaRuleVerdictEvidence::Violation => Some(SoaViolationSeverityEvidence::Violation),
-        SoaRuleVerdictEvidence::Critical => Some(SoaViolationSeverityEvidence::Critical),
-    }
-}
-
-fn soa_evaluation_order(
-    left: &SoaEvaluationEvidence,
-    right: &SoaEvaluationEvidence,
-) -> std::cmp::Ordering {
-    left.device_id
-        .cmp(&right.device_id)
-        .then_with(|| left.parameter.cmp(&right.parameter))
-}
-
-fn soa_violation_order(
-    left: &SoaViolationEvidence,
-    right: &SoaViolationEvidence,
-) -> std::cmp::Ordering {
-    left.device_id
-        .cmp(&right.device_id)
-        .then_with(|| left.time_s.total_cmp(&right.time_s))
-        .then_with(|| left.parameter.cmp(&right.parameter))
-        .then_with(|| left.severity.cmp(&right.severity))
-        .then_with(|| left.limit_value.total_cmp(&right.limit_value))
-        .then_with(|| left.actual_value.total_cmp(&right.actual_value))
 }

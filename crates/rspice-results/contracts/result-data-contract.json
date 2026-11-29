@@ -714,26 +714,6 @@
       }
     },
     {
-      "id": "viewer-soa",
-      "canonical": {
-        "group": "Verification & optimization",
-        "art": "soa",
-        "title": "Safe operating area",
-        "domain": "SOA · device stress and rule margins",
-        "x": "Time / operating family / violation",
-        "y": "Observed stress / limit / margin"
-      },
-      "capability": {
-        "classification": "release-target"
-      },
-      "inputAuthority": {
-        "analysisIds": [
-          "soa"
-        ],
-        "externalCapabilityId": null
-      }
-    },
-    {
       "id": "viewer-optimization",
       "canonical": {
         "group": "Verification & optimization",
@@ -904,6 +884,6 @@
     }
   ],
   "counts": {
-    "viewerDocuments": 43
+    "viewerDocuments": 42
   }
 }

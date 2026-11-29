@@ -18,7 +18,7 @@ mod qpxf_controls_tests;
 
 pub use analysis_spec::analysis_kind_tag;
 use analysis_spec::{
-    corner_process_tag, encode_analysis_spec, encode_f64_slice, encode_noise_contribution_detail,
+    encode_analysis_spec, encode_f64_slice, encode_noise_contribution_detail,
     encode_noise_integration_mode, encode_periodic_carrier_tail, frequency_sweep_tag,
 };
 
@@ -446,10 +446,9 @@ fn encode_op_fields(
     run_point: OpRunPointContext,
 ) {
     writer.u8(match temperature_mode {
-        OpTemperatureMode::PvtRunSet => 0,
-        OpTemperatureMode::Nominal27C => 1,
-        OpTemperatureMode::Explicit => 2,
-        OpTemperatureMode::ActiveRunSetAxis => 3,
+        OpTemperatureMode::RunSet => 0,
+        OpTemperatureMode::Nominal => 1,
+        OpTemperatureMode::Fixed => 2,
     });
     writer.f64(temperature_celsius);
     writer.u8(match initial_guess {
@@ -797,6 +796,12 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         writer.domain("transient-resume-at/v1");
         writer.f64(time);
     }
+    if let Some(checks) = &options.soa_checks {
+        // The limits a transient checks, over its window, are authenticated
+        // field for field.
+        writer.domain("transient-soa-checks/v1");
+        analysis_spec::encode_soa_checks(writer, checks);
+    }
     writer.domain("spec-execution-options");
     writer.option(options.temp.as_ref(), |writer, config| {
         encode_f64_slice(writer, &config.temperatures_c);
@@ -804,39 +809,6 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
     });
     writer.option(options.parametric_base.as_ref(), |writer, mode| {
         encode_corner_base_mode(writer, mode);
-    });
-    writer.option(options.corner.as_ref(), |writer, config| {
-        writer.sequence(config.process_corners.len());
-        for process in &config.process_corners {
-            writer.u8(corner_process_tag(*process));
-        }
-        encode_f64_slice(writer, &config.voltages);
-        encode_f64_slice(writer, &config.temperatures_c);
-        writer.bool(config.full_matrix);
-        writer.option(config.nominal_voltage.as_ref(), |w, v| w.f64(*v));
-        writer.sequence(config.supply_source_names.len());
-        for source in &config.supply_source_names {
-            writer.string(source);
-        }
-        encode_corner_base_mode(writer, &config.base_mode);
-        writer.sequence(config.model_bindings.len());
-        for binding in &config.model_bindings {
-            writer.u8(corner_process_tag(binding.process));
-            writer.string(&binding.source_label);
-            writer.option(binding.section.as_ref(), |w, v| w.string(v));
-            writer.string(&binding.materialized_model_cards);
-        }
-        // An explicit point list is the run's identity, not a presentation of
-        // the axes: a filtered space and the full expansion it was derived from
-        // narrow to the same axis values, so without these the two would share
-        // a config digest and one run's results could be attributed to the
-        // other.
-        writer.sequence(config.points.len());
-        for point in &config.points {
-            writer.u8(corner_process_tag(point.process));
-            writer.f64(point.voltage);
-            writer.f64(point.temperature_c);
-        }
     });
     writer.option(options.pac.as_ref(), |writer, config| {
         writer.f64(config.pss_fundamental_freq);
@@ -1224,9 +1196,7 @@ pub const fn canonical_analysis_kind(spec: &AnalysisSpec) -> CanonicalAnalysisKi
         AnalysisSpec::Stb { .. } => CanonicalAnalysisKind::Stb,
         AnalysisSpec::MonteCarlo { .. } => CanonicalAnalysisKind::MonteCarlo,
         AnalysisSpec::Parametric => CanonicalAnalysisKind::Parametric,
-        AnalysisSpec::Corner => CanonicalAnalysisKind::Corner,
         AnalysisSpec::Optimization { .. } => CanonicalAnalysisKind::Optimization,
-        AnalysisSpec::Soa { .. } => CanonicalAnalysisKind::Soa,
         AnalysisSpec::SParameter { .. } => CanonicalAnalysisKind::SParameter,
         AnalysisSpec::Envelope { .. } => CanonicalAnalysisKind::Envelope,
         AnalysisSpec::Fourier { .. } => CanonicalAnalysisKind::Fourier,

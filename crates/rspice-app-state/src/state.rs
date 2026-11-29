@@ -206,8 +206,8 @@ pub use simulation::{
     OperatingPointDeviceDetailEvidence, PeriodicNoiseConversionEvidence, PoleZeroRootSetEvidence,
     PoleZeroSpectrumCertificate, PreparedModelSourceIdentity, PreparedRunReceiptInput,
     PreparedRunTaskReceipt, PreparedSourceCheckReceipt, PreparedSpecificationPolicy,
-    SavedOutputReceipt, SensitivityResultMode, SensitivityResultRow, SoaSourceHistory,
-    SoaSourceWaveform, TransferFunctionAccuracyEvidence, TransferFunctionNormalizationEvidence,
+    SavedOutputReceipt, SensitivityResultMode, SensitivityResultRow,
+    TransferFunctionAccuracyEvidence, TransferFunctionNormalizationEvidence,
     TransferFunctionQuantityEvidence, TransferFunctionScalarEvidence,
 };
 pub use simulation::{ConvergenceReport, PeriodicInitializationMethod};
@@ -224,7 +224,7 @@ pub use simulation::{
     OperatingPointNodeInitializationEvidence, OperatingPointPreviousStateEvidence,
     OperatingPointProcessEvidence, OperatingPointSaveDeviceEvidence,
     OperatingPointTemperatureEvidence, PeriodicNoiseOutputQuantity, PssFloquetMultiplierEvidence,
-    PstbFloquetModeEvidence, SoaViolationEvidence, SoaViolationSeverityEvidence,
+    PstbFloquetModeEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use simulation::{SavedOutputAxis, SavedOutputBoundSource, SavedOutputSourceBindings};

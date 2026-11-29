@@ -345,8 +345,7 @@ mod tests {
     #[test]
     fn per_analysis_context_resolves_case_insensitive_wrappers_from_bare_names() {
         let waveforms = vec![waveform("|v(OUT)|", 3.75), waveform("i(VdD)", 5.0)];
-        let context =
-            WaveformsContext::with_policy(&waveforms, ComplexExpressionPolicy::LegacyMagnitude);
+        let context = WaveformsContext::with_policy(&waveforms, ComplexExpressionPolicy::Magnitude);
 
         assert_eq!(context.get_waveform("out", None).unwrap(), expected(3.75));
         assert_eq!(context.get_waveform("vdd", None).unwrap(), expected(5.0));

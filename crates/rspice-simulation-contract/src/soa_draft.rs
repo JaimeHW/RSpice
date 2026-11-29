@@ -1,6 +1,7 @@
-//! Safety / SOA analysis dialog configuration.
+//! The safe-operating-area limits a plan checks every transient against.
 //!
-//! Defines transient-window SOA checks against scoped terminal stress limits.
+//! The limits are the plan's: a check states no window of its own, and is
+//! evaluated over the window of each transient it rides on.
 
 use crate::options::parse_si_value;
 use crate::soa_observation::SoaObservationConfig;
@@ -211,15 +212,35 @@ fn threshold_fraction(text: &str, label: &str) -> Result<Option<f64>, String> {
         .map_err(|error| format!("Invalid SOA {label} threshold percentage: {error}"))
 }
 
-fn zero_time() -> String {
-    "0".into()
-}
-
 fn yes_no(v: bool) -> &'static str {
     if v { "on" } else { "off" }
 }
 
-/// UI state for SOA tab.
+/// The window one SOA check is evaluated over: its transient's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoaTiming {
+    pub stop_time: f64,
+    pub step_time: f64,
+    pub start_time: f64,
+    pub max_step: Option<f64>,
+    pub use_initial_conditions: bool,
+}
+
+impl SoaTiming {
+    /// The window a typed SOA configuration states.
+    #[must_use]
+    pub const fn of(config: &SoaConfig) -> Self {
+        Self {
+            stop_time: config.stop_time,
+            step_time: config.step_time,
+            start_time: config.observation.start_time,
+            max_step: config.observation.max_step,
+            use_initial_conditions: config.observation.use_initial_conditions,
+        }
+    }
+}
+
+/// The plan's SOA limits as authored.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoaDialogState {
@@ -231,20 +252,10 @@ pub struct SoaDialogState {
     pub import_model_voltage_ratings: bool,
     #[serde(default)]
     pub rules: Vec<SoaRuleDraft>,
-    #[serde(default = "zero_time")]
-    pub start_time: String,
-    #[serde(default)]
-    pub max_step: String,
-    #[serde(default)]
-    pub use_initial_conditions: bool,
     #[serde(default)]
     pub devices: String,
     #[serde(default)]
     pub models: String,
-    /// Stop time input.
-    pub stop_time: String,
-    /// Step time input.
-    pub step_time: String,
     /// Check Vgs max.
     pub check_vgs_max: bool,
     /// Max Vgs input.
@@ -284,17 +295,8 @@ impl SoaDialogState {
                 .unwrap_or_default(),
             import_model_voltage_ratings: config.import_model_voltage_ratings,
             rules: config.rules.iter().map(SoaRuleDraft::from_config).collect(),
-            start_time: config.observation.start_time.to_string(),
-            max_step: config
-                .observation
-                .max_step
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-            use_initial_conditions: config.observation.use_initial_conditions,
             devices: config.observation.devices.join(" "),
             models: config.observation.models.join(" "),
-            stop_time: format_scalar(config.stop_time),
-            step_time: format_scalar(config.step_time),
             check_vgs_max: config.check_vgs_max,
             max_vgs: format_scalar(config.max_vgs),
             check_vds_max: config.check_vds_max,
@@ -307,13 +309,31 @@ impl SoaDialogState {
         }
     }
 
-    /// Convert state to config.
-    pub fn to_config(&self) -> Result<SoaConfig, String> {
+    /// Why these limits do not read, judged apart from any window; `None`
+    /// when they read. What depends on the window, a pulse rating that must
+    /// cover the checked interval, is judged when the check rides on its
+    /// transient.
+    #[must_use]
+    pub fn limits_problem(&self) -> Option<String> {
+        // A window too short for any rating to fall short of.
+        let instant = SoaTiming {
+            stop_time: f64::MIN_POSITIVE,
+            step_time: f64::MIN_POSITIVE,
+            start_time: 0.0,
+            max_step: None,
+            use_initial_conditions: false,
+        };
+        self.to_config(&instant).err()
+    }
+
+    /// The typed configuration of these limits checked over `timing`.
+    pub fn to_config(&self, timing: &SoaTiming) -> Result<SoaConfig, String> {
         let cfg = SoaConfig {
             import_model_voltage_ratings: self.import_model_voltage_ratings,
             rules: self
                 .rules
                 .iter()
+                .filter(|rule| rule.enabled)
                 .map(SoaRuleDraft::to_config)
                 .collect::<Result<_, _>>()?,
             observation: SoaObservationConfig {
@@ -321,28 +341,14 @@ impl SoaDialogState {
                     warning_fraction: threshold_fraction(&self.warning_percent, "warning")?,
                     critical_fraction: threshold_fraction(&self.critical_percent, "critical")?,
                 },
-                start_time: if self.start_time.trim().is_empty() {
-                    0.0
-                } else {
-                    parse_si_value(&self.start_time)
-                        .map_err(|error| format!("Invalid SOA start time: {error}"))?
-                },
-                max_step: if self.max_step.trim().is_empty() {
-                    None
-                } else {
-                    Some(
-                        parse_si_value(&self.max_step)
-                            .map_err(|error| format!("Invalid SOA maximum step: {error}"))?,
-                    )
-                },
-                use_initial_conditions: self.use_initial_conditions,
+                start_time: timing.start_time,
+                max_step: timing.max_step,
+                use_initial_conditions: timing.use_initial_conditions,
                 devices: self.devices.split_whitespace().map(str::to_owned).collect(),
                 models: self.models.split_whitespace().map(str::to_owned).collect(),
             },
-            stop_time: parse_si_value(&self.stop_time)
-                .map_err(|e| format!("Invalid SOA stop time: {}", e))?,
-            step_time: parse_si_value(&self.step_time)
-                .map_err(|e| format!("Invalid SOA step time: {}", e))?,
+            stop_time: timing.stop_time,
+            step_time: timing.step_time,
             check_vgs_max: self.check_vgs_max,
             max_vgs: parse_limit(
                 &self.max_vgs,
@@ -379,21 +385,16 @@ impl SoaDialogState {
     /// One-time defaults.
     pub fn ensure_initialized(&mut self) {
         if !self.initialized {
-            if self.stop_time.is_empty()
-                && self.step_time.is_empty()
-                && self.max_vgs.is_empty()
+            if self.max_vgs.is_empty()
                 && self.max_vds.is_empty()
                 && self.max_vbe.is_empty()
                 && self.max_vce.is_empty()
-                && self.max_step.is_empty()
                 && self.devices.is_empty()
                 && self.models.is_empty()
                 && self.rules.is_empty()
                 && (self.warning_percent.is_empty() || self.warning_percent == "90")
                 && (self.critical_percent.is_empty() || self.critical_percent == "120")
                 && !self.import_model_voltage_ratings
-                && !self.use_initial_conditions
-                && (self.start_time.is_empty() || self.start_time == "0")
             {
                 *self = Self::from_config(&SoaConfig::default());
             }

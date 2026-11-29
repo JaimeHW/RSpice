@@ -67,7 +67,10 @@ pub struct SavedOutput {
     pub kind: SavedOutputKind,
     pub name: String,
     pub source_expression: String,
-    #[serde(default, skip_serializing_if = "ComplexExpressionPolicy::is_legacy")]
+    #[serde(
+        default,
+        skip_serializing_if = "ComplexExpressionPolicy::reads_magnitudes"
+    )]
     pub complex_policy: ComplexExpressionPolicy,
     pub compatible_analyses: SavedOutputCompatibility,
     pub save_policy: SavedOutputPolicy,
@@ -94,7 +97,7 @@ impl SavedOutput {
             complex_policy: if kind == SavedOutputKind::DerivedExpression {
                 ComplexExpressionPolicy::Rectangular
             } else {
-                ComplexExpressionPolicy::LegacyMagnitude
+                ComplexExpressionPolicy::Magnitude
             },
             compatible_analyses,
             save_policy,
@@ -117,7 +120,9 @@ impl SavedOutput {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.kind != SavedOutputKind::DerivedExpression && !self.complex_policy.is_legacy() {
+        if self.kind != SavedOutputKind::DerivedExpression
+            && !self.complex_policy.reads_magnitudes()
+        {
             return Err("complex expression policy applies only to derived expressions".to_owned());
         }
         validate_bounded_text("name", &self.name, 256, false)?;
@@ -233,7 +238,7 @@ mod tests {
         json["kind"] = "derived_expression".into();
         assert!(json.get("complex_policy").is_none());
         let first: SavedOutput = serde_json::from_value(json.clone()).unwrap();
-        assert!(first.complex_policy.is_legacy());
+        assert!(first.complex_policy.reads_magnitudes());
         assert!(
             serde_json::to_value(&first)
                 .unwrap()

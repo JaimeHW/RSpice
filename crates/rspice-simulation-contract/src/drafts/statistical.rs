@@ -1,59 +1,4 @@
-//! Persisted transient-noise and DC mismatch authoring drafts.
-
-use super::parse::{parse_nonnegative, parse_positive};
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TransientNoiseDraft {
-    pub stop_time: String,
-    pub step_time: String,
-    pub start_time: String,
-    pub max_step: String,
-    /// Empty inherits `.OPTIONS SEED` or the engine's reproducible default.
-    pub seed: String,
-    pub noise_fmax: String,
-    /// Lowest flicker frequency the run represents, in hertz. Empty is the
-    /// engine's own derivation — `1/tstop`, the longest period the window can
-    /// resolve — and is the default, because a run that has not been told
-    /// otherwise should represent every period it can.
-    ///
-    /// Defaulted on read so a plan saved before this field existed opens with
-    /// the derivation it was running under rather than refusing to load.
-    #[serde(default)]
-    pub noise_fmin: String,
-    pub scale: String,
-    pub use_initial_conditions: bool,
-}
-
-impl Default for TransientNoiseDraft {
-    fn default() -> Self {
-        Self {
-            stop_time: "1u".to_owned(),
-            step_time: "1n".to_owned(),
-            start_time: "0".to_owned(),
-            max_step: "10n".to_owned(),
-            seed: "1".to_owned(),
-            noise_fmax: "10G".to_owned(),
-            noise_fmin: String::new(),
-            scale: "1".to_owned(),
-            use_initial_conditions: false,
-        }
-    }
-}
-
-impl TransientNoiseDraft {
-    pub fn parsed_seed(&self) -> Result<Option<u64>, String> {
-        let seed = self.seed.trim();
-        if seed.is_empty() {
-            Ok(None)
-        } else {
-            seed.parse::<u64>().map(Some).map_err(|_| {
-                "TNOISE seed must be an integer from 0 to 18446744073709551615, or blank to inherit"
-                    .to_owned()
-            })
-        }
-    }
-}
+//! Persisted DC mismatch authoring draft.
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,37 +86,6 @@ pub fn dc_mismatch_share_threshold(text: &str) -> Result<Option<f64>, String> {
         return Ok(None);
     }
     Ok(Some(value))
-}
-
-pub fn validate_transient_noise(draft: &TransientNoiseDraft) -> Option<String> {
-    (|| {
-        let stop = parse_positive(&draft.stop_time, "stop time")?;
-        let step = parse_positive(&draft.step_time, "step time")?;
-        let start = parse_nonnegative(&draft.start_time, "start time")?;
-        let max_step = parse_positive(&draft.max_step, "maximum step")?;
-        if start >= stop {
-            return Err("start time must be less than stop time".to_owned());
-        }
-        if step > stop || max_step > stop {
-            return Err("time steps must not exceed stop time".to_owned());
-        }
-        draft.parsed_seed()?;
-        let fmax = parse_positive(&draft.noise_fmax, "maximum noise frequency")?;
-        // An empty floor is the engine's `1/tstop` derivation, not a missing
-        // value, so it is not an error. An authored one has to sit inside the
-        // band the ceiling opens.
-        if !draft.noise_fmin.trim().is_empty() {
-            let fmin = parse_positive(&draft.noise_fmin, "minimum noise frequency")?;
-            if fmin >= fmax {
-                return Err(
-                    "minimum noise frequency must be below the maximum noise frequency".to_owned(),
-                );
-            }
-        }
-        parse_nonnegative(&draft.scale, "noise scale")?;
-        Ok(())
-    })()
-    .err()
 }
 
 /// What a DC mismatch draft refuses on, in the engine card's own words.

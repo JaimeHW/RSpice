@@ -519,16 +519,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_unknown_cannot_be_relabelled_without_execution_evidence() {
+    fn an_imported_run_cannot_be_relabelled_without_execution_evidence() {
         let mut run = SimulationRun::new(10);
-        run.lifecycle = SimulationRunLifecycle::LegacyUnknown;
+        run.lifecycle = SimulationRunLifecycle::Imported;
 
         assert!(run.mark_running().is_err());
         assert!(
             run.finish_lifecycle(SimulationRunLifecycle::Completed)
                 .is_err()
         );
-        assert_eq!(run.lifecycle, SimulationRunLifecycle::LegacyUnknown);
+        assert_eq!(run.lifecycle, SimulationRunLifecycle::Imported);
     }
 
     #[test]

@@ -10,9 +10,9 @@ use crate::config::{
 
 /// Noise draft with an independent, losslessly persisted analysis contract.
 ///
-/// The legacy singleton setup borrowed these two values from AC. Keeping them
-/// here removes that hidden cross-analysis mutation. Raw text buffers are
-/// retained so an unfinished edit can still round-trip through project save.
+/// It owns its point count and sweep mode rather than borrowing AC's. Raw text
+/// buffers are retained so an unfinished edit can still round-trip through
+/// project save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoiseDraft {

@@ -6,21 +6,12 @@ use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
 
 #[test]
 fn study_options_and_commands_read_the_exact_authored_draft() {
-    use rspice_simulation::sweeps::CornerBaseMode;
-
     let mut state = RunTestHost::default();
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .unwrap();
 
-    let mut mc = state.model.sim_setup.mc.clone();
+    let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
     mc.ensure_initialized();
     mc.histogram_bins = "31".into();
     mc.num_runs = "17".into();
-    state.model.sim_setup.mc.histogram_bins = "99".into();
-    state.model.sim_setup.mc.num_runs = "99".into();
     let draft = AnalysisDraft::MonteCarlo(mc);
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
@@ -41,80 +32,40 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
         &draft,
         None,
         &spec,
-        &sealed,
     )
     .unwrap();
     assert_eq!(options.mc_histogram_bins, Some(31));
 
-    let mut temp = state.model.sim_setup.temp.clone();
-    temp.ensure_initialized();
-    temp.specific_temps = "11, 22".into();
-    state.model.sim_setup.temp.specific_temps = "not a temperature".into();
-    let draft = AnalysisDraft::Temperature(temp);
-    let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
-        &analysis_inputs(&state.model),
-        &draft,
-    )
-    .unwrap();
-    assert_eq!(
-        rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
-            &analysis_inputs(&state.model),
-            &draft,
-            &spec
-        )
-        .unwrap(),
-        ".step temp list 11 22"
-    );
-    let options = rspice_simulation::analysis_preparation::analysis_spec_execution_options(
-        &state.model.sim_setup,
-        &draft,
-        None,
-        &spec,
-        &sealed,
-    )
-    .unwrap();
-    assert_eq!(options.temp.unwrap().temperatures_c, vec![11.0, 22.0]);
-
-    let mut corner = state.model.sim_setup.corner.clone();
-    corner.ensure_initialized();
-    corner.base_analysis_idx = 3;
-    state.model.sim_setup.corner.base_analysis_idx = 0;
-    let draft = AnalysisDraft::Corner(corner);
-    let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
-        &analysis_inputs(&state.model),
-        &draft,
-    )
-    .unwrap();
-    let options = rspice_simulation::analysis_preparation::analysis_spec_execution_options(
-        &state.model.sim_setup,
-        &draft,
-        None,
-        &spec,
-        &sealed,
-    )
-    .unwrap();
-    assert!(matches!(
-        options.corner.unwrap().base_mode,
-        CornerBaseMode::Op
-    ));
-
-    state.model.sim_setup.pss.ensure_initialized();
-    state.model.sim_setup.pss.tone_sources = "VIN".into();
-    let mut pac = state.model.sim_setup.pac.clone();
+    // A PAC previewed alone reads its carrier from the plan's PSS analysis.
+    {
+        let plan = state
+            .model
+            .sim_setup
+            .analysis_plan
+            .as_mut()
+            .expect("stable plan");
+        let (pss, _) = plan.insert(AnalysisKind::Pss).expect("PSS inserts");
+        plan.edit(pss, |draft| {
+            let AnalysisDraft::Pss(pss) = draft else {
+                unreachable!("a PSS instance holds a PSS draft")
+            };
+            pss.ensure_initialized();
+            pss.tone_sources = "VIN".into();
+        })
+        .expect("the PSS analysis takes its tone");
+    }
+    let mut pac = rspice_simulation_contract::pac_draft::PacDialogState::default();
     pac.ensure_initialized();
     pac.pac_magnitude = "2.5".into();
-    state.model.sim_setup.pac.pac_magnitude = "9".into();
     let draft = AnalysisDraft::Pac(pac);
     let options = rspice_simulation::analysis_preparation::analysis_spec_execution_options(
         &state.model.sim_setup,
         &draft,
         None,
         &AnalysisSpec::Pac,
-        &sealed,
     )
     .unwrap();
     assert_eq!(options.pac.unwrap().pac_magnitude, 2.5);
-    state.model.sim_setup.pac.pac_magnitude = "unfinished(".into();
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
         &draft,
@@ -131,12 +82,10 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
         .contains("pacmag=2.5")
     );
 
-    let mut pss = state.model.sim_setup.pss.clone();
+    let mut pss = rspice_simulation_contract::pss_draft::PssDialogState::default();
     pss.ensure_initialized();
     pss.tone_sources = "VIN".into();
     pss.fund_freq = "1k".into();
-    state.model.sim_setup.pss = pss.clone();
-    state.model.sim_setup.pss.fund_freq = "2k".into();
     let draft = AnalysisDraft::Pss(pss);
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
@@ -156,11 +105,9 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
         .starts_with(".pss fund=1k ")
     );
 
-    let mut hb = state.model.sim_setup.hb.clone();
+    let mut hb = rspice_simulation_contract::hb_draft::HbDialogState::default();
     hb.ensure_initialized();
     hb.fundamental = "1meg".into();
-    state.model.sim_setup.hb = hb.clone();
-    state.model.sim_setup.hb.fundamental = "2meg".into();
     let draft = AnalysisDraft::HarmonicBalance(hb);
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),
@@ -179,235 +126,6 @@ fn study_options_and_commands_read_the_exact_authored_draft() {
         .unwrap()
         .starts_with(".hb 1000000 ")
     );
-}
-
-#[test]
-fn pvt_selected_bases_persist_clone_and_freeze_exact_settings() {
-    use crate::simulation::plan::{
-        AnalysisNumericOverride, NumericOverrideOption as O, SimulationPlan,
-    };
-    use rspice_simulation::sweeps::CornerBaseMode;
-    use rspice_simulation_contract::worker_run_config::WorkerCornerBaseMode;
-    for wrapper in [AnalysisKind::Temperature, AnalysisKind::Corner] {
-        for kind in [
-            AnalysisKind::OperatingPoint,
-            AnalysisKind::Transient,
-            AnalysisKind::Ac,
-            AnalysisKind::DcSweep,
-        ] {
-            let mut state = RunTestHost::default();
-            state.model.sim_setup.analysis_plan = Some(SimulationPlan::empty());
-            let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
-            let op = plan.insert(AnalysisKind::OperatingPoint).unwrap().0;
-            let base = plan.insert(kind).unwrap().0;
-            let other = plan.insert(kind).unwrap().0;
-            for id in [base, other] {
-                for prerequisite in kind.prerequisites() {
-                    plan.bind_dependency(id, *prerequisite, op).unwrap();
-                }
-            }
-            plan.edit(base, |draft| match draft {
-                AnalysisDraft::OperatingPoint(draft) => {
-                    draft.node_initialization_idx = 2;
-                    draft.initial_guess_idx = 2;
-                    draft.accuracy_idx = 2;
-                    draft.homotopy_idx = 4;
-                }
-                AnalysisDraft::Transient(draft) => {
-                    draft.stop = "0.003".into();
-                    draft.step = "0.00001".into();
-                    draft.start = "0.001".into();
-                    draft.max_step = "0.000002".into();
-                    draft.uic = true;
-                }
-                AnalysisDraft::Ac(draft) => {
-                    draft.fstart = "100".into();
-                    draft.fstop = "1000".into();
-                    draft.points = "7".into();
-                    draft.sweep = 1;
-                }
-                AnalysisDraft::DcSweep(draft) => {
-                    draft.source = "Vselected".into();
-                    draft.mode = 1;
-                    draft.values = "0 0.5 1 0.5".into();
-                    draft.nested = true;
-                    draft.source2 = "Vouter".into();
-                    draft.mode2 = 1;
-                    draft.values2 = "1 2".into();
-                }
-                _ => unreachable!(),
-            })
-            .unwrap();
-            let mut numeric = AnalysisNumericOverride::default();
-            numeric
-                .set_for_instance(kind, plan.solver_ownership(base), O::Damping, "LINESEARCH")
-                .unwrap();
-            plan.set_numeric_override(base, Some(numeric)).unwrap();
-            let study = plan.insert(wrapper).unwrap().0;
-            plan.edit(study, |draft| match draft {
-                AnalysisDraft::Temperature(draft) => {
-                    draft.base_analysis = Some(base);
-                    draft.base_idx = 3;
-                }
-                AnalysisDraft::Corner(draft) => {
-                    draft.base_analysis = Some(base);
-                    draft.base_analysis_idx = 2;
-                }
-                _ => unreachable!(),
-            })
-            .unwrap();
-            // A study default the base inherits. An operating point's tier
-            // owns its Newton budget, so that base takes none.
-            let study_default = (kind != AnalysisKind::OperatingPoint).then_some(O::Itl1);
-            if let Some(option) = study_default {
-                let mut numeric = AnalysisNumericOverride::default();
-                numeric
-                    .set_for_instance(wrapper, plan.solver_ownership(study), option, "60")
-                    .unwrap();
-                plan.set_numeric_override(study, Some(numeric)).unwrap();
-            }
-            let mut restored: SimulationPlan =
-                serde_json::from_value(serde_json::to_value(&*plan).unwrap()).unwrap();
-            restored.prepare_after_restore();
-            assert_eq!(
-                restored
-                    .instance(study)
-                    .unwrap()
-                    .draft()
-                    .pvt_base_analysis(),
-                Some(base)
-            );
-            let cloned = restored.clone_as_new().unwrap();
-            assert_eq!(
-                cloned.instances()[3].draft().pvt_base_analysis(),
-                Some(cloned.instances()[1].id())
-            );
-            let frozen = restored.freeze().unwrap();
-            // Shared setup and later live base edits must not replace frozen values.
-            state.model.sim_setup.tran.stop = "invalid".into();
-            state.model.sim_setup.ac.fstop = "invalid".into();
-            state.model.sim_setup.dc.source = "Vwrong".into();
-            if kind == AnalysisKind::OperatingPoint {
-                state.model.sim_setup.op.initial_guess_idx = usize::MAX;
-            }
-            state
-                .model
-                .sim_setup
-                .analysis_plan
-                .as_mut()
-                .unwrap()
-                .edit(base, |draft| {
-                    *draft = AnalysisDraft::for_kind(kind);
-                })
-                .unwrap();
-            let sealed = state
-                .model
-                .model_library_manager
-                .seal_execution_sources()
-                .unwrap();
-            let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed)
-                .unwrap();
-            let task = tasks
-                .iter()
-                .find(|task| task.instance_id() == study)
-                .unwrap();
-            let queued = task.queued_analysis();
-            let mode = queued
-                .spec_options
-                .temp
-                .as_ref()
-                .map(|config| &config.base_mode)
-                .or_else(|| {
-                    queued
-                        .spec_options
-                        .corner
-                        .as_ref()
-                        .map(|config| &config.base_mode)
-                })
-                .unwrap();
-            let wire = WorkerCornerBaseMode::from(mode);
-            let restored_wire: WorkerCornerBaseMode =
-                serde_json::from_value(serde_json::to_value(&wire).unwrap()).unwrap();
-            assert_eq!(wire, restored_wire);
-            match mode {
-                CornerBaseMode::ConfiguredOp(config) => {
-                    assert_eq!(
-                        config.node_initialization,
-                        rspice_simulation_contract::config::OpNodeInitialization::ForceIcValues
-                    );
-                    assert_eq!(
-                        config.initial_guess,
-                        rspice_simulation_contract::config::OpInitialGuess::UserNodeVoltages
-                    );
-                    assert_eq!(
-                        config.homotopy,
-                        rspice_simulation_contract::config::OpHomotopy::None
-                    );
-                }
-                CornerBaseMode::TransientWindow {
-                    stop_time,
-                    step_time,
-                    start_time,
-                    max_timestep,
-                    uic,
-                } => {
-                    assert_eq!(
-                        (*stop_time, *step_time, *start_time, *max_timestep, *uic),
-                        (0.003, 0.00001, 0.001, Some(0.000002), true)
-                    );
-                }
-                CornerBaseMode::Ac {
-                    start_freq,
-                    stop_freq,
-                    points_per_unit,
-                    sweep,
-                } => {
-                    assert_eq!(
-                        (*start_freq, *stop_freq, *points_per_unit),
-                        (100.0, 1000.0, 7)
-                    );
-                    assert_eq!(
-                        *sweep,
-                        rspice_simulation_contract::config::FrequencySweep::Octave
-                    );
-                }
-                CornerBaseMode::DcSweepNested {
-                    source_name,
-                    source2,
-                    modes,
-                    ..
-                } => {
-                    assert_eq!(
-                        (source_name.as_str(), source2.as_str()),
-                        ("Vselected", "Vouter")
-                    );
-                    assert_eq!(
-                        modes.primary.spec(0.0, 0.0, 1.0).mode,
-                        rspice_core::netlist::DcSweepMode::List(vec![0.0, 0.5, 1.0, 0.5])
-                    );
-                }
-                other => panic!("wrong bound base: {other:?}"),
-            }
-            let numeric = queued.numeric_override.as_ref().unwrap();
-            assert!(numeric.stated(O::Damping).is_some());
-            if let Some(option) = study_default {
-                assert!(numeric.stated(option).is_some());
-            }
-            restored.set_enabled(base, false).unwrap();
-            let errors = SimulationController::build_queue_from_plan(
-                &state.model,
-                &restored.freeze().unwrap(),
-                &sealed,
-            )
-            .unwrap_err();
-            assert!(
-                errors
-                    .iter()
-                    .any(|error| error.contains("missing or disabled")),
-                "{errors:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -510,13 +228,7 @@ fn qp_study_freezes_the_exact_producer_and_complete_consumer_controls() {
             d.relative_tolerance = ".001".into();
         })
         .unwrap();
-        let sealed = state
-            .model
-            .model_library_manager
-            .seal_execution_sources()
-            .unwrap();
-        let queue =
-            SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+        let queue = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
         let inherited = &queue
             .iter()
             .find(|task| task.instance_id() == consumer)
@@ -704,13 +416,7 @@ fn periodic_rf_study_freezes_all_consumer_options_and_exact_pss_op_chain() {
         let frozen = plan.freeze().unwrap();
         plan.edit(consumer, |draft| *draft = AnalysisDraft::for_kind(kind))
             .unwrap();
-        let sealed = state
-            .model
-            .model_library_manager
-            .seal_execution_sources()
-            .unwrap();
-        let queue =
-            SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+        let queue = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
         let inherited = &queue
             .iter()
             .find(|task| task.instance_id() == consumer)
@@ -850,13 +556,7 @@ fn preceding_pac_basis_uses_its_exact_frozen_hb_producer() {
     })
     .unwrap();
 
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .unwrap();
-    let queue =
-        SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+    let queue = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
     let pac_task = queue.iter().find(|task| task.instance_id() == pac).unwrap();
     let pac_options = pac_task
         .queued_analysis()
@@ -930,13 +630,7 @@ fn pss_study_freezes_its_exact_op_producer_and_complete_shooting_configuration()
         draft.fund_freq = "2k".into();
     })
     .unwrap();
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .unwrap();
-    let queue =
-        SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+    let queue = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
     let task = queue.iter().find(|task| task.instance_id() == mc).unwrap();
     let base = task
         .queued_analysis()
@@ -1031,13 +725,7 @@ fn hb_study_freezes_the_selected_instance_and_authenticates_its_native_settings(
         draft.verbose = false;
     })
     .unwrap();
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .unwrap();
-    let queue =
-        SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+    let queue = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
     let task = queue.iter().find(|task| task.instance_id() == mc).unwrap();
     let base = task
         .queued_analysis()
@@ -1159,13 +847,7 @@ fn hb_rf_study_freezes_exact_producer_consumer_and_noise_references() {
             _ => unreachable!(),
         })
         .unwrap();
-        let sealed = state
-            .model
-            .model_library_manager
-            .seal_execution_sources()
-            .unwrap();
-        let queue =
-            SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+        let queue = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
         let inherited = &queue
             .iter()
             .find(|task| task.instance_id() == consumer)
@@ -1343,13 +1025,7 @@ fn spectral_study_freezes_the_bound_transient_and_all_postprocess_settings() {
             draft.stop = "3m".into();
         })
         .unwrap();
-        let sealed = state
-            .model
-            .model_library_manager
-            .seal_execution_sources()
-            .unwrap();
-        let queue =
-            SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+        let queue = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
         let task = queue.iter().find(|task| task.instance_id() == mc).unwrap();
         let base = task
             .queued_analysis()
@@ -1480,13 +1156,7 @@ fn configured_study_freezes_exact_base_and_survives_persistence_and_identity() {
         draft.fstop = "3000".into();
     })
     .unwrap();
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .unwrap();
-    let tasks =
-        SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
     let task = tasks.iter().find(|task| task.instance_id() == mc).unwrap();
     let base = task
         .queued_analysis()
@@ -1551,8 +1221,7 @@ fn configured_study_freezes_exact_base_and_survives_persistence_and_identity() {
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
     plan.set_enabled(ac, false).unwrap();
     let frozen = plan.freeze().unwrap();
-    let errors =
-        SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap_err();
+    let errors = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap_err();
     assert!(
         errors
             .iter()
@@ -1627,13 +1296,7 @@ fn configured_optimization_base_persists_and_freezes_before_live_edits() {
         setup.constraints[0].upper = "99".into();
     })
     .unwrap();
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .unwrap();
-    let tasks =
-        SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed).unwrap();
+    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen).unwrap();
     let task = tasks.iter().find(|task| task.instance_id() == opt).unwrap();
     let base = task
         .queued_analysis()
@@ -1694,8 +1357,6 @@ fn configured_optimization_base_persists_and_freezes_before_live_edits() {
 fn frozen_noise_task_keeps_exact_draft_and_reference_pvt() {
     let mut state = RunTestHost::default();
     state.model.sim_setup.reference_pvt.temperature_celsius = -40.0;
-    state.model.sim_setup.noise.output = "singleton_must_not_leak".to_owned();
-    state.model.sim_setup.ac.points = "777".to_owned();
     let plan = state
         .model
         .sim_setup
@@ -1718,12 +1379,7 @@ fn frozen_noise_task_keeps_exact_draft_and_reference_pvt() {
 
     let frozen =
         SimulationController::build_analysis_plan(&state.model.sim_setup).expect("plan freezes");
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .expect("model sources seal");
-    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed)
+    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen)
         .expect("noise plan compiles");
     let task = tasks
         .iter()
@@ -1799,12 +1455,7 @@ fn frozen_plan_ids_revisions_and_exact_dependency_bindings_reach_prepared_tasks(
 
     let frozen =
         SimulationController::build_analysis_plan(&state.model.sim_setup).expect("plan freezes");
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .expect("default model sources seal");
-    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed)
+    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen)
         .expect("frozen plan compiles");
     let pac_task = tasks
         .iter()
@@ -1858,12 +1509,7 @@ fn same_kind_sparameter_instances_freeze_independent_export_policies() {
 
     let frozen =
         SimulationController::build_analysis_plan(&state.model.sim_setup).expect("plan freezes");
-    let sealed = state
-        .model
-        .model_library_manager
-        .seal_execution_sources()
-        .expect("default model sources seal");
-    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen, &sealed)
+    let tasks = SimulationController::build_queue_from_plan(&state.model, &frozen)
         .expect("same-kind S-parameter tasks compile");
     let first_policy = tasks
         .iter()

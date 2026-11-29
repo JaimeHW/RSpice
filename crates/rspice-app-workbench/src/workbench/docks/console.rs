@@ -1400,7 +1400,7 @@ pub fn run_lifecycle_presentation(
 ) -> (&'static str, Option<Problem>) {
     use crate::state::SimulationRunLifecycle as Lifecycle;
     match lifecycle {
-        Lifecycle::LegacyUnknown => ("UNKNOWN", None),
+        Lifecycle::Imported => ("IMPORTED", None),
         Lifecycle::Preparing => ("QUEUED", None),
         Lifecycle::Running => ("RUNNING", None),
         Lifecycle::Cancelling => ("CANCELLING", None),
@@ -1447,7 +1447,7 @@ struct TaskColumns {
 pub fn widest_status_width(ui: &Ui) -> f32 {
     use crate::state::SimulationRunLifecycle as Lifecycle;
     [
-        Lifecycle::LegacyUnknown,
+        Lifecycle::Imported,
         Lifecycle::Preparing,
         Lifecycle::Running,
         Lifecycle::Cancelling,

@@ -182,7 +182,7 @@ pub(super) fn expression_version(
             .map(SourceSampleSelection::fingerprint)
             .unwrap_or_default()
             .rotate_left(23)
-        ^ if complex_policy.is_legacy() {
+        ^ if complex_policy.reads_magnitudes() {
             0
         } else {
             0x5093_00da_9d16_5c37
@@ -1107,11 +1107,11 @@ mod tests {
             &Tokens::default(),
         );
         let model = &models[0];
-        let legacy: ExprTrace =
+        let magnitudes: ExprTrace =
             serde_json::from_str(r#"{"text":"V(a)-V(b)","visible":true}"#).unwrap();
-        assert!(legacy.complex_policy.is_legacy());
+        assert!(magnitudes.complex_policy.reads_magnitudes());
         assert!(
-            serde_json::to_value(&legacy)
+            serde_json::to_value(&magnitudes)
                 .unwrap()
                 .get("complex_policy")
                 .is_none()
@@ -1121,7 +1121,7 @@ mod tests {
             .results
             .session
             .analysis_exprs
-            .insert(model.analysis_key, vec![legacy]);
+            .insert(model.analysis_key, vec![magnitudes]);
         state
             .results
             .results

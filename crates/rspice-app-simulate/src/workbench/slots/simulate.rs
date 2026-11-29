@@ -17,9 +17,6 @@ pub struct SimulateState {
     /// Selected Simulation Studio setup route.
     pub simulation_page: crate::state::SimulationPage,
     pub verification: Box<crate::workbench::state::VerificationSessionState>,
-    /// Analysis row whose configuration is shown in the simulation plan.
-    /// Retained only to migrate pre-instance session selection.
-    pub active_analysis: usize,
     /// Stable analysis instance whose configuration is shown in the plan.
     pub active_analysis_instance: Option<crate::product::AnalysisInstanceId>,
     /// Device-local Simulation Studio viewport. Keeping this outside egui's
@@ -109,7 +106,6 @@ impl Default for SimulateState {
             verification_page: crate::state::VerificationPage::Specifications,
             simulation_page: crate::state::SimulationPage::Analyses,
             verification: Default::default(),
-            active_analysis: crate::workbench::state::default_analysis_index(),
             active_analysis_instance: None,
             simulation_surface_scroll_y: 0.0,
             simulation_surface_pending_scroll_delta_y: 0.0,
