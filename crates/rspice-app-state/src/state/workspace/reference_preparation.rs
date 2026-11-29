@@ -7,6 +7,8 @@ pub struct SchematicReferenceTransaction {
     pub after: BTreeMap<String, SchematicState>,
     pub references: ReferenceChanges,
     pub(crate) prepared_references: PreparedReferences,
+    /// The instance paths the edit moves under the simulation root.
+    pub simulation_paths: rspice_design::references::PathMappings,
 }
 
 impl ProjectWorkspace {
@@ -92,6 +94,7 @@ impl ProjectWorkspace {
             after: restore(transaction.after, after_sessions),
             references: transaction.references,
             prepared_references: transaction.prepared_references,
+            simulation_paths: transaction.simulation_paths,
         })
     }
 }

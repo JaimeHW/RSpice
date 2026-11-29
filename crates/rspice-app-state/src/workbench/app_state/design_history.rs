@@ -32,6 +32,7 @@ mod library_reference_edit;
 mod physical_layout_edit;
 mod project_properties_edit;
 mod reference_preparation;
+mod setup_rename;
 mod simulation_setup;
 mod stimulus_readoption;
 mod veriloga_build;

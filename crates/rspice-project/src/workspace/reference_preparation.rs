@@ -17,6 +17,9 @@ pub struct ProjectReferenceTransaction {
     pub prepared_references: PreparedReferences,
     /// Documents whose probe expressions changed during preparation.
     pub probe_documents: Vec<String>,
+    /// The instance paths the edit moves under the simulation root, each as
+    /// it was and as it becomes: what a test's names follow.
+    pub simulation_paths: PathMappings,
 }
 
 impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
@@ -92,13 +95,18 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
             }
         }
         let mut outputs = Vec::new();
-        if let Some(mappings) = probe_roots.get(
-            &self
-                .workspace
-                .simulation_root_reference()
-                .key()
-                .to_ascii_lowercase(),
-        ) {
+        let simulation_paths = probe_roots
+            .get(
+                &self
+                    .workspace
+                    .simulation_root_reference()
+                    .key()
+                    .to_ascii_lowercase(),
+            )
+            .cloned()
+            .unwrap_or_default();
+        if !simulation_paths.is_empty() {
+            let mappings = &simulation_paths;
             for record in &self.workspace.simulation_plan_payloads {
                 for output in &record.payload.saved_outputs {
                     if let Some(expression) =
@@ -149,6 +157,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
             references,
             prepared_references,
             probe_documents,
+            simulation_paths,
         })
     }
 }

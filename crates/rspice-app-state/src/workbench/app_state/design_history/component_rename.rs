@@ -1,7 +1,9 @@
 //! One publication boundary for a component name and the live references
-//! carried with it. History owns exact affected content, never retained runs.
+//! carried with it, the active test's own names among them. History owns
+//! exact affected content, never retained runs.
 
 use super::reference_preparation::{reference_from_key, validate_reference_document};
+use super::setup_rename::{RenamedSetup, SetupRename};
 use super::*;
 use crate::state::workspace::PreparedReferences;
 use crate::state::{AnnotationState, Component, SchematicObjectKey};
@@ -14,6 +16,9 @@ pub struct ComponentRenameRecord {
     after: BTreeMap<String, SchematicSnapshot>,
     references: ReferenceChanges,
     annotation: Option<AnnotationChange>,
+    /// The active test's names the rename carries: its analyses, run-set
+    /// targets, initial conditions and node sets.
+    setup: Option<SetupRename>,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +33,7 @@ pub(super) struct PreparedComponentRename {
     record: ComponentRenameRecord,
     references: PreparedReferences,
     annotation: Option<DesignManagementCatalog>,
+    setup: Option<RenamedSetup>,
 }
 
 impl Model {
@@ -231,6 +237,12 @@ impl Model {
         description: &str,
     ) -> Result<bool, String> {
         let transaction = self.prepare_schematic_reference_transaction(before, after)?;
+        let setup = SetupRename::new(self, transaction.simulation_paths);
+        let renamed_setup = setup
+            .as_ref()
+            .map(|setup| setup.prepare(self, true, description))
+            .transpose()?
+            .flatten();
         let annotation_before = self.workspace.content.design_management.annotation();
         let mut annotation_after = annotation_before.clone();
         let mut annotated = false;
@@ -267,6 +279,7 @@ impl Model {
             after: capture_schematic_map(transaction.after),
             references: transaction.references,
             annotation,
+            setup,
         };
         let documents = record
             .after
@@ -276,6 +289,7 @@ impl Model {
         let prepared = PreparedComponentRename {
             references: transaction.prepared_references,
             annotation: record.prepare_annotation(self, true)?,
+            setup: renamed_setup,
             record,
         };
         let record = prepared.publish(self, true)?;
@@ -369,6 +383,17 @@ impl ComponentRenameRecord {
     ) -> Result<PreparedComponentRename, String> {
         let annotation = self.validate_authority(state, forward)?;
         let history = state.prepare_reference_history(&self.before, &self.after, forward)?;
+        let detail = format!(
+            "{} the {}.",
+            if forward { "Redid" } else { "Undid" },
+            self.description
+        );
+        let setup = self
+            .setup
+            .as_ref()
+            .map(|setup| setup.prepare(state, forward, &detail))
+            .transpose()?
+            .flatten();
         let record = Self {
             description: self.description.clone(),
             document: self.document.clone(),
@@ -376,10 +401,12 @@ impl ComponentRenameRecord {
             after: history.after,
             references: history.changes,
             annotation: self.annotation.clone(),
+            setup: self.setup.clone(),
         };
         Ok(PreparedComponentRename {
             annotation,
             references: history.references,
+            setup,
             record,
         })
     }
@@ -461,6 +488,9 @@ impl PreparedComponentRename {
             true,
         )?;
         self.references.publish(&mut state.workspace.content);
+        if let Some(setup) = self.setup {
+            setup.adopt(state);
+        }
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         state.netlist_artifacts.current_generation_input_digest = None;
         if let Some(change) = &mut record.annotation {
