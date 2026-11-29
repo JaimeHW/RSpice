@@ -2,7 +2,9 @@
 //! it, write a note on it, pin it and delete it, as Assembler's History tab
 //! offers a history item View Results, Rename, Notes, Lock and Delete. A
 //! pinned run is what Assembler calls a locked one: retention never
-//! discards it, and it cannot be deleted until it is unpinned.
+//! discards it, and it cannot be deleted until it is unpinned. The states a
+//! run saved for a later run to continue from go to files from here, and a
+//! state file comes back in.
 
 use egui::Ui;
 
@@ -10,9 +12,15 @@ use crate::product::DatasetId;
 use crate::state::{RunRetention, SimulationRun, SimulationState};
 use crate::ui::theme;
 use crate::workbench::documents::result_document::ResultsParts;
+use crate::workbench::framework::requests::{StateFile, StateFileAction};
 
 /// The reason Delete and Restore give while a run owns the history.
 const RUNNING: &str = "A run is in progress; the history can change when it ends.";
+
+/// Why Export state is faint on a run of a transient or a Monte Carlo that
+/// saved none.
+const NO_STATE: &str =
+    "This run saved no state. Set Save state every on its analysis, and run it again.";
 
 fn run<'a>(state: &'a ResultsParts<'_>, dataset: DatasetId) -> Result<&'a SimulationRun, String> {
     state
@@ -210,6 +218,15 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
         row.note.clone(),
         row.retention().is_pinned(),
     );
+    let run_id = row.run_id;
+    let states =
+        rspice_app_workbench::workbench::docks::console::runs::saved_states(state.model, row);
+    let could_save = row.analyses.iter().any(|result| {
+        matches!(
+            result.analysis_type,
+            crate::state::AnalysisType::Transient | crate::state::AnalysisType::MonteCarlo
+        )
+    });
     // A saved document shows its own run; Show goes back to the browser's
     // view of it.
     let in_view = crate::workbench::chrome::document_bar::results::active_result_document(
@@ -276,6 +293,45 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
             Ok(()) if pinned => format!("Unpinned {name}: retention may discard it."),
             Ok(()) => format!("Pinned {name}: retention never discards it."),
             Err(error) => error,
+        });
+        ui.close();
+    }
+    ui.separator();
+    let mut file = None;
+    match states.as_slice() {
+        [] => {
+            if could_save {
+                item(ui, "Export state…", Some(NO_STATE));
+            }
+        }
+        [only] => {
+            if item(ui, "Export state…", None) {
+                file = Some(StateFileAction::Export {
+                    run: run_id,
+                    result: only.result,
+                });
+            }
+        }
+        several => {
+            ui.menu_button("Export state", |ui| {
+                for saved in several {
+                    if item(ui, &format!("{}…", saved.label), None) {
+                        file = Some(StateFileAction::Export {
+                            run: run_id,
+                            result: saved.result,
+                        });
+                    }
+                }
+            });
+        }
+    }
+    if item(ui, "Import state…", None) {
+        file = Some(StateFileAction::Import);
+    }
+    if let Some(action) = file {
+        state.workbench.outbox.push(StateFile {
+            ctx: ui.ctx().clone(),
+            action,
         });
         ui.close();
     }

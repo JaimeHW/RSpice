@@ -64,7 +64,15 @@ pub fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: Acti
                 Err(error) => cx.model.report_failure("Checkpoint import failed", error),
             }
         }
-        Action::Export(checkpoint) => export(ctx, cx.model, &checkpoint),
+        Action::Export(checkpoint) => {
+            let digest = checkpoint.digest().to_string();
+            begin_export(
+                ctx,
+                cx.model,
+                &checkpoint,
+                format!("tran-{}", &digest[..12]),
+            );
+        }
         Action::Inspect(label, checkpoint) => ctx.data_mut(|data| {
             data.insert_temp(
                 inspection_id(),
@@ -89,13 +97,18 @@ pub fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: Acti
     }
 }
 
-fn export(ctx: &egui::Context, model: &mut Model, checkpoint: &TransientCheckpointEvidence) {
-    let digest = checkpoint.digest().to_string();
+/// Save `checkpoint` to a file the picker offers as `stem`.
+pub fn begin_export(
+    ctx: &egui::Context,
+    model: &mut Model,
+    checkpoint: &TransientCheckpointEvidence,
+    stem: String,
+) {
     if let Err(error) = file_exchange::save_file(
         ctx,
         export_id(),
         KIND,
-        format!("tran-{}.rspice-tran", &digest[..12]),
+        format!("{stem}.rspice-tran"),
         checkpoint.bytes().to_vec(),
     ) {
         model.report_failure("Checkpoint export failed", error);
@@ -186,7 +199,8 @@ pub fn poll(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
                     Tone::Dim,
                 );
                 if Button::new("Export checkpoint…").show(ui).clicked() {
-                    export(ctx, cx.model, checkpoint);
+                    let digest = checkpoint.digest().to_string();
+                    begin_export(ctx, cx.model, checkpoint, format!("tran-{}", &digest[..12]));
                 }
             });
     }

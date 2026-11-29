@@ -192,6 +192,120 @@ fn failure_message(result: &crate::state::AnalysisResult) -> String {
         .to_owned()
 }
 
+/// A state a run saved for a later run to continue from: a transient's
+/// accepted state or a Monte Carlo's trials, at one point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedState {
+    /// The result among the run's analyses that holds it.
+    pub result: usize,
+    /// The analysis, and its corner when the run solved it at several, as
+    /// the run's row in Results lists the state.
+    pub label: String,
+    /// The name its file is offered under, without the extension:
+    /// `<test>-<analysis>-<time>`, then the corner when the run saved the
+    /// analysis at several points.
+    pub stem: String,
+}
+
+/// Every state `run` saved, in the order of its results.
+#[must_use]
+pub fn saved_states(model: &Model, run: &SimulationRun) -> Vec<SavedState> {
+    let plan = run
+        .prepared_receipt()
+        .and_then(crate::state::PreparedRunReceipt::simulation_plan_id);
+    let test = plan
+        .and_then(|plan| model.sim_setup.plan_name(plan))
+        .map_or_else(String::new, |name| name.as_str().to_owned());
+    let time = file_time(run.timestamp);
+    let held = run
+        .analyses
+        .iter()
+        .enumerate()
+        .filter(|(_, result)| {
+            result.transient_checkpoint.is_some() || result.monte_carlo_checkpoint.is_some()
+        })
+        .map(|(index, result)| {
+            let analysis = result
+                .provenance()
+                .map(|provenance| provenance.authored_source_instance_id())
+                .and_then(|authored| analysis_name(model, plan, authored))
+                .unwrap_or_else(|| result.label.clone());
+            (index, analysis, corner_of(result))
+        })
+        .collect::<Vec<_>>();
+    held.iter()
+        .map(|(index, analysis, corner)| {
+            let several = held
+                .iter()
+                .filter(|(_, other, _)| other == analysis)
+                .count()
+                > 1;
+            let corner = if !several {
+                String::new()
+            } else if corner.is_empty() {
+                format!("point {}", index + 1)
+            } else {
+                corner.clone()
+            };
+            let label = if corner.is_empty() {
+                analysis.clone()
+            } else {
+                format!("{analysis} · {corner}")
+            };
+            let stem = [test.as_str(), analysis, time.as_str(), corner.as_str()]
+                .into_iter()
+                .map(file_word)
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join("-");
+            SavedState {
+                result: *index,
+                label,
+                stem,
+            }
+        })
+        .collect()
+}
+
+/// When a run started, as a file name writes it on the reader's clock:
+/// `20261129T095832`. Empty for a start the clock cannot place.
+fn file_time(timestamp: f64) -> String {
+    if !(timestamp.is_finite() && timestamp > 0.0) {
+        return String::new();
+    }
+    crate::time_compat::local_date_time((timestamp * 1000.0) as u64).map_or_else(
+        String::new,
+        |stamp| {
+            format!(
+                "{:04}{:02}{:02}T{:02}{:02}{:02}",
+                stamp.year(),
+                u8::from(stamp.month()),
+                stamp.day(),
+                stamp.hour(),
+                stamp.minute(),
+                stamp.second()
+            )
+        },
+    )
+}
+
+/// `words` as one part of a file name: a space becomes an underscore, and
+/// what a file system or a reader's shell would stumble on goes.
+fn file_word(words: &str) -> String {
+    let mut word = String::new();
+    for character in words.chars() {
+        if character.is_alphanumeric() || matches!(character, '.' | '-' | '+') {
+            word.push(character);
+        } else if (character.is_whitespace() || character == '_')
+            && !word.is_empty()
+            && !word.ends_with('_')
+        {
+            word.push('_');
+        }
+    }
+    word.trim_end_matches('_').to_owned()
+}
+
 /// Every task of `run`, in the order the run prepared them.
 fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
     let simulation = &model.simulation;

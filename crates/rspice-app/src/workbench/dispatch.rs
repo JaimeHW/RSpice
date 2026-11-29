@@ -75,7 +75,7 @@ use rspice_app_workbench::workbench::framework::requests::{
     OpenStimulusDefinition, OpenSymbolAuthoring, PrintActiveView, ProjectFileAction,
     PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway, SelectAnalysisInstance,
     SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput,
-    ShowWaveforms, VoidVerilogAEvidence,
+    ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// Whether the command `key` names runs at once while the focused source
@@ -486,6 +486,17 @@ impl RSpiceApp {
             |app| &mut app.state.workbench.outbox,
             |app, RevealExecutedDeck { seq, point }| {
                 open_task_deck(&mut app.state, seq, point);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, StateFile { ctx, action }| {
+                rspice_app_simulate::workbench::surfaces::simulate::checkpoint_exchange::answer_state_file(
+                    &ctx,
+                    &mut app.state.model,
+                    action,
+                );
             },
         );
         requests::drain(

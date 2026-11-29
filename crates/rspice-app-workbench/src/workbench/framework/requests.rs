@@ -294,6 +294,32 @@ impl Request for RevealExecutedDeck {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Save a state a run kept to a file, or import a state file for a later
+/// run to continue from. Raised by a run's row in Results, and taken straight
+/// after the call that raised it by the simulate feature, whose files these
+/// are.
+#[derive(Clone, Debug)]
+pub struct StateFile {
+    pub ctx: egui::Context,
+    pub action: StateFileAction,
+}
+
+/// What a [`StateFile`] request does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateFileAction {
+    /// Save the state the result `result` of run `run` kept.
+    Export {
+        run: crate::product::RunId,
+        result: usize,
+    },
+    /// Import a transient's or a Monte Carlo's state file.
+    Import,
+}
+
+impl Request for StateFile {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Run anyway on the plan's run held for more memory than is free: start it,
 /// the project's unsaved work kept as an autosave first. Raised by the band
 /// above the plan, and taken straight after the call that raised it, because

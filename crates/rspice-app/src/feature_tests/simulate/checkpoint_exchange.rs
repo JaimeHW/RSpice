@@ -22,7 +22,7 @@ fn monte_carlo_checkpoint_file_actions_preserve_owner_and_project_storage() {
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("trials.rspice-mc");
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path.clone()));
-    begin_export(&ctx, &mut app.state.model, &checkpoint);
+    begin_export(&ctx, &mut app.state.model, &checkpoint, "trials".into());
     poll(&ctx, &mut crate::workbench::features::cx(&mut app));
     let exported = std::fs::read_to_string(&path).unwrap();
     assert_eq!(checkpoint_file::decode(&exported).unwrap(), checkpoint);
