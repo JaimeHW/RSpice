@@ -1333,7 +1333,8 @@ impl<'a> DataTable<'a> {
     /// page reads on its own, beside a form, rather than a dense results grid.
     /// Its words are a size up, so size its columns with
     /// [`fitted_standard_width`], and only its head is ruled between columns:
-    /// its rows keep the frozen edge ([`DataTable::freeze`]) alone.
+    /// its rows keep the frozen edge ([`DataTable::freeze`]) alone, which
+    /// breaks at each group's band so the band runs the table's full width.
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
@@ -1899,6 +1900,8 @@ impl<'a> DataTable<'a> {
             .unwrap_or_default();
         let modifiers = ui.input(|input| input.modifiers);
         let mut folds = Vec::new();
+        // Where each group's band was drawn, top to bottom.
+        let mut band_rows = Vec::new();
         let mut take_focus = false;
         // The table's one stop holds its rows for a reader: made before
         // them, so they find it.
@@ -1949,9 +1952,11 @@ impl<'a> DataTable<'a> {
             }
             ui.scope_builder(builder, |ui| {
                 ui.skip_ahead_auto_ids(first);
-                for line in &lines[first..last] {
+                for (place, line) in (first..).zip(&lines[first..last]) {
                     match *line {
                         Line::Group { group, rows: count } => {
+                            let line_top = top + place as f32 * row_h;
+                            band_rows.push(egui::Rangef::new(line_top, line_top + row_h));
                             let label = &self.groups[group].label;
                             let head = body::GroupHead {
                                 label,
@@ -2091,11 +2096,29 @@ impl<'a> DataTable<'a> {
             // last row: below the rows there are no columns for it to divide.
             let bottom = (output.inner_rect.top() + output.content_size.y - output.state.offset.y)
                 .min(output.inner_rect.bottom());
-            ui.painter().vline(
-                edge,
-                head_block.top()..=bottom,
-                egui::Stroke::new(1.0, t.color.border_strong),
-            );
+            // A standard table's group bands run its full width, so its edge
+            // breaks at each of them.
+            let breaks = if self.standard {
+                band_rows.as_slice()
+            } else {
+                &[]
+            };
+            let stroke = egui::Stroke::new(1.0, t.color.border_strong);
+            let mut from = head_block.top();
+            for band in breaks {
+                let start = band.min.max(output.inner_rect.top());
+                let end = band.max.min(bottom);
+                if start >= end {
+                    continue;
+                }
+                if start > from {
+                    ui.painter().vline(edge, from..=start, stroke);
+                }
+                from = end;
+            }
+            if bottom > from {
+                ui.painter().vline(edge, from..=bottom, stroke);
+            }
         }
         if self.order.is_some() {
             let page = |column: usize| self.page_column(column);
