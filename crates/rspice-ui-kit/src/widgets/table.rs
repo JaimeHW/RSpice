@@ -897,6 +897,8 @@ pub struct DataTable<'a> {
     /// The table drawn above this one this frame, whose columns this one
     /// continues.
     continues: Option<&'a str>,
+    /// Copy the selected rows this frame, as Ctrl+C does.
+    copy: bool,
 }
 
 /// Where a table's columns stood the frame it last drew, for a table that
@@ -1191,6 +1193,7 @@ impl<'a> DataTable<'a> {
             revision: None,
             ends_on_rule: false,
             continues: None,
+            copy: false,
         }
     }
 
@@ -1317,6 +1320,15 @@ impl<'a> DataTable<'a> {
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
+        self
+    }
+
+    /// Copy the selected rows this frame under their heads, as Ctrl+C does:
+    /// a row menu's Copy, whose choice the page learns after the table is
+    /// drawn and so asks for the frame after. Only a table with state has a
+    /// selection to copy.
+    pub fn copy_selection(mut self, now: bool) -> Self {
+        self.copy = now;
         self
     }
 
@@ -1653,6 +1665,7 @@ impl<'a> DataTable<'a> {
         let focused = state.is_some() && ui.memory(|memory| memory.has_focus(table_id));
         response.focused = focused;
         let mut keyed_menu = false;
+        let mut copy = self.copy;
         if let Some(state) = state.as_deref_mut()
             && focused
         {
@@ -1801,22 +1814,28 @@ impl<'a> DataTable<'a> {
                 }
             }
             response.delete = keys.delete && state.selection.is_some();
-            if keys.copy && state.selection.is_some() {
-                let (named, heads) = self.copied_heads();
-                let lines = shown
-                    .iter()
-                    .filter(|row| state.is_selected(**row))
-                    .map(|row| self.copied_line(&named, rows.get(*row)))
-                    .collect::<Vec<_>>();
-                ui.ctx().copy_text(
-                    heads
-                        .into_iter()
-                        .chain(lines)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-            }
+            copy |= keys.copy;
             keyed_menu = keys.menu && state.selection.is_some();
+        }
+        // Ctrl+C, or the page's own Copy, copies the selected rows under
+        // their heads.
+        if copy
+            && let Some(state) = state.as_deref()
+            && state.selection.is_some()
+        {
+            let (named, heads) = self.copied_heads();
+            let lines = shown
+                .iter()
+                .filter(|row| state.is_selected(**row))
+                .map(|row| self.copied_line(&named, rows.get(*row)))
+                .collect::<Vec<_>>();
+            ui.ctx().copy_text(
+                heads
+                    .into_iter()
+                    .chain(lines)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
         }
         let reveal_y = reveal
             .and_then(|row| lines.iter().position(|line| *line == Line::Row(row)))
