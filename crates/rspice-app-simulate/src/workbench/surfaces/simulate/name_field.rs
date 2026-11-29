@@ -36,7 +36,7 @@ const LIST_MIN_ROWS: f32 = 4.0;
 pub(crate) fn pick_on_schematic(wb: &mut WorkbenchSession, request: PickRequest) {
     let prompt = if request.repeat {
         format!(
-            "Click each {} on the schematic for {}, then press Escape.",
+            "Click {} on the schematic for {}, as many as you need, then press Escape.",
             request.kind.what(),
             request.label
         )
