@@ -3,6 +3,7 @@
 //! The caller retains circuit preparation and execution authority. Search
 //! owns candidate selection, resource limits, cancellation, and result history.
 
+pub mod candidates;
 mod search;
 use crate::error::{ServiceRunError, ServiceRunResult, ensure_not_aborted, poll_periodically};
 use rspice_core::{Value, abort_signal::AbortSignal};
