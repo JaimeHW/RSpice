@@ -1303,7 +1303,10 @@ pub fn fact_row_control_on<R>(
                 .max_rect(field)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                // A figure typed in the row is set as the facts' values are.
+                // A figure typed in the row is set as the facts' values are,
+                // its line centred in the field.
+                let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
+                ui.spacing_mut().button_padding.y = ((field.height() - line) * 0.5).max(0.0);
                 ui.style_mut().override_font_id = Some(font);
                 ui.spacing_mut().interact_size.y = field.height();
                 control(ui)

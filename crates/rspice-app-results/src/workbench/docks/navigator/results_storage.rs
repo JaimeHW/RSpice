@@ -121,6 +121,9 @@ pub(super) fn storage_facts(model: &Model) -> [Stated; 2] {
 
 const MIB: u64 = 1024 * 1024;
 
+/// The two figures' fields, one width, as Preferences' numeric fields are.
+const FIGURE_W: f32 = 88.0;
+
 /// The project's retention, as the bar's first two rows: the runs it keeps
 /// and the disk each may take. They read what Preferences set until they
 /// are changed here; from then on the figures are the project's, saved
@@ -130,7 +133,8 @@ fn retention_rows(ui: &mut Ui, model: &mut Model, label_width: f32) {
     let mut runs = retention.runs_kept;
     let mut mib = (retention.disk_per_run_bytes / MIB).max(1);
     let changed = fact_row_control_on(ui, RUNS_KEPT, label_width, |ui| {
-        let response = ui.add(
+        let response = ui.add_sized(
+            [FIGURE_W, ui.spacing().interact_size.y],
             egui::DragValue::new(&mut runs)
                 .range(1..=RunRetention::MOST_RUNS_KEPT)
                 .speed(0.25),
@@ -144,7 +148,8 @@ fn retention_rows(ui: &mut Ui, model: &mut Model, label_width: f32) {
         model.simulation.retained.retained_dataset_limit = Some(runs);
     }
     let changed = fact_row_control_on(ui, DISK_PER_RUN, label_width, |ui| {
-        let response = ui.add(
+        let response = ui.add_sized(
+            [FIGURE_W, ui.spacing().interact_size.y],
             egui::DragValue::new(&mut mib)
                 .range(1..=u64::MAX / MIB)
                 .speed(16.0)
