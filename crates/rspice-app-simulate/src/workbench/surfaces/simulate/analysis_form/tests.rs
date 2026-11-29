@@ -185,7 +185,7 @@ fn pss_integration_methods_are_the_engines_own() {
             "Trapezoidal",
             "Backward Euler",
             "Gear-2 (BDF)",
-            "Trap/Gear (Auto)",
+            "Trap/Gear (auto)",
         ],
         "the chooser offers the engine's own methods, in the engine's order"
     );

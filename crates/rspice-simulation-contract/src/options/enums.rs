@@ -52,12 +52,13 @@ impl From<PersistedIntegrationMethod> for IntegrationMethod {
 }
 
 impl IntegrationMethod {
+    /// The method's name in sentence case; Euler, Gear and BDF are names.
     pub fn display_name(&self) -> &'static str {
         match self {
             IntegrationMethod::Trap => "Trapezoidal",
             IntegrationMethod::Euler => "Backward Euler",
             IntegrationMethod::Gear2 => "Gear-2 (BDF)",
-            IntegrationMethod::TrapGear => "Trap/Gear (Auto)",
+            IntegrationMethod::TrapGear => "Trap/Gear (auto)",
         }
     }
 
@@ -167,11 +168,12 @@ pub enum DampingStrategy {
 }
 
 impl DampingStrategy {
+    /// The strategy's name in sentence case; Bank and Rose are its authors.
     pub fn display_name(&self) -> &'static str {
         match self {
             DampingStrategy::None => "None",
-            DampingStrategy::LineSearch => "Line Search",
-            DampingStrategy::VoltageLimiting => "Voltage Limiting",
+            DampingStrategy::LineSearch => "Line search",
+            DampingStrategy::VoltageLimiting => "Voltage limiting",
             DampingStrategy::BankRose => "Bank-Rose",
             DampingStrategy::Combined => "Combined",
         }
@@ -228,10 +230,12 @@ pub enum MatrixSolver {
 }
 
 impl MatrixSolver {
+    /// The solver's name in sentence case; Circuit LU is the name of RSpice's
+    /// circuit kernel.
     pub fn display_name(&self) -> &'static str {
         match self {
-            MatrixSolver::Lu => "Automatic (Circuit/Supernodal LU)",
-            MatrixSolver::SparseLu => "Supernodal Sparse LU",
+            MatrixSolver::Lu => "Automatic (Circuit/supernodal LU)",
+            MatrixSolver::SparseLu => "Supernodal sparse LU",
             MatrixSolver::Klu => "RSpice Circuit LU",
         }
     }
