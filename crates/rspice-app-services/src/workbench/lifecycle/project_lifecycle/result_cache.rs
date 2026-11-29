@@ -135,6 +135,7 @@ impl ResultKey {
                     live_window: _,
                     live_preview_note: _,
                     task_progress: _,
+                    planned_tasks: _,
                     ended: _,
                     started_tasks: _,
                     queued_runs: _,

@@ -114,8 +114,10 @@ pub struct TaskRow {
     pub test: String,
     /// The analysis, by its name in the test.
     pub analysis: String,
-    /// The named corner it solved at, or the point's values; empty for a
-    /// task with no point, and for one still waiting to start.
+    /// The named corner it solved at, or the point's values: for a task of
+    /// the running run, the one it will solve at, as the run planned it.
+    /// Empty for a task with no point, and for one a run that is not
+    /// running never started.
     pub corner: String,
     pub state: TaskState,
     /// When it started and when it ended, in seconds since the Unix epoch;
@@ -187,9 +189,7 @@ fn corner_of(result: &crate::state::AnalysisResult) -> String {
     result
         .provenance()
         .and_then(|provenance| provenance.pvt_point())
-        .map_or_else(String::new, |point| {
-            point.corner().map_or_else(|| point.words(), str::to_owned)
-        })
+        .map_or_else(String::new, crate::state::point_corner)
 }
 
 /// The first line of what the engine said of a failure: the rest is in the
@@ -340,12 +340,27 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
     };
     let percent =
         crate::simulation::status::simulation_progress_percent(simulation.execution.progress);
+    // What a task of the running run will solve, as the run planned it.
+    let planned_corner = |instance: Option<crate::product::AnalysisInstanceId>| {
+        instance
+            .filter(|_| executing)
+            .and_then(|instance| {
+                simulation
+                    .execution
+                    .planned_tasks
+                    .iter()
+                    .find(|task| task.instance == instance)
+            })
+            .map(|task| task.corner.clone())
+            .unwrap_or_default()
+    };
     // Tasks run one after another, so each starts when the one before it
     // ended, and the first when its run started.
     let mut previous_end = run.timestamp;
     let mut running_seen = false;
     let mut push = |rows: &mut Vec<TaskRow>,
                     task: usize,
+                    instance: Option<crate::product::AnalysisInstanceId>,
                     authored: Option<crate::product::AnalysisInstanceId>,
                     result: Option<usize>,
                     fallback: String| {
@@ -386,19 +401,18 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
             let corner = result
                 .map(|index| corner_of(&run.analyses[index]))
                 .filter(|corner| !corner.is_empty())
-                .or_else(|| {
-                    simulation
-                        .execution
-                        .task_progress
-                        .as_ref()
-                        .and_then(|progress| progress.point.clone())
-                })
-                .unwrap_or_default();
+                .unwrap_or_else(|| planned_corner(instance));
             (state, corner, Some(previous_end), None, String::new())
         } else if run.lifecycle.is_terminal() {
             (TaskState::NotRun, String::new(), None, None, String::new())
         } else {
-            (TaskState::Waiting, String::new(), None, None, String::new())
+            (
+                TaskState::Waiting,
+                planned_corner(instance),
+                None,
+                None,
+                String::new(),
+            )
         };
         rows.push(TaskRow {
             task: RunTask {
@@ -432,15 +446,24 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
                     || task.result_analysis_type().display_name().to_owned(),
                     |index| run.analyses[index].label.clone(),
                 );
-                push(rows, index, Some(authored), result, fallback);
+                let instance = Some(task.instance_id());
+                push(rows, index, instance, Some(authored), result, fallback);
             }
         }
         _ => {
             for (index, result) in run.analyses.iter().enumerate() {
-                let authored = result
-                    .provenance()
-                    .map(|provenance| provenance.authored_source_instance_id());
-                push(rows, index, authored, Some(index), result.label.clone());
+                let provenance = result.provenance();
+                let instance = provenance.map(|provenance| provenance.source_instance_id());
+                let authored =
+                    provenance.map(|provenance| provenance.authored_source_instance_id());
+                push(
+                    rows,
+                    index,
+                    instance,
+                    authored,
+                    Some(index),
+                    result.label.clone(),
+                );
             }
         }
     }

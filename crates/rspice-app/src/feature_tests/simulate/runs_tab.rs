@@ -204,6 +204,79 @@ fn a_run_under_way_lists_its_done_running_and_waiting_tasks() {
     );
 }
 
+/// A task still waiting names the corner it will solve at, as the run planned
+/// it, and the corner it names is the one it then solves at.
+#[test]
+fn a_running_run_names_the_corner_of_every_task_still_waiting() {
+    let mut host = pvt::run_set_divider(
+        AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
+        &["-40", "27", "125"],
+    );
+    host.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    host.sync_active_schematic_to_workspace();
+    let export_io = MockExportWorkflowIo::default();
+    let mut controller = SimulationController::new();
+    controller
+        .preflight_run_set(&host)
+        .expect("prepare the complete fixture plan");
+    // The run starts its first task; nothing has been polled, so the other
+    // five wait.
+    controller.start_simulation(&mut host);
+    let corners = [
+        "TT, 1.62 V, -40 \u{b0}C",
+        "TT, 1.62 V, 27 \u{b0}C",
+        "TT, 1.62 V, 125 \u{b0}C",
+        "TT, 1.8 V, -40 \u{b0}C",
+        "TT, 1.8 V, 27 \u{b0}C",
+        "TT, 1.8 V, 125 \u{b0}C",
+    ];
+    let under_way = runs::task_rows(&host.model);
+    let shown: Vec<(TaskState, &str)> = under_way
+        .iter()
+        .map(|row| (row.state, row.corner.as_str()))
+        .collect();
+    assert!(
+        matches!(shown[0].0, TaskState::Running(_)),
+        "the first task runs: {shown:?}"
+    );
+    assert_eq!(shown[0].1, corners[0]);
+    assert_eq!(
+        shown[1..],
+        corners[1..]
+            .iter()
+            .map(|corner| (TaskState::Waiting, *corner))
+            .collect::<Vec<_>>(),
+        "each waiting task names its corner"
+    );
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    while !host
+        .model
+        .simulation
+        .retained
+        .runs
+        .first()
+        .is_some_and(|run| run.lifecycle.is_terminal())
+    {
+        assert!(Instant::now() < deadline, "fixture batch timed out");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        controller.update(&mut host, &export_io);
+    }
+    let finished = runs::task_rows(&host.model);
+    assert!(
+        finished.iter().all(|row| row.state == TaskState::Done),
+        "{finished:#?}"
+    );
+    assert_eq!(
+        finished
+            .iter()
+            .map(|row| row.corner.as_str())
+            .collect::<Vec<_>>(),
+        corners,
+        "each task solved at the corner it named while it waited"
+    );
+}
+
 #[test]
 fn the_bar_acts_on_the_selected_task() {
     let mut app = app_after_run(four_corners());

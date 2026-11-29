@@ -35,6 +35,7 @@ pub use rspice_results::result_import::{ResultImportFormat, ResultImportSource};
 mod run_receipt;
 mod state_impl;
 mod state_model;
+mod task_progress;
 pub use rspice_results::yield_analysis::YieldEvidence;
 
 pub const MAX_RUN_HISTORY: usize = 20;
@@ -148,8 +149,9 @@ pub use rspice_results::waveform::{DEFAULT_DISPLAY_WAVEFORM_CACHE_SAMPLES, Retai
 pub use rspice_simulation::execution::SimulationRunIntent;
 pub use state_model::{
     QueuedRun, RetainedSimulationState, RunEnded, ShownWaveforms, SimulationExecutionState,
-    SimulationSourceState, SimulationState, SimulationViewState, StartedTask, TaskProgress,
+    SimulationSourceState, SimulationState, SimulationViewState, StartedTask,
 };
+pub use task_progress::{PlannedTask, TaskProgress, point_corner};
 
 /// Why one of the enabled tests never became a run: what the run controller
 /// reports when it files the test's refusal with the diagnostic store.

@@ -188,7 +188,7 @@ pub use simulation::{
     ExecutedDeck, ExecutedDeckArchive, ExecutedDeckPoint, ExecutionTarget, FamilyMemberId,
     FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, KeptCrossProbe,
     MonteCarloVariableMetadata, OccurrenceProbeSpelling, OperatingPointAnnotationEvidence,
-    OperatingPointValue, PreparedRunReceipt, PreparedSpecification,
+    OperatingPointValue, PlannedTask, PreparedRunReceipt, PreparedSpecification,
     PstbStabilityClassificationEvidence, QueuedRun, RealEventPointEvidence, RealEventTraceEvidence,
     ResultImportFormat, ResultImportSource, ResultsStorageBudget, ResultsStorageStop,
     RetainedSimulationState, RetainedTrace, RunEnded, RunHistory, RunRetention,
@@ -198,7 +198,7 @@ pub use simulation::{
     SimulationViewState, SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
     SpecificationVerdictStatus, StartedTask, TaskProgress, absent_deck_reason,
     ac_bode_shape_for_analysis, ac_bode_shape_for_selection, ac_bode_summary_for_analysis,
-    ac_bode_summary_for_selection,
+    ac_bode_summary_for_selection, point_corner,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use simulation::{

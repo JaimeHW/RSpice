@@ -93,7 +93,7 @@ pub mod results_post;
 mod results_update;
 mod run_inputs;
 mod run_lines;
-use rspice_app_state::state::TaskProgress;
+use rspice_app_state::state::{PlannedTask, TaskProgress};
 use run_lines::write_run_line;
 
 mod run_queue;
@@ -836,6 +836,11 @@ impl SimulationController {
         self.current_run_id = Some(run_id);
         model.simulation.execution.active_execution = Some(execution_identity);
         model.simulation.execution.abort_request = None;
+        // What each task will solve, so a task still waiting names its corner.
+        model.simulation.execution.planned_tasks = dispatch
+            .tasks()
+            .map(|task| PlannedTask::new(task.instance_id(), task.pvt_point()))
+            .collect();
         // Every run's decks, whatever asked for it. The source one point
         // solved is the only artifact that settles what that point solved, and
         // it exists exactly once — here, between authorization and the queue
@@ -959,6 +964,7 @@ impl SimulationController {
         self.reset_for_design_replacement();
         let execution = &mut state.model_mut().simulation.execution;
         execution.active_execution = None;
+        execution.planned_tasks.clear();
         execution.abort_request = None;
         execution.trigger_abort = false;
         let manual_run = &mut state.runs_mut().manual_run;
@@ -2130,6 +2136,7 @@ impl SimulationController {
             .and_then(rspice_app_state::state::PreparedRunReceipt::simulation_plan_id);
         self.clear_live_preview();
         model.simulation.execution.task_progress = None;
+        model.simulation.execution.planned_tasks.clear();
         self.task_clock = None;
         model.simulation.execution.ended =
             completed_run_id.map(|run| rspice_app_state::state::RunEnded {
