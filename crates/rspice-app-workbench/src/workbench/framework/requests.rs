@@ -267,6 +267,16 @@ impl Request for AddToOutputs {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Open Results' Add measurement over the workspace in front, for the open
+/// test: what it adds goes to the test's outputs, with or without a run.
+/// Raised by the dock's Measurements page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddMeasurementToTest;
+
+impl Request for AddMeasurementToTest {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Open Verify on `page`, with the specification measured as `specification`
 /// selected when it names one, or the SOA check `check` names. Raised by a
 /// requirement line on a result, and taken straight after the call that

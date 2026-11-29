@@ -151,6 +151,14 @@ impl ResultsFeature {
         results.session.clear_cursors();
     }
 
+    /// Open Add measurement for the open test over the workspace in front,
+    /// as the dock's Measurements page asks.
+    pub fn add_measurement_to_test(cx: &mut Cx<'_, Self>) {
+        crate::workbench::documents::result_document::document_edit::measurement::open_measurement_for_test(
+            &mut results_parts(cx),
+        );
+    }
+
     /// Narrow the open family form to the members `filter` names.
     pub fn set_family_filter(cx: &mut Cx<'_, Self>, filter: String) {
         crate::workbench::documents::result_document::set_family_filter(

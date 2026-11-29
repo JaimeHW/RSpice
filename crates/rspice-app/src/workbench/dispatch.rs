@@ -69,8 +69,8 @@ use rspice_app_workbench::workbench::framework::command_registry::{
 use rspice_app_workbench::workbench::framework::feature::{Execute, held_back};
 use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
-    self, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults, ArmPartPlacement,
-    AskNewSheetFormat, BindComponentModel, CellHousekeeping, ClearSelectedModel,
+    self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
+    ArmPartPlacement, AskNewSheetFormat, BindComponentModel, CellHousekeeping, ClearSelectedModel,
     CloseForLiveMirror, ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign,
     OpenInVerify, OpenPropertyEditor, OpenStimulusDefinition, OpenSymbolAuthoring, PrintActiveView,
     ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway,
@@ -476,6 +476,13 @@ impl RSpiceApp {
             |app| &mut app.state.workbench.outbox,
             |app, AddToOutputs(expression)| {
                 SimulateFeature::add_to_outputs(&mut features::cx(app), &expression);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, AddMeasurementToTest| {
+                ResultsFeature::add_measurement_to_test(&mut features::cx(app));
             },
         );
         requests::drain(

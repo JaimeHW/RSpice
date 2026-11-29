@@ -698,14 +698,27 @@ fn measurements(ui: &mut Ui, app: &mut impl WorkbenchHost) {
             // The kit's button, at the kit's control height, so this toolbar
             // is as tall as the Problems page's and the table under it starts
             // where that page's does.
+            // A measurement is an output of the open test, added with or
+            // without a run of it.
+            let test = app
+                .model()
+                .sim_setup
+                .stable_analysis_plan()
+                .is_ok()
+                .then(|| app.model().sim_setup.active_plan_name().as_str().to_owned());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                crate::ui::widgets::Button::new("+ Add measurement…")
-                    .enabled(app.model().simulation.active_analysis().is_some())
-                    .show(ui)
-                    .on_disabled_hover_text(
-                        "Select a retained result analysis before creating a measurement",
-                    )
-                    .clicked()
+                let add = crate::ui::widgets::Button::new("+ Add measurement…")
+                    .enabled(test.is_some())
+                    .show(ui);
+                match &test {
+                    Some(test) => add.on_hover_text(format!(
+                        "Add a measurement to the outputs of {test}, read on every run of it"
+                    )),
+                    None => add.on_disabled_hover_text(
+                        "Add an analysis first: a measurement is an output of its test.",
+                    ),
+                }
+                .clicked()
             })
             .inner
         })
@@ -728,11 +741,11 @@ fn measurements(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     } else {
         measurement_table(ui, &rows);
     }
-    // Add measurement draws over the result viewer, so it opens there.
+    // The form draws over the workspace in front, which stays.
     if add_measurement {
         app.workbench_mut()
-            .activate(crate::workbench::state::Workspace::Results);
-        app.execute(ids::MEASUREMENT_LIBRARY);
+            .outbox
+            .push(crate::workbench::framework::requests::AddMeasurementToTest);
     }
 }
 
