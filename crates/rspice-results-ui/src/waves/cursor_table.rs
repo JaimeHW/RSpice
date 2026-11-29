@@ -233,6 +233,7 @@ pub fn cursor_tables(
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
     t: &Tokens,
+    ctx: Option<&egui::Context>,
 ) -> Vec<CursorTable> {
     let models = source.models;
     let mut groups: Vec<((String, String, bool), Vec<ReadingColumn>)> = Vec::new();
@@ -245,8 +246,40 @@ pub fn cursor_tables(
     }
     groups
         .into_iter()
-        .map(|(key, columns)| build_table(state, source, &key, columns))
+        .map(|(key, columns)| build_table(state, source, &key, columns, ctx))
         .collect()
+}
+
+/// The families `model`'s panes last drew as one curve, still drawn whole:
+/// the members their first member reads for, and each first member's name,
+/// all by their places among the strip's traces.
+fn coincident_rows(
+    ctx: &egui::Context,
+    model: &StripModel,
+    display_name: super::DisplayName<'_>,
+) -> (
+    std::collections::HashSet<usize>,
+    std::collections::HashMap<usize, String>,
+) {
+    let mut folded = std::collections::HashSet::new();
+    let mut named = std::collections::HashMap::new();
+    for pane in model.unit_panes() {
+        let families = super::pane::coincident_members(ctx, model.analysis_key, pane.unit);
+        for family in families.iter() {
+            let whole = family
+                .iter()
+                .all(|index| model.traces.get(*index).is_some_and(|trace| trace.visible));
+            if family.len() < 2 || !whole {
+                continue;
+            }
+            folded.extend(family[1..].iter().copied());
+            named.insert(
+                family[0],
+                super::header::coincident_name(model, family, &display_name),
+            );
+        }
+    }
+    (folded, named)
 }
 
 fn build_table(
@@ -254,6 +287,7 @@ fn build_table(
     source: ReadoutInput<'_>,
     key: &(String, String, bool),
     columns: Vec<ReadingColumn>,
+    ctx: Option<&egui::Context>,
 ) -> CursorTable {
     let models = source.models;
     let presentation = source.presentation;
@@ -317,11 +351,18 @@ fn build_table(
             continue;
         }
         let mut rows = Vec::new();
+        let (folded, named) = ctx.map_or_else(Default::default, |ctx| {
+            coincident_rows(ctx, model, source.display_name)
+        });
         for trace in readout_traces(model) {
             let trace_index = model
                 .traces
                 .iter()
                 .position(|candidate| std::ptr::eq(candidate, trace));
+            if trace_index.is_some_and(|index| folded.contains(&index)) {
+                continue;
+            }
+            let first = rows.len();
             let extent = trace_index.and_then(|trace_index| {
                 super::stack::pane_trace_extremes(
                     &mut state.derived,
@@ -339,6 +380,11 @@ fn build_table(
                 (presentation, quantity_policy, extent),
                 source.display_name,
             ));
+            if let Some(name) = trace_index.and_then(|index| named.get(&index)) {
+                for row in &mut rows[first..] {
+                    row.name.clone_from(name);
+                }
+            }
         }
         rows.extend(lane_table_rows(state, source, model, &layout));
         let mut title = if model.subtitle.is_empty() || model.subtitle == model.kind_tag {

@@ -2,20 +2,19 @@
 
 use super::pane::SwatchStyle;
 use super::{ReadoutPolicy, StripModel, StripTrace, TraceKind, UnitPane, cursor_interpolation};
-use crate::strip::{self, HEADER_PADDING_X, header_button, header_button_width};
+use crate::strip::{self, HEADER_PADDING_X};
 use egui::Ui;
 use rspice_results::visualization_document::{Abscissa, Strip};
 use rspice_ui_kit::{plot::paint_trace_swatch, theme, tokens::Tokens};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 use std::borrow::Cow;
 
+mod trace_list;
+
 /// A pane header row, its bottom rule included: the band above the rule is
 /// the compact button's height and two points either side of it, so every
 /// control stands centred on whole pixels.
 pub const WAVE_PANE_HEADER_HEIGHT: f32 = 26.0;
-
-/// How tall the pane's trace list grows before it scrolls.
-const TRACE_LIST_HEIGHT: f32 = 320.0;
 
 /// The air between the strip's analysis tag and the legend after it.
 const TAG_GAP: f32 = 8.0;
@@ -348,9 +347,9 @@ pub use rspice_ui_kit::panels::elide_chars as elide;
 
 #[derive(Default)]
 pub struct UnitPaneHeaderResponse {
-    /// The expression, by its place in the strip's list, whose entry was
-    /// hidden or shown.
-    pub toggle_expression: Option<usize>,
+    /// The expressions, by their places in the strip's list, whose entries
+    /// were hidden or shown, each once.
+    pub toggle_expression: Vec<usize>,
     /// The expression whose entry's Remove was chosen.
     pub remove_expression: Option<usize>,
     /// What the reader chose to plot the pane's curves against.
@@ -465,18 +464,6 @@ pub fn show_header(
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, c.border),
     );
-    // The legend starts at the row's inset and runs to its end; on the
-    // strip's top pane, after the strip's analysis tag, which its hover
-    // follows with what the strip shows of the run, and after what a strip
-    // drawn against a signal plots its curves against.
-    let legend_rect = legend_region(strip::header_band(rect), 0.0);
-    let legend_rect = if tag {
-        let width = strip_tag(ui, model, rect, legend_rect, against.as_deref());
-        legend_rect.with_min_x((legend_rect.left() + width + TAG_GAP).min(legend_rect.right()))
-    } else {
-        legend_rect
-    };
-
     // The row names exactly what the pane draws, the same traces its fit
     // and its curves read, and offers the hidden signals of its unit. A
     // magnitude's phase is drawn in the phase pane, so it is named there,
@@ -485,13 +472,56 @@ pub fn show_header(
     let (drawn_expressions, hidden_expressions): (Vec<_>, Vec<_>) = expressions
         .iter()
         .partition(|expression| expression.visible);
+    // A family whose members the plot found coinciding is one curve, named
+    // once by its first member: "V(vdd) · same at all 6 corners".
+    let coincidence = coincidence(ui.ctx(), model, pane, &order, &display_name);
+    let plotted: Vec<usize> = order
+        .plotted
+        .iter()
+        .copied()
+        .filter(|index| !coincidence.folded.contains(index))
+        .collect();
+    // Every pane with a curve ends its row with its trace list's control,
+    // in one place, so the row's entries run up to it and stop there.
+    let hidden_count = order.hidden.len() + hidden_expressions.len();
+    let mut counts = trace_list::Counts {
+        total: plotted.len() + drawn_expressions.len() + hidden_count,
+        hidden: hidden_count,
+        unnamed: 0,
+        folded: folded_axes.len(),
+    };
+    let control_label = counts.label();
+    let control_width = if counts.total > 0 || counts.folded > 0 {
+        counts.button(&control_label).measured_width(ui) + CONTROL_GAP
+    } else {
+        0.0
+    };
+
+    // The legend starts at the row's inset and runs to the control; on the
+    // strip's top pane, after the strip's analysis tag, which its hover
+    // follows with what the strip shows of the run, and after what a strip
+    // drawn against a signal plots its curves against.
+    let legend_rect = legend_region(strip::header_band(rect), control_width);
+    let legend_rect = if tag {
+        let width = strip_tag(ui, model, rect, legend_rect, against.as_deref());
+        legend_rect.with_min_x((legend_rect.left() + width + TAG_GAP).min(legend_rect.right()))
+    } else {
+        legend_rect
+    };
     // The pane names every curve it draws: its signals, then the strip's
     // expressions routed to it. Only the entries the row has room for are
     // looked at on a frame; the whole list only when the reader opens it.
-    let entry_count = order.plotted.len() + drawn_expressions.len();
-    let entry = |at: usize| match order.plotted.get(at) {
+    let entry_count = plotted.len() + drawn_expressions.len();
+    let entry = |at: usize| match plotted.get(at) {
         Some(index) => Entry::Signal(&model.traces[*index]),
-        None => Entry::Expression(drawn_expressions[at - order.plotted.len()]),
+        None => Entry::Expression(drawn_expressions[at - plotted.len()]),
+    };
+    // The members a coincident family's entry stands for besides its own.
+    let also = |at: usize| -> &[&StripTrace] {
+        plotted
+            .get(at)
+            .and_then(|index| coincidence.leads.get(index))
+            .map_or(&[], |merged| merged.also.as_slice())
     };
     // A name gives way only past a share of the row: hierarchical names keep
     // their leaf, cut from the middle as ViVA cuts them.
@@ -511,20 +541,29 @@ pub fn show_header(
         let chip = match entry(at) {
             Entry::Signal(trace) => {
                 let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
-                let (lead, name) = match family_member(trace, &shown) {
-                    Some((title, quantity, value)) => {
-                        let group = (title, quantity);
-                        let lead = (family.as_ref() != Some(&group)).then(|| match &group {
-                            (title, Some(quantity)) => format!("{title}   {quantity} ="),
-                            (title, None) => title.clone(),
-                        });
-                        family = Some(group);
-                        (lead, value)
-                    }
-                    None => {
+                let merged = plotted
+                    .get(at)
+                    .and_then(|index| coincidence.leads.get(index));
+                let (lead, name) = match merged.map(|merged| merged.words.clone()) {
+                    Some(words) => {
                         family = None;
-                        (None, shown)
+                        (None, words)
                     }
+                    None => match family_member(trace, &shown) {
+                        Some((title, quantity, value)) => {
+                            let group = (title, quantity);
+                            let lead = (family.as_ref() != Some(&group)).then(|| match &group {
+                                (title, Some(quantity)) => format!("{title}   {quantity} ="),
+                                (title, None) => title.clone(),
+                            });
+                            family = Some(group);
+                            (lead, value)
+                        }
+                        None => {
+                            family = None;
+                            (None, shown)
+                        }
+                    },
                 };
                 legend_entry(
                     ui,
@@ -544,10 +583,8 @@ pub fn show_header(
         chips.push(chip);
     }
 
-    // Whatever the row cannot name waits behind one control, the pane's
-    // trace list, right after the last entry that fits: the drawn curves
-    // there is no room for, and the ones not drawn.
-    let hidden_count = order.hidden.len() + hidden_expressions.len();
+    // The row names the entries that fit whole; the rest wait in the trace
+    // list behind the control.
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(legend_rect)
@@ -563,103 +600,94 @@ pub fn show_header(
             spacing.item_spacing.x = 3.0;
             spacing.interact_size.y = side;
             spacing.button_padding.y = spacing.button_padding.y.min(2.0);
-            let folded = folded_axes.len();
-            let fitted = fitted_chips(&chips, entry_count, legend_rect.width(), |overflow| {
-                trace_list_label(overflow, hidden_count, folded)
-                    .map_or(0.0, |label| header_button_width(ui, &label) + 3.0)
-            });
+            let fitted = fitted_chips(&chips, legend_rect.width());
+            counts.unnamed = entry_count - fitted;
             for (at, chip) in chips.iter().enumerate().take(fitted) {
                 entry(at).show(
                     ui,
-                    chip,
+                    (chip, also(at)),
                     (model, arrange, dimmed),
                     &display_name,
                     host,
                     &mut output,
                 );
             }
-            let Some(label) = trace_list_label(entry_count - fitted, hidden_count, folded) else {
-                return;
-            };
-            // Centred on the band as the entries are, and under its own id,
-            // so the list stays open while a toggle in it moves an entry onto
-            // or off the row in front of it.
-            let width = header_button_width(ui, &label);
-            let slot = egui::Rect::from_min_max(
-                egui::pos2(ui.cursor().left(), legend_rect.top()),
-                egui::pos2(ui.cursor().left() + width, legend_rect.bottom()),
-            );
-            let list = ui
-                .scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(slot)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .id_salt("pane-trace-list"),
-                    |ui| header_button(&label).show(ui),
-                )
-                .inner
-                .on_hover_text(format!("Traces of the {} pane", pane_name(pane)));
-            egui::Popup::menu(&list)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    // The axes the strip has no room to draw lead: their
-                    // curves are drawn, but read against nothing beside
-                    // the plot until the strip is wider.
-                    if !folded_axes.is_empty() {
-                        ui.weak("No room beside the plot for");
-                        for axis in &folded_axes {
-                            ui.label(axis);
-                        }
-                        ui.separator();
-                    }
-                    // However many curves the pane has, the list finds one:
-                    // typed letters narrow it, and it scrolls.
-                    let filter_id = list.id.with("filter");
-                    let mut filter = ui
-                        .data_mut(|data| data.get_temp::<String>(filter_id))
-                        .unwrap_or_default();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut filter)
-                            .hint_text("Filter traces")
-                            .desired_width(200.0),
-                    );
-                    ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-                    let needle = filter.trim().to_lowercase();
-                    let matches = |entry: &&Entry<'_>| {
-                        needle.is_empty()
-                            || entry
-                                .listed_name(&display_name)
-                                .to_lowercase()
-                                .contains(&needle)
-                    };
-                    let entries: Vec<Entry<'_>> = (0..entry_count).map(entry).collect();
-                    let hidden_entries: Vec<Entry<'_>> = order
-                        .hidden
-                        .iter()
-                        .map(|index| Entry::Signal(&model.traces[*index]))
-                        .chain(hidden_expressions.iter().map(|e| Entry::Expression(e)))
-                        .collect();
-                    let shown: Vec<&Entry<'_>> = entries.iter().filter(matches).collect();
-                    let waiting: Vec<&Entry<'_>> = hidden_entries.iter().filter(matches).collect();
-                    egui::ScrollArea::vertical()
-                        .max_height(TRACE_LIST_HEIGHT)
-                        .show(ui, |ui| {
-                            for entry in &shown {
-                                trace_list_row(ui, entry, &display_name, host, &mut output);
-                            }
-                            if !shown.is_empty() && !waiting.is_empty() {
-                                ui.separator();
-                            }
-                            for entry in &waiting {
-                                trace_list_row(ui, entry, &display_name, host, &mut output);
-                            }
-                            if shown.is_empty() && waiting.is_empty() {
-                                ui.weak("No trace matches");
-                            }
-                        });
-                });
         },
     );
+    if control_width > 0.0 {
+        // At the row's right end, centred on the band as the entries are,
+        // and under its own id, so the list stays open while a toggle in it
+        // moves an entry onto or off the row in front of it.
+        let band = strip::header_band(rect);
+        let right = (band.right() - HEADER_PADDING_X).max(band.left());
+        let slot = egui::Rect::from_min_max(
+            egui::pos2(
+                (right - control_width + CONTROL_GAP).max(band.left()),
+                band.top(),
+            ),
+            egui::pos2(right, band.bottom()),
+        );
+        let list = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(slot)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center))
+                    .id_salt("pane-trace-list"),
+                |ui| {
+                    ui.set_clip_rect(slot.intersect(ui.clip_rect()));
+                    let name = format!("Curves of the {} pane", pane_name(pane));
+                    counts
+                        .button(&control_label)
+                        .accessible_label(&name)
+                        .show(ui)
+                },
+            )
+            .inner
+            .on_hover_text(format!(
+                "Every curve of the {} pane: {}",
+                pane_name(pane),
+                counts.words()
+            ));
+        // Every curve of the pane, in an order its toggles do not change:
+        // the signals as the strip holds them, a sweep's members by value,
+        // then the strip's expressions.
+        let mut signals: Vec<usize> = plotted.iter().chain(&order.hidden).copied().collect();
+        signals.sort_unstable();
+        signals.dedup();
+        sweep_members_in_value_order(&mut signals, |index| {
+            model.traces[*index].source_waveform_name.as_str()
+        });
+        let mut listed: Vec<&PaneExpression> = expressions.iter().collect();
+        listed.sort_by_key(|expression| expression.slot);
+        let entries: Vec<Entry<'_>> = signals
+            .iter()
+            .map(|index| Entry::Signal(&model.traces[*index]))
+            .chain(listed.into_iter().map(Entry::Expression))
+            .collect();
+        let max_height = trace_list::max_height(ui.ctx(), list.rect);
+        egui::Popup::menu(&list)
+            .align(egui::RectAlign::BOTTOM_END)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                trace_list::show_list(
+                    ui,
+                    trace_list::ListInput {
+                        model,
+                        entries: &entries,
+                        indices: &signals,
+                        coincidence: &coincidence,
+                        cursor_a: &cursor_a_value,
+                        folded_axes: &folded_axes,
+                        counts,
+                        id: list.id,
+                        max_height,
+                    },
+                    &display_name,
+                    host,
+                    &mut output,
+                );
+            });
+    }
     let pane_entries = host.offers_pane_menu();
     if abscissa.is_some() || arrange || pane_entries || closable {
         let draft_id = ui
@@ -733,6 +761,9 @@ const LEGEND_SWATCH: egui::Vec2 = egui::vec2(18.0, 19.0);
 
 /// The gap between two items of the legend row.
 const LEGEND_GAP: f32 = 3.0;
+
+/// The air between the legend's last entry and the trace list's control.
+const CONTROL_GAP: f32 = 8.0;
 
 /// A curve's name as the legend reads it: a form the run names as a
 /// function, `phase(V(out))`, `groupDelay(S21)`, in words after the signal,
@@ -858,6 +889,108 @@ fn legend_entry(
     LegendEntry { lead, label, width }
 }
 
+/// A pane's families whose members coincide in its window, as the legend
+/// and the trace list name them.
+#[derive(Default)]
+struct Coincidence<'a> {
+    /// Each such family's first member, by its place among the strip's
+    /// traces, with the members drawn as it and the words it is named by.
+    leads: std::collections::HashMap<usize, Merged<'a>>,
+    /// The members named by their family's first.
+    folded: std::collections::HashSet<usize>,
+}
+
+/// A coincident family's entry: the members besides its first, and its name.
+struct Merged<'a> {
+    also: Vec<&'a StripTrace>,
+    words: String,
+}
+
+/// The families the pane's plot last found coinciding that the pane still
+/// draws whole, each named "V(vdd) · same at all 6 corners", or "same at 4
+/// corners" while some members are hidden.
+fn coincidence<'a>(
+    ctx: &egui::Context,
+    model: &'a StripModel,
+    pane: &UnitPane,
+    order: &LegendOrder,
+    display_name: &impl for<'n> Fn(&'n str) -> Cow<'n, str>,
+) -> Coincidence<'a> {
+    let families = super::pane::coincident_members(ctx, model.analysis_key, pane.unit);
+    let mut found = Coincidence::default();
+    if families.is_empty() {
+        return found;
+    }
+    let drawn: std::collections::HashSet<usize> = order.plotted.iter().copied().collect();
+    for family in families.iter() {
+        let Some((&lead, rest)) = family.split_first() else {
+            continue;
+        };
+        if !family.iter().all(|index| drawn.contains(index)) {
+            continue;
+        }
+        let words = coincident_name(model, family, display_name);
+        found.folded.extend(rest.iter().copied());
+        found.leads.insert(
+            lead,
+            Merged {
+                also: rest.iter().map(|index| &model.traces[*index]).collect(),
+                words,
+            },
+        );
+    }
+    found
+}
+
+/// The name a coincident family is given where it reads as one curve, its
+/// members by their places among the strip's traces: "V(vdd) · same at all
+/// 6 corners", or "same at 4 corners" while some of its members are hidden.
+pub(crate) fn coincident_name(
+    model: &StripModel,
+    family: &[usize],
+    display_name: &impl for<'n> Fn(&'n str) -> Cow<'n, str>,
+) -> String {
+    let trace = &model.traces[family[0]];
+    let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
+    let (title, quantity) = family_member(trace, &shown)
+        .map_or((shown, None), |(title, quantity, _)| (title, quantity));
+    let members = model
+        .traces
+        .iter()
+        .filter(|member| {
+            !member.overlay
+                && member.family_group_ordinal.is_some()
+                && super::pane::same_family(member, trace)
+        })
+        .count();
+    // A swept parameter's members are its values; corners, trials and
+    // points are named as the strip names them.
+    let noun = quantity.map_or_else(
+        || family_noun(model).to_owned(),
+        |quantity| format!("values of {quantity}"),
+    );
+    if family.len() >= members {
+        format!("{title} \u{b7} same at all {} {noun}", family.len())
+    } else {
+        format!("{title} \u{b7} same at {} {noun}", family.len())
+    }
+}
+
+/// What a strip's family members are, in the plural, as its subtitle names
+/// them: corners, trials or sweep points.
+fn family_noun(model: &StripModel) -> &'static str {
+    let subtitle = model.subtitle.to_lowercase();
+    if subtitle.contains("corner") {
+        "corners"
+    } else if subtitle.contains("trial") {
+        "trials"
+    } else if subtitle.contains("point") {
+        "points"
+    } else {
+        "members"
+    }
+}
+
 /// One entry of a pane's legend: a signal, or one of the strip's expressions.
 enum Entry<'a> {
     Signal(&'a StripTrace),
@@ -865,19 +998,10 @@ enum Entry<'a> {
 }
 
 impl Entry<'_> {
-    /// The name the pane's trace list gives the entry, which its filter
-    /// reads.
-    fn listed_name(&self, display_name: &impl for<'a> Fn(&'a str) -> Cow<'a, str>) -> String {
-        match self {
-            Self::Signal(trace) => curve_words(&display_name(&trace.name), trace.kind).into_owned(),
-            Self::Expression(expression) => expression.label.clone(),
-        }
-    }
-
     fn show(
         &self,
         ui: &mut Ui,
-        chip: &LegendEntry,
+        (chip, also): (&LegendEntry, &[&StripTrace]),
         (model, arrange, dimmed): (&StripModel, bool, bool),
         display_name: &impl for<'a> Fn(&'a str) -> Cow<'a, str>,
         host: &mut impl PaneHeaderHost,
@@ -898,9 +1022,14 @@ impl Entry<'_> {
             .flatten()
             .map(|curve| (model, curve));
         match self {
-            Self::Signal(trace) => {
-                legend_chip(ui, (trace, chip, dimmed), curve, display_name, host, output)
-            }
+            Self::Signal(trace) => legend_chip(
+                ui,
+                (trace, also, chip, dimmed),
+                curve,
+                display_name,
+                host,
+                output,
+            ),
             Self::Expression(expression) => {
                 expression_chip(ui, (expression, chip, dimmed), curve, host, output);
             }
@@ -1090,7 +1219,7 @@ fn expression_chip(
         .on_hover_text(format!("Hide {}", expression.text))
         .clicked()
     {
-        output.toggle_expression = Some(expression.slot);
+        output.toggle_expression.push(expression.slot);
     }
     let label = ui
         .selectable_label(false, legend_text(ui, &entry.label, dimmed))
@@ -1161,99 +1290,17 @@ fn control_width(ui: &Ui, label: &str) -> f32 {
         + margin
 }
 
-/// How many of `chips`, the measured first of the row's `count` entries, the
-/// row shows in `width`: as many as leave room for the trace list after them,
-/// whose width for `n` entries left over is `list_width(n)`, nothing when it
-/// is not drawn.
-fn fitted_chips(
-    chips: &[LegendEntry],
-    count: usize,
-    width: f32,
-    list_width: impl Fn(usize) -> f32,
-) -> usize {
+/// How many of `chips`, the measured first of the row's entries, fit whole
+/// in `width`.
+fn fitted_chips(chips: &[LegendEntry], width: f32) -> usize {
     let mut used = 0.0;
     for (index, chip) in chips.iter().enumerate() {
-        if used + chip.width + list_width(count - index - 1) > width {
+        if used + chip.width > width {
             return index;
         }
         used += chip.width;
     }
     chips.len()
-}
-
-/// The trace list's label: "+N" for drawn curves the row has no room for,
-/// "M hidden" for the ones not drawn and "+K axes" for the strip's axes
-/// with no room beside the plot, whichever apply; none when the row names
-/// every curve, none is hidden and every axis is drawn.
-fn trace_list_label(overflow: usize, hidden: usize, folded_axes: usize) -> Option<String> {
-    let parts: Vec<String> = [
-        (overflow > 0).then(|| format!("+{overflow}")),
-        (hidden > 0).then(|| format!("{hidden} hidden")),
-        match folded_axes {
-            0 => None,
-            1 => Some("+1 axis".to_owned()),
-            count => Some(format!("+{count} axes")),
-        },
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-/// One row of a pane's trace list: whether it is drawn, its swatch and its
-/// whole name. Its box and its name both toggle it, and the list stays open.
-fn trace_list_row(
-    ui: &mut Ui,
-    entry: &Entry<'_>,
-    display_name: &impl for<'a> Fn(&'a str) -> Cow<'a, str>,
-    host: &mut impl PaneHeaderHost,
-    output: &mut UnitPaneHeaderResponse,
-) {
-    let t = Tokens::get(ui.ctx());
-    let (name, color, look, visible, typed) = match entry {
-        Entry::Signal(trace) => (
-            curve_words(&display_name(&trace.name), trace.kind).into_owned(),
-            trace.color,
-            SwatchStyle::of(trace).look(t.color_safe_traces),
-            trace.visible,
-            None,
-        ),
-        Entry::Expression(expression) => (
-            expression.label.clone(),
-            expression.color,
-            expression.swatch.look(t.color_safe_traces),
-            expression.visible,
-            Some(expression.text.as_str()),
-        ),
-    };
-    let toggled = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let mut shown = visible;
-            let check = ui.checkbox(&mut shown, "");
-            check.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, visible, &name)
-            });
-            let (swatch, _) = ui.allocate_exact_size(LEGEND_SWATCH, egui::Sense::hover());
-            paint_trace_swatch(ui.painter(), swatch, color, look, t.color.bg_panel);
-            let mut label = ui.add(
-                egui::Label::new(name.as_str())
-                    .extend()
-                    .sense(egui::Sense::click()),
-            );
-            if let Some(typed) = typed.filter(|typed| *typed != name) {
-                label = label.on_hover_text(typed);
-            }
-            check.clicked() || label.clicked()
-        })
-        .inner;
-    if toggled {
-        match entry {
-            Entry::Signal(trace) => host.toggle_trace_visibility(trace),
-            Entry::Expression(expression) => output.toggle_expression = Some(expression.slot),
-        }
-    }
 }
 
 /// A plotted trace's chip: its swatch, which hides it, then its name and
@@ -1271,7 +1318,7 @@ fn legend_text(ui: &Ui, label: &str, dimmed: bool) -> egui::RichText {
 
 fn legend_chip(
     ui: &mut Ui,
-    (trace, entry, dimmed): (&StripTrace, &LegendEntry, bool),
+    (trace, also, entry, dimmed): (&StripTrace, &[&StripTrace], &LegendEntry, bool),
     curve: Option<(&StripModel, super::strip_layout::Curve)>,
     display_name: &impl for<'a> Fn(&'a str) -> Cow<'a, str>,
     host: &mut impl PaneHeaderHost,
@@ -1301,16 +1348,26 @@ fn legend_chip(
         )
     });
     theme::paint_focus_ring(ui, &swatch_response, swatch);
+    // A coincident family's entry hides and shows every member it stands
+    // for.
+    let named = if also.is_empty() {
+        shown.clone()
+    } else {
+        entry.label.clone()
+    };
     if swatch_response
-        .on_hover_text(format!("Hide {shown}"))
+        .on_hover_text(format!("Hide {named}"))
         .clicked()
     {
         host.toggle_trace_visibility(trace);
+        for member in also {
+            host.toggle_trace_visibility(member);
+        }
     }
     let selected = host.trace_selected(trace);
     let label = ui
         .selectable_label(selected, legend_text(ui, &entry.label, dimmed))
-        .on_hover_text(&shown);
+        .on_hover_text(&named);
     let label = drag_curve(label, curve);
     if label.clicked() {
         if ui.input(|input| input.modifiers.command) {
@@ -1320,7 +1377,7 @@ fn legend_chip(
         }
     }
     crate::context_menu::context_menu(&label, |ui| {
-        trace_menu(ui, trace, curve, host, output);
+        trace_menu(ui, (trace, also), curve, host, output);
     });
 }
 
@@ -1329,13 +1386,16 @@ fn legend_chip(
 /// logic signal, or take it off the plot, as ViVA's trace menu offers.
 fn trace_menu(
     ui: &mut Ui,
-    trace: &StripTrace,
+    (trace, also): (&StripTrace, &[&StripTrace]),
     curve: Option<(&StripModel, super::strip_layout::Curve)>,
     host: &mut impl PaneHeaderHost,
     output: &mut UnitPaneHeaderResponse,
 ) {
     if ui.button("Hide").clicked() {
         host.toggle_trace_visibility(trace);
+        for member in also {
+            host.toggle_trace_visibility(member);
+        }
         ui.close();
     }
     if host.offers_trace_commands() {

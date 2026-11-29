@@ -255,7 +255,7 @@ pub fn cursors_page(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             return None;
         }
         let tables = if dock::page_has_readings(session, source) {
-            dock::cursor_tables(session, source, &Tokens::get(ui.ctx()))
+            dock::cursor_tables(session, source, &Tokens::get(ui.ctx()), Some(ui.ctx()))
         } else {
             Vec::new()
         };
@@ -341,7 +341,7 @@ pub(super) fn cursor_tables(
     state: &mut ResultsParts<'_>,
 ) -> Vec<rspice_results_ui::waves::cursor_table::CursorTable> {
     with_readout(state, &Tokens::default(), true, |session, source| {
-        dock::cursor_tables(session, source, &Tokens::default())
+        dock::cursor_tables(session, source, &Tokens::default(), None)
     })
 }
 

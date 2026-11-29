@@ -197,13 +197,15 @@ pub fn cursors_page(
     Some(actions)
 }
 
-/// The Cursors page's tables: one per X its cursors and markers read.
+/// The Cursors page's tables: one per X its cursors and markers read. With
+/// `ctx`, a family its pane draws as one curve is one row.
 pub fn cursor_tables(
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
     t: &Tokens,
+    ctx: Option<&egui::Context>,
 ) -> Vec<CursorTable> {
-    cursor_table::cursor_tables(state, source, t)
+    cursor_table::cursor_tables(state, source, t, ctx)
 }
 
 /// Whether the Cursors page has anything to read: a cursor on a strip of

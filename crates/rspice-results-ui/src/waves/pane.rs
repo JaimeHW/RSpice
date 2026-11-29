@@ -221,12 +221,15 @@ fn pane_curves<'m>(
                 .any(|member| same_family(member, trace))
     };
     let mut curves = Vec::new();
+    // Where curves overlap, the one the legend names first is the one seen:
+    // the plain curves are stroked last-named first.
     let draw_order = traces
         .iter()
         .filter(|(_, trace)| trace.overlay)
         .chain(
             traces
                 .iter()
+                .rev()
                 .filter(|(index, trace)| !trace.overlay && !highlighted.contains(index)),
         )
         .chain(
@@ -569,7 +572,7 @@ pub(crate) struct FamilyBand<'a> {
 /// Whether two curves are members of one family: the same quantity of the
 /// same run across the family's members (its Monte Carlo trials, `.step`
 /// points or corners), drawn at the same weight.
-fn same_family(member: &StripTrace, trace: &StripTrace) -> bool {
+pub(crate) fn same_family(member: &StripTrace, trace: &StripTrace) -> bool {
     member.run_id == trace.run_id
         && member.overlay == trace.overlay
         && member.kind == trace.kind
@@ -634,6 +637,115 @@ pub(crate) fn paint_family_bands(
         if run.len() >= 2 {
             plot::paint_min_max_band(painter, &run, *color, 1.0);
         }
+    }
+}
+
+/// How far apart, in device pixels, two members' strokes may stand in every
+/// column of the window and still be one curve.
+///
+/// Strokes less than a device pixel apart land on the same pixels: the last
+/// one drawn covers the others and no reader can tell them apart, so the
+/// legend naming them apart would name colours the plot does not show.
+pub(crate) const COINCIDENT_DEVICE_PIXELS: f32 = 1.0;
+
+/// The families among `traces` whose drawn members all coincide with the
+/// first of them in the window: each family's members by their places among
+/// the strip's traces, the one the legend names first leading. A family of
+/// one drawn member is no such family. `envelope` gives a member's span in
+/// each column of the window, and `apart` how many device pixels two values
+/// stand apart on the pane's axis.
+pub(crate) fn coincident_families(
+    traces: &[(usize, &StripTrace)],
+    skip: &std::collections::HashSet<usize>,
+    mut envelope: impl FnMut(&[(usize, &StripTrace)]) -> Arc<[[f64; 2]]>,
+    apart: impl Fn(f64, f64) -> f32,
+) -> Vec<Vec<usize>> {
+    let mut families: Vec<Vec<(usize, &StripTrace)>> = Vec::new();
+    for &(index, trace) in traces {
+        if !trace.visible
+            || trace.overlay
+            || trace.family_group_ordinal.is_none()
+            || skip.contains(&index)
+        {
+            continue;
+        }
+        match families
+            .iter_mut()
+            .find(|family| same_family(family[0].1, trace))
+        {
+            Some(family) => family.push((index, trace)),
+            None => families.push(vec![(index, trace)]),
+        }
+    }
+    families
+        .into_iter()
+        .filter(|family| family.len() >= 2)
+        .filter_map(|mut family| {
+            super::header::sweep_members_in_value_order(&mut family, |(_, trace)| {
+                trace.source_waveform_name.as_str()
+            });
+            let lead = envelope(&family[..1]);
+            family[1..]
+                .iter()
+                .all(|member| {
+                    envelopes_coincide(&lead, &envelope(std::slice::from_ref(member)), &apart)
+                })
+                .then(|| family.iter().map(|(index, _)| *index).collect())
+        })
+        .collect()
+}
+
+/// Whether two curves' spans over the same columns stand under
+/// [`COINCIDENT_DEVICE_PIXELS`] apart in every column, both ends of each,
+/// with nothing drawn by one where the other draws nothing.
+pub(crate) fn envelopes_coincide(
+    a: &[[f64; 2]],
+    b: &[[f64; 2]],
+    apart: impl Fn(f64, f64) -> f32,
+) -> bool {
+    let drawn = |column: &[f64; 2]| column[0].is_finite() && column[1].is_finite();
+    a.len() == b.len()
+        && a.iter().any(drawn)
+        && a.iter().zip(b).all(|(p, q)| match (drawn(p), drawn(q)) {
+            (true, true) => {
+                apart(p[0], q[0]) < COINCIDENT_DEVICE_PIXELS
+                    && apart(p[1], q[1]) < COINCIDENT_DEVICE_PIXELS
+            }
+            (false, false) => true,
+            _ => false,
+        })
+}
+
+/// Where a pane keeps the families it last found coinciding, for its legend
+/// and its trace list to name as one.
+fn coincident_id(analysis: super::AnalysisPresentationKey, unit: &str) -> egui::Id {
+    egui::Id::new(("coincident family members", analysis, unit))
+}
+
+/// The families the pane of `unit` last found coinciding, each by its
+/// members' places among the strip's traces, the lead first.
+pub(crate) fn coincident_members(
+    ctx: &egui::Context,
+    analysis: super::AnalysisPresentationKey,
+    unit: &str,
+) -> Arc<Vec<Vec<usize>>> {
+    ctx.data(|data| data.get_temp::<Arc<Vec<Vec<usize>>>>(coincident_id(analysis, unit)))
+        .unwrap_or_default()
+}
+
+/// Keep what the pane found, and draw again when it changed: the legend,
+/// drawn before the plot, names what the plot found on the frame before.
+fn publish_coincident(
+    ctx: &egui::Context,
+    analysis: super::AnalysisPresentationKey,
+    unit: &str,
+    families: Vec<Vec<usize>>,
+) {
+    let id = coincident_id(analysis, unit);
+    let held = ctx.data(|data| data.get_temp::<Arc<Vec<Vec<usize>>>>(id));
+    if held.as_deref() != Some(&families) {
+        ctx.data_mut(|data| data.insert_temp(id, Arc::new(families)));
+        ctx.request_repaint();
     }
 }
 
@@ -1226,6 +1338,27 @@ pub fn show_plot<'a>(
                 );
             }
         }
+        // A family whose drawn members coincide in this window is one curve:
+        // the member the legend names first is drawn, and the legend and the
+        // trace list name the family once.
+        let device_pixels = plot_rect.height() * ui.ctx().pixels_per_point();
+        let (y_min, y_max) = (spec.y.min, spec.y.max);
+        let coincident = coincident_families(
+            pane_traces(),
+            &banded,
+            |members| band(members),
+            |a, b| {
+                ((y_scale.normalize(a, y_min, y_max) - y_scale.normalize(b, y_min, y_max)).abs()
+                    as f32)
+                    * device_pixels
+            },
+        );
+        banded.extend(
+            coincident
+                .iter()
+                .flat_map(|family| family[1..].iter().copied()),
+        );
+        publish_coincident(ui.ctx(), model.analysis_key, pane.unit, coincident);
         // An envelope over a family already drawn as its band would be the
         // same band twice.
         for members in &enveloped {
@@ -1282,6 +1415,8 @@ pub fn show_plot<'a>(
         spec.underlay = Some(Box::new(move |painter, mapper| {
             paint_family_bands(painter, mapper.rect, &bands, band_scale, band_range);
         }));
+    } else {
+        publish_coincident(ui.ctx(), model.analysis_key, pane.unit, Vec::new());
     }
     // The places the runs part and the tolerance band of a difference lie
     // under every curve; the band only on a linear axis, where zero and the

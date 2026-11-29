@@ -947,7 +947,7 @@ pub fn show(
     }
 
     // Deferred state mutations (collected while iterating immutably).
-    let mut toggle_expr: Option<(AnalysisPresentationKey, usize)> = None;
+    let mut toggle_expr: Vec<(AnalysisPresentationKey, usize)> = Vec::new();
     let mut remove_expr: Option<(AnalysisPresentationKey, usize)> = None;
     let avail = ui.available_rect_before_wrap();
     ui.ctx()
@@ -1071,9 +1071,8 @@ pub fn show(
                         ) {
                             close_xy = Some(index);
                         }
-                        if let Some(slot) = edits.toggle {
-                            toggle_expr = Some((model.analysis_key, slot));
-                        }
+                        toggle_expr
+                            .extend(edits.toggle.iter().map(|slot| (model.analysis_key, *slot)));
                         if let Some(slot) = edits.remove {
                             remove_expr = Some((model.analysis_key, slot));
                         }
@@ -1116,9 +1115,8 @@ pub fn show(
                             options,
                             &mut edits,
                         );
-                        if let Some(slot) = edits.toggle {
-                            toggle_expr = Some((model.analysis_key, slot));
-                        }
+                        toggle_expr
+                            .extend(edits.toggle.iter().map(|slot| (model.analysis_key, *slot)));
                         if let Some(slot) = edits.remove {
                             remove_expr = Some((model.analysis_key, slot));
                         }
@@ -1145,12 +1143,14 @@ pub fn show(
     if let Some(index) = close_xy {
         remove_xy_strip(results, index);
     }
-    if let Some((analysis, index)) = toggle_expr
-        && let Some(expr) = results
+    for (analysis, index) in toggle_expr {
+        let Some(expr) = results
             .analysis_exprs
             .get_mut(&analysis)
             .and_then(|list| list.get_mut(index))
-    {
+        else {
+            continue;
+        };
         expr.visible = !expr.visible;
         if let Some(model) = models.iter().find(|model| model.analysis_key == analysis) {
             results.sync_expression_projection(analysis, model.analysis_index);
@@ -1454,7 +1454,8 @@ fn show_shared_x_axis(ui: &mut Ui, host: &mut impl StackHost, height: f32, frame
 /// pane drawn after it reads a list it has changed.
 #[derive(Default)]
 struct ExpressionEdits {
-    toggle: Option<usize>,
+    /// Each expression once, by its place in the strip's list.
+    toggle: Vec<usize>,
     remove: Option<usize>,
 }
 
@@ -2151,7 +2152,11 @@ fn show_xy_strip(
     if header.close_strip {
         return true;
     }
-    edits.toggle = edits.toggle.or(header.toggle_expression);
+    for slot in header.toggle_expression {
+        if !edits.toggle.contains(&slot) {
+            edits.toggle.push(slot);
+        }
+    }
     edits.remove = edits.remove.or(header.remove_expression);
     if let Some(abscissa) = header.abscissa {
         repoint_xy_strip(host.session_mut(), index, abscissa);
@@ -2475,7 +2480,11 @@ fn show_unit_pane(
     if header.close_strip {
         close_strip(host.session_mut(), model);
     }
-    edits.toggle = edits.toggle.or(header.toggle_expression);
+    for slot in header.toggle_expression {
+        if !edits.toggle.contains(&slot) {
+            edits.toggle.push(slot);
+        }
+    }
     edits.remove = edits.remove.or(header.remove_expression);
     if let Some(abscissa) = header.abscissa {
         open_xy_strip(ui.ctx(), host.session_mut(), model, pane, abscissa);
