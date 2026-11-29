@@ -32,10 +32,11 @@ const NOTHING_SELECTED: &str = "Select a task first.";
 pub enum TaskState {
     /// Queued behind the task that is running.
     Waiting,
-    /// Running, this far through its analysis, in percent.
-    Running(u8),
-    /// Its run is being stopped.
-    Stopping,
+    /// Running, this far through its analysis in percent, while the engine
+    /// reports how far.
+    Running(Option<u8>),
+    /// Its run is being stopped, this far through.
+    Stopping(Option<u8>),
     Done,
     Failed,
     /// Stopped by the reader before it finished.
@@ -45,13 +46,16 @@ pub enum TaskState {
 }
 
 impl TaskState {
-    /// The words its row's State cell reads.
+    /// The words its row's State cell reads: what a running task's bar
+    /// reads out.
     #[must_use]
     pub fn words(self) -> String {
         match self {
             Self::Waiting => "Waiting".to_owned(),
-            Self::Running(percent) => format!("Running {percent}%"),
-            Self::Stopping => "Stopping".to_owned(),
+            Self::Running(Some(percent)) => format!("Running, {percent}%"),
+            Self::Running(None) => "Running".to_owned(),
+            Self::Stopping(Some(percent)) => format!("Stopping, {percent}%"),
+            Self::Stopping(None) => "Stopping".to_owned(),
             Self::Done => "Done".to_owned(),
             Self::Failed => "Failed".to_owned(),
             Self::Stopped => "Stopped".to_owned(),
@@ -72,7 +76,7 @@ impl TaskState {
     const fn severity(self) -> u8 {
         match self {
             Self::Failed => 4,
-            Self::Running(_) | Self::Stopping => 3,
+            Self::Running(_) | Self::Stopping(_) => 3,
             Self::Waiting => 2,
             Self::Stopped | Self::NotRun => 1,
             Self::Done => 0,
@@ -83,7 +87,7 @@ impl TaskState {
     /// waits, then what ended well or never started.
     const fn place(self) -> u8 {
         match self {
-            Self::Running(_) | Self::Stopping => 0,
+            Self::Running(_) | Self::Stopping(_) => 0,
             Self::Failed => 1,
             Self::Waiting => 2,
             Self::Done | Self::Stopped | Self::NotRun => 3,
@@ -97,7 +101,7 @@ impl TaskState {
             RunTaskFilter::All => true,
             RunTaskFilter::Failed => matches!(self, Self::Failed),
             RunTaskFilter::Running => {
-                matches!(self, Self::Running(_) | Self::Stopping | Self::Waiting)
+                matches!(self, Self::Running(_) | Self::Stopping(_) | Self::Waiting)
             }
             RunTaskFilter::Done => matches!(self, Self::Done),
         }
@@ -136,7 +140,7 @@ impl TaskRow {
     pub fn seconds(&self, now: f64) -> Option<f64> {
         let started = self.started?;
         let ended = match self.state {
-            TaskState::Running(_) | TaskState::Stopping => self.ended.unwrap_or(now),
+            TaskState::Running(_) | TaskState::Stopping(_) => self.ended.unwrap_or(now),
             _ => self.ended?,
         };
         Some((ended - started).max(0.0))
@@ -338,8 +342,10 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
             .get(index)
             .is_some_and(|result| !result.is_live_partial())
     };
-    let percent =
-        crate::simulation::status::simulation_progress_percent(simulation.execution.progress);
+    let percent = simulation
+        .execution
+        .reported_progress
+        .map(crate::simulation::status::simulation_progress_percent);
     // What a task of the running run will solve, as the run planned it.
     let planned_corner = |instance: Option<crate::product::AnalysisInstanceId>| {
         instance
@@ -394,7 +400,7 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
         } else if executing && !running_seen {
             running_seen = true;
             let state = if run.lifecycle == SimulationRunLifecycle::Cancelling {
-                TaskState::Stopping
+                TaskState::Stopping(percent)
             } else {
                 TaskState::Running(percent)
             };
@@ -532,7 +538,10 @@ fn rows_key(model: &Model) -> u64 {
             .hash(&mut hasher);
     }
     simulation.execution.active_execution.hash(&mut hasher);
-    crate::simulation::status::simulation_progress_percent(simulation.execution.progress)
+    simulation
+        .execution
+        .reported_progress
+        .map(crate::simulation::status::simulation_progress_percent)
         .hash(&mut hasher);
     simulation
         .execution
@@ -776,6 +785,29 @@ const HEADS: [&str; 7] = [
     "Run", "Test", "Analysis", "Corner", "State", "Time", "Message",
 ];
 
+/// A running task's State: a bar as far across as the task has gone, the
+/// share beside it, or a sweep while the engine does not say; a task being
+/// stopped, the same bar dimmed beside "Stopping". Its words read out
+/// "Running, 4%".
+fn progress_cell(state: TaskState) -> Option<Cell> {
+    let (percent, stopping) = match state {
+        TaskState::Running(percent) => (percent, false),
+        TaskState::Stopping(percent) => (percent, true),
+        _ => return None,
+    };
+    let figures = match percent {
+        _ if stopping => vec![TextRun::Value("Stopping".to_owned())],
+        Some(percent) => vec![
+            TextRun::Value(percent.to_string()),
+            TextRun::Muted("%".to_owned()),
+        ],
+        None => Vec::new(),
+    };
+    let done = percent.map(|percent| f32::from(percent) / 100.0);
+    let cell = Cell::progress(state.words(), done, figures);
+    Some(if stopping { cell.dimmed() } else { cell })
+}
+
 /// One row's cells at `now`. What a task does not know yet, or has none
 /// of, is a faint dash; only a success's message is left blank.
 fn cells(row: &TaskRow, now: f64) -> Vec<Cell> {
@@ -786,9 +818,10 @@ fn cells(row: &TaskRow, now: f64) -> Vec<Cell> {
             Cell::text(text)
         }
     };
-    let state = match row.state.problem() {
-        Some(problem) => Cell::problem(row.state.words(), problem),
-        None => Cell::text(row.state.words()),
+    let state = match (progress_cell(row.state), row.state.problem()) {
+        (Some(bar), _) => bar,
+        (None, Some(problem)) => Cell::problem(row.state.words(), problem),
+        (None, None) => Cell::text(row.state.words()),
     }
     .sort_by(SortKey::Status(row.state.severity()));
     let time = row.seconds(now).map_or_else(
