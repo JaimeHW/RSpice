@@ -173,6 +173,20 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             ui.push_id(page.label(), |ui| page_runset::show(ui, cx));
             return;
         }
+        // The Options page is one form over two grids, flush to the surface's
+        // edges. Its height does not follow its width, so its own scroll
+        // keeps a bar's gutter only while the page is taller than the surface
+        // and the loop above cannot form.
+        if page == SimulationPage::Solver {
+            ScrollArea::vertical()
+                .id_salt("workbench.simulate.options")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    pages::show(ui, cx, page);
+                });
+            return;
+        }
         let output = ScrollArea::vertical()
             .id_salt("workbench.simulate.surface")
             .vertical_scroll_offset(cx.state.simulation_surface_scroll_y)
