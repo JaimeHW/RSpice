@@ -135,6 +135,7 @@ pub fn commit_open_drafts(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String
     super::page_variables::commit_open_cell(cx)?;
     super::page_outputs::commit_open_cell(cx)?;
     super::page_solver::commit_open_field(cx)?;
+    crate::workbench::docks::setup_panel::commit_open_cell(cx)?;
     let Some(open) = cx.state.open_draft.take() else {
         return Ok(());
     };

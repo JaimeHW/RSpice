@@ -109,7 +109,7 @@ fn paint_tone_mark(ui: &Ui, tone: Tone, left: f32, center_y: f32) -> f32 {
 ///
 /// Wrapped rather than elided: these are sentences, and half of one says less
 /// than none. A problem sets its mark on the first line, in front of the words.
-pub(super) fn note_line(ui: &mut Ui, text: &str, tone: Tone) -> egui::Response {
+pub(crate) fn note_line(ui: &mut Ui, text: &str, tone: Tone) -> egui::Response {
     note_line_sensing(ui, text, tone, None)
 }
 

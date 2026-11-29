@@ -269,6 +269,15 @@ pub enum Drawer {
     Workspaces,
 }
 
+/// The page Design's right dock shows: the selection's inspector, or the
+/// active test's setup beside the drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DesignDockPage {
+    #[default]
+    Inspector,
+    Setup,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ConsolePage {
     /// The retained result's plot, on the pages that author what a run
@@ -634,6 +643,9 @@ pub struct WorkbenchSession {
     /// The pick on the schematic a field asked for, and the names it gave
     /// that their fields have not taken yet. Runtime-only.
     pub schematic_pick: super::schematic_pick::SchematicPick,
+    /// The page Design's right dock shows. Runtime-only: every session opens
+    /// on the inspector.
+    pub design_dock_page: DesignDockPage,
 }
 
 pub const fn default_navigator_width() -> f32 {
@@ -712,6 +724,7 @@ impl Default for WorkbenchSession {
             pane_focus: Default::default(),
             outbox: Default::default(),
             schematic_pick: Default::default(),
+            design_dock_page: DesignDockPage::Inspector,
         }
     }
 }

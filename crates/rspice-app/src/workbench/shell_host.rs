@@ -60,6 +60,7 @@ use rspice_app_workbench::workbench::framework::host::{
 use rspice_app_workbench::workbench::framework::workbench_host::{ConsoleHost, WorkbenchHost};
 use rspice_app_workbench::workbench::layout::LayoutSpec;
 use rspice_app_workbench::workbench::localization::MessageId;
+use rspice_app_workbench::workbench::state::DesignDockPage;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocument;
 use rspice_app_workbench::workbench::state::workbench_session::{
     WorkbenchSession, WorkspaceDocumentId,
@@ -329,6 +330,19 @@ impl Host for RSpiceApp {
                 use rspice_app_design::workbench::design::inspector::stimulus;
 
                 match workspace {
+                    // Design's Setup page: the active test's analyses,
+                    // variables and outputs beside the drawing, drawn by the
+                    // simulate feature, whose pages edit the same test. What
+                    // it raised is answered once it has drawn.
+                    Workspace::Design
+                        if app.state.workbench.design_dock_page == DesignDockPage::Setup =>
+                    {
+                        rspice_app_simulate::workbench::docks::setup_panel::show(
+                            &mut features::cx::<SimulateFeature>(app),
+                            ui,
+                        );
+                        app.after_contribution();
+                    }
                     // What the reader asked of the project inspector is
                     // answered once it has drawn. Whatever raised a request
                     // for straight after its call had it answered as that
@@ -604,7 +618,11 @@ impl Host for RSpiceApp {
     }
 
     fn inspector_scope(&self, workspace: Workspace) -> InspectorScope<Workspace> {
-        if plotted_trace_is_inspected(self) {
+        // A trace inspected under the drawing takes the Inspector page, not
+        // the Setup page beside it.
+        let setup_page = workspace == Workspace::Design
+            && self.state.workbench.design_dock_page == DesignDockPage::Setup;
+        if plotted_trace_is_inspected(self) && !setup_page {
             InspectorScope::AnyWorkspace
         } else {
             InspectorScope::Workspace(workspace)

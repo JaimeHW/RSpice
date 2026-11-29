@@ -54,21 +54,21 @@ pub(super) struct RenameField {
 
 /// One row of the list.
 #[derive(Clone, Debug)]
-pub(super) struct ListRow {
-    pub(super) id: AnalysisInstanceId,
-    pub(super) kind: AnalysisKind,
-    pub(super) name: String,
-    pub(super) enabled: bool,
+pub(crate) struct ListRow {
+    pub(crate) id: AnalysisInstanceId,
+    pub(crate) kind: AnalysisKind,
+    pub(crate) name: String,
+    pub(crate) enabled: bool,
     /// How many levels it hangs under the analyses it uses, and whether the
     /// next row hangs from the same analysis; `None` for a row that uses none.
     pub(super) hang: Option<(u8, bool)>,
-    pub(super) settings: Vec<TextRun>,
+    pub(crate) settings: Vec<TextRun>,
     pub(super) runs_at: String,
     /// Why the points it runs at do not resolve against the run set.
     pub(super) runs_at_refusal: Option<String>,
     pub(super) last_run: LastRun,
     /// Why it cannot run, in a few plain words.
-    pub(super) problem: Option<String>,
+    pub(crate) problem: Option<String>,
 }
 
 /// How an analysis last ran: in the test's newest run.
@@ -446,6 +446,18 @@ fn kept_rows(
     model: &Model,
     participation: &participation::PlanParticipation,
 ) -> Result<Vec<ListRow>, String> {
+    let plan = model.sim_setup.stable_analysis_plan()?;
+    let rows = kept_plan_rows(ui, model)?;
+    Ok(with_runs(model, plan, participation, &rows))
+}
+
+/// The rows the plan alone decides, in the list's order, kept since the plan
+/// or the reference temperature last changed: what Design's Setup page lists
+/// as the Analyses page does.
+pub(crate) fn kept_plan_rows(
+    ui: &Ui,
+    model: &Model,
+) -> Result<std::sync::Arc<Vec<ListRow>>, String> {
     let setup = &model.sim_setup;
     let plan = setup.stable_analysis_plan()?;
     let reference = setup.reference_pvt.temperature_celsius;
@@ -471,7 +483,7 @@ fn kept_rows(
         ui.ctx().data_mut(|data| data.insert_temp(slot, kept));
         rows
     };
-    Ok(with_runs(model, plan, participation, &rows))
+    Ok(rows)
 }
 
 /// The cells of `row`; its name cell open for entry while `renaming`. The
@@ -909,7 +921,7 @@ pub fn commit_analysis_name(
 }
 
 /// Enable or disable each of `ids`, as one step of the setup's Undo.
-pub(super) fn set_analyses_enabled(
+pub(crate) fn set_analyses_enabled(
     cx: &mut Cx<'_, SimulateFeature>,
     ids: &[AnalysisInstanceId],
     enabled: bool,
@@ -953,7 +965,7 @@ pub(super) fn set_analyses_enabled(
 
 /// Duplicate each of `ids` beside itself, as one step of the setup's Undo;
 /// the editor opens on the last copy.
-pub(super) fn duplicate_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
+pub(crate) fn duplicate_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
     let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
     let mut copies = Vec::new();
     let mut failure = None;
@@ -987,7 +999,7 @@ pub(super) fn duplicate_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[Analys
 /// Delete each of `ids`, the last in the plan first, so an analysis goes
 /// after the ones that use it. One that has to be asked about first (its
 /// results are kept in earlier runs) stops there and asks.
-pub(super) fn delete_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
+pub(crate) fn delete_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
     let position = |cx: &Cx<'_, SimulateFeature>, id: AnalysisInstanceId| {
         cx.model
             .sim_setup

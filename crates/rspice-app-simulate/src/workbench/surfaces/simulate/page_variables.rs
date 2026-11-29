@@ -510,7 +510,7 @@ fn unresolved_text(why: &Unresolved, quantity: DesignVariableQuantity, digits: u
 
 /// A value as typed: a number as a bound is, its unit muted; an expression
 /// in mono, so its names and operators line up from row to row.
-fn value_cell(expression: &str, quantity: DesignVariableQuantity) -> Cell {
+pub(crate) fn value_cell(expression: &str, quantity: DesignVariableQuantity) -> Cell {
     if read_number(expression, quantity).is_ok() {
         bound_cell(expression, quantity)
     } else {
@@ -1505,6 +1505,25 @@ fn apply_cell(
             })
         }
         Col::Mark | Col::Resolved | Col::Uses | Col::Tunable => Ok(()),
+    }
+}
+
+/// Set variable `id`'s value to `text` as its typed Value cell does, from
+/// Design's Setup page: what the page takes it takes, and what it refuses
+/// it refuses with the page's reason. One step of Undo.
+pub(crate) fn set_value(
+    cx: &mut Cx<'_, SimulateFeature>,
+    id: DesignVariableId,
+    text: &str,
+) -> Result<(), String> {
+    let plan_id = plan_id(cx.model).ok_or_else(|| "The test has no setup.".to_owned())?;
+    apply_cell(cx, plan_id, id, Col::Value, text)
+}
+
+/// Delete the variables `ids`, as the page's Delete does: one step of Undo.
+pub(crate) fn delete_variables(cx: &mut Cx<'_, SimulateFeature>, ids: &[DesignVariableId]) {
+    if let Some(plan_id) = plan_id(cx.model) {
+        delete(cx, plan_id, ids);
     }
 }
 

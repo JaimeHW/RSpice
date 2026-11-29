@@ -573,6 +573,7 @@ impl<'a> WorkbenchWireRef<'a> {
             outbox: _,
             pane_focus: _,
             schematic_pick: _,
+            design_dock_page: _,
         } = workbench;
         Self {
             workspace,
@@ -801,6 +802,7 @@ impl WorkbenchWire {
             outbox: _,
             pane_focus: _,
             schematic_pick: _,
+            design_dock_page: _,
         } = &mut *state.workbench;
         *workspace = self.workspace;
         *window_session = self.window_session;

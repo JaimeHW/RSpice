@@ -41,7 +41,11 @@ use plan_issue_wording::*;
 use title_row::*;
 use workflows::*;
 
+pub(crate) use analysis_editor::inline_form;
 pub use analysis_list::{AnalysisListState, commit_analysis_name};
+pub(crate) use analysis_list::{
+    ListRow, delete_analyses, duplicate_analyses, kept_plan_rows, set_analyses_enabled,
+};
 pub use contract_card::{engineering_statement, plan_statement_for};
 pub use pages::reads_foreign_answers;
 

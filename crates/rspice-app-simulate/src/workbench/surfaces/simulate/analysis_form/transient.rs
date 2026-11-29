@@ -22,6 +22,42 @@ pub(super) fn fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
+    window_fields(ui, setup, policy, locale);
+    switch_row(ui, "Use initial conditions", &mut setup.uic);
+    let held = setup
+        .checkpoint
+        .as_ref()
+        .and_then(|draft| draft.interval.clone());
+    let mut every = held.clone().unwrap_or_default();
+    quantity_input_row(
+        ui,
+        "Save state every",
+        &mut every,
+        QuantityInputKind::Time,
+        policy,
+        locale,
+    )
+    .on_hover_text(
+        "How often the run saves the state a later run can continue from. Empty saves none.",
+    );
+    let every = (!every.trim().is_empty()).then_some(every);
+    if every != held {
+        let draft = setup.checkpoint.get_or_insert_with(Default::default);
+        draft.interval = every;
+        if draft.interval.is_none() && draft.resume.is_empty() {
+            setup.checkpoint = None;
+        }
+    }
+}
+
+/// The window the run walks: stop, step, start and the largest step, the
+/// rows Design's Setup tab opens a transient to.
+pub(in crate::workbench::surfaces::simulate) fn window_fields(
+    ui: &mut Ui,
+    setup: &mut TranSetup,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
     quantity_input_row(
         ui,
         "Stop time",
@@ -57,31 +93,6 @@ pub(super) fn fields(
         );
     } else {
         input_row(ui, "Max step", &mut setup.max_step);
-    }
-    switch_row(ui, "Use initial conditions", &mut setup.uic);
-    let held = setup
-        .checkpoint
-        .as_ref()
-        .and_then(|draft| draft.interval.clone());
-    let mut every = held.clone().unwrap_or_default();
-    quantity_input_row(
-        ui,
-        "Save state every",
-        &mut every,
-        QuantityInputKind::Time,
-        policy,
-        locale,
-    )
-    .on_hover_text(
-        "How often the run saves the state a later run can continue from. Empty saves none.",
-    );
-    let every = (!every.trim().is_empty()).then_some(every);
-    if every != held {
-        let draft = setup.checkpoint.get_or_insert_with(Default::default);
-        draft.interval = every;
-        if draft.interval.is_none() && draft.resume.is_empty() {
-            setup.checkpoint = None;
-        }
     }
 }
 

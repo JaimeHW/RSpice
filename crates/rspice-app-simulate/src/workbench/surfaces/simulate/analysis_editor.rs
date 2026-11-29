@@ -443,7 +443,15 @@ pub(super) fn analysis_editor(
     // a fragile action whitelist.
     cx.state.simulation_surface_editor_anchor_y = Some((selected.id, form_anchor_content_y));
 
-    if settle_fields(ui, cx, &selected, draft, open_field, option_fields.open) {
+    if settle_fields(
+        ui,
+        cx,
+        selected.id,
+        &selected.draft,
+        draft,
+        open_field,
+        option_fields.open,
+    ) {
         cx.state.form_committed = true;
         ui.ctx().request_repaint();
     }
@@ -477,13 +485,12 @@ pub(super) fn analysis_editor(
 fn settle_fields(
     ui: &Ui,
     cx: &mut Cx<'_, SimulateFeature>,
-    selected: &SelectedAnalysis,
+    instance: AnalysisInstanceId,
+    committed: &AnalysisDraft,
     working: AnalysisDraft,
     open_field: Option<OpenField>,
     open_option: Option<(NumericOverrideOption, String)>,
 ) -> bool {
-    let instance = selected.id;
-    let committed = &selected.draft;
     let held = if cx
         .state
         .open_draft
@@ -751,6 +758,128 @@ fn netlist_block(ui: &mut Ui, statement: &Result<String, String>) {
     }
 }
 
+/// What a kind's form reads beyond its own fields: what the design and the
+/// test offer its fields, gathered for the one form about to draw.
+struct FormContext {
+    op_context: analysis_form::OpContextAvailability,
+    design_names: std::sync::Arc<crate::workbench::app_state::design_names::DesignNames>,
+    design_variables: Vec<String>,
+    placed_rf_ports: Vec<crate::simulation::placed_sources::PlacedRfPort>,
+    tf_inference: Option<TfInferenceCatalog>,
+    study_bases: Vec<(AnalysisInstanceId, String)>,
+}
+
+impl FormContext {
+    fn of(ui: &Ui, model: &Model, draft: &AnalysisDraft) -> Self {
+        let project_revision = model.workspace.content.project.revision();
+        let previous_state = model
+            .simulation
+            .retained
+            .has_retained_op_state(project_revision, false);
+        let compatible_previous_state = model
+            .simulation
+            .retained
+            .has_retained_op_state(project_revision, true);
+        let soa_violations = model
+            .simulation
+            .active_soa_violation_context(project_revision)
+            .is_some();
+        let op_context = analysis_form::OpContextAvailability {
+            previous_state,
+            compatible_previous_state,
+            soa_violations,
+        };
+        // Every field that names a net, a part, a source or a loop probe offers
+        // the design's names of its kind and checks what it holds against them.
+        // They are listed once per design.
+        let design_names = model.design_names();
+        // A DC sweep also steps the test's design variables.
+        let design_variables = if matches!(draft, AnalysisDraft::DcSweep(_)) {
+            model
+                .sim_setup
+                .stable_analysis_plan()
+                .ok()
+                .and_then(|plan| model.workspace.content.plan_data(plan.id()))
+                .map(|payload| {
+                    payload
+                        .design_variables
+                        .iter()
+                        .map(|variable| variable.name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        // Only the S-parameter form reads the design's RF ports, and the
+        // derivation walks the design's nets. Every other analysis leaves it
+        // unmeasured.
+        let placed_rf_ports = matches!(draft, AnalysisDraft::SParameter(_))
+            .then(|| crate::simulation::placed_sources::placed_rf_ports(&model.schematic, None))
+            .unwrap_or_default();
+        // Only the transfer-function form offers to fill itself from the deck, and
+        // reading one costs a netlist build. Every other analysis leaves it
+        // unmeasured.
+        let tf_inference = matches!(draft, AnalysisDraft::TransferFunction(_))
+            .then(|| tf_inference_catalog(ui, model));
+        let study_bases = if matches!(
+            draft,
+            AnalysisDraft::MonteCarlo(_) | AnalysisDraft::Optimization(_)
+        ) {
+            model
+                .sim_setup
+                .analysis_plan
+                .as_ref()
+                .map(|plan| {
+                    plan.instances()
+                        .iter()
+                        .filter(|instance| {
+                            instance.enabled() && instance.kind().supports_study_base()
+                        })
+                        .map(|instance| (instance.id(), instance.display_name().to_owned()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Self {
+            op_context,
+            design_names,
+            design_variables,
+            placed_rf_ports,
+            tf_inference,
+            study_bases,
+        }
+    }
+
+    /// Draw the kind's form for `draft` in `ui`.
+    fn form(
+        &self,
+        ui: &mut Ui,
+        model: &Model,
+        wb: &WorkbenchSession,
+        draft: &mut AnalysisDraft,
+        envelope_sources: Option<&EnvelopeSourceCatalog>,
+    ) {
+        analysis_form::form(
+            ui,
+            draft,
+            model.preferences.quantity_presentation_policy(),
+            wb.number_locale,
+            envelope_sources.map_or(&[], |catalog| catalog.names.as_slice()),
+            &self.placed_rf_ports,
+            analysis_form::FormNames {
+                names: &self.design_names,
+                variables: &self.design_variables,
+            },
+            self.tf_inference.as_ref().map(|catalog| &catalog.inference),
+            self.op_context,
+            &self.study_bases,
+        );
+    }
+}
+
 fn analysis_form_body(
     ui: &mut Ui,
     model: &Model,
@@ -766,76 +895,7 @@ fn analysis_form_body(
     open_option_sections: &mut std::collections::BTreeSet<&'static str>,
     checkpoint_action: &mut Option<checkpoint_exchange::Action>,
 ) -> f32 {
-    let project_revision = model.workspace.content.project.revision();
-    let previous_state = model
-        .simulation
-        .retained
-        .has_retained_op_state(project_revision, false);
-    let compatible_previous_state = model
-        .simulation
-        .retained
-        .has_retained_op_state(project_revision, true);
-    let soa_violations = model
-        .simulation
-        .active_soa_violation_context(project_revision)
-        .is_some();
-    let op_context = analysis_form::OpContextAvailability {
-        previous_state,
-        compatible_previous_state,
-        soa_violations,
-    };
-    // Every field that names a net, a part, a source or a loop probe offers
-    // the design's names of its kind and checks what it holds against them.
-    // They are listed once per design.
-    let design_names = model.design_names();
-    // A DC sweep also steps the test's design variables.
-    let design_variables = if matches!(draft, AnalysisDraft::DcSweep(_)) {
-        model
-            .sim_setup
-            .stable_analysis_plan()
-            .ok()
-            .and_then(|plan| model.workspace.content.plan_data(plan.id()))
-            .map(|payload| {
-                payload
-                    .design_variables
-                    .iter()
-                    .map(|variable| variable.name.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    // Only the S-parameter form reads the design's RF ports, and the
-    // derivation walks the design's nets. Every other analysis leaves it
-    // unmeasured.
-    let placed_rf_ports = matches!(draft, AnalysisDraft::SParameter(_))
-        .then(|| crate::simulation::placed_sources::placed_rf_ports(&model.schematic, None))
-        .unwrap_or_default();
-    // Only the transfer-function form offers to fill itself from the deck, and
-    // reading one costs a netlist build. Every other analysis leaves it
-    // unmeasured.
-    let tf_inference = matches!(draft, AnalysisDraft::TransferFunction(_))
-        .then(|| tf_inference_catalog(ui, model));
-    let study_bases = if matches!(
-        draft,
-        AnalysisDraft::MonteCarlo(_) | AnalysisDraft::Optimization(_)
-    ) {
-        model
-            .sim_setup
-            .analysis_plan
-            .as_ref()
-            .map(|plan| {
-                plan.instances()
-                    .iter()
-                    .filter(|instance| instance.enabled() && instance.kind().supports_study_base())
-                    .map(|instance| (instance.id(), instance.display_name().to_owned()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let context = FormContext::of(ui, model, draft);
     let top = ui.cursor().top();
     // Each kind's form gets its own widget identities. A field's identity is
     // otherwise where it sits in the form, so the Nth control of one kind's
@@ -848,21 +908,7 @@ fn analysis_form_body(
     ui.scope_builder(
         egui::UiBuilder::new().id(egui::Id::new(("analysis-form", draft.kind()))),
         |ui| {
-            analysis_form::form(
-                ui,
-                draft,
-                model.preferences.quantity_presentation_policy(),
-                wb.number_locale,
-                envelope_sources.map_or(&[], |catalog| catalog.names.as_slice()),
-                &placed_rf_ports,
-                analysis_form::FormNames {
-                    names: &design_names,
-                    variables: &design_variables,
-                },
-                tf_inference.as_ref().map(|catalog| &catalog.inference),
-                op_context,
-                &study_bases,
-            );
+            context.form(ui, model, wb, draft, envelope_sources);
             // Under the analysis's own parameters, because that is what
             // they are: a bound this analysis states, in the same grid and
             // with the same label over the same well.
@@ -896,6 +942,129 @@ fn analysis_form_body(
         },
     );
     top
+}
+
+/// The analysis `id`'s own fields, opened in place under its row on Design's
+/// Setup page: the rows its page form draws (a transient's window only),
+/// under the page's commit rule, so a field commits on Enter or when the
+/// keyboard leaves it, one step of Undo, and Run first commits it. Escape
+/// puts the open field back as the test holds it. Then the button to the
+/// rest of its fields on the Analyses page.
+pub(crate) fn inline_form(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanceId) {
+    cx.state.form_committed = false;
+    // A field left open on another analysis lets go before this one draws;
+    // text there that does not read opens its analysis again.
+    if let Some(held) = cx
+        .state
+        .open_draft
+        .as_ref()
+        .map(|open| open.edit.instance())
+        && held != id
+    {
+        match drafts::commit_open_drafts(cx) {
+            Ok(()) => cx.state.form_committed = true,
+            Err(_) => {
+                cx.state.setup_panel.open_analysis = Some(held);
+                return;
+            }
+        }
+    }
+    let Some(committed) = drafts::committed_draft(cx.model, id) else {
+        return;
+    };
+    let kind = committed.kind();
+    if ui.input(|input| input.key_pressed(egui::Key::Escape))
+        && cx
+            .state
+            .open_draft
+            .as_ref()
+            .is_some_and(|open| open.edit.instance() == id)
+    {
+        // egui lets the field go on Escape: what it held is dropped, not
+        // committed, and the field shows the test's value again.
+        cx.state.open_draft = None;
+    }
+    let held = cx
+        .state
+        .open_draft
+        .as_mut()
+        .filter(|open| open.edit.instance() == id);
+    let mut draft = match held.as_deref().map(|open| &open.edit) {
+        Some(DraftEdit::Analysis { draft, .. }) => (**draft).clone(),
+        _ => committed.clone(),
+    };
+    drafts::begin_form(ui, held);
+    let pick_owner = pick_owner(id);
+    let picked = name_field::take_picked_names(cx.wb, &pick_owner)
+        .into_iter()
+        .map(|answer| (answer.field, answer.name))
+        .collect();
+    name_field::begin_form(ui, None, picked);
+    let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
+        .then(|| envelope_source_catalog(ui, cx.model));
+    let context = FormContext::of(ui, cx.model, &draft);
+    let mut all_options = false;
+    ui.scope_builder(
+        egui::UiBuilder::new().id(egui::Id::new(("setup-analysis-form", kind))),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            match &mut draft {
+                AnalysisDraft::Transient(setup) => analysis_form::transient_window(
+                    ui,
+                    setup,
+                    cx.model.preferences.quantity_presentation_policy(),
+                    cx.wb.number_locale,
+                ),
+                draft => context.form(ui, cx.model, cx.wb, draft, envelope_sources.as_deref()),
+            }
+            ui.add_space(tokens::FORM_ROW_GAP);
+            all_options = Button::new(&all_options_label(kind))
+                .compact()
+                .show(ui)
+                .clicked();
+            ui.add_space(tokens::FORM_ROW_GAP);
+        },
+    );
+    let open_field = drafts::end_form(ui);
+    if let Some(ask) = name_field::end_form(ui) {
+        name_field::pick_on_schematic(
+            cx.wb,
+            PickRequest {
+                kind: ask.kind,
+                owner: pick_owner,
+                field: ask.field,
+                label: ask.label,
+                repeat: ask.repeat,
+                return_to: Workspace::Design,
+            },
+        );
+    }
+    if settle_fields(ui, cx, id, &committed, draft, open_field, None) {
+        cx.state.form_committed = true;
+        ui.ctx().request_repaint();
+    }
+    if all_options && drafts::commit_open_drafts(cx).is_ok() {
+        crate::workbench::simulate::SimulateFeature::select_analysis_instance(cx, Some(id));
+        cx.execute(ids::SIMULATION_ANALYSES);
+    }
+}
+
+/// "All transient options…": the button from an analysis's fields in place
+/// to the rest of them on the Analyses page, its kind in the sentence's case.
+fn all_options_label(kind: AnalysisKind) -> String {
+    let label = kind.label();
+    let (first, rest) = label.split_once(' ').unwrap_or((label, ""));
+    let first = if first.chars().skip(1).any(char::is_uppercase) {
+        first.to_owned()
+    } else {
+        first.to_lowercase()
+    };
+    let words = if rest.is_empty() {
+        first
+    } else {
+        format!("{first} {rest}")
+    };
+    format!("All {words} options\u{2026}")
 }
 
 /// Who a pick on the schematic for one of `analysis`'s fields answers.

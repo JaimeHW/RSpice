@@ -83,6 +83,9 @@ pub struct SimulateState {
     pub outputs: crate::workbench::surfaces::simulate::page_outputs::OutputsPage,
     /// The Models page: its table and the menu up on it. Runtime-only.
     pub models: crate::workbench::surfaces::simulate::page_models::ModelsPage,
+    /// Design's Setup page: the analysis open in place, the selected row and
+    /// the value being typed. Runtime-only, like the pages it stands for.
+    pub setup_panel: crate::workbench::docks::setup_panel::SetupPanelState,
 }
 
 /// Written out because the plan opens on the transient analysis, not on the
@@ -113,6 +116,7 @@ impl Default for SimulateState {
             options: Default::default(),
             outputs: Default::default(),
             models: Default::default(),
+            setup_panel: Default::default(),
         }
     }
 }
