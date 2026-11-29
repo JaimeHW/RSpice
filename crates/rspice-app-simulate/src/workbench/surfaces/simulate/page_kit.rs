@@ -675,7 +675,8 @@ pub(super) fn paint_text(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, co
 /// silently shortens teaches nothing.
 pub(super) struct PopupChoice {
     pub(super) label: String,
-    /// Muted words after the name, such as where a library came from.
+    /// Muted words after the name and a middle dot, such as where a library
+    /// came from.
     pub(super) detail: Option<&'static str>,
     pub(super) unavailable: Option<&'static str>,
 }
@@ -717,12 +718,13 @@ pub(super) fn command_popup(
             .size()
             .x
     };
-    // A detail sits one word space after its name.
-    let gap = measure(" ");
+    // A detail follows its name after a middle dot, as a table cell's suffix
+    // does, so a list and the rows it adds read the same.
+    let after = |detail: &str| format!(" \u{b7} {detail}");
     let widest = choices
         .iter()
         .map(|choice| {
-            measure(&choice.label) + choice.detail.map_or(0.0, |detail| gap + measure(detail))
+            measure(&choice.label) + choice.detail.map_or(0.0, |detail| measure(&after(detail)))
         })
         .fold(response.rect.width(), f32::max)
         + 24.0;
@@ -783,9 +785,9 @@ pub(super) fn command_popup(
                         );
                         if let Some(detail) = choice.detail {
                             ui.painter().text(
-                                egui::pos2(named.right() + gap, row.center().y),
+                                egui::pos2(named.right(), row.center().y),
                                 egui::Align2::LEFT_CENTER,
-                                detail,
+                                after(detail),
                                 font.clone(),
                                 c.text_faint,
                             );
