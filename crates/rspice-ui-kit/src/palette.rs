@@ -369,7 +369,7 @@ pub const INSTRUMENT_DARK: Palette = Palette {
     err: Color32::from_rgb(0xef, 0x80, 0x6f),
     info: Color32::from_rgb(0x7c, 0xb8, 0xe8),
     canvas_bg: Color32::from_rgb(7, 12, 16),
-    canvas_grid: Color32::from_rgb(28, 35, 39),
+    canvas_grid: Color32::from_rgb(44, 52, 57),
     canvas_frame: Color32::from_rgb(68, 76, 80),
     // A muted grey-teal: no trace hue sits near it, so a plotted net in its
     // trace colour stands apart, and the yellow selection stands 3:1 above it.
