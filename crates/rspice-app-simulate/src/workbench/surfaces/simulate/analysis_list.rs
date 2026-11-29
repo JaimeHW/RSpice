@@ -6,7 +6,7 @@
 use super::*;
 use crate::ui::widgets::Outcome;
 use crate::ui::widgets::table::{
-    Align as ColumnAlign, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey,
+    Align as ColumnAlign, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey,
     TABLE_EDGE_INSET, TableState, TextRun, fitted_standard_width,
 };
 use crate::workbench::app_state::design_history::SetupParts;
@@ -513,14 +513,17 @@ fn list_columns(ui: &Ui, rows: &[ListRow]) -> Vec<Column> {
     let fitted = |head: &str, column: usize| {
         fitted_standard_width(ui, head, cells.iter().map(|row| &row[column]))
     };
+    // The outer columns' words keep the table's edge inset from its sides,
+    // which is wider than the cell padding a fitted width allows for.
+    let edge = TABLE_EDGE_INSET - CELL_PAD;
     vec![
-        Column::words("Analysis", fitted("Analysis", 0)).unsortable(),
+        Column::words("Analysis", fitted("Analysis", 0) + edge).unsortable(),
         Column::words("Kind", fitted("Kind", 1)).unsortable(),
         Column::name("Settings", SETTINGS_MIN_WIDTH).unsortable(),
         Column::words("Runs at", fitted("Runs at", 3))
             .align(ColumnAlign::Right)
             .unsortable(),
-        Column::words("Last run", fitted("Last run", 4)).unsortable(),
+        Column::words("Last run", fitted("Last run", 4) + edge).unsortable(),
     ]
 }
 
