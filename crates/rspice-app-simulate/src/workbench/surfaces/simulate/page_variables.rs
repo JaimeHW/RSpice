@@ -4,7 +4,9 @@
 //! leading cross on each that does not resolve and a meter under a bounded
 //! reading saying where it sits between its bounds. Every edit is one step of Undo.
 //! A cell the plan refuses keeps what was typed behind the failure mark,
-//! with the reason, until it is corrected or let go.
+//! with the reason, until it is corrected or let go. Several rows may be
+//! selected: Space, a box's click, the row menu's Tunable and Delete act on
+//! every selected row as one step.
 //! Add variable appends a row with its name open; the row is a variable once
 //! its value is typed. Sweep puts a variable on an axis of Corners & sweeps.
 //! Import… adds the variables a CSV sheet lists; Export… writes every variable
@@ -28,10 +30,10 @@ use crate::state::{
     DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
 };
 use crate::ui::widgets::table::{
-    CHECK_HEAD_ROOM, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
-    TextRun, Tone, fitted_standard_width,
+    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun, Tone,
+    fitted_standard_width,
 };
-use crate::ui::widgets::{Button, CheckState, Problem};
+use crate::ui::widgets::{Button, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -731,9 +733,8 @@ enum Act {
     Commit(OpenCell),
     Cancel(OpenCell),
     Open(Row, Col),
-    Tunable(DesignVariableId, bool),
-    EveryTunable(bool),
-    Delete(Row),
+    Tunable(Vec<DesignVariableId>, bool),
+    Delete(Vec<Row>),
     Menu(DesignVariableId, egui::Pos2),
 }
 
@@ -779,10 +780,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     .map(|index| shown_cells(view, index, new_row, held))
     .collect::<Vec<_>>();
     let widths = widened(ui, measured, &held_rows, open.as_ref());
-    let tunable = view.variables().iter().filter(|variable| variable.tunable);
-    let tunable = (!view.variables().is_empty())
-        .then(|| CheckState::of(tunable.count(), view.variables().len()));
-    let columns = columns(&widths, tunable);
+    let columns = columns(&widths);
     let open_at = open
         .as_ref()
         .and_then(|cell| Some((view.index(cell.row, adding.is_some())?, cell.col)));
@@ -800,6 +798,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         .keys(&view.keys[..count])
         .standard_rows()
         .cell_selection()
+        .multi_select()
         .max_height(ui.available_height())
         .revision(view.revision)
         .reveal_selection(std::mem::take(reveal))
@@ -830,19 +829,16 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     {
         acts.push(Act::Open(row, col));
     }
-    if let Some((row, on)) = response.checked
-        && let Some(id) = ids(row)
-    {
-        acts.push(Act::Tunable(id, on));
+    if let Some((row, on)) = response.checked {
+        acts.push(Act::Tunable(together(table, view, row), on));
     }
-    if let Some((_, on)) = response.checked_all {
-        acts.push(Act::EveryTunable(on));
-    }
-    if response.delete
-        && open.is_none()
-        && let Some(row) = table.selected_row().and_then(rows)
-    {
-        acts.push(Act::Delete(row));
+    let selected = table
+        .selected_rows()
+        .into_iter()
+        .filter_map(rows)
+        .collect::<Vec<_>>();
+    if response.delete && open.is_none() && !selected.is_empty() {
+        acts.push(Act::Delete(selected));
     }
     if let Some(request) = response.context_menu
         && let Some(id) = ids(request.cell.row)
@@ -864,17 +860,20 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
             // A cell the commit opened, the other end of a range, comes first.
             Act::Open(row, col) if cx.state.variables.open.is_none() => open_cell(cx, row, col),
             Act::Open(..) => {}
-            Act::Tunable(id, on) => {
-                let detail = format!("Set the tunable mark of {}.", name_of(cx.model, id));
-                if let Err(reason) = replace(cx, plan_id, id, &detail, |variable| {
-                    variable.tunable = on;
-                }) {
-                    record_plan_refusal(cx, reason);
+            Act::Tunable(ids, on) => set_tunable(cx, plan_id, &ids, on),
+            Act::Delete(rows) => {
+                if rows.contains(&Row::New) {
+                    let_new_row_go(cx);
                 }
+                let ids = rows
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        Row::Stored(id) => Some(id),
+                        Row::New => None,
+                    })
+                    .collect::<Vec<_>>();
+                delete(cx, plan_id, &ids);
             }
-            Act::EveryTunable(on) => set_every_tunable(cx, plan_id, on),
-            Act::Delete(Row::Stored(id)) => delete(cx, plan_id, id),
-            Act::Delete(Row::New) => let_new_row_go(cx),
             Act::Menu(id, position) => {
                 cx.state.variables.menu = Some((id, position));
                 ui.ctx().request_repaint();
@@ -884,36 +883,48 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
 }
 
 /// The table's columns at `widths`: each as wide as its widest words but the
-/// description, which takes what they leave. Tunable's head box shows
-/// `tunable`, what the rows' marks hold between them; with no variable there
-/// is no box, since it would stand for nothing.
-fn columns(widths: &[f32; 8], tunable: Option<CheckState>) -> Vec<Column> {
+/// description, which takes what they leave. No head holds a box: the
+/// selected rows' marks change together, by Space or the row menu.
+fn columns(widths: &[f32; 8]) -> Vec<Column> {
     Col::ALL
         .into_iter()
         .map(|col| {
             let width = widths[col.index()];
-            match (col, tunable) {
-                (Col::Description, _) => Column::name(col.head(), width),
-                (Col::Mark | Col::Name | Col::Value, _) | (Col::Tunable, None) => {
+            match col {
+                Col::Description => Column::name(col.head(), width),
+                Col::Mark | Col::Name | Col::Value | Col::Tunable => {
                     Column::words(col.head(), width)
                 }
-                (Col::Tunable, Some(state)) => Column::words(col.head(), width).checks(state),
-                (Col::Resolved | Col::Min | Col::Max, _) => Column::number(col.head(), width),
+                Col::Resolved | Col::Min | Col::Max => Column::number(col.head(), width),
             }
         })
         .collect()
 }
 
+/// The variables an act on row `row` reaches: every selected row's when
+/// `row` is one of them, else that row's alone.
+fn together(table: &TableState, view: &View, row: usize) -> Vec<DesignVariableId> {
+    let rows = if table.is_selected(row) {
+        table.selected_rows()
+    } else {
+        vec![row]
+    };
+    rows.into_iter()
+        .filter_map(|row| match view.row_at(row) {
+            Row::Stored(id) => Some(id),
+            Row::New => None,
+        })
+        .collect()
+}
+
 /// Each column's least width: what shows every row's words whole, the reason
-/// a row does not resolve included, Tunable's head beside its box, and the
-/// description its head.
+/// a row does not resolve included, and the description its head.
 fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 8] {
     let mut widths = [0.0; 8];
     for col in Col::ALL {
         let cells = rows.iter().filter_map(|cells| cells.get(col.index()));
         widths[col.index()] = match col {
             Col::Mark => MARK_COLUMN_W,
-            Col::Tunable => fitted_standard_width(ui, col.head(), cells) + CHECK_HEAD_ROOM,
             Col::Description => fitted_standard_width(ui, col.head(), std::iter::empty()),
             _ => fitted_standard_width(ui, col.head(), cells),
         };
@@ -1382,27 +1393,32 @@ fn commit(
     }
 }
 
-/// Set the tunable mark of every variable to `on`, as one step of Undo, as
-/// the box over Tunable asks.
-fn set_every_tunable(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, on: bool) {
+/// Set the tunable mark of the variables `ids` to `on`, as one step of Undo:
+/// a box's click or Space, on one row or on every selected row, or the row
+/// menu's Tunable.
+fn set_tunable(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    ids: &[DesignVariableId],
+    on: bool,
+) {
     let changed = variables(cx.model, plan_id)
         .iter()
-        .filter(|variable| variable.tunable != on)
+        .filter(|variable| ids.contains(&variable.id) && variable.tunable != on)
         .map(|variable| {
             let mut variable = variable.clone();
             variable.tunable = on;
             variable
         })
         .collect::<Vec<_>>();
-    if changed.is_empty() {
-        return;
-    }
-    let detail = if on {
-        "Marked every variable tunable."
-    } else {
-        "Cleared the tunable mark of every variable."
+    let detail = match (changed.as_slice(), on) {
+        ([], _) => return,
+        ([one], true) => format!("Marked {} tunable.", one.name),
+        ([one], false) => format!("Cleared the tunable mark of {}.", one.name),
+        (several, true) => format!("Marked {} variables tunable.", several.len()),
+        (several, false) => format!("Cleared the tunable mark of {} variables.", several.len()),
     };
-    if let Err(reason) = commit(cx, plan_id, detail, move |workspace, plan_id| {
+    if let Err(reason) = commit(cx, plan_id, &detail, move |workspace, plan_id| {
         changed.into_iter().try_for_each(|variable| {
             workspace
                 .content
@@ -1414,31 +1430,55 @@ fn set_every_tunable(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     }
 }
 
-/// Delete the variable `id`, as one step of Undo; the row after it, or
-/// before it at the end, takes the selection.
-fn delete(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, id: DesignVariableId) {
+/// Delete the variables `ids`, as one step of Undo; the row after the last
+/// of them, or before the first at the end, takes the selection.
+fn delete(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, ids: &[DesignVariableId]) {
     let list = variables(cx.model, plan_id);
-    let Some(index) = list.iter().position(|variable| variable.id == id) else {
+    let gone = |variable: &&DesignVariable| ids.contains(&variable.id);
+    let names = list
+        .iter()
+        .filter(gone)
+        .map(|variable| variable.name.clone())
+        .collect::<Vec<_>>();
+    let (Some(first), Some(last)) = (
+        list.iter().position(|variable| gone(&variable)),
+        list.iter().rposition(|variable| gone(&variable)),
+    ) else {
         return;
     };
-    let name = list[index].name.clone();
-    let next = list
-        .get(index + 1)
-        .or_else(|| index.checked_sub(1).and_then(|before| list.get(before)))
+    let next = list[last + 1..]
+        .iter()
+        .find(|variable| !gone(variable))
+        .or_else(|| list[..first].iter().rev().find(|variable| !gone(variable)))
         .map(|variable| variable.name.clone());
-    let detail = format!("Removed design variable {name}.");
+    let listed = names.join(", ");
+    let detail = match names.len() {
+        1 => format!("Removed design variable {listed}."),
+        _ => format!("Removed design variables {listed}."),
+    };
+    let ids = ids.to_vec();
     match commit(cx, plan_id, &detail, move |workspace, plan_id| {
-        workspace
-            .content
-            .remove_design_variable(plan_id, id)
-            .map(|_| ())
+        ids.iter().try_for_each(|id| {
+            workspace
+                .content
+                .remove_design_variable(plan_id, *id)
+                .map(|_| ())
+        })
     }) {
         Ok(()) => {
-            if cx.state.selected_design_variable.as_deref() == Some(name.as_str()) {
+            if cx
+                .state
+                .selected_design_variable
+                .as_ref()
+                .is_some_and(|selected| names.contains(selected))
+            {
                 cx.state.selected_design_variable = next;
             }
         }
-        Err(reason) => record_plan_refusal(cx, format!("{name} was not deleted: {reason}")),
+        Err(reason) => {
+            let verb = if names.len() == 1 { "was" } else { "were" };
+            record_plan_refusal(cx, format!("{listed} {verb} not deleted: {reason}"));
+        }
     }
 }
 
@@ -1615,10 +1655,20 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     #[derive(Clone, Copy)]
     enum Choice {
         Sweep,
+        Tunable(bool),
         Duplicate,
         Delete,
     }
     let name = name_of(cx.model, id);
+    let page = &cx.state.variables;
+    let reached = page
+        .view
+        .row_of(id)
+        .map_or_else(|| vec![id], |row| together(&page.table, &page.view, row));
+    let tunable = reached
+        .iter()
+        .filter(|id| variable(cx.model, **id).is_some_and(|variable| variable.tunable))
+        .count();
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let mut open = true;
     let mut chosen = None;
@@ -1634,6 +1684,15 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     .show(|ui| {
         if ui.button(format!("Sweep {name}\u{2026}")).clicked() {
             chosen = Some(Choice::Sweep);
+        }
+        ui.separator();
+        let mut on = tunable == reached.len();
+        let mixed = tunable > 0 && !on;
+        if ui
+            .add(egui::Checkbox::new(&mut on, "Tunable").indeterminate(mixed))
+            .clicked()
+        {
+            chosen = Some(Choice::Tunable(on));
         }
         ui.separator();
         if ui.button("Duplicate").clicked() {
@@ -1652,8 +1711,9 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     }
     match chosen {
         Some(Choice::Sweep) => sweep_variable(cx, plan_id, id),
+        Some(Choice::Tunable(on)) => set_tunable(cx, plan_id, &reached, on),
         Some(Choice::Duplicate) => duplicate(cx, plan_id, id),
-        Some(Choice::Delete) => delete(cx, plan_id, id),
+        Some(Choice::Delete) => delete(cx, plan_id, &reached),
         None => {}
     }
 }

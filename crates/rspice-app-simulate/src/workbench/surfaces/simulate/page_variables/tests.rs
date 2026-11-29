@@ -2,6 +2,7 @@
 //! row, Resolved, Sweep, and each edit as one step of Undo.
 
 use super::*;
+use crate::ui::widgets::table::Selection;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
@@ -223,7 +224,7 @@ fn deleting_a_row_selects_the_next_and_undo_brings_it_back() {
     harness.state.selected_design_variable = Some("W1".to_owned());
     let id = stored(&harness, "W1").id;
 
-    delete(&mut harness.cx(), plan_id, id);
+    delete(&mut harness.cx(), plan_id, &[id]);
     assert_eq!(names(&harness, plan_id), ["W2"]);
     assert_eq!(
         harness.state.selected_design_variable.as_deref(),
@@ -235,13 +236,20 @@ fn deleting_a_row_selects_the_next_and_undo_brings_it_back() {
 }
 
 #[test]
-fn the_box_over_tunable_sets_every_variable_as_one_step_of_undo() {
-    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u")]);
-    let id = stored(&harness, "W1").id;
-    replace(&mut harness.cx(), plan_id, id, "W1 tunable.", |variable| {
-        variable.tunable = true;
-    })
-    .expect("the plan takes the mark");
+fn space_on_a_selected_row_marks_every_selected_row_tunable_as_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u"), ("W3", "1u")]);
+    let page = &mut harness.state.variables;
+    assert!(
+        page.view
+            .refresh(plan_id, variables(&harness.model, plan_id), 4)
+    );
+    // W1 and W3 selected, W1 the lead, as a click then Ctrl+click leave them.
+    page.table.select(0, None);
+    page.table.others.push(Selection {
+        row: 2,
+        key: None,
+        column: None,
+    });
     let marks = |harness: &FeatureHarness<SimulateFeature>| {
         variables(&harness.model, plan_id)
             .iter()
@@ -249,13 +257,44 @@ fn the_box_over_tunable_sets_every_variable_as_one_step_of_undo() {
             .collect::<Vec<_>>()
     };
 
-    set_every_tunable(&mut harness.cx(), plan_id, true);
-    assert_eq!(marks(&harness), [true, true]);
-    set_every_tunable(&mut harness.cx(), plan_id, false);
-    assert_eq!(marks(&harness), [false, false]);
+    // Space on the lead, or a press on a selected row's box, or the row
+    // menu's Tunable there, reaches every selected row.
+    let reached = together(&page.table, &page.view, 0);
+    assert_eq!(reached.len(), 2);
+    set_tunable(&mut harness.cx(), plan_id, &reached, true);
+    assert_eq!(marks(&harness), [true, false, true]);
+
+    // A box on a row outside the selection flips that row alone.
+    let page = &harness.state.variables;
+    let reached = together(&page.table, &page.view, 1);
+    set_tunable(&mut harness.cx(), plan_id, &reached, true);
+    assert_eq!(marks(&harness), [true, true, true]);
 
     harness.model.undo_simulation_setup();
-    assert_eq!(marks(&harness), [true, true], "one press is one step back");
+    assert_eq!(marks(&harness), [true, false, true]);
+    harness.model.undo_simulation_setup();
+    assert_eq!(
+        marks(&harness),
+        [false, false, false],
+        "the selection's change is one step back"
+    );
+}
+
+#[test]
+fn delete_removes_every_selected_row_as_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u"), ("W3", "1u")]);
+    harness.state.selected_design_variable = Some("W1".to_owned());
+    let ids = [stored(&harness, "W1").id, stored(&harness, "W2").id];
+
+    delete(&mut harness.cx(), plan_id, &ids);
+    assert_eq!(names(&harness, plan_id), ["W3"]);
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("W3")
+    );
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1", "W2", "W3"]);
 }
 
 #[test]
