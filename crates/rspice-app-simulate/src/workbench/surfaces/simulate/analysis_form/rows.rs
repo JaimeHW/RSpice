@@ -688,5 +688,5 @@ pub(super) fn frequency_sweep_fields(
         locale,
     );
     input_row(ui, sweep_point_field_label(sweep.sweep), &mut sweep.points);
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut sweep.sweep);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut sweep.sweep);
 }

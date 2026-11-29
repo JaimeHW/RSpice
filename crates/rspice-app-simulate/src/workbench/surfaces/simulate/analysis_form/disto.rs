@@ -43,7 +43,7 @@ pub(super) fn fields(
         sweep_point_field_label(setup.sweep.sweep),
         &mut setup.sweep.points,
     );
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep.sweep);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep.sweep);
     // The one bound the Volterra run refuses on: the ratio has no meaning
     // at or above the first tone, and an empty field is the single-tone run
     // rather than a mistake.

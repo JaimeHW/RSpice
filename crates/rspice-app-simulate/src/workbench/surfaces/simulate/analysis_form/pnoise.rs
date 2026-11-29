@@ -39,7 +39,7 @@ pub(super) fn fields(
         sweep_point_field_label(setup.sweep_type_idx),
         &mut setup.num_points,
     );
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep_type_idx);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
     input_row(ui, "Output", &mut setup.output_node);
     input_row(ui, "Output ref", &mut setup.output_ref);
     ui.add_enabled_ui(setup.noise_ref_idx == 1, |ui| {

@@ -15,27 +15,31 @@ use crate::simulation::plan::NoiseDraft;
 
 use super::{
     ENVELOPE_INLINE_CONTROL_GAP, NOISE_DOMAIN_PRESET_LIMIT, NOISE_INPUT_CUSTOM_CHOICE,
-    NOISE_OUTPUT_CUSTOM_CHOICE, NoiseDomain, QuantityPresentationPolicy, SWEEP_POINT_NEUTRAL_LABEL,
-    UiNumberLocale, choice_row, field_cell, input_row_enabled, mono_input, noise_domain_advisory,
-    noise_domain_hint, noise_domain_row, noise_point_field_label, noise_sweep_control_widths,
-    quantity_input_row_enabled, select_mono_with_response,
+    NOISE_OUTPUT_CUSTOM_CHOICE, NoiseDomain, QuantityPresentationPolicy, SWEEP_KINDS,
+    SWEEP_POINT_NEUTRAL_LABEL, UiNumberLocale, choice_row, field_cell, input_row_enabled,
+    mono_input, noise_domain_advisory, noise_domain_hint, noise_domain_row,
+    noise_point_field_label, noise_sweep_control_widths, quantity_input_row_enabled,
+    select_mono_with_response,
 };
 
 pub(super) const NOISE_FIELD_LABELS: [&str; 8] = [
-    "Sweep",
+    "Spacing",
     // The point field names its own units, so the frozen entry is the ungraded
     // spelling and the rendered one re-resolves. See
     // `the_sweep_point_label_names_what_a_point_is_in_each_mode`.
     SWEEP_POINT_NEUTRAL_LABEL,
-    "Start frequency",
-    "Stop frequency",
+    "Start",
+    "Stop",
     "Output",
     "Input source",
     "Contribution detail",
     "Integrated noise",
 ];
 
-pub(super) const NOISE_SWEEP_CHOICES: [&str; 4] = NoiseSweepType::OPTIONS;
+/// The noise form's spacings, in `NoiseSweepType`'s order: the graded ones
+/// in the words every frequency sweep uses, then the explicit list.
+pub(super) const NOISE_SWEEP_CHOICES: [&str; 4] =
+    [SWEEP_KINDS[0], SWEEP_KINDS[1], SWEEP_KINDS[2], "List"];
 
 pub(super) const NOISE_CONTRIBUTION_CHOICES: [&str; 4] = NoiseContributionDetail::OPTIONS;
 
@@ -89,7 +93,7 @@ pub(super) fn noise_sweep_control(
         .on_hover_text(if explicit {
             "Comma- or space-separated frequencies in Hz"
         } else {
-            "Select Explicit frequency list to edit this retained axis"
+            "Choose List to type the frequencies"
         });
     });
 }

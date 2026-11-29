@@ -75,5 +75,5 @@ pub(super) fn fields(
         &mut setup.ac_points,
         swept,
     );
-    choice_row_enabled(ui, "Sweep", SWEEP_KINDS, &mut setup.ac_sweep_idx, swept);
+    choice_row_enabled(ui, "Spacing", SWEEP_KINDS, &mut setup.ac_sweep_idx, swept);
 }

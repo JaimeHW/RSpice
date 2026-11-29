@@ -1048,3 +1048,73 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
         "Undo restores the adopted card: {params}"
     );
 }
+
+/// Three analyses selected in the list are edited together: the editor
+/// shows the fields they share, a value typed in one is written to all
+/// three, and one Undo takes it back from all three.
+#[test]
+fn a_stop_typed_with_three_analyses_selected_is_written_to_all_three() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let mut app = RSpiceApp::test_instance();
+    let chosen = {
+        let plan = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan_mut()
+            .expect("the test instance has a stable plan");
+        [
+            (AnalysisKind::Ac, "Band one"),
+            (AnalysisKind::Noise, "Band two"),
+            (AnalysisKind::Stb, "Band three"),
+        ]
+        .into_iter()
+        .map(|(kind, name)| {
+            let (id, _) = plan.insert(kind).expect("the kind inserts");
+            plan.set_instance_name(id, name)
+                .expect("the analysis takes a name");
+            id
+        })
+        .collect::<Vec<_>>()
+    };
+    let stops = |app: &RSpiceApp| {
+        let plan = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("plan");
+        chosen
+            .iter()
+            .map(
+                |id| match plan.instance(*id).expect("the analysis").draft() {
+                    AnalysisDraft::Ac(setup) => setup.fstop.clone(),
+                    AnalysisDraft::Noise(setup) => setup.fstop.clone(),
+                    AnalysisDraft::Stb(setup) => setup.stop_freq.clone(),
+                    other => panic!("{:?} is not in the fixture", other.kind()),
+                },
+            )
+            .collect::<Vec<_>>()
+    };
+    let before = stops(&app);
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label.starts_with("Analysis: Band one,"));
+    studio.press(egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+    studio.press(egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+
+    studio.click(|label| label == "Stop");
+    studio.press(egui::Key::A, egui::Modifiers::COMMAND);
+    studio.send(vec![egui::Event::Text("2G".to_owned())]);
+    studio.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(stops(&studio.app), ["2G", "2G", "2G"]);
+
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        stops(&studio.app),
+        before,
+        "one Undo takes the stop back from all three"
+    );
+}

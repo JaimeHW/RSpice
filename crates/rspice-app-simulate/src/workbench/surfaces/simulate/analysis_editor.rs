@@ -307,6 +307,14 @@ pub(super) fn analysis_editor(
             Err(_) => cx.state.active_analysis_instance = Some(held),
         }
     }
+    // Several analyses selected in the list are edited together: the fields
+    // they share, written to every one of them.
+    let chosen = super::analysis_list::selected_analyses(cx.state);
+    if chosen.len() > 1 {
+        cx.state.simulation_surface_editor_anchor_y = None;
+        shared_fields::shared_editor(ui, cx, &chosen, resolved_participation);
+        return;
+    }
     let dependency_sources = envelope_source_catalog(ui, cx.model);
     let selected = match selected_analysis(cx.model, cx.state, &dependency_sources) {
         Ok(Some(selected)) => selected,

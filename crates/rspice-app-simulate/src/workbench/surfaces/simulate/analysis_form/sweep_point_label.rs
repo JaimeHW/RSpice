@@ -23,18 +23,21 @@ use crate::simulation::config::NoiseSweepType;
 
 /// The sweep modes a graded frequency sweep offers, in the order the selector
 /// paints them. The index into this list is what the forms store.
-pub(super) const SWEEP_KINDS: &[&str] = &["Per decade", "Per octave", "Linear"];
+pub(in crate::workbench::surfaces::simulate) const SWEEP_KINDS: &[&str] =
+    &["Per decade", "Per octave", "Linear"];
 
 /// What the point field is called where the mode does not grade the count: an
 /// explicit frequency list, or a retained mode no option list claims. The field
 /// still holds a number; nothing at that point can say what it is a number of.
-pub(super) const SWEEP_POINT_NEUTRAL_LABEL: &str = "Points";
+pub(in crate::workbench::surfaces::simulate) const SWEEP_POINT_NEUTRAL_LABEL: &str = "Points";
 
 /// What one sweep point *is*, in the mode selected beside it.
 ///
 /// The index is a position in [`SWEEP_KINDS`], which every graded sweep on this
 /// surface stores directly.
-pub(super) const fn sweep_point_field_label(sweep_kind: usize) -> &'static str {
+pub(in crate::workbench::surfaces::simulate) const fn sweep_point_field_label(
+    sweep_kind: usize,
+) -> &'static str {
     match sweep_kind {
         0 => "Points per decade",
         1 => "Points per octave",

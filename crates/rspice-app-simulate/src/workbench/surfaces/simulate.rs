@@ -24,6 +24,7 @@ pub mod participation;
 mod plan_configuration;
 mod plan_issue_wording;
 pub mod plan_manager;
+mod shared_fields;
 mod title_row;
 pub mod transient_checkpoint_exchange;
 pub mod variable_import;

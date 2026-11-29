@@ -245,6 +245,37 @@ pub(super) fn set_run_at(
     committed
 }
 
+/// Scope every analysis in `ids` to `run_at` from the editor of several
+/// analyses, as one step of the setup's Undo. One already there is left
+/// alone.
+pub(super) fn set_runs_at(
+    cx: &mut Cx<'_, SimulateFeature>,
+    ids: &[AnalysisInstanceId],
+    run_at: &AnalysisRunAt,
+) -> Result<(), String> {
+    let moving = cx
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .map(|plan| {
+            ids.iter()
+                .copied()
+                .filter(|id| {
+                    plan.instance(*id)
+                        .is_some_and(|instance| instance.run_at() != run_at)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
+    let committed = moving
+        .iter()
+        .try_for_each(|id| commit_run_at(cx, *id, run_at.clone()));
+    cx.model
+        .record_setup_change(SimulationPage::Analyses.label(), step);
+    committed
+}
+
 /// Commit one analysis's run-set participation.
 ///
 /// Deliberately the same shape as [`super::lifecycle::commit_numeric_override`]:

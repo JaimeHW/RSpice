@@ -53,8 +53,9 @@ use prerequisites::study_base_row;
 #[cfg(test)]
 pub(super) use prerequisites::uses_field;
 pub(crate) use rows::*;
-use sweep_point_label::{
-    SWEEP_KINDS, SWEEP_POINT_NEUTRAL_LABEL, noise_point_field_label, sweep_point_field_label,
+use sweep_point_label::noise_point_field_label;
+pub(super) use sweep_point_label::{
+    SWEEP_KINDS, SWEEP_POINT_NEUTRAL_LABEL, sweep_point_field_label,
 };
 
 use egui::{Align, Layout, Rect, Response, Ui, UiBuilder, vec2};

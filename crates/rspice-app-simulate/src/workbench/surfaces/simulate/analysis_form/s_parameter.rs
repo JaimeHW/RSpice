@@ -117,7 +117,7 @@ pub(super) fn fields(
         sweep_point_field_label(setup.sweep_type_idx),
         &mut setup.num_points,
     );
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep_type_idx);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
     input_row(ui, "Z0", &mut setup.z0);
     switch_row(ui, "Noise parameters", &mut setup.do_noise);
     switch_row(ui, "Touchstone export", &mut setup.touchstone_export);
