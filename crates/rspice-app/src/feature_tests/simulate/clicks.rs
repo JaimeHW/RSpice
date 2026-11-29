@@ -213,6 +213,26 @@ impl Studio {
     fn announces(&self, matches: impl Fn(&str) -> bool) -> bool {
         self.controls.iter().any(|(label, _)| matches(label))
     }
+
+    /// Press and release `key` with `modifiers` on whatever holds the
+    /// keyboard, then settle the frame it produced.
+    fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.pass(vec![event(true), event(false)]);
+        self.pass(Vec::new());
+    }
+
+    /// Send `events` as one frame's input, then settle the frame after.
+    fn send(&mut self, events: Vec<egui::Event>) {
+        self.pass(events);
+        self.pass(Vec::new());
+    }
 }
 
 /// The desktop size these routes are laid out at.
@@ -227,13 +247,11 @@ const DESKTOP_WITH_SHELL: (f32, f32) = (1600.0, 1400.0);
 /// Selecting an analysis and enabling one are two different clicks on one row.
 ///
 /// The row is a hit target with a second one inside it, so neither can be
-/// judged by "the row was clicked". They dispatch different commands —
-/// `StackAction::Select` writes the surface's selection, `StackAction::
-/// SetEnabled` goes through `apply_analysis_action`, which commits to the plan
-/// *and* records a lifecycle receipt — and a row that sent one where it meant
-/// the other would still look like it worked.
+/// judged by "the row was clicked". One writes the surface's selection; the
+/// other commits to the plan *and* records what it did — and a row that sent
+/// one where it meant the other would still look like it worked.
 #[test]
-fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
+fn a_click_on_a_list_row_selects_it_and_a_click_on_its_box_enables_it() {
     let mut app = RSpiceApp::test_instance();
     let (first, second) = {
         let plan = app
@@ -262,12 +280,11 @@ fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
     app.state.simulate.active_analysis_instance = Some(first.0);
 
     let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
-    let target = ", Second row";
-    studio.click(|label| label.starts_with("Select ") && label.contains(target));
+    studio.click(|label| label.starts_with("Analysis: Second row,"));
     assert_eq!(
         studio.app.state.simulate.active_analysis_instance,
         Some(second.0),
-        "a click on the row body selects that instance"
+        "a click on the row selects that analysis"
     );
     assert_eq!(
         studio
@@ -293,7 +310,7 @@ fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
             .count()
     };
     let receipts_before = plan_records(&studio.app);
-    studio.click(|label| label.starts_with("Enable ") && label.contains(target));
+    studio.click(|label| label == "Second row");
     assert_eq!(
         studio
             .app
@@ -306,11 +323,11 @@ fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
             .expect("instance")
             .enabled(),
         !second.1,
-        "a click on the switch moves the plan"
+        "a click on the box moves the plan"
     );
     assert!(
         plan_records(&studio.app) > receipts_before,
-        "and it goes through the lifecycle command, which receipts what it did"
+        "and the change is recorded"
     );
 }
 
@@ -594,31 +611,27 @@ fn every_capture_group_command_is_reachable_from_the_card() {
     );
 }
 
-// ------------------------------------------------------- analysis editor rows
+// ------------------------------------------------------------ analysis list
 
-/// The four editor actions that had no coverage anywhere, pressed.
-///
-/// `AnalysisAction::Clone`, `Earlier`, `Later` and `Remove` appear exactly
-/// once each in the crate — at the button that raises them — and nowhere in
-/// any test. Each of them commits to the plan and writes a receipt, so a
-/// button bound to the wrong one moves a different instance and says so in
-/// the lifecycle strip, confidently.
-#[test]
-fn the_editor_clones_reorders_and_removes_the_instance_it_is_open_on() {
+/// The ids of the open test's analyses, in plan order.
+fn plan_ids(app: &RSpiceApp) -> Vec<rspice_app_state::product::AnalysisInstanceId> {
+    app.state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("plan")
+        .instances()
+        .iter()
+        .map(|instance| instance.id())
+        .collect()
+}
+
+/// A test instance whose plan holds two transients, the second named
+/// "Second row" and selected.
+fn two_row_list() -> RSpiceApp {
     use rspice_app_state::simulation::plan::AnalysisKind;
 
     let mut app = RSpiceApp::test_instance();
-    let names = |app: &RSpiceApp| {
-        app.state
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("plan")
-            .instances()
-            .iter()
-            .map(|instance| instance.id())
-            .collect::<Vec<_>>()
-    };
     let selected = {
         let plan = app
             .state
@@ -630,57 +643,138 @@ fn the_editor_clones_reorders_and_removes_the_instance_it_is_open_on() {
             plan.insert(AnalysisKind::Transient)
                 .expect("a transient inserts");
         }
-        plan.instances()[1].id()
+        let second = plan.instances()[1].id();
+        plan.set_instance_name(second, "Second row")
+            .expect("the second row takes a name");
+        second
     };
     app.state.simulate.active_analysis_instance = Some(selected);
-    let before = names(&app);
+    app
+}
 
+/// The page bar's Duplicate and Remove act on the list's selection, and no
+/// control moves an analysis up or down the plan or opens a dialog to name
+/// it: the plan orders the run, and a name is typed on its row.
+#[test]
+fn the_page_bar_duplicates_and_removes_the_selected_analysis() {
+    let app = two_row_list();
+    let selected = app
+        .state
+        .simulate
+        .active_analysis_instance
+        .expect("the fixture selects a row");
+    let before = plan_ids(&app);
     let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    for gone in ["Earlier", "Later", "Clone", "Validate", "Name\u{2026}"] {
+        assert!(
+            !studio.announces(|label| label == gone),
+            "the page offers no {gone:?}"
+        );
+    }
 
-    studio.click(|label| label == "Clone");
-    let cloned = names(&studio.app);
-    assert_eq!(
-        cloned.len(),
-        before.len() + 1,
-        "Clone adds one instance to the plan"
-    );
-    let clone_id = studio
+    studio.click(|label| label == "Duplicate");
+    let copy = studio
         .app
         .state
         .simulate
         .active_analysis_instance
-        .expect("the clone is what the editor is now open on");
-    assert!(
-        !before.contains(&clone_id),
-        "and the editor follows the copy rather than staying on the original"
-    );
-
-    let position = |app: &RSpiceApp, id| {
-        names(app)
-            .iter()
-            .position(|candidate| *candidate == id)
-            .expect("the instance is in the plan")
-    };
-    let at = position(&studio.app, clone_id);
-    assert!(at > 0, "the clone starts after the instance it copied");
-    studio.click(|label| label == "Earlier");
-    assert_eq!(
-        position(&studio.app, clone_id),
-        at - 1,
-        "Earlier moves it one place up the plan"
-    );
-    studio.click(|label| label == "Later");
-    assert_eq!(
-        position(&studio.app, clone_id),
-        at,
-        "and Later puts it back where it was"
-    );
+        .expect("the copy is selected");
+    assert_eq!(plan_ids(&studio.app).len(), before.len() + 1);
+    assert!(!before.contains(&copy), "the selection moves to the copy");
+    assert_ne!(copy, selected);
 
     studio.click(|label| label == "Remove");
     assert_eq!(
-        names(&studio.app),
+        plan_ids(&studio.app),
         before,
-        "Remove takes the instance the editor was open on, and only it"
+        "Remove takes the selected analysis, and only it"
+    );
+}
+
+/// F2 opens the selected row's name for typing in place, and Enter names the
+/// analysis; Delete removes the selected rows.
+#[test]
+fn a_row_is_renamed_in_place_and_deleted_from_the_keyboard() {
+    let app = two_row_list();
+    let selected = app
+        .state
+        .simulate
+        .active_analysis_instance
+        .expect("the fixture selects a row");
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    let name = |app: &RSpiceApp| {
+        app.state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("plan")
+            .instance(selected)
+            .expect("the analysis")
+            .display_name()
+            .to_owned()
+    };
+    // A click on a row gives the list the keyboard.
+    studio.click(|label| label.starts_with("Analysis: Second row,"));
+    studio.press(egui::Key::F2, egui::Modifiers::NONE);
+    studio.press(egui::Key::A, egui::Modifiers::COMMAND);
+    studio.send(vec![egui::Event::Text("Loop gain".to_owned())]);
+    studio.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(name(&studio.app), "Loop gain", "Enter names the analysis");
+
+    let before = plan_ids(&studio.app);
+    studio.click(|label| label.starts_with("Analysis: Loop gain,"));
+    studio.press(egui::Key::Delete, egui::Modifiers::NONE);
+    let after = plan_ids(&studio.app);
+    assert_eq!(
+        after.len(),
+        before.len() - 1,
+        "Delete removes the selected row"
+    );
+    assert!(!after.contains(&selected));
+}
+
+/// Copy on one test's list and Paste on another's adds the copied analysis,
+/// with its name, to the second test.
+#[test]
+fn an_analysis_copied_in_one_test_pastes_into_another() {
+    let app = two_row_list();
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label.starts_with("Analysis: Second row,"));
+    studio.send(vec![egui::Event::Copy]);
+
+    let other = studio
+        .app
+        .state
+        .model
+        .sim_setup
+        .create_plan("Other test")
+        .expect("a second test is created");
+    studio
+        .app
+        .state
+        .model
+        .sim_setup
+        .activate_plan(other)
+        .expect("the second test opens");
+    studio.send(Vec::new());
+    let before = plan_ids(&studio.app);
+    studio.send(vec![egui::Event::Paste("Second row".to_owned())]);
+    let plan = studio
+        .app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("plan");
+    assert_eq!(plan.id(), other, "the paste lands in the open test");
+    assert_eq!(plan.instances().len(), before.len() + 1);
+    assert_eq!(
+        plan.instances()
+            .last()
+            .expect("the pasted analysis")
+            .display_name(),
+        "Second row",
+        "the pasted analysis keeps its name in the other test"
     );
 }
 

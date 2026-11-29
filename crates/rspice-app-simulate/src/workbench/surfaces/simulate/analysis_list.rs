@@ -1,480 +1,241 @@
-//! The analysis list beside the editor: its rows, group headers, index discs
-//! and switches, and where each analysis stands in the plan's newest run.
+//! The Analyses list: one dense table of the test's analyses in plan order,
+//! an analysis that uses another's result hung under it on a thin line, with
+//! what each runs at and how it last ran; its row menu, its keys, renaming in
+//! place, and copying analyses to paste into this test or another.
 
 use super::*;
+use crate::ui::widgets::Outcome;
+use crate::ui::widgets::table::{
+    Align as ColumnAlign, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey,
+    TABLE_EDGE_INSET, TableState, TextRun, fitted_standard_width,
+};
+use crate::workbench::app_state::design_history::SetupParts;
+use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 
-pub(super) const ANALYSIS_ROW_HEIGHT: f32 = 53.0;
-pub(super) const ANALYSIS_GROUP_HEADER_HEIGHT: f32 = 26.0;
-const ANALYSIS_INDEX_DIAMETER: f32 = 22.0;
-const ANALYSIS_ROW_LEFT_PADDING: f32 = 9.0;
-const ANALYSIS_INDEX_LABEL_GAP: f32 = 8.0;
-const ANALYSIS_ROW_TRAILING_PADDING: f32 = 9.0;
-const ANALYSIS_LABEL_MIN_WIDTH: f32 = 64.0;
-const ANALYSIS_SWITCH_MAX_HIT_WIDTH: f32 = 44.0;
-const ANALYSIS_SWITCH_LABEL_GAP: f32 = 7.0;
+mod clipboard;
+mod settings;
+#[cfg(test)]
+mod tests;
 
-#[derive(Clone)]
-pub(super) struct AnalysisStackRow {
-    id: AnalysisInstanceId,
+pub(super) use clipboard::CopiedAnalysis;
+
+/// The list's table id, which its column widths and scroll are kept under.
+const LIST_TABLE: &str = "workbench.simulate.analysis_list";
+
+/// The least the Settings column narrows to before the table scrolls
+/// sideways.
+const SETTINGS_MIN_WIDTH: f32 = 160.0;
+
+/// What the list keeps between frames.
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisListState {
+    pub(super) table: TableState,
+    /// The analysis being renamed in its row, and what has been typed.
+    pub(super) rename: Option<RenameField>,
+    /// Analyses copied from a list, to paste into this test or another.
+    pub(super) clipboard: Vec<CopiedAnalysis>,
+    /// Where the row menu was asked for, while it is open.
+    menu: Option<egui::Pos2>,
+    /// The table held the keyboard the frame before, so the list's own keys
+    /// (copy, paste, duplicate) are its to read this frame.
+    focused: bool,
+    /// The analyses the table's selection named when it last drew, in the
+    /// order it shows them.
+    chosen: Vec<AnalysisInstanceId>,
+}
+
+/// A name being typed into its row.
+#[derive(Debug, Clone)]
+pub(super) struct RenameField {
+    pub(super) id: AnalysisInstanceId,
+    pub(super) text: String,
+    focus: bool,
+}
+
+/// One row of the list.
+#[derive(Clone, Debug)]
+pub(super) struct ListRow {
+    pub(super) id: AnalysisInstanceId,
     pub(super) kind: AnalysisKind,
-    /// What this instance is called. Resolved once, when the row is built, so
-    /// the title, the accessibility name, and the enable switch cannot drift
-    /// apart within a frame.
-    name: String,
-    enabled: bool,
-    lifecycle: AnalysisLifecycleState,
-    /// Where this instance stands in the plan's newest run, when that run
-    /// authorized a task for it. `None` when the plan has never run, or when
-    /// this instance was added since.
-    run_state: Option<InstanceRunState>,
-    summary: String,
-    /// What this instance costs the queue: points, tasks, modelled duration.
-    /// `None` for a disabled instance, which contributes nothing and is priced
-    /// nowhere. Projected from [`workload::PlanWorkload`], the one owner of
-    /// that arithmetic, so a row and the Run Set page's rate table cannot
-    /// disagree about the same instance.
-    workload: Option<String>,
-    /// Why it cannot run, in the few words the row has room for ("needs a
-    /// periodic steady state"); `None` when nothing stops it.
-    reason: Option<String>,
+    pub(super) name: String,
+    pub(super) enabled: bool,
+    /// How many levels it hangs under the analyses it uses, and whether the
+    /// next row hangs from the same analysis; `None` for a row that uses none.
+    pub(super) hang: Option<(u8, bool)>,
+    pub(super) settings: Vec<TextRun>,
+    pub(super) runs_at: String,
+    /// Why the points it runs at do not resolve against the run set.
+    pub(super) runs_at_refusal: Option<String>,
+    pub(super) last_run: LastRun,
+    /// Why it cannot run, in a few plain words.
+    pub(super) problem: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum StackAction {
-    Select(AnalysisInstanceId),
-    SetEnabled(AnalysisInstanceId, bool),
+/// How an analysis last ran: in the test's newest run.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum LastRun {
+    /// The newest run holds nothing for it.
+    NotRun,
+    /// It waits in the run going now.
+    Queued,
+    /// It is running now.
+    Running,
+    /// Every one of its tasks passed, taking this long between them.
+    Passed(f64),
+    /// A task of it failed, saying this.
+    Failed(String),
 }
 
-pub(super) const fn analysis_row_content_min_width() -> f32 {
-    ANALYSIS_ROW_LEFT_PADDING
-        + ANALYSIS_INDEX_DIAMETER
-        + ANALYSIS_INDEX_LABEL_GAP
-        + ANALYSIS_LABEL_MIN_WIDTH
-        + ANALYSIS_SWITCH_LABEL_GAP
-        + ANALYSIS_SWITCH_MAX_HIT_WIDTH
-        + ANALYSIS_ROW_TRAILING_PADDING
+impl LastRun {
+    /// The cell's words.
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::NotRun => "not run".to_owned(),
+            Self::Queued => "queued".to_owned(),
+            Self::Running => "running".to_owned(),
+            Self::Passed(seconds) => crate::quantity::format_elapsed(*seconds),
+            Self::Failed(_) => "failed".to_owned(),
+        }
+    }
 }
 
-pub(super) fn ordered_instance_stack(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    participation: &participation::PlanParticipation,
-) {
-    let rows = match analysis_stack_rows(cx.model, participation) {
-        Ok(rows) => rows,
-        Err(error) => {
-            flat_notice(ui, |ui| {
-                page_kit::note_line(ui, "Plan unavailable", page_kit::Tone::Error);
-                page_kit::note_line(ui, &error, page_kit::Tone::Dim);
-            });
+/// The row key the table knows an analysis by.
+fn row_key(id: AnalysisInstanceId) -> RowKey {
+    RowKey::Text(id.to_string())
+}
+
+/// The glyph of the family an analysis belongs to: at rest, small-signal,
+/// in time, periodic.
+pub(super) fn family_glyph(kind: AnalysisKind) -> WorkbenchIcon {
+    match kind {
+        AnalysisKind::OperatingPoint
+        | AnalysisKind::DcSweep
+        | AnalysisKind::DcMismatch
+        | AnalysisKind::TransferFunction
+        | AnalysisKind::Sensitivity => WorkbenchIcon::AnalysisDc,
+        AnalysisKind::Ac
+        | AnalysisKind::AcData
+        | AnalysisKind::Noise
+        | AnalysisKind::Stb
+        | AnalysisKind::PoleZero
+        | AnalysisKind::SParameter
+        | AnalysisKind::Disto => WorkbenchIcon::AnalysisSmallSignal,
+        AnalysisKind::Transient | AnalysisKind::Fourier | AnalysisKind::Fft => {
+            WorkbenchIcon::AnalysisTime
+        }
+        AnalysisKind::Pss
+        | AnalysisKind::HarmonicBalance
+        | AnalysisKind::Pac
+        | AnalysisKind::Pnoise
+        | AnalysisKind::Pxf
+        | AnalysisKind::Psp
+        | AnalysisKind::Pstb
+        | AnalysisKind::Hbsp
+        | AnalysisKind::Hbnoise
+        | AnalysisKind::Envelope
+        | AnalysisKind::Qpss
+        | AnalysisKind::Qpac
+        | AnalysisKind::Qpnoise
+        | AnalysisKind::Qpxf => WorkbenchIcon::AnalysisPeriodic,
+        AnalysisKind::MonteCarlo => WorkbenchIcon::Grid,
+        AnalysisKind::Optimization => WorkbenchIcon::Target,
+    }
+}
+
+/// The plan's analyses in the order the list shows them, by plan position:
+/// plan order, each analysis followed by the analyses that use it, hung one
+/// level further in. Each entry is the position, how far it hangs, and
+/// whether the next row hangs from the same analysis.
+pub(super) fn display_order(
+    plan: &crate::simulation::plan::SimulationPlan,
+) -> Vec<(usize, u8, bool)> {
+    let instances = plan.instances();
+    let position = |id: AnalysisInstanceId| instances.iter().position(|other| other.id() == id);
+    // The analysis each one hangs under: the first it uses that is in the
+    // plan and is not itself.
+    let parent: Vec<Option<usize>> = instances
+        .iter()
+        .enumerate()
+        .map(|(index, instance)| {
+            instance
+                .dependencies()
+                .iter()
+                .filter_map(|dependency| position(dependency.target()))
+                .find(|target| *target != index)
+        })
+        .collect();
+    let mut order = Vec::with_capacity(instances.len());
+    let mut placed = vec![false; instances.len()];
+    fn place(
+        index: usize,
+        depth: u8,
+        more: bool,
+        parent: &[Option<usize>],
+        placed: &mut [bool],
+        order: &mut Vec<(usize, u8, bool)>,
+    ) {
+        if placed[index] {
             return;
         }
-    };
-    let active = cx.state.active_analysis_instance;
-    let mut action = None;
-    let mut add_analysis = false;
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::new().fill(t.color.bg_panel).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.set_width(ui.available_width());
-        if rows.is_empty() {
-            // The notice used to name the navigator and stop there, which made
-            // it a dead end on the two states where the navigator is not on
-            // screen — the panel collapsed, and focus mode. The empty rail is
-            // where a plan is started, so it carries the action itself.
-            flat_notice(ui, |ui| {
-                page_kit::note_line(ui, "No analysis instances", page_kit::Tone::Text);
-                ui.add_space(4.0);
-                add_analysis = Button::new(SimulateCommand::AddAnalysis.spec().label)
-                    .accent()
-                    .min_width(ui.available_width())
-                    .show(ui)
-                    .clicked();
-            });
-        } else {
-            let mut displayed_position = 0usize;
-            let mut active_row = None;
-            for group in ANALYSIS_CATEGORY_ORDER {
-                let members = rows
-                    .iter()
-                    .filter(|row| analysis_catalog_group(row.kind) == group)
-                    .collect::<Vec<_>>();
-                if members.is_empty() {
-                    continue;
-                }
-                analysis_group_header(ui, group, members.len());
-                for row in members {
-                    displayed_position += 1;
-                    let top = ui.cursor().top();
-                    let is_active = active == Some(row.id);
-                    if let Some(row_action) =
-                        analysis_stack_row(ui, row, displayed_position, is_active)
-                    {
-                        action = Some(row_action);
-                    }
-                    if is_active {
-                        active_row = Some(Rect::from_x_y_ranges(
-                            ui.max_rect().x_range(),
-                            top..=ui.cursor().top(),
-                        ));
-                    }
-                }
-            }
-            reveal_newly_active_row(ui, active, active_row);
+        placed[index] = true;
+        order.push((index, depth, more));
+        let children = (0..parent.len())
+            .filter(|child| parent[*child] == Some(index) && !placed[*child])
+            .collect::<Vec<_>>();
+        for (at, child) in children.iter().enumerate() {
+            let more = at + 1 < children.len();
+            place(*child, depth.saturating_add(1), more, parent, placed, order);
         }
-    });
-
-    if add_analysis {
-        cx.execute(SimulateCommand::AddAnalysis.key());
     }
-
-    match action {
-        Some(StackAction::Select(id)) => {
-            cx.state.active_analysis_instance = Some(id);
+    for index in 0..instances.len() {
+        // A row is placed under its parent; one whose parent is missing, or
+        // that a cycle leaves unplaced, stands at the top level.
+        let top = parent[index].is_none_or(|up| up == index);
+        if top {
+            place(index, 0, false, &parent, &mut placed, &mut order);
         }
-        Some(StackAction::SetEnabled(id, enabled)) => {
-            apply_analysis_action(cx, id, AnalysisAction::SetEnabled(enabled));
-        }
-        None => {}
     }
+    for index in 0..instances.len() {
+        place(index, 0, false, &parent, &mut placed, &mut order);
+    }
+    order
 }
 
-/// Scroll the stack to the active analysis once each time it changes.
-///
-/// The stack scrolls on its own beside the editor, so an analysis made active
-/// from elsewhere — the catalogue selects what it inserts, a blocker's reveal
-/// selects what it names — can be out of its view. Pressing a row changes it
-/// too, and that row is already in view, so the scroll is a no-op there.
-fn reveal_newly_active_row(ui: &Ui, active: Option<AnalysisInstanceId>, row: Option<Rect>) {
-    let (Some(active), Some(row)) = (active, row) else {
-        return;
-    };
-    let revealed = egui::Id::new("workbench.simulate.analysis-stack.revealed");
-    if ui.data(|data| data.get_temp::<AnalysisInstanceId>(revealed)) != Some(active) {
-        ui.scroll_to_rect(row, None);
-        ui.data_mut(|data| data.insert_temp(revealed, active));
-    }
-}
-
-fn analysis_group_header(ui: &mut Ui, label: &str, count: usize) {
-    let t = Tokens::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ANALYSIS_GROUP_HEADER_HEIGHT),
-        Sense::hover(),
-    );
-    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel_2);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0, t.color.border),
-    );
-    ui.painter().text(
-        rect.left_center() + vec2(10.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        theme::sans(tokens::FS_0, FontWeight::SemiBold),
-        t.color.text_faint,
-    );
-    ui.painter().text(
-        rect.right_center() - vec2(10.0, 0.0),
-        Align2::RIGHT_CENTER,
-        count.to_string(),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-}
-
-fn analysis_stack_row(
-    ui: &mut Ui,
-    row: &AnalysisStackRow,
-    position: usize,
-    selected: bool,
-) -> Option<StackAction> {
-    let t = Tokens::get(ui.ctx());
-    let row_height = ANALYSIS_ROW_HEIGHT;
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            // The run chip is painted, so it reaches a screen reader only if
-            // the row's own name carries it. A status a sighted reader can see
-            // and an assistive one cannot is not a status the row has.
-            match row.run_state {
-                Some(state) => format!(
-                    "Select analysis {position:02}, {}, {} in the last run",
-                    row.name,
-                    state.label()
-                ),
-                None => format!("Select analysis {position:02}, {}", row.name),
-            },
-        )
-    });
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    let fill = if selected {
-        t.color.accent_dim
-    } else if response.hovered() {
-        t.color.bg_hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    painter.rect_filled(rect, 0.0, fill);
-    painter.hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0, t.color.border),
-    );
-    if selected {
-        painter.vline(
-            rect.left() + 1.0,
-            rect.y_range(),
-            Stroke::new(2.0, t.color.accent),
-        );
-    }
-
-    let opacity = if row.enabled { 1.0 } else { 0.72 };
-    let index_center = egui::pos2(
-        rect.left() + ANALYSIS_ROW_LEFT_PADDING + ANALYSIS_INDEX_DIAMETER * 0.5,
-        rect.top() + 20.0,
-    );
-    painter.circle_filled(
-        index_center,
-        ANALYSIS_INDEX_DIAMETER * 0.5,
-        if selected {
-            t.color.accent_dim
-        } else {
-            t.color.bg_inset
-        },
-    );
-    painter.circle_stroke(
-        index_center,
-        ANALYSIS_INDEX_DIAMETER * 0.5,
-        Stroke::new(
-            1.0,
-            if selected {
-                t.color.accent
-            } else {
-                t.color.border
-            },
-        ),
-    );
-    painter.text(
-        index_center,
-        Align2::CENTER_CENTER,
-        format!("{position:02}"),
-        theme::mono(tokens::FS_0, FontWeight::Medium),
-        if selected {
-            t.color.accent
-        } else {
-            t.color.text_faint.gamma_multiply(opacity)
-        },
-    );
-
-    let switch_hit_size = if t.metrics.ctl_h >= ANALYSIS_SWITCH_MAX_HIT_WIDTH {
-        ANALYSIS_SWITCH_MAX_HIT_WIDTH
-    } else {
-        ANALYSIS_SWITCH_WIDTH
-    };
-    let switch_hit = Rect::from_center_size(
-        egui::pos2(
-            rect.right() - ANALYSIS_ROW_TRAILING_PADDING - switch_hit_size * 0.5,
-            rect.center().y,
-        ),
-        Vec2::splat(switch_hit_size),
-    );
-    let toggle = ui.interact(switch_hit, response.id.with("enabled"), Sense::click());
-    toggle.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Checkbox,
-            ui.is_enabled(),
-            row.enabled,
-            format!("Enable analysis {position:02}, {}", row.name),
-        )
-    });
-    paint_switch(ui, switch_hit.center(), row.enabled, toggle.hovered(), rect);
-
-    let text_left = rect.left()
-        + ANALYSIS_ROW_LEFT_PADDING
-        + ANALYSIS_INDEX_DIAMETER
-        + ANALYSIS_INDEX_LABEL_GAP;
-    let text_right = switch_hit.left() - ANALYSIS_SWITCH_LABEL_GAP;
-    // The code says which kind, the name says which instance. An unnamed
-    // instance resolves its name to the kind label, so this row reads exactly
-    // as it did before anyone named anything.
-    let first_line = format!("{} · {}", row.kind.stable_id().to_uppercase(), row.name);
-    let second_line = row.summary.as_str();
-    // Why it cannot run is the row's one problem and leads the line with its
-    // mark. A production analysis is the default and says nothing about it; any
-    // other availability is named, neutrally.
-    let blocked = row.reason.is_some();
-    let status = row
-        .reason
-        .as_deref()
-        .or_else(|| Some(availability_label(row.kind)).filter(|label| *label != "Production"));
-    let status_line = match status {
-        Some(status) => format!("{status} · {}", row.lifecycle),
-        None => row.lifecycle.to_string(),
-    };
-    let line_top = rect.top() + 7.0;
-    paint_text_elided_to_fit(
-        ui,
-        Rect::from_min_max(
-            egui::pos2(text_left, line_top),
-            egui::pos2(text_right, line_top + 13.0),
-        ),
-        &first_line,
-        theme::sans(tokens::FS_0, FontWeight::SemiBold),
-        t.color.text.gamma_multiply(opacity),
-    );
-    // What this instance costs the queue, at the end of the meta line. The rail
-    // is where an operator decides which instances to leave enabled, and the
-    // price of that decision was only readable one page away.
-    let meta_font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let cost_width = row.workload.as_ref().map_or(0.0, |cost| {
-        ui.painter()
-            .layout_no_wrap(cost.clone(), meta_font.clone(), t.color.text)
-            .size()
-            .x
-            + ANALYSIS_SWITCH_LABEL_GAP
-    });
-    paint_text_elided_to_fit(
-        ui,
-        Rect::from_min_max(
-            egui::pos2(text_left, line_top + 14.0),
-            egui::pos2((text_right - cost_width).max(text_left), line_top + 27.0),
-        ),
-        second_line,
-        meta_font.clone(),
-        t.color.text_faint.gamma_multiply(opacity),
-    );
-    if let Some(cost) = &row.workload {
-        paint_text_elided_to_fit(
-            ui,
-            Rect::from_min_max(
-                egui::pos2(
-                    (text_right - cost_width + ANALYSIS_SWITCH_LABEL_GAP).max(text_left),
-                    line_top + 14.0,
-                ),
-                egui::pos2(text_right, line_top + 27.0),
-            ),
-            cost,
-            meta_font,
-            t.color.text_dim.gamma_multiply(opacity),
-        );
-    }
-    // The run chip sits at the end of the status line rather than in the line,
-    // because it is the one fact here that changes without the plan changing.
-    // A finished run is the normal state and says nothing; the results are in
-    // Results. A failed one carries its mark.
-    let run_chip = row.run_state.and_then(|state| match state {
-        InstanceRunState::Complete => None,
-        InstanceRunState::Failed => Some((state.label(), t.color.text_dim, true)),
-        InstanceRunState::Running => Some((state.label(), t.color.text_dim, false)),
-        InstanceRunState::Queued => Some((state.label(), t.color.text_faint, false)),
-    });
-    let chip_font = theme::mono(tokens::FS_0, FontWeight::Medium);
-    let chip_width = run_chip.map_or(0.0, |(label, _, failed)| {
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), chip_font.clone(), t.color.text)
-            .size()
-            .x
-            + ANALYSIS_SWITCH_LABEL_GAP
-            + if failed { ROW_MARK_ADVANCE } else { 0.0 }
-    });
-    let status_top = line_top + 28.0;
-    let status_bottom = rect.bottom() - 3.0;
-    let status_center = (status_top + status_bottom) * 0.5;
-    let status_left = if blocked {
-        paint_row_mark(ui, text_left, status_center, Problem::Failure)
-    } else {
-        text_left
-    };
-    paint_text_elided_to_fit(
-        ui,
-        Rect::from_min_max(
-            egui::pos2(status_left, status_top),
-            egui::pos2((text_right - chip_width).max(status_left), status_bottom),
-        ),
-        &status_line,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint.gamma_multiply(opacity),
-    );
-    if let Some((label, color, failed)) = run_chip {
-        let chip_left = (text_right - chip_width + ANALYSIS_SWITCH_LABEL_GAP).max(text_left);
-        let chip_left = if failed {
-            paint_row_mark(ui, chip_left, status_center, Problem::Failure)
-        } else {
-            chip_left
+/// The test's newest run: where it sits in history, and whether an
+/// execution is still writing it. A run that has only just started counts,
+/// so a row says it waits rather than how the run before ended.
+fn newest_run(model: &Model) -> Option<(usize, bool)> {
+    let plan_id = model.sim_setup.stable_analysis_plan().ok()?.id();
+    let simulation = &model.simulation;
+    let index = simulation.retained.runs.iter().position(|run| {
+        run.prepared_receipt()
+            .and_then(crate::state::PreparedRunReceipt::simulation_plan_id)
+            == Some(plan_id)
+    })?;
+    let run = &simulation.retained.runs[index];
+    let executing = simulation.execution.has_active_execution()
+        && match simulation.execution.active_execution {
+            Some(identity) => run.execution_identity() == Some(identity),
+            None => simulation.view.active_run_idx == Some(index),
         };
-        paint_text_elided_to_fit(
-            ui,
-            Rect::from_min_max(
-                egui::pos2(chip_left, status_top),
-                egui::pos2(text_right.max(chip_left), status_bottom),
-            ),
-            label,
-            chip_font,
-            color.gamma_multiply(opacity),
-        );
-    }
-    // The canonical rail hides horizontal overflow. Keep keyboard focus
-    // indicators inside the row as well, so they cannot bleed through the
-    // one-point pane divider into the analysis editor.
-    theme::paint_focus_ring(ui, &response, rect);
-    theme::paint_focus_ring(ui, &toggle, switch_hit.intersect(rect));
-
-    if toggle.clicked() {
-        Some(StackAction::SetEnabled(row.id, !row.enabled))
-    } else if response.clicked() {
-        Some(StackAction::Select(row.id))
-    } else {
-        None
-    }
+    Some((index, executing))
 }
 
-/// What the plan's newest run says about one instance.
+/// The analysis of the plan a run's task was made from: a task expanded per
+/// point, or derived for a role, carries its own id.
+fn authored(task: &crate::state::PreparedRunTaskReceipt) -> AnalysisInstanceId {
+    task.derived_from()
+        .map_or(task.instance_id(), |derived| derived.authored())
+}
+
+/// How each analysis last ran, in the test's newest run.
 ///
-/// Deliberately no `Running` for an analysis that has produced nothing yet.
-/// The only identity-backed evidence that a particular instance is executing is
-/// the provisional result a live transient writes; everything else the session
-/// knows — `is_running`, `progress`, the status line — is about the *run*, and
-/// spreading it across every card would tell the reader that thirty analyses
-/// are executing at once. A card that says "queued" while its analysis is in
-/// fact running understates; a card that says "running" when it is not is a
-/// lie, and the chip is worth having only if it never tells one.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InstanceRunState {
-    /// A live partial result exists for this instance: it is executing now.
-    Running,
-    Complete,
-    Failed,
-    /// The run's authorized queue holds a task for this instance that has not
-    /// produced a result.
-    Queued,
-}
-
-impl InstanceRunState {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Complete => "complete",
-            Self::Failed => "failed",
-            Self::Queued => "queued",
-        }
-    }
-}
-
-/// Resolve every instance's standing in the plan's newest run, once per frame.
-///
-/// Keyed by the provenance identity the result carries rather than by the
-/// task's position in the receipt. Positional matching desynchronizes the
-/// moment a task is skipped for a failed prerequisite, and a chip that shifts
-/// one row down is worse than no chip: it attributes a failure to an analysis
-/// that never ran.
-fn instance_run_states(model: &Model) -> Vec<(AnalysisInstanceId, InstanceRunState)> {
-    let Some(PriorPlanRun { index, .. }) = prior_plan_run(model) else {
+/// A result is attributed by the analysis it was authored from, never by its
+/// position. Its time is the time between the result before it and itself,
+/// summed over its results: tasks finish one after another, so that is the
+/// time the run spent on it.
+fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
+    let Some((index, executing)) = newest_run(model) else {
         return Vec::new();
     };
     let Some(run) = model.simulation.retained.runs.get(index) else {
@@ -483,36 +244,80 @@ fn instance_run_states(model: &Model) -> Vec<(AnalysisInstanceId, InstanceRunSta
     let Some(receipt) = run.prepared_receipt() else {
         return Vec::new();
     };
-    receipt
-        .tasks()
-        .iter()
-        .map(|task| {
-            let id = task.instance_id();
-            let state = match run.find_analysis_by_source_instance(id) {
-                // A live partial is written `success == false` with a reserved
-                // message, so it has to be told from a real failure before the
-                // success bit is read at all.
-                Some(result) if result.is_live_partial() => InstanceRunState::Running,
-                Some(result) if result.success => InstanceRunState::Complete,
-                Some(_) => InstanceRunState::Failed,
-                None => InstanceRunState::Queued,
+    let mut ids: Vec<AnalysisInstanceId> = Vec::new();
+    for task in receipt.tasks() {
+        if !ids.contains(&authored(task)) {
+            ids.push(authored(task));
+        }
+    }
+    let mut elapsed = vec![0.0_f64; ids.len()];
+    let mut seen = vec![0_usize; ids.len()];
+    let mut running = vec![false; ids.len()];
+    let mut failure: Vec<Option<String>> = vec![None; ids.len()];
+    let mut previous = run.timestamp;
+    for result in &run.analyses {
+        let source = result
+            .provenance
+            .as_ref()
+            .map(|provenance| provenance.authored_source_instance_id());
+        let Some(at) = source.and_then(|id| ids.iter().position(|other| *other == id)) else {
+            continue;
+        };
+        if result.is_live_partial() {
+            running[at] = true;
+            continue;
+        }
+        seen[at] += 1;
+        elapsed[at] += (result.timestamp - previous).max(0.0);
+        previous = result.timestamp.max(previous);
+        if !result.success && failure[at].is_none() {
+            failure[at] = Some(
+                result
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| "The analysis did not finish.".to_owned()),
+            );
+        }
+    }
+    ids.iter()
+        .enumerate()
+        .map(|(at, id)| {
+            let tasks = receipt
+                .tasks()
+                .iter()
+                .filter(|task| authored(task) == *id)
+                .count();
+            let state = if running[at] {
+                LastRun::Running
+            } else if let Some(message) = failure[at].clone() {
+                LastRun::Failed(message)
+            } else if executing && seen[at] < tasks {
+                if seen[at] == 0 {
+                    LastRun::Queued
+                } else {
+                    LastRun::Running
+                }
+            } else if seen[at] > 0 {
+                LastRun::Passed(elapsed[at])
+            } else {
+                LastRun::NotRun
             };
-            (id, state)
+            (*id, state)
         })
         .collect()
 }
 
 /// Why the analysis `id` cannot run, as its row says it: its own first
 /// finding, or else that an analysis it uses cannot run.
-fn row_reason(
+fn row_problem(
     plan: &crate::simulation::plan::SimulationPlan,
     issues: &[AnalysisPlanIssue],
     id: AnalysisInstanceId,
-    closure_ids: &HashSet<AnalysisInstanceId>,
 ) -> Option<String> {
     if let Some(issue) = issues.iter().find(|issue| issue_applies_to(issue, id)) {
         return Some(issue_reason(plan, issue));
     }
+    let closure_ids = dependency_closure_ids(plan, id);
     plan.instances()
         .iter()
         .filter(|used| used.id() != id && closure_ids.contains(&used.id()))
@@ -524,41 +329,591 @@ fn row_reason(
         .map(|used| format!("uses {}, which cannot run", used.display_name()))
 }
 
-pub(super) fn analysis_stack_rows(
+/// What the Runs at cell says of `run_at`, and why it does not resolve.
+fn runs_at(
+    id: AnalysisInstanceId,
+    run_at: &AnalysisRunAt,
+    participation: &participation::PlanParticipation,
+) -> (String, Option<String>) {
+    let total = participation.point_keys.len().max(1);
+    let resolved = participation.for_instance(id);
+    let refusal = resolved.and_then(|entry| entry.refusal.clone());
+    let text = match run_at {
+        AnalysisRunAt::AllPoints => format!("All {total}"),
+        AnalysisRunAt::NominalPoint => "Nominal".to_owned(),
+        AnalysisRunAt::SelectedPoints(keys) => format!("Chosen {}", keys.len()),
+    };
+    (text, refusal)
+}
+
+/// The list's rows, in the order it shows them.
+pub(super) fn list_rows(
     model: &Model,
     participation: &participation::PlanParticipation,
-) -> Result<Vec<AnalysisStackRow>, String> {
+) -> Result<Vec<ListRow>, String> {
     let setup = &model.sim_setup;
     let plan = setup.stable_analysis_plan()?;
     let issues = plan.validation_issues();
-    let run_states = instance_run_states(model);
-    // Resolved once for the whole rail rather than once per row: the projection
-    // prices every enabled instance in a single pass, and asking it per row
-    // would expand the declared space as many times as there are analyses.
-    // Priced against the participation the route already resolved, so the rail
-    // costs no expansion of its own.
-    let workload = workload::PlanWorkload::resolve_with(model, participation).ok();
-    Ok(plan
-        .instances()
-        .iter()
-        .map(|instance| {
-            let closure_ids = dependency_closure_ids(plan, instance.id());
-            AnalysisStackRow {
-                id: instance.id(),
+    let last = last_runs(model);
+    let reference = setup.reference_pvt.temperature_celsius;
+    let instances = plan.instances();
+    Ok(display_order(plan)
+        .into_iter()
+        .map(|(position, depth, more)| {
+            let instance = &instances[position];
+            let id = instance.id();
+            let (runs_at, runs_at_refusal) = runs_at(id, instance.run_at(), participation);
+            ListRow {
+                id,
                 kind: instance.kind(),
                 name: instance.display_name().to_owned(),
                 enabled: instance.enabled(),
-                lifecycle: instance.lifecycle(),
-                run_state: run_states
+                hang: (depth > 0).then_some((depth, more)),
+                settings: settings::settings_runs(instance.draft(), reference),
+                runs_at,
+                runs_at_refusal,
+                last_run: last
                     .iter()
-                    .find(|(id, _)| *id == instance.id())
-                    .map(|(_, state)| *state),
-                summary: setup.analysis_draft_summary(instance.draft()),
-                workload: workload
-                    .as_ref()
-                    .and_then(|plan| plan.row_cost_for(instance.id())),
-                reason: row_reason(plan, &issues, instance.id(), &closure_ids),
+                    .find(|(other, _)| *other == id)
+                    .map_or(LastRun::NotRun, |(_, state)| state.clone()),
+                problem: row_problem(plan, &issues, id),
             }
         })
         .collect())
+}
+
+/// The cells of `row`; its name cell open for entry while `renaming`.
+fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
+    let mut name = Cell::text(&row.name)
+        .check(row.enabled)
+        .glyph(family_glyph(row.kind));
+    if let Some((depth, more)) = row.hang {
+        name = name.indent(depth.saturating_sub(1)).hung(more);
+    }
+    if renaming {
+        name = name.editable();
+    }
+    let mut settings = Cell::runs(row.settings.clone());
+    if let Some(problem) = &row.problem {
+        let mark = if row.enabled {
+            Problem::Failure
+        } else {
+            Problem::Warning
+        };
+        settings = settings.state(problem.clone(), Some(mark)).hint(problem);
+    }
+    let runs_at = match &row.runs_at_refusal {
+        Some(refusal) => Cell::text(&row.runs_at)
+            .marked(Problem::Failure)
+            .hint(refusal),
+        None => Cell::text(&row.runs_at),
+    };
+    let last_run = match &row.last_run {
+        LastRun::Passed(_) => Cell::text(row.last_run.text()).outcome(Outcome::Passed),
+        LastRun::Failed(message) => Cell::text(row.last_run.text())
+            .outcome(Outcome::Failed)
+            .hint(message),
+        LastRun::NotRun => Cell::text(row.last_run.text()).outcome(Outcome::NotRun),
+        LastRun::Queued => Cell::faint(row.last_run.text()),
+        LastRun::Running => Cell::text(row.last_run.text()).busy(),
+    };
+    let mut cells = vec![
+        name,
+        Cell::text(row.kind.label()),
+        settings,
+        runs_at,
+        last_run,
+    ];
+    if !row.enabled {
+        cells = cells.into_iter().map(Cell::dimmed).collect();
+    }
+    cells
+}
+
+/// The list's columns, each but Settings as wide as what it holds.
+fn list_columns(ui: &Ui, rows: &[ListRow]) -> Vec<Column> {
+    let cells = rows
+        .iter()
+        .map(|row| row_cells(row, false))
+        .collect::<Vec<_>>();
+    let fitted = |head: &str, column: usize| {
+        fitted_standard_width(ui, head, cells.iter().map(|row| &row[column]))
+    };
+    vec![
+        Column::words("Analysis", fitted("Analysis", 0)).unsortable(),
+        Column::words("Kind", fitted("Kind", 1)).unsortable(),
+        Column::name("Settings", SETTINGS_MIN_WIDTH).unsortable(),
+        Column::words("Runs at", fitted("Runs at", 3))
+            .align(ColumnAlign::Right)
+            .unsortable(),
+        Column::words("Last run", fitted("Last run", 4)).unsortable(),
+    ]
+}
+
+/// What the reader asked of the list this frame.
+#[derive(Debug, Clone)]
+enum ListAction {
+    SetEnabled(Vec<AnalysisInstanceId>, bool),
+    StartRename(AnalysisInstanceId),
+    CommitName(AnalysisInstanceId, String),
+    Duplicate(Vec<AnalysisInstanceId>),
+    Delete(Vec<AnalysisInstanceId>),
+    Copy(Vec<AnalysisInstanceId>),
+    Paste,
+}
+
+/// The analyses selected in the list, in the order it shows them; the one
+/// the editor is open on when the list holds no selection of several.
+pub(super) fn selected_analyses(state: &SimulateState) -> Vec<AnalysisInstanceId> {
+    let Some(active) = state.active_analysis_instance else {
+        return Vec::new();
+    };
+    let chosen = &state.analysis_list.chosen;
+    if chosen.contains(&active) {
+        chosen.clone()
+    } else {
+        vec![active]
+    }
+}
+
+/// Draw the list and carry out what the reader asked of it.
+pub(super) fn analysis_list(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    participation: &participation::PlanParticipation,
+) {
+    let rows = match list_rows(cx.model, participation) {
+        Ok(rows) => rows,
+        Err(error) => {
+            flat_notice(ui, |ui| {
+                page_kit::note_line(ui, &error, page_kit::Tone::Error);
+            });
+            return;
+        }
+    };
+    let mut list = std::mem::take(&mut cx.state.analysis_list);
+    let keys = rows.iter().map(|row| row_key(row.id)).collect::<Vec<_>>();
+    let position_of = |id: AnalysisInstanceId| rows.iter().position(|row| row.id == id);
+
+    // The editor's analysis leads the selection. One chosen elsewhere (the
+    // catalogue, a check finding) becomes the selection, and is brought
+    // into view.
+    let active = cx.state.active_analysis_instance;
+    let lead = list.table.selected_key().cloned();
+    let mut reveal = false;
+    if let Some(active) = active
+        && lead.as_ref() != Some(&row_key(active))
+        && let Some(row) = position_of(active)
+    {
+        let among = list
+            .table
+            .selected_keys()
+            .into_iter()
+            .any(|key| *key == row_key(active));
+        if !among {
+            list.table.select(row, Some(row_key(active)));
+            reveal = true;
+        }
+    }
+
+    let mut actions = Vec::new();
+    // The list's own keys, while it holds the keyboard, or nothing does, and
+    // no name is open.
+    let keyboard_free = ui.memory(|memory| memory.focused().is_none());
+    if (list.focused || keyboard_free) && list.rename.is_none() {
+        let (copy, paste, duplicate) = ui.input_mut(|input| {
+            let copy_event = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Copy));
+            let paste_event = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Paste(_)));
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Copy | egui::Event::Paste(_)));
+            let copy_key = input.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
+            let paste_key = input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+            let duplicate = input.consume_key(egui::Modifiers::COMMAND, egui::Key::D);
+            (copy_event || copy_key, paste_event || paste_key, duplicate)
+        });
+        let chosen = selected_in(&list.table, &rows);
+        if copy && !chosen.is_empty() {
+            actions.push(ListAction::Copy(chosen.clone()));
+        }
+        if paste {
+            actions.push(ListAction::Paste);
+        }
+        if duplicate && !chosen.is_empty() {
+            actions.push(ListAction::Duplicate(chosen));
+        }
+    }
+
+    let renaming_row = list.rename.as_ref().and_then(|field| position_of(field.id));
+    if renaming_row.is_none() {
+        list.rename = None;
+    }
+    let columns = list_columns(ui, &rows);
+    let editor = list.rename.as_mut().and_then(|field| {
+        renaming_row.map(|row| CellEditor {
+            row,
+            column: 0,
+            text: &mut field.text,
+            focus: std::mem::take(&mut field.focus),
+        })
+    });
+    let height = ui.available_height();
+    let response = DataTable::new(LIST_TABLE, &columns, rows.len())
+        .state(&mut list.table)
+        .keys(&keys)
+        .multi_select()
+        .standard_rows()
+        .max_height(height)
+        .reveal_selection(reveal)
+        .editing(editor)
+        .show(ui, |index| {
+            row_cells(&rows[index], Some(index) == renaming_row)
+        });
+    list.focused = response.focused;
+    if rows.is_empty() {
+        empty_line(ui);
+    }
+
+    let chosen = selected_in(&list.table, &rows);
+    list.chosen.clone_from(&chosen);
+    if response.selection_changed {
+        cx.state.active_analysis_instance = list
+            .table
+            .selected_row()
+            .and_then(|row| rows.get(row))
+            .map(|row| row.id);
+    }
+    if let Some((row, on)) = response.checked
+        && let Some(pressed) = rows.get(row)
+    {
+        // A box pressed on a row of the selection sets every selected row.
+        let ids = if chosen.contains(&pressed.id) {
+            chosen.clone()
+        } else {
+            vec![pressed.id]
+        };
+        actions.push(ListAction::SetEnabled(ids, on));
+    }
+    if let Some(row) = response.rename
+        && let Some(named) = rows.get(row)
+    {
+        actions.push(ListAction::StartRename(named.id));
+    }
+    match response.edited {
+        Some(EditOutcome::Commit) => {
+            if let Some(field) = list.rename.take() {
+                actions.push(ListAction::CommitName(field.id, field.text));
+            }
+        }
+        Some(EditOutcome::Cancel) => list.rename = None,
+        None => {}
+    }
+    if response.delete && !chosen.is_empty() {
+        actions.push(ListAction::Delete(chosen.clone()));
+    }
+    if let Some(request) = response.context_menu {
+        list.menu = Some(request.position);
+        if let Some(row) = list.table.selected_row().and_then(|row| rows.get(row)) {
+            cx.state.active_analysis_instance = Some(row.id);
+        }
+    }
+    let can_paste = !list.clipboard.is_empty();
+    let asked = list.menu.take();
+    cx.state.analysis_list = list;
+    if let Some(action) = row_menu(ui.ctx(), &rows, &chosen, asked, can_paste) {
+        actions.push(action);
+    }
+    for action in actions {
+        if let ListAction::Copy(ids) = &action {
+            // The names go on the system clipboard as well, so a paste
+            // reaches the list from the keyboard on every platform.
+            let names = clipboard::copy_analyses(cx, ids);
+            if !names.is_empty() {
+                ui.ctx().copy_text(names);
+            }
+            continue;
+        }
+        apply_list_action(cx, &rows, action);
+    }
+}
+
+/// The analyses the table's selection names, in the order the list shows
+/// them.
+fn selected_in(table: &TableState, rows: &[ListRow]) -> Vec<AnalysisInstanceId> {
+    rows.iter()
+        .enumerate()
+        .filter(|(index, _)| table.is_selected(*index))
+        .map(|(_, row)| row.id)
+        .collect()
+}
+
+/// The row menu's id, which its anchor is kept under while it is open.
+const MENU: &str = "workbench.simulate.analysis_list.menu";
+
+/// A command row of the menu, with its key beside it.
+fn menu_item(ui: &mut Ui, label: &str, key: &str, enabled: bool) -> bool {
+    let response = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(label);
+        node.set_keyboard_shortcut(key);
+    });
+    let taken = response.clicked();
+    if taken {
+        ui.close();
+    }
+    taken
+}
+
+/// The row menu: Rename, Duplicate, Enable or Disable, Copy, Paste, Delete,
+/// on the selected rows.
+fn row_menu(
+    ctx: &egui::Context,
+    rows: &[ListRow],
+    chosen: &[AnalysisInstanceId],
+    asked: Option<egui::Pos2>,
+    can_paste: bool,
+) -> Option<ListAction> {
+    let id = egui::Id::new(MENU);
+    let at = id.with("at");
+    if let Some(asked) = asked {
+        ctx.data_mut(|data| data.insert_temp(at, asked));
+    }
+    let position = ctx.data(|data| data.get_temp::<egui::Pos2>(at))?;
+    if asked.is_none() && !egui::Popup::is_id_open(ctx, id) {
+        return None;
+    }
+    let all_enabled = rows
+        .iter()
+        .filter(|row| chosen.contains(&row.id))
+        .all(|row| row.enabled);
+    let mut action = None;
+    egui::Popup::new(
+        id,
+        ctx.clone(),
+        egui::PopupAnchor::Position(position),
+        egui::LayerId::new(egui::Order::Foreground, id),
+    )
+    .kind(egui::PopupKind::Menu)
+    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+    .style(egui::containers::menu::menu_style)
+    .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        let any = !chosen.is_empty();
+        if menu_item(ui, "Rename", "F2", chosen.len() == 1) {
+            action = chosen.first().copied().map(ListAction::StartRename);
+        }
+        if menu_item(ui, "Duplicate", "Ctrl+D", any) {
+            action = Some(ListAction::Duplicate(chosen.to_vec()));
+        }
+        let toggle = if all_enabled { "Disable" } else { "Enable" };
+        if menu_item(ui, toggle, "Space", any) {
+            action = Some(ListAction::SetEnabled(chosen.to_vec(), !all_enabled));
+        }
+        ui.separator();
+        if menu_item(ui, "Copy", "Ctrl+C", any) {
+            action = Some(ListAction::Copy(chosen.to_vec()));
+        }
+        if menu_item(ui, "Paste", "Ctrl+V", can_paste) {
+            action = Some(ListAction::Paste);
+        }
+        ui.separator();
+        if menu_item(ui, "Delete", "Del", any) {
+            action = Some(ListAction::Delete(chosen.to_vec()));
+        }
+    });
+    action
+}
+
+/// What an empty list says under its head.
+fn empty_line(ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), t.metrics.ctl_h), Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left() + TABLE_EDGE_INSET, rect.center().y),
+        Align2::LEFT_CENTER,
+        "No analyses",
+        theme::sans(tokens::FS_1, FontWeight::Regular),
+        t.color.text_dim,
+    );
+}
+
+/// Carry out one of the list's actions.
+fn apply_list_action(cx: &mut Cx<'_, SimulateFeature>, rows: &[ListRow], action: ListAction) {
+    match action {
+        ListAction::SetEnabled(ids, enabled) => {
+            set_analyses_enabled(cx, &ids, enabled);
+        }
+        ListAction::StartRename(id) => {
+            let text = rows
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.name.clone())
+                .unwrap_or_default();
+            cx.state.analysis_list.rename = Some(RenameField {
+                id,
+                text,
+                focus: true,
+            });
+        }
+        ListAction::CommitName(id, text) => {
+            if let Err(error) = commit_analysis_name(cx, id, &text) {
+                record_failure(cx, "Rename", &error);
+            }
+        }
+        ListAction::Duplicate(ids) => duplicate_analyses(cx, &ids),
+        ListAction::Delete(ids) => delete_analyses(cx, &ids),
+        ListAction::Copy(ids) => {
+            let _ = clipboard::copy_analyses(cx, &ids);
+        }
+        ListAction::Paste => clipboard::paste_analyses(cx),
+    }
+}
+
+/// Name an analysis, or give its name up when `text` is empty, so it is
+/// shown by its kind again. One step of the setup's Undo.
+pub fn commit_analysis_name(
+    cx: &mut Cx<'_, SimulateFeature>,
+    id: AnalysisInstanceId,
+    text: &str,
+) -> Result<(), String> {
+    let text = text.trim();
+    let unchanged = cx
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .and_then(|plan| plan.instance(id))
+        .is_some_and(|instance| {
+            instance.display_name() == text || (text.is_empty() && instance.name().is_none())
+        });
+    if unchanged {
+        return Ok(());
+    }
+    let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
+    let result = cx
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .and_then(|plan| {
+            if text.is_empty() {
+                plan.clear_instance_name(id)
+            } else {
+                plan.set_instance_name(id, text)
+            }
+            .map_err(|error| error.to_string())
+        });
+    cx.model
+        .record_setup_change(SimulationPage::Analyses.label(), step);
+    let receipt = result?;
+    invalidate_after_analysis_edit(cx);
+    cx.model.record_plan_receipt(receipt_line(&receipt));
+    Ok(())
+}
+
+/// Enable or disable each of `ids`, as one step of the setup's Undo.
+pub(super) fn set_analyses_enabled(
+    cx: &mut Cx<'_, SimulateFeature>,
+    ids: &[AnalysisInstanceId],
+    enabled: bool,
+) {
+    let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
+    let mut receipts = Vec::new();
+    let mut failure = None;
+    // Disabling goes from the last row up, so an analysis is disabled after
+    // the ones that use it; enabling goes down, the one used first.
+    let mut ordered = ids.to_vec();
+    if !enabled {
+        ordered.reverse();
+    }
+    for id in ordered {
+        let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
+            Ok(plan) => plan
+                .set_enabled(id, enabled)
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(receipt) => receipts.push(receipt),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    cx.model
+        .record_setup_change(SimulationPage::Analyses.label(), step);
+    if !receipts.is_empty() {
+        invalidate_after_analysis_edit(cx);
+    }
+    for receipt in &receipts {
+        cx.model.record_plan_receipt(receipt_line(receipt));
+    }
+    if let Some(error) = failure {
+        record_failure(cx, if enabled { "Enable" } else { "Disable" }, &error);
+    }
+}
+
+/// Duplicate each of `ids` beside itself, as one step of the setup's Undo;
+/// the editor opens on the last copy.
+pub(super) fn duplicate_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
+    let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
+    let mut copies = Vec::new();
+    let mut failure = None;
+    for id in ids {
+        let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
+            Ok(plan) => plan.clone_instance(*id).map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(copy) => copies.push(copy),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    cx.model
+        .record_setup_change(SimulationPage::Analyses.label(), step);
+    if let Some((last, _)) = copies.last() {
+        invalidate_after_analysis_edit(cx);
+        cx.state.active_analysis_instance = Some(*last);
+    }
+    for (_, receipt) in &copies {
+        cx.model.record_plan_receipt(receipt_line(receipt));
+    }
+    if let Some(error) = failure {
+        record_failure(cx, "Duplicate", &error);
+    }
+}
+
+/// Delete each of `ids`, the last in the plan first, so an analysis goes
+/// after the ones that use it. One that has to be asked about first (its
+/// results are kept in earlier runs) stops there and asks.
+pub(super) fn delete_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
+    let position = |cx: &Cx<'_, SimulateFeature>, id: AnalysisInstanceId| {
+        cx.model
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .and_then(|plan| plan.instances().iter().position(|other| other.id() == id))
+            .unwrap_or(usize::MAX)
+    };
+    let mut ordered = ids.to_vec();
+    ordered.sort_by_key(|id| std::cmp::Reverse(position(cx, *id)));
+    for id in ordered {
+        remove_analysis_instance(cx, id);
+        let asked = cx.state.plan_removal_review.target.is_some()
+            || cx.state.plan_removal_refusal.analysis.is_some();
+        if asked {
+            break;
+        }
+    }
 }

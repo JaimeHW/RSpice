@@ -531,8 +531,8 @@ fn announced(node: &Node) -> String {
 /// The saved output and capture group dialogs each lost their stored precision
 /// picker, which changed nothing a run kept: one control apiece.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
-    ("Analyses/Transient", 44),
-    ("Analyses/Ac", 5),
+    ("Analyses/Transient", 36),
+    ("Analyses/Ac", 4),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
     ("Analyses/Stb", 8),
@@ -555,9 +555,8 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Solver", 0),
     ("analysis catalogue · Save", 0),
     ("analysis catalogue · Results workspace", 0),
-    ("analysis options · Operating point", 15),
+    ("analysis options · Operating point", 12),
     ("plan manager", 11),
-    ("rename analysis", 4),
     ("run points", 12),
     ("design variable", 8),
     ("saved output", 8),
@@ -676,7 +675,14 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// the test, which the Analyses page's Plans and Clone plan left and its Add
 /// analysis came onto, and the rail lost its Add analysis slab. The
 /// Transient surface, where they are first published, presses 44 (271).
-const PRESSED_FLOOR: usize = 271;
+///
+/// Then the Analyses list became one kit table, whose rows a reader selects
+/// like every other table's and this sweep does not press, where each was a
+/// card with a select button; the editor's Clone, Earlier, Later, Remove and
+/// Name… went, and the page bar gained Duplicate and Remove, which act on
+/// the list's selection. The rename dialog left with its four controls
+/// (255).
+const PRESSED_FLOOR: usize = 255;
 
 /// Controls that are wired to nothing.
 ///
@@ -750,7 +756,11 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 /// Five, down from six: the Analyses page's Plans, which opened the test
 /// manager, left the page's bar; Tests… on the menu and the run chip open
 /// it.
-const MODAL_OPENERS_FLOOR: usize = 5;
+///
+/// Four, down from five: the editor's Name…, which opened the rename
+/// dialog, went; an analysis is renamed on its row and in the editor's
+/// Name field.
+const MODAL_OPENERS_FLOOR: usize = 4;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -764,7 +774,7 @@ const MODAL_OPENERS_FLOOR: usize = 5;
 /// summing to [`HELD_SELECTION_CEILING`] and [`MODAL_OPENERS_FLOOR`], so
 /// neither total can be quietly re-cut.
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
-    ("Analyses/Transient", 1, 2),
+    ("Analyses/Transient", 1, 1),
     ("Analyses/Stb", 0, 1),
     ("Solver", 1, 0),
     ("Variables", 0, 1),
@@ -1098,13 +1108,12 @@ surface_press_cases! {
     (24, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
     (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
-    (26, "rename analysis", every_control_on_the_rename_analysis_dialog_answers_its_press),
-    (27, "run points", every_control_on_the_run_points_picker_answers_its_press),
-    (28, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
-    (29, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (30, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (31, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (32, "design variable import",
+    (26, "run points", every_control_on_the_run_points_picker_answers_its_press),
+    (27, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
+    (28, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
+    (29, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (30, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
+    (31, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

@@ -291,20 +291,17 @@ fn press_in_the_dialog(app: &mut RSpiceApp, dialog: SimulationWorkflowDialog, bu
     );
 }
 
-/// Adding, renaming, reordering, disabling and removing an analysis are each
-/// one step of Undo on the Simulate page: Undo puts the list back exactly,
-/// every analysis with its settings, name, enablement and place, and Redo
-/// makes the edit again.
-/// Adding, renaming, reordering, disabling and removing an analysis are each
-/// one step of Undo on the Simulate page: Undo puts the list back exactly,
-/// every analysis with its settings, name, enablement and place, and Redo
-/// makes the edit again.
+/// Adding, renaming, disabling and removing an analysis are each one step of
+/// Undo on the Simulate page: Undo puts the list back exactly, every analysis
+/// with its settings, name, enablement and place, and Redo makes the edit
+/// again.
 #[test]
 fn each_edit_of_the_analysis_list_is_one_step_put_back_exactly() {
-    use rspice_app_simulate::workbench::state::workflow_drafts::RenameAnalysisDraft;
-    use rspice_app_simulate::workbench::surfaces::simulate::AnalysisAction;
     use rspice_app_simulate::workbench::surfaces::simulate::lifecycle::{
         apply_analysis_action, insert_analysis_instance,
+    };
+    use rspice_app_simulate::workbench::surfaces::simulate::{
+        AnalysisAction, commit_analysis_name,
     };
     use rspice_app_state::simulation::plan::AnalysisKind;
 
@@ -320,27 +317,20 @@ fn each_edit_of_the_analysis_list_is_one_step_put_back_exactly() {
             .expect("an AC analysis is added");
     });
     one_step(&mut app, "rename", analyses, |app| {
-        let mut draft = RenameAnalysisDraft::for_instance(analysis_at(app, 1), "", "");
-        draft.name = "Loop gain".to_owned();
-        press_in_the_dialog(
-            app,
-            SimulationWorkflowDialog::RenameAnalysis(draft),
-            "Apply name",
-        );
-    });
-    one_step(&mut app, "reorder", analyses, |app| {
-        act(app, 1, AnalysisAction::Earlier(0));
+        let id = analysis_at(app, 1);
+        commit_analysis_name(&mut crate::workbench::features::cx(app), id, "Loop gain")
+            .expect("the analysis takes the name");
     });
     one_step(&mut app, "disable", analyses, |app| {
-        act(app, 0, AnalysisAction::SetEnabled(false));
+        act(app, 1, AnalysisAction::SetEnabled(false));
     });
     one_step(&mut app, "remove", analyses, |app| {
-        act(app, 0, AnalysisAction::Remove);
+        act(app, 1, AnalysisAction::Remove);
     });
     assert_eq!(
         analyses(&app),
         drawn,
-        "the analysis added, renamed, moved, disabled and removed is gone again"
+        "the analysis added, renamed, disabled and removed is gone again"
     );
 }
 

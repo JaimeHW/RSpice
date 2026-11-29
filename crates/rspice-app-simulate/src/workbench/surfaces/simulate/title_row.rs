@@ -66,8 +66,16 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
         };
         (label, availability)
     });
+    // The Analyses page's Duplicate and Remove act on the list's selection.
+    let selection = if page == SimulationPage::Analyses {
+        selected_analyses(cx.state)
+    } else {
+        Vec::new()
+    };
     let mut picked = None;
     let mut acted = false;
+    let mut duplicate = false;
+    let mut remove = false;
     let mut open_prior = false;
     let mut toggle_split = false;
     PageBar::new().show(ui, |ui| {
@@ -90,6 +98,11 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
                 .push_id(label, |ui| Button::new(label).show(ui).clicked())
                 .inner;
         }
+        if page == SimulationPage::Analyses {
+            let chosen = !selection.is_empty();
+            duplicate = Button::new("Duplicate").enabled(chosen).show(ui).clicked();
+            remove = Button::new("Remove").enabled(chosen).show(ui).clicked();
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(prior) = prior {
                 open_prior = Button::new(&format!("Open Run {}", prior.sequence))
@@ -110,6 +123,12 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     }
     if acted && let Some((_, act)) = action {
         act(cx);
+    }
+    if duplicate {
+        duplicate_analyses(cx, &selection);
+    }
+    if remove {
+        delete_analyses(cx, &selection);
     }
     if open_prior && let Some(PriorPlanRun { index, .. }) = prior {
         // Selecting first is what carries the object: the command owns the

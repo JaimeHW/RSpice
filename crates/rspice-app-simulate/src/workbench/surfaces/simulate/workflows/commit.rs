@@ -206,12 +206,6 @@ impl WorkflowDraft for SavedOutputDraft {
     }
 }
 
-impl WorkflowDraft for RenameAnalysisDraft {
-    fn set_error(&mut self, error: String) {
-        self.validation_error = Some(error);
-    }
-}
-
 impl WorkflowDraft for CaptureGroupDraft {
     fn set_error(&mut self, error: String) {
         self.validation_error = Some(error);
@@ -261,12 +255,6 @@ impl From<crate::workbench::state::DesignVariableImportDraft> for SimulationWork
 impl From<SavedOutputDraft> for SimulationWorkflowDialog {
     fn from(draft: SavedOutputDraft) -> Self {
         Self::SavedOutput(draft)
-    }
-}
-
-impl From<RenameAnalysisDraft> for SimulationWorkflowDialog {
-    fn from(draft: RenameAnalysisDraft) -> Self {
-        Self::RenameAnalysis(draft)
     }
 }
 

@@ -19,8 +19,6 @@ pub(super) struct SelectedAnalysis {
     pub(super) prerequisite_roles: Vec<AnalysisKind>,
     pub(super) prerequisite_candidates: Vec<(AnalysisKind, Vec<DependencyCandidate>)>,
     pub(super) lifecycle: AnalysisLifecycleState,
-    pub(super) position: usize,
-    pub(super) plan_length: usize,
     pub(super) issues: Vec<AnalysisPlanIssue>,
     pub(super) contextual_dependency_error: Option<String>,
     pub(super) repair_label: Option<String>,
@@ -369,8 +367,7 @@ pub(super) fn analysis_editor(
     let t = Tokens::get(ui.ctx());
     let editor_response = egui::Frame::new().fill(t.color.bg_app).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let rename_requested = analysis_form_header(ui, &selected, validation_error.as_deref());
-        lifecycle_toolbar(ui, &selected, &mut action);
+        analysis_form_header(ui, &selected, validation_error.as_deref());
         analysis_contract(
             ui,
             &selected,
@@ -385,7 +382,7 @@ pub(super) fn analysis_editor(
             viewport_width <= 760.0,
             &mut action,
         );
-        let form_anchor_y = analysis_form_body(
+        analysis_form_body(
             ui,
             cx.model,
             cx.wb,
@@ -397,14 +394,13 @@ pub(super) fn analysis_editor(
                 .map(|(option, text)| (*option, text.as_str())),
             &mut option_fields,
             &mut checkpoint_action,
-        );
-        (form_anchor_y, rename_requested)
+        )
     });
     let open_field = drafts::end_form(ui);
     if let Some(action) = checkpoint_action {
         checkpoint_exchange::apply(ui.ctx(), cx, action);
     }
-    let (form_anchor_y, rename_requested) = editor_response.inner;
+    let form_anchor_y = editor_response.inner;
     let form_anchor_content_y = content_space_anchor(form_anchor_y, scroll_content_origin_y);
     let editor_response = editor_response.response;
     ui.painter().hline(
@@ -440,19 +436,6 @@ pub(super) fn analysis_editor(
         && cx.model.simulation.select_run(index)
     {
         cx.execute(ids::OPEN_RUN_IN_RESULTS);
-        return;
-    }
-    if rename_requested {
-        // Opened on what the header showed, and told which analysis it is by
-        // the two facts the header's own second line states.
-        cx.state.simulation_workflow = Some(SimulationWorkflowDialog::RenameAnalysis(
-            RenameAnalysisDraft::for_instance(
-                selected.id,
-                format!("{} · {}", selected.kind.label(), selected.id),
-                &selected.name,
-            ),
-        ));
-        ui.ctx().request_repaint();
         return;
     }
     if let Some(asked) = participation_action {
@@ -621,11 +604,7 @@ pub(super) fn content_space_anchor(screen_y: f32, scroll_content_origin_y: f32) 
 }
 
 /// Draw the analysis editor's header; `true` when its one control was pressed.
-fn analysis_form_header(
-    ui: &mut Ui,
-    selected: &SelectedAnalysis,
-    validation_error: Option<&str>,
-) -> bool {
+fn analysis_form_header(ui: &mut Ui, selected: &SelectedAnalysis, validation_error: Option<&str>) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
     ui.painter().hline(
@@ -639,25 +618,6 @@ fn analysis_form_header(
     );
     analysis_icon(selected.kind).paint(ui.painter(), icon_rect.shrink(4.0), t.color.text_dim);
     let text_left = icon_rect.right() + 9.0;
-    // The workbench's own button rather than egui's, laid out right-to-left
-    // from the header's trailing inset. The rect this replaces was authored
-    // beside the row at 26 points, but the egui button put into it drew at its
-    // own 30, so the header's control stood taller than the lifecycle row
-    // directly beneath it.
-    let mut trailing = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                egui::pos2(text_left, rect.top()),
-                egui::pos2(rect.right() - 11.0, rect.bottom()),
-            ))
-            .layout(Layout::right_to_left(Align::Center)),
-    );
-    trailing.spacing_mut().item_spacing.x = 6.0;
-    let rename = Button::new("Name\u{2026}")
-        .show(&mut trailing)
-        .on_hover_text("Name this analysis instance so every surface reports it by that name")
-        .clicked();
-    let actions_left = trailing.min_rect().left();
     // A blocked analysis says so with its mark; a production one says nothing
     // about its availability, and any other availability is named neutrally.
     let blocked = !selected.issues.is_empty()
@@ -668,7 +628,7 @@ fn analysis_form_header(
     } else {
         Some(availability_label(selected.kind)).filter(|label| *label != "Production")
     };
-    let status_right = actions_left - 8.0;
+    let status_right = rect.right() - 11.0;
     let status_left = status.map_or(status_right, |status| {
         let status_font = theme::sans(tokens::FS_0, FontWeight::Regular);
         let galley = ui
@@ -717,7 +677,6 @@ fn analysis_form_header(
     if let Some(error) = validation_error {
         response.on_hover_text(error);
     }
-    rename
 }
 
 fn analysis_icon(kind: AnalysisKind) -> WorkbenchIcon {
@@ -754,51 +713,6 @@ fn analysis_icon(kind: AnalysisKind) -> WorkbenchIcon {
         | AnalysisKind::Qpxf
         | AnalysisKind::Envelope => WorkbenchIcon::Simulate,
     }
-}
-
-fn lifecycle_toolbar(
-    ui: &mut Ui,
-    selected: &SelectedAnalysis,
-    action: &mut Option<AnalysisAction>,
-) {
-    let t = Tokens::get(ui.ctx());
-    let content_width = (ui.available_width() - 16.0).max(1.0);
-    let response = egui::Frame::new()
-        .fill(t.color.bg_panel)
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_width(content_width);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal_wrapped(|ui| {
-                if Button::new("Clone").icon(Icon::Copy).show(ui).clicked() {
-                    *action = Some(AnalysisAction::Clone);
-                }
-                if Button::new("Earlier")
-                    .enabled(selected.position > 0)
-                    .show(ui)
-                    .clicked()
-                {
-                    *action = Some(AnalysisAction::Earlier(selected.position - 1));
-                }
-                if Button::new("Later")
-                    .enabled(selected.position + 1 < selected.plan_length)
-                    .show(ui)
-                    .clicked()
-                {
-                    *action = Some(AnalysisAction::Later(selected.position + 1));
-                }
-                if Button::new("Remove").show(ui).clicked() {
-                    *action = Some(AnalysisAction::Remove);
-                }
-            });
-        })
-        .response;
-    ui.painter().hline(
-        response.rect.x_range(),
-        response.rect.bottom(),
-        Stroke::new(1.0, t.color.border),
-    );
 }
 
 fn analysis_form_body(

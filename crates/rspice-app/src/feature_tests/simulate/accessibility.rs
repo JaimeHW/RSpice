@@ -478,8 +478,8 @@ fn the_analysis_catalogue_is_hosted_by_the_frame_on_every_route() {
 /// against the enum rather than trusting the sentence.
 pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     use rspice_app_simulate::workbench::state::workflow_drafts::{
-        CaptureGroupDraft, ClonePlanDraft, DesignVariableDraft, RenameAnalysisDraft,
-        SavedOutputDraft, SimulationPlanManagerDraft, SimulationWorkflowDialog,
+        CaptureGroupDraft, ClonePlanDraft, DesignVariableDraft, SavedOutputDraft,
+        SimulationPlanManagerDraft, SimulationWorkflowDialog,
     };
     use rspice_app_state::simulation::plan::{
         AnalysisKind, AnalysisNumericOverride, NumericOverrideOption, SolverOwnership,
@@ -528,14 +528,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         SimulationPlanManagerDraft::new(plan_id, plan_name),
     ));
     overlays.push(("plan manager".to_owned(), app));
-
-    // Renaming an analysis.
-    let mut app = studio_route(SimulationPage::Analyses, None);
-    let instance = first_enabled_instance(&app);
-    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::RenameAnalysis(
-        RenameAnalysisDraft::for_instance(instance, "Transient", "Startup transient"),
-    ));
-    overlays.push(("rename analysis".to_owned(), app));
 
     // The run-points picker.
     let mut app = studio_route(SimulationPage::Analyses, None);
@@ -628,7 +620,6 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                     SimulationWorkflowDialog::ClonePlan(_) => "ClonePlan",
                     SimulationWorkflowDialog::DesignVariable(_) => "DesignVariable",
                     SimulationWorkflowDialog::SavedOutput(_) => "SavedOutput",
-                    SimulationWorkflowDialog::RenameAnalysis(_) => "RenameAnalysis",
                     SimulationWorkflowDialog::CaptureGroup(_) => "CaptureGroup",
                     SimulationWorkflowDialog::AnalysisRunPoints(_) => "AnalysisRunPoints",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
@@ -640,7 +631,6 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
         "ClonePlan",
         "DesignVariable",
         "SavedOutput",
-        "RenameAnalysis",
         "CaptureGroup",
         "AnalysisRunPoints",
         "DesignVariableImport",

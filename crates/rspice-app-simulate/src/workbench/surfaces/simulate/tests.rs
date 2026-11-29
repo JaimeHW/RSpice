@@ -1635,12 +1635,12 @@ fn output_specifications_require_an_explicit_active_dataset() {
 #[test]
 fn editor_structure_changes_preserve_the_selected_form_viewport_anchor() {
     let anchor_y = 135.0;
-    let displaced_y = anchor_y + 2.0 * ANALYSIS_ROW_HEIGHT + ANALYSIS_GROUP_HEADER_HEIGHT;
+    let displaced_y = anchor_y + 84.0;
     let measured_delta = editor_anchor_scroll_delta(anchor_y, displaced_y);
 
     assert_eq!(
         adjusted_scroll_for_stack_delta(420.0, 0.0, measured_delta),
-        420.0 + 2.0 * ANALYSIS_ROW_HEIGHT + ANALYSIS_GROUP_HEADER_HEIGHT
+        420.0 + 84.0
     );
     assert_eq!(editor_anchor_scroll_delta(280.0, 180.0), -100.0);
     assert_eq!(adjusted_scroll_for_stack_delta(20.0, 0.0, -100.0), 0.0);

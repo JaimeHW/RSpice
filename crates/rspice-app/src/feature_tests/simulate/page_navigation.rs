@@ -671,7 +671,7 @@ fn the_empty_analysis_rail_offers_the_action_that_fills_it() {
         );
     });
     assert!(
-        empty.contains("No analysis instances"),
+        empty.contains("No analyses"),
         "the rail states what it is holding:\n{empty}"
     );
     assert!(

@@ -177,8 +177,6 @@ pub(super) fn selected_analysis(
         prerequisite_roles,
         prerequisite_candidates,
         lifecycle: instance.lifecycle(),
-        position,
-        plan_length: plan.instances().len(),
         issues,
         contextual_dependency_error: reason,
         repair_label,
@@ -234,41 +232,6 @@ pub fn apply_analysis_action(
     action: AnalysisAction,
 ) {
     match action {
-        AnalysisAction::Clone => {
-            let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
-            let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
-                Ok(plan) => plan.clone_instance(id).map_err(|error| error.to_string()),
-                Err(error) => Err(error),
-            };
-            cx.model
-                .record_setup_change(SimulationPage::Analyses.label(), step);
-            match result {
-                Ok((clone_id, receipt)) => {
-                    invalidate_after_analysis_edit(cx);
-                    cx.state.active_analysis_instance = Some(clone_id);
-                    record_receipt(cx, &receipt);
-                }
-                Err(error) => record_failure(cx, "Clone", &error),
-            }
-        }
-        AnalysisAction::Earlier(position) | AnalysisAction::Later(position) => {
-            let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
-            let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
-                Ok(plan) => plan
-                    .reorder(id, position)
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error),
-            };
-            cx.model
-                .record_setup_change(SimulationPage::Analyses.label(), step);
-            match result {
-                Ok(receipt) => {
-                    invalidate_after_analysis_edit(cx);
-                    record_receipt(cx, &receipt);
-                }
-                Err(error) => record_failure(cx, "Reorder", &error),
-            }
-        }
         AnalysisAction::BindDependency {
             prerequisite,
             target,

@@ -39,6 +39,7 @@ use plan_issue_wording::*;
 use title_row::*;
 use workflows::*;
 
+pub use analysis_list::{AnalysisListState, commit_analysis_name};
 pub use contract_card::{engineering_statement, plan_statement_for};
 pub use pages::reads_foreign_answers;
 
@@ -67,9 +68,9 @@ use crate::workbench::framework::feature::{CommandSet, Cx};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{
-    AnalysisRunPointsDraft, ClonePlanDraft, DesignVariableDraft, RenameAnalysisDraft,
-    SavedOutputDraft, SimulationPlanManagerDraft, SimulationPlanManagerMode,
-    SimulationWorkflowDialog, WorkbenchSession, Workspace,
+    AnalysisRunPointsDraft, ClonePlanDraft, DesignVariableDraft, SavedOutputDraft,
+    SimulationPlanManagerDraft, SimulationPlanManagerMode, SimulationWorkflowDialog,
+    WorkbenchSession, Workspace,
 };
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation::output_contract::SavedOutputStorageEstimate;
@@ -101,9 +102,6 @@ pub const ANALYSIS_CATEGORY_ORDER: [&str; 6] = AnalysisKind::GROUPS;
 
 #[derive(Debug, Clone, Copy)]
 pub enum AnalysisAction {
-    Clone,
-    Earlier(usize),
-    Later(usize),
     BindDependency {
         prerequisite: AnalysisKind,
         target: AnalysisInstanceId,
@@ -180,7 +178,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     // this one scroll, on one resolution of the plan's
                     // participation as on the split route.
                     let participation = participation::PlanParticipation::resolve(cx.model);
-                    ordered_instance_stack(ui, cx, &participation);
+                    analysis_list(ui, cx, &participation);
                     ui.add_space(STACKED_WORKSPACE_GAP);
                     analysis_editor(
                         ui,
@@ -278,7 +276,7 @@ fn split_analysis_route(
         .auto_shrink([false, false])
         .show(&mut stack, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ordered_instance_stack(ui, cx, &participation);
+            analysis_list(ui, cx, &participation);
         });
 
     // The editor's height follows its width, so it withholds the scrollbar's
@@ -317,31 +315,32 @@ fn analysis_workspace_is_split(window_width: f32) -> bool {
     window_width > SIMULATION_STACK_BREAKPOINT
 }
 
-/// The list's and the editor's widths out of `available`. Each keeps its
-/// least while the room allows; under both, the editor keeps its least and
-/// the list narrows to what its rows' content needs, and the editor takes
-/// the rest, its fields falling to one column where they no longer fit two.
+/// The list's and the editor's widths out of `available`. The editor takes a
+/// little under half and the list the rest, since the list's table carries
+/// the plan's whole summary on one line a row. Each keeps its least while
+/// the room allows; under both, the editor keeps its least and the list
+/// narrows, its Settings column eliding first.
 pub fn analysis_split_widths(available: f32, viewport_width: f32) -> (f32, f32) {
     let usable = (available - 1.0).max(1.0);
-    let (left_fraction, left_min, right_min) = analysis_column_constraints(viewport_width);
-    let left = (usable * left_fraction)
-        .max(left_min)
-        .min((usable - right_min).max(analysis_row_content_min_width()))
+    let (editor_fraction, list_min, editor_min) = analysis_column_constraints(viewport_width);
+    let editor = (usable * editor_fraction)
+        .min(usable - list_min)
+        .max(editor_min)
         .min(usable);
-    (left, (usable - left).max(1.0))
+    ((usable - editor).max(1.0), editor.max(1.0))
 }
 
 fn analysis_column_constraints(viewport_width: f32) -> (f32, f32, f32) {
     if viewport_width <= 1_020.0 {
         (
-            0.29,
-            ANALYSIS_STACK_TABLET_MIN_WIDTH.max(analysis_row_content_min_width()),
+            0.5,
+            ANALYSIS_STACK_TABLET_MIN_WIDTH,
             ANALYSIS_EDITOR_TABLET_MIN_WIDTH,
         )
     } else {
         (
-            0.34,
-            ANALYSIS_STACK_DESKTOP_MIN_WIDTH.max(analysis_row_content_min_width()),
+            0.46,
+            ANALYSIS_STACK_DESKTOP_MIN_WIDTH,
             ANALYSIS_EDITOR_DESKTOP_MIN_WIDTH,
         )
     }
