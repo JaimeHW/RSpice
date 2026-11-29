@@ -419,7 +419,7 @@ def provider_decision_clock(browser):
         finished_ms = time.time_ns() // 1_000_000
         if any(c["label"] == "Publish provider decision" for c in controls(browser.snapshot())):
             raise AssertionError("Successful provider publication did not complete the dialog")
-        choose_command(browser, save)
+        choose_command(browser, save, group="File" if save == "Save" else None)
 
         def persisted():
             current = canonical_projects(browser)
@@ -458,7 +458,7 @@ def edit_transient(browser, *edits):
     """Set the plan's transient fields on the Simulation workspace, each `(label, value)` typed
     and committed as a reader does, and wait until the page holds each value."""
     choose_command(browser, "Open Simulate workspace")
-    browser.click("Analyses, 1 / 1", "button")
+    browser.click("Analyses", "button")
 
     def field(label):
         found = [control for control in controls(browser.snapshot())
@@ -485,7 +485,7 @@ def run_with_saved_provider(browser, decision):
     # the next frame shows. The Simulation workspace states the plan's newest
     # run either way, so read the outcome there rather than race the hop.
     choose_command(browser, "Open Simulate workspace")
-    wait_for(lambda: any(c["value"] == "Run 1 finished"
+    wait_for(lambda: any(c["label"].startswith("Run 1 complete")
                         for c in controls(browser.snapshot())), "the saved-provider simulation", 120)
     browser.capture("provider-run-completed")
     choose_command(browser, "History")
@@ -724,9 +724,11 @@ def choose_command(browser, label, *, input_burst=False, keyboard=(), group=None
     if group is not None:
         # A command and a page can share a name (File > Save, Simulate > Setup > Save):
         # the palette tells them apart by the group it lists under each option.
-        option = next(control for control in controls(browser.snapshot())
-                      if control["label"] == label and control["role"] == "listBoxOption"
-                      and control["description"] == group)
+        option = next((control for control in controls(browser.snapshot())
+                       if control["label"] == label and control["role"] == "listBoxOption"
+                       and control["description"] == group), None)
+        if option is None:
+            raise AssertionError(f"No {label!r} command listed under {group!r}")
         click_control(browser, option)
         return
     browser.click(label, "listBoxOption", keyboard=keyboard)
@@ -771,7 +773,9 @@ BROWSER_FILE_OPERATION = "Browser file operation"
 def results_storage(rendered):
     """The Save page's Results storage statement: what the page holds in memory, and whether the
     project's results store in the browser's own storage keeps it."""
-    statements = {text for control in rendered for text in (control["label"], control["value"])
+    # A wrapped label also lists each of its lines as a text run; the label holds the whole statement.
+    statements = {text for control in rendered if control.get("role") != "textRun"
+                  for text in (control["label"], control["value"])
                   if " in this page's memory · " in text}
     if len(statements) > 1:
         raise AssertionError(f"The Save page states its results storage twice: {sorted(statements)}")
