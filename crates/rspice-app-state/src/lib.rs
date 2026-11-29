@@ -48,6 +48,7 @@ pub mod workbench {
         pub mod cell_usage;
         pub mod design_checks;
         pub mod design_history;
+        pub mod design_names;
         pub mod diagnostic_store;
         mod import_report;
         mod lettering;
