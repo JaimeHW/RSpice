@@ -1,5 +1,6 @@
 //! Stable, ordered simulation-plan editor and fail-closed preflight.
 
+mod add_to_outputs;
 mod advanced_options;
 mod analysis_editor;
 pub(in crate::workbench::surfaces) mod analysis_form;
@@ -41,6 +42,7 @@ use plan_issue_wording::*;
 use title_row::*;
 use workflows::*;
 
+pub(crate) use add_to_outputs::add_to_outputs;
 pub(crate) use analysis_editor::inline_form;
 pub use analysis_list::{AnalysisListState, commit_analysis_name};
 pub(crate) use analysis_list::{

@@ -271,6 +271,13 @@ impl SimulateFeature {
     ) {
         cx.state.active_analysis_instance = instance;
     }
+
+    /// Add `expression` to the open test's outputs as one step of Undo, or
+    /// select the output that already reads it, as Results, the calculator
+    /// or the dock's measurement form asks. The status bar names the test.
+    pub fn add_to_outputs(cx: &mut Cx<'_, Self>, expression: &str) {
+        crate::workbench::surfaces::simulate::add_to_outputs(cx, expression);
+    }
 }
 
 /// Arm the analysis catalogue, from wherever the reader asked for it.

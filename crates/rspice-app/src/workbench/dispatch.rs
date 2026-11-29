@@ -69,13 +69,13 @@ use rspice_app_workbench::workbench::framework::command_registry::{
 use rspice_app_workbench::workbench::framework::feature::{Execute, held_back};
 use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
-    self, ApplyPathVariables, ApplyWaveformDefaults, ArmPartPlacement, AskNewSheetFormat,
-    BindComponentModel, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, ExportDataset,
-    FollowSchematicGrid, MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor,
-    OpenStimulusDefinition, OpenSymbolAuthoring, PrintActiveView, ProjectFileAction,
-    PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway, SelectAnalysisInstance,
-    SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput,
-    ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    self, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults, ArmPartPlacement,
+    AskNewSheetFormat, BindComponentModel, CellHousekeeping, ClearSelectedModel,
+    CloseForLiveMirror, ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign,
+    OpenInVerify, OpenPropertyEditor, OpenStimulusDefinition, OpenSymbolAuthoring, PrintActiveView,
+    ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway,
+    SelectAnalysisInstance, SetFamilyFilter, ShowOnSchematic, ShowProjectDeck,
+    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// Whether the command `key` names runs at once while the focused source
@@ -469,6 +469,13 @@ impl RSpiceApp {
             |app| &mut app.state.workbench.outbox,
             |app, SelectAnalysisInstance(instance)| {
                 SimulateFeature::select_analysis_instance(&mut features::cx(app), instance);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, AddToOutputs(expression)| {
+                SimulateFeature::add_to_outputs(&mut features::cx(app), &expression);
             },
         );
         requests::drain(

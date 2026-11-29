@@ -256,6 +256,17 @@ impl Request for SelectAnalysisInstance {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Add `expression` to the open test's outputs, named by the expression, as
+/// one step of Undo, or select the output that already reads it. Raised by
+/// Results' Add measurement, the calculator and a trace's menu, and taken
+/// straight after the call that raised it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddToOutputs(pub String);
+
+impl Request for AddToOutputs {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Open Verify on `page`, with the specification measured as `specification`
 /// selected when it names one, or the SOA check `check` names. Raised by a
 /// requirement line on a result, and taken straight after the call that
