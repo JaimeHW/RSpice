@@ -83,6 +83,11 @@ fn ownership_and_rows(
 
 /// Draw every advanced option this analysis owns, and report what was edited.
 ///
+/// Each group is a section that starts closed: its band says what it holds,
+/// the setting its chooser holds and how many of its options this analysis
+/// changes, and a press opens it. `open` holds the sections the reader
+/// opened, by heading, for every analysis that has them.
+///
 /// `held` is the option field left holding typed text, and that text: the
 /// field shows it rather than the value the plan resolves.
 pub(in crate::workbench::surfaces::simulate) fn fields(
@@ -91,6 +96,7 @@ pub(in crate::workbench::surfaces::simulate) fn fields(
     draft: &AnalysisDraft,
     instance: AnalysisInstanceId,
     held: Option<(NumericOverrideOption, &str)>,
+    open: &mut std::collections::BTreeSet<&'static str>,
 ) -> OptionFields {
     let (_, offered) = ownership_and_rows(model, draft, instance);
     let mut asked = OptionFields {
@@ -98,7 +104,17 @@ pub(in crate::workbench::surfaces::simulate) fn fields(
         open: None,
     };
     for (heading, rows) in grouped(&offered) {
-        super::sub_header(ui, heading);
+        let shown = open.contains(heading);
+        let summary = group_summary(&rows);
+        if rspice_ui_kit::panels::section_header_folding(ui, heading, Some(&summary), shown)
+            .clicked()
+            && !open.remove(heading)
+        {
+            open.insert(heading);
+        }
+        if !shown {
+            continue;
+        }
         for row in rows {
             if let Some(edit) = advanced_options::draw_field(ui, row, |ui, row| {
                 field(ui, row, held, &mut asked.open)
@@ -108,6 +124,34 @@ pub(in crate::workbench::surfaces::simulate) fn fields(
         }
     }
     asked
+}
+
+/// What a group's band says: the setting its chooser holds, where it has
+/// one, then "defaults" or how many of its options this analysis changes.
+fn group_summary(rows: &[&AdvancedOptionRow]) -> String {
+    let chosen = rows
+        .iter()
+        .find(|row| {
+            matches!(
+                row.option.value_kind(),
+                OverrideValueKind::Method
+                    | OverrideValueKind::Damping
+                    | OverrideValueKind::Solver
+                    | OverrideValueKind::TimeDomainMode
+            )
+        })
+        .map(|row| row.effective.clone());
+    let changed = rows.iter().filter(|row| row.authored.is_some()).count();
+    let state = if changed == 0 {
+        "defaults".to_owned()
+    } else {
+        format!("{changed} changed")
+    };
+    chosen
+        .into_iter()
+        .chain(std::iter::once(state))
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ")
 }
 
 /// The rows a form draws, under the headings it draws them under.

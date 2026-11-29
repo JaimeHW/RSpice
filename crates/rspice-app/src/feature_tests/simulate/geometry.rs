@@ -126,6 +126,7 @@ fn analyses_form_lines(kind: AnalysisKind, width: f32) -> Option<Vec<PaintedLine
     };
     app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
     app.state.simulate.active_analysis_instance = Some(instance);
+    super::accessibility::open_every_option_section(&mut app);
     let mut run = || {
         ctx.run_ui(
             egui::RawInput {

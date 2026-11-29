@@ -98,6 +98,8 @@ fn studio_fixture() -> RSpiceApp {
     };
     let noise = of_kind(&app, AnalysisKind::Noise);
     let stb = of_kind(&app, AnalysisKind::Stb);
+    // The sweeps reach every option field, so every advanced section is open.
+    open_every_option_section(&mut app);
     if let Some(plan) = app.state.model.sim_setup.analysis_plan.as_mut() {
         if let Some(noise) = noise {
             let _ = plan.set_run_at(noise, AnalysisRunAt::NominalPoint);
@@ -107,6 +109,16 @@ fn studio_fixture() -> RSpiceApp {
         }
     }
     app
+}
+
+/// Open every advanced-option section the analysis editor folds: each
+/// starts closed, and a gate over the fields in them has to see them.
+pub(super) fn open_every_option_section(app: &mut RSpiceApp) {
+    use rspice_app_state::simulation::plan::OverrideSection;
+    app.state
+        .simulate
+        .open_option_sections
+        .extend(OverrideSection::ALL.iter().map(|section| section.title()));
 }
 
 /// The fixture with an instance of `kind` in it, and that instance selected.

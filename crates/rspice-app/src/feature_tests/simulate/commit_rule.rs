@@ -64,6 +64,8 @@ fn analyses_page() -> Replay {
     state.workbench.activate(Workspace::Simulate);
     state.simulate.simulation_page = SimulationPage::Analyses;
     state.simulate.active_analysis_instance = Some(transient);
+    // The reader opened the section the truncation bound is in.
+    state.simulate.open_option_sections.insert("Integration");
     replay.frames(Vec::new());
     replay
 }

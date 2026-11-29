@@ -469,6 +469,7 @@ pub(super) fn analysis_editor(
                     .as_ref()
                     .map(|(option, text)| (*option, text.as_str())),
                 &mut option_fields,
+                &mut cx.state.open_option_sections,
                 &mut checkpoint_action,
             );
             if let Some(asked) = run_at_block(
@@ -828,6 +829,7 @@ fn analysis_form_body(
     selected: AnalysisInstanceId,
     held_option: Option<(NumericOverrideOption, &str)>,
     option_fields: &mut analysis_form::options::OptionFields,
+    open_option_sections: &mut std::collections::BTreeSet<&'static str>,
     checkpoint_action: &mut Option<checkpoint_exchange::Action>,
 ) -> f32 {
     let project_revision = model.workspace.content.project.revision();
@@ -966,8 +968,14 @@ fn analysis_form_body(
                 )
                 .map(checkpoint_exchange::Action::Transient);
             }
-            *option_fields =
-                analysis_form::options::fields(ui, model, draft, selected, held_option);
+            *option_fields = analysis_form::options::fields(
+                ui,
+                model,
+                draft,
+                selected,
+                held_option,
+                open_option_sections,
+            );
         },
     );
     top

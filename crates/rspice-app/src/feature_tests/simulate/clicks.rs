@@ -895,6 +895,7 @@ fn a_click_on_an_option_switch_authors_the_override_it_states() {
         .map(|(id, _)| id)
         .expect("a DC sweep inserts");
     app.state.simulate.active_analysis_instance = Some(sweep);
+    super::accessibility::open_every_option_section(&mut app);
     let label = NumericOverrideOption::GminStepping.label();
 
     // Tall enough that the option fields, which sit under the analysis's own
@@ -922,6 +923,54 @@ fn a_click_on_an_option_switch_authors_the_override_it_states() {
         authored.as_deref(),
         Some("off"),
         "the switch authored the setting it now shows; the plan's own is on"
+    );
+}
+
+/// An analysis's advanced options start folded under their section bands,
+/// each band saying what it holds. A press on a band opens it, and it stays
+/// open on the next analysis that has the same section.
+#[test]
+fn advanced_option_sections_open_on_a_press_and_stay_open() {
+    use rspice_app_state::simulation::plan::{AnalysisKind, NumericOverrideOption};
+
+    let mut app = RSpiceApp::test_instance();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the test instance has a stable plan");
+    let first = plan.insert(AnalysisKind::Transient).expect("a transient").0;
+    let second = plan.insert(AnalysisKind::Transient).expect("a transient").0;
+    app.state.simulate.active_analysis_instance = Some(first);
+    let charge = NumericOverrideOption::Chgtol.label();
+    let band = |label: &str| label.starts_with("Integration, ");
+
+    let mut studio = Studio::open(app, SimulationPage::Analyses, (1280.0, 4000.0));
+    assert!(
+        studio.announces(|label| label == "Integration, TRAP \u{00b7} defaults"),
+        "the closed band says the method and that nothing is changed"
+    );
+    assert!(
+        !studio.announces(|label| label == charge),
+        "a closed section draws none of its fields"
+    );
+    studio.click(band);
+    assert!(
+        studio.announces(|label| label == charge),
+        "the band opened its section"
+    );
+
+    studio.app.state.simulate.active_analysis_instance = Some(second);
+    studio.send(Vec::new());
+    assert!(
+        studio.announces(|label| label == charge),
+        "the section stays open on the next analysis that has it"
+    );
+    studio.click(band);
+    assert!(
+        !studio.announces(|label| label == charge),
+        "a second press folds it again"
     );
 }
 
