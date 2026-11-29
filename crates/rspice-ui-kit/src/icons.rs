@@ -134,7 +134,7 @@ impl Icon {
             Self::Run => "Run",
             Self::Library => "Library workspace",
             Self::Schematic => "Schematic workspace",
-            Self::Simulate => "Simulation workspace",
+            Self::Simulate => "Simulate workspace",
             Self::Results => "Results workspace",
             Self::Trash => "Delete",
             Self::ChevronUp => "Move up",

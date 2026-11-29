@@ -179,8 +179,10 @@ fn a_selected_record_paints_every_field_of_its_contract() {
     );
 }
 
+/// Every page opens with the one bar, which names the test; the page names
+/// itself once, on its open row in the rail.
 #[test]
-fn every_setup_route_renders_its_own_heading_without_an_identity_clash() {
+fn every_setup_route_opens_with_the_bar_without_an_identity_clash() {
     for page in SimulationPage::NAVIGATION {
         if page == SimulationPage::Analyses {
             continue;
@@ -188,8 +190,8 @@ fn every_setup_route_renders_its_own_heading_without_an_identity_clash() {
         for width in [720.0, 1200.0] {
             let rendered = render(page, width);
             assert!(
-                rendered.contains(page.title()),
-                "{page:?} at {width}px did not render its own title:\n{rendered}"
+                rendered.lines().any(|line| line == "Default plan"),
+                "{page:?} at {width}px did not open with the bar naming the test:\n{rendered}"
             );
             assert!(
                 !rendered.contains("First use of")

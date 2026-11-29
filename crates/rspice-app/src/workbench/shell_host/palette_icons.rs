@@ -31,7 +31,7 @@ pub(super) fn feature_palette_icon(key: CommandKey) -> Option<Icon> {
         return match command {
             SimulateCommand::Run => Some(Icon::Run),
             SimulateCommand::Stop => Some(Icon::Stop),
-            SimulateCommand::Preflight => Some(Icon::Check),
+            SimulateCommand::Check => Some(Icon::Check),
             _ => None,
         };
     }

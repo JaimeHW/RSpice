@@ -93,7 +93,25 @@ pub mod results_post;
 mod results_update;
 mod run_inputs;
 mod run_lines;
+use rspice_app_state::state::TaskProgress;
 use run_lines::write_run_line;
+
+/// A point as the run set spells it: `SS, 0.9 V, 125 °C`, then each value
+/// it sweeps, `rload = 2k`.
+fn point_words(point: &rspice_results::provenance::AnalysisResultPvtPoint) -> String {
+    let mut words = vec![point.process().to_ascii_uppercase()];
+    if let Some(volts) = point.supply_voltage() {
+        words.push(format!("{volts} V"));
+    }
+    words.push(format!("{} \u{b0}C", point.temperature_celsius()));
+    words.extend(
+        point
+            .swept_values()
+            .iter()
+            .map(|swept| format!("{} = {}", swept.name, swept.value)),
+    );
+    words.join(", ")
+}
 mod stored_results;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_execution;
@@ -252,10 +270,13 @@ pub struct SimulationController {
     looked_over: Option<RunEvent>,
     /// The run whose last completion left the view showing it as it is kept.
     view_current_for: Option<u64>,
-    /// Current analysis index (1-based for display: "Analysis 2/4")
+    /// The task running, counted from 1.
     pub current_analysis_idx: usize,
     /// Total number of analyses in current batch
     pub total_analyses: usize,
+    /// When the batch's first task started: what its finished tasks are
+    /// timed from.
+    task_clock: Option<std::time::Instant>,
     /// Cached netlist for multi-analysis runs (avoids regeneration)
     cached_netlist: Option<std::sync::Arc<str>>,
     /// Runtime coordinator for transient-derived viewer data (eye/FFT).
@@ -333,6 +354,7 @@ impl SimulationController {
             view_current_for: None,
             current_analysis_idx: 0,
             total_analyses: 0,
+            task_clock: None,
             cached_netlist: None,
             transient_post: transient_post::TransientPostCoordinator::default(),
             design_execution_epoch: 0,
@@ -668,6 +690,7 @@ impl SimulationController {
         self.runner.begin_hdl_run();
         self.total_analyses = dispatch.task_count();
         self.current_analysis_idx = 0;
+        self.task_clock = None;
         self.cached_netlist = Some(std::sync::Arc::clone(dispatch.shared_executable_netlist()));
 
         // The design a schematic run solves is the cell its cross-probe map
@@ -899,6 +922,7 @@ impl SimulationController {
         self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
         self.current_analysis_idx = 0;
         self.total_analyses = 0;
+        self.task_clock = None;
         self.transient_post = transient_post::TransientPostCoordinator::default();
         self.active_campaign = None;
     }
@@ -1072,6 +1096,7 @@ impl SimulationController {
         };
 
         self.current_analysis_idx += 1;
+        self.state_task_progress(state, &next_analysis, &analysis_name);
 
         // A PVT declaration's turn assembles the family from the point results
         // the queue has already retained. It never reaches the runner: the
@@ -1111,15 +1136,13 @@ impl SimulationController {
         });
         self.current_saved_output_contracts = next_analysis.saved_output_contracts().to_vec();
 
-        // Update status with multi-analysis progress
-        let status_msg = if self.total_analyses > 1 {
-            format!(
-                "Analysis {}/{}: {}",
-                self.current_analysis_idx, self.total_analyses, analysis_name
-            )
-        } else {
-            analysis_name.clone()
-        };
+        let status_msg = state
+            .model()
+            .simulation
+            .execution
+            .task_progress
+            .as_ref()
+            .map_or_else(|| analysis_name.clone(), TaskProgress::line);
         state.model_mut().simulation.execution.status = status_msg.clone();
 
         self.run_line(
@@ -1992,7 +2015,20 @@ impl SimulationController {
         let storage_stop = completed_run
             .and_then(|run| run.results_storage_stop())
             .map(|stop| stop.budget.is_some());
+        let ran_test = completed_run
+            .and_then(|run| run.prepared_receipt())
+            .and_then(rspice_app_state::state::PreparedRunReceipt::simulation_plan_id);
         self.clear_live_preview();
+        model.simulation.execution.task_progress = None;
+        self.task_clock = None;
+        model.simulation.execution.ended =
+            completed_run_id.map(|run| rspice_app_state::state::RunEnded {
+                run,
+                test: model
+                    .active_plan_revision()
+                    .filter(|(test, _)| Some(*test) == ran_test),
+                project: model.workspace.content.project.revision().get(),
+            });
 
         if let Some(run_id) = completed_run_id
             && let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id)
@@ -2285,6 +2321,38 @@ impl SimulationController {
         canonical_analysis_kind(spec).result_analysis_type()
     }
 
+    /// Where the run stands as task `current_analysis_idx` starts: its place,
+    /// the analysis and point it solves, and how long the rest will take at
+    /// the pace of the tasks already finished. A run of one task has no
+    /// place to state.
+    fn state_task_progress(
+        &mut self,
+        state: &mut impl RunHost,
+        task: &crate::simulation::execution::AuthorizedTaskDispatch,
+        label: &str,
+    ) {
+        let clock = *self.task_clock.get_or_insert_with(std::time::Instant::now);
+        let finished = self.current_analysis_idx.saturating_sub(1);
+        let analysis = state
+            .model()
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .and_then(|plan| plan.instance(task.authored_instance_id()))
+            .map_or_else(
+                || label.to_owned(),
+                |instance| instance.display_name().to_owned(),
+            );
+        let progress = (self.total_analyses > 1).then(|| TaskProgress {
+            task: self.current_analysis_idx,
+            tasks: self.total_analyses,
+            analysis,
+            point: task.pvt_point().map(point_words),
+            left: TaskProgress::measured_left(clock.elapsed(), finished, self.total_analyses),
+        });
+        state.model_mut().simulation.execution.task_progress = progress;
+    }
+
     /// Observe runner status and drain final checkpoint evidence before applying completion.
     fn poll_completion(
         &mut self,
@@ -2308,17 +2376,13 @@ impl SimulationController {
         } else if !matches!(status, SimulationStatus::Idle)
             && !matches!(status, SimulationStatus::Completed { .. })
         {
-            // Show progress-aware status
-            let phase =
-                run_lines::phase_words(&status).unwrap_or_else(|| status.display_name().to_owned());
-            if self.total_analyses > 1 {
-                model.simulation.execution.status = format!(
-                    "Analysis {}/{}: {phase}",
-                    self.current_analysis_idx, self.total_analyses,
-                );
-            } else {
-                model.simulation.execution.status = phase;
-            }
+            // A run of several tasks states its place in the run; one task
+            // states the stage the engine has reached.
+            model.simulation.execution.status = match &model.simulation.execution.task_progress {
+                Some(progress) => progress.line(),
+                None => run_lines::phase_words(&status)
+                    .unwrap_or_else(|| status.display_name().to_owned()),
+            };
         }
 
         // Check for completion

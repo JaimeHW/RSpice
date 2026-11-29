@@ -55,8 +55,36 @@ pub(super) fn scaled_range(
 /// Y is the pane's own, and a pane drawing decades has to be scaled in
 /// decades: scaling a logarithmic pane's endpoints linearly moves its
 /// geometric centre, so a zoom in and a zoom back out did not return.
+/// The strip drawn against a signal the bar's tools act on, while the sheet
+/// draws it: its place among the session's strips, its analysis' model and
+/// the pane it plots.
+fn active_xy<'a>(
+    models: &'a [StripModel],
+    session: &rspice_results_ui::session::ResultViewerState,
+) -> Option<(usize, &'a StripModel, UnitPane<'a>)> {
+    let index = session.active_xy_strip()?;
+    if session
+        .maximized_xy_strip()
+        .is_some_and(|maximized| maximized != index)
+    {
+        return None;
+    }
+    let strip = session.xy_strips.get(index)?;
+    let model = models
+        .iter()
+        .find(|model| model.analysis_key == strip.analysis)
+        .filter(|model| model_is_visible(model, models, session))?;
+    let pane = model
+        .unit_panes()
+        .into_iter()
+        .find(|pane| pane.axis == strip.unit)?;
+    Some((index, model, pane))
+}
+
 /// The name of the strip the active pane belongs to, as the instrument bar's
-/// zoom and fit tooltips give it.
+/// zoom and fit tooltips give it: a strip drawn against a signal, while the
+/// reader works in one, is named by its curves and what they are drawn
+/// against.
 pub(crate) fn active_strip_name(state: &mut ResultsParts<'_>, t: &Tokens) -> Option<String> {
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
@@ -65,8 +93,172 @@ pub(crate) fn active_strip_name(state: &mut ResultsParts<'_>, t: &Tokens) -> Opt
         presentation.complex_number_display(),
         t,
     );
-    let (model, _, pane) = active_pane(&models, &state.results.session)?;
+    let session = &state.results.session;
+    if let Some((index, model, pane)) = active_xy(&models, session) {
+        let abscissa = &session.xy_strips[index].abscissa;
+        return Some(rspice_results_ui::waves::xy::strip_name(
+            model, &pane, abscissa,
+        ));
+    }
+    let (model, _, pane) = active_pane(&models, session)?;
     pane_name(model, &pane)
+}
+
+/// The width of the bar's span box: an interval as the details panel's
+/// range fields write it, `0 … 1 ms` or `250 … 750 µs`, whole at the field
+/// size; a longer one shows to fewer digits at rest.
+const SPAN_BOX_WIDTH: f32 = 112.0;
+
+/// What the bar's span box is published as.
+pub(crate) const SPAN_BOX_NAME: &str = "Span drawn";
+
+/// The gap between the parts of the bar's span field: the bar's gap
+/// between two controls.
+const SPAN_FIELD_GAP: f32 = 4.0;
+
+/// The width the bar gives the active strip's own field, when it has one:
+/// a strip drawn against a signal carries the span of the sweep it draws,
+/// named by its quantity, and the toggle that has it follow its analysis'
+/// strip.
+pub(crate) fn active_strip_field_width(
+    state: &mut ResultsParts<'_>,
+    ui: &Ui,
+    t: &Tokens,
+) -> Option<f32> {
+    let presentation = state.results_reads().presentation_policy();
+    let models = cached_models(
+        &state.model.simulation,
+        state.results,
+        presentation.complex_number_display(),
+        t,
+    );
+    let (_, model, _) = active_xy(&models, &state.results.session)?;
+    model.x_range?;
+    let words = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                rspice_results_ui::waves::xy::sweep_name(model).to_owned(),
+                rspice_results_ui::strip::header_font(),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+    });
+    let follow = rspice_ui_kit::widgets::Button::new(rspice_results_ui::waves::xy::FOLLOW)
+        .measured_width(ui);
+    Some(words + SPAN_BOX_WIDTH + follow + 2.0 * SPAN_FIELD_GAP)
+}
+
+/// The span typed into the bar's span box, held within the record `domain`:
+/// empty text and the whole record are no span. `None` when the text does
+/// not read as an interval, `min … max`, as the details panel's range fields
+/// read one.
+pub(crate) fn typed_span(text: &str, unit: &str, domain: (f64, f64)) -> Option<Option<(f64, f64)>> {
+    if text.trim().is_empty() {
+        return Some(None);
+    }
+    let (start, stop) = super::super::axis_range::parse_axis_range(text, unit)?;
+    let (start, stop) = (start.max(domain.0), stop.min(domain.1));
+    (start < stop).then_some(((start, stop) != domain).then_some((start, stop)))
+}
+
+/// Draw the active strip's own field on the bar: the span of the sweep the
+/// strip drawn against a signal draws, in one box that writes and reads an
+/// interval as the details panel's range fields do, and the toggle that has
+/// it follow its analysis' strip. The box applies what was typed when the
+/// reader presses Enter or leaves it; text that does not read reverts.
+pub(crate) fn active_strip_field(ui: &mut Ui, state: &mut ResultsParts<'_>, t: &Tokens) {
+    use super::super::axis_range::{format_axis_range, shorter_axis_ranges};
+    use rspice_results_ui::waves::xy::{self, SpanEdit};
+    let presentation = state.results_reads().presentation_policy();
+    let models = cached_models(
+        &state.model.simulation,
+        state.results,
+        presentation.complex_number_display(),
+        t,
+    );
+    let Some((index, model, _)) = active_xy(&models, &state.results.session) else {
+        return;
+    };
+    let Some(domain) = model.x_range else {
+        return;
+    };
+    let session = &mut state.results.session;
+    let strip = session.xy_strips[index].clone();
+    let span = xy::drawn_span(session, &strip, domain);
+    let unit = model.x_unit.as_str();
+    let sweep = xy::sweep_name(model);
+    let height = rspice_results_ui::chrome::ResultBarMetrics::of(ui).instrument_control;
+    let id = egui::Id::new(("xy-span-draft", strip.key()));
+    let committed = format_axis_range(span, unit);
+    let draft = ui.data_mut(|data| data.get_temp::<String>(id));
+    // At rest a box too narrow for the interval shows it to fewer digits,
+    // never cut through its own ellipsis.
+    let font = rspice_ui_kit::theme::field_mono();
+    let inset = rspice_ui_kit::tokens::FIELD_TEXT_INSET;
+    let room = SPAN_BOX_WIDTH - 2.0 * inset;
+    let fits = |text: &str| {
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        }) <= room
+    };
+    let resting = std::iter::once(committed.clone())
+        .chain(shorter_axis_ranges(span, unit))
+        .find(|text| fits(text))
+        .unwrap_or_else(|| committed.clone());
+    let mut text = draft.clone().unwrap_or_else(|| resting.clone());
+    ui.spacing_mut().item_spacing.x = SPAN_FIELD_GAP;
+    ui.label(rspice_results_ui::strip::header_words(sweep, t));
+    let response = ui
+        .add_sized(
+            egui::vec2(SPAN_BOX_WIDTH, height),
+            egui::TextEdit::singleline(&mut text)
+                .id(id.with("edit"))
+                .font(font)
+                .margin(egui::Margin::symmetric(inset as i8, 2))
+                .vertical_align(egui::Align::Center),
+        )
+        .on_hover_text(format!(
+            "The span of {sweep} the curves are drawn over: {committed}. Enter applies; \
+             empty is the whole record. Typing a span stops following."
+        ));
+    rspice_ui_kit::widgets::name_control(ui, &response, SPAN_BOX_NAME);
+    let mut edit = None;
+    if response.has_focus() {
+        // Editing starts from the interval in full, not the shorter
+        // spelling shown at rest.
+        if draft.is_none() && text == resting {
+            text.clone_from(&committed);
+        }
+        ui.data_mut(|data| data.insert_temp(id, text.clone()));
+    } else if response.lost_focus() {
+        ui.data_mut(|data| data.remove::<String>(id));
+        if text != committed
+            && let Some(range) = typed_span(&text, unit, domain)
+            && (strip.follow_view || range != strip.sweep_range)
+        {
+            edit = Some(SpanEdit::Typed(range));
+        }
+    } else if draft.is_some() {
+        ui.data_mut(|data| data.remove::<String>(id));
+    }
+    if rspice_ui_kit::widgets::Button::new(xy::FOLLOW)
+        .selected(strip.follow_view)
+        .show(ui)
+        .on_hover_text(format!(
+            "Follow the {sweep} window the analysis' strip shows: zooming that strip \
+             chooses the span drawn here."
+        ))
+        .clicked()
+    {
+        edit = Some(SpanEdit::Follow(!strip.follow_view));
+    }
+    if let Some(edit) = edit {
+        xy::apply_span_edit(session, index, (span, domain), edit);
+    }
 }
 
 /// What the bar's strip tools read: whether a strip is active for them, its
@@ -84,7 +276,19 @@ pub(crate) fn active_strip_tools(
         presentation.complex_number_display(),
         t,
     );
-    match active_pane(&models, &state.results.session) {
+    let session = &state.results.session;
+    if let Some((index, _, _)) = active_xy(&models, session) {
+        let strip = &session.xy_strips[index];
+        let drawn = session.xy_focus.drawn.get(&strip.key());
+        let log_x_refusal = drawn.and_then(|drawn| drawn.log_x_refusal.clone());
+        return rspice_results_ui::chrome::instrument::StripTools {
+            active: true,
+            log_x: strip.log_x && log_x_refusal.is_none(),
+            log_x_refusal,
+            maximized,
+        };
+    }
+    match active_pane(&models, session) {
         Some((model, _, _)) => rspice_results_ui::chrome::instrument::StripTools {
             active: true,
             log_x: model.x_scale == XScale::Log10,
@@ -121,10 +325,34 @@ pub(crate) fn act_on_active_strip(state: &mut ResultsParts<'_>, t: &Tokens, tool
         t,
     );
     let session = &mut state.results.session;
+    if let Some((index, model, _)) = active_xy(&models, session) {
+        match tool {
+            StripTool::Maximize => stack::toggle_maximized_xy_strip(session, index),
+            StripTool::AddExpression => {
+                stack::open_expression_editor(session, model.analysis_key);
+            }
+            StripTool::LogX => {
+                let key = session.xy_strips[index].key();
+                let refused = session
+                    .xy_focus
+                    .drawn
+                    .get(&key)
+                    .is_some_and(|drawn| drawn.log_x_refusal.is_some());
+                if !refused {
+                    let held = &mut session.xy_strips[index];
+                    held.log_x = !held.log_x;
+                    // A range read on one scale is no view on the other.
+                    held.x_view = None;
+                }
+            }
+        }
+        return;
+    }
     let active = active_pane(&models, session).map(|(model, _, _)| model);
     match (tool, active) {
         (StripTool::Maximize, _) if session.maximized_strip.is_some() => {
             session.maximized_strip = None;
+            session.xy_focus.maximized = None;
         }
         (StripTool::Maximize, Some(model)) => {
             stack::toggle_maximized_strip(session, model.analysis_key);
@@ -147,6 +375,10 @@ pub(crate) fn zoom_active_pane(state: &mut ResultsParts<'_>, t: &Tokens, factor:
         presentation.complex_number_display(),
         t,
     );
+    if let Some((index, _, _)) = active_xy(&models, &state.results.session) {
+        zoom_xy_strip(&mut state.results.session, index, factor);
+        return;
+    }
     let Some((model, ordinal, pane)) = active_pane(&models, &state.results.session) else {
         return;
     };
@@ -191,6 +423,42 @@ pub(crate) fn zoom_active_pane(state: &mut ResultsParts<'_>, t: &Tokens, factor:
     }
 }
 
+/// Magnify the strip drawn against a signal at `index` about the centre of
+/// the window it last drew, each axis in its own space.
+fn zoom_xy_strip(
+    session: &mut rspice_results_ui::session::ResultViewerState,
+    index: usize,
+    factor: f64,
+) {
+    let Some(strip) = session.xy_strips.get(index) else {
+        return;
+    };
+    let Some(drawn) = session.xy_focus.drawn.get(&strip.key()).cloned() else {
+        return;
+    };
+    let scale = |logarithmic: bool| {
+        if logarithmic {
+            XScale::Log10
+        } else {
+            XScale::Linear
+        }
+    };
+    let log_x = strip.log_x && drawn.log_x_refusal.is_none();
+    let zoomed = |range, logarithmic| {
+        scaled_range(range, factor, logarithmic)
+            .and_then(|range| floored_span(range, scale(logarithmic)))
+    };
+    let x = zoomed(drawn.x, log_x);
+    let y = zoomed(drawn.y, drawn.log_y);
+    let held = &mut session.xy_strips[index];
+    if x.is_some() {
+        held.x_view = x;
+    }
+    if y.is_some() {
+        held.y_view = y;
+    }
+}
+
 /// Fit the active pane: its own Y returns to the data, and the strip's shared
 /// abscissa returns with it.
 ///
@@ -206,6 +474,12 @@ pub(crate) fn fit_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
         presentation.complex_number_display(),
         t,
     );
+    if let Some((index, _, _)) = active_xy(&models, &state.results.session) {
+        let held = &mut state.results.session.xy_strips[index];
+        held.x_view = None;
+        held.y_view = None;
+        return;
+    }
     let Some((model, _, pane)) = active_pane(&models, &state.results.session) else {
         return;
     };
@@ -235,6 +509,12 @@ pub(crate) fn fit_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
 /// has singled one out.
 pub(crate) fn fit_active_strip(state: &mut ResultsParts<'_>) {
     let viewer = super::super::ResultViewer::Waves;
+    if let Some(index) = state.results.session.active_xy_strip() {
+        let held = &mut state.results.session.xy_strips[index];
+        held.x_view = None;
+        held.y_view = None;
+        return;
+    }
     match state.results.session.active_wave_pane.as_ref() {
         Some(key) => {
             let analysis = key.analysis;
@@ -254,6 +534,10 @@ pub(crate) fn fit_active_strip(state: &mut ResultsParts<'_>) {
 pub(crate) fn fit_y_to_visible_x(state: &mut ResultsParts<'_>) {
     let viewer = super::super::ResultViewer::Waves;
     let session = &mut state.results.session;
+    if let Some(index) = session.active_xy_strip() {
+        session.xy_strips[index].y_view = None;
+        return;
+    }
     match session.active_wave_pane.as_ref().map(|key| key.analysis) {
         Some(analysis) => {
             session.clear_analysis_plot_view_axis(viewer, analysis, super::super::PaneAxis::Y);

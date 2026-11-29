@@ -220,6 +220,43 @@ pub(super) fn reconcile_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
     state.results.session.active_wave_pane = next;
 }
 
+/// Keep the instrument on the strip the dock's Plot page draws: `shown`'s
+/// when the sheet has it, else the first, as the page fits it. While the
+/// page is in front its band's tools act on that strip, so an active pane
+/// of an analysis the page does not draw, or a strip drawn against a signal
+/// it does not draw, hands them to the page's top pane.
+pub(super) fn reconcile_plot_page_pane(
+    state: &mut ResultsParts<'_>,
+    t: &Tokens,
+    shown: Option<AnalysisPresentationKey>,
+) {
+    let presentation = state.results_reads().presentation_policy();
+    let models = cached_models(
+        &state.model.simulation,
+        state.results,
+        presentation.complex_number_display(),
+        t,
+    );
+    let Some(model) = shown
+        .and_then(|shown| models.iter().find(|model| model.analysis_key == shown))
+        .or_else(|| models.first())
+    else {
+        return;
+    };
+    let session = &mut state.results.session;
+    session.xy_focus.active = None;
+    let panes = model.unit_panes();
+    let drawn = session.active_wave_pane.as_ref().is_some_and(|key| {
+        key.analysis == model.analysis_key && panes.iter().any(|pane| pane.unit == key.unit)
+    });
+    if !drawn {
+        session.active_wave_pane = panes.first().map(|pane| WavePanePresentationKey {
+            analysis: model.analysis_key,
+            unit: pane.unit.to_owned(),
+        });
+    }
+}
+
 fn matching_spec_limits(
     state: ResultsReads<'_>,
     model: &StripModel,
@@ -444,10 +481,10 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 
 /// Render the same retained strips on the dock's Plot page: `analysis`'
 /// strip alone, or the first strip the sheet draws when it draws none of
-/// it, fitted to the page. Each pane keeps its own controls (log Y, fit) on
-/// its legend row, and trace selection and swatch visibility remain fully
-/// interactive, while the strip headers and the expression controls stay on
-/// the Results sheet.
+/// it, fitted to the page. Each pane keeps its legend row alone: zoom and
+/// fit stand on the page's band, log Y on the plot's menu, and trace
+/// selection and swatch visibility remain fully interactive, while the
+/// strip's tag and the expression controls stay on the Results sheet.
 pub fn show_compact(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,

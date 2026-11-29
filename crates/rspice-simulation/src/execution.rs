@@ -23,7 +23,7 @@ pub use source_lines::TaskSourceLocator;
 pub(crate) use source_lines::included_line_map;
 mod task_preparation;
 
-pub use crate::preparation::{PreparationError, PreparationStage};
+pub use crate::preparation::{PreparationError, PreparationStage, PreparationSubject};
 pub use authorization::PreparedRunAuthorization;
 pub use headless::{
     HeadlessPreparationError, HeadlessRunInput, HeadlessSourceResolver, prepare_headless_run,

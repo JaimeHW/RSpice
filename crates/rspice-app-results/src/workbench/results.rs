@@ -592,7 +592,7 @@ impl CommandSet for ResultsCommand {
             }
             Self::ShowPlot => {
                 if !workbench.plots_in_dock() {
-                    CommandAvailability::Disabled("open Design, Netlist, or Simulation setup")
+                    CommandAvailability::Disabled("open Design, Netlist, or Simulate")
                 } else {
                     available_or(
                         retained.has_retained_result_dataset(),

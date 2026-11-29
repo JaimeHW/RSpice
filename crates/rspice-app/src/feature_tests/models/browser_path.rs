@@ -15,7 +15,7 @@ use crate::feature_tests::replay::{Replay, only};
 fn the_arrow_keys_walk_the_catalog_from_a_pressed_row() {
     let mut replay = Replay::new();
     replay.frames(Vec::new());
-    replay.choose_command("Models");
+    replay.choose_command_under("Models", "Tools");
     only(
         &replay.frames(Vec::new()),
         "RSPICE_DIODE in RSpice Foundation",

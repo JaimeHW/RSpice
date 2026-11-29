@@ -152,25 +152,24 @@ fn start_prepared_run_for_active_plan(state: &mut AppState, analysis: Option<Ana
     state.model.simulation.view.active_analysis_idx = holds_analysis.then_some(0);
 }
 
-/// The plan heading is the plan's name; the two controls beside it say whether
-/// a prior dataset exists by what they name, and both are drawn whether or not
-/// there is one so the reader is never left guessing that a route exists.
+/// The bar names the test and offers its newest run by the run's number,
+/// only where there is one to open; the plot stands beside it on Analyses.
 #[test]
-fn the_plan_heading_offers_its_prior_dataset_and_the_plot() {
+fn the_bar_offers_the_tests_newest_run_and_the_plot() {
     let empty = render_with(SimulationPage::Analyses, 1400.0, |_| {});
     for gone in ["no prior dataset", "catalog types", "enabled instances"] {
         assert!(
             !empty.contains(gone),
-            "the heading carries no description of the plan:\n{empty}"
+            "the bar carries no description of the test:\n{empty}"
         );
     }
     assert!(
-        empty.contains("Open prior run"),
-        "and the route to one is still drawn, disabled:\n{empty}"
+        !empty.contains("Open prior run") && !empty.contains("Open Run"),
+        "a test with no run offers none to open:\n{empty}"
     );
     assert!(
         empty.contains("Show plot"),
-        "the plot has a visible affordance beside the plan actions:\n{empty}"
+        "the plot has a visible affordance on the bar:\n{empty}"
     );
 
     let retained = render_with(SimulationPage::Analyses, 1400.0, |app| {
@@ -554,9 +553,8 @@ fn a_saved_output_dc_family_reveals_all_members_without_changing_retained_data()
 /// disabled saying no dataset existed. Three statements about one row, two of
 /// them false.
 ///
-/// The hop's availability is read from its label, which is the derivation's
-/// own: it reads "Open prior run" only where there is none to open, and that
-/// is the state it is drawn disabled in.
+/// The hop is drawn only where the derivation finds a run holding a dataset,
+/// so a run that holds nothing yet draws none.
 #[test]
 fn the_heading_the_hop_and_the_contract_card_agree_about_the_prior_run() {
     let dispatched = render_with(SimulationPage::Analyses, 1400.0, |state| {
@@ -580,9 +578,9 @@ fn the_heading_the_hop_and_the_contract_card_agree_about_the_prior_run() {
         );
     });
     assert!(
-        dispatched.contains("Open prior run"),
-        "a run holding nothing is not a dataset the hop may name, so it stays \
-         disabled:\n{dispatched}"
+        !dispatched.contains("Open Run"),
+        "a run holding nothing is not a dataset the hop may name, so none is \
+         drawn:\n{dispatched}"
     );
     assert!(
         dispatched.contains("No prior datasets"),

@@ -145,11 +145,16 @@ fn missing_current_generated_source_never_authenticates_a_retained_dataset() {
     assert!(results_document_is_historical(app.state.results_reads()));
 }
 
+/// Run says Run through a run and its cancellation; Stop stands beside it
+/// while there is something to stop, and says Stopping… once asked.
 #[test]
-fn run_control_label_tracks_stable_execution_and_cancellation_lifecycle() {
+fn run_stays_run_and_stop_stands_beside_it_while_a_run_goes() {
+    use rspice_app_workbench::workbench::chrome::toolbar::stop_control_label_for;
+
     let mut app = RSpiceApp::test_instance();
     let desktop = LayoutSpec::resolve(1_280.0, 900.0, &WorkbenchSession::default());
-    assert_eq!(run_control_label(&app, desktop), "Run plan");
+    assert_eq!(run_control_label(&app, desktop), "Run");
+    assert_eq!(stop_control_label_for(&app.state.model, false), None);
 
     let identity = app
         .state
@@ -160,14 +165,22 @@ fn run_control_label_tracks_stable_execution_and_cancellation_lifecycle() {
         .expect("current run has execution identity");
     app.state.model.simulation.execution.active_execution = Some(identity);
     app.state.model.simulation.execution.is_running = false;
-    assert_eq!(run_control_label(&app, desktop), "Stop");
+    assert_eq!(run_control_label(&app, desktop), "Run");
+    assert_eq!(
+        stop_control_label_for(&app.state.model, false),
+        Some("Stop")
+    );
 
     app.state
         .model
         .simulation
         .request_abort_active_run()
         .unwrap();
-    assert_eq!(run_control_label(&app, desktop), "Stopping…");
+    assert_eq!(run_control_label(&app, desktop), "Run");
+    assert_eq!(
+        stop_control_label_for(&app.state.model, false),
+        Some("Stopping…")
+    );
 }
 
 /// The design feature registers each toolbar once, and every toolbar the
@@ -271,6 +284,8 @@ struct Desk {
     time: f64,
     /// What the last frame named for a screen reader, and where.
     named: Vec<(String, egui::Rect)>,
+    /// What the last frame named as unavailable.
+    disabled: Vec<String>,
     /// Whether the last frame asked for the next one straight away.
     repaint_now: bool,
 }
@@ -286,6 +301,7 @@ impl Desk {
             app,
             time: 0.0,
             named: Vec::new(),
+            disabled: Vec::new(),
             repaint_now: false,
         };
         // The fonts exist from the second frame on, and the toolbar lays out
@@ -318,11 +334,19 @@ impl Desk {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|viewport| viewport.repaint_delay.is_zero());
-        self.named = output
+        let nodes = output
             .platform_output
             .accesskit_update
             .into_iter()
             .flat_map(|update| update.nodes)
+            .collect::<Vec<_>>();
+        self.disabled = nodes
+            .iter()
+            .filter(|(_, node)| node.is_disabled())
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        self.named = nodes
+            .into_iter()
             .filter_map(|(_, node)| {
                 let bounds = node.bounds()?;
                 Some((
@@ -372,41 +396,77 @@ impl Desk {
         ]);
     }
 
-    /// The run control draws what the model holds: the last frame named it
-    /// the way the model now says it, over a run that has started.
+    /// Press the control named starting with `prefix` by touch, in one
+    /// frame: the touch and the pointer it moves, as a touch screen sends.
+    fn touch(&mut self, prefix: &str) {
+        let at = self.control(prefix).center();
+        let mut events = Vec::new();
+        for (pressed, phase) in [
+            (true, egui::TouchPhase::Start),
+            (false, egui::TouchPhase::End),
+        ] {
+            events.push(egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase,
+                pos: at,
+                force: None,
+            });
+            events.push(egui::Event::PointerMoved(at));
+            events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
+        self.frame(events);
+    }
+
+    /// The run controls draw what the model holds: the last frame named Stop
+    /// the way the model now says it, over a run that has started, with Run
+    /// beside it.
     fn assert_run_control_paints_the_model(&self) {
         let simulation = &self.app.state.model.simulation;
         assert!(self.app.state.runs.preflight.checking.is_none());
-        self.control(if simulation.cancellation_is_pending() {
-            "Simulation cancellation in progress"
+        if simulation.cancellation_is_pending() {
+            self.control("Simulation cancellation in progress");
         } else if simulation.execution.has_active_execution() {
-            "Stop active simulation"
-        } else {
-            "Run active simulation plan at "
-        });
+            self.control("Stop active simulation");
+        }
+        self.control("Run the test at ");
     }
 
     /// The run chip draws what the model holds: the last frame named it over
-    /// the active plan and the reference temperature the model now holds.
+    /// the open test, and, at rest or checking, the reference temperature
+    /// the model now holds.
     fn assert_chips_paint_the_model(&self) {
         let model = &self.app.state.model;
         let reference = model.sim_setup.reference_pvt;
-        let plan = format!(", plan {}, ", model.sim_setup.active_plan_name().as_str());
+        let test = model.sim_setup.active_plan_name().as_str().to_owned();
         let temperature = pvt_temperature_label(
             reference.temperature_celsius,
             model.preferences.quantity_presentation_policy(),
         );
-        assert!(
-            self.named.iter().any(|(name, _)| {
-                name.starts_with("Analysis ")
-                    && name.contains(&plan)
-                    && name.contains(&temperature)
-                    && name
-                        .ends_with("; choose the plan, the analyses and the reference PVT Run runs")
-            }),
-            "the frame names the run chip over {plan:?} at {temperature:?}: {:?}",
-            self.named
-        );
+        let chip = self
+            .named
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .find(|name| {
+                name.ends_with("; choose the test, the analyses and the reference PVT Run runs")
+                    || name.ends_with("; open what to change")
+            })
+            .unwrap_or_else(|| panic!("the frame names the run chip: {:?}", self.named));
+        if chip.ends_with("; open what to change") {
+            return;
+        }
+        assert!(chip.contains(&test), "the chip names {test:?}: {chip:?}");
+        if chip.starts_with("Test ") || chip.starts_with("Checking ") {
+            assert!(
+                chip.contains(&temperature),
+                "the chip names {temperature:?}: {chip:?}"
+            );
+        }
     }
 }
 
@@ -421,7 +481,7 @@ fn a_run_control_press_is_answered_and_the_next_frame_draws_what_it_left() {
     app.state.open_project_session();
     let mut desk = Desk::new(app);
 
-    desk.press("Run active simulation plan at ");
+    desk.press("Run the test at ");
     assert!(desk.repaint_now, "the press frame asks for the next frame");
     let preflight = &desk.app.state.runs.preflight;
     assert!(
@@ -458,4 +518,46 @@ fn a_run_control_press_is_answered_and_the_next_frame_draws_what_it_left() {
     desk.frame(Vec::new());
     desk.assert_run_control_paints_the_model();
     desk.assert_chips_paint_the_model();
+}
+
+/// While a run goes Run is unavailable, as runs do not queue; pressed, by
+/// pointer or touch alike, it says so and what to do instead in the status
+/// bar, and starts and stops nothing.
+#[test]
+fn an_unavailable_run_pressed_says_why_in_the_status_bar() {
+    for by_touch in [false, true] {
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        app.state.workbench.coarse_pointer = by_touch;
+        let identity = app
+            .state
+            .model
+            .simulation
+            .start_run()
+            .execution_identity()
+            .expect("current run has execution identity");
+        app.state.model.simulation.execution.active_execution = Some(identity);
+        app.state.model.simulation.execution.is_running = false;
+        let mut desk = Desk::new(app);
+        assert!(
+            desk.disabled
+                .iter()
+                .any(|name| name.starts_with("Run the test at ")),
+            "Run is unavailable while a run goes: {:?}",
+            desk.disabled
+        );
+
+        if by_touch {
+            desk.touch("Run the test at ");
+        } else {
+            desk.press("Run the test at ");
+        }
+        assert_eq!(
+            desk.app.state.prompt_text(),
+            Some("Runs do not queue yet: stop this run to start another."),
+            "by touch: {by_touch}"
+        );
+        assert!(!desk.app.state.model.simulation.cancellation_is_pending());
+        assert!(desk.app.state.runs.preflight.checking.is_none());
+    }
 }

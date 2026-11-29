@@ -858,7 +858,7 @@ TEXT 32 270 Left 2 !.model MYD D(Is={saturation})
     let refusal = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Reference model binding")
+        .find(|issue| issue.check == "Models")
         .unwrap_or_else(|| panic!("two providers in one plan refuse: {report:?}"));
     for name in ["myd", "one", "two"] {
         assert!(

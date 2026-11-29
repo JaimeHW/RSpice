@@ -221,7 +221,7 @@ fn edge(e: &mut Engineer) {
 
 /// The plan's output selection set to Save all on its Save page.
 fn save_all(e: &mut Engineer) {
-    e.setup_page("Save, streaming & retention policy");
+    e.setup_page("Save");
     e.press("Plan output selection mode", Role::ComboBox);
     e.press("Save all", Role::ListBoxOption);
 }

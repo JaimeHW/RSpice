@@ -7,7 +7,9 @@
 //! back, sparse arrowheads say which way the sweep travels; and the strip's
 //! cursors, which stand on the sweep, are drawn where the curves are at that
 //! instant. Its one horizontal axis is the abscissa's, on the same ruler the
-//! strip drawn against the sweep stands on, without the overview track.
+//! strip drawn against the sweep stands on, without the overview track. The
+//! span of the sweep it draws is set on the sheet's bar while the reader
+//! works in it.
 
 use super::pane::ResolvedExpr;
 use super::stack::{StackHost, StripFrame};
@@ -335,6 +337,37 @@ pub(crate) fn abscissa_label(abscissa: &Abscissa) -> &str {
     }
 }
 
+/// What a control that acts on the strip drawing `pane` against `abscissa`
+/// calls it: the curves it draws, named as a strip's controls name a pane's,
+/// "vs" the abscissa — "V(out) vs V(in)". The curve read against itself is
+/// not drawn, so it is not named.
+pub fn strip_name(model: &StripModel, pane: &UnitPane, abscissa: &Abscissa) -> String {
+    let against = abscissa_label(abscissa);
+    let own = match abscissa {
+        Abscissa::Signal { name } => Some(name.as_str()),
+        Abscissa::Expression { .. } => None,
+    };
+    let mut names: Vec<&str> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for trace in pane
+        .all_traces()
+        .filter(|index| *index < model.signal_trace_count)
+        .filter_map(|index| model.traces.get(index))
+        .filter(|trace| !own.is_some_and(|name| is_own_abscissa(&trace.source_waveform_name, name)))
+    {
+        if seen.insert(trace.name.as_str()) {
+            names.push(&trace.name);
+        }
+    }
+    let curves = match names.as_slice() {
+        [] => model.pane_axis_unit(pane.unit),
+        [one] => (*one).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+    };
+    format!("{curves} vs {against}")
+}
+
 /// Whether the curve `curve` would be read against itself when its pane is
 /// drawn against the signal `abscissa`: that is the diagonal, not a curve,
 /// so the pane neither draws nor lists it.
@@ -508,18 +541,12 @@ fn crowded_member_alpha(members: usize) -> f32 {
 /// The side of the square a cursor point can be taken hold of in.
 const CURSOR_GRIP_SIDE: f32 = 14.0;
 
-/// Width of each end's text box in the sweep span field: nine characters
-/// at the field size, `1.2346 ms`, inside the box's margins.
-const SWEEP_RANGE_END_WIDTH: f32 = 80.0;
-
-/// Space between the parts of the sweep span field.
-const SWEEP_RANGE_GAP: f32 = 4.0;
-
-/// The toggle after the span field that has it follow the analysis' strip.
-const FOLLOW: &str = "follow";
+/// What the toggle after the bar's span field reads, which has the span
+/// follow the window the analysis' strip shows.
+pub const FOLLOW: &str = "Follow";
 
 /// The sweep the span field names: its axis' label, else "sweep".
-fn sweep_name(model: &StripModel) -> &str {
+pub fn sweep_name(model: &StripModel) -> &str {
     if model.x_label().is_empty() {
         "sweep"
     } else {
@@ -527,66 +554,10 @@ fn sweep_name(model: &StripModel) -> &str {
     }
 }
 
-/// The width a strip's header leaves for its "t <from> – <to>" field and the
-/// "follow" toggle after it: the sweep's name and the dash in the header's
-/// words, both ends' boxes, and the toggle as the header's button sizes it.
-pub(crate) fn sweep_range_field_width(ui: &Ui, model: &StripModel) -> f32 {
-    let measure = |text: &str, font: egui::FontId| {
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
-                .size()
-                .x
-        })
-    };
-    let words = measure(sweep_name(model), crate::strip::header_font())
-        + measure("\u{2013}", crate::strip::header_font());
-    let toggle = crate::strip::header_button_width(ui, FOLLOW);
-    words + 2.0 * SWEEP_RANGE_END_WIDTH + toggle + 4.0 * SWEEP_RANGE_GAP
-}
-
-/// `text` read as a sweep value: a number with an optional SPICE scale and
-/// unit, as a deck writes it (`250u`, `1.5ms`), spaces and a micro sign
-/// allowed. Empty text is no value.
-fn parse_sweep_value(text: &str) -> Option<Result<f64, String>> {
-    let compact: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| {
-            if matches!(c, '\u{b5}' | '\u{3bc}') {
-                'u'
-            } else {
-                c
-            }
-        })
-        .collect();
-    (!compact.is_empty()).then(|| rspice_results::spice_value::parse_spice_value_checked(&compact))
-}
-
-/// The span `(from, to)` typed into the field, held within the record
-/// `domain`: an empty end is the record's end, and a span that is the whole
-/// record is none. Refused, with the reason, when an end does not read as a
-/// number or the span is empty or backwards.
-pub(crate) fn typed_sweep_range(
-    (from, to): (&str, &str),
-    domain: (f64, f64),
-) -> Result<Option<(f64, f64)>, String> {
-    let read = |text: &str, end: f64| {
-        parse_sweep_value(text).map_or(Ok(end), |value| {
-            value.map(|value| value.clamp(domain.0, domain.1))
-        })
-    };
-    let (start, stop) = (read(from, domain.0)?, read(to, domain.1)?);
-    if start >= stop {
-        return Err("the span must start before it ends".to_owned());
-    }
-    Ok((start > domain.0 || stop < domain.1).then_some((start, stop)))
-}
-
 /// The span of the sweep `strip` draws, inside the record `domain`: while it
 /// follows, the window its analysis' strip shows; otherwise the span the
 /// reader typed; the whole record when neither narrows it.
-pub(crate) fn drawn_span(
+pub fn drawn_span(
     results: &crate::session::ResultViewerState,
     strip: &crate::session::XyStrip,
     domain: (f64, f64),
@@ -601,101 +572,43 @@ pub(crate) fn drawn_span(
         .unwrap_or(domain)
 }
 
-/// What the reader did in a strip header's span field.
+/// What the reader did in the bar's span field.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum SpanEdit {
+pub enum SpanEdit {
     /// Typed a span (`None` for the whole record), which stops following.
     Typed(Option<(f64, f64)>),
     /// Turned following the analysis' strip on or off.
     Follow(bool),
 }
 
-/// The strip header's "t <from> – <to>" field and its "follow" toggle: the
-/// span of the sweep the strip draws, the whole record by default, or while
-/// following, the window its analysis' strip shows. An end applies when the
-/// reader presses Enter or leaves it; one that does not read reverts.
-pub(crate) fn sweep_range_field(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    model: &StripModel,
-    (strip, span): (&crate::session::XyStrip, (f64, f64)),
-    (identity, significant_digits, quantity): (
-        u64,
-        usize,
-        rspice_vocabulary::quantity::QuantityPresentationPolicy,
-    ),
-) -> Option<SpanEdit> {
-    let domain = model.x_range?;
-    let (start, stop) = span;
-    let sweep = sweep_name(model);
-    let t = Tokens::get(ui.ctx());
-    let mut changed = None;
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.set_clip_rect(rect);
-            ui.spacing_mut().item_spacing.x = SWEEP_RANGE_GAP;
-            // The quantity's name and the dash are the header's words, as
-            // its subtitle is; the ends are inputs, at the field size.
-            ui.label(crate::strip::header_words(sweep, &t));
-            let mut ends = [String::new(), String::new()];
-            let mut typed = false;
-            let mut committed = false;
-            for (end, value) in [(0usize, start), (1, stop)] {
-                if end == 1 {
-                    ui.label(crate::strip::header_words("\u{2013}", &t));
-                }
-                let id = egui::Id::new(("xy-sweep-range", identity, end));
-                let shown = model.format_x(value, significant_digits, quantity);
-                let mut text = ui
-                    .data_mut(|data| data.get_temp::<String>(id))
-                    .unwrap_or_else(|| shown.clone());
-                let response = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut text)
-                            .id(id.with("edit"))
-                            .font(rspice_ui_kit::theme::field_mono())
-                            .desired_width(SWEEP_RANGE_END_WIDTH),
-                    )
-                    .on_hover_text(format!(
-                        "The span of {sweep} the curves are drawn over. Enter applies; an \
-                         empty end is the record's end. Typing a span stops following."
-                    ));
-                if response.lost_focus() {
-                    committed = true;
-                    ui.data_mut(|data| data.remove::<String>(id));
-                } else if response.has_focus() {
-                    ui.data_mut(|data| data.insert_temp(id, text.clone()));
-                } else {
-                    ui.data_mut(|data| data.remove::<String>(id));
-                    text = shown.clone();
-                }
-                typed |= text != shown;
-                ends[end] = text;
-            }
-            if committed
-                && typed
-                && let Ok(range) = typed_sweep_range((&ends[0], &ends[1]), domain)
-                && (strip.follow_view || range != strip.sweep_range)
-            {
-                changed = Some(SpanEdit::Typed(range));
-            }
-            if crate::strip::header_button(FOLLOW)
-                .selected(strip.follow_view)
-                .show(ui)
-                .on_hover_text(format!(
-                    "Follow the {sweep} window shown above: zooming that strip chooses the span \
-                     drawn here."
-                ))
-                .clicked()
-            {
-                changed = Some(SpanEdit::Follow(!strip.follow_view));
-            }
-        },
-    );
-    changed
+/// Carry out `edit` on the strip drawn against a signal at `index`, which
+/// draws `span` of the record `domain` now.
+pub fn apply_span_edit(
+    session: &mut crate::session::ResultViewerState,
+    index: usize,
+    (span, domain): ((f64, f64), (f64, f64)),
+    edit: SpanEdit,
+) {
+    let Some(held) = session.xy_strips.get_mut(index) else {
+        return;
+    };
+    match edit {
+        SpanEdit::Typed(range) => {
+            held.sweep_range = range;
+            held.follow_view = false;
+        }
+        SpanEdit::Follow(true) => held.follow_view = true,
+        // Let go, the strip keeps the span it was following.
+        SpanEdit::Follow(false) => {
+            held.follow_view = false;
+            held.sweep_range = (span != domain).then_some(span);
+        }
+    }
+    // A range read on one span is no view of another.
+    if edit != SpanEdit::Follow(false) {
+        held.x_view = None;
+        held.y_view = None;
+    }
 }
 
 /// What a strip drawn against an abscissa needs from the stack.
@@ -706,10 +619,9 @@ pub(crate) struct XyInput<'a> {
     pub frame: StripFrame<'a>,
     /// The strip, by its place among the session's strips.
     pub strip: usize,
-    pub log_y: bool,
-    /// Where the strip's header keeps its X scale chip, which reads the
-    /// abscissa over decades.
-    pub scale_rect: Option<egui::Rect>,
+    /// Whether the pane's Y axis is logarithmic, and whether it could be:
+    /// none of its values positive, it cannot.
+    pub log_y: (bool, bool),
 }
 
 /// Draw one strip's curves against its abscissa.
@@ -719,8 +631,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         exprs,
         frame,
         strip: strip_index,
-        log_y,
-        scale_rect,
+        log_y: (log_y, log_y_available),
     } = input;
     let Some(strip) = host.session().xy_strips.get(strip_index).cloned() else {
         return;
@@ -939,14 +850,6 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
     let linear_x = finite_bounds(curves.iter().flat_map(|curve| curve.x()), false, 0.0);
     let log_refusal = log_abscissa_refusal(abscissa_label(abscissa), &resolved.unit, linear_x);
     let log_x = strip.log_x && log_refusal.is_none();
-    let scale_toggled = scale_rect.is_some_and(|rect| {
-        crate::strip::x_scale_chip(
-            ui,
-            egui::Id::new(("rspice.results.xy-scale", strip_index)),
-            rect,
-            (log_x, log_refusal.as_deref()),
-        )
-    });
     let x_scale = if log_x { XScale::Log10 } else { XScale::Linear };
     let x_view = strip
         .x_view
@@ -964,6 +867,17 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         well_hint(ui, "No point of these curves lies in the window");
         return;
     };
+    // What the sheet's bar reads to act on the strip: the window drawn, and
+    // whether the abscissa can be read over decades.
+    host.session_mut().xy_focus.drawn.insert(
+        strip.key(),
+        crate::session::XyDrawn {
+            x: (x0, x1),
+            y: (y0, y1),
+            log_y,
+            log_x_refusal: log_refusal.clone(),
+        },
+    );
     let interpolated = curves.iter().any(|curve| curve.data.interpolated);
     // How the curves were paired with the abscissa, which the ruler's
     // tooltip says.
@@ -1269,6 +1183,34 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         Some(&readout),
     );
     super::stack::note_plot_stop(ui.ctx(), response.response.id);
+    // The plot's menu, opened on the plot or on its Y axis: a fit, and the
+    // pane's Y scale, which the pane drawn against the sweep shares.
+    let menu_choice = crate::context_menu::context_menu(&response.response, |ui| {
+        let mut chosen = None;
+        if ui
+            .button("Fit")
+            .on_hover_text("Fit both axes to the curves again")
+            .clicked()
+        {
+            chosen = Some(XyMenuChoice::Fit);
+            ui.close();
+        }
+        let mut checked = log_y;
+        if ui
+            .add_enabled(
+                log_y_available,
+                egui::Checkbox::new(&mut checked, super::plot_menu::LOG_Y_ITEM),
+            )
+            .on_hover_text("Draw this pane's Y axis in decades")
+            .on_disabled_hover_text("Logarithmic Y needs a positive value to draw")
+            .changed()
+        {
+            chosen = Some(XyMenuChoice::LogY);
+            ui.close();
+        }
+        chosen
+    })
+    .and_then(|inner| inner.inner);
 
     // A cursor point is taken hold of and dragged along its curve: the
     // cursor moves to the instant of the sample nearest the pointer, so the
@@ -1435,9 +1377,21 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         super::stack::repoint_xy_strip(session, strip_index, choice);
         return;
     }
+    if menu_choice == Some(XyMenuChoice::LogY) {
+        super::stack::set_pane_log_y(session, model, pane, !log_y);
+    }
     let Some(held) = session.xy_strips.get_mut(strip_index) else {
         return;
     };
+    match menu_choice {
+        Some(XyMenuChoice::Fit) => {
+            held.x_view = None;
+            held.y_view = None;
+        }
+        // A range read on one scale is no view on the other.
+        Some(XyMenuChoice::LogY) => held.y_view = None,
+        None => {}
+    }
     if response.view.reset {
         held.x_view = None;
         held.y_view = None;
@@ -1450,17 +1404,21 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         }
     }
     // The ruler's own gestures: its keys and double-click move the X range
-    // alone; the header's scale chip reads the abscissa over decades.
+    // alone; the bar's log X reads the abscissa over decades.
     match ruler.viewport {
         Some(super::navigation::SharedXViewChange::Fit) => held.x_view = None,
         Some(super::navigation::SharedXViewChange::Range(range)) => held.x_view = Some(range),
         Some(super::navigation::SharedXViewChange::Follow) | None => {}
     }
-    if scale_toggled {
-        held.log_x = !log_x;
-        // A range read on one scale is no view on the other.
-        held.x_view = None;
-    }
+}
+
+/// What the reader chose from a strip drawn against a signal's plot menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XyMenuChoice {
+    /// Fit both axes to the curves again.
+    Fit,
+    /// Turn the pane's Y axis between linear and logarithmic.
+    LogY,
 }
 
 #[cfg(test)]

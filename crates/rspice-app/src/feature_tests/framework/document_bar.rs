@@ -241,49 +241,14 @@ fn reactivating_the_active_dataset_disturbs_no_result_state() {
     );
 }
 
-/// The Simulation Studio is one document, whatever the plan holds.
-///
-/// It used to open a "<name> \u{b7} setup" tab per analysis instance, and
-/// activating one only selected that instance on the Analyses page --
-/// which the plan's analysis list on the left does anyway. So a plan with
-/// three analyses showed four tabs that said nothing the list did not, and
-/// the strip is gone: one document, and `document_strip_visible` hides a
-/// lone non-Design document.
+/// Simulate lists no document: its pages are its navigator's rows. It used
+/// to list one, the plan, that the strip hid because it stood alone, so the
+/// window session held a document nothing could open, close or save.
 #[test]
-fn the_simulate_workspace_is_one_document_whatever_the_plan_holds() {
-    use rspice_app_state::simulation::plan::AnalysisKind;
-
+fn the_simulate_workspace_lists_no_document() {
     let mut state = AppState::default();
     state.workbench.workspace = Workspace::Simulate;
-    let plan = state
-        .model
-        .sim_setup
-        .analysis_plan
-        .as_mut()
-        .expect("a default state owns a stable analysis plan");
-    plan.insert(AnalysisKind::Transient)
-        .expect("a plan takes a second transient");
-    plan.insert(AnalysisKind::Ac)
-        .expect("a plan takes a small-signal sweep");
-    assert_eq!(
-        plan.instances().len(),
-        3,
-        "the fixture holds the instances the strip used to tab"
-    );
-
-    let documents = available_documents_for_workspace(&state, Workspace::Simulate);
-    assert_eq!(
-        documents
-            .iter()
-            .map(|document| document.label.as_str())
-            .collect::<Vec<_>>(),
-        ["Simulation plan"]
-    );
-    assert_eq!(documents[0].id, WorkspaceDocumentId::SimulationPlan);
-    assert!(
-        !document_strip_visible(Workspace::Simulate, documents.len()),
-        "one document paints no strip"
-    );
+    assert!(available_documents_for_workspace(&state, Workspace::Simulate).is_empty());
 }
 
 /// A Design session with the top schematic and `extra` further schematics
@@ -580,17 +545,17 @@ fn the_hidden_tabs_button_lists_the_tabs_out_of_view_and_opens_one() {
     );
 }
 
-/// A session whose Studio tab was a retired setup document opens on the
-/// plan.
+/// A session whose Simulate tab was a retired setup document opens with no
+/// tab, as Simulate keeps none.
 ///
 /// The registry is where an activated document identity was written, so a
 /// reader upgrading across the deletion has one in their session file.
 /// `ron` refuses an unknown enum variant outright and
 /// `restore_eframe_session` discards the whole AppState on any error, so
-/// the retired identity is read and dropped rather than refused, and the
-/// active document falls back to the one document the Studio now has.
+/// the retired identity is read and dropped rather than refused, and
+/// Simulate, whose pages are its navigator's rows, opens on no document.
 #[test]
-fn a_session_naming_the_retired_setup_document_opens_on_the_plan() {
+fn a_session_naming_the_retired_setup_document_opens_with_no_tab() {
     const SESSION: &str = r#"(
         active: {
             Simulate: AnalysisSetup("9f1b6f6c-0f1a-4f2e-9c6d-2a1b3c4d5e6f"),
@@ -614,10 +579,7 @@ fn a_session_naming_the_retired_setup_document_opens_on_the_plan() {
     let mut state = AppState::default();
     state.workbench.workspace = Workspace::Simulate;
     state.workbench.documents = registry;
-    assert_eq!(
-        active_document_id(&state),
-        Some(WorkspaceDocumentId::SimulationPlan)
-    );
+    assert_eq!(active_document_id(&state), None);
 }
 
 /// A strip of two hundred tabs lists each workspace's documents a few times

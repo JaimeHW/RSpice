@@ -1325,6 +1325,39 @@ mod tests {
         }
     }
 
+    /// A Simulate link opens on the page it names, by the name the page goes
+    /// by, and every page has one.
+    #[test]
+    fn a_simulate_link_opens_on_the_page_it_names() {
+        use crate::state::SimulationPage;
+        use crate::workbench::routing::surface_catalog::LinkedPage;
+
+        let simulate = SurfaceRoute::surface(SurfaceId::Simulate);
+        for (name, page) in [
+            ("analyses", SimulationPage::Analyses),
+            ("outputs", SimulationPage::Outputs),
+            ("corners-and-sweeps", SimulationPage::RunSet),
+            ("options", SimulationPage::Solver),
+        ] {
+            let parsed = LocationSearch::parse(&format!("?view=simulate&page={name}"))
+                .expect("a named page parses");
+            assert_eq!(parsed.route(), Some(simulate));
+            assert_eq!(parsed.page(), Some(LinkedPage::Simulate(page)));
+        }
+        for page in SimulationPage::NAVIGATION {
+            let name = LinkedPage::Simulate(page).name();
+            assert_eq!(
+                LinkedPage::named(SurfaceId::Simulate, name),
+                Some(LinkedPage::Simulate(page))
+            );
+        }
+        let error = LocationSearch::parse("?view=simulate&page=run-set").expect_err("unknown");
+        assert!(
+            error.to_string().contains("has no page `run-set`"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn rewriting_all_routes_preserves_unrelated_parameters_exactly() {
         let original = "?locale=ar-XB&campaign=a%2Fb&flag&tag=one&tag=two&view=design";

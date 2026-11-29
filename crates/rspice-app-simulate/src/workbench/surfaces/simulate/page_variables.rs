@@ -29,7 +29,7 @@ use crate::ui::widgets::table::{
     CHECK_HEAD_ROOM, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
     TextRun, Tone, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, CheckState, Outcome, PageBar, Problem};
+use crate::ui::widgets::{Button, CheckState, Outcome, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -120,7 +120,19 @@ pub struct VariablesPage {
     adding: Option<NewRow>,
     /// Scroll the selected row into view on the next frame.
     reveal: bool,
+    /// What was pressed on the page's buttons in Simulate's bar this frame,
+    /// applied once the table has been drawn.
+    pressed: BarPresses,
     view: View,
+}
+
+/// The page's buttons in Simulate's bar that were pressed.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct BarPresses {
+    add: bool,
+    sweep: bool,
+    import: bool,
+    export: bool,
 }
 
 /// Which row a cell is on: a stored variable's, or the new row, which is no
@@ -543,66 +555,81 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     super::variable_import::poll_export(ui.ctx(), cx);
     forget_what_is_gone(cx);
 
-    let bar = PageBar::new();
-    let bar = if plan.is_none() {
-        bar.report(
-            "Add an analysis first: variables belong to its plan.",
-            Some(Problem::Failure),
-        )
-    } else {
-        bar
-    };
-    let swept = cx
-        .state
-        .selected_design_variable
-        .as_deref()
-        .and_then(|name| cx.state.variables.view.row_named(name))
-        .map(|row| cx.state.variables.view.row_at(row));
-    let any = !cx.state.variables.view.variables().is_empty();
-    let (add, sweep, import, export) = bar.show(ui, |ui| {
-        let add = Button::new("Add variable")
-            .enabled(plan.is_some())
-            .show(ui)
-            .clicked();
-        let sweep = Button::new("Sweep\u{2026}")
-            .enabled(swept.is_some())
-            .show(ui)
-            .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
-            .clicked();
-        let import = Button::new("Import\u{2026}")
-            .enabled(plan.is_some())
-            .show(ui)
-            .on_hover_text(
-                "Add the variables a CSV file lists, after a look at what each row becomes.",
-            )
-            .clicked();
-        let export = Button::new("Export\u{2026}")
-            .enabled(any)
-            .show(ui)
-            .on_hover_text("Write every variable to a CSV file that Import\u{2026} reads back.")
-            .clicked();
-        (add, sweep, import, export)
-    });
-
+    let pressed = std::mem::take(&mut cx.state.variables.pressed);
     if let Some(plan_id) = plan {
         table(ui, cx, plan_id);
         row_menu(ui, cx, plan_id);
         // After the table, so a cell the press took the keyboard from has
         // been committed first.
-        if add {
+        if pressed.add {
             begin_add(cx, plan_id);
         }
-        if sweep && let Some(Row::Stored(id)) = swept {
+        if pressed.sweep
+            && let Some(Row::Stored(id)) = selected_row(cx)
+        {
             sweep_variable(cx, plan_id, id);
         }
     }
-    if import {
+    if pressed.import {
         super::variable_import::import_from_file(ui.ctx(), cx);
     }
-    if export {
+    if pressed.export {
         let variables = cx.state.variables.view.variables().to_vec();
         super::variable_import::export_to_file(ui.ctx(), cx, &variables);
     }
+}
+
+/// The row of the variable every surface has selected, if the table shows it.
+fn selected_row(cx: &Cx<'_, SimulateFeature>) -> Option<Row> {
+    let view = &cx.state.variables.view;
+    cx.state
+        .selected_design_variable
+        .as_deref()
+        .and_then(|name| view.row_named(name))
+        .map(|row| view.row_at(row))
+}
+
+/// The page's buttons in Simulate's bar: Add variable, Sweep… for the
+/// selected row, Import… and Export…. Returns what was pressed,
+/// which [`hold_presses`] keeps for the page to apply after its table.
+pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
+    /// Why Add variable and Import… wait, while the test has no plan.
+    const NO_PLAN: &str = "Add an analysis first: variables belong to its plan.";
+    let plan = plan_id(cx.model).is_some();
+    let swept = matches!(selected_row(cx), Some(Row::Stored(_)));
+    let any = !cx.state.variables.view.variables().is_empty();
+    let add = Button::new("Add variable")
+        .enabled(plan)
+        .show(ui)
+        .on_disabled_hover_text(NO_PLAN)
+        .clicked();
+    let sweep = Button::new("Sweep\u{2026}")
+        .enabled(swept)
+        .show(ui)
+        .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
+        .clicked();
+    let import = Button::new("Import\u{2026}")
+        .enabled(plan)
+        .show(ui)
+        .on_hover_text("Add the variables a CSV file lists, after a look at what each row becomes.")
+        .on_disabled_hover_text(NO_PLAN)
+        .clicked();
+    let export = Button::new("Export\u{2026}")
+        .enabled(any)
+        .show(ui)
+        .on_hover_text("Write every variable to a CSV file that Import\u{2026} reads back.")
+        .clicked();
+    BarPresses {
+        add,
+        sweep,
+        import,
+        export,
+    }
+}
+
+/// Keep what was pressed in the bar for the page to apply this frame.
+pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
+    cx.state.variables.pressed = presses;
 }
 
 /// Append the new row with its name open, or go back to it when it is there.

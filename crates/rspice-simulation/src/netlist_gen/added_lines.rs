@@ -56,7 +56,7 @@ pub fn added_lines_refusals(text: &str) -> Vec<AddedLineRefusal> {
                 return None;
             } else if matches!(keyword.as_str(), ".step" | ".temp" | ".mc") {
                 format!(
-                    "Sweeps and temperatures belong to the plan: set {keyword} in Simulate ▸ PVT, sweeps & variation"
+                    "Sweeps and temperatures belong to the plan: set {keyword} in Simulate ▸ Corners & sweeps"
                 )
             } else {
                 format!("Analyses belong to the plan: add {keyword} in Simulate ▸ Analyses")
@@ -151,7 +151,7 @@ mod tests {
                 },
                 AddedLineRefusal {
                     line: 4,
-                    message: "Sweeps and temperatures belong to the plan: set .step in Simulate ▸ PVT, sweeps & variation"
+                    message: "Sweeps and temperatures belong to the plan: set .step in Simulate ▸ Corners & sweeps"
                         .to_owned(),
                 },
                 AddedLineRefusal {

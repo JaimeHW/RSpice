@@ -181,7 +181,7 @@ fn press_run_control(replay: &mut Replay) {
     let run = shown
         .iter()
         .find(|control| {
-            control.role == Role::Button && control.label.starts_with("Run active simulation plan")
+            control.role == Role::Button && control.label.starts_with("Run the test at")
         })
         .unwrap_or_else(|| panic!("the toolbar draws the Run control"));
     let at = run.center;

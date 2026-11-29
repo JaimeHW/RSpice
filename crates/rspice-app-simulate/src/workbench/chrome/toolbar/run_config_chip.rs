@@ -1,7 +1,10 @@
 //! The toolbar's run chip: what Run runs, and where the reader picks it.
 //!
-//! The chip names what a press of Run will do: the analysis and its main
-//! number, over the plan it belongs to. A press opens a popover that picks
+//! The chip names what a press of Run will do: the test, over how many
+//! analyses it runs and where. While a check or a run goes it says how far
+//! it has got; a check's finding says what to change, and pressing it opens
+//! that row; once a run ends it says how, until the test or the project
+//! changes. Otherwise a press opens a popover that picks
 //! what Run runs where the reader is, without a trip to the Simulate
 //! workspace: which of the project's plans is active, and which of its
 //! analyses take part. It never changes what an analysis is: a row opens the
@@ -20,13 +23,17 @@ use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
 use super::{reference_processes, reference_pvt_label};
 use crate::product::{AnalysisInstanceId, ProcessCorner, SimulationPlanId};
+use crate::state::{PreflightIssue, PreflightRemediation, TaskProgress};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, LineHeights, RowKey, TABLE_EDGE_INSET, TableState,
     fitted_width,
 };
-use crate::ui::widgets::{Button, SegmentedWidth, compact_height, name_control, segmented};
+use crate::ui::widgets::{
+    Button, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, compact_height, name_control,
+    paint_busy_mark, paint_problem_mark, segmented,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{WorkbenchIcon, elide_middle, elide_text};
 use crate::workbench::framework::command_registry::CommandAvailability;
@@ -50,18 +57,56 @@ pub(in crate::workbench) enum RunChipRequest {
     Reference(ProcessCorner, f64),
     /// What the reader typed for the reference temperature is not one: why.
     Unreadable(String),
+    /// Open the row a check's finding is about, where it is changed.
+    Repair(PreflightRemediation),
+}
+
+/// What the run chip says, as the session stands.
+pub(in crate::workbench) enum ChipState<'a> {
+    /// Nothing going: the test and what Run runs.
+    Idle,
+    /// A check is reading the test.
+    Checking,
+    /// The check's first finding: what is wrong and what to change.
+    Finding(&'a PreflightIssue),
+    /// A run is going, at the task it has reached once one has started.
+    Running(Option<&'a TaskProgress>),
+    /// The test's last run finished: its number, its tasks and their time.
+    Finished {
+        run: u64,
+        tasks: usize,
+        seconds: f64,
+    },
+    /// The test's last run failed: how many of its tasks, and the first
+    /// error its log holds.
+    Failed {
+        run: u64,
+        failed: usize,
+        tasks: usize,
+        why: Option<String>,
+    },
+}
+
+/// What the chip leads with.
+#[derive(Clone, Copy)]
+enum ChipLead {
+    Icon(WorkbenchIcon),
+    Busy,
+    Problem(Problem),
 }
 
 /// The popover's heads and its words.
-const PLAN_HEAD: &str = "Plan";
+const PLAN_HEAD: &str = "Test";
 const ANALYSIS_HEAD: &str = "Analysis";
 const REFERENCE_HEAD: &str = "Reference";
 const TEMPERATURE: &str = "Temperature";
 const PROCESS: &str = "Process";
 const CELSIUS: &str = "\u{00b0}C";
-const NO_ANALYSIS: &str = "This plan runs no analysis.";
+const NO_ANALYSIS: &str = "This test runs no analysis.";
 const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
-const MANAGE_PLANS: &str = "Manage plans\u{2026}";
+const MANAGE_PLANS: &str = "Tests\u{2026}";
+/// What a press of the chip offers, where it opens the popover.
+const CHOOSE: &str = "choose the test, the analyses and the reference PVT Run runs";
 /// Air between the footer's two buttons, and over and under them.
 const FOOTER_GAP: f32 = 8.0;
 const FOOTER_PAD: f32 = 6.0;
@@ -73,25 +118,140 @@ const UNIT_GAP: f32 = 4.0;
 const FIELD_PAD: f32 = 8.0;
 /// What the popover keeps clear of the screen's edges.
 const SCREEN_MARGIN: f32 = 8.0;
-/// Every string the run chip measures, paints, and announces.
+/// Every string the run chip measures, paints, and announces, and what it
+/// leads with.
 struct RunConfigChipCopy {
+    lead: ChipLead,
     title: String,
     summary: String,
     accessibility: String,
+    /// A press opens the popover, which the chevron says; a finding's press
+    /// opens its row instead.
+    opens_popover: bool,
+    /// The end of the second line that stays whole when the line is
+    /// shortened: where a failed run's error is told.
+    kept_tail: Option<&'static str>,
 }
 
-fn run_config_chip_copy(model: &Model) -> RunConfigChipCopy {
-    let plan = model.sim_setup.active_plan_name().as_str().to_owned();
-    let title = analysis_title(model);
-    let pvt = pvt_summary(model);
-    RunConfigChipCopy {
-        accessibility: format!(
-            "Analysis {title}, plan {plan}, {pvt}; choose the plan, the analyses and \
-             the reference PVT Run runs"
+/// Where a failed run's chip sends the reader for the whole error.
+const SEE_TASK_LOG: &str = " \u{00b7} Task log";
+
+fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCopy {
+    let test = model.sim_setup.active_plan_name().as_str().to_owned();
+    let runs = || format!("{} \u{00b7} {}", analysis_count(model), pvt_summary(model));
+    let (lead, title, summary) = match state {
+        ChipState::Idle => (ChipLead::Icon(WorkbenchIcon::Sliders), test.clone(), runs()),
+        ChipState::Checking => (ChipLead::Busy, format!("Checking {test}\u{2026}"), runs()),
+        ChipState::Finding(issue) => (
+            ChipLead::Problem(Problem::Failure),
+            sentence_words(issue.headline.as_deref().unwrap_or(&issue.observed)),
+            sentence_words(&issue.required),
         ),
-        summary: format!("{plan} \u{00b7} {pvt}"),
+        ChipState::Running(progress) => (
+            ChipLead::Busy,
+            progress.map_or_else(|| format!("Running {test}\u{2026}"), TaskProgress::line),
+            match progress.and_then(TaskProgress::time_left) {
+                Some(left) => format!("{test} \u{00b7} {left}"),
+                None => test.clone(),
+            },
+        ),
+        ChipState::Finished {
+            run,
+            tasks,
+            seconds,
+        } => (
+            ChipLead::Icon(WorkbenchIcon::Check),
+            format!("Run {run} \u{00b7} {test}"),
+            format!(
+                "{} \u{00b7} {}",
+                counted(*tasks, "task", "tasks"),
+                rspice_vocabulary::quantity::format_elapsed(*seconds)
+            ),
+        ),
+        ChipState::Failed {
+            run,
+            failed,
+            tasks,
+            why,
+        } => (
+            ChipLead::Problem(Problem::Failure),
+            if *tasks > 1 {
+                format!("Run {run} \u{00b7} {failed} of {tasks} tasks failed")
+            } else {
+                format!("Run {run} failed")
+            },
+            why.as_deref().map_or_else(
+                || "See the Task log".to_owned(),
+                |why| format!("{}{SEE_TASK_LOG}", sentence_words(why)),
+            ),
+        ),
+    };
+    let opens_popover = !matches!(state, ChipState::Finding(_));
+    let kept_tail = Some(SEE_TASK_LOG).filter(|tail| summary.ends_with(tail));
+    let accessibility = match state {
+        ChipState::Idle => format!("Test {title}, {summary}; {CHOOSE}"),
+        ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
+        _ => format!("{title}, {summary}; {CHOOSE}"),
+    };
+    RunConfigChipCopy {
+        lead,
         title,
+        summary,
+        accessibility,
+        opens_popover,
+        kept_tail,
     }
+}
+
+/// How many analyses Run runs, said as a count.
+fn analysis_count(model: &Model) -> String {
+    match model.sim_setup.leading_analysis_instances().len() {
+        0 => "No analysis".to_owned(),
+        count => counted(count, "analysis", "analyses"),
+    }
+}
+
+/// `count` with the noun it counts.
+fn counted(count: usize, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
+}
+
+/// `text` shortened to `room` at the end of a word, with an ellipsis, so
+/// the chip never cuts a word in two; a first word wider than the room is
+/// shortened as any text is.
+fn elide_words(ui: &egui::Ui, text: &str, font: &egui::FontId, room: f32) -> String {
+    let width = |words: &str| {
+        ui.painter()
+            .layout_no_wrap(words.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    if width(text) <= room {
+        return text.to_owned();
+    }
+    let mut end = text.len();
+    while let Some(space) = text[..end].rfind(' ') {
+        end = space;
+        let head = text[..end].trim_end_matches([' ', '\u{00b7}', ':', ',', ';']);
+        if head.is_empty() {
+            break;
+        }
+        let shortened = format!("{head}\u{2026}");
+        if width(&shortened) <= room {
+            return shortened;
+        }
+    }
+    elide_text(ui, text, font, room)
+}
+
+/// A sentence as a chip line says it: without its closing full stop.
+fn sentence_words(sentence: &str) -> String {
+    let sentence = sentence.trim();
+    sentence.strip_suffix('.').unwrap_or(sentence).to_owned()
 }
 
 /// What Run runs at, as the chip's second line says it: the reference, as
@@ -108,23 +268,9 @@ fn pvt_summary(model: &Model) -> String {
             .enabled_dimension_of(RunSetDimensionKind::Temperature)
             .is_none();
     if !at_reference {
-        return format!("{points} PVT");
+        return counted(points, "point", "points");
     }
     reference_pvt_label(model)
-}
-
-/// The analysis Run runs, as the chip's first line names it: the lead
-/// analysis and its main number, and how many more run beside it.
-fn analysis_title(model: &Model) -> String {
-    let leading = model.sim_setup.leading_analysis_instances();
-    let Some(lead) = leading.first() else {
-        return "No analysis".to_owned();
-    };
-    let name = analysis_name(lead.draft());
-    match leading.len() - 1 {
-        0 => name,
-        more => format!("{name} +{more}"),
-    }
 }
 
 /// `Transient · 1 ms`, `AC · 1 Hz to 1 GHz`, `Operating point`: a kind with
@@ -171,27 +317,36 @@ fn spelled(text: &str, unit: &str) -> String {
     )
 }
 
-/// Chip box for measured copy: the icon gutter, the wider of the two lines,
-/// and the chevron gutter, capped at what the toolbar reserves for it.
-fn run_config_chip_width(title_width: f32, summary_width: f32) -> f32 {
-    (31.0 + title_width.max(summary_width) + 22.0).min(RUN_CONFIG_CHIP_MAX_WIDTH)
+/// Chip box for measured copy: the lead's gutter, the wider of the two
+/// lines, and the chevron's gutter where a press opens the popover, capped at
+/// what the toolbar reserves for it.
+fn run_config_chip_width(title_width: f32, summary_width: f32, chevron: bool) -> f32 {
+    let tail = if chevron { 22.0 } else { 12.0 };
+    (31.0 + title_width.max(summary_width) + tail).min(RUN_CONFIG_CHIP_MAX_WIDTH)
 }
 
-/// Draw the run chip over `model`, enabled as `manage`, the dispatcher's
-/// answer for Manage plans, says. A press opens the popover that picks the
-/// plan and the analyses Run runs, whose Add analysis… is enabled as `add`
-/// says; returns what the reader asked of it.
+/// Draw the run chip over `model` as `state` has it, enabled as `manage`,
+/// the dispatcher's answer for Manage plans, says. A press opens the popover
+/// that picks the test and the analyses Run runs, whose Add analysis… is
+/// enabled as `add` says, or, on a finding, the row it is about; returns
+/// what the reader asked of it.
 pub(in crate::workbench) fn run_config_selector(
     ui: &mut egui::Ui,
     model: &Model,
+    state: &ChipState<'_>,
     manage: CommandAvailability,
     add: CommandAvailability,
     height: f32,
 ) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
-    let copy = run_config_chip_copy(model);
+    let copy = run_config_chip_copy(model, state);
     let availability = manage;
-    let enabled = availability == CommandAvailability::Available && ui.is_enabled();
+    let repair = match state {
+        ChipState::Finding(issue) => Some(issue.remediation.clone()),
+        _ => None,
+    };
+    let enabled =
+        (repair.is_some() || availability == CommandAvailability::Available) && ui.is_enabled();
     let title_width = ui
         .painter()
         .layout_no_wrap(
@@ -210,7 +365,7 @@ pub(in crate::workbench) fn run_config_selector(
         )
         .size()
         .x;
-    let width = run_config_chip_width(title_width, summary_width);
+    let width = run_config_chip_width(title_width, summary_width, copy.opens_popover);
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(width, height),
         if enabled {
@@ -244,27 +399,36 @@ pub(in crate::workbench) fn run_config_selector(
         ),
         egui::StrokeKind::Inside,
     );
-    WorkbenchIcon::Sliders.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(
-            egui::Pos2::new(rect.left() + 16.0, rect.center().y),
-            Vec2::splat(16.0),
-        ),
-        if enabled {
-            t.color.text_dim
-        } else {
-            t.color.text_faint
-        },
+    let lead = egui::Rect::from_center_size(
+        egui::Pos2::new(rect.left() + 16.0, rect.center().y),
+        Vec2::splat(16.0),
     );
+    match copy.lead {
+        ChipLead::Icon(icon) => icon.paint(
+            ui.painter(),
+            lead,
+            if enabled {
+                t.color.text_dim
+            } else {
+                t.color.text_faint
+            },
+        ),
+        ChipLead::Busy => paint_busy_mark(ui.painter(), lead),
+        ChipLead::Problem(problem) => paint_problem_mark(
+            ui.painter(),
+            egui::Rect::from_center_size(lead.center(), Vec2::splat(PROBLEM_MARK_SIDE)),
+            problem,
+        ),
+    }
     // At its cap the chip shortens its lines with an ellipsis rather than
     // cutting a glyph at the chevron's gutter.
-    let room = rect.width() - 31.0 - 22.0;
+    let room = rect.width() - 31.0 - if copy.opens_popover { 22.0 } else { 12.0 };
     let title_font = theme::sans(tokens::FS_0, FontWeight::Medium);
     let summary_font = theme::mono(tokens::FS_0, FontWeight::Regular);
     ui.painter().text(
         egui::Pos2::new(rect.left() + 31.0, rect.center().y - 6.5),
         egui::Align2::LEFT_CENTER,
-        elide_text(ui, &copy.title, &title_font, room),
+        elide_words(ui, &copy.title, &title_font, room),
         title_font,
         if enabled {
             t.color.text
@@ -275,23 +439,45 @@ pub(in crate::workbench) fn run_config_selector(
     ui.painter().text(
         egui::Pos2::new(rect.left() + 31.0, rect.center().y + 7.0),
         egui::Align2::LEFT_CENTER,
-        elide_text(ui, &copy.summary, &summary_font, room),
+        match copy
+            .kept_tail
+            .and_then(|tail| Some((copy.summary.strip_suffix(tail)?, tail)))
+        {
+            // The error shortens; where to read all of it stays.
+            Some((head, tail)) => {
+                let tail_width = ui
+                    .painter()
+                    .layout_no_wrap(tail.to_owned(), summary_font.clone(), t.color.text_faint)
+                    .size()
+                    .x;
+                format!(
+                    "{}{tail}",
+                    elide_words(ui, head, &summary_font, room - tail_width)
+                )
+            }
+            None => elide_words(ui, &copy.summary, &summary_font, room),
+        },
         summary_font,
         t.color.text_faint,
     );
-    WorkbenchIcon::ChevronDown.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(
-            egui::Pos2::new(rect.right() - 10.0, rect.center().y),
-            Vec2::splat(11.0),
-        ),
-        t.color.text_faint,
-    );
-    theme::paint_focus_ring_outset(ui, &response, rect);
-    if enabled && response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popover);
+    if copy.opens_popover {
+        WorkbenchIcon::ChevronDown.paint(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::Pos2::new(rect.right() - 10.0, rect.center().y),
+                Vec2::splat(11.0),
+            ),
+            t.color.text_faint,
+        );
     }
+    theme::paint_focus_ring_outset(ui, &response, rect);
     let mut request = None;
+    if enabled && response.clicked() {
+        match repair {
+            Some(remediation) => request = Some(RunChipRequest::Repair(remediation)),
+            None => egui::Popup::toggle_id(ui.ctx(), popover),
+        }
+    }
     if egui::Popup::is_id_open(ui.ctx(), popover) {
         let rows = PopoverRows::of(model);
         // As wide as its rows, within the room left of the chip's right edge,
@@ -937,6 +1123,7 @@ pub(in crate::workbench) fn deck_chip(
     let width = run_config_chip_width(
         measure(deck, theme::sans(tokens::FS_0, FontWeight::Medium)),
         measure(summary, theme::mono(tokens::FS_0, FontWeight::Regular)),
+        true,
     );
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(width, height),
@@ -1015,11 +1202,11 @@ mod tests {
 
     use rspice_app_state::workbench::workspace::restore_model_library_manager;
 
-    /// The chip is the product's global entry to the plan manager, so the plan
-    /// it names has to be the plan that is active — not the name the fixture
-    /// project happened to ship with.
+    /// The chip is the product's global entry to the test manager, so the
+    /// test it names has to be the test that is open — not the name the
+    /// fixture project happened to ship with.
     #[test]
-    fn plan_chip_copy_follows_a_rename_of_the_active_plan() {
+    fn the_idle_chip_names_the_open_test_after_a_rename() {
         let mut model =
             Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
         let plan_id = model
@@ -1032,32 +1219,100 @@ mod tests {
             .sim_setup
             .rename_plan(plan_id, "Automotive temperature sweep")
             .expect("rename the active plan");
-        let copy = run_config_chip_copy(&model);
+        let copy = run_config_chip_copy(&model, &ChipState::Idle);
 
-        assert_eq!(
-            copy.summary,
-            "Automotive temperature sweep \u{00b7} 27 \u{00b0}C"
-        );
+        assert_eq!(copy.title, "Automotive temperature sweep");
+        assert_eq!(copy.summary, "1 analysis \u{00b7} 27 \u{00b0}C");
         assert_eq!(
             copy.accessibility,
-            "Analysis Transient \u{00b7} 1 ms, plan Automotive temperature sweep, \
-             27 \u{00b0}C; choose the plan, the analyses and the reference PVT Run runs"
+            "Test Automotive temperature sweep, 1 analysis \u{00b7} 27 \u{00b0}C; \
+             choose the test, the analyses and the reference PVT Run runs"
         );
-        assert!(!copy.summary.contains("Default plan"));
         assert!(!copy.accessibility.contains("Default plan"));
     }
 
-    /// The chip names what Run runs: the first enabled analysis by its kind
-    /// and main numbers, and how many more run after it.
+    /// Each state says what it is in two lines: a check going, a finding as
+    /// what is wrong over what to change, a run at its task with the time
+    /// left, and a run that ended by its number.
     #[test]
-    fn the_chip_names_the_analysis_run_runs() {
+    fn the_chip_says_how_a_check_or_a_run_stands() {
+        let model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+        let test = model.sim_setup.active_plan_name().as_str().to_owned();
+
+        let checking = run_config_chip_copy(&model, &ChipState::Checking);
+        assert_eq!(checking.title, format!("Checking {test}\u{2026}"));
+        assert!(matches!(checking.lead, ChipLead::Busy));
+
+        let issue = PreflightIssue {
+            check: "Analyses".to_owned(),
+            headline: Some("stb1 has no probe".to_owned()),
+            observed: "stb1 (Stability): Probe source required".to_owned(),
+            required: "Choose the loop's probe to run".to_owned(),
+            remediation: PreflightRemediation::SavedOutput { name: None },
+        };
+        let finding = run_config_chip_copy(&model, &ChipState::Finding(&issue));
+        assert_eq!(finding.title, "stb1 has no probe");
+        assert_eq!(finding.summary, "Choose the loop's probe to run");
+        assert!(!finding.opens_popover, "its press opens the row instead");
+        // A finding with no headline is stated by its own sentence.
+        let plain = PreflightIssue {
+            headline: None,
+            observed: "No analysis in this test is switched on.".to_owned(),
+            ..issue.clone()
+        };
+        let plain = run_config_chip_copy(&model, &ChipState::Finding(&plain));
+        assert_eq!(plain.title, "No analysis in this test is switched on");
+
+        let progress = TaskProgress {
+            task: 17,
+            tasks: 90,
+            analysis: "tran1".to_owned(),
+            point: Some("SS, 0.9 V, 125 \u{00b0}C".to_owned()),
+            left: Some(std::time::Duration::from_secs(170)),
+        };
+        let running = run_config_chip_copy(&model, &ChipState::Running(Some(&progress)));
+        assert_eq!(
+            running.title,
+            "17/90 \u{00b7} tran1 \u{00b7} SS, 0.9 V, 125 \u{00b0}C"
+        );
+        assert_eq!(running.summary, format!("{test} \u{00b7} 3 min left"));
+
+        let finished = run_config_chip_copy(
+            &model,
+            &ChipState::Finished {
+                run: 6,
+                tasks: 90,
+                seconds: 252.0,
+            },
+        );
+        assert_eq!(finished.title, format!("Run 6 \u{00b7} {test}"));
+        assert_eq!(finished.summary, "90 tasks \u{00b7} 4 min 12 s");
+
+        let failed = run_config_chip_copy(
+            &model,
+            &ChipState::Failed {
+                run: 6,
+                failed: 3,
+                tasks: 90,
+                why: Some("Time step too small.".to_owned()),
+            },
+        );
+        assert_eq!(failed.title, "Run 6 \u{00b7} 3 of 90 tasks failed");
+        assert_eq!(failed.summary, "Time step too small \u{00b7} Task log");
+    }
+
+    /// The chip counts the analyses Run runs, a sweep's own operating point
+    /// being part of the sweep, and the popover's rows name each by its kind
+    /// and main numbers.
+    #[test]
+    fn the_chip_counts_the_analyses_run_runs() {
         use rspice_simulation_contract::analysis_kind::AnalysisKind;
+        let lead =
+            |model: &Model| analysis_name(model.sim_setup.leading_analysis_instances()[0].draft());
         let mut model =
             Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
-        assert_eq!(
-            run_config_chip_copy(&model).title,
-            "Transient \u{00b7} 1 ms"
-        );
+        assert_eq!(analysis_count(&model), "1 analysis");
+        assert_eq!(lead(&model), "Transient \u{00b7} 1 ms");
 
         let plan = model.sim_setup.stable_analysis_plan_mut().unwrap();
         let transient = plan.instances()[0].id();
@@ -1067,20 +1322,15 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(
-            run_config_chip_copy(&model).title,
-            "Transient \u{00b7} 20 \u{b5}s"
-        );
+        assert_eq!(lead(&model), "Transient \u{00b7} 20 \u{b5}s");
 
         // The sweep's own operating point is part of the sweep; another
         // analysis beside it is counted.
         let plan = model.sim_setup.stable_analysis_plan_mut().unwrap();
         let (ac, _) = plan.insert_at(AnalysisKind::Ac, 0).unwrap();
         plan.repair_dependencies(ac).unwrap();
-        assert_eq!(
-            run_config_chip_copy(&model).title,
-            "AC \u{00b7} 1 Hz to 1 GHz +1"
-        );
+        assert_eq!(analysis_count(&model), "2 analyses");
+        assert_eq!(lead(&model), "AC \u{00b7} 1 Hz to 1 GHz");
     }
 
     #[test]

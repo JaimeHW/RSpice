@@ -69,8 +69,9 @@ pub fn show_plot_page(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 /// The Plot page's band: the result's state when it is not complete, the
 /// analysis when the run has more than one with something plotted, the
 /// sheet when the analysis has more than one to plot on, the cursor tools,
-/// zoom and fit, and at its right end what the cursors read and Open in
-/// Results. Returns whether Open in Results was pressed.
+/// box zoom and pan, zoom and fit, + Trace and log X, and at its right end
+/// what the cursors read and Open in Results. Returns whether Open in
+/// Results was pressed.
 fn band(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,
@@ -128,7 +129,8 @@ fn band(
                         }
                         instrument::separator(ui);
                     }
-                    instrument::show_plot_tools(ui, state);
+                    let shown = shown_analysis(state.results_reads());
+                    instrument::show_plot_tools(ui, state, shown);
                 },
             );
         });

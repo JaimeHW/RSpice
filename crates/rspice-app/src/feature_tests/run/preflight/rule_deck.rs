@@ -48,7 +48,7 @@ fn preflight_blocks_on_design_rules(app: &RSpiceApp) -> bool {
     collect_report(&app.state)
         .blockers
         .iter()
-        .any(|issue| issue.check == "Schematic validation")
+        .any(|issue| issue.check == "Design checks")
 }
 
 /// What the run gate does with the design: `None` where it prepares, the
@@ -250,7 +250,7 @@ fn a_run_press_after_the_rules_change_in_flight_restarts_the_pass() {
                 .model
                 .log_buffer
                 .entries()
-                .any(|entry| entry.message.starts_with("Preflight restarted")),
+                .any(|entry| entry.message.starts_with("Check started again")),
             "{edit}: the restart is stated"
         );
         assert!(

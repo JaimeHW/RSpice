@@ -28,7 +28,7 @@ use crate::simulation::controller::{PreflightOutcome, PreflightVerdict};
 use crate::simulation::execution::PreparationError;
 use crate::simulation::{RunHost, SimulationController};
 use crate::state::{
-    ModelsPage, PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
+    PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
     PreparedPreflightContract,
 };
 use rspice_app_state::workbench::app_state::design_checks::CheckScope;
@@ -163,7 +163,6 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
     }
 
     if let Some(check) = &state.runs().preflight.checking {
-        let revision = check.report.project_revision;
         if checks_the_design_as_it_stands(state, controller, &check.report) {
             // The decks being built are the ones this press would build. A
             // Run press during a check alone asks for the run it authorizes.
@@ -180,9 +179,7 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
         state.model_mut().record(
             LogSeverity::Info,
             LogSource::Studio,
-            format!(
-                "Preflight restarted · the design changed while revision {revision} was checked"
-            ),
+            "Check started again: the design changed while it was checked.".to_owned(),
         );
     }
     state.sync_active_schematic_to_workspace();
@@ -246,26 +243,53 @@ fn checks_the_design_as_it_stands(
 /// The blocker a preparation failure stands as: a limit the run would go
 /// past said in `state`'s words, never the engine's.
 pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
+    use rspice_simulation::preparation::PreparationSubject;
+    let (check, required) = match error.subject() {
+        Some(PreparationSubject::RunSet { .. }) => (
+            "Corners & sweeps",
+            "Give every corner and sweep values that make points to run",
+        ),
+        Some(PreparationSubject::Outputs) => (
+            "Outputs",
+            "Name in each output a node or part the design holds",
+        ),
+        None => (
+            preparation_check_label(error.stage()),
+            preparation_requirement(error.stage()),
+        ),
+    };
     PreflightIssue {
-        check: preparation_check_label(error.stage()).to_owned(),
+        check: check.to_owned(),
+        headline: None,
         observed: error.catalogued_limit().map_or_else(
             || error.message().to_owned(),
             |refusal| state.resource_refusal(refusal, None),
         ),
-        required: preparation_requirement(error.stage()).to_owned(),
-        remediation: match error.directive_note() {
+        required: required.to_owned(),
+        remediation: match (error.directive_note(), error.subject()) {
             // A card a SPICE directive note wrote is repaired on the note.
-            Some(rspice_simulation::netlist_gen::DirectiveNoteLine {
-                cell_view: Some(cell_view),
-                note,
-                line,
-            }) => PreflightRemediation::Drawing {
+            (
+                Some(rspice_simulation::netlist_gen::DirectiveNoteLine {
+                    cell_view: Some(cell_view),
+                    note,
+                    line,
+                }),
+                _,
+            ) => PreflightRemediation::Drawing {
                 cell_view: cell_view.clone(),
                 object: crate::state::DrawnObject::Note {
                     id: *note,
                     line: *line,
                 },
             },
+            (_, Some(PreparationSubject::RunSet { dimension_id })) => {
+                PreflightRemediation::RunSet {
+                    dimension: dimension_id.clone(),
+                }
+            }
+            (_, Some(PreparationSubject::Outputs)) => {
+                PreflightRemediation::SavedOutput { name: None }
+            }
             _ => preparation_remediation(error.stage(), error.line()),
         },
     }
@@ -314,15 +338,12 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
     };
     if controller.preflight_stage().is_none() {
         // The controller dropped the worker: the design was replaced under it.
-        let revision = check.report.project_revision;
+        let queue = check.queue;
         state.runs_mut().preflight.checking = None;
         state.model_mut().record(
             LogSeverity::Warning,
             LogSource::Studio,
-            format!(
-                "Preflight stopped · the design was replaced while revision {revision} was \
-                 checked · nothing was queued"
-            ),
+            stopped_line("the design was replaced while it was checked", queue),
         );
         return;
     }
@@ -406,7 +427,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
             // prepared from has moved: it authorizes nothing now.
             controller.clear_prepared_run();
         }
-        conclude_stale(state.model_mut(), report, inputs_at_press);
+        conclude_stale(state.model_mut(), report, inputs_at_press, queue);
     }
 }
 
@@ -421,11 +442,18 @@ fn cancel(state: &mut impl RunHost, controller: &mut SimulationController) {
     state.model_mut().record(
         LogSeverity::Warning,
         LogSource::Studio,
-        format!(
-            "Preflight cancelled · design revision {} was not checked · nothing was queued",
-            check.report.project_revision
-        ),
+        stopped_line("you stopped it", check.queue),
     );
+}
+
+/// The Console line of a check that stopped before it decided, for `why`:
+/// nothing ran, and a Run press is told so.
+fn stopped_line(why: &str, queue: bool) -> String {
+    if queue {
+        format!("Check stopped: {why}. Nothing was run.")
+    } else {
+        format!("Check stopped: {why}.")
+    }
 }
 
 /// A pass whose run is no longer the one retained: its findings are
@@ -436,6 +464,7 @@ fn conclude_stale(
     model: &mut Model,
     mut report: PreflightReport,
     inputs_at_press: Option<crate::product::ContentDigest>,
+    queue: bool,
 ) {
     report.prepared = None;
     if let Some(inputs_at_press) = inputs_at_press {
@@ -444,13 +473,7 @@ fn conclude_stale(
     model.record(
         LogSeverity::Warning,
         LogSource::Studio,
-        format!(
-            "Preflight stale · the design changed while revision {} was checked · {} finding{} \
-             marked stale · nothing was queued",
-            report.project_revision,
-            report.blockers.len(),
-            if report.blockers.len() == 1 { "" } else { "s" }
-        ),
+        stopped_line("the design changed while it was checked", queue),
     );
 }
 
@@ -478,27 +501,17 @@ fn conclude(
         &topology_closure,
         current_plan,
     );
-    let message = if blocked {
-        format!(
-            "Preflight blocked · {} blocking issue{} · design revision {} was not queued",
-            report.blockers.len(),
-            if report.blockers.len() == 1 { "" } else { "s" },
-            report.project_revision
-        )
-    } else {
-        let task_count = report
-            .prepared
-            .as_ref()
-            .map_or(0, |prepared| prepared.task_count);
-        let warnings = report.advisories.len();
-        format!(
-            "Preflight complete · 0 blocking errors · {warnings} warning{} · design revision {} · {} task{}",
-            if warnings == 1 { "" } else { "s" },
-            report.project_revision,
-            task_count,
-            if task_count == 1 { "" } else { "s" }
-        )
-    };
+    // A check that passed says nothing: the run it allows says it started.
+    // One that found problems says how many, and where they are listed.
+    let message = blocked.then(|| {
+        let problems = report.blockers.len();
+        let counted = format!("{problems} problem{}", if problems == 1 { "" } else { "s" });
+        if queue {
+            format!("Check found {counted}. Nothing was run; see Problems.")
+        } else {
+            format!("Check found {counted}; see Problems.")
+        }
+    });
 
     // Retained before its findings are published: the findings stand only
     // while the report they came from does, and that is part of what their
@@ -517,16 +530,13 @@ fn conclude(
         }
     }
     // An event, at the severity of the pass rather than of its findings: the
-    // findings are records on the Problems page, and this says the pass ran
-    // and what it decided.
-    let severity = if blocked {
-        LogSeverity::Warning
-    } else {
-        LogSeverity::Info
-    };
-    state
-        .model_mut()
-        .record(severity, LogSource::Studio, message);
+    // findings are records on the Problems page, and this says what the
+    // pass decided.
+    if let Some(message) = message {
+        state
+            .model_mut()
+            .record(LogSeverity::Warning, LogSource::Studio, message);
+    }
     // The Problems page says only that an analysis is damaged; the log keeps
     // exactly how.
     if blocked {
@@ -663,13 +673,14 @@ fn design_rule_blocker(
     let summary = result.summary();
     let errors = summary.critical + summary.errors;
     (errors > 0).then(|| PreflightIssue {
-        check: "Schematic validation".to_owned(),
+        check: "Design checks".to_owned(),
+        headline: None,
         observed: format!(
             "{errors} design-rule error{} in {}",
             if errors == 1 { "" } else { "s" },
             root.display_path()
         ),
-        required: "No error-level design-rule findings in the configured design".to_owned(),
+        required: "Correct every error Check design reports".to_owned(),
         remediation: PreflightRemediation::DesignChecks,
     })
 }
@@ -693,9 +704,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         .err();
     if let Some(error) = &plan_configuration {
         blockers.push(PreflightIssue {
-            check: "Plan configuration".to_owned(),
+            check: "Design".to_owned(),
+            headline: None,
             observed: error.to_string(),
-            required: "A configuration the project holds, or the one used for runs".to_owned(),
+            required: "Pick a configuration the project holds, or the one used for runs".to_owned(),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         });
     }
@@ -703,9 +715,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     match &execution_projection {
         Err(_) if plan_configuration.is_some() => {}
         Err(error) => blockers.push(PreflightIssue {
-            check: "Design topology".to_owned(),
+            check: "Design".to_owned(),
+            headline: None,
             observed: error.to_string(),
-            required: "An existing, fully resolved executable configuration root".to_owned(),
+            required: "Point the test at a design whose cells all resolve".to_owned(),
             remediation: PreflightRemediation::DesignChecks,
         }),
         Ok(projection)
@@ -714,12 +727,13 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .is_some_and(|root| root.document().components.is_empty()) =>
         {
             blockers.push(PreflightIssue {
-                check: "Design topology".to_owned(),
+                check: "Design".to_owned(),
+                headline: None,
                 observed: format!(
-                    "Configured simulation root '{}' contains no components.",
+                    "The design '{}' the test runs holds no parts.",
                     root_reference.display_path()
                 ),
-                required: "A non-empty circuit topology".to_owned(),
+                required: "Draw the circuit in the design the test runs".to_owned(),
                 remediation: PreflightRemediation::DesignChecks,
             });
         }
@@ -747,9 +761,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             )
         });
         blockers.push(PreflightIssue {
-            check: "Hierarchy binding".to_owned(),
+            check: "Hierarchy".to_owned(),
+            headline: None,
             observed: format!("{diagnostic}{instance_scope}"),
-            required: "A finite executable master for every hierarchical instance".to_owned(),
+            required: "Bind every instance to a cell view that can run".to_owned(),
             remediation: PreflightRemediation::DesignChecks,
         });
     }
@@ -799,9 +814,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             blockers.extend(design_rule_blocker(&checked_root, result));
         } else {
             blockers.push(PreflightIssue {
-                check: "Schematic validation".to_owned(),
-                observed: "The configured-root schematic validator did not complete.".to_owned(),
-                required: "A completed validation result for this topology revision".to_owned(),
+                check: "Design checks".to_owned(),
+                headline: None,
+                observed: "The design checks did not finish on this design.".to_owned(),
+                required: "Run Check design on the design the test runs".to_owned(),
                 remediation: PreflightRemediation::DesignChecks,
             });
         }
@@ -809,19 +825,22 @@ fn collect(state: &impl RunHost) -> PreflightReport {
 
     match state.model().sim_setup.stable_analysis_plan() {
         Err(error) => blockers.push(PreflightIssue {
-            check: "Analysis-instance plan".to_owned(),
+            check: "Analyses".to_owned(),
+            headline: None,
             observed: error,
-            required: "A migrated, structurally valid simulation plan".to_owned(),
+            required: "Open a test whose analyses load, or make a new one".to_owned(),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
         Ok(plan) => {
             for issue in plan.validation_issues() {
+                let (headline, required) = plan_issue_change(plan, &issue);
                 blockers.push(PreflightIssue {
                     check: "Analyses".to_owned(),
+                    headline,
                     observed: rspice_simulation_contract::plan_dependency::issue_sentence(
                         plan, &issue,
                     ),
-                    required: "Each analysis switched on has what it reads above it".to_owned(),
+                    required,
                     remediation: PreflightRemediation::SimulationPlan {
                         analysis: issue_analysis(&issue),
                     },
@@ -837,8 +856,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                     .sim_setup
                     .analysis_draft_validation_error(instance.draft())
                 {
+                    let (headline, required) = field_finding(instance.display_name(), &error);
                     blockers.push(PreflightIssue {
-                        check: format!("{} configuration", instance.kind().label()),
+                        check: "Analyses".to_owned(),
+                        headline,
                         observed: format!(
                             "{}: {error}",
                             rspice_simulation_contract::plan_dependency::analysis_title(
@@ -846,7 +867,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                                 instance.id()
                             )
                         ),
-                        required: "A complete, numerically valid analysis configuration".to_owned(),
+                        required,
                         remediation: PreflightRemediation::SimulationPlan {
                             analysis: Some(instance.id()),
                         },
@@ -865,7 +886,8 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     match state.model().workspace.content.project.technology_binding() {
         None if demand.is_empty() => {}
         None => blockers.extend(demand.reasons().iter().map(|reason| PreflightIssue {
-            check: "Project technology contract".to_owned(),
+            check: "Technology".to_owned(),
+            headline: None,
             observed: reason.observed(),
             required: reason.required(),
             remediation: PreflightRemediation::ProjectTechnology,
@@ -880,12 +902,11 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .is_empty()
             {
                 blockers.push(PreflightIssue {
-                    check: "Project technology contract".to_owned(),
-                    observed:
-                        "The attached technology binding predates checkpoint-backed authority receipts"
-                            .to_owned(),
-                    required: "Reattach the technology to record an audited change receipt"
+                    check: "Technology".to_owned(),
+                    headline: None,
+                    observed: "The technology was attached before its changes were recorded"
                         .to_owned(),
+                    required: "Attach the technology again".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
@@ -896,9 +917,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .validate_attached_technology(Some(binding))
             {
                 blockers.push(PreflightIssue {
-                    check: "Project model technology".to_owned(),
+                    check: "Technology models".to_owned(),
+                    headline: None,
                     observed: error,
-                    required: "The attached model sources must match the catalog".to_owned(),
+                    required: "Attach the model files the technology's catalog names".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
@@ -909,11 +931,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .validate_project_binding(binding)
             {
                 blockers.push(PreflightIssue {
-                    check: "Project PDK".to_owned(),
+                    check: "PDK".to_owned(),
+                    headline: None,
                     observed: error.to_string(),
-                    required:
-                        "The attached package revision must stay validated and compatible with this runtime"
-                            .to_owned(),
+                    required: "Attach a PDK version this build supports".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
@@ -930,14 +951,12 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         && let Err(error) = state.model().run_reference_model_cards()
     {
         let process = state.model().sim_setup.reference_pvt.process;
-        // The check is asked of the libraries the plan binds and its answer is
-        // a sentence about them, so the destination is resolved from what the
+        // The check is asked of the libraries the test binds and its answer
+        // is a sentence about them, so the library is resolved from what the
         // failure *names* — the process — rather than parsed back out of that
-        // sentence. A process declared by exactly one of them has an
-        // unambiguous home and the route lands on it with the corner matrix
-        // inspected; anything else keeps the page destination and says which
-        // library the reader has to pick, because Corners & sections renders
-        // from a selection and landing there with none is landing nowhere.
+        // sentence. The finding opens the test's Models page, where it picks
+        // each library's section; a process exactly one of them declares
+        // names that library, and anything else says what to pick.
         let bindings = &state.model().sim_setup.model_bindings;
         let providers = state
             .model()
@@ -952,21 +971,22 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             .collect::<Vec<_>>();
         let (required, remediation) = match providers.as_slice() {
             [library] => (
-                format!("A resolved {} model section", process.short_name()),
-                PreflightRemediation::model_corner(*library, None),
+                format!("Bind the {} section of {library}", process.short_name()),
+                PreflightRemediation::PlanModels {
+                    library: Some((*library).to_owned()),
+                },
             ),
             _ => (
                 format!(
-                    "A resolved {} model section \u{00b7} select the library that declares {} on \
-                     Corners & sections",
-                    process.short_name(),
+                    "Bind a library that declares a {} section",
                     process.short_name()
                 ),
-                PreflightRemediation::models_page(ModelsPage::Corners),
+                PreflightRemediation::PlanModels { library: None },
             ),
         };
         blockers.push(PreflightIssue {
-            check: "Reference model binding".to_owned(),
+            check: "Models".to_owned(),
+            headline: None,
             observed: error,
             required,
             remediation,
@@ -1021,7 +1041,7 @@ fn unknown_output_signals(model: &Model) -> Vec<PreflightAdvisory> {
             Some(PreflightAdvisory {
                 message: format!("Output {}: {reason}", output.name),
                 remediation: Some(PreflightRemediation::SavedOutput {
-                    name: output.name.clone(),
+                    name: Some(output.name.clone()),
                 }),
                 about: ("unknown-output-signal", output.id.to_string()),
             })
@@ -1118,9 +1138,10 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
                 append_to_generated_source(".end\n", std::slice::from_ref(definition), &enabled)
             {
                 blockers.push(PreflightIssue {
-                    check: "Specification measurement".to_owned(),
+                    check: "Specifications".to_owned(),
+                    headline: None,
                     observed: error.message().to_owned(),
-                    required: "An enabled analysis that takes each specification's measurement"
+                    required: "Switch on an analysis that takes each specification's measurement"
                         .to_owned(),
                     remediation: row(),
                 });
@@ -1168,24 +1189,24 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
 fn preparation_check_label(stage: crate::simulation::execution::PreparationStage) -> &'static str {
     use crate::simulation::execution::PreparationStage;
     match stage {
-        PreparationStage::DesignChecks => "Schematic validation",
-        PreparationStage::SourceChecks => "Source closure",
-        PreparationStage::AnalysisPlan => "Run set",
-        PreparationStage::ModelBindings => "Model bindings",
-        PreparationStage::Netlist => "Executable netlist",
-        PreparationStage::Authorization => "Dispatch authorization",
+        PreparationStage::DesignChecks => "Design checks",
+        PreparationStage::SourceChecks => "Sources",
+        PreparationStage::AnalysisPlan => "Analyses",
+        PreparationStage::ModelBindings => "Models",
+        PreparationStage::Netlist => "Netlist",
+        PreparationStage::Authorization => "Run",
     }
 }
 
 fn preparation_requirement(stage: crate::simulation::execution::PreparationStage) -> &'static str {
     use crate::simulation::execution::PreparationStage;
     match stage {
-        PreparationStage::DesignChecks => "A current completed source-check receipt",
-        PreparationStage::SourceChecks => "A closed, parseable source dependency set",
-        PreparationStage::AnalysisPlan => "A complete executable analysis configuration",
-        PreparationStage::ModelBindings => "Model sources that are found and verified",
-        PreparationStage::Netlist => "A deterministic self-contained executable netlist",
-        PreparationStage::Authorization => "A one-use generation-safe dispatch authorization",
+        PreparationStage::DesignChecks => "Correct what Check design reports",
+        PreparationStage::SourceChecks => "Make every file the design includes exist and read",
+        PreparationStage::AnalysisPlan => "Give every analysis switched on settings it can run",
+        PreparationStage::ModelBindings => "Bind each library to a model file that is found",
+        PreparationStage::Netlist => "Correct the netlist where it fails",
+        PreparationStage::Authorization => "Press Run again",
     }
 }
 
@@ -1207,9 +1228,9 @@ pub fn preparation_remediation(
         PreparationStage::AnalysisPlan | PreparationStage::Authorization => {
             PreflightRemediation::SimulationPlan { analysis: None }
         }
-        // A model-binding failure is repaired where the bindings live, not by
-        // re-running the source checks that reported it.
-        PreparationStage::ModelBindings => PreflightRemediation::models_page(ModelsPage::Corners),
+        // A model-binding failure is repaired where the test binds its
+        // libraries, not by re-running the source checks that reported it.
+        PreparationStage::ModelBindings => PreflightRemediation::PlanModels { library: None },
         // A netlist-stage failure is a defect in the deck the run would
         // execute, so it opens the deck. Running the design checks again is
         // what this used to do, and those checks had already passed — that is
@@ -1218,6 +1239,116 @@ pub fn preparation_remediation(
         PreparationStage::DesignChecks | PreparationStage::SourceChecks => {
             PreflightRemediation::DesignChecks
         }
+    }
+}
+
+/// What an analysis's first field problem reads as in the run chip, and the
+/// change it asks for, from the analysis's name and the field's error:
+/// "Transient stop time does not read" / "Write a number with a unit, like
+/// 5m"; "Stability has no probe" / "Choose the loop's probe to run". An error
+/// of a shape not read here keeps its own sentence in the chip.
+fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
+    let error = error.trim().trim_end_matches('.');
+    let missing = match error {
+        "Probe source required" | "Probe instance must be specified" => {
+            Some(("probe", "Choose the loop's probe to run"))
+        }
+        "sweep source is empty" => Some(("sweep source", "Choose the source to sweep")),
+        "nested sweep source is empty" => {
+            Some(("nested sweep source", "Choose the second source to sweep"))
+        }
+        "output node is empty" => Some(("output node", "Choose the node the noise is read at")),
+        _ => None,
+    };
+    if let Some((thing, change)) = missing {
+        return (Some(format!("{name} has no {thing}")), change.to_owned());
+    }
+    let Some((field, fault)) = error.split_once(": ") else {
+        return (
+            None,
+            "Give every field a value the analysis accepts".to_owned(),
+        );
+    };
+    let field = field.strip_prefix("Bad ").unwrap_or(field).to_lowercase();
+    if field.split_whitespace().count() > 3 {
+        return (
+            None,
+            "Give every field a value the analysis accepts".to_owned(),
+        );
+    }
+    // What the value reader refuses: a value it cannot read at all.
+    let unread = [
+        "value is not finite",
+        "invalid numeric value",
+        "unsupported SPICE suffix",
+    ];
+    let headline = if fault == "value is empty" {
+        format!("{name} {field} is empty")
+    } else if unread.iter().any(|lead| fault.starts_with(lead)) {
+        format!("{name} {field} does not read")
+    } else {
+        return (None, format!("Give the {field} a value it accepts"));
+    };
+    let change = if field.contains("frequency") {
+        "Write a number with a unit, like 10k"
+    } else if field.contains("time") || field == "max step" {
+        "Write a number with a unit, like 5m"
+    } else {
+        "Write a number, like 1.5"
+    };
+    (Some(headline), change.to_owned())
+}
+
+/// What a plan finding reads as in the run chip, and the change it asks
+/// for: "Periodic AC needs a periodic steady state" / "Add one above it".
+/// The rest keep their own sentence in the chip.
+fn plan_issue_change(
+    plan: &crate::simulation::plan::SimulationPlan,
+    issue: &crate::simulation::plan::AnalysisPlanIssue,
+) -> (Option<String>, String) {
+    use crate::simulation::plan::AnalysisPlanIssue;
+    use rspice_simulation_contract::plan_dependency::prerequisite_need;
+    let name = |id| {
+        plan.instance(id)
+            .map_or("An analysis", |instance| instance.display_name())
+    };
+    let needs = |dependent, need: &str| {
+        (
+            Some(format!("{} needs {need}", name(dependent))),
+            "Add one above it".to_owned(),
+        )
+    };
+    match issue {
+        AnalysisPlanIssue::MissingPrerequisite {
+            dependent,
+            prerequisite,
+        } => needs(*dependent, prerequisite_need(*prerequisite)),
+        // What it used was deleted: it needs one again.
+        AnalysisPlanIssue::DanglingDependency { dependent, target } => needs(
+            *dependent,
+            plan.instance(*dependent)
+                .and_then(|instance| {
+                    instance
+                        .dependencies()
+                        .iter()
+                        .find(|dependency| dependency.target() == *target)
+                })
+                .map_or("another analysis", |dependency| {
+                    prerequisite_need(dependency.prerequisite())
+                }),
+        ),
+        AnalysisPlanIssue::DisabledDependency { dependent, target } => (
+            Some(format!(
+                "{} reads {}, which is off",
+                name(*dependent),
+                name(*target)
+            )),
+            format!("Switch {} on", name(*target)),
+        ),
+        _ => (
+            None,
+            "Switch on what each analysis reads, above it".to_owned(),
+        ),
     }
 }
 

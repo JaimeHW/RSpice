@@ -422,3 +422,94 @@ fn a_pane_of_two_units_keeps_both_axes() {
         texts(&user)
     );
 }
+
+/// The page's analyses as Results keys them: the sweep's, then the
+/// transient's.
+fn keys(user: &User) -> (AnalysisPresentationKey, AnalysisPresentationKey) {
+    let run = user
+        .app
+        .state
+        .model
+        .simulation
+        .active_run()
+        .expect("the run");
+    (
+        AnalysisPresentationKey::new(run.dataset_id, &run.analyses[AC]),
+        AnalysisPresentationKey::new(run.dataset_id, &run.analyses[TRAN]),
+    )
+}
+
+/// The band's + Trace opens the expression editor over the strip the page
+/// draws, though Results was last worked in on the sweep, which the page
+/// does not draw.
+#[test]
+fn the_bands_plus_trace_adds_to_the_strip_the_page_draws() {
+    let mut user = plot_page(vec![wave("V(in)", "V", 1.0)], 320.0);
+    assert_eq!(shown(&user), Some(TRAN));
+    let (ac, tran) = keys(&user);
+    user.app.state.results.results.session.active_wave_pane = Some(WavePanePresentationKey {
+        analysis: ac,
+        unit: "V".to_owned(),
+    });
+    user.settle();
+    assert!(
+        on_page(&user).iter().all(|(name, _)| name != "Add"),
+        "no editor is open"
+    );
+    user.click("+ Trace");
+    let editor = user
+        .app
+        .state
+        .results
+        .results
+        .session
+        .expr_editor
+        .as_ref()
+        .expect("+ Trace opens the expression editor");
+    assert_eq!(
+        editor.analysis, tran,
+        "it adds to the transient the page draws"
+    );
+    assert!(
+        on_page(&user).iter().any(|(name, _)| name == "Add"),
+        "the editor stands on the page: {:?}",
+        on_page(&user)
+    );
+}
+
+/// The band's log X reads the sweep the page draws: lit while the AC sweep's
+/// frequency reads in decades, and pressed, it draws that frequency linear,
+/// though Results was last worked in on the transient, whose time it leaves
+/// as it was.
+#[test]
+fn the_bands_log_x_turns_the_axis_of_the_strip_the_page_draws() {
+    const LOG_X: &str = "Logarithmic X axis";
+    let mut user = plot_page(vec![wave("V(in)", "V", 1.0)], 320.0);
+    user.click("Analysis");
+    user.click("AC Analysis");
+    assert_eq!(shown(&user), Some(AC));
+    let (ac, tran) = keys(&user);
+    assert_eq!(
+        user.ticked(LOG_X),
+        Some(true),
+        "lit while the sweep reads in decades"
+    );
+    user.app.state.results.results.session.active_wave_pane = Some(WavePanePresentationKey {
+        analysis: tran,
+        unit: "V".to_owned(),
+    });
+    user.settle();
+    user.click(LOG_X);
+    let scales = &user.app.state.results.results.session.x_scales;
+    assert_eq!(
+        scales.get(&ac),
+        Some(&rspice_ui_kit::plot::XScale::Linear),
+        "the sweep's frequency draws linear"
+    );
+    assert_ne!(
+        scales.get(&tran),
+        Some(&rspice_ui_kit::plot::XScale::Log10),
+        "the transient's time is left as it was"
+    );
+    assert_eq!(user.ticked(LOG_X), Some(false));
+}

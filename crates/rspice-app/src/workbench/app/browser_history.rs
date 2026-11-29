@@ -42,11 +42,19 @@ pub(super) fn initialize_browser_surface_navigation(state: &mut AppState, ctx: &
                     format!("The page in the link was not opened: {error}"),
                 );
             }
-            // The view a link names inside the workspace it opened.
-            if let Some(LinkedPage::Verify(page)) = location.page()
-                && state.workbench.workspace == Workspace::Verify
-            {
-                state.simulate.verification_page = page;
+            // The page a link names inside the workspace it opened.
+            match location.page() {
+                Some(LinkedPage::Verify(page))
+                    if state.workbench.workspace == Workspace::Verify =>
+                {
+                    state.simulate.verification_page = page;
+                }
+                Some(LinkedPage::Simulate(page))
+                    if state.workbench.workspace == Workspace::Simulate =>
+                {
+                    state.simulate.simulation_page = page;
+                }
+                _ => {}
             }
         }
         Err(error) => record_browser_history_warning(
