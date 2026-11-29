@@ -88,7 +88,8 @@ pub(super) fn saved_output_dialog(
 pub(super) fn saved_output_from_draft(
     draft: &SavedOutputDraft,
 ) -> Result<crate::state::SavedOutput, String> {
-    use crate::state::{SavedOutput, SavedOutputDisplayIntent};
+    use crate::state::SavedOutput;
+    use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
     Ok(SavedOutput::new(
         draft.name.clone(),
         draft.expression.clone(),
