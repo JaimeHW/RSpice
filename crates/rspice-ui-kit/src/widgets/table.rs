@@ -1935,7 +1935,7 @@ impl<'a> DataTable<'a> {
                             let label = &self.groups[group].label;
                             let head = body::GroupHead {
                                 label,
-                                rows: count,
+                                rows: self.groups[group].counted.then_some(count),
                                 folded: state
                                     .as_deref()
                                     .is_some_and(|state| state.is_folded(label)),
