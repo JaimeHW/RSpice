@@ -754,17 +754,12 @@ const HELD_SELECTION_CEILING: usize = 5;
 ///
 /// [`the_sweep_press_that_starts_a_picker_answers_without_a_dialog`] is the
 /// evidence behind that sentence, and shows that a scripted sheet does come
-/// back through it. The transient form's checkpoint import is the same shape —
-/// a binary picker through the same seam — and its product, an imported
-/// checkpoint in the run's retained results, is outside what the sweep
-/// compares; [`the_transient_checkpoint_import_press_answers_without_a_dialog`]
-/// is its evidence. The Corners & sweeps page's Import… and Export… go through
+/// back through it. The Corners & sweeps page's Import… and Export… go through
 /// the same seam, a sheet in and a sheet out;
 /// [`the_run_set_sheet_presses_answer_without_a_dialog`] is theirs. Exact,
 /// like the others: if the harness ever grows a way to see any of them, its
 /// entry has to go.
 const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
-    "Analyses/Transient: Button \"Import…\"",
     "RunSet: Button \"Export…\"",
     "RunSet: Button \"Import…\"",
     "Variables: Button \"Import…\"",
@@ -1289,9 +1284,9 @@ fn press_every_destructive_control() {
 
 /// The sweep press that starts the spec-sheet picker answers inside the frame.
 ///
-/// `page_variables.rs`'s "Import…" is one of the two controls any surface this
-/// sweep opens reaches `rfd` from; the transient form's checkpoint import,
-/// below, is the other. Every other picker in the studio is behind a route the
+/// `page_variables.rs`'s "Import…" and the Corners & sweeps page's Import… and
+/// Export… are the controls any surface this sweep opens reaches `rfd` from.
+/// Every other picker in the studio is behind a route the
 /// sweep's fixtures do not stand on — the plan manager's package import and
 /// export are drawn only in its exchange mode, and its draft opens in Browse.
 /// This control used to raise a real Open dialog on the developer's desktop
@@ -1375,124 +1370,6 @@ fn spec_sheet_import_answers_without_a_dialog() {
             Some(SimulationWorkflowDialog::DesignVariableImport(_))
         ),
         "the picked sheet did not open the guided import"
-    );
-
-    std::fs::remove_dir_all(&directory).ok();
-}
-
-/// The transient form's checkpoint import answers inside the frame too.
-///
-/// The second control the sweep reaches a picker from, since the transient form
-/// gained checkpoint capture and resume. Its whole product is a checkpoint in
-/// the run's retained results, which none of the four terms the sweep compares
-/// can see, so an unscripted press — a cancellation — reads as dead there and
-/// is listed in [`PRESSES_THIS_HARNESS_CANNOT_SEE`]. This is the evidence for
-/// that entry, checked the same two ways as the spec-sheet import: a scripted
-/// cancellation is consumed by the seam and imports nothing, and a scripted
-/// checkpoint file is imported.
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn the_transient_checkpoint_import_press_answers_without_a_dialog() {
-    on_studio_stack(transient_checkpoint_import_answers_without_a_dialog);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn transient_checkpoint_import_answers_without_a_dialog() {
-    use rspice_app_services::io::file_exchange::{
-        ScriptedChoice, script_next_choice, scripted_choices_remaining, take_pickers_opened,
-    };
-    use rspice_core::engine::{TransientCheckpointEncoding, TransientStartupMode};
-
-    const SURFACE: &str = "Analyses/Transient";
-    const IMPORT: &str = "Import\u{2026}";
-    let index = (0..surface_count())
-        .find(|&index| sweep_surface(index).0 == SURFACE)
-        .expect("the sweep covers the transient form");
-    fn import_control(nodes: &[(NodeId, Node)]) -> NodeId {
-        nodes
-            .iter()
-            .find(|(_, node)| is_pressable(node) && announced(node) == IMPORT)
-            .map(|(id, _)| *id)
-            .expect("the transient form publishes the checkpoint import")
-    }
-    fn imported(sweep: &Sweep) -> usize {
-        sweep
-            .app
-            .state
-            .model
-            .simulation
-            .retained
-            .imported_transient_checkpoints
-            .iter()
-            .count()
-    }
-
-    // A cancellation.
-    let (name, app) = sweep_surface(index);
-    let mut sweep = Sweep::open(app);
-    let (_, nodes) = sweep.settle(&name);
-    let import = import_control(&nodes);
-    take_pickers_opened();
-    script_next_choice(ScriptedChoice::Cancelled);
-    sweep.press(import);
-    assert_eq!(
-        take_pickers_opened(),
-        ["RSpice transient checkpoint"],
-        "the press did not reach the picker seam, so on a desktop build it reached a dialog"
-    );
-    assert_eq!(
-        scripted_choices_remaining(),
-        0,
-        "the picker took the answer"
-    );
-    assert_eq!(
-        imported(&sweep),
-        0,
-        "a cancelled pick imported a checkpoint"
-    );
-
-    // And a checkpoint file, on a fixture of its own.
-    let deck = rspice_core::Netlist::parse(
-        "Sweep checkpoint\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1p\n.tran 1n 20n\n.end\n",
-    )
-    .expect("the checkpoint deck parses");
-    let (_, images) = rspice_core::Engine::default()
-        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
-            &deck,
-            20e-9,
-            1e-9,
-            TransientStartupMode::OperatingPoint,
-            &[7e-9],
-            &rspice_core::NoAbort,
-        )
-        .expect("the checkpoint deck solves");
-    let bytes = images[0]
-        .checkpoint
-        .to_bytes(TransientCheckpointEncoding::Packed)
-        .expect("the checkpoint packs");
-    let directory = std::env::temp_dir().join(format!(
-        "rspice-press-sweep-checkpoint-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&directory).expect("the scratch directory is made");
-    let file = directory.join("accepted.rspice-tran");
-    std::fs::write(&file, bytes).expect("the scratch checkpoint is written");
-
-    let (name, app) = sweep_surface(index);
-    let mut sweep = Sweep::open(app);
-    let (_, nodes) = sweep.settle(&name);
-    let import = import_control(&nodes);
-    script_next_choice(ScriptedChoice::Chose(file));
-    sweep.press(import);
-    assert_eq!(
-        scripted_choices_remaining(),
-        0,
-        "the picker took the answer"
-    );
-    assert_eq!(
-        imported(&sweep),
-        1,
-        "the picked checkpoint was not imported"
     );
 
     std::fs::remove_dir_all(&directory).ok();
