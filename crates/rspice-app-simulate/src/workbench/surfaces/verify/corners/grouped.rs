@@ -312,7 +312,9 @@ pub(super) fn transposed_table(
         .max_height(ui.available_height() - summary_h)
         .standard_rows()
         .show(ui, |index| rows[index].clone());
-    let band = [Group::new("Summary", 0)];
+    // The Summary's rows are four views of each specification, not a set
+    // of like things, so its band states no count.
+    let band = [Group::new("Summary", 0).uncounted()];
     let _ = DataTable::new("verify.corners.summary", &columns, summary.len())
         .continues(TABLE_ID)
         .groups(&band)
