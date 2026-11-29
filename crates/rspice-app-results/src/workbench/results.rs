@@ -364,7 +364,6 @@ fn render_run_details(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
         cx.wb.outbox().push(RevealExecutedDeck {
             seq: run_id,
             point: 0,
-            close_manager_on_success: false,
         });
     }
     if routes.open_plan {
@@ -1092,7 +1091,6 @@ impl CommandSet for ResultsCommand {
                 Ok(sequence) => cx.wb.outbox().push(RevealExecutedDeck {
                     seq: sequence,
                     point: 0,
-                    close_manager_on_success: false,
                 }),
                 Err(reason) => cx
                     .wb

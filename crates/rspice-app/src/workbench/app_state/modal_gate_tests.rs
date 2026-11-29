@@ -77,9 +77,6 @@ const APPLICATION_GATE: &[GateRow] = &[
     ("route AccountOrganization", |state| {
         navigate(state, SurfaceId::AccountOrganization);
     }),
-    ("route JobsManager", |state| {
-        navigate(state, SurfaceId::JobsManager);
-    }),
     ("route NotificationCenter", |state| {
         navigate(state, SurfaceId::NotificationCenter);
     }),
@@ -188,14 +185,6 @@ fn application_modals_own_global_input_exclusively() {
         )
         .expect("Design Management has a registered executor");
     assert_eq!(state.workbench.workspace, Workspace::Design);
-    assert!(state.application_modal_open());
-    state
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::JobsManager),
-            RouteTransitionSource::User,
-        )
-        .expect("jobs manager has a registered executor");
     assert!(state.application_modal_open());
 }
 

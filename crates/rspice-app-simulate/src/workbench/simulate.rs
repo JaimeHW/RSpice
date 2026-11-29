@@ -138,7 +138,7 @@ impl CommandSet for SimulateCommand {
                 reads.model.sim_setup.stable_analysis_plan().is_ok(),
                 "no test is open",
             ),
-            Self::JobsManager | Self::Page(_) | Self::Verify(_) => (true, ""),
+            Self::Page(_) | Self::Verify(_) => (true, ""),
         };
         if enabled {
             CommandAvailability::Available
@@ -186,7 +186,6 @@ impl CommandSet for SimulateCommand {
                     cx.wb.prompt(error);
                 }
             }
-            Self::JobsManager => open_jobs_manager(cx.wb),
             Self::Check => {
                 if drafts::commit_open_drafts(cx).is_err() {
                     return;
@@ -272,34 +271,6 @@ impl SimulateFeature {
         instance: Option<crate::product::AnalysisInstanceId>,
     ) {
         cx.state.active_analysis_instance = instance;
-    }
-}
-
-/// Show the run history on its own route.
-fn open_jobs_manager(wb: &mut WorkbenchSession) {
-    let route = SurfaceRoute::surface(SurfaceId::JobsManager);
-    if let Err(error) = wb.navigate(route, RouteTransitionSource::User) {
-        wb.prompt(error.to_string());
-    }
-}
-
-/// Whether the run history is in front, on its own route.
-pub fn jobs_manager_open(wb: &WorkbenchSession) -> bool {
-    wb.current_route().surface_id() == SurfaceId::JobsManager
-}
-
-/// Leave the run history for the route it was opened from, or for the
-/// workspace's own surface where nothing opened it.
-pub fn close_jobs_manager(wb: &mut WorkbenchSession) {
-    if wb.navigate_back(RouteTransitionSource::User).is_some() {
-        return;
-    }
-    let fallback = SurfaceRoute::surface(SurfaceId::from_workspace(wb.workspace));
-    if let Err(error) = wb.replace_route(fallback, RouteTransitionSource::User) {
-        wb.prompt(format!(
-            "Could not close {}: {error}",
-            SurfaceId::JobsManager.label()
-        ));
     }
 }
 

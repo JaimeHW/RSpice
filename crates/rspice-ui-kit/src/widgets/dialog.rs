@@ -134,14 +134,6 @@ pub enum DialogSize {
     /// and edge to edge at the shared 820 pt breakpoint. Its Close stays in
     /// the footer.
     RecordHistory,
-    /// Execution queue, target, and retained-run manager: 1120 pt wide and
-    /// content-height, capped at 680 pt, with the mockup's 12 pt desktop
-    /// perimeter and 4 pt phone perimeter.
-    ///
-    /// Content-height for the reason [`Self::Manager`] is: a queue holding
-    /// two runs left 171 points of bare surface above the footer at the
-    /// desktop width, and a queue is as tall as the queue.
-    JobsManager,
     /// Permanent authored drawing-sheet studio: 1280 pt wide and
     /// content-height, capped at 760 pt, with a fixed section navigator,
     /// editable sheet form, and live effect preview.
@@ -343,22 +335,6 @@ impl DialogSize {
                 top_anchored: false,
             },
             Self::RecordHistory => Self::CapabilityReview.spec(),
-            Self::JobsManager => DialogSurfaceSpec {
-                width: 1_120.0,
-                max_height: 680.0,
-                horizontal_inset: 24.0,
-                vertical_inset: 24.0,
-                narrow_max_width: 560.0,
-                narrow_inset: 8.0,
-                narrow_vertical_inset: 8.0,
-                cap_narrow_height: false,
-                edge_to_edge_narrow: false,
-                fill_narrow_viewport: false,
-                fill_height: false,
-                app_background: true,
-                radius: 4.0,
-                top_anchored: false,
-            },
             Self::DrawingSheetWorkflow => DialogSurfaceSpec {
                 width: 1_160.0,
                 max_height: 760.0,

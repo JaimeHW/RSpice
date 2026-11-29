@@ -78,10 +78,6 @@ pub const fn surface_availability(surface: SurfaceId) -> SurfaceExecutionAvailab
             executor: "rspice-ui account, licensing, and cloud session console",
             evidence_boundary: "The verified on-device license, the cloud account session (server-verified principal, entitlements, and license leases when this build carries release-pinned endpoints), and the current build/process are the executable data owners; builds without cloud endpoints and browser sessions report those boundaries explicitly and expose no speculative actions.",
         },
-        SurfaceId::JobsManager => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui jobs, targets, and retained run history manager",
-            evidence_boundary: "Stable local job/run selection, current controller progress and cancellation, retained target/provenance inspection, and versioned manifest export are executable. Unconfigured remote schedulers, quotas, and checkpoints are not represented as live capabilities.",
-        },
         SurfaceId::ReportAuthoring => SurfaceExecutionAvailability::Available {
             executor: "rspice-ui project-owned report and datasheet document composer",
             evidence_boundary: "Versioned report documents in the project, outlines from templates, adding and reordering pages, paper settings, text and result blocks, live result references that follow the project's latest results, frozen references that keep a fixed image, publication settings, and hardcopy export all work. A reference to missing, stale, or unlinked results is shown as such and is never drawn with made-up content. The composer shows whether a release can be handed off and links to Release Closure; it never freezes, approves, promotes, or signs off a release candidate, and offers no external publishing or distribution service.",
@@ -176,7 +172,6 @@ mod tests {
                 SurfaceId::DesignManagement,
                 SurfaceId::AccountOrganization,
                 SurfaceId::CommandPalette,
-                SurfaceId::JobsManager,
                 SurfaceId::NotificationCenter,
                 SurfaceId::HelpCenter,
             ]

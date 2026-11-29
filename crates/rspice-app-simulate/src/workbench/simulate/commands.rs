@@ -22,8 +22,6 @@ pub enum SimulateCommand {
     Run,
     /// Stop the active run.
     Stop,
-    /// The run history.
-    JobsManager,
     /// Check the active test as Run would, without running it.
     Check,
     /// The tests: which one is open, and making, renaming and removing them.
@@ -98,10 +96,9 @@ const STOP: &[ShortcutBinding] = &[
 
 impl SimulateCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 19] = [
         Self::Run,
         Self::Stop,
-        Self::JobsManager,
         Self::Check,
         Self::ManagePlans,
         Self::AddAnalysis,
@@ -129,7 +126,6 @@ impl SimulateCommand {
         match self {
             Self::Run => ids::RUN_SIMULATION,
             Self::Stop => ids::STOP_SIMULATION,
-            Self::JobsManager => CommandKey::new("jobs-manager"),
             Self::Check => CommandKey::new("check"),
             Self::ManagePlans => CommandKey::new("manage-simulation-plans"),
             Self::AddAnalysis => CommandKey::new("add-analysis"),
@@ -185,13 +181,6 @@ impl SimulateCommand {
                 palette.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
                 ShortcutContext::RunnableProject,
                 STOP,
-            ),
-            Self::JobsManager => (
-                "Run history\u{2026}",
-                "Simulate",
-                open,
-                ShortcutContext::Global,
-                NONE,
             ),
             // Wherever Run runs, as Run is: the chip that states what it
             // found stands in every workspace's toolbar.

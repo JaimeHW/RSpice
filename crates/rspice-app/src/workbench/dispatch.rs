@@ -484,17 +484,8 @@ impl RSpiceApp {
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |app,
-             RevealExecutedDeck {
-                 seq,
-                 point,
-                 close_manager_on_success,
-             }| {
-                if open_task_deck(&mut app.state, seq, point) && close_manager_on_success {
-                    rspice_app_simulate::workbench::simulate::close_jobs_manager(
-                        &mut app.state.workbench,
-                    );
-                }
+            |app, RevealExecutedDeck { seq, point }| {
+                open_task_deck(&mut app.state, seq, point);
             },
         );
         requests::drain(

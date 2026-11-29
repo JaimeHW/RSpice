@@ -512,7 +512,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Run | start-run | F5 | on",
             "Stop | stop-run | Shift+F5 | off: no simulation is running",
             "Open generated netlist | generated-netlist | Ctrl+L | on",
-            "Run history… | jobs-manager |  | on",
             "---",
             "Probe | place-probe | P | on",
             "Annotate DC operating point | annotate-operating-point |  | on | checked",

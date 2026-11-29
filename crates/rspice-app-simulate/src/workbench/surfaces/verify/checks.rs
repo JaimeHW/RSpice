@@ -619,7 +619,6 @@ fn show_in_deck(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     cx.wb.outbox.push(RevealExecutedDeck {
         seq: run.id,
         point: 0,
-        close_manager_on_success: false,
     });
     Ok(())
 }

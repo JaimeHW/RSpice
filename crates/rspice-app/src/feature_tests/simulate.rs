@@ -16,7 +16,6 @@ mod field_editing;
 mod frame_cost;
 mod geometry;
 mod inspector;
-mod jobs_manager;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_file;
 mod navigator;

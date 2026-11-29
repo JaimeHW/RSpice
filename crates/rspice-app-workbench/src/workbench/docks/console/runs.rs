@@ -464,7 +464,6 @@ pub fn open_netlist(app: &mut impl WorkbenchHost, row: &TaskRow) {
     app.workbench_mut().outbox.push(RevealExecutedDeck {
         seq: row.run,
         point: row.task.task,
-        close_manager_on_success: false,
     });
 }
 

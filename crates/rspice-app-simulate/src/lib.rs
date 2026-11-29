@@ -148,7 +148,4 @@ pub mod workbench {
         pub mod simulate;
         pub mod verify;
     }
-    pub mod tools {
-        pub mod jobs_manager;
-    }
 }

@@ -274,7 +274,6 @@ fn a_row_menu_leads_to_where_the_check_is() {
         .take::<RevealExecutedDeck>()
         .expect("the deck is asked for");
     assert_eq!(request.seq, 3);
-    assert!(!request.close_manager_on_success);
 }
 
 #[test]

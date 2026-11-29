@@ -133,10 +133,10 @@ fn multi_step_return_reconciles_manager_and_workspace_once_at_final_route() {
         .expect("Results is available");
     state
         .navigate(
-            SurfaceRoute::surface(SurfaceId::JobsManager),
+            SurfaceRoute::surface(SurfaceId::NotificationCenter),
             RouteTransitionSource::User,
         )
-        .expect("jobs manager is available");
+        .expect("the notification panel is available");
     state
         .navigate(
             SurfaceRoute::surface(SurfaceId::HelpCenter),
@@ -170,21 +170,21 @@ fn multi_step_return_reconciles_manager_and_workspace_once_at_final_route() {
 #[test]
 fn manager_history_roundtrips_back_and_forward_to_its_source() {
     let mut state = WorkbenchSession::default();
-    let jobs = SurfaceRoute::surface(SurfaceId::JobsManager);
+    let notices = SurfaceRoute::surface(SurfaceId::NotificationCenter);
     let help = SurfaceRoute::surface(SurfaceId::HelpCenter);
-    for route in [jobs, help] {
+    for route in [notices, help] {
         state
             .navigate(route, RouteTransitionSource::User)
             .expect("the manager route has an executor");
     }
 
-    assert_eq!(state.previous_route(), Some(jobs));
+    assert_eq!(state.previous_route(), Some(notices));
     assert_eq!(
         state
             .navigate_back(RouteTransitionSource::User)
-            .expect("the help center retains its jobs source")
+            .expect("the help center retains its source")
             .current,
-        jobs
+        notices
     );
     assert_eq!(
         state

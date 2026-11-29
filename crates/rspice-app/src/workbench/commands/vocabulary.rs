@@ -584,7 +584,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::PreviousViolation.key(),
     SimulateCommand::Run.key(),
     SimulateCommand::Stop.key(),
-    SimulateCommand::JobsManager.key(),
     SimulateCommand::Check.key(),
     SimulateCommand::ManagePlans.key(),
     SimulateCommand::AddAnalysis.key(),

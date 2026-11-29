@@ -281,16 +281,13 @@ impl Request for OpenInVerify {
 }
 
 /// Open the source the engine executed for task `point` of the run of
-/// sequence `seq`, or say why it cannot be; and once it is open, leave the
-/// run history when `close_manager_on_success` says the history asked.
-/// Raised by the results feature's Open task deck command, the Runs page's
-/// Open netlist and the run history's executed-deck row, and taken straight
-/// after the call that raised it.
+/// sequence `seq`, or say why it cannot be. Raised by the results feature's
+/// Open task deck command, a check's Show in deck and the Runs page's Open
+/// netlist, and taken straight after the call that raised it.
 #[derive(Clone, Copy, Debug)]
 pub struct RevealExecutedDeck {
     pub seq: u64,
     pub point: usize,
-    pub close_manager_on_success: bool,
 }
 
 impl Request for RevealExecutedDeck {

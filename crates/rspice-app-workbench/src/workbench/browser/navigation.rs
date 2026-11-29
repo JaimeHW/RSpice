@@ -1309,7 +1309,10 @@ mod tests {
         for (search, refusal) in [
             ("?view=verify&page=yield", "has no page `yield`"),
             ("?view=results&page=corners", "has no page `corners`"),
-            ("?surface=jobs-manager&page=checks", "has no page `checks`"),
+            (
+                "?surface=notification-center&page=checks",
+                "has no page `checks`",
+            ),
             ("?page=corners", "requires a `view` selector"),
             (
                 "?page=corners&view=verify",
@@ -1386,9 +1389,9 @@ mod tests {
 
     #[test]
     fn object_routes_allow_unrelated_interleaving_but_serialize_canonically() {
-        let route = object_route(SurfaceId::JobsManager);
+        let route = object_route(SurfaceId::NotificationCenter);
         let search = concat!(
-            "?locale=en-US&surface=jobs-manager&campaign=qa&",
+            "?locale=en-US&surface=notification-center&campaign=qa&",
             "object-kind=project&tag=one&",
             "object-id=123e4567-e89b-12d3-a456-426614174000"
         );
@@ -1397,7 +1400,7 @@ mod tests {
         assert_eq!(
             parsed.to_string(),
             concat!(
-                "?surface=jobs-manager&object-kind=project&",
+                "?surface=notification-center&object-kind=project&",
                 "object-id=123e4567-e89b-12d3-a456-426614174000&",
                 "locale=en-US&campaign=qa&tag=one"
             )
@@ -1407,7 +1410,7 @@ mod tests {
     #[test]
     fn route_removal_drops_all_route_owned_parameters_only() {
         let search = concat!(
-            "?locale=en-US&surface=jobs-manager&",
+            "?locale=en-US&surface=notification-center&",
             "object-kind=project&object-id=123e4567-e89b-12d3-a456-426614174000&",
             "campaign=a%2Fb"
         );
@@ -1421,10 +1424,10 @@ mod tests {
     fn duplicate_conflicting_and_encoded_route_keys_fail_closed() {
         let invalid = [
             "?view=design&view=results",
-            "?surface=jobs-manager&surface=preferences",
-            "?view=design&surface=jobs-manager",
+            "?surface=notification-center&surface=preferences",
+            "?view=design&surface=notification-center",
             "?%76iew=design",
-            "?s%75rface=jobs-manager",
+            "?s%75rface=notification-center",
             "?object%2Dkind=project",
             "?object-id=123e4567-e89b-12d3-a456-426614174000&object-id=123e4567-e89b-12d3-a456-426614174001",
         ];
@@ -1442,11 +1445,11 @@ mod tests {
             "?view=unknown",
             "?surface=unknown",
             "?view=Project",
-            "?surface=Jobs-Manager",
+            "?surface=Notification-Center",
             "?surface=project",
-            "?view=jobs-manager",
+            "?view=notification-center",
             "?view=%64esign",
-            "?surface=jobs%2Dmanager",
+            "?surface=notification%2Dcenter",
             "?surface=feature-availability",
         ] {
             assert!(

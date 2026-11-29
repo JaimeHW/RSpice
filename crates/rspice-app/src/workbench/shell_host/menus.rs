@@ -639,7 +639,6 @@ const SIMULATE_MENU: &[MenuEntry] = &[
             .access('B'),
         ],
     ),
-    simulate(SimulateCommand::JobsManager).access('H'),
     Separator,
     design(DesignCommand::PlaceProbe).access('P'),
     design(DesignCommand::AnnotateOperatingPoint).access('D'),

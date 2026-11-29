@@ -241,3 +241,29 @@ fn the_bar_acts_on_the_selected_task() {
         app.state.prompt_text()
     );
 }
+
+/// The run history window is gone with its manifest export: no route, deep
+/// link or command reaches it, and its tasks are the Runs tab's rows.
+#[test]
+fn the_run_history_window_has_no_route_and_no_command() {
+    use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
+
+    assert!(
+        SurfaceId::ALL
+            .iter()
+            .all(|surface| surface.as_str() != "jobs-manager" && surface.label() != "Run history"),
+        "no surface is the run history"
+    );
+    assert!(
+        "jobs-manager".parse::<SurfaceId>().is_err(),
+        "the old deep link names no surface"
+    );
+    let registry = crate::workbench::commands::vocabulary::command_registry();
+    assert_eq!(registry.resolve("jobs-manager"), None);
+    assert!(
+        registry
+            .ordered()
+            .all(|spec| !spec.label.starts_with("Run history") && !spec.label.contains("manifest")),
+        "no command opens the window or exports a run manifest"
+    );
+}

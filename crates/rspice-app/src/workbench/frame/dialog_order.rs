@@ -586,26 +586,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         },
     },
     DialogSpec {
-        key: DialogKey("simulate.jobs_manager"),
-        modality: Modality::Application,
-        is_open: Some(|state| {
-            state.workbench.current_route().surface_id() == SurfaceId::JobsManager
-        }),
-        // Run's and Stop's answers are taken only while the run history is
-        // open: it reads them only then.
-        render: |app, ctx| {
-            SimulateFeature::render_jobs_manager(
-                &mut features::cx_with_foreign_answers(app, |app| {
-                    rspice_app_simulate::workbench::simulate::jobs_manager_open(
-                        &app.state.workbench,
-                    )
-                }),
-                ctx,
-            );
-            app.after_contribution();
-        },
-    },
-    DialogSpec {
         key: DialogKey("simulate.workflow_dialogs"),
         modality: Modality::Application,
         is_open: Some(|state| {
