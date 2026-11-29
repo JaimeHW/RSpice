@@ -14,12 +14,11 @@ use egui::Ui;
 
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::SensDialogState;
-use crate::ui::tokens::Tokens;
 
 use super::{
     QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, choice_row_enabled,
-    clear_pending_cell, full_width_field, hinted_quantity_input_row_enabled, input_row,
-    input_row_enabled, mono_input, quantity_input_row_enabled, sweep_point_field_label,
+    field_cell, hinted_quantity_input_row_enabled, input_row_enabled, mono_input, name_input_row,
+    quantity_input_row_enabled, sweep_point_field_label,
 };
 
 /// The notations the filter accepts, one of each kind it can address.
@@ -40,22 +39,11 @@ pub(super) fn fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    input_row(ui, "Output", &mut setup.output_expr);
+    name_input_row(ui, "Output", &mut setup.output_expr);
     choice_row(ui, "Mode", &["DC", "AC"], &mut setup.sens_type_idx);
-    // A filter list is a line of globs rather than a number, so it takes the
-    // whole width. The half-cell beside the mode selector is released first,
-    // or the rows below would start out of step with it.
-    clear_pending_cell(ui);
-    full_width_field(
-        ui,
-        "Filter",
-        Some(FILTER_HINT),
-        Tokens::get(ui.ctx()).metrics.ctl_h,
-        |ui| {
-            mono_input(ui, "Filter", &mut setup.filter, ui.available_width())
-                .on_hover_text(FILTER_HELP)
-        },
-    );
+    field_cell(ui, "Filter", Some(FILTER_HINT), |ui| {
+        mono_input(ui, "Filter", &mut setup.filter, ui.available_width()).on_hover_text(FILTER_HELP)
+    });
     // The band, greyed rather than hidden outside AC: a row that disappears
     // takes the reason with it. An empty Stop is one frequency — the card
     // this form has always written — so the two rows that divide a band are
@@ -87,6 +75,5 @@ pub(super) fn fields(
         &mut setup.ac_points,
         swept,
     );
-    choice_row_enabled(ui, "Sweep", SWEEP_KINDS, &mut setup.ac_sweep_idx, swept);
-    clear_pending_cell(ui);
+    choice_row_enabled(ui, "Spacing", SWEEP_KINDS, &mut setup.ac_sweep_idx, swept);
 }

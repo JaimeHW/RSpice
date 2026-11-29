@@ -13,10 +13,7 @@ use crate::simulation::plan::FftDraft;
 
 use crate::quantity::{QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale};
 
-use super::{
-    clear_pending_cell, field_advisory, field_note, hinted_quantity_input_row, input_row,
-    sub_header,
-};
+use super::{field_advisory, hinted_quantity_input_row, name_input_row, sub_header};
 
 /// The three `FORMAT=` positions. Index 0 writes no keyword at all, which is
 /// the engine's own `Option<FftFormat>`: the mode decides.
@@ -37,7 +34,7 @@ pub(super) fn fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    input_row(ui, "Output", &mut setup.output);
+    name_input_row(ui, "Output", &mut setup.output);
     hinted_quantity_input_row(
         ui,
         "From",
@@ -86,8 +83,12 @@ pub(super) fn fields(
     }
 
     if setup.uses_shape_parameter() {
-        input_row(ui, "ALFA", &mut setup.alfa);
-        field_note(ui, "Gaussian/Kaiser shape parameter (1..=20; default 3)");
+        super::hinted_input_row(
+            ui,
+            "ALFA",
+            &mut setup.alfa,
+            "Gaussian or Kaiser shape, 1 to 20; empty uses 3",
+        );
     }
 
     let mut format = format_index(setup);
@@ -127,12 +128,9 @@ pub(super) fn fields(
         policy,
         locale,
     );
-    match setup.to_request() {
-        // The card this form writes, so what the run will carry is readable
-        // without opening the deck.
-        Ok(request) => field_note(ui, &request.to_card()),
-        // Refused in the engine's own words, where the field is typed.
-        Err(error) => field_advisory(ui, &error),
+    // Refused in the engine's own words, where the field is typed. The card
+    // it writes is the editor's Netlist line.
+    if let Err(error) = setup.to_request() {
+        field_advisory(ui, &error);
     }
-    clear_pending_cell(ui);
 }

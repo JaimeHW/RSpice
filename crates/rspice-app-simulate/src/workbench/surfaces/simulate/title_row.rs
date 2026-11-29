@@ -66,8 +66,16 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
         };
         (label, availability)
     });
+    // The Analyses page's Duplicate and Remove act on the list's selection.
+    let selection = if page == SimulationPage::Analyses {
+        selected_analyses(cx.state)
+    } else {
+        Vec::new()
+    };
     let mut picked = None;
     let mut acted = false;
+    let mut duplicate = false;
+    let mut remove = false;
     let mut open_prior = false;
     let mut toggle_split = false;
     let mut variables = None;
@@ -84,12 +92,22 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
                 .color(t.color.text_dim),
         );
         picked = configuration_select(ui, &choices);
-        // Each page's action is its own control, not the one in that place
-        // on the page before.
+        // Each page's buttons are its own controls, not the ones in that
+        // place on the page before: Remove here and the Variables page's
+        // Import… would otherwise be one control to egui.
+        let own = |ui: &mut Ui, label: &str, enabled: bool| {
+            ui.push_id(label, |ui| {
+                Button::new(label).enabled(enabled).show(ui).clicked()
+            })
+            .inner
+        };
         if let Some((label, _)) = action {
-            acted = ui
-                .push_id(label, |ui| Button::new(label).show(ui).clicked())
-                .inner;
+            acted = own(ui, label, true);
+        }
+        if page == SimulationPage::Analyses {
+            let chosen = !selection.is_empty();
+            duplicate = own(ui, "Duplicate", chosen);
+            remove = own(ui, "Remove", chosen);
         }
         if page == SimulationPage::Variables {
             variables = Some(page_variables::bar(ui, cx));
@@ -117,6 +135,12 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     }
     if acted && let Some((_, act)) = action {
         act(cx);
+    }
+    if duplicate {
+        duplicate_analyses(cx, &selection);
+    }
+    if remove {
+        delete_analyses(cx, &selection);
     }
     if open_prior && let Some(PriorPlanRun { index, .. }) = prior {
         // Selecting first is what carries the object: the command owns the

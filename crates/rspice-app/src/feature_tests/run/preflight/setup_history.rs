@@ -6,7 +6,6 @@
 use super::engine::app_with_a_moded_device;
 use super::setup_page::{Page, stored_options};
 use super::*;
-use rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
@@ -228,83 +227,17 @@ fn undo_and_redo<T: PartialEq + std::fmt::Debug>(
     assert_eq!(read(app), after, "Redo makes the {edit} again");
 }
 
-/// Open `dialog` and press its `button`, as a hand does.
-fn press_in_the_dialog(app: &mut RSpiceApp, dialog: SimulationWorkflowDialog, button: &str) {
-    use rspice_app_simulate::workbench::simulate::SimulateFeature;
-
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    app.state.simulate.simulation_workflow = Some(dialog);
-    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 800.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                SimulateFeature::render_workflow_dialogs(
-                    &mut crate::workbench::features::cx(app),
-                    ctx,
-                );
-                app.after_contribution();
-            },
-        )
-    };
-    let _ = frame(app, Vec::new());
-    let output = frame(app, Vec::new());
-    let update = output
-        .platform_output
-        .accesskit_update
-        .expect("the dialog's tree");
-    let bounds = update
-        .nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some(button))
-        .and_then(|(_, node)| node.bounds())
-        .unwrap_or_else(|| panic!("the dialog offers {button}"));
-    let at = egui::pos2(
-        ((bounds.x0 + bounds.x1) / 2.0) as f32,
-        ((bounds.y0 + bounds.y1) / 2.0) as f32,
-    );
-    let _ = frame(
-        app,
-        vec![
-            egui::Event::PointerMoved(at),
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::default(),
-            },
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::default(),
-            },
-        ],
-    );
-}
-
-/// Adding, renaming, reordering, disabling and removing an analysis are each
-/// one step of Undo on the Simulate page: Undo puts the list back exactly,
-/// every analysis with its settings, name, enablement and place, and Redo
-/// makes the edit again.
-/// Adding, renaming, reordering, disabling and removing an analysis are each
-/// one step of Undo on the Simulate page: Undo puts the list back exactly,
-/// every analysis with its settings, name, enablement and place, and Redo
-/// makes the edit again.
+/// Adding, renaming, disabling and removing an analysis are each one step of
+/// Undo on the Simulate page: Undo puts the list back exactly, every analysis
+/// with its settings, name, enablement and place, and Redo makes the edit
+/// again.
 #[test]
 fn each_edit_of_the_analysis_list_is_one_step_put_back_exactly() {
-    use rspice_app_simulate::workbench::state::workflow_drafts::RenameAnalysisDraft;
-    use rspice_app_simulate::workbench::surfaces::simulate::AnalysisAction;
     use rspice_app_simulate::workbench::surfaces::simulate::lifecycle::{
         apply_analysis_action, insert_analysis_instance,
+    };
+    use rspice_app_simulate::workbench::surfaces::simulate::{
+        AnalysisAction, commit_analysis_name,
     };
     use rspice_app_state::simulation::plan::AnalysisKind;
 
@@ -320,27 +253,20 @@ fn each_edit_of_the_analysis_list_is_one_step_put_back_exactly() {
             .expect("an AC analysis is added");
     });
     one_step(&mut app, "rename", analyses, |app| {
-        let mut draft = RenameAnalysisDraft::for_instance(analysis_at(app, 1), "", "");
-        draft.name = "Loop gain".to_owned();
-        press_in_the_dialog(
-            app,
-            SimulationWorkflowDialog::RenameAnalysis(draft),
-            "Apply name",
-        );
-    });
-    one_step(&mut app, "reorder", analyses, |app| {
-        act(app, 1, AnalysisAction::Earlier(0));
+        let id = analysis_at(app, 1);
+        commit_analysis_name(&mut crate::workbench::features::cx(app), id, "Loop gain")
+            .expect("the analysis takes the name");
     });
     one_step(&mut app, "disable", analyses, |app| {
-        act(app, 0, AnalysisAction::SetEnabled(false));
+        act(app, 1, AnalysisAction::SetEnabled(false));
     });
     one_step(&mut app, "remove", analyses, |app| {
-        act(app, 0, AnalysisAction::Remove);
+        act(app, 1, AnalysisAction::Remove);
     });
     assert_eq!(
         analyses(&app),
         drawn,
-        "the analysis added, renamed, moved, disabled and removed is gone again"
+        "the analysis added, renamed, disabled and removed is gone again"
     );
 }
 

@@ -25,11 +25,10 @@
 use egui::{Align, Layout, Ui, vec2};
 
 use crate::simulation::dialog::StbProbeReference;
-use crate::ui::tokens::Tokens;
 
 use super::{
-    ENVELOPE_INLINE_CONTROL_GAP, field_cell, full_width_field, mono_input,
-    noise_sweep_control_widths, select_mono_with_response, uses_two_column_fields,
+    ENVELOPE_INLINE_CONTROL_GAP, mono_input, noise_sweep_control_widths, select_mono_with_response,
+    stated_field,
 };
 
 /// The selector entry that hands the name back to the engineer.
@@ -76,7 +75,7 @@ fn control(
     let width = ui.available_width();
     let (selector_width, editor_width) = noise_sweep_control_widths(width);
     ui.allocate_ui_with_layout(
-        vec2(width, Tokens::get(ui.ctx()).metrics.ctl_h),
+        vec2(width, rspice_ui_kit::widgets::control_height(ui)),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = ENVELOPE_INLINE_CONTROL_GAP;
@@ -109,19 +108,9 @@ pub(super) fn row(
 ) {
     let label = "Probe";
     let hint = hint(placed, *reference);
-    if uses_two_column_fields(ui) {
-        field_cell(ui, label, Some(&hint), |ui| {
-            control(ui, label, placed, name, reference);
-        });
-    } else {
-        full_width_field(
-            ui,
-            label,
-            Some(&hint),
-            Tokens::get(ui.ctx()).metrics.ctl_h,
-            |ui| control(ui, label, placed, name, reference),
-        );
-    }
+    stated_field(ui, label, &hint, |ui| {
+        control(ui, label, placed, name, reference);
+    });
 }
 
 #[cfg(test)]

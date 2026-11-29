@@ -213,6 +213,26 @@ impl Studio {
     fn announces(&self, matches: impl Fn(&str) -> bool) -> bool {
         self.controls.iter().any(|(label, _)| matches(label))
     }
+
+    /// Press and release `key` with `modifiers` on whatever holds the
+    /// keyboard, then settle the frame it produced.
+    fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.pass(vec![event(true), event(false)]);
+        self.pass(Vec::new());
+    }
+
+    /// Send `events` as one frame's input, then settle the frame after.
+    fn send(&mut self, events: Vec<egui::Event>) {
+        self.pass(events);
+        self.pass(Vec::new());
+    }
 }
 
 /// The desktop size these routes are laid out at.
@@ -227,13 +247,11 @@ const DESKTOP_WITH_SHELL: (f32, f32) = (1600.0, 1400.0);
 /// Selecting an analysis and enabling one are two different clicks on one row.
 ///
 /// The row is a hit target with a second one inside it, so neither can be
-/// judged by "the row was clicked". They dispatch different commands —
-/// `StackAction::Select` writes the surface's selection, `StackAction::
-/// SetEnabled` goes through `apply_analysis_action`, which commits to the plan
-/// *and* records a lifecycle receipt — and a row that sent one where it meant
-/// the other would still look like it worked.
+/// judged by "the row was clicked". One writes the surface's selection; the
+/// other commits to the plan *and* records what it did — and a row that sent
+/// one where it meant the other would still look like it worked.
 #[test]
-fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
+fn a_click_on_a_list_row_selects_it_and_a_click_on_its_box_enables_it() {
     let mut app = RSpiceApp::test_instance();
     let (first, second) = {
         let plan = app
@@ -262,12 +280,11 @@ fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
     app.state.simulate.active_analysis_instance = Some(first.0);
 
     let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
-    let target = ", Second row";
-    studio.click(|label| label.starts_with("Select ") && label.contains(target));
+    studio.click(|label| label.starts_with("Analysis: Second row,"));
     assert_eq!(
         studio.app.state.simulate.active_analysis_instance,
         Some(second.0),
-        "a click on the row body selects that instance"
+        "a click on the row selects that analysis"
     );
     assert_eq!(
         studio
@@ -293,7 +310,7 @@ fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
             .count()
     };
     let receipts_before = plan_records(&studio.app);
-    studio.click(|label| label.starts_with("Enable ") && label.contains(target));
+    studio.click(|label| label == "Second row");
     assert_eq!(
         studio
             .app
@@ -306,11 +323,11 @@ fn a_click_on_a_stack_row_selects_it_and_a_click_on_its_switch_enables_it() {
             .expect("instance")
             .enabled(),
         !second.1,
-        "a click on the switch moves the plan"
+        "a click on the box moves the plan"
     );
     assert!(
         plan_records(&studio.app) > receipts_before,
-        "and it goes through the lifecycle command, which receipts what it did"
+        "and the change is recorded"
     );
 }
 
@@ -586,31 +603,27 @@ fn every_capture_group_command_is_reachable_from_the_card() {
     );
 }
 
-// ------------------------------------------------------- analysis editor rows
+// ------------------------------------------------------------ analysis list
 
-/// The four editor actions that had no coverage anywhere, pressed.
-///
-/// `AnalysisAction::Clone`, `Earlier`, `Later` and `Remove` appear exactly
-/// once each in the crate — at the button that raises them — and nowhere in
-/// any test. Each of them commits to the plan and writes a receipt, so a
-/// button bound to the wrong one moves a different instance and says so in
-/// the lifecycle strip, confidently.
-#[test]
-fn the_editor_clones_reorders_and_removes_the_instance_it_is_open_on() {
+/// The ids of the open test's analyses, in plan order.
+fn plan_ids(app: &RSpiceApp) -> Vec<rspice_app_state::product::AnalysisInstanceId> {
+    app.state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("plan")
+        .instances()
+        .iter()
+        .map(|instance| instance.id())
+        .collect()
+}
+
+/// A test instance whose plan holds two transients, the second named
+/// "Second row" and selected.
+fn two_row_list() -> RSpiceApp {
     use rspice_app_state::simulation::plan::AnalysisKind;
 
     let mut app = RSpiceApp::test_instance();
-    let names = |app: &RSpiceApp| {
-        app.state
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("plan")
-            .instances()
-            .iter()
-            .map(|instance| instance.id())
-            .collect::<Vec<_>>()
-    };
     let selected = {
         let plan = app
             .state
@@ -622,57 +635,138 @@ fn the_editor_clones_reorders_and_removes_the_instance_it_is_open_on() {
             plan.insert(AnalysisKind::Transient)
                 .expect("a transient inserts");
         }
-        plan.instances()[1].id()
+        let second = plan.instances()[1].id();
+        plan.set_instance_name(second, "Second row")
+            .expect("the second row takes a name");
+        second
     };
     app.state.simulate.active_analysis_instance = Some(selected);
-    let before = names(&app);
+    app
+}
 
+/// The page bar's Duplicate and Remove act on the list's selection, and no
+/// control moves an analysis up or down the plan or opens a dialog to name
+/// it: the plan orders the run, and a name is typed on its row.
+#[test]
+fn the_page_bar_duplicates_and_removes_the_selected_analysis() {
+    let app = two_row_list();
+    let selected = app
+        .state
+        .simulate
+        .active_analysis_instance
+        .expect("the fixture selects a row");
+    let before = plan_ids(&app);
     let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    for gone in ["Earlier", "Later", "Clone", "Validate", "Name\u{2026}"] {
+        assert!(
+            !studio.announces(|label| label == gone),
+            "the page offers no {gone:?}"
+        );
+    }
 
-    studio.click(|label| label == "Clone");
-    let cloned = names(&studio.app);
-    assert_eq!(
-        cloned.len(),
-        before.len() + 1,
-        "Clone adds one instance to the plan"
-    );
-    let clone_id = studio
+    studio.click(|label| label == "Duplicate");
+    let copy = studio
         .app
         .state
         .simulate
         .active_analysis_instance
-        .expect("the clone is what the editor is now open on");
-    assert!(
-        !before.contains(&clone_id),
-        "and the editor follows the copy rather than staying on the original"
-    );
-
-    let position = |app: &RSpiceApp, id| {
-        names(app)
-            .iter()
-            .position(|candidate| *candidate == id)
-            .expect("the instance is in the plan")
-    };
-    let at = position(&studio.app, clone_id);
-    assert!(at > 0, "the clone starts after the instance it copied");
-    studio.click(|label| label == "Earlier");
-    assert_eq!(
-        position(&studio.app, clone_id),
-        at - 1,
-        "Earlier moves it one place up the plan"
-    );
-    studio.click(|label| label == "Later");
-    assert_eq!(
-        position(&studio.app, clone_id),
-        at,
-        "and Later puts it back where it was"
-    );
+        .expect("the copy is selected");
+    assert_eq!(plan_ids(&studio.app).len(), before.len() + 1);
+    assert!(!before.contains(&copy), "the selection moves to the copy");
+    assert_ne!(copy, selected);
 
     studio.click(|label| label == "Remove");
     assert_eq!(
-        names(&studio.app),
+        plan_ids(&studio.app),
         before,
-        "Remove takes the instance the editor was open on, and only it"
+        "Remove takes the selected analysis, and only it"
+    );
+}
+
+/// F2 opens the selected row's name for typing in place, and Enter names the
+/// analysis; Delete removes the selected rows.
+#[test]
+fn a_row_is_renamed_in_place_and_deleted_from_the_keyboard() {
+    let app = two_row_list();
+    let selected = app
+        .state
+        .simulate
+        .active_analysis_instance
+        .expect("the fixture selects a row");
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    let name = |app: &RSpiceApp| {
+        app.state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("plan")
+            .instance(selected)
+            .expect("the analysis")
+            .display_name()
+            .to_owned()
+    };
+    // A click on a row gives the list the keyboard.
+    studio.click(|label| label.starts_with("Analysis: Second row,"));
+    studio.press(egui::Key::F2, egui::Modifiers::NONE);
+    studio.press(egui::Key::A, egui::Modifiers::COMMAND);
+    studio.send(vec![egui::Event::Text("Loop gain".to_owned())]);
+    studio.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(name(&studio.app), "Loop gain", "Enter names the analysis");
+
+    let before = plan_ids(&studio.app);
+    studio.click(|label| label.starts_with("Analysis: Loop gain,"));
+    studio.press(egui::Key::Delete, egui::Modifiers::NONE);
+    let after = plan_ids(&studio.app);
+    assert_eq!(
+        after.len(),
+        before.len() - 1,
+        "Delete removes the selected row"
+    );
+    assert!(!after.contains(&selected));
+}
+
+/// Copy on one test's list and Paste on another's adds the copied analysis,
+/// with its name, to the second test.
+#[test]
+fn an_analysis_copied_in_one_test_pastes_into_another() {
+    let app = two_row_list();
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label.starts_with("Analysis: Second row,"));
+    studio.send(vec![egui::Event::Copy]);
+
+    let other = studio
+        .app
+        .state
+        .model
+        .sim_setup
+        .create_plan("Other test")
+        .expect("a second test is created");
+    studio
+        .app
+        .state
+        .model
+        .sim_setup
+        .activate_plan(other)
+        .expect("the second test opens");
+    studio.send(Vec::new());
+    let before = plan_ids(&studio.app);
+    studio.send(vec![egui::Event::Paste("Second row".to_owned())]);
+    let plan = studio
+        .app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("plan");
+    assert_eq!(plan.id(), other, "the paste lands in the open test");
+    assert_eq!(plan.instances().len(), before.len() + 1);
+    assert_eq!(
+        plan.instances()
+            .last()
+            .expect("the pasted analysis")
+            .display_name(),
+        "Second row",
+        "the pasted analysis keeps its name in the other test"
     );
 }
 
@@ -793,6 +887,7 @@ fn a_click_on_an_option_switch_authors_the_override_it_states() {
         .map(|(id, _)| id)
         .expect("a DC sweep inserts");
     app.state.simulate.active_analysis_instance = Some(sweep);
+    super::accessibility::open_every_option_section(&mut app);
     let label = NumericOverrideOption::GminStepping.label();
 
     // Tall enough that the option fields, which sit under the analysis's own
@@ -820,6 +915,54 @@ fn a_click_on_an_option_switch_authors_the_override_it_states() {
         authored.as_deref(),
         Some("off"),
         "the switch authored the setting it now shows; the plan's own is on"
+    );
+}
+
+/// An analysis's advanced options start folded under their section bands,
+/// each band saying what it holds. A press on a band opens it, and it stays
+/// open on the next analysis that has the same section.
+#[test]
+fn advanced_option_sections_open_on_a_press_and_stay_open() {
+    use rspice_app_state::simulation::plan::{AnalysisKind, NumericOverrideOption};
+
+    let mut app = RSpiceApp::test_instance();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the test instance has a stable plan");
+    let first = plan.insert(AnalysisKind::Transient).expect("a transient").0;
+    let second = plan.insert(AnalysisKind::Transient).expect("a transient").0;
+    app.state.simulate.active_analysis_instance = Some(first);
+    let charge = NumericOverrideOption::Chgtol.label();
+    let band = |label: &str| label.starts_with("Integration, ");
+
+    let mut studio = Studio::open(app, SimulationPage::Analyses, (1280.0, 4000.0));
+    assert!(
+        studio.announces(|label| label == "Integration, TRAP \u{00b7} defaults"),
+        "the closed band says the method and that nothing is changed"
+    );
+    assert!(
+        !studio.announces(|label| label == charge),
+        "a closed section draws none of its fields"
+    );
+    studio.click(band);
+    assert!(
+        studio.announces(|label| label == charge),
+        "the band opened its section"
+    );
+
+    studio.app.state.simulate.active_analysis_instance = Some(second);
+    studio.send(Vec::new());
+    assert!(
+        studio.announces(|label| label == charge),
+        "the section stays open on the next analysis that has it"
+    );
+    studio.click(band);
+    assert!(
+        !studio.announces(|label| label == charge),
+        "a second press folds it again"
     );
 }
 
@@ -945,4 +1088,302 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
         params.contains("freq=1k"),
         "Undo restores the adopted card: {params}"
     );
+}
+
+/// Three analyses selected in the list are edited together: the editor
+/// shows the fields they share, a value typed in one is written to all
+/// three, and one Undo takes it back from all three.
+#[test]
+fn a_stop_typed_with_three_analyses_selected_is_written_to_all_three() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let mut app = RSpiceApp::test_instance();
+    let chosen = {
+        let plan = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan_mut()
+            .expect("the test instance has a stable plan");
+        [
+            (AnalysisKind::Ac, "Band one"),
+            (AnalysisKind::Noise, "Band two"),
+            (AnalysisKind::Stb, "Band three"),
+        ]
+        .into_iter()
+        .map(|(kind, name)| {
+            let (id, _) = plan.insert(kind).expect("the kind inserts");
+            plan.set_instance_name(id, name)
+                .expect("the analysis takes a name");
+            id
+        })
+        .collect::<Vec<_>>()
+    };
+    let stops = |app: &RSpiceApp| {
+        let plan = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("plan");
+        chosen
+            .iter()
+            .map(
+                |id| match plan.instance(*id).expect("the analysis").draft() {
+                    AnalysisDraft::Ac(setup) => setup.fstop.clone(),
+                    AnalysisDraft::Noise(setup) => setup.fstop.clone(),
+                    AnalysisDraft::Stb(setup) => setup.stop_freq.clone(),
+                    other => panic!("{:?} is not in the fixture", other.kind()),
+                },
+            )
+            .collect::<Vec<_>>()
+    };
+    let before = stops(&app);
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label.starts_with("Analysis: Band one,"));
+    studio.press(egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+    studio.press(egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+
+    studio.click(|label| label == "Stop");
+    studio.press(egui::Key::A, egui::Modifiers::COMMAND);
+    studio.send(vec![egui::Event::Text("2G".to_owned())]);
+    studio.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(stops(&studio.app), ["2G", "2G", "2G"]);
+
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        stops(&studio.app),
+        before,
+        "one Undo takes the stop back from all three"
+    );
+}
+
+/// The two-row list's fixture with two hundred temperatures, 26 °C to
+/// 225 °C, and no other axis; and the analysis it selects.
+fn two_hundred_temperatures() -> (RSpiceApp, rspice_app_state::product::AnalysisInstanceId) {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_runset::commit;
+    use rspice_simulation_contract::run_set::{RunSetAction, RunSetDimensionKind};
+
+    let mut app = two_row_list();
+    let selected = app
+        .state
+        .simulate
+        .active_analysis_instance
+        .expect("the fixture selects a row");
+    // Two hundred temperatures, 26 °C to 225 °C, and no other axis.
+    let axes = app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .map(|dimension| (dimension.id.clone(), dimension.kind()))
+        .collect::<Vec<_>>();
+    for (id, kind) in axes {
+        let temperature = kind == RunSetDimensionKind::Temperature;
+        commit(
+            &mut crate::workbench::features::cx(&mut app),
+            RunSetAction::SetEnabled {
+                id: id.clone(),
+                enabled: temperature,
+            },
+        );
+        if temperature {
+            let text = (26..226)
+                .map(|celsius: i32| celsius.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            commit(
+                &mut crate::workbench::features::cx(&mut app),
+                RunSetAction::SetValues { id, text },
+            );
+        }
+    }
+    (app, selected)
+}
+
+/// How `selected` runs at.
+fn run_at_of(
+    app: &RSpiceApp,
+    selected: rspice_app_state::product::AnalysisInstanceId,
+) -> rspice_simulation_contract::analysis_run_at::AnalysisRunAt {
+    app.state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("plan")
+        .instance(selected)
+        .expect("the analysis")
+        .run_at()
+        .clone()
+}
+
+/// How many points the run set has, and the ones `selected` runs at.
+fn points_of(
+    app: &RSpiceApp,
+    selected: rspice_app_state::product::AnalysisInstanceId,
+) -> (usize, Vec<String>) {
+    use rspice_simulation_contract::run_set;
+
+    let setup = &app.state.model.sim_setup;
+    let points = run_set::resolve(&setup.run_set).expect("the run set resolves");
+    let visited =
+        run_set::participating_point_keys(&run_at_of(app, selected), &points, setup.reference_pvt)
+            .expect("the analysis's points resolve against the run set");
+    (points.len(), visited)
+}
+
+/// Chosen points are ticked in the run set's point table, which opens from
+/// the editor's Points row. Among two hundred points nothing is refused; a
+/// value typed in the table's filter narrows it to the points at that value;
+/// a box pressed there takes its point out of the analysis's run; and the
+/// choice is the plan's, so it is still there when the table opens again.
+#[test]
+fn chosen_points_are_ticked_in_the_point_table_among_two_hundred() {
+    use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+
+    let (app, selected) = two_hundred_temperatures();
+    let run_at = |app: &RSpiceApp| run_at_of(app, selected);
+    let points = |app: &RSpiceApp| points_of(app, selected);
+    assert_eq!(points(&app).0, 200);
+
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label == "Points");
+    studio.click(|label| label == "Chosen");
+    let (total, visited) = points(&studio.app);
+    assert_eq!(
+        visited.len(),
+        total,
+        "Chosen starts from every point it ran at"
+    );
+    assert!(matches!(
+        run_at(&studio.app),
+        AnalysisRunAt::SelectedPoints(_)
+    ));
+
+    studio.click(|label| label == "Filter points");
+    studio.send(vec![egui::Event::Text("125".to_owned())]);
+    // 125 °C is the hundredth point; its box is the only one the filter
+    // leaves.
+    studio.click(|label| label == "100");
+    let (_, visited) = points(&studio.app);
+    assert_eq!(visited.len(), 199, "the box takes its point out of the run");
+
+    studio.press(egui::Key::Escape, egui::Modifiers::NONE);
+    studio.click(|label| label == "Points");
+    assert_eq!(
+        points(&studio.app).1,
+        visited,
+        "the table opens again on the points chosen"
+    );
+}
+
+/// A filtered set of points is ticked or cleared as one: Ctrl+A selects the
+/// rows the filter shows and Space clears every one of them together, as
+/// one step of Undo. The table's head holds no box to do it with.
+#[test]
+fn space_clears_every_selected_point_of_a_filter_as_one_step_of_undo() {
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let (app, selected) = two_hundred_temperatures();
+    let points = |app: &RSpiceApp| points_of(app, selected);
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label == "Points");
+    studio.click(|label| label == "Chosen");
+    assert_eq!(points(&studio.app).1.len(), 200);
+    assert!(
+        !studio.announces(|label| label.starts_with("Every row")),
+        "no head holds a box"
+    );
+
+    // 120 °C, 200 °C to 209 °C and 220 °C: twelve points.
+    studio.click(|label| label == "Filter points");
+    studio.send(vec![egui::Event::Text("20".to_owned())]);
+    // A press on a row's value rather than its box selects the row: the
+    // 120 °C point, the run set's 95th.
+    let row = studio
+        .controls
+        .iter()
+        .find(|(label, _)| label == "95")
+        .map(|(_, rect)| *rect)
+        .expect("the 120 \u{b0}C point's box");
+    studio.send(click_events(egui::pos2(
+        row.right() + 120.0,
+        row.center().y,
+    )));
+    studio.press(egui::Key::A, egui::Modifiers::COMMAND);
+    studio.press(egui::Key::Space, egui::Modifiers::NONE);
+    let (_, visited) = points(&studio.app);
+    assert_eq!(visited.len(), 188, "Space cleared the twelve points shown");
+
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        points(&studio.app).1.len(),
+        200,
+        "one Undo puts all twelve back"
+    );
+}
+
+/// What a DC sweep steps is chosen in its Sweep row, and the name under it
+/// is written to the plan as the `.dc` line takes it: the same line the
+/// name typed by hand into the old Source well wrote.
+#[test]
+fn a_dc_sweep_steps_the_kind_its_sweep_row_chooses() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut app = RSpiceApp::test_instance();
+    let sweep = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the test instance has a stable plan")
+        .insert(AnalysisKind::DcSweep)
+        .map(|(id, _)| id)
+        .expect("a DC sweep inserts");
+    app.state.simulate.active_analysis_instance = Some(sweep);
+    let line = |app: &RSpiceApp| match app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("plan")
+        .instance(sweep)
+        .expect("the sweep")
+        .draft()
+    {
+        AnalysisDraft::DcSweep(setup) => setup.to_config().expect("reads").to_spice(),
+        other => panic!("{:?} is not the sweep", other.kind()),
+    };
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    assert_eq!(line(&studio.app), ".dc V1 0 5 0.01");
+
+    studio.click(|label| label == "Sweep");
+    studio.click(|label| label == "Temperature");
+    assert_eq!(line(&studio.app), ".dc TEMP 0 5 0.01");
+    assert!(
+        !studio.announces(|label| label == "Source"),
+        "a temperature has no name to pick"
+    );
+
+    for (kind, row, name) in [
+        ("Design variable", "Variable", "rload"),
+        ("Device parameter", "Parameter", "R1:R"),
+        ("Source", "Source", "VIN"),
+    ] {
+        studio.click(|label| label == "Sweep");
+        studio.click(|label| label == kind);
+        studio.click(|label| label == row);
+        studio.send(vec![egui::Event::Text(name.to_owned())]);
+        studio.press(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(line(&studio.app), format!(".dc {name} 0 5 0.01"), "{kind}");
+        assert!(
+            studio.announces(|label| label == row),
+            "the {row} row stays while it holds {name}"
+        );
+    }
 }

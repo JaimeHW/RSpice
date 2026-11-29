@@ -14,6 +14,9 @@ const CHEVRON_ROOM: f32 = 24.0;
 const SELECT_VISIBLE_OPTIONS: usize = 12;
 /// Least air between a choice's name and the detail set at its row's end.
 const DETAIL_GAP: f32 = 12.0;
+/// What a panel popup's own frame and its gap from the well take of the room
+/// beside the well.
+const PANEL_POPUP_MARGIN: f32 = 16.0;
 
 /// The open chevron a select draws at its trailing edge, centred on `center`.
 /// Stroked, not filled: egui's own filled triangle is what set an old combo
@@ -447,6 +450,121 @@ pub fn select_with_switch(
     (output.picked, switched)
 }
 
+/// The well every select stands in: the inset fill, and a border that
+/// strengthens as the pointer comes over it.
+fn paint_well(painter: &egui::Painter, t: &Tokens, rect: egui::Rect, hover: f32) {
+    painter.rect(
+        rect,
+        t.radius,
+        t.color.bg_inset,
+        Stroke::new(
+            1.0,
+            theme::mix(t.color.border, t.color.border_strong, hover),
+        ),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// A select whose list is the caller's own panel: the same well, `width`
+/// wide and showing `selected`, opening a popup that holds whatever `add`
+/// draws (a mode, a filter and a table, say) rather than a column of
+/// options.
+///
+/// The popup spans what `span` answers, asked only while it is open so a
+/// panel measured from what it holds costs nothing while closed. It opens
+/// above the well when there is more room above it than below, as it does
+/// for a row near a panel's foot. `add` is given the height it may fill
+/// before what it draws has to scroll. The popup stays open while it is
+/// used, and closes on a press outside it or on Escape. Returns the well's
+/// response and what `add` returned, while the popup is open.
+pub fn select_panel<R>(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    selected: &str,
+    width: f32,
+    span: impl FnOnce(&Ui) -> egui::Rangef,
+    add: impl FnOnce(&mut Ui, f32) -> R,
+) -> (egui::Response, Option<R>) {
+    let t = Tokens::get(ui.ctx());
+    let font = theme::field_sans();
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, super::control_height(ui)), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::ComboBox, ui.is_enabled(), accessible_label)
+    });
+    let hover =
+        ui.ctx()
+            .animate_bool_with_time(response.id, response.hovered(), ui.style().animation_time);
+    let shown = super::middle_elided(
+        ui,
+        selected,
+        &font,
+        t.color.text,
+        (rect.width() - VALUE_INSET - CHEVRON_ROOM).max(1.0),
+    );
+    let response = if shown == selected {
+        response
+    } else {
+        response.on_hover_text(selected)
+    };
+    let painter = ui.painter();
+    paint_well(painter, &t, rect, hover);
+    painter
+        .with_clip_rect(rect.with_max_x((rect.right() - CHEVRON_ROOM).max(rect.left())))
+        .text(
+            egui::pos2(rect.left() + VALUE_INSET, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            shown,
+            font,
+            t.color.text,
+        );
+    paint_select_chevron(
+        painter,
+        egui::pos2(rect.right() - 11.0, rect.center().y),
+        t.color.text_dim,
+    );
+    theme::paint_focus_ring_outset(ui, &response, rect);
+
+    let popup_id = ui.make_persistent_id(("rspice.select_panel", id_salt));
+    if response.clicked() {
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
+    }
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_value(selected);
+        node.set_expanded(open);
+    });
+    if !open {
+        return (response, None);
+    }
+    let span = span(ui);
+    let screen = ui.ctx().content_rect();
+    let above = rect.top() - screen.top();
+    let below = screen.bottom() - rect.bottom();
+    let (align, room) = if above > below {
+        (egui::RectAlign::TOP_START, above)
+    } else {
+        (egui::RectAlign::BOTTOM_START, below)
+    };
+    let room = (room - PANEL_POPUP_MARGIN).max(super::control_height(ui));
+    let anchor = egui::Rect::from_x_y_ranges(span, rect.y_range());
+    let shown = egui::Popup::new(popup_id, ui.ctx().clone(), anchor, ui.layer_id())
+        .open_memory(None)
+        .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
+        .align(align)
+        // A form row's gap from the well it opens from: nothing touches.
+        .gap(crate::tokens::FORM_ROW_GAP)
+        .width(span.span())
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(span.span());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui, room)
+        });
+    (response, shown.map(|shown| shown.inner))
+}
+
 // The caller independently supplies the control identity, content, style,
 // width, unavailable choices and the list's closing switch. Keep the existing
 // rendering contract.
@@ -501,13 +619,7 @@ fn select_with_font(
         response.on_hover_text(selected)
     };
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        t.radius,
-        c.bg_inset,
-        Stroke::new(1.0, theme::mix(c.border, c.border_strong, hover)),
-        egui::StrokeKind::Inside,
-    );
+    paint_well(painter, &t, rect, hover);
     if let Some((detail, _)) = selected_detail {
         painter.text(
             egui::pos2(rect.right() - CHEVRON_ROOM, rect.center().y),

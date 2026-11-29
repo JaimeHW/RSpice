@@ -5,14 +5,14 @@ use egui::Ui;
 
 use crate::simulation::dialog::PzDialogState;
 
-use super::{choice_row, input_row};
+use super::{choice_row, name_input_row};
 
 /// Render the pole-zero fields.
 pub(super) fn fields(ui: &mut Ui, setup: &mut PzDialogState) {
-    input_row(ui, "Input +", &mut setup.input_pos);
-    input_row(ui, "Input −", &mut setup.input_neg);
-    input_row(ui, "Output +", &mut setup.output_pos);
-    input_row(ui, "Output −", &mut setup.output_neg);
+    name_input_row(ui, "Input +", &mut setup.input_pos);
+    name_input_row(ui, "Input −", &mut setup.input_neg);
+    name_input_row(ui, "Output +", &mut setup.output_pos);
+    name_input_row(ui, "Output −", &mut setup.output_neg);
     choice_row(ui, "Transfer", &["V", "I"], &mut setup.transfer_idx);
     choice_row(
         ui,

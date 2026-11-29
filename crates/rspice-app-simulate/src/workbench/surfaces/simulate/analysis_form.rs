@@ -18,6 +18,7 @@ mod harmonic_balance;
 mod monte_carlo;
 pub(super) use monte_carlo::checkpoint_sources;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;
+pub(super) use transient::noise_block as transient_noise;
 mod name_domain;
 mod noise;
 mod operating_point;
@@ -47,14 +48,16 @@ mod sweep_point_label;
 mod transfer_function;
 mod transient;
 
+pub(crate) use dc_sweep::DcSweepNames;
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
 use prerequisites::study_base_row;
 #[cfg(test)]
 pub(super) use prerequisites::uses_field;
 pub(crate) use rows::*;
-use sweep_point_label::{
-    SWEEP_KINDS, SWEEP_POINT_NEUTRAL_LABEL, noise_point_field_label, sweep_point_field_label,
+use sweep_point_label::noise_point_field_label;
+pub(super) use sweep_point_label::{
+    SWEEP_KINDS, SWEEP_POINT_NEUTRAL_LABEL, sweep_point_field_label,
 };
 
 use egui::{Align, Layout, Rect, Response, Ui, UiBuilder, vec2};
@@ -68,15 +71,13 @@ use crate::simulation::plan::{AnalysisDraft, FrequencySweepDraft};
 use crate::state::format_engineering;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{
-    Button, choice_row as inspector_choice_row, select, select_mono_with_response,
-    select_with_disabled, switch_row as inspector_switch_row,
-};
-use crate::workbench::design_system::property_row as inspector_property_row;
+use crate::ui::widgets::{Button, select, select_mono_with_response, select_with_disabled};
 use rspice_simulation::runner::TfRunConfig;
+use rspice_ui_kit::panels::{
+    property_row_control, property_row_control_columns, section_header, section_header_words,
+};
 
 const ENVELOPE_INLINE_CONTROL_GAP: f32 = 6.0;
-const FIELD_ROW_GAP: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct OpContextAvailability {
@@ -110,14 +111,16 @@ pub(super) fn form(
     tf_inference: Option<&Result<TfRunConfig, String>>,
     op_context: OpContextAvailability,
     study_bases: &[(crate::product::AnalysisInstanceId, String)],
+    // What a DC sweep can step, resolved by the caller for a DC sweep only.
+    dc_names: DcSweepNames<'_>,
 ) {
-    clear_pending_cell(ui);
-    ui.spacing_mut().item_spacing.y = FIELD_ROW_GAP;
+    // Each row keeps its own form gap above it.
+    ui.spacing_mut().item_spacing.y = 0.0;
     match draft {
         AnalysisDraft::OperatingPoint(setup) => operating_point::fields(ui, setup, op_context),
         AnalysisDraft::Transient(setup) => transient::fields(ui, setup, policy, locale),
         AnalysisDraft::Ac(setup) => ac::fields(ui, setup, policy, locale),
-        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup),
+        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, dc_names),
         AnalysisDraft::Noise(setup) => noise::fields(ui, setup, noise_domain, policy, locale),
         AnalysisDraft::PoleZero(setup) => pole_zero::fields(ui, setup),
         AnalysisDraft::Sensitivity(setup) => sensitivity::fields(ui, setup, policy, locale),
@@ -156,7 +159,6 @@ pub(super) fn form(
         AnalysisDraft::AcData(setup) => ac_data::fields(ui, setup),
         AnalysisDraft::Fft(setup) => recorded_fft::fields(ui, setup, policy, locale),
     }
-    clear_pending_cell(ui);
 }
 
 #[cfg(test)]

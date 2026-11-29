@@ -9,7 +9,7 @@ use crate::simulation::placed_sources::PlacedRfPort;
 
 use super::{
     QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, action_line, choice_row,
-    field_advisory, input_row, property_row, quantity_input_row, sub_header,
+    field_advisory, input_row, name_input_row, property_row, quantity_input_row, sub_header,
     sweep_point_field_label, switch_row,
 };
 
@@ -59,10 +59,10 @@ pub(super) fn sp_port_fields(
         let port_count = setup.ports.len();
         for (idx, port) in setup.ports.iter_mut().enumerate() {
             sub_header(ui, &format!("Port {}", idx + 1));
-            input_row(ui, "Node +", &mut port.node_pos);
+            name_input_row(ui, "Node +", &mut port.node_pos);
             switch_row(ui, "Differential", &mut port.differential);
             if port.differential {
-                input_row(ui, "Node −", &mut port.node_neg);
+                name_input_row(ui, "Node −", &mut port.node_neg);
             }
             switch_row(ui, "Z0 override", &mut port.z0_override);
             if port.z0_override {
@@ -117,7 +117,7 @@ pub(super) fn fields(
         sweep_point_field_label(setup.sweep_type_idx),
         &mut setup.num_points,
     );
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep_type_idx);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
     input_row(ui, "Z0", &mut setup.z0);
     switch_row(ui, "Noise parameters", &mut setup.do_noise);
     switch_row(ui, "Touchstone export", &mut setup.touchstone_export);

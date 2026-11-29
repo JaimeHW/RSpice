@@ -26,7 +26,7 @@ pub(super) fn fields(
     } else {
         Axis::Offset
     };
-    input_row(
+    name_input_row(
         ui,
         "Explicit frequencies (Hz, optional)",
         &mut s.explicit_frequencies,
@@ -34,7 +34,6 @@ pub(super) fn fields(
     ui.add_enabled_ui(s.explicit_frequencies.trim().is_empty(), |ui| {
         frequency_sweep_fields(ui, &mut s.sweep, policy, locale)
     });
-    clear_pending_cell(ui);
     ui.small("Lists and linear sweeps accept signed frequencies. Other outputs share the same translated offset. Integration uses each output's physical nonnegative frequency band.");
     observation_fields(
         ui,
@@ -44,11 +43,9 @@ pub(super) fn fields(
         &mut s.output_branch,
         &mut s.output_lattice,
     );
-    clear_pending_cell(ui);
     let mut remove = None;
     for (index, output) in s.additional_outputs.iter_mut().enumerate() {
         ui.push_id(("qpnoise-output", index), |ui| {
-            clear_pending_cell(ui);
             ui.separator();
             sub_header(ui, &format!("Output {}", index + 2));
             observation_fields(
@@ -76,9 +73,8 @@ pub(super) fn fields(
     ui.small("Each tuple has one signed integer per QPSS tone. Voltage and retained branch-current outputs retain their mutual complex noise correlations.");
     switch_row(ui, "Input-referred noise", &mut s.input_referral);
     if s.input_referral {
-        input_row(ui, "Input source", &mut s.input_source);
+        name_input_row(ui, "Input source", &mut s.input_source);
         input_row(ui, "Input signal tuple", &mut s.input_lattice);
-        clear_pending_cell(ui);
         ui.small("Referral uses a unit input voltage or current. A zero transfer retains an unavailable value while output noise remains valid.");
     }
     let mut lattice = match s.lattice_selection {
@@ -107,10 +103,10 @@ pub(super) fn fields(
     match s.lattice_selection {
         Lattice::AllRetained => {}
         Lattice::Range => {
-            input_row(ui, "Ranges (min:max per tone)", &mut s.lattice_products);
+            name_input_row(ui, "Ranges (min:max per tone)", &mut s.lattice_products);
         }
         Lattice::MaxOrders => {
-            input_row(ui, "Maximum orders", &mut s.max_orders);
+            name_input_row(ui, "Maximum orders", &mut s.max_orders);
         }
         Lattice::Explicit => {
             transfer_list(ui, "Noise tuples, one per line", &mut s.explicit_lattices)
@@ -138,7 +134,6 @@ pub(super) fn fields(
     };
     if s.source_selection != Sources::All {
         transfer_list(ui, "Mechanism names, one per line", &mut s.source_names);
-        clear_pending_cell(ui);
         ui.small("Use complete contributor names, such as Rs thermal. Selection changes included noise, while the QPSS bias and circuit remain the same.");
     }
     switch_row(ui, "Integrated noise", &mut s.integrated_noise);
@@ -157,7 +152,6 @@ pub(super) fn fields(
         };
         input_row(ui, "Band start (Hz, optional)", &mut s.band_start);
         input_row(ui, "Band stop (Hz, optional)", &mut s.band_stop);
-        clear_pending_cell(ui);
         ui.small("Leave both limits empty for the full sweep. The sweep must cover the requested band. Undefined input samples are never bridged; log-log interpolation uses linear segments at zero frequency or density.");
     }
     switch_row(ui, "Rank noise contributors", &mut s.contributor_ranking);
@@ -177,7 +171,6 @@ pub(super) fn fields(
             "Reference tuples (optional, one per line)",
             &mut s.reference_lattices,
         );
-        clear_pending_cell(ui);
         ui.small("Enable input referral to an ideal voltage source with its physical series resistor. Leave reference tuples empty for the signal's single-sideband reference, or list signal and image tuples for a summed reference. The selected noise window must include them.");
     }
     let mut method = match s.linear_method {
@@ -227,10 +220,10 @@ fn observation_fields(
     );
     *current = quantity == 1;
     if *current {
-        input_row(ui, "Current branch", branch);
+        name_input_row(ui, "Current branch", branch);
     } else {
-        input_row(ui, "Output node", node);
-        input_row(ui, "Reference node", reference);
+        name_input_row(ui, "Output", node);
+        name_input_row(ui, "Reference node", reference);
     }
     input_row(ui, "Output tuple", lattice);
 }

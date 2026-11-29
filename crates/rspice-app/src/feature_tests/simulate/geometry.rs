@@ -50,133 +50,59 @@ fn painted_lines(shapes: &[egui::epaint::ClippedShape]) -> Vec<PaintedLine> {
     lines
 }
 
-/// Render the Analyses route at `width` and report every line it painted.
-///
-/// Positions, not just wording. The header's identity line and the
-/// availability chip beside it are laid out by two separate measurements —
-/// the chip is measured from the trailing inset, the line gets whatever is
-/// left — and whether they agree is a question about coordinates that no
-/// assertion over text alone can ask.
-fn analyses_route_painted_lines(width: f32) -> Vec<PaintedLine> {
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let mut app = RSpiceApp::test_instance();
-    app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.0))),
-            ..egui::RawInput::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| show_on_stage(ui, &mut app));
-        },
-    );
-    painted_lines(&output.shapes)
-}
-
-/// The analysis header states the kind and lifecycle, never the instance's
-/// UUID, and a production analysis says nothing about its availability.
-///
-/// The line used to read `<kind> · <id> · lifecycle <state>` beside an
-/// availability chip that said "Production" in green on every default
-/// analysis. The identity is internal and the default is not news, so the line
-/// is `<kind> · <state>` and the trailing edge holds only the Name… action,
-/// which the line stops short of. These are viewport widths; the surface
-/// withholds its scrollbar's thirteen-point track from them.
-#[test]
-fn the_analysis_header_states_kind_and_lifecycle_short_of_its_action() {
-    /// The header band: the title, the identity line and the action are the
-    /// only things painted in the top 120 points of the form.
-    const HEADER_BAND: f32 = 120.0;
-
-    for width in [1016.0, 860.0] {
-        let lines = analyses_route_painted_lines(width);
-        let header: Vec<_> = lines
-            .iter()
-            .filter(|line| line.top < HEADER_BAND)
-            .cloned()
-            .collect();
-        assert!(
-            !header.iter().any(|line| line.text == "Production"),
-            "a production analysis states no availability at {width}: {header:?}"
-        );
-        let identity = header
-            .iter()
-            .find(|line| line.text == "Transient · draft")
-            .unwrap_or_else(|| {
-                panic!("the header states the kind and lifecycle at {width}: {header:?}")
-            });
-        let action = header
-            .iter()
-            .find(|line| line.text == "Name\u{2026}")
-            .unwrap_or_else(|| panic!("the header offers Name… at {width}: {header:?}"));
-        assert!(
-            identity.right < action.left,
-            "the identity line runs to {} and the action starts at {}",
-            identity.right,
-            action.left
-        );
-    }
-}
-
-/// An option field states its value and nothing beside its caption.
+/// An option field states its value and no tag beside it.
 ///
 /// Every option field once carried a tag on its caption row, and every tag
 /// read `default` — including the fields holding the plan's own value, where
 /// it said nothing the value did not. An empty well the engine resolves now
-/// reads `default` inside itself, below its caption, and a well holding a value
-/// shows only the value.
+/// reads `default` inside itself, and a well holding a value shows only the
+/// value. The row shows the option's words; its SPICE name is in the hover.
 #[test]
 fn an_option_field_states_default_only_inside_an_empty_well() {
     use rspice_app_state::simulation::plan::NumericOverrideOption as O;
 
-    let lines = analyses_form_lines(AnalysisKind::Transient, 900.0)
+    let lines = analyses_form_lines(AnalysisKind::Transient, ROUTE_WIDTH)
         .expect("the default plan holds a transient");
-    let caption = |label: &str| {
+    let caption = |option: O| {
+        let label = option.label();
+        let shown = label.split(" \u{00b7} ").next().unwrap_or(label);
         lines
             .iter()
-            .find(|line| line.text == label)
-            .unwrap_or_else(|| panic!("the transient form draws {label:?}"))
+            .find(|line| line.text == shown)
+            .unwrap_or_else(|| panic!("the transient form draws {shown:?}"))
             .clone()
     };
     // The plan states a truncation bound, so its well holds a number; the
     // plan states no LTE bound, so that well is empty.
-    let valued = caption(O::Trtol.label());
-    let empty = caption(O::LteReltol.label());
-    let on_row = |row: &PaintedLine| {
+    let valued = caption(O::Trtol);
+    let empty = caption(O::LteReltol);
+    // What the row shows after its label: the well's text, and nothing else.
+    let beside = |row: &PaintedLine| {
         lines
             .iter()
-            .filter(|line| (line.top - row.top).abs() < 0.5)
+            .filter(|line| {
+                !line.text.is_empty() && (line.top - row.top).abs() < 6.0 && line.left > row.right
+            })
             .map(|line| line.text.clone())
             .collect::<Vec<_>>()
     };
     for row in [&valued, &empty] {
-        let beside = on_row(row);
+        let beside = beside(row);
         assert!(
             beside
                 .iter()
-                .all(|text| !matches!(text.as_str(), "default" | "override" | "study default")),
-            "{:?} carries a tag on its caption row: {beside:?}",
+                .all(|text| !matches!(text.as_str(), "override" | "study default")),
+            "{:?} carries a tag on its row: {beside:?}",
             row.text
         );
     }
-    let placeholder = lines.iter().find(|line| {
-        line.text == "default"
-            && line.top > empty.top
-            && line.top < empty.top + 40.0
-            && line.left >= empty.left
-    });
-    assert!(
-        placeholder.is_some(),
-        "the empty LTE well reads `default` inside itself"
+    assert_eq!(
+        beside(&empty),
+        vec!["default".to_owned()],
+        "the empty LTE well reads `default` inside itself, and nothing else does"
     );
     assert!(
-        !lines.iter().any(|line| line.text == "default"
-            && line.top > valued.top
-            && line.top < valued.top + 40.0
-            && (line.left - valued.left).abs() < 20.0),
+        !beside(&valued).iter().any(|text| text == "default"),
         "a well holding the plan's value shows only the value"
     );
 }
@@ -200,6 +126,7 @@ fn analyses_form_lines(kind: AnalysisKind, width: f32) -> Option<Vec<PaintedLine
     };
     app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
     app.state.simulate.active_analysis_instance = Some(instance);
+    super::accessibility::open_every_option_section(&mut app);
     let mut run = || {
         ctx.run_ui(
             egui::RawInput {
@@ -222,8 +149,8 @@ fn analyses_form_lines(kind: AnalysisKind, width: f32) -> Option<Vec<PaintedLine
 /// The window the split-route scrolling cases are drawn in.
 const ROUTE_WIDTH: f32 = 1_440.0;
 
-/// The stack's first group header, as painted: the stack's topmost line.
-const FIRST_GROUP: &str = "Core";
+/// The list's first column head, as painted: the list's topmost line.
+const FIRST_GROUP: &str = "Analysis";
 
 /// The Analyses route held open in a 1440-point window across many passes, so
 /// a wheel's eased scroll can run its course between two measurements.
@@ -330,9 +257,24 @@ fn top_of(lines: &[PaintedLine], text: &str) -> f32 {
 /// new row at its far end.
 #[test]
 fn an_analysis_made_active_below_the_stacks_view_is_scrolled_into_it() {
-    let mut route = AnalysesRoute::open(crowded_plan(), 900.0);
+    // The list's head stays put over its rows, so the first row is what
+    // moves when the list scrolls. Named, so no other line says the same.
+    let first_row = "Top row";
+    let mut app = crowded_plan();
+    {
+        let plan = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan_mut()
+            .expect("the test plan resolves");
+        let top = plan.instances()[0].id();
+        plan.set_instance_name(top, first_row)
+            .expect("the first analysis takes a name");
+    }
+    let mut route = AnalysesRoute::open(app, 900.0);
     let first = route.settle(Vec::new());
-    let top = top_of(&first, FIRST_GROUP);
+    let top = top_of(&first, first_row);
     // The lowest group the plan holds a kind in.
     let last_kind = {
         let plan = route
@@ -368,11 +310,11 @@ fn an_analysis_made_active_below_the_stacks_view_is_scrolled_into_it() {
     let after = route.settle(Vec::new());
     let moved = after
         .iter()
-        .find(|line| line.text == FIRST_GROUP)
+        .find(|line| line.text == first_row)
         .map(|line| line.top);
     assert!(
         moved.is_none_or(|moved| moved < top - 40.0),
-        "the stack scrolled down to the new row: its first group stayed at {moved:?}"
+        "the list scrolled down to the new row: its first row stayed at {moved:?}"
     );
 }
 

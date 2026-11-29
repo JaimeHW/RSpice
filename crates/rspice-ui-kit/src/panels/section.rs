@@ -36,6 +36,10 @@ pub fn section_band_fill(t: &Tokens) -> Color32 {
 pub(super) const SECTION_HEADER_COLUMN_GAP: f32 = 8.0;
 /// How far a header action's hover fill reaches past its words.
 const ACTION_PAD: Vec2 = Vec2::new(6.0, 3.0);
+/// Side of the fold mark before a folding header's title, and the gap
+/// between the two: a table group head's.
+const FOLD_MARK_SIDE: f32 = 12.0;
+const FOLD_MARK_GAP: f32 = 4.0;
 
 /// The face a header's metadata is set in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,9 @@ struct Header<'a> {
     /// One action at the trailing edge, and whether it can be taken.
     action: Option<(&'a str, bool)>,
     explanation: Option<&'a str>,
+    /// Whether the section under a folding header is open; `None` for a
+    /// header that does not fold.
+    fold: Option<bool>,
 }
 
 impl<'a> Header<'a> {
@@ -68,6 +75,7 @@ impl<'a> Header<'a> {
             problem: None,
             action: None,
             explanation: None,
+            fold: None,
         }
     }
 }
@@ -114,6 +122,30 @@ pub fn section_header_explained(ui: &mut Ui, title: &str, words: &str, explanati
             ..Header::titled(title)
         },
     );
+}
+
+/// [`section_header_words`] for a section a reader opens and closes: a fold
+/// mark before its title says which it is, and a press anywhere on the band,
+/// or Space or Enter on it, asks for the other. `words` says, muted at the
+/// trailing edge, what the section holds, which is all a closed one shows.
+/// The caller keeps whether it is open; the band's response says when it
+/// was pressed.
+pub fn section_header_folding(
+    ui: &mut Ui,
+    title: &str,
+    words: Option<&str>,
+    open: bool,
+) -> Response {
+    header(
+        ui,
+        Header {
+            meta: words,
+            meta_face: MetaFace::Words,
+            fold: Some(open),
+            ..Header::titled(title)
+        },
+    )
+    .expect("a folding header returns its band's response")
 }
 
 /// [`section_header`] with one action at its trailing edge in place of
@@ -276,9 +308,16 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
     let width = ui.available_width().max(1.0);
     let content_width = (width - 2.0 * inset).max(0.0);
 
+    // A folding header's title stands after its fold mark.
+    let fold_room = if header.fold.is_some() {
+        FOLD_MARK_SIDE + FOLD_MARK_GAP
+    } else {
+        0.0
+    };
     let title_width = layout(ui, header.title, &title_font, t.color.text_dim)
         .size()
-        .x;
+        .x
+        + fold_room;
     let mark_room = match (header.problem, header.meta) {
         (None, _) => 0.0,
         (Some(_), Some(_)) => PROBLEM_MARK_ADVANCE,
@@ -294,31 +333,54 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
     let has_trailing = trailing > 0.0;
     // An action stays on the title's line, eliding the title if it has to:
     // a control moved under the words it acts for reads as a second row.
+    // A folding header stays on one line too: its band is what is pressed.
     let wraps = header.action.is_none()
+        && header.fold.is_none()
         && section_header_wraps(content_width, title_width, trailing, has_trailing);
     let height = if wraps {
         PANEL_SECTION_WRAPPED_H
     } else {
         PANEL_SECTION_H
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let sense = if header.fold.is_some() {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     let spoken = section_header_full_text(header.title, header.meta);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), spoken.clone())
+        egui::WidgetInfo::labeled(
+            if header.fold.is_some() {
+                egui::WidgetType::CollapsingHeader
+            } else {
+                egui::WidgetType::Label
+            },
+            ui.is_enabled(),
+            spoken.clone(),
+        )
     });
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Heading);
         node.set_label(spoken.clone());
         node.set_level(3);
+        if let Some(open) = header.fold {
+            node.set_expanded(open);
+        }
     });
-    let _ = response.on_hover_text(
+    let response = response.on_hover_text(
         header
             .explanation
             .map_or_else(|| spoken.clone(), str::to_owned),
     );
 
     let band = panel_bleed(ui, rect);
-    ui.painter().rect_filled(band, 0.0, section_band_fill(&t));
+    let fill = if header.fold.is_some() && response.hovered() {
+        t.color.bg_hover
+    } else {
+        section_band_fill(&t)
+    };
+    ui.painter().rect_filled(band, 0.0, fill);
     ui.painter()
         .hline(band.x_range(), band.top(), Stroke::new(1.0, t.color.border));
 
@@ -402,10 +464,30 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
     } else {
         section_header_column_widths(content_width, title_width, trailing, has_trailing)
     };
-    let title = elide_text(ui, header.title, &title_font, title_region);
+    if let Some(open) = header.fold {
+        let mark = Rect::from_center_size(
+            Pos2::new(left + FOLD_MARK_SIDE * 0.5, rect.center().y),
+            Vec2::splat(FOLD_MARK_SIDE),
+        );
+        let icon = if open {
+            crate::icons::Icon::ChevronDown
+        } else {
+            crate::icons::Icon::ChevronRight
+        };
+        icon.paint(&painter, mark, t.color.text_dim);
+    }
+    let title = elide_text(
+        ui,
+        header.title,
+        &title_font,
+        (title_region - fold_room).max(0.0),
+    );
     let title_galley = layout(ui, &title, &title_font, t.color.text_dim);
     painter.galley(
-        Pos2::new(left, rect.center().y - title_galley.size().y * 0.5),
+        Pos2::new(
+            left + fold_room,
+            rect.center().y - title_galley.size().y * 0.5,
+        ),
         title_galley,
         t.color.text_dim,
     );
@@ -488,6 +570,10 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
             Rect::from_center_size(center, Vec2::splat(PROBLEM_MARK_SIDE)),
             problem,
         );
+    }
+    if header.fold.is_some() {
+        theme::paint_focus_ring(ui, &response, band.intersect(ui.clip_rect()));
+        return Some(response.on_hover_cursor(egui::CursorIcon::PointingHand));
     }
     None
 }

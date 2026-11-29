@@ -34,6 +34,56 @@ pub(crate) fn commit_draft(
     }
 }
 
+/// Commit `edits`, each the new settings of one analysis, as one step of the
+/// setup's history: the editor of several analyses writes one field into
+/// each of them. All of them or none: a refusal of any leaves the plan as
+/// it was. Each analysis that changed leaves its own plain line in the
+/// Console, naming `field`.
+pub(crate) fn commit_drafts(
+    cx: &mut Cx<'_, SimulateFeature>,
+    edits: Vec<(AnalysisInstanceId, AnalysisDraft)>,
+    field: &str,
+) -> Result<(), String> {
+    let before = edits
+        .iter()
+        .map(|(id, _)| committed(cx.model, *id, |instance| instance.draft().clone()))
+        .collect::<Vec<_>>();
+    let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
+    let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
+        Ok(plan) => {
+            let mut candidate = plan.clone();
+            edits
+                .iter()
+                .try_for_each(|(id, draft)| {
+                    candidate
+                        .edit(*id, |target| target.clone_from(draft))
+                        .map(|_| ())
+                })
+                .map(|()| *plan = candidate)
+                .map_err(|error| error.to_string())
+        }
+        Err(error) => Err(error),
+    };
+    cx.model
+        .record_setup_change(SimulationPage::Analyses.label(), step);
+    match result {
+        Ok(()) => {
+            invalidate_after_analysis_edit(cx);
+            for ((_, draft), before) in edits.iter().zip(before) {
+                if let Some((name, before)) = before {
+                    cx.model
+                        .record_plan_receipt(edit_line(&name, Some(field), &before, draft));
+                }
+            }
+            Ok(())
+        }
+        Err(error) => {
+            record_failure(cx, "Edit", &error);
+            Err(error)
+        }
+    }
+}
+
 /// Commit one analysis's departures from the plan's solver policy.
 ///
 /// Deliberately the same shape as [`commit_draft`]: a numerical override is a

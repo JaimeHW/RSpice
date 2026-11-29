@@ -531,11 +531,11 @@ fn announced(node: &Node) -> String {
 /// The saved output and capture group dialogs each lost their stored precision
 /// picker, which changed nothing a run kept: one control apiece.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
-    ("Analyses/Transient", 44),
-    ("Analyses/Ac", 5),
+    ("Analyses/Transient", 36),
+    ("Analyses/Ac", 4),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
-    ("Analyses/Stb", 8),
+    ("Analyses/Stb", 7),
     ("Analyses/Pss", 30),
     ("Excitations", 2),
     ("Variables", 2),
@@ -555,10 +555,8 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Solver", 0),
     ("analysis catalogue · Save", 0),
     ("analysis catalogue · Results workspace", 0),
-    ("analysis options · Operating point", 15),
+    ("analysis options · Operating point", 12),
     ("plan manager", 11),
-    ("rename analysis", 4),
-    ("run points", 12),
     ("saved output", 7),
     ("clone plan", 8),
     ("capture group", 5),
@@ -676,13 +674,28 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// analysis came onto, and the rail lost its Add analysis slab. The
 /// Transient surface, where they are first published, presses 44 (271).
 ///
+/// Then the Analyses list became one kit table, whose rows a reader selects
+/// like every other table's and this sweep does not press, where each was a
+/// card with a select button; the editor's Clone, Earlier, Later, Remove and
+/// Name… went, and the page bar gained Duplicate and Remove, which act on
+/// the list's selection. The rename dialog left with its four controls
+/// (255).
+///
+/// Then the editor's Points row lost its Choose… button: the row's Chosen
+/// opens the point table, so the Stability surface, where it was first
+/// published, presses seven (254).
+///
+/// Then the point table stopped being a dialog: it opens from the Points
+/// row over the editor, and the run points dialog left with its twelve
+/// controls (242).
+///
 /// The Create design variable dialog went with its eight controls: a
-/// variable is added in a row of the Variables table (263).
+/// variable is added in a row of the Variables table (234).
 ///
 /// The saved output dialog's kind, save policy and streaming selects became
 /// its Plot and Save switches, and the capture group's points and streaming
-/// one Save select (261).
-const PRESSED_FLOOR: usize = 261;
+/// one Save select (232).
+const PRESSED_FLOOR: usize = 232;
 
 /// Controls that are wired to nothing.
 ///
@@ -743,7 +756,7 @@ const HELD_SELECTION_CEILING: usize = 5;
 /// is its evidence. Exact, like the others: if the harness ever grows a way to
 /// see either, its entry has to go.
 const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
-    "Analyses/Transient: Button \"Import transient checkpoint…\"",
+    "Analyses/Transient: Button \"Import…\"",
     "Variables: Button \"Import…\"",
 ];
 
@@ -757,9 +770,17 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 /// manager, left the page's bar; Tests… on the menu and the run chip open
 /// it.
 ///
-/// Four, down from five: Add variable appends a row to the Variables table
+/// Four, down from five: the editor's Name…, which opened the rename
+/// dialog, went; an analysis is renamed on its row and in the editor's
+/// Name field.
+///
+/// Three, down from four: the Points row's Choose…, which opened the point
+/// table, went; the row's Chosen opens it, through a select the sweep
+/// presses open rather than through a choice.
+///
+/// Two, down from three: Add variable appends a row to the Variables table
 /// rather than opening a dialog over it.
-const MODAL_OPENERS_FLOOR: usize = 4;
+const MODAL_OPENERS_FLOOR: usize = 2;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -773,8 +794,7 @@ const MODAL_OPENERS_FLOOR: usize = 4;
 /// summing to [`HELD_SELECTION_CEILING`] and [`MODAL_OPENERS_FLOOR`], so
 /// neither total can be quietly re-cut.
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
-    ("Analyses/Transient", 1, 2),
-    ("Analyses/Stb", 0, 1),
+    ("Analyses/Transient", 1, 1),
     ("Solver", 1, 0),
     ("Save", 0, 1),
     ("analysis options · Operating point", 2, 0),
@@ -1106,12 +1126,10 @@ surface_press_cases! {
     (24, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
     (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
-    (26, "rename analysis", every_control_on_the_rename_analysis_dialog_answers_its_press),
-    (27, "run points", every_control_on_the_run_points_picker_answers_its_press),
-    (28, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (29, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (30, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (31, "design variable import",
+    (26, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
+    (27, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (28, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
+    (29, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 
@@ -1375,7 +1393,7 @@ fn transient_checkpoint_import_answers_without_a_dialog() {
     use rspice_core::engine::{TransientCheckpointEncoding, TransientStartupMode};
 
     const SURFACE: &str = "Analyses/Transient";
-    const IMPORT: &str = "Import transient checkpoint\u{2026}";
+    const IMPORT: &str = "Import\u{2026}";
     let index = (0..surface_count())
         .find(|&index| sweep_surface(index).0 == SURFACE)
         .expect("the sweep covers the transient form");

@@ -38,5 +38,5 @@ pub(super) fn fields(
         locale,
     );
     input_row(ui, sweep_point_field_label(setup.sweep), &mut setup.points);
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep);
 }

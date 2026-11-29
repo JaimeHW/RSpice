@@ -241,6 +241,32 @@ fn within_bounds(
     Ok(())
 }
 
+/// Every parameter `text` names when the engine reads it as an expression,
+/// each once, in the spelling the author typed: the same parse the variables
+/// are resolved with, so a design and a plan agree on what a name is. Text the
+/// engine does not read as an expression names nothing.
+pub fn parameters_named_in(text: &str) -> Vec<String> {
+    parse_expression(text).map_or_else(
+        |_| Vec::new(),
+        |expression| {
+            named_parameters(&expression)
+                .iter()
+                .map(|name| typed_spelling(text, name))
+                .collect()
+        },
+    )
+}
+
+/// Whether the engine's evaluator knows `name` with nothing defined, as it
+/// knows the temperature: no variable has to give it a value.
+pub fn is_known_to_the_engine(name: &str) -> bool {
+    evaluate(
+        &Expr::Param(name.to_ascii_uppercase()),
+        &ParamContext::new(),
+    )
+    .is_ok()
+}
+
 /// Every parameter `expression` names, folded to upper case as the parser
 /// folds them, each once.
 fn named_parameters(expression: &Expr) -> Vec<String> {

@@ -19,6 +19,7 @@ pub struct SimulateState {
     pub verification: Box<crate::workbench::state::VerificationSessionState>,
     /// Stable analysis instance whose configuration is shown in the plan.
     pub active_analysis_instance: Option<crate::product::AnalysisInstanceId>,
+    pub analysis_list: crate::workbench::surfaces::simulate::AnalysisListState,
     /// Device-local Simulation Studio viewport. Keeping this outside egui's
     /// transient widget memory prevents a committed form edit from snapping
     /// the editor back to the top when the selected instance is rebuilt.
@@ -39,6 +40,10 @@ pub struct SimulateState {
     pub simulation_workflow: Option<crate::workbench::state::SimulationWorkflowDialog>,
     /// The Simulate field that has the keyboard and has not committed yet.
     pub open_draft: Option<crate::workbench::state::OpenDraft>,
+    /// The analysis editor's advanced-option sections the reader opened, by
+    /// heading. Each starts closed, and one opened stays open on every
+    /// analysis that has it.
+    pub open_option_sections: std::collections::BTreeSet<&'static str>,
     /// The analysis form changed the plan in the frame it last drew. A frame
     /// that edits the plan drops every check started in it, so a command that
     /// commits the open field first waits for the next frame.
@@ -107,11 +112,13 @@ impl Default for SimulateState {
             simulation_page: crate::state::SimulationPage::Analyses,
             verification: Default::default(),
             active_analysis_instance: None,
+            analysis_list: Default::default(),
             simulation_surface_scroll_y: 0.0,
             simulation_surface_pending_scroll_delta_y: 0.0,
             simulation_surface_editor_anchor_y: None,
             simulation_workflow: None,
             open_draft: None,
+            open_option_sections: Default::default(),
             form_committed: false,
             selected_specification: None,
             selected_design_variable: None,

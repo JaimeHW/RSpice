@@ -1168,6 +1168,8 @@ impl SimulationPlan {
     /// prerequisites that are legal while a plan is being assembled.
     #[must_use]
     pub fn validation_issues(&self) -> Vec<AnalysisPlanIssue> {
+        #[cfg(any(test, feature = "derivation-test-observation"))]
+        crate::cost_probe::record(crate::cost_probe::Derivation::PlanValidation);
         let mut issues = Vec::new();
         if !self.instances.iter().any(|instance| instance.enabled) {
             issues.push(AnalysisPlanIssue::NoEnabledInstances);

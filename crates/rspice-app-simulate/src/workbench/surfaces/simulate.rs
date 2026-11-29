@@ -24,6 +24,8 @@ pub mod participation;
 mod plan_configuration;
 mod plan_issue_wording;
 pub mod plan_manager;
+mod run_points;
+mod shared_fields;
 mod title_row;
 pub mod transient_checkpoint_exchange;
 pub mod variable_import;
@@ -39,27 +41,27 @@ use plan_issue_wording::*;
 use title_row::*;
 use workflows::*;
 
+pub use analysis_list::{AnalysisListState, commit_analysis_name};
 pub use contract_card::{engineering_statement, plan_statement_for};
 pub use pages::reads_foreign_answers;
 
 use std::collections::HashSet;
 
-use egui::{Align, Align2, Color32, Layout, Rect, ScrollArea, Sense, Stroke, Ui, Vec2, vec2};
+use egui::{Align, Align2, Color32, Layout, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 
 use crate::product::{AnalysisInstanceId, ContentDigest, SimulationPlanId};
 use crate::simulation::SimulationController;
 use crate::simulation::dialog::{NoiseReferenceType, PssDialogState};
 use crate::simulation::plan::{
     AnalysisDependency, AnalysisDependencyRepairContext, AnalysisDraft, AnalysisKind,
-    AnalysisLifecycleReceipt, AnalysisLifecycleState, AnalysisPlanIssue,
+    AnalysisLifecycleReceipt, AnalysisPlanIssue,
 };
 use crate::state::SimulationPage;
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    Button, Dialog, DialogChoice, DialogInitialFocus, DialogSize, Problem, mono_input,
-    paint_problem_mark, select,
+    Button, Dialog, DialogChoice, DialogInitialFocus, DialogSize, Problem, mono_input, select,
 };
 use crate::workbench::app_state::{Model, SimSetupState};
 use crate::workbench::framework::command_registry::ids;
@@ -67,17 +69,16 @@ use crate::workbench::framework::feature::{CommandSet, Cx};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{
-    AnalysisRunPointsDraft, ClonePlanDraft, RenameAnalysisDraft, SavedOutputDraft,
-    SimulationPlanManagerDraft, SimulationPlanManagerMode, SimulationWorkflowDialog,
-    WorkbenchSession, Workspace,
+    ClonePlanDraft, SavedOutputDraft, SimulationPlanManagerDraft, SimulationPlanManagerMode,
+    SimulationWorkflowDialog, WorkbenchSession, Workspace,
 };
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation::output_contract::SavedOutputStorageEstimate;
 use rspice_simulation::runner::{TfRunConfig, infer_tf_run_config};
 
 use super::super::design_system::{
-    StatusMark, WorkbenchIcon, elide_text, property_row, property_row_control_columns,
-    property_row_problem, property_row_wrapped,
+    StatusMark, WorkbenchIcon, property_row, property_row_control_columns, property_row_problem,
+    property_row_wrapped,
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 
@@ -87,11 +88,6 @@ use crate::workbench::simulate::commands::SimulateCommand;
 const SIMULATION_STACK_BREAKPOINT: f32 = 820.0;
 pub(super) use crate::ui::widgets::SWITCH_WIDTH as ANALYSIS_SWITCH_WIDTH;
 pub(super) use crate::ui::widgets::paint_switch;
-/// Side of a problem mark painted into a row's line, and the advance from its
-/// left edge to the words after it: read from the kit's own row metrics.
-use crate::ui::widgets::{
-    PROBLEM_MARK_ADVANCE as ROW_MARK_ADVANCE, PROBLEM_MARK_SIDE as ROW_MARK_SIDE,
-};
 const ANALYSIS_STACK_TABLET_MIN_WIDTH: f32 = 175.0;
 const ANALYSIS_STACK_DESKTOP_MIN_WIDTH: f32 = 190.0;
 const ANALYSIS_EDITOR_TABLET_MIN_WIDTH: f32 = 330.0;
@@ -101,9 +97,6 @@ pub const ANALYSIS_CATEGORY_ORDER: [&str; 6] = AnalysisKind::GROUPS;
 
 #[derive(Debug, Clone, Copy)]
 pub enum AnalysisAction {
-    Clone,
-    Earlier(usize),
-    Later(usize),
     BindDependency {
         prerequisite: AnalysisKind,
         target: AnalysisInstanceId,
@@ -187,15 +180,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     // this one scroll, on one resolution of the plan's
                     // participation as on the split route.
                     let participation = participation::PlanParticipation::resolve(cx.model);
-                    ordered_instance_stack(ui, cx, &participation);
+                    analysis_list(ui, cx, &participation);
                     ui.add_space(STACKED_WORKSPACE_GAP);
-                    analysis_editor(
-                        ui,
-                        cx,
-                        responsive_width,
-                        scroll_content_origin_y,
-                        &participation,
-                    );
+                    analysis_editor(ui, cx, scroll_content_origin_y, &participation);
                 } else {
                     pages::show(ui, cx, page);
                 }
@@ -285,7 +272,7 @@ fn split_analysis_route(
         .auto_shrink([false, false])
         .show(&mut stack, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ordered_instance_stack(ui, cx, &participation);
+            analysis_list(ui, cx, &participation);
         });
 
     // The editor's height follows its width, so it withholds the scrollbar's
@@ -304,13 +291,7 @@ fn split_analysis_route(
             let scroll_content_origin_y = ui.min_rect().top();
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(editor_width);
-            analysis_editor(
-                ui,
-                cx,
-                responsive_width,
-                scroll_content_origin_y,
-                &participation,
-            );
+            analysis_editor(ui, cx, scroll_content_origin_y, &participation);
         });
     settle_surface_scroll(ui, cx.state, output.state.offset.y);
     ui.advance_cursor_after_rect(body);
@@ -324,31 +305,32 @@ fn analysis_workspace_is_split(window_width: f32) -> bool {
     window_width > SIMULATION_STACK_BREAKPOINT
 }
 
-/// The list's and the editor's widths out of `available`. Each keeps its
-/// least while the room allows; under both, the editor keeps its least and
-/// the list narrows to what its rows' content needs, and the editor takes
-/// the rest, its fields falling to one column where they no longer fit two.
+/// The list's and the editor's widths out of `available`. The editor takes a
+/// little under half and the list the rest, since the list's table carries
+/// the plan's whole summary on one line a row. Each keeps its least while
+/// the room allows; under both, the editor keeps its least and the list
+/// narrows, its Settings column eliding first.
 pub fn analysis_split_widths(available: f32, viewport_width: f32) -> (f32, f32) {
     let usable = (available - 1.0).max(1.0);
-    let (left_fraction, left_min, right_min) = analysis_column_constraints(viewport_width);
-    let left = (usable * left_fraction)
-        .max(left_min)
-        .min((usable - right_min).max(analysis_row_content_min_width()))
+    let (editor_fraction, list_min, editor_min) = analysis_column_constraints(viewport_width);
+    let editor = (usable * editor_fraction)
+        .min(usable - list_min)
+        .max(editor_min)
         .min(usable);
-    (left, (usable - left).max(1.0))
+    ((usable - editor).max(1.0), editor.max(1.0))
 }
 
 fn analysis_column_constraints(viewport_width: f32) -> (f32, f32, f32) {
     if viewport_width <= 1_020.0 {
         (
-            0.29,
-            ANALYSIS_STACK_TABLET_MIN_WIDTH.max(analysis_row_content_min_width()),
+            0.5,
+            ANALYSIS_STACK_TABLET_MIN_WIDTH,
             ANALYSIS_EDITOR_TABLET_MIN_WIDTH,
         )
     } else {
         (
-            0.34,
-            ANALYSIS_STACK_DESKTOP_MIN_WIDTH.max(analysis_row_content_min_width()),
+            0.46,
+            ANALYSIS_STACK_DESKTOP_MIN_WIDTH,
             ANALYSIS_EDITOR_DESKTOP_MIN_WIDTH,
         )
     }
@@ -376,87 +358,21 @@ fn flat_notice(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     );
 }
 
-/// Paint `problem`'s mark at `left`, centred on `center_y`; returns where the
-/// words after it start.
-fn paint_row_mark(ui: &Ui, left: f32, center_y: f32, problem: Problem) -> f32 {
-    paint_problem_mark(
-        ui.painter(),
-        Rect::from_center_size(
-            egui::pos2(left + ROW_MARK_SIDE * 0.5, center_y),
-            Vec2::splat(ROW_MARK_SIDE),
-        ),
-        problem,
-    );
-    left + ROW_MARK_ADVANCE
-}
-
-/// Paint one line into `rect`, elided rather than cut.
-///
-/// Every row on this surface puts a name beside a status that is measured
-/// first, so the space the name gets is whatever the status leaves. This used
-/// to hard-clip at that boundary, which cuts a glyph in half and says nothing
-/// about what was removed: the analysis header's identity line read
-/// `transient · 4f2a1b3c-9d` at 1000 points and gave the reader no way to know
-/// the identity continued — or that the lifecycle at the end of it was gone.
-///
-/// The mockup's rule for that row is `overflow:hidden; text-overflow:ellipsis`
-/// and [`elide_text`] is this application's spelling of it. The clip rect stays
-/// as the guarantee: the elision makes the line fit, and the clip is what makes
-/// "fits" true rather than approximately true.
-fn paint_text_elided_to_fit(ui: &Ui, rect: Rect, text: &str, font: egui::FontId, color: Color32) {
-    let clipped = rect.intersect(ui.clip_rect());
-    if !clipped.is_positive() {
-        return;
-    }
-    let text = elide_text(ui, text, &font, clipped.width());
-    if text.is_empty() {
-        return;
-    }
-    ui.painter().with_clip_rect(clipped).text(
-        clipped.left_center(),
-        Align2::LEFT_CENTER,
-        text,
-        font,
-        color,
-    );
-}
-
 /// The newest run this plan produced that holds a dataset: where it sits in
-/// history, which run it is, and whether an execution is still writing it.
+/// history and which run it is.
 #[derive(Debug, Clone, Copy)]
 struct PriorPlanRun {
     index: usize,
     sequence: u64,
-    executing: bool,
-}
-
-impl PriorPlanRun {
-    /// How the analysis contract card names it, as a value on its own row.
-    fn contract_summary(self) -> String {
-        if self.executing {
-            format!("Run {} in progress", self.sequence)
-        } else {
-            format!("Run {} finished", self.sequence)
-        }
-    }
 }
 
 /// The newest retained run this plan produced.
 ///
-/// One derivation for the heading's claim about a prior dataset, the control
-/// that opens it, and the contract card that summarizes it, so the three
-/// cannot name different runs. Two of them used to re-derive it inline and
-/// without the `analyses` guard, which is a different question — a run exists
-/// from the moment it is started, and `start_run_with_receipt` puts it at the
-/// front of history with its receipt attached and nothing in it. The heading
-/// therefore announced "prior Run 7 immutable" for the run that was at that
-/// moment executing, while the hop beside it stayed disabled saying no dataset
-/// existed. Both sentences were about the same row.
-///
-/// `executing` is what keeps the surviving derivation honest once results do
-/// land in that run: "immutable" is a claim about a sealed dataset, and the
-/// run an execution still owns is not one. The hop stays live — Results shows
-/// the partials as they arrive — and only the wording changes.
+/// One derivation for the frame's "Open Run N" and the run it opens, so the
+/// two cannot name different runs. A run exists from the moment it is
+/// started, and `start_run_with_receipt` puts it at the front of history with
+/// its receipt attached and nothing in it, so a run holding no analyses is
+/// passed over.
 fn prior_plan_run(model: &Model) -> Option<PriorPlanRun> {
     let plan_id = model
         .sim_setup
@@ -471,20 +387,9 @@ fn prior_plan_run(model: &Model) -> Option<PriorPlanRun> {
                 .and_then(crate::state::PreparedRunReceipt::simulation_plan_id)
                 == Some(plan_id)
     })?;
-    let run = &simulation.retained.runs[index];
-    // Identity first, selection only as the fallback `has_active_execution`
-    // itself falls back on: `is_running` without a sealed identity is the
-    // runner's instantaneous activity, and the run being written is then the
-    // one history has selected.
-    let executing = simulation.execution.has_active_execution()
-        && match simulation.execution.active_execution {
-            Some(identity) => run.execution_identity() == Some(identity),
-            None => simulation.view.active_run_idx == Some(index),
-        };
     Some(PriorPlanRun {
         index,
-        sequence: run.id,
-        executing,
+        sequence: simulation.retained.runs[index].id,
     })
 }
 

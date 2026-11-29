@@ -22,7 +22,7 @@ use super::page_contracts::RENDER_VIEWPORT_HEIGHT;
 use super::stage::show_on_stage;
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::catalog::ANALYSIS_CATALOG_SEARCH_LABEL;
-use rspice_app_simulate::workbench::surfaces::simulate::{participation, variable_import};
+use rspice_app_simulate::workbench::surfaces::simulate::variable_import;
 use rspice_app_state::state::SimulationPage;
 
 /// A studio fixture that reaches every analysis form and every participation
@@ -98,6 +98,8 @@ fn studio_fixture() -> RSpiceApp {
     };
     let noise = of_kind(&app, AnalysisKind::Noise);
     let stb = of_kind(&app, AnalysisKind::Stb);
+    // The sweeps reach every option field, so every advanced section is open.
+    open_every_option_section(&mut app);
     if let Some(plan) = app.state.model.sim_setup.analysis_plan.as_mut() {
         if let Some(noise) = noise {
             let _ = plan.set_run_at(noise, AnalysisRunAt::NominalPoint);
@@ -107,6 +109,16 @@ fn studio_fixture() -> RSpiceApp {
         }
     }
     app
+}
+
+/// Open every advanced-option section the analysis editor folds: each
+/// starts closed, and a gate over the fields in them has to see them.
+pub(super) fn open_every_option_section(app: &mut RSpiceApp) {
+    use rspice_app_state::simulation::plan::OverrideSection;
+    app.state
+        .simulate
+        .open_option_sections
+        .extend(OverrideSection::ALL.iter().map(|section| section.title()));
 }
 
 /// The fixture with an instance of `kind` in it, and that instance selected.
@@ -379,23 +391,6 @@ pub(super) fn studio_routes() -> Vec<(
     routes
 }
 
-/// The first enabled analysis of a fixture, for the overlays that open on one.
-fn first_enabled_instance(app: &RSpiceApp) -> rspice_app_state::product::AnalysisInstanceId {
-    use rspice_app_state::simulation::plan::AnalysisInstance;
-    app.state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| {
-            plan.instances()
-                .iter()
-                .find(|instance| instance.enabled())
-                .map(AnalysisInstance::id)
-        })
-        .expect("the fixture holds an enabled analysis")
-}
-
 /// The analysis catalogue armed from every place its control is drawn.
 ///
 /// Ten fixtures for one window, because the control that opens it is on all of
@@ -478,8 +473,8 @@ fn the_analysis_catalogue_is_hosted_by_the_frame_on_every_route() {
 /// against the enum rather than trusting the sentence.
 pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     use rspice_app_simulate::workbench::state::workflow_drafts::{
-        CaptureGroupDraft, ClonePlanDraft, RenameAnalysisDraft, SavedOutputDraft,
-        SimulationPlanManagerDraft, SimulationWorkflowDialog,
+        CaptureGroupDraft, ClonePlanDraft, SavedOutputDraft, SimulationPlanManagerDraft,
+        SimulationWorkflowDialog,
     };
     use rspice_app_state::simulation::plan::{
         AnalysisKind, AnalysisNumericOverride, NumericOverrideOption, SolverOwnership,
@@ -528,20 +523,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         SimulationPlanManagerDraft::new(plan_id, plan_name),
     ));
     overlays.push(("plan manager".to_owned(), app));
-
-    // Renaming an analysis.
-    let mut app = studio_route(SimulationPage::Analyses, None);
-    let instance = first_enabled_instance(&app);
-    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::RenameAnalysis(
-        RenameAnalysisDraft::for_instance(instance, "Transient", "Startup transient"),
-    ));
-    overlays.push(("rename analysis".to_owned(), app));
-
-    // The run-points picker.
-    let mut app = studio_route(SimulationPage::Analyses, None);
-    let instance = first_enabled_instance(&app);
-    participation::open_point_picker(&mut crate::workbench::features::cx(&mut app), instance);
-    overlays.push(("run points".to_owned(), app));
 
     // A new saved output.
     let mut app = studio_route(SimulationPage::Outputs, None);
@@ -620,9 +601,7 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                     SimulationWorkflowDialog::PlanManager(_) => "PlanManager",
                     SimulationWorkflowDialog::ClonePlan(_) => "ClonePlan",
                     SimulationWorkflowDialog::SavedOutput(_) => "SavedOutput",
-                    SimulationWorkflowDialog::RenameAnalysis(_) => "RenameAnalysis",
                     SimulationWorkflowDialog::CaptureGroup(_) => "CaptureGroup",
-                    SimulationWorkflowDialog::AnalysisRunPoints(_) => "AnalysisRunPoints",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
                 })
         })
@@ -631,9 +610,7 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
         "PlanManager",
         "ClonePlan",
         "SavedOutput",
-        "RenameAnalysis",
         "CaptureGroup",
-        "AnalysisRunPoints",
         "DesignVariableImport",
     ]
     .into_iter()

@@ -29,9 +29,7 @@ pub enum SimulationWorkflowDialog {
     PlanManager(SimulationPlanManagerDraft),
     ClonePlan(ClonePlanDraft),
     SavedOutput(SavedOutputDraft),
-    RenameAnalysis(RenameAnalysisDraft),
     CaptureGroup(CaptureGroupDraft),
-    AnalysisRunPoints(AnalysisRunPointsDraft),
     DesignVariableImport(DesignVariableImportDraft),
 }
 
@@ -290,41 +288,6 @@ impl DesignVariableImportDraft {
     }
 }
 
-/// The one analysis being renamed, and the wording proposed for it.
-///
-/// `subject` is the kind and identity of the analysis as they read at the
-/// moment the dialog opened. The dialog states which analysis it is about
-/// without holding a borrow on the plan, and the plan remains the only thing
-/// that decides whether the proposed name is acceptable.
-#[derive(Debug, Clone)]
-pub struct RenameAnalysisDraft {
-    pub instance_id: crate::product::AnalysisInstanceId,
-    pub subject: String,
-    pub name: String,
-    pub validation_error: Option<String>,
-}
-
-impl RenameAnalysisDraft {
-    /// Open on the name the analysis is currently shown as.
-    ///
-    /// An unnamed analysis is shown as its kind label, so the field opens with
-    /// that label rather than empty: renaming starts from what is on screen,
-    /// and an engineer who wanted "Startup transient" can edit rather than
-    /// retype.
-    pub fn for_instance(
-        instance_id: crate::product::AnalysisInstanceId,
-        subject: impl Into<String>,
-        shown_as: impl Into<String>,
-    ) -> Self {
-        Self {
-            instance_id,
-            subject: subject.into(),
-            name: shown_as.into(),
-            validation_error: None,
-        }
-    }
-}
-
 /// One capture group being authored or edited.
 ///
 /// `group` is `None` while the group is being created and `Some` once it names
@@ -370,41 +333,6 @@ pub struct CaptureGroupDraft {
     /// choices; `None` leaves each member's own.
     pub save: Option<usize>,
     pub validation_error: Option<String>,
-}
-
-/// Which resolved run-set points one analysis instance is being scoped to.
-///
-/// The draft holds point *identities* rather than positions or labels: the
-/// dialog is open across frames, the run set is editable on another page, and a
-/// position that shifted underneath would apply the selection to different
-/// points than the ones that were ticked.
-///
-/// Nothing here is a copy of the run set. The picker renders the resolved point
-/// table live and the draft records only what was chosen from it, so a point
-/// that stops existing while the dialog is open stops being offered rather than
-/// being committed from a stale list.
-#[derive(Debug, Clone)]
-pub struct AnalysisRunPointsDraft {
-    pub instance: crate::product::AnalysisInstanceId,
-    /// Chosen point identities, in the declared order they were offered in.
-    pub selected: Vec<String>,
-    pub validation_error: Option<String>,
-}
-
-impl AnalysisRunPointsDraft {
-    /// Open the picker on one instance, pre-ticked with the points it visits.
-    ///
-    /// An instance that runs everywhere opens with every point ticked, so
-    /// narrowing is a subtraction from what the plan does today rather than a
-    /// list the operator has to rebuild.
-    #[must_use]
-    pub fn new(instance: crate::product::AnalysisInstanceId, selected: Vec<String>) -> Self {
-        Self {
-            instance,
-            selected,
-            validation_error: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

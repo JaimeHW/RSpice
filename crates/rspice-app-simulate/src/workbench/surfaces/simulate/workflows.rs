@@ -9,13 +9,11 @@ mod capture_group;
 mod clone_plan;
 mod commit;
 mod output;
-mod rename_analysis;
 
 pub use capture_group::*;
 pub use clone_plan::*;
 pub use commit::*;
 pub(crate) use output::*;
-use rename_analysis::*;
 
 use super::*;
 use crate::workbench::app_state::Model;
@@ -48,13 +46,7 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
         }
         SimulationWorkflowDialog::ClonePlan(draft) => clone_plan_dialog(ctx, cx, draft),
         SimulationWorkflowDialog::SavedOutput(draft) => saved_output_dialog(ctx, cx, draft),
-        SimulationWorkflowDialog::RenameAnalysis(draft) => {
-            rename_analysis_dialog(ctx, cx, draft);
-        }
         SimulationWorkflowDialog::CaptureGroup(draft) => capture_group_dialog(ctx, cx, draft),
-        SimulationWorkflowDialog::AnalysisRunPoints(draft) => {
-            super::participation::analysis_run_points_dialog(ctx, cx, draft);
-        }
         // Moved out above.
         SimulationWorkflowDialog::DesignVariableImport(_) => {}
     }

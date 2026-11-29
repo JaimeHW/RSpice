@@ -265,24 +265,6 @@ impl PlanWorkload {
         })
     }
 
-    /// One instance's contribution, as a rail row states it: `15 pts · 15
-    /// tasks`.
-    ///
-    /// A projection of the row this table already holds, not a second count
-    /// of the same instance: the points come from the same participation the
-    /// prepared expansion mints tasks from. `None` for an instance the table
-    /// does not carry, which is every disabled one — a disabled instance adds
-    /// nothing to the queue, and a row claiming otherwise would be counting
-    /// work that never runs.
-    pub(super) fn row_cost_for(&self, id: AnalysisInstanceId) -> Option<String> {
-        let row = self.rows.iter().find(|row| row.id == id)?;
-        let tasks = row.tasks();
-        Some(format!(
-            "{} \u{b7} {tasks} tasks",
-            row.at_cell(self.matrix_points),
-        ))
-    }
-
     /// The plan's exact queue cardinality.
     pub fn total_tasks(&self) -> Result<usize, String> {
         self.rows

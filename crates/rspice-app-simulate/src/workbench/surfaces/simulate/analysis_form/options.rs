@@ -23,7 +23,6 @@ use crate::product::AnalysisInstanceId;
 use crate::simulation::plan::{
     AnalysisDraft, NumericOverrideOption, OverrideValueKind, SolverOwnership,
 };
-use crate::ui::tokens::Tokens;
 use crate::ui::widgets::select;
 use crate::workbench::app_state::Model;
 
@@ -84,6 +83,11 @@ fn ownership_and_rows(
 
 /// Draw every advanced option this analysis owns, and report what was edited.
 ///
+/// Each group is a section that starts closed: its band says what it holds,
+/// the setting its chooser holds and how many of its options this analysis
+/// changes, and a press opens it. `open` holds the sections the reader
+/// opened, by heading, for every analysis that has them.
+///
 /// `held` is the option field left holding typed text, and that text: the
 /// field shows it rather than the value the plan resolves.
 pub(in crate::workbench::surfaces::simulate) fn fields(
@@ -92,34 +96,25 @@ pub(in crate::workbench::surfaces::simulate) fn fields(
     draft: &AnalysisDraft,
     instance: AnalysisInstanceId,
     held: Option<(NumericOverrideOption, &str)>,
+    open: &mut std::collections::BTreeSet<&'static str>,
 ) -> OptionFields {
-    let (ownership, offered) = ownership_and_rows(model, draft, instance);
-    if ownership.study_inherited_options.is_some() {
-        super::field_note(
-            ui,
-            "These defaults apply to study stages that inherit them. Settings on the selected base analysis and its prerequisites take precedence.",
-        );
-    }
-    if matches!(draft, AnalysisDraft::HarmonicBalance(_))
-        && ownership.time_integration == Some(true)
-    {
-        super::field_note(
-            ui,
-            "Time-integration settings control the transient used to initialize harmonic balance.",
-        );
-    }
-    if draft.kind().inherits_periodic_solver_options() {
-        super::field_note(
-            ui,
-            "Shared solver options come from the bound periodic analysis. Configure its solver options there; response-specific settings remain on this form.",
-        );
-    }
+    let (_, offered) = ownership_and_rows(model, draft, instance);
     let mut asked = OptionFields {
         edits: Vec::new(),
         open: None,
     };
     for (heading, rows) in grouped(&offered) {
-        super::sub_header(ui, heading);
+        let shown = open.contains(heading);
+        let summary = group_summary(&rows);
+        if rspice_ui_kit::panels::section_header_folding(ui, heading, Some(&summary), shown)
+            .clicked()
+            && !open.remove(heading)
+        {
+            open.insert(heading);
+        }
+        if !shown {
+            continue;
+        }
         for row in rows {
             if let Some(edit) = advanced_options::draw_field(ui, row, |ui, row| {
                 field(ui, row, held, &mut asked.open)
@@ -129,6 +124,34 @@ pub(in crate::workbench::surfaces::simulate) fn fields(
         }
     }
     asked
+}
+
+/// What a group's band says: the setting its chooser holds, where it has
+/// one, then "defaults" or how many of its options this analysis changes.
+fn group_summary(rows: &[&AdvancedOptionRow]) -> String {
+    let chosen = rows
+        .iter()
+        .find(|row| {
+            matches!(
+                row.option.value_kind(),
+                OverrideValueKind::Method
+                    | OverrideValueKind::Damping
+                    | OverrideValueKind::Solver
+                    | OverrideValueKind::TimeDomainMode
+            )
+        })
+        .map(|row| row.effective.clone());
+    let changed = rows.iter().filter(|row| row.authored.is_some()).count();
+    let state = if changed == 0 {
+        "defaults".to_owned()
+    } else {
+        format!("{changed} changed")
+    };
+    chosen
+        .into_iter()
+        .chain(std::iter::once(state))
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ")
 }
 
 /// The rows a form draws, under the headings it draws them under.
@@ -172,11 +195,18 @@ fn field(
     held: Option<(NumericOverrideOption, &str)>,
     open: &mut Option<(NumericOverrideOption, String)>,
 ) -> Option<OptionEdit> {
+    // The control is named by the whole label, its SPICE name included; the
+    // row shows the words before it, and its hover the rest.
     let label = row.option.label();
+    let tooltip = option_tooltip(row.option, &row.preset);
+    let shown = label.split(" \u{00b7} ").next().unwrap_or(label);
     match row.option.value_kind() {
-        OverrideValueKind::Flag => option_field(ui, label, |ui| {
+        OverrideValueKind::Flag => option_field(ui, shown, &tooltip, |ui| {
             let mut setting = row.effective.trim().eq_ignore_ascii_case("on");
-            let row_size = egui::vec2(ui.available_width(), Tokens::get(ui.ctx()).metrics.ctl_h);
+            let row_size = egui::vec2(
+                ui.available_width(),
+                rspice_ui_kit::widgets::control_height(ui),
+            );
             let changed = ui
                 .allocate_ui_with_layout(
                     row_size,
@@ -203,9 +233,10 @@ fn field(
             // author — the automatic matrix backend is the one — and stating it
             // is more use than replacing it with a placeholder.
             let current = row.effective.clone();
-            option_field(ui, label, |ui| {
+            option_field(ui, shown, &tooltip, |ui| {
                 let salt = format!("analysis-option-{}", row.option.key());
-                select(ui, &salt, label, &current, &choices, ui.available_width())
+                let width = super::choice_width(ui, &choices);
+                select(ui, &salt, label, &current, &choices, width)
                     .and_then(|index| choices.get(index).cloned())
             })
             .and_then(|chosen| advanced_options::setting_edit(row, &chosen))
@@ -217,9 +248,9 @@ fn field(
                     || advanced_options::well_value(row).to_owned(),
                     |(_, text)| text.to_owned(),
                 );
-            let response = option_field(ui, label, |ui| {
-                super::defaulted_input(ui, label, &mut text, ui.available_width())
-                    .on_hover_text(option_tooltip(row.option, &row.preset))
+            let response = option_field(ui, shown, &tooltip, |ui| {
+                super::defaulted_input(ui, label, &mut text, super::value_width(ui))
+                    .on_hover_text(&tooltip)
             });
             if response.has_focus() {
                 *open = Some((row.option, text));
@@ -229,16 +260,15 @@ fn field(
     }
 }
 
-/// One option's field: its label over its control.
-///
-/// Two columns where the form has room for them, and a full-width field where
-/// it does not, so a narrow form keeps the caption over the well.
-fn option_field<R>(ui: &mut Ui, label: &str, add_control: impl FnOnce(&mut Ui) -> R) -> R {
-    if super::uses_two_column_fields(ui) {
-        return super::field_cell(ui, label, None, add_control);
-    }
-    let height = Tokens::get(ui.ctx()).metrics.ctl_h;
-    super::full_width_field(ui, label, None, height, add_control)
+/// One option's field: its label beside its control, and what the option
+/// does, with its SPICE name, on hover.
+fn option_field<R>(
+    ui: &mut Ui,
+    label: &str,
+    tooltip: &str,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    super::field_cell(ui, label, Some(tooltip), add_control)
 }
 
 /// What hovering an option's well says: what the option does, in a designer's

@@ -7,7 +7,7 @@
 //! once for the rail's prices, once for the editor's run-points control — and
 //! nothing could have failed over it.
 //!
-//! So the three derivations a studio frame is allowed to pay for once are
+//! So the derivations a studio frame is allowed to pay for once are
 //! counted here, and the routes that must not pay twice assert the count.
 //! Test-only: enabled by `derivation-test-observation`, so a normal build has
 //! no counter and no branch.
@@ -29,10 +29,14 @@ pub enum Derivation {
     RunSetValidation,
     /// Resolving the placed-source list, which walks the design's nets.
     PlacedSources,
+    /// Validating an analysis plan: every analysis, its name and what it
+    /// uses. Its cost grows with the plan, and a frame that draws a plan
+    /// nobody has edited since the last one has nothing new to find.
+    PlanValidation,
 }
 
 thread_local! {
-    static COUNTS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+    static COUNTS: Cell<[usize; 4]> = const { Cell::new([0; 4]) };
 }
 
 const fn slot(derivation: Derivation) -> usize {
@@ -40,6 +44,7 @@ const fn slot(derivation: Derivation) -> usize {
         Derivation::SpaceExpansion => 0,
         Derivation::RunSetValidation => 1,
         Derivation::PlacedSources => 2,
+        Derivation::PlanValidation => 3,
     }
 }
 
@@ -60,7 +65,7 @@ pub fn count(derivation: Derivation) -> usize {
 
 /// Forget everything counted so far on this thread.
 pub fn reset() {
-    COUNTS.with(|counts| counts.set([0; 3]));
+    COUNTS.with(|counts| counts.set([0; 4]));
 }
 
 #[cfg(test)]

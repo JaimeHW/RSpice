@@ -1,119 +1,115 @@
-//! The rows every analysis form is built from: the two-column field grid, input,
-//! quantity, choice and switch rows, sub-headers, notes and action lines.
+//! The rows every analysis form is built from: label-left field rows, input,
+//! quantity, choice and switch rows, section bands, notes and action lines.
 
 use super::*;
+use rspice_ui_kit::widgets::control_height;
 
 const XF_ENABLED_CHOICES: &[&str] = &["Enabled", "Disabled"];
-const FIELD_COLUMN_GAP: f32 = 14.0;
-const FIELD_LABEL_HEIGHT: f32 = 15.0;
-/// Clear space between a field's caption and the helper on its right.
-const FIELD_CAPTION_GAP: f32 = 8.0;
 
-#[derive(Clone, Copy)]
-struct PendingCell(Rect);
+/// The width of a well that holds a number or a short value: a quantity, a
+/// count, a tolerance, a word such as `auto`.
+pub(crate) const VALUE_WELL_WIDTH: f32 = 140.0;
 
-impl Default for PendingCell {
-    fn default() -> Self {
-        Self(Rect::NOTHING)
-    }
+/// The width of a well that holds a name, an expression or a list: two value
+/// wells and the gap between them, so a picker beside a value fills it.
+pub(crate) const NAME_WELL_WIDTH: f32 = 2.0 * VALUE_WELL_WIDTH + tokens::FORM_ROW_GAP;
+
+/// How wide a value's well stands in the row `ui` lays out.
+pub(crate) fn value_width(ui: &Ui) -> f32 {
+    VALUE_WELL_WIDTH.min(ui.available_width())
 }
 
-fn pending_cell_id(ui: &Ui) -> egui::Id {
-    ui.id().with("analysis-form.pending-cell")
+/// How wide a name's well stands in the row `ui` lays out.
+pub(crate) fn name_width(ui: &Ui) -> f32 {
+    NAME_WELL_WIDTH.min(ui.available_width())
 }
 
-pub(super) fn clear_pending_cell(ui: &mut Ui) {
-    let id = pending_cell_id(ui);
-    ui.data_mut(|data| {
-        data.remove_temp::<PendingCell>(id);
-    });
+/// How wide a chooser of `options` stands: as its longest choice needs, never
+/// narrower than a value's well nor wider than a name's.
+pub(crate) fn choice_width(ui: &Ui, options: &[String]) -> f32 {
+    crate::ui::widgets::select_width(ui, options)
+        .clamp(VALUE_WELL_WIDTH, NAME_WELL_WIDTH)
+        .min(ui.available_width())
 }
 
-pub(super) fn uses_two_column_fields(ui: &Ui) -> bool {
-    ui.available_width() >= 420.0
-}
-
-fn next_field_cell(ui: &mut Ui) -> Rect {
-    let id = pending_cell_id(ui);
-    if let Some(PendingCell(rect)) = ui.data_mut(|data| data.remove_temp::<PendingCell>(id)) {
-        return rect;
-    }
-    let t = Tokens::get(ui.ctx());
-    let row_height = FIELD_LABEL_HEIGHT + 5.0 + t.metrics.ctl_h;
-    let (row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), row_height), egui::Sense::hover());
-    let cell_width = ((row.width() - FIELD_COLUMN_GAP) * 0.5).max(1.0);
-    let left = Rect::from_min_size(row.min, vec2(cell_width, row.height()));
-    let right = Rect::from_min_max(
-        egui::pos2(left.right() + FIELD_COLUMN_GAP, row.top()),
-        row.max,
-    );
-    ui.data_mut(|data| data.insert_temp(id, PendingCell(right)));
-    left
-}
-
-pub(super) fn field_cell<R>(
+/// One field of a form: the kit's property row, its label in the label
+/// column, its control in the value column at the row's field height, so the
+/// form's rows keep the panel's rhythm and stand a form gap apart. `helper`
+/// is a word or two the label cannot carry (the notation, where an empty
+/// value comes from); hovering the row shows it. The control is a name's
+/// well wide at most: no field stretches across the editor.
+pub(in crate::workbench::surfaces::simulate) fn field_cell<R>(
     ui: &mut Ui,
     label: &str,
     helper: Option<&str>,
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let rect = next_field_cell(ui);
-    let mut cell = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    cell.set_clip_rect(rect.intersect(ui.clip_rect()));
-    cell.spacing_mut().item_spacing.y = 5.0;
-    let (label_rect, _) = cell.allocate_exact_size(
-        vec2(cell.available_width(), FIELD_LABEL_HEIGHT),
-        egui::Sense::hover(),
-    );
-    paint_field_caption(&cell, label_rect, label, helper);
-    add_control(&mut cell)
-}
-
-/// A field's caption, and the helper the caption has to leave room for.
-///
-/// The helper never moves and never shortens: it is one or two words naming the
-/// notation, the domain, or where the value came from, and a reader scanning a
-/// column of fields needs them on one right edge. So the caption is what gives,
-/// and it is elided rather than painted straight through — which is what a
-/// painted caption did until an option field arrived carrying
-/// `Truncation absolute bound · TIMEINT ABSTOL` into a 206-point cell and ran
-/// its own text under the word beside it.
-fn paint_field_caption(ui: &Ui, rect: Rect, label: &str, helper: Option<&str>) {
-    let t = Tokens::get(ui.ctx());
-    let mut caption_right = rect.right();
+    let mut inner = None;
+    let row = ui
+        .scope(|ui| {
+            inner = Some(property_row_control(ui, label, |ui| {
+                ui.set_width(name_width(ui));
+                add_control(ui)
+            }));
+        })
+        .response;
     if let Some(helper) = helper {
-        let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-        let width = ui
-            .painter()
-            .layout_no_wrap(helper.to_owned(), font.clone(), t.color.text_faint)
-            .size()
-            .x;
-        ui.painter().text(
-            rect.right_center(),
-            egui::Align2::RIGHT_CENTER,
-            helper,
-            font,
-            t.color.text_faint,
-        );
-        caption_right = rect.right() - width - FIELD_CAPTION_GAP;
+        row.on_hover_text(helper);
     }
-    super::page_kit::paint_text(
-        ui,
-        Rect::from_min_max(
-            rect.min,
-            egui::pos2(caption_right.max(rect.left()), rect.max.y),
-        ),
-        label,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_dim,
-    );
+    inner.expect("the row drew its control")
 }
 
+/// [`field_cell`] whose row states a live fact about its value at the end of
+/// its label column, faint: how many of the design's names it offers, where
+/// the name it holds came from.
+pub(super) fn stated_field<R>(
+    ui: &mut Ui,
+    label: &str,
+    fact: &str,
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let width = ui.available_width();
+    let (_, value_left) = property_row_control_columns(ui, width);
+    let mut inner = None;
+    let row = ui
+        .scope(|ui| inner = Some(field_cell(ui, label, None, add_control)))
+        .response
+        .rect;
+    let t = Tokens::get(ui.ctx());
+    let font = theme::mono(tokens::FS_0, FontWeight::Regular);
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            theme::sans(tokens::FS_0, FontWeight::Regular),
+            t.color.text_dim,
+        )
+        .size()
+        .x;
+    let right = row.left() + value_left - tokens::FORM_ROW_GAP;
+    let room = (right - (row.left() + label_width + tokens::FORM_ROW_GAP)).max(0.0);
+    let shown = rspice_ui_kit::panels::elide_text(ui, fact, &font, room);
+    // The row's field stands a point in from its rect; the fact sits on the
+    // field's centre line, as the label does.
+    let centre = row.bottom() - rspice_ui_kit::panels::property_row_height(ui) * 0.5;
+    ui.painter().text(
+        egui::pos2(right, centre),
+        egui::Align2::RIGHT_CENTER,
+        shown,
+        font,
+        t.color.text_faint,
+    );
+    inner.expect("the row drew its control")
+}
+
+/// The space a field taller than one row keeps above and below itself, so
+/// its control stands a form gap from the fields around it: theirs stand a
+/// point in from their rows.
+const TALL_FIELD_GAP: f32 = tokens::FORM_ROW_GAP - 1.0;
+
+/// A field whose control is taller than one row: the label in the label
+/// column on the control's first line, the control down the value column at
+/// its own height.
 pub(super) fn full_width_field<R>(
     ui: &mut Ui,
     label: &str,
@@ -121,36 +117,63 @@ pub(super) fn full_width_field<R>(
     control_height: f32,
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let row_height = FIELD_LABEL_HEIGHT + 5.0 + control_height;
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), row_height), egui::Sense::hover());
+    let line = rspice_ui_kit::panels::property_row_height(ui);
+    if control_height <= line + 0.5 {
+        return field_cell(ui, label, helper, add_control);
+    }
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(TALL_FIELD_GAP);
+    let width = ui.available_width();
+    let (label_left, value_left) = property_row_control_columns(ui, width);
+    let (rect, row) = ui.allocate_exact_size(vec2(width, control_height), egui::Sense::hover());
+    let label_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + label_left, rect.top()),
+        egui::pos2(
+            rect.left() + value_left - tokens::FORM_ROW_GAP,
+            rect.top() + line,
+        ),
+    );
+    super::page_kit::paint_text(
+        ui,
+        label_rect,
+        label,
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        t.color.text_dim,
+    );
+    let field = Rect::from_min_max(
+        egui::pos2(rect.left() + value_left, rect.top()),
+        egui::pos2(
+            (rect.left() + value_left + NAME_WELL_WIDTH).min(rect.right() - label_left),
+            rect.bottom(),
+        ),
+    );
     let mut cell = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(field)
             .layout(Layout::top_down(Align::Min)),
     );
-    cell.set_clip_rect(rect.intersect(ui.clip_rect()));
-    cell.spacing_mut().item_spacing.y = 5.0;
-    let (label_rect, _) = cell.allocate_exact_size(
-        vec2(cell.available_width(), FIELD_LABEL_HEIGHT),
-        egui::Sense::hover(),
-    );
-    paint_field_caption(&cell, label_rect, label, helper);
-    add_control(&mut cell)
+    if let Some(helper) = helper {
+        row.on_hover_text(helper);
+    }
+    let inner = add_control(&mut cell);
+    ui.add_space(TALL_FIELD_GAP);
+    inner
 }
 
 /// The kit's mono well, under the Simulate commit rule: it holds what is
-/// typed while it has the keyboard and commits when it lets go.
+/// typed while it has the keyboard and commits when it lets go. It is the
+/// control height of the row it stands in, a field tall in a form's row.
 pub(super) fn mono_input(ui: &mut Ui, label: &str, value: &mut String, width: f32) -> Response {
     crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
-        crate::ui::widgets::mono_input(ui, label, value, width)
-    })
-}
-
-/// The kit's inspector row, its well under the Simulate commit rule.
-pub(super) fn inspector_input_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
-    crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
-        crate::ui::widgets::input_row(ui, label, value)
+        let response = ui.add_sized(
+            vec2(width, control_height(ui)),
+            egui::TextEdit::singleline(value)
+                .font(theme::field_mono())
+                .vertical_align(Align::Center)
+                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
+        );
+        crate::ui::widgets::name_control(ui, &response, label);
+        response
     })
 }
 
@@ -159,11 +182,55 @@ pub(in crate::workbench::surfaces) fn input_row(
     label: &str,
     value: &mut String,
 ) -> Response {
-    if !uses_two_column_fields(ui) {
-        return inspector_input_row(ui, label, value);
-    }
     field_cell(ui, label, None, |ui| {
-        mono_input(ui, label, value, ui.available_width())
+        mono_input(ui, label, value, value_width(ui))
+    })
+}
+
+/// [`input_row`] for a name, an expression or a list: a name's well.
+pub(super) fn name_input_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
+    field_cell(ui, label, None, |ui| {
+        mono_input(ui, label, value, name_width(ui))
+    })
+}
+
+/// [`name_input_row`], offered or withheld by the mode that reads it.
+pub(super) fn name_input_row_enabled(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    enabled: bool,
+) -> Response {
+    field_cell(ui, label, None, |ui| {
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, name_width(ui)))
+            .inner
+    })
+}
+
+/// [`name_input_row`] whose hover states a rule, as [`hinted_input_row`]'s
+/// does.
+pub(super) fn hinted_name_input_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+) -> Response {
+    field_cell(ui, label, Some(hint), |ui| {
+        mono_input(ui, label, value, name_width(ui))
+    })
+}
+
+/// [`hinted_name_input_row`], offered or withheld by the mode that reads it.
+pub(super) fn hinted_name_input_row_enabled(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    enabled: bool,
+) -> Response {
+    field_cell(ui, label, Some(hint), |ui| {
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, name_width(ui)))
+            .inner
     })
 }
 
@@ -173,16 +240,9 @@ pub(in crate::workbench::surfaces) fn input_row_enabled(
     value: &mut String,
     enabled: bool,
 ) -> Response {
-    if !uses_two_column_fields(ui) {
-        return ui
-            .add_enabled_ui(enabled, |ui| inspector_input_row(ui, label, value))
-            .inner;
-    }
     field_cell(ui, label, None, |ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            mono_input(ui, label, value, ui.available_width())
-        })
-        .inner
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, value_width(ui)))
+            .inner
     })
 }
 
@@ -200,11 +260,8 @@ pub(super) fn hinted_input_row(
     value: &mut String,
     hint: &str,
 ) -> Response {
-    if !uses_two_column_fields(ui) {
-        return inspector_input_row(ui, label, value);
-    }
     field_cell(ui, label, Some(hint), |ui| {
-        mono_input(ui, label, value, ui.available_width())
+        mono_input(ui, label, value, value_width(ui))
     })
 }
 
@@ -216,16 +273,9 @@ pub(super) fn hinted_input_row_enabled(
     hint: &str,
     enabled: bool,
 ) -> Response {
-    if !uses_two_column_fields(ui) {
-        return ui
-            .add_enabled_ui(enabled, |ui| inspector_input_row(ui, label, value))
-            .inner;
-    }
     field_cell(ui, label, Some(hint), |ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            mono_input(ui, label, value, ui.available_width())
-        })
-        .inner
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, value_width(ui)))
+            .inner
     })
 }
 
@@ -259,13 +309,9 @@ pub(super) fn hinted_quantity_input_row(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Response {
-    let response = if uses_two_column_fields(ui) {
-        field_cell(ui, label, Some(helper), |ui| {
-            mono_input(ui, label, value, ui.available_width())
-        })
-    } else {
-        inspector_input_row(ui, label, value)
-    };
+    let response = field_cell(ui, label, Some(helper), |ui| {
+        mono_input(ui, label, value, value_width(ui))
+    });
     normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
     response
 }
@@ -285,17 +331,10 @@ pub(super) fn hinted_quantity_input_row_enabled(
     locale: UiNumberLocale,
     enabled: bool,
 ) -> Response {
-    let response = if uses_two_column_fields(ui) {
-        field_cell(ui, label, Some(helper), |ui| {
-            ui.add_enabled_ui(enabled, |ui| {
-                mono_input(ui, label, value, ui.available_width())
-            })
+    let response = field_cell(ui, label, Some(helper), |ui| {
+        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, value_width(ui)))
             .inner
-        })
-    } else {
-        ui.add_enabled_ui(enabled, |ui| inspector_input_row(ui, label, value))
-            .inner
-    };
+    });
     if enabled {
         normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
     }
@@ -341,9 +380,6 @@ pub(in crate::workbench::surfaces) fn choice_row(
     options: &[&str],
     value: &mut usize,
 ) -> bool {
-    if !uses_two_column_fields(ui) {
-        return inspector_choice_row(ui, label, options, value);
-    }
     field_cell(ui, label, None, |ui| {
         let options = options
             .iter()
@@ -353,7 +389,8 @@ pub(in crate::workbench::surfaces) fn choice_row(
             .get(*value)
             .map_or("Schema unavailable", String::as_str);
         let salt = format!("analysis-field-{}-{label}", ui.id().value());
-        if let Some(index) = select(ui, &salt, label, current, &options, ui.available_width()) {
+        let width = choice_width(ui, &options);
+        if let Some(index) = select(ui, &salt, label, current, &options, width) {
             *value = index;
             true
         } else {
@@ -370,11 +407,8 @@ pub(in crate::workbench::surfaces) fn choice_row(
 /// Solver options channel states deck-wide", and the empty well says `default`.
 /// A written value is this analysis's own and needs no word beside it.
 pub(super) fn plan_policy_tolerance_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
-    if !uses_two_column_fields(ui) {
-        return inspector_input_row(ui, label, value);
-    }
     field_cell(ui, label, None, |ui| {
-        defaulted_input(ui, label, value, ui.available_width())
+        defaulted_input(ui, label, value, value_width(ui))
     })
 }
 
@@ -395,10 +429,11 @@ pub(super) fn defaulted_input(
     let t = Tokens::get(ui.ctx());
     crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
         let response = ui.add_sized(
-            vec2(width, t.metrics.ctl_h),
+            vec2(width, control_height(ui)),
             egui::TextEdit::singleline(value)
                 .font(theme::field_mono())
-                .margin(egui::Margin::symmetric(8, 4))
+                .vertical_align(Align::Center)
+                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0))
                 .hint_text(
                     egui::RichText::new(EMPTY_WELL_PLACEHOLDER)
                         .font(theme::field_mono())
@@ -426,35 +461,6 @@ pub(super) fn choice_row_with_disabled(
     value: &mut usize,
     disabled: &[(usize, &'static str)],
 ) -> bool {
-    if !uses_two_column_fields(ui) {
-        let options = options
-            .iter()
-            .map(|option| (*option).to_owned())
-            .collect::<Vec<_>>();
-        let current = options
-            .get(*value)
-            .map_or("Schema unavailable", String::as_str);
-        let salt = format!(
-            "analysis-field-disabled-stacked-{}-{label}",
-            ui.id().value()
-        );
-        return full_width_field(ui, label, None, Tokens::get(ui.ctx()).metrics.ctl_h, |ui| {
-            if let Some(index) = select_with_disabled(
-                ui,
-                &salt,
-                label,
-                current,
-                &options,
-                disabled,
-                ui.available_width(),
-            ) {
-                *value = index;
-                true
-            } else {
-                false
-            }
-        });
-    }
     field_cell(ui, label, None, |ui| {
         let options = options
             .iter()
@@ -464,15 +470,10 @@ pub(super) fn choice_row_with_disabled(
             .get(*value)
             .map_or("Schema unavailable", String::as_str);
         let salt = format!("analysis-field-disabled-{}-{label}", ui.id().value());
-        if let Some(index) = select_with_disabled(
-            ui,
-            &salt,
-            label,
-            current,
-            &options,
-            disabled,
-            ui.available_width(),
-        ) {
+        let width = choice_width(ui, &options);
+        if let Some(index) =
+            select_with_disabled(ui, &salt, label, current, &options, disabled, width)
+        {
             *value = index;
             true
         } else {
@@ -488,22 +489,24 @@ pub(super) fn mono_input_with_suffix(
     suffix: &'static str,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
-    let width = ui.available_width();
     let suffix_font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let suffix_width = ui
         .painter()
         .layout_no_wrap(suffix.to_owned(), suffix_font.clone(), t.color.text_dim)
         .size()
         .x;
+    // A value's well, and its unit after it.
+    let width =
+        (VALUE_WELL_WIDTH + ENVELOPE_INLINE_CONTROL_GAP + suffix_width).min(ui.available_width());
     ui.allocate_ui_with_layout(
-        vec2(width, t.metrics.ctl_h),
+        vec2(width, control_height(ui)),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = ENVELOPE_INLINE_CONTROL_GAP;
             let input_width = (width - suffix_width - ENVELOPE_INLINE_CONTROL_GAP).max(1.0);
             let response = mono_input(ui, label, value, input_width);
-            let (suffix_rect, _) =
-                ui.allocate_exact_size(vec2(suffix_width, t.metrics.ctl_h), egui::Sense::hover());
+            let (suffix_rect, _) = ui
+                .allocate_exact_size(vec2(suffix_width, control_height(ui)), egui::Sense::hover());
             ui.painter().text(
                 suffix_rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -611,13 +614,10 @@ pub(in crate::workbench::surfaces) fn switch_row(
     label: &str,
     value: &mut bool,
 ) -> bool {
-    if !uses_two_column_fields(ui) {
-        return inspector_switch_row(ui, label, value);
-    }
     field_cell(ui, label, None, |ui| {
-        let row_size = vec2(ui.available_width(), Tokens::get(ui.ctx()).metrics.ctl_h);
+        let row_size = vec2(ui.available_width(), control_height(ui));
         ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Center), |ui| {
-            // The cell owns the full grid column, but the switch keeps its
+            // The cell owns the full value column, but the switch keeps its
             // natural compact width at the leading edge. `add_sized` would
             // center its contents across an oversized half-column.
             //
@@ -638,11 +638,8 @@ pub(in crate::workbench::surfaces) fn switch_row(
 /// the solver trace, which appears in the Console and nowhere else — says that
 /// there instead.
 pub(super) fn hinted_switch_row(ui: &mut Ui, label: &str, value: &mut bool, hint: &str) -> bool {
-    if !uses_two_column_fields(ui) {
-        return inspector_switch_row(ui, label, value);
-    }
     field_cell(ui, label, Some(hint), |ui| {
-        let row_size = vec2(ui.available_width(), Tokens::get(ui.ctx()).metrics.ctl_h);
+        let row_size = vec2(ui.available_width(), control_height(ui));
         ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Center), |ui| {
             super::page_kit::switch_cell(ui, label, value).changed()
         })
@@ -651,14 +648,10 @@ pub(super) fn hinted_switch_row(ui: &mut Ui, label: &str, value: &mut bool, hint
 }
 
 pub(super) fn property_row(ui: &mut Ui, label: &str, value: &str) {
-    if !uses_two_column_fields(ui) {
-        inspector_property_row(ui, label, value);
-        return;
-    }
     let t = Tokens::get(ui.ctx());
     field_cell(ui, label, None, |ui| {
         let (rect, _) = ui.allocate_exact_size(
-            vec2(ui.available_width(), t.metrics.ctl_h),
+            vec2(ui.available_width(), control_height(ui)),
             egui::Sense::hover(),
         );
         ui.painter().rect(
@@ -678,26 +671,24 @@ pub(super) fn property_row(ui: &mut Ui, label: &str, value: &str) {
     });
 }
 
-/// Mono sub-header inside a form ("Tone 2", "Port 1"), as written.
+/// A section of a form ("Noise", "Tone 2"): the kit's section band across
+/// the editor, its rows under it.
 pub(in crate::workbench::surfaces) fn sub_header(ui: &mut Ui, text: &str) {
-    clear_pending_cell(ui);
-    let t = Tokens::get(ui.ctx());
-    ui.add_space(6.0);
-    ui.add(egui::Label::new(
-        egui::RichText::new(text)
-            .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-            .color(t.color.text_faint),
-    ));
+    section_header(ui, text, None);
+}
+
+/// [`sub_header`] whose band says, at its trailing edge, in words, what
+/// state the section is in ("On", "Off").
+pub(in crate::workbench::surfaces) fn sub_header_words(ui: &mut Ui, text: &str, words: &str) {
+    section_header_words(ui, text, Some(words));
 }
 
 /// A full-width line of prose under the rows it is about.
 ///
-/// The two-column field grid has no cell for prose, so this leaves the grid the
-/// way [`sub_header`] does and takes the whole width; the text wraps rather
-/// than being clipped, because a sentence that is cut off is worse than none.
+/// It takes the whole width and wraps rather than being clipped, because a
+/// sentence that is cut off is worse than none.
 fn field_prose(ui: &mut Ui, text: &str, color: egui::Color32) {
-    clear_pending_cell(ui);
-    ui.add_space(2.0);
+    ui.add_space(tokens::FORM_ROW_GAP);
     ui.add(
         egui::Label::new(
             egui::RichText::new(text)
@@ -711,8 +702,7 @@ fn field_prose(ui: &mut Ui, text: &str, color: egui::Color32) {
 /// A full-width advisory: something here will refuse the run. Its warning
 /// mark says so; the words stay neutral.
 pub(super) fn field_advisory(ui: &mut Ui, text: &str) {
-    clear_pending_cell(ui);
-    ui.add_space(2.0);
+    ui.add_space(tokens::FORM_ROW_GAP);
     super::page_kit::note_line(ui, text, super::page_kit::Tone::Warn);
 }
 
@@ -735,7 +725,7 @@ pub(in crate::workbench::surfaces) fn action_line(ui: &mut Ui, label: &str) -> b
 /// A disabled line still announces itself, so the reason it is disabled has to
 /// be painted beside it rather than left to the greying.
 pub(super) fn action_line_enabled(ui: &mut Ui, label: &str, enabled: bool) -> bool {
-    clear_pending_cell(ui);
+    ui.add_space(tokens::FORM_ROW_GAP);
     Button::new(label)
         .ghost()
         .enabled(enabled)
@@ -767,5 +757,5 @@ pub(super) fn frequency_sweep_fields(
         locale,
     );
     input_row(ui, sweep_point_field_label(sweep.sweep), &mut sweep.points);
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut sweep.sweep);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut sweep.sweep);
 }

@@ -39,6 +39,7 @@ use rspice_app_workbench::ui;
 pub mod simulation {
     pub(crate) use rspice_app_runs::simulation::controller;
     pub use rspice_app_runs::simulation::status;
+    pub(crate) use rspice_app_state::simulation::design_parameter_uses;
     pub(crate) use rspice_app_state::simulation::placed_sources;
     pub(crate) use rspice_app_state::simulation::plan;
     pub(crate) use rspice_simulation_contract::accuracy;

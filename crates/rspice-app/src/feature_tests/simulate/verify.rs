@@ -54,10 +54,10 @@ fn the_inspector_and_the_toolbar_name_each_view_by_its_label() {
     }
 }
 
-/// A wide run keeps Corners' worst-case summary in view: in a 1440 x 900
-/// window with both docks open, a twelve-point sweep scrolled to its last
-/// point still shows Min and Max beside Specification and Limit, every one
-/// of them inside the table.
+/// A wide run keeps Corners' worst-case summary in view: transposed, a
+/// specification a row, in a 1440 x 900 window with both docks open, a
+/// twelve-point sweep scrolled to its last point still shows Min and Max
+/// beside Specification and Limit, every one of them inside the table.
 #[test]
 fn corners_keeps_its_summary_in_view_on_a_wide_run() {
     use rspice_app_simulate::workbench::surfaces::verify::raster::{
@@ -75,6 +75,7 @@ fn corners_keeps_its_summary_in_view_on_a_wide_run() {
     );
     app.state.workbench.activate(Workspace::Verify);
     app.state.simulate.verification_page = VerificationPage::Corners;
+    app.state.simulate.verification.corners_transposed = true;
     let points = app
         .state
         .model

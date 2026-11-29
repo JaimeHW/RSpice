@@ -87,7 +87,7 @@ fn noise_domain_control(
     let width = ui.available_width();
     let (selector_width, editor_width) = noise_sweep_control_widths(width);
     ui.allocate_ui_with_layout(
-        vec2(width, Tokens::get(ui.ctx()).metrics.ctl_h),
+        vec2(width, rspice_ui_kit::widgets::control_height(ui)),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = ENVELOPE_INLINE_CONTROL_GAP;
@@ -138,19 +138,9 @@ pub(super) fn noise_domain_row(
     custom_choice: &str,
     value: &mut String,
 ) {
-    if uses_two_column_fields(ui) {
-        field_cell(ui, label, Some(hint), |ui| {
-            noise_domain_control(ui, label, id_namespace, names, custom_choice, value);
-        });
-    } else {
-        full_width_field(
-            ui,
-            label,
-            Some(hint),
-            Tokens::get(ui.ctx()).metrics.ctl_h,
-            |ui| noise_domain_control(ui, label, id_namespace, names, custom_choice, value),
-        );
-    }
+    stated_field(ui, label, hint, |ui| {
+        noise_domain_control(ui, label, id_namespace, names, custom_choice, value);
+    });
 }
 
 pub(super) fn noise_sweep_control_widths(available_width: f32) -> (f32, f32) {
@@ -180,7 +170,7 @@ pub(super) fn named_periodic_source_row(
         .position(|source| source.eq_ignore_ascii_case(value.trim()));
     let declared_index = circuit_sources.len();
     let mut selected = catalog_selection.unwrap_or(declared_index);
-    let mut add_control = |ui: &mut Ui| {
+    let add_control = |ui: &mut Ui| {
         let mut options = circuit_sources.to_vec();
         options.push(ENVELOPE_DECLARED_SOURCES_CHOICE.to_owned());
         let current = options
@@ -189,7 +179,7 @@ pub(super) fn named_periodic_source_row(
         let width = ui.available_width();
         let (selector_width, editor_width) = envelope_modulation_control_widths(width);
         ui.allocate_ui_with_layout(
-            vec2(width, Tokens::get(ui.ctx()).metrics.ctl_h),
+            vec2(width, rspice_ui_kit::widgets::control_height(ui)),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = ENVELOPE_INLINE_CONTROL_GAP;
@@ -215,28 +205,5 @@ pub(super) fn named_periodic_source_row(
         .inner
     };
 
-    if uses_two_column_fields(ui) {
-        return field_cell(ui, label, None, add_control);
-    }
-
-    let t = Tokens::get(ui.ctx());
-    let row_h = t.metrics.row_h;
-    let color = t.color.text_dim;
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), row_h),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (label_rect, _) = ui.allocate_exact_size(vec2(96.0, row_h), egui::Sense::hover());
-            ui.painter().text(
-                label_rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                label,
-                theme::sans(tokens::FS_1, FontWeight::Regular),
-                color,
-            );
-            add_control(ui)
-        },
-    )
-    .inner
+    field_cell(ui, label, None, add_control)
 }

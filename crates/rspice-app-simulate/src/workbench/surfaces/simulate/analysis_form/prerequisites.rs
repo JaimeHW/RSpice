@@ -1,5 +1,5 @@
 //! The rows an analysis form draws for the analyses it builds on: the
-//! prerequisite bindings the contract card shows, the operating point a
+//! prerequisite bindings its Uses rows show, the operating point a
 //! periodic solve starts from, and the base-analysis choice of the study
 //! forms.
 
@@ -198,7 +198,7 @@ fn start_from_row(
     }
 }
 
-/// One labelled select in the property block, answering the option picked.
+/// One labelled select among the editor's rows, answering the option picked.
 fn select_row(
     ui: &mut Ui,
     selected: &super::super::SelectedAnalysis,
@@ -207,30 +207,13 @@ fn select_row(
     current: &str,
     options: &[String],
 ) -> Option<usize> {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let width = ui.available_width().max(1.0);
-        let trailing = crate::workbench::design_system::panel_inset(ui);
-        // The property rows above and below this one are the same block,
-        // so the control starts where their values do. The share this
-        // replaces was a second account of the same column that collapsed
-        // to the label's own text width, opening a second label column a
-        // hundred points left of the first.
-        super::super::paint_control_row_label(ui, label, width);
-        let select_width = (ui.available_width() - trailing).max(1.0);
-        let salt = format!(
-            "analysis.{}.prerequisite.{}",
-            selected.id,
-            prerequisite.stable_id()
-        );
-        crate::ui::widgets::select(
-            ui,
-            &salt,
-            &format!("Select {label}"),
-            current,
-            options,
-            select_width,
-        )
+    let salt = format!(
+        "analysis.{}.prerequisite.{}",
+        selected.id,
+        prerequisite.stable_id()
+    );
+    rspice_ui_kit::panels::property_row_control(ui, label, |ui| {
+        let width = super::choice_width(ui, options);
+        crate::ui::widgets::select(ui, &salt, label, current, options, width)
     })
-    .inner
 }

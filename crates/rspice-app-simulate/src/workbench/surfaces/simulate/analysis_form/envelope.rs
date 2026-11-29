@@ -7,17 +7,15 @@
 //! of magnitude and a bare number beside a bare number is the one place that
 //! has been misread.
 
-use egui::{Align, Layout, Response, Ui, vec2};
+use egui::{Response, Ui};
 
 use crate::quantity::QuantityInputKind;
 use crate::simulation::dialog::EnvelopeDialogState;
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row, inspector_input_row,
-    mono_input, mono_input_with_suffix, named_periodic_source_row,
-    normalize_quantity_on_focus_loss, select_mono_with_response, uses_two_column_fields,
+    QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row, mono_input,
+    mono_input_with_suffix, name_input_row, named_periodic_source_row,
+    normalize_quantity_on_focus_loss, select_mono_with_response,
 };
 
 pub(super) const ENVELOPE_FIELD_LABELS: [&str; 7] = [
@@ -49,47 +47,20 @@ pub(super) fn envelope_time_input_row(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Response {
-    let response = if uses_two_column_fields(ui) {
-        field_cell(ui, label, None, |ui| {
-            mono_input_with_suffix(ui, label, value, "s")
-        })
-    } else {
-        let t = Tokens::get(ui.ctx());
-        let row_h = t.metrics.row_h;
-        let color = t.color.text_dim;
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), row_h),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (label_rect, _) =
-                    ui.allocate_exact_size(vec2(96.0, row_h), egui::Sense::hover());
-                ui.painter().text(
-                    label_rect.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    label,
-                    theme::sans(tokens::FS_1, FontWeight::Regular),
-                    color,
-                );
-                mono_input_with_suffix(ui, label, value, "s")
-            },
-        )
-        .inner
-    };
+    let response = field_cell(ui, label, None, |ui| {
+        mono_input_with_suffix(ui, label, value, "s")
+    });
     normalize_quantity_on_focus_loss(&response, value, QuantityInputKind::Time, policy, locale);
     response
 }
 
 /// The harmonic-order field, with the domain it accepts beside its caption.
 pub(super) fn envelope_harmonic_order_row(ui: &mut Ui, value: &mut String) -> Response {
-    if !uses_two_column_fields(ui) {
-        return inspector_input_row(ui, ENVELOPE_FIELD_LABELS[3], value);
-    }
     field_cell(
         ui,
         ENVELOPE_FIELD_LABELS[3],
         Some(ENVELOPE_HARMONIC_ORDER_HELPER),
-        |ui| mono_input(ui, ENVELOPE_FIELD_LABELS[3], value, ui.available_width()),
+        |ui| mono_input(ui, ENVELOPE_FIELD_LABELS[3], value, super::value_width(ui)),
     )
 }
 
@@ -100,7 +71,7 @@ pub(super) fn envelope_choice_row(
     options: &[&str],
     value: &mut usize,
 ) -> bool {
-    let mut add_control = |ui: &mut Ui| {
+    let add_control = |ui: &mut Ui| {
         let options = options
             .iter()
             .map(|option| (*option).to_owned())
@@ -124,30 +95,7 @@ pub(super) fn envelope_choice_row(
         }
     };
 
-    if uses_two_column_fields(ui) {
-        return field_cell(ui, label, None, add_control);
-    }
-
-    let t = Tokens::get(ui.ctx());
-    let row_h = t.metrics.row_h;
-    let color = t.color.text_dim;
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), row_h),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (label_rect, _) = ui.allocate_exact_size(vec2(96.0, row_h), egui::Sense::hover());
-            ui.painter().text(
-                label_rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                label,
-                theme::sans(tokens::FS_1, FontWeight::Regular),
-                color,
-            );
-            add_control(ui)
-        },
-    )
-    .inner
+    field_cell(ui, label, None, add_control)
 }
 
 /// The modulation-source row: the design's periodic sources, or a declared list.
@@ -174,7 +122,7 @@ pub(super) fn fields(
     locale: UiNumberLocale,
 ) {
     super::switch_row(ui, "Multirate solver", &mut setup.multirate_enabled);
-    input_row(ui, ENVELOPE_FIELD_LABELS[0], &mut setup.carrier_tones);
+    name_input_row(ui, ENVELOPE_FIELD_LABELS[0], &mut setup.carrier_tones);
     envelope_time_input_row(
         ui,
         ENVELOPE_FIELD_LABELS[1],
@@ -224,13 +172,9 @@ fn multirate_fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    use super::{choice_row, field_note, input_row_enabled, sub_header, switch_row};
+    use super::{choice_row, input_row_enabled, sub_header, switch_row};
     use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Linear;
     let c = &mut setup.multirate;
-    field_note(
-        ui,
-        "Multirate evolves Fourier coefficients between source events. It starts from a frozen periodic solution. Use full-waveform execution for models without supported slow-time storage or event equations.",
-    );
     sub_header(ui, "Slow-time integration");
     switch_row(ui, "Adaptive integration", &mut c.adaptive);
     let mut method = usize::from(c.bdf2);
@@ -242,10 +186,6 @@ fn multirate_fields(
     );
     c.bdf2 = method == 1;
     envelope_time_input_row(ui, "Maximum slow step", &mut c.maximum_step, policy, locale);
-    field_note(
-        ui,
-        "Blank maximum step uses Envelope step, which also sets the initial integration step. Output schedule selects reports independently.",
-    );
     ui.add_enabled_ui(c.adaptive, |ui| {
         envelope_time_input_row(ui, "Minimum slow step", &mut c.minimum_step, policy, locale);
         for (label, value) in [
@@ -293,10 +233,6 @@ fn multirate_fields(
         &mut c.oversample,
         c.collocation_points.trim().is_empty(),
     );
-    field_note(
-        ui,
-        "Counts accept one value for all carriers or one per carrier. Blank harmonic orders uses Harmonic order above. AC assignments use Vrf=1; waveforms use their authored frequencies.",
-    );
     switch_row(
         ui,
         "DC operating point initial guess",
@@ -309,16 +245,6 @@ fn multirate_fields(
         policy,
         locale,
     );
-    field_note(
-        ui,
-        "Blank uses Envelope step for omitted waveform timing parameters. This basis stays fixed during adaptive integration.",
-    );
-    if c.dc_initialization {
-        field_note(
-            ui,
-            "Advanced conventional solver overrides configure the DC initial guess. The controls below configure the spectral solves.",
-        );
-    }
     for (label, value) in [
         ("Newton relative tolerance", &mut c.solver_relative),
         ("Newton current tolerance (A)", &mut c.solver_current),
@@ -372,7 +298,7 @@ fn initializer_fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    use super::{choice_row, field_note, input_row, sub_header, switch_row};
+    use super::{choice_row, input_row, sub_header, switch_row};
     if setup.initial_periodic_solve_idx == 2 {
         return;
     }
@@ -392,10 +318,6 @@ fn initializer_fields(
         envelope_time_input_row(ui, "Stabilization time", &mut controls.pss_stabilization_time, policy, locale)
             .on_hover_text("A positive time replaces the stabilization periods. Empty or zero uses the period count.");
         input_row(ui, "Points per period", &mut controls.pss_points_per_period);
-        field_note(
-            ui,
-            "Empty points chooses an automatic grid. Use zero periods and no stabilization time to start shooting immediately.",
-        );
         choice_row(
             ui,
             "Shooting integration",
@@ -409,10 +331,6 @@ fn initializer_fields(
             ui,
             "Collocation points",
             &mut controls.hb_collocation_points,
-        );
-        field_note(
-            ui,
-            "Empty collocation points uses an automatic oversampled grid; explicit grids must be odd and resolve the harmonic order.",
         );
         switch_row(ui, "Force Krylov", &mut controls.hb_use_krylov);
         input_row(ui, "GMRES restart", &mut controls.hb_gmres_restart);

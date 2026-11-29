@@ -46,6 +46,6 @@ pub(super) fn fields(
         sweep_point_field_label(setup.sweep_type_idx),
         &mut setup.num_points,
     );
-    choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep_type_idx);
+    choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
     switch_row(ui, "Nyquist contour", &mut setup.compute_nyquist);
 }

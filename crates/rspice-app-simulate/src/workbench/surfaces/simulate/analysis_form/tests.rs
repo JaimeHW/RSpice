@@ -146,6 +146,7 @@ fn render_analysis_form_into(
                         tf_inference,
                         OpContextAvailability::default(),
                         &[],
+                        DcSweepNames::default(),
                     );
                     height = ui.cursor().top() - top;
                 });
@@ -715,6 +716,7 @@ fn xf_form_frames(
                             Some(inference),
                             OpContextAvailability::default(),
                             &[],
+                            DcSweepNames::default(),
                         );
                     });
             },
