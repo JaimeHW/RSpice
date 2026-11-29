@@ -240,6 +240,10 @@ impl From<String> for PreflightAdvisory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreflightIssue {
     pub check: String,
+    /// The finding in a few plain words, as the run chip states it: what it
+    /// is about and what is wrong, "Transient stop time does not read".
+    /// `None` where the observed sentence is already that.
+    pub headline: Option<String>,
     pub observed: String,
     pub required: String,
     pub remediation: PreflightRemediation,

@@ -88,6 +88,7 @@ pub(super) fn checked_converters(model: &Model, sets: &[DeckConverters]) -> Vec<
 pub(super) fn no_verdict_issue() -> PreflightIssue {
     PreflightIssue {
         check: BUILD_CHECK.to_owned(),
+        headline: None,
         observed: "The engine stopped building the decks before it decided.".to_owned(),
         required: "Correct the deck so the engine builds it at every point".to_owned(),
         remediation: PreflightRemediation::NetlistSource { line: None },
@@ -103,6 +104,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                 let (named, remediation) = drawing.node(node);
                 PreflightIssue {
                     check: NO_DC_PATH_CHECK.to_owned(),
+                    headline: None,
                     observed: format!(
                         "No DC path to ground from node {named}, and a source forces current \
                          into it: capacitors and current sources do not conduct at DC, so \
@@ -158,6 +160,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
             };
             vec![PreflightIssue {
                 check: LOOP_CHECK.to_owned(),
+                headline: None,
                 observed: format!("{observed} Refused by {refused_by}."),
                 required: required.to_owned(),
                 remediation: closing,
@@ -184,6 +187,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
             }
             vec![PreflightIssue {
                 check: BIN_CHECK.to_owned(),
+                headline: None,
                 observed: format!(
                     "{named} at {} falls in no bin of model {}; the nearest bin, {}, covers \
                      {}. Refused by {refused_by}.",
@@ -222,6 +226,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
             };
             vec![PreflightIssue {
                 check: CONNECT_CHECK.to_owned(),
+                headline: None,
                 observed: format!(
                     "{}. Refused by {refused_by}.",
                     message.trim_end_matches('.')
@@ -237,6 +242,7 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
             );
             vec![PreflightIssue {
                 check: BUILD_CHECK.to_owned(),
+                headline: None,
                 observed: format!(
                     "{}. Refused by {refused_by}.",
                     message.trim_end_matches('.')

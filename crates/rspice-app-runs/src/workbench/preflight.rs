@@ -260,6 +260,7 @@ pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) 
     };
     PreflightIssue {
         check: check.to_owned(),
+        headline: None,
         observed: error.catalogued_limit().map_or_else(
             || error.message().to_owned(),
             |refusal| state.resource_refusal(refusal, None),
@@ -673,6 +674,7 @@ fn design_rule_blocker(
     let errors = summary.critical + summary.errors;
     (errors > 0).then(|| PreflightIssue {
         check: "Design checks".to_owned(),
+        headline: None,
         observed: format!(
             "{errors} design-rule error{} in {}",
             if errors == 1 { "" } else { "s" },
@@ -703,6 +705,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     if let Some(error) = &plan_configuration {
         blockers.push(PreflightIssue {
             check: "Design".to_owned(),
+            headline: None,
             observed: error.to_string(),
             required: "Pick a configuration the project holds, or the one used for runs".to_owned(),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
@@ -713,6 +716,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         Err(_) if plan_configuration.is_some() => {}
         Err(error) => blockers.push(PreflightIssue {
             check: "Design".to_owned(),
+            headline: None,
             observed: error.to_string(),
             required: "Point the test at a design whose cells all resolve".to_owned(),
             remediation: PreflightRemediation::DesignChecks,
@@ -724,6 +728,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         {
             blockers.push(PreflightIssue {
                 check: "Design".to_owned(),
+                headline: None,
                 observed: format!(
                     "The design '{}' the test runs holds no parts.",
                     root_reference.display_path()
@@ -757,6 +762,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         });
         blockers.push(PreflightIssue {
             check: "Hierarchy".to_owned(),
+            headline: None,
             observed: format!("{diagnostic}{instance_scope}"),
             required: "Bind every instance to a cell view that can run".to_owned(),
             remediation: PreflightRemediation::DesignChecks,
@@ -809,6 +815,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         } else {
             blockers.push(PreflightIssue {
                 check: "Design checks".to_owned(),
+                headline: None,
                 observed: "The design checks did not finish on this design.".to_owned(),
                 required: "Run Check design on the design the test runs".to_owned(),
                 remediation: PreflightRemediation::DesignChecks,
@@ -819,18 +826,21 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     match state.model().sim_setup.stable_analysis_plan() {
         Err(error) => blockers.push(PreflightIssue {
             check: "Analyses".to_owned(),
+            headline: None,
             observed: error,
             required: "Open a test whose analyses load, or make a new one".to_owned(),
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
         Ok(plan) => {
             for issue in plan.validation_issues() {
+                let (headline, required) = plan_issue_change(plan, &issue);
                 blockers.push(PreflightIssue {
                     check: "Analyses".to_owned(),
+                    headline,
                     observed: rspice_simulation_contract::plan_dependency::issue_sentence(
                         plan, &issue,
                     ),
-                    required: "Switch on what each analysis reads, above it".to_owned(),
+                    required,
                     remediation: PreflightRemediation::SimulationPlan {
                         analysis: issue_analysis(&issue),
                     },
@@ -846,8 +856,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                     .sim_setup
                     .analysis_draft_validation_error(instance.draft())
                 {
+                    let (headline, required) = field_finding(instance.display_name(), &error);
                     blockers.push(PreflightIssue {
                         check: "Analyses".to_owned(),
+                        headline,
                         observed: format!(
                             "{}: {error}",
                             rspice_simulation_contract::plan_dependency::analysis_title(
@@ -855,7 +867,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                                 instance.id()
                             )
                         ),
-                        required: field_change(&error),
+                        required,
                         remediation: PreflightRemediation::SimulationPlan {
                             analysis: Some(instance.id()),
                         },
@@ -875,6 +887,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         None if demand.is_empty() => {}
         None => blockers.extend(demand.reasons().iter().map(|reason| PreflightIssue {
             check: "Technology".to_owned(),
+            headline: None,
             observed: reason.observed(),
             required: reason.required(),
             remediation: PreflightRemediation::ProjectTechnology,
@@ -890,6 +903,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             {
                 blockers.push(PreflightIssue {
                     check: "Technology".to_owned(),
+                    headline: None,
                     observed: "The technology was attached before its changes were recorded"
                         .to_owned(),
                     required: "Attach the technology again".to_owned(),
@@ -904,6 +918,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             {
                 blockers.push(PreflightIssue {
                     check: "Technology models".to_owned(),
+                    headline: None,
                     observed: error,
                     required: "Attach the model files the technology's catalog names".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
@@ -917,6 +932,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             {
                 blockers.push(PreflightIssue {
                     check: "PDK".to_owned(),
+                    headline: None,
                     observed: error.to_string(),
                     required: "Attach a PDK version this build supports".to_owned(),
                     remediation: PreflightRemediation::ProjectTechnology,
@@ -970,6 +986,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         };
         blockers.push(PreflightIssue {
             check: "Models".to_owned(),
+            headline: None,
             observed: error,
             required,
             remediation,
@@ -1122,6 +1139,7 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
             {
                 blockers.push(PreflightIssue {
                     check: "Specifications".to_owned(),
+                    headline: None,
                     observed: error.message().to_owned(),
                     required: "Switch on an analysis that takes each specification's measurement"
                         .to_owned(),
@@ -1224,18 +1242,113 @@ pub fn preparation_remediation(
     }
 }
 
-/// What an analysis field finding asks the reader to change: the field the
-/// error names, as "stop time" of "stop time: unsupported SPICE suffix", or
-/// every field where the error names none.
-fn field_change(error: &str) -> String {
-    match error.split_once(": ") {
-        Some((field, _))
-            if field.split_whitespace().count() <= 3
-                && field.chars().next().is_some_and(char::is_lowercase) =>
-        {
-            format!("Give the {field} a value it accepts")
+/// What an analysis's first field problem reads as in the run chip, and the
+/// change it asks for, from the analysis's name and the field's error:
+/// "Transient stop time does not read" / "Write a number with a unit, like
+/// 5m"; "Stability has no probe" / "Choose the loop's probe to run". An error
+/// of a shape not read here keeps its own sentence in the chip.
+fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
+    let error = error.trim().trim_end_matches('.');
+    let missing = match error {
+        "Probe source required" | "Probe instance must be specified" => {
+            Some(("probe", "Choose the loop's probe to run"))
         }
-        _ => "Give every field a value the analysis accepts".to_owned(),
+        "sweep source is empty" => Some(("sweep source", "Choose the source to sweep")),
+        "nested sweep source is empty" => {
+            Some(("nested sweep source", "Choose the second source to sweep"))
+        }
+        "output node is empty" => Some(("output node", "Choose the node the noise is read at")),
+        _ => None,
+    };
+    if let Some((thing, change)) = missing {
+        return (Some(format!("{name} has no {thing}")), change.to_owned());
+    }
+    let Some((field, fault)) = error.split_once(": ") else {
+        return (
+            None,
+            "Give every field a value the analysis accepts".to_owned(),
+        );
+    };
+    let field = field.strip_prefix("Bad ").unwrap_or(field).to_lowercase();
+    if field.split_whitespace().count() > 3 {
+        return (
+            None,
+            "Give every field a value the analysis accepts".to_owned(),
+        );
+    }
+    // What the value reader refuses: a value it cannot read at all.
+    let unread = [
+        "value is not finite",
+        "invalid numeric value",
+        "unsupported SPICE suffix",
+    ];
+    let headline = if fault == "value is empty" {
+        format!("{name} {field} is empty")
+    } else if unread.iter().any(|lead| fault.starts_with(lead)) {
+        format!("{name} {field} does not read")
+    } else {
+        return (None, format!("Give the {field} a value it accepts"));
+    };
+    let change = if field.contains("frequency") {
+        "Write a number with a unit, like 10k"
+    } else if field.contains("time") || field == "max step" {
+        "Write a number with a unit, like 5m"
+    } else {
+        "Write a number, like 1.5"
+    };
+    (Some(headline), change.to_owned())
+}
+
+/// What a plan finding reads as in the run chip, and the change it asks
+/// for: "Periodic AC needs a periodic steady state" / "Add one above it".
+/// The rest keep their own sentence in the chip.
+fn plan_issue_change(
+    plan: &crate::simulation::plan::SimulationPlan,
+    issue: &crate::simulation::plan::AnalysisPlanIssue,
+) -> (Option<String>, String) {
+    use crate::simulation::plan::AnalysisPlanIssue;
+    use rspice_simulation_contract::plan_dependency::prerequisite_need;
+    let name = |id| {
+        plan.instance(id)
+            .map_or("An analysis", |instance| instance.display_name())
+    };
+    let needs = |dependent, need: &str| {
+        (
+            Some(format!("{} needs {need}", name(dependent))),
+            "Add one above it".to_owned(),
+        )
+    };
+    match issue {
+        AnalysisPlanIssue::MissingPrerequisite {
+            dependent,
+            prerequisite,
+        } => needs(*dependent, prerequisite_need(*prerequisite)),
+        // What it used was deleted: it needs one again.
+        AnalysisPlanIssue::DanglingDependency { dependent, target } => needs(
+            *dependent,
+            plan.instance(*dependent)
+                .and_then(|instance| {
+                    instance
+                        .dependencies()
+                        .iter()
+                        .find(|dependency| dependency.target() == *target)
+                })
+                .map_or("another analysis", |dependency| {
+                    prerequisite_need(dependency.prerequisite())
+                }),
+        ),
+        AnalysisPlanIssue::DisabledDependency { dependent, target } => (
+            Some(format!(
+                "{} reads {}, which is off",
+                name(*dependent),
+                name(*target)
+            )),
+            format!("Switch {} on", name(*target)),
+        ),
+        _ => (
+            None,
+            "Switch on what each analysis reads, above it".to_owned(),
+        ),
     }
 }
 

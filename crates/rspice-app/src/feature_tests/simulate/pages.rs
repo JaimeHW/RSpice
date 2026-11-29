@@ -54,6 +54,7 @@ fn prepared_contract(task_count: usize) -> PreparedPreflightContract {
 fn blocker() -> PreflightIssue {
     PreflightIssue {
         check: "Run set".to_owned(),
+        headline: None,
         observed: "No analysis is enabled".to_owned(),
         required: "One enabled analysis".to_owned(),
         remediation: PreflightRemediation::SimulationPlan { analysis: None },

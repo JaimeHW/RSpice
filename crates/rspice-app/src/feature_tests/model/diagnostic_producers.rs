@@ -43,6 +43,7 @@ fn a_blocker_becomes_a_record_routed_to_its_own_remediation() {
         simulation_plan_revision: None,
         blockers: vec![PreflightIssue {
             check: "Model bindings".to_owned(),
+            headline: None,
             observed: "Corner tt declares no bulk section".to_owned(),
             required: "Every enabled corner binds each required domain".to_owned(),
             remediation: PreflightRemediation::model_corner("analog", Some("tt".to_owned())),

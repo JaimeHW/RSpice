@@ -361,6 +361,106 @@ fn check_names_an_analysis_that_needs_another_and_opens_it() {
     );
 }
 
+/// The run chip heads a missing prerequisite by the analysis and what it
+/// needs, and asks for one above it; the finding's sentence stays whole.
+#[test]
+fn an_analysis_missing_what_it_reads_is_headed_by_what_it_needs() {
+    let mut state = AppState::default();
+    disable_global_process_axis(&mut state);
+    state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("current project owns a stable plan")
+        .insert(rspice_app_state::simulation::plan::AnalysisKind::Pac)
+        .expect("Periodic AC inserts");
+
+    let report = collect_report(&state);
+    let blocker = report
+        .blockers
+        .iter()
+        .find(|issue| issue.observed == "Periodic AC needs a periodic steady state before it.")
+        .expect("the missing steady state blocks the run");
+    assert_eq!(
+        blocker.headline.as_deref(),
+        Some("Periodic AC needs a periodic steady state")
+    );
+    assert_eq!(blocker.required, "Add one above it");
+}
+
+/// The run chip heads a field whose value does not read by the analysis
+/// and the field, and says how to write it; the reader's own words stay in
+/// the finding's sentence, which Problems shows.
+#[test]
+fn a_field_that_does_not_read_is_headed_by_its_analysis_and_field() {
+    let (app, _, _) = app_with_an_unfinished_transient_beside_a_selected_operating_point();
+
+    let report = collect_report(&app.state);
+    let blocker = report
+        .blockers
+        .iter()
+        .find(|issue| issue.observed.starts_with("Transient: stop time: "))
+        .expect("the unfinished stop time blocks the run");
+    assert_eq!(
+        blocker.headline.as_deref(),
+        Some("Transient stop time does not read")
+    );
+    assert_eq!(blocker.required, "Write a number with a unit, like 5m");
+}
+
+/// The run chip heads an analysis that names no probe or no source by what
+/// it has none of, and says what to choose.
+#[test]
+fn an_analysis_with_no_probe_or_source_is_headed_by_what_it_has_none_of() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut state = AppState::default();
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("current project owns a stable plan");
+    let (stability, _) = plan.insert(AnalysisKind::Stb).expect("Stability inserts");
+    let (sweep, _) = plan
+        .insert(AnalysisKind::DcSweep)
+        .expect("DC sweep inserts");
+    plan.edit(stability, |draft| {
+        if let AnalysisDraft::Stb(setup) = draft {
+            setup.probe_source.clear();
+        }
+    })
+    .expect("the stability analysis takes the edit");
+    plan.edit(sweep, |draft| {
+        if let AnalysisDraft::DcSweep(setup) = draft {
+            setup.source.clear();
+        }
+    })
+    .expect("the DC sweep takes the edit");
+
+    let report = collect_report(&state);
+    let change = |headline: &str| {
+        report
+            .blockers
+            .iter()
+            .find(|issue| issue.headline.as_deref() == Some(headline))
+            .map(|issue| issue.required.as_str())
+    };
+    assert_eq!(
+        change("Stability has no probe"),
+        Some("Choose the loop's probe to run"),
+        "{:?}",
+        report.blockers
+    );
+    assert_eq!(
+        change("DC sweep has no sweep source"),
+        Some("Choose the source to sweep"),
+        "{:?}",
+        report.blockers
+    );
+}
+
 #[test]
 fn a_non_typical_reference_process_is_the_only_row_that_owns_the_missing_section() {
     let mut state = AppState::default();

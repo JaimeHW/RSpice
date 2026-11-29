@@ -144,7 +144,7 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         ChipState::Checking => (ChipLead::Busy, format!("Checking {test}\u{2026}"), runs()),
         ChipState::Finding(issue) => (
             ChipLead::Problem(Problem::Failure),
-            sentence_words(&issue.observed),
+            sentence_words(issue.headline.as_deref().unwrap_or(&issue.observed)),
             sentence_words(&issue.required),
         ),
         ChipState::Running(progress) => (
@@ -1245,7 +1245,8 @@ mod tests {
 
         let issue = PreflightIssue {
             check: "Analyses".to_owned(),
-            observed: "stb1 has no probe.".to_owned(),
+            headline: Some("stb1 has no probe".to_owned()),
+            observed: "stb1 (Stability): Probe source required".to_owned(),
             required: "Choose the loop's probe to run".to_owned(),
             remediation: PreflightRemediation::SavedOutput { name: None },
         };
@@ -1253,6 +1254,14 @@ mod tests {
         assert_eq!(finding.title, "stb1 has no probe");
         assert_eq!(finding.summary, "Choose the loop's probe to run");
         assert!(!finding.opens_popover, "its press opens the row instead");
+        // A finding with no headline is stated by its own sentence.
+        let plain = PreflightIssue {
+            headline: None,
+            observed: "No analysis in this test is switched on.".to_owned(),
+            ..issue.clone()
+        };
+        let plain = run_config_chip_copy(&model, &ChipState::Finding(&plain));
+        assert_eq!(plain.title, "No analysis in this test is switched on");
 
         let progress = TaskProgress {
             task: 17,
