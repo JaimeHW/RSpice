@@ -161,6 +161,8 @@ fn a_run_set_sweep_with_no_corner_analysis_fills_corners() {
         Summary::failing("18 points \u{00b7} 1 fails at SS 1.62 V 125 \u{00b0}C")
     );
 
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, geometry) = settled(&ctx, &mut harness);
     assert_eq!(
@@ -225,6 +227,8 @@ fn a_corner_family_fills_corners_too() {
         corners_summary(sheet),
         Summary::failing("7 points \u{00b7} 1 fails at SS 1.62 V 125 \u{00b0}C")
     );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (_, geometry) = settled(&ctx, &mut harness);
     assert_eq!(geometry.all("table.row").len(), 4);
@@ -288,6 +292,8 @@ fn one_varying_axis_has_no_band() {
             "125 \u{00b0}C"
         ]
     );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (_, geometry) = settled(&ctx, &mut harness);
     assert!(geometry.one("table.band").is_none());
@@ -324,14 +330,14 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
             geometry.all("table.band").len(),
         )
     };
-    assert_eq!(rows(&mut harness, false, false), (2, 2));
-    assert_eq!(rows(&mut harness, false, true), (1, 2));
     assert_eq!(
-        rows(&mut harness, true, false),
+        rows(&mut harness, false, false),
         (18 + 4, 0),
         "a point per row, then the Summary's four, and no band over the specifications"
     );
-    assert_eq!(rows(&mut harness, true, true), (1 + 4, 0));
+    assert_eq!(rows(&mut harness, false, true), (1 + 4, 0));
+    assert_eq!(rows(&mut harness, true, false), (2, 2));
+    assert_eq!(rows(&mut harness, true, true), (1, 2));
 }
 
 /// The toolbar's Transpose turns the table and keeps the selected cell: the
@@ -339,6 +345,12 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
 #[test]
 fn transposing_keeps_the_selected_cell() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    assert!(
+        !harness.state.verification.corners_transposed,
+        "Corners opens with a point a row"
+    );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let point = sheet(&harness)
         .points
         .iter()
@@ -365,7 +377,10 @@ fn transposing_keeps_the_selected_cell() {
         .min_by(|left, right| left.left().total_cmp(&right.left()))
         .expect("Transpose stands on the row");
     let _ = frame(&ctx, &mut harness, click(transpose.center()));
-    assert!(harness.state.verification.corners_transposed);
+    assert!(
+        !harness.state.verification.corners_transposed,
+        "Transpose turns the table back to a point a row"
+    );
     let selection = harness
         .state
         .verification
@@ -388,7 +403,6 @@ fn transposing_keeps_the_selected_cell() {
 #[test]
 fn sorting_a_transposed_column_keeps_the_selected_point() {
     let mut harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
-    harness.state.verification.corners_transposed = true;
     let sheet_now = sheet(&harness);
     let slow = sheet_now
         .points
@@ -396,7 +410,7 @@ fn sorting_a_transposed_column_keeps_the_selected_point() {
         .position(|point| point.label == "SS 1.62 V 125 \u{00b0}C")
         .expect("the slow corner");
     assert_ne!(slow, 0);
-    let gain = transposed_leading(sheet_now);
+    let gain = point_leading(sheet_now);
     harness.state.verification.corners_table.selection = Some(Selection {
         row: slow,
         key: Some(RowKey::Number(slow as u64)),
@@ -472,6 +486,8 @@ fn every_colour_is_the_sheets_status() {
         "42.3 and 42.4 dB clear the floor but not its guard band"
     );
 
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, _) = settled(&ctx, &mut harness);
     let t = crate::ui::tokens::Tokens::get(&ctx);
@@ -531,6 +547,8 @@ fn a_point_outside_the_scope_reads_not_applicable() {
             .iter()
             .all(|cell| cell.status == CellStatus::Excluded)
     );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, _) = settled(&ctx, &mut harness);
     let t = crate::ui::tokens::Tokens::get(&ctx);
@@ -609,6 +627,8 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
 #[test]
 fn the_selected_cell_states_its_point_value_margin_and_analysis() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let point = sheet(&harness)
         .points
         .iter()
@@ -659,17 +679,17 @@ fn the_selected_cell_states_its_point_value_margin_and_analysis() {
 fn the_exported_file_is_the_sheet_as_shown() {
     let harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
     let sheet = sheet(&harness);
-    let plain = corners_csv(sheet, false, false);
-    let lines = plain.lines().collect::<Vec<_>>();
+    let transposed = corners_csv(sheet, true, false);
+    let lines = transposed.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 3);
     assert!(lines[0].starts_with(
         "Specification,Unit,Limit,Min,Max,TT \u{00b7} 1.8 V \u{00b7} 27 \u{00b0}C (nominal),"
     ));
     assert!(lines[1].starts_with("gain,dB,\u{2265} 40 dB,39.4,"));
-    let failing = corners_csv(sheet, false, true);
+    let failing = corners_csv(sheet, true, true);
     assert_eq!(failing.lines().count(), 2, "only gain fails");
-    let turned = corners_csv(sheet, true, true);
-    let lines = turned.lines().collect::<Vec<_>>();
+    let points = corners_csv(sheet, false, true);
+    let lines = points.lines().collect::<Vec<_>>();
     assert_eq!(
         lines[0],
         "Point,Process,Supply,Temperature,Status,gain (dB),idd (A)"
@@ -716,9 +736,9 @@ fn a_transposed_row_holds_values_alone_and_the_nominal_mark_under_corner() {
 
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
     let sheet = sheet(&harness);
-    let axes = transposed_axes(sheet);
+    let axes = point_axes(sheet);
     assert_eq!(axes.first(), Some(&PointAxis::Corner));
-    assert_eq!(transposed_leading(sheet), axes.len() + 1);
+    assert_eq!(point_leading(sheet), axes.len() + 1);
     let nominal = sheet
         .points
         .iter()
@@ -758,7 +778,6 @@ fn a_transposed_row_holds_values_alone_and_the_nominal_mark_under_corner() {
         "hot_heavy"
     );
 
-    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, _) = settled(&ctx, &mut harness);
     let painted = painted(&output);
@@ -780,10 +799,9 @@ fn a_transposed_row_holds_values_alone_and_the_nominal_mark_under_corner() {
 #[test]
 fn a_selected_point_states_its_conditions_and_every_value_limit_and_margin() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[125.0]);
-    harness.state.verification.corners_transposed = true;
     let point = point_at(sheet(&harness), "SS", 1.62, 125.0);
     assert!(
-        !transposed_axes(sheet(&harness)).contains(&PointAxis::Temperature),
+        !point_axes(sheet(&harness)).contains(&PointAxis::Temperature),
         "one temperature: no column for it"
     );
     harness.state.verification.corners_table.selection = Some(Selection {
@@ -912,7 +930,6 @@ fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() 
         "no nominal point shown, no Nominal band"
     );
 
-    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, geometry) = settled(&ctx, &mut harness);
     let painted = painted(&output);
@@ -936,7 +953,7 @@ fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() 
 fn the_summary_rows_state_each_limit_worst_min_and_max() {
     let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
     let sheet = sheet(&harness);
-    let axes = transposed_axes(sheet).len().max(1);
+    let axes = point_axes(sheet).len().max(1);
     let rows = grouped::summary_rows(sheet, axes);
     let labels = rows
         .iter()
@@ -1064,7 +1081,7 @@ fn nominal_gain_cell(
         .expect("the run's nominal point");
     let line = geometry.all("table.row")[0];
     let head = geometry
-        .one(&format!("table.head.{}", transposed_leading(sheet)))
+        .one(&format!("table.head.{}", point_leading(sheet)))
         .expect("gain's head");
     (nominal, Pos2::new(head.center().x, line.center().y))
 }
@@ -1100,11 +1117,7 @@ fn take_from_menu(
 /// Results' sweep viewer, and copies the selected row under its heads.
 #[test]
 fn a_points_menu_opens_plots_and_copies_it() {
-    let app = || {
-        let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
-        harness.state.verification.corners_transposed = true;
-        harness
-    };
+    let app = || run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
     let evidence_for = |harness: &FeatureHarness<SimulateFeature>, point: usize| {
         evidence_at(
             harness.model.simulation.active_run().expect("run"),
@@ -1183,7 +1196,7 @@ fn a_points_menu_opens_plots_and_copies_it() {
     let (output, _) = frame(&ctx, &mut harness, Vec::new());
     let sheet = sheet(&harness);
     let point = &sheet.points[nominal];
-    let axes = transposed_axes(sheet);
+    let axes = point_axes(sheet);
     let heads = axes
         .iter()
         .map(axis_name)

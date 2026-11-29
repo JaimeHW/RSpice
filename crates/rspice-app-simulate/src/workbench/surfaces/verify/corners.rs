@@ -1,14 +1,14 @@
 //! Corners: every specification at every point the run solved.
 //!
-//! One row per specification and one column per point, the nominal point
-//! first, as the ADE Assembler detail view lays a corner run out. The head
-//! names each point without a legend: one band row for each coordinate that
-//! varies across the run but the last, a run of equal neighbours under one
-//! span, and the head row itself stating the last coordinate. Transposed, the
-//! points are the rows under section bands, their mark and coordinates the
-//! leading columns, and every specification a column to sort by, its limit
-//! in its head, with each one's worst, least and greatest value pinned under
-//! the rows.
+//! Corners opens with a point a row, under section bands, the nominal point
+//! first, as the ADE Assembler Detail-Transpose view lays a corner run out:
+//! each point's mark and coordinates lead its row, every specification is a
+//! column to sort by, and each one's limit, worst, least and greatest value
+//! are pinned under the rows. Transposed, a specification is a row and a
+//! point a column; the head names each point without a legend: one band row
+//! for each coordinate that varies across the run but the last, a run of
+//! equal neighbours under one span, and the head row itself stating the last
+//! coordinate.
 //!
 //! Nothing here judges a value. Every cell is the verification sheet's, and
 //! its colour is the sheet's status for it: a failure, an error and a value
@@ -34,13 +34,14 @@ use crate::workbench::simulate::commands::SimulateCommand;
 
 mod grouped;
 
+use grouped::points_table;
 pub(crate) use grouped::specification_facts;
-use grouped::transposed_table;
 
-/// The plain arrangement's table.
-const PLAIN_ID: &str = "verify.corners";
+/// The transposed arrangement's table: a specification a row.
+const SPECIFICATIONS_ID: &str = "verify.corners";
 
-/// The plain arrangement's leading columns: Specification, Limit, Min, Max.
+/// The transposed arrangement's leading columns: Specification, Limit, Min,
+/// Max.
 /// All four stay put while the points scroll, as ADE Assembler's Detail view
 /// reads a specification's spread across the run before its corners: the
 /// worst case is the row's answer, so it never scrolls out of view.
@@ -107,8 +108,8 @@ fn marked(point: &Point, text: String) -> String {
 }
 
 /// What a point states on the last axis that varies, or its own name when no
-/// axis does: the head row of the plain arrangement, and the last coordinate
-/// of a transposed row.
+/// axis does: the head row of the transposed arrangement, and the last
+/// coordinate of a point's row.
 fn last_coordinate(point: &Point, axes: &[PointAxis]) -> String {
     let value = axes
         .last()
@@ -136,7 +137,7 @@ fn point_detail(point: &Point) -> String {
     }
 }
 
-/// The plain arrangement's head over the point columns: a band row for each
+/// The transposed arrangement's head over the point columns: a band row for each
 /// varying axis but the last, and the head row's words for each point.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PointHeads {
@@ -187,8 +188,8 @@ const fn is_failing(status: CellStatus) -> bool {
     matches!(status, CellStatus::Fail | CellStatus::Error)
 }
 
-/// The specifications the plain arrangement lists, by their place in the
-/// sheet: every one, or only those with a failing cell.
+/// The specifications the transposed arrangement lists, by their place in
+/// the sheet: every one, or only those with a failing cell.
 pub(super) fn shown_specifications(sheet: &Sheet, failing_only: bool) -> Vec<usize> {
     (0..sheet.rows.len())
         .filter(|row| {
@@ -201,8 +202,8 @@ pub(super) fn shown_specifications(sheet: &Sheet, failing_only: bool) -> Vec<usi
         .collect()
 }
 
-/// The points the transposed arrangement lists: every one, or only those
-/// where some specification fails.
+/// The points Corners lists as it opens: every one, or only those where some
+/// specification fails.
 pub(super) fn shown_points(sheet: &Sheet, failing_only: bool) -> Vec<usize> {
     (0..sheet.points.len())
         .filter(|point| {
@@ -428,11 +429,11 @@ pub(super) fn corners_summary(sheet: &Sheet) -> Summary {
     }
 }
 
-/// The axes the transposed arrangement heads a column with: every varying
+/// The axes the points arrangement heads a column with: every varying
 /// axis, and Corner first wherever a point has a corner's name or is the
 /// nominal point, so the nominal mark stands in a column of names and the
 /// coordinate columns hold values only.
-pub(super) fn transposed_axes(sheet: &Sheet) -> Vec<PointAxis> {
+pub(super) fn point_axes(sheet: &Sheet) -> Vec<PointAxis> {
     let mut axes = sheet.axes.clone();
     if !axes.is_empty()
         && !axes.contains(&PointAxis::Corner)
@@ -443,13 +444,13 @@ pub(super) fn transposed_axes(sheet: &Sheet) -> Vec<PointAxis> {
     axes
 }
 
-/// The transposed arrangement's leading columns: the point's mark, then one
+/// The points arrangement's leading columns: the point's mark, then one
 /// per axis it heads, or the point's name when nothing varies.
-pub(super) fn transposed_leading(sheet: &Sheet) -> usize {
-    transposed_axes(sheet).len().max(1) + 1
+pub(super) fn point_leading(sheet: &Sheet) -> usize {
+    point_axes(sheet).len().max(1) + 1
 }
 
-/// What a point holds on one axis, as a transposed row's cell under that
+/// What a point holds on one axis, as its row's cell under that
 /// axis's head: the value alone, its unit muted where the axis has one
 /// (`125 °C`, `1.62 V`, `1k`); under Corner, the corner's name or the
 /// nominal mark.
@@ -500,9 +501,9 @@ pub(crate) struct SelectedPoint {
 
 /// The cell Corners' selection names, read through either arrangement.
 ///
-/// Rows are keyed by their place in the sheet, a specification's in the
-/// plain arrangement and a point's transposed, so the selection is the same
-/// cell however the rows are sorted or filtered.
+/// Rows are keyed by their place in the sheet, a point's as Corners opens
+/// and a specification's transposed, so the selection is the same cell
+/// however the rows are sorted or filtered.
 pub(crate) fn selected_point(
     sheet: &Sheet,
     session: &VerificationSessionState,
@@ -515,10 +516,10 @@ pub(crate) fn selected_point(
         return None;
     };
     let key = usize::try_from(key).ok()?;
-    if session.corners_transposed {
+    if !session.corners_transposed {
         let row = selection
             .column
-            .and_then(|column| column.checked_sub(transposed_leading(sheet)))
+            .and_then(|column| column.checked_sub(point_leading(sheet)))
             .filter(|row| *row < sheet.rows.len());
         (key < sheet.points.len()).then_some(SelectedPoint { point: key, row })
     } else {
@@ -531,13 +532,13 @@ pub(crate) fn selected_point(
 }
 
 /// The same cell selected in the other arrangement, once the reader turns the
-/// table: a point with no specification has no cell in the plain one.
+/// table: a point with no specification has no cell in the transposed one.
 fn turned_selection(sheet: &Sheet, selected: SelectedPoint, transposed: bool) -> Option<Selection> {
-    if transposed {
+    if !transposed {
         Some(Selection {
             row: selected.point,
             key: Some(RowKey::Number(selected.point as u64)),
-            column: selected.row.map(|row| transposed_leading(sheet) + row),
+            column: selected.row.map(|row| point_leading(sheet) + row),
         })
     } else {
         let row = selected.row?;
@@ -549,7 +550,8 @@ fn turned_selection(sheet: &Sheet, selected: SelectedPoint, transposed: bool) ->
     }
 }
 
-/// Arrange Corners `transposed` or plain, the selected cell carried across;
+/// Arrange Corners `transposed`, a specification a row, or as it opens, a
+/// point a row, the selected cell carried across;
 /// the sort and the sideways scroll belong to the arrangement left.
 fn arrange(cx: &mut Cx<'_, SimulateFeature>, transposed: bool) {
     let turned = cx.model.simulation.verification_sheet().and_then(|sheet| {
@@ -563,12 +565,12 @@ fn arrange(cx: &mut Cx<'_, SimulateFeature>, transposed: bool) {
     session.corners_table.scroll_x = 0.0;
 }
 
-/// Corners opens transposed on a phone-width window: a point a row and a
-/// specification a column, so a sweep's many points scroll down the screen
-/// and its few specifications across it.
-pub(super) fn open_transposed(cx: &mut Cx<'_, SimulateFeature>) {
-    if !cx.state.verification.corners_transposed {
-        arrange(cx, true);
+/// Corners opens with a point a row on a phone-width window even where the
+/// reader left it transposed, so a sweep's many points scroll down the
+/// screen and its few specifications across it.
+pub(super) fn open_by_point(cx: &mut Cx<'_, SimulateFeature>) {
+    if cx.state.verification.corners_transposed {
+        arrange(cx, false);
     }
 }
 
@@ -820,7 +822,7 @@ pub(super) fn corners_csv(sheet: &Sheet, transposed: bool, failing_only: bool) -
             .join(",")
     };
     let mut lines = Vec::new();
-    if transposed {
+    if !transposed {
         let mut head = vec!["Point".to_owned()];
         head.extend(sheet.axes.iter().map(axis_name));
         head.push("Status".to_owned());
@@ -1088,9 +1090,9 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         return;
     }
     let shown = if transposed {
-        shown_points(sheet, failing_only)
-    } else {
         shown_specifications(sheet, failing_only)
+    } else {
+        shown_points(sheet, failing_only)
     };
     if shown.is_empty() {
         let _ = empty_line(
@@ -1103,9 +1105,9 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let run = cx.model.simulation.active_run();
     let state = &mut cx.state.verification.corners_table;
     let asked = if transposed {
-        transposed_table(ui, (run, sheet), &shown, state)
+        specifications_table(ui, (run, sheet), &shown, state)
     } else {
-        plain_table(ui, (run, sheet), &shown, state)
+        points_table(ui, (run, sheet), &shown, state)
     };
     let asked = asked.act.and_then(|(action, row, point)| {
         let run = cx.model.simulation.active_run()?;
@@ -1132,7 +1134,7 @@ fn value_column_width(ui: &Ui, head: &str) -> f32 {
 }
 
 /// Specifications down, points across.
-fn plain_table(
+fn specifications_table(
     ui: &mut Ui,
     (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
     rows: &[usize],
@@ -1152,8 +1154,8 @@ fn plain_table(
         .iter()
         .map(|row| RowKey::Number(*row as u64))
         .collect::<Vec<_>>();
-    let copy = copy_asked(ui, PLAIN_ID);
-    let response = DataTable::new(PLAIN_ID, &columns, rows.len())
+    let copy = copy_asked(ui, SPECIFICATIONS_ID);
+    let response = DataTable::new(SPECIFICATIONS_ID, &columns, rows.len())
         .state(state)
         .keys(&keys)
         .freeze(LEADING)
@@ -1203,7 +1205,13 @@ fn plain_table(
         .activate
         .and_then(&cell_at)
         .map(|(spec, point)| (CellAction::Open, spec, point));
-    let menu = cell_menu(ui, PLAIN_ID, response.context_menu, (run, sheet), cell_at);
+    let menu = cell_menu(
+        ui,
+        SPECIFICATIONS_ID,
+        response.context_menu,
+        (run, sheet),
+        cell_at,
+    );
     Asked {
         act: opened.or(menu),
     }

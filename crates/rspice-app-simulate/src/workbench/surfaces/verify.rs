@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         cx.state.verification.action_problem = None;
         ui.ctx().data_mut(|data| data.insert_temp(shown_page, page));
         if page == VerificationPage::Corners && phone_width(ui.ctx()) {
-            open_transposed(cx);
+            open_by_point(cx);
         }
     }
     let t = Tokens::get(ui.ctx());

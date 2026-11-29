@@ -1,4 +1,4 @@
-//! The turned Corners table: a point a row, under section bands, the nominal
+//! Corners as it opens: a point a row, under section bands, the nominal
 //! point first, then the named corners, then the sweep's points.
 //!
 //! A row leads with its point's mark, where it has something to say, then
@@ -19,7 +19,7 @@ use crate::ui::widgets::{Outcome, PROBLEM_MARK_SIDE};
 /// a cell's pad.
 const MARK_COLUMN_W: f32 = TABLE_EDGE_INSET + PROBLEM_MARK_SIDE + CELL_PAD;
 /// The id the Summary rows continue.
-const TABLE_ID: &str = "verify.corners.transposed";
+const TABLE_ID: &str = "verify.corners.points";
 
 /// The rows the table lists, in the order it lists them, and the section
 /// band over each run of them.
@@ -229,11 +229,11 @@ pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
     vec![limit, worst, least, most]
 }
 
-/// The turned table over `shown` points, then its Summary rows: every
+/// The points table over `shown` points, then its Summary rows: every
 /// column as wide as the widest of its head and its cells, the Summary's
 /// among them, with no least width, and a last one taking the rest so the
 /// table and its head meet both edges.
-pub(super) fn transposed_table(
+pub(super) fn points_table(
     ui: &mut Ui,
     (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
     shown: &[usize],
@@ -241,8 +241,8 @@ pub(super) fn transposed_table(
 ) -> Asked {
     let t = Tokens::get(ui.ctx());
     let wash = t.color.err.gamma_multiply(0.14);
-    let axes = transposed_axes(sheet);
-    let leading = transposed_leading(sheet);
+    let axes = point_axes(sheet);
+    let leading = point_leading(sheet);
     let Grouping { order, groups } = grouping(sheet, shown);
     let rows: Vec<Vec<Cell>> = order
         .iter()
