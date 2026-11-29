@@ -543,9 +543,10 @@ fn adds_to_test(
     }
     output_check(expression)?;
     if let Some((run, analysis)) = shown {
-        match family_of(run, analysis) {
-            Some(_) => drop(measure_family(run, analysis, expression)?),
-            None => drop(evaluate(analysis, expression)?),
+        if family_of(run, analysis).is_some() {
+            measure_family(run, analysis, expression)?;
+        } else {
+            evaluate(analysis, expression)?;
         }
     }
     Ok(true)
