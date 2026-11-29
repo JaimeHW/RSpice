@@ -9,12 +9,8 @@
 use egui::Ui;
 
 use crate::simulation::dialog::OpDialogState;
-use crate::ui::tokens::Tokens;
 
-use super::{
-    OpContextAvailability, choice_row, choice_row_with_disabled, field_cell, full_width_field,
-    mono_input, uses_two_column_fields,
-};
+use super::{OpContextAvailability, choice_row, choice_row_with_disabled, field_cell, mono_input};
 use crate::ui::widgets::{SegmentedWidth, segmented};
 
 pub(super) const OP_FIELD_LABELS: [&str; 8] = [
@@ -142,15 +138,7 @@ pub(super) fn op_temperature_row(
             SegmentedWidth::Equal,
         )
     };
-    let two_columns = uses_two_column_fields(ui);
-    let changed = if two_columns {
-        field_cell(ui, OP_FIELD_LABELS[0], None, |ui| choose(ui, &mut mode))
-    } else {
-        let control_height = Tokens::get(ui.ctx()).metrics.ctl_h;
-        full_width_field(ui, OP_FIELD_LABELS[0], None, control_height, |ui| {
-            choose(ui, &mut mode)
-        })
-    };
+    let changed = field_cell(ui, OP_FIELD_LABELS[0], None, |ui| choose(ui, &mut mode));
     if changed {
         setup.temperature_mode_idx = mode;
         if mode == 1 {
@@ -163,20 +151,9 @@ pub(super) fn op_temperature_row(
     let value = |ui: &mut Ui, temperature: &mut String| {
         mono_input(ui, OP_FIXED_TEMPERATURE, temperature, ui.available_width())
     };
-    if two_columns {
-        field_cell(ui, OP_FIXED_TEMPERATURE, Some("\u{00b0}C"), |ui| {
-            value(ui, &mut setup.temperature)
-        });
-    } else {
-        let control_height = Tokens::get(ui.ctx()).metrics.ctl_h;
-        full_width_field(
-            ui,
-            OP_FIXED_TEMPERATURE,
-            Some("\u{00b0}C"),
-            control_height,
-            |ui| value(ui, &mut setup.temperature),
-        );
-    }
+    field_cell(ui, OP_FIXED_TEMPERATURE, Some("\u{00b0}C"), |ui| {
+        value(ui, &mut setup.temperature)
+    });
 }
 
 /// Render the operating-point fields.

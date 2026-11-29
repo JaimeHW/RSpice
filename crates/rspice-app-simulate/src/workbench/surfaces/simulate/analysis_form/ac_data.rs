@@ -26,10 +26,6 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
     }
     input_row(ui, "Table", &mut setup.table_name);
     if setup.from_netlist {
-        field_note(
-            ui,
-            "Use the named .DATA table from the circuit or an included file, including its frequencies and parameter values.",
-        );
     } else {
         hinted_input_row(
             ui,
@@ -59,10 +55,6 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
         if super::action_line(ui, "+ Add parameter column") {
             setup.parameter_columns.push(Default::default());
         }
-        field_note(
-            ui,
-            "Each row applies all parameter values together. Separate frequencies and values with commas, semicolons or spaces; engineering suffixes are accepted.",
-        );
     }
     match setup.to_config() {
         Ok(_) => field_note(ui, &setup.summary()),

@@ -12,15 +12,13 @@ use egui::Ui;
 use crate::quantity::QuantityInputKind;
 use crate::simulation::config::{NoiseContributionDetail, NoiseIntegrationMode, NoiseSweepType};
 use crate::simulation::plan::NoiseDraft;
-use crate::ui::tokens::Tokens;
 
 use super::{
     ENVELOPE_INLINE_CONTROL_GAP, NOISE_DOMAIN_PRESET_LIMIT, NOISE_INPUT_CUSTOM_CHOICE,
     NOISE_OUTPUT_CUSTOM_CHOICE, NoiseDomain, QuantityPresentationPolicy, SWEEP_POINT_NEUTRAL_LABEL,
-    UiNumberLocale, choice_row, field_cell, full_width_field, input_row_enabled, mono_input,
-    noise_domain_advisory, noise_domain_hint, noise_domain_row, noise_point_field_label,
-    noise_sweep_control_widths, quantity_input_row_enabled, select_mono_with_response,
-    uses_two_column_fields,
+    UiNumberLocale, choice_row, field_cell, input_row_enabled, mono_input, noise_domain_advisory,
+    noise_domain_hint, noise_domain_row, noise_point_field_label, noise_sweep_control_widths,
+    quantity_input_row_enabled, select_mono_with_response,
 };
 
 pub(super) const NOISE_FIELD_LABELS: [&str; 8] = [
@@ -31,7 +29,7 @@ pub(super) const NOISE_FIELD_LABELS: [&str; 8] = [
     SWEEP_POINT_NEUTRAL_LABEL,
     "Start frequency",
     "Stop frequency",
-    "Output node",
+    "Output",
     "Input source",
     "Contribution detail",
     "Integrated noise",
@@ -102,19 +100,9 @@ pub(super) fn noise_sweep_row(
     sweep: &mut NoiseSweepType,
     explicit_frequencies: &mut String,
 ) {
-    if uses_two_column_fields(ui) {
-        field_cell(ui, NOISE_FIELD_LABELS[0], None, |ui| {
-            ui.horizontal(|ui| noise_sweep_control(ui, sweep, explicit_frequencies));
-        });
-    } else {
-        full_width_field(
-            ui,
-            NOISE_FIELD_LABELS[0],
-            None,
-            Tokens::get(ui.ctx()).metrics.ctl_h,
-            |ui| ui.horizontal(|ui| noise_sweep_control(ui, sweep, explicit_frequencies)),
-        );
-    }
+    field_cell(ui, NOISE_FIELD_LABELS[0], None, |ui| {
+        ui.horizontal(|ui| noise_sweep_control(ui, sweep, explicit_frequencies));
+    });
 }
 
 /// Render the noise fields.

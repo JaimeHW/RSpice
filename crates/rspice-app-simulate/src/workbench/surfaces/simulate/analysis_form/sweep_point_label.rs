@@ -11,7 +11,7 @@
 //!
 //! A form that spells the field once therefore states something true in one
 //! mode and false in the other two, and the noise form did exactly that: it
-//! read `Points / decade` in every mode, including Linear, where an engineer
+//! read `Points per decade` in every mode, including Linear, where an engineer
 //! who types 50 gets fifty points in total rather than fifty per decade.
 //!
 //! That failure is silent. Nothing refuses the run, no diagnostic names it, and
@@ -23,7 +23,7 @@ use crate::simulation::config::NoiseSweepType;
 
 /// The sweep modes a graded frequency sweep offers, in the order the selector
 /// paints them. The index into this list is what the forms store.
-pub(super) const SWEEP_KINDS: &[&str] = &["dec", "oct", "lin"];
+pub(super) const SWEEP_KINDS: &[&str] = &["Per decade", "Per octave", "Linear"];
 
 /// What the point field is called where the mode does not grade the count: an
 /// explicit frequency list, or a retained mode no option list claims. The field
@@ -36,8 +36,8 @@ pub(super) const SWEEP_POINT_NEUTRAL_LABEL: &str = "Points";
 /// surface stores directly.
 pub(super) const fn sweep_point_field_label(sweep_kind: usize) -> &'static str {
     match sweep_kind {
-        0 => "Points / decade",
-        1 => "Points / octave",
+        0 => "Points per decade",
+        1 => "Points per octave",
         2 => "Total points",
         _ => SWEEP_POINT_NEUTRAL_LABEL,
     }
@@ -66,7 +66,7 @@ mod tests {
     ///
     /// Every graded sweep on this surface stores a [`SWEEP_KINDS`] index, so one
     /// resolver serves AC, loop stability and the noise form alike. The failure
-    /// this pins is silent: a form that reads `Points / decade` in Linear mode
+    /// this pins is silent: a form that reads `Points per decade` in Linear mode
     /// tells an engineer their 50 is a density when the engine will read it as
     /// the whole count, and the run is wrong by a factor of the decade span.
     #[test]
@@ -79,9 +79,9 @@ mod tests {
         assert_eq!(
             by_mode,
             [
-                ("dec", "Points / decade"),
-                ("oct", "Points / octave"),
-                ("lin", "Total points"),
+                ("Per decade", "Points per decade"),
+                ("Per octave", "Points per octave"),
+                ("Linear", "Total points"),
             ]
         );
         // Every mode resolves to a distinct spelling; a label shared by two
@@ -109,8 +109,8 @@ mod tests {
     #[test]
     fn noise_sweep_modes_are_graded_the_way_the_shared_sweep_is() {
         for (mode, expected) in [
-            (NoiseSweepType::Decade, "Points / decade"),
-            (NoiseSweepType::Octave, "Points / octave"),
+            (NoiseSweepType::Decade, "Points per decade"),
+            (NoiseSweepType::Octave, "Points per octave"),
             (NoiseSweepType::Linear, "Total points"),
         ] {
             let index = mode

@@ -11,7 +11,7 @@ use crate::quantity::QuantityInputKind;
 use crate::simulation::plan::DistoDraft;
 
 use super::{
-    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, field_note, input_row,
+    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row, input_row,
     quantity_input_row, sweep_point_field_label,
 };
 
@@ -44,12 +44,13 @@ pub(super) fn fields(
         &mut setup.sweep.points,
     );
     choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep.sweep);
-    input_row(ui, "f2/f1", &mut setup.f2_over_f1);
-    // The one bound the Volterra run refuses on, said where it is
-    // typed: the ratio has no meaning at or above the first tone, and
-    // an empty field is the single-tone run rather than a mistake.
-    field_note(
+    // The one bound the Volterra run refuses on: the ratio has no meaning
+    // at or above the first tone, and an empty field is the single-tone run
+    // rather than a mistake.
+    super::hinted_input_row(
         ui,
-        "Between 0 and 1, exclusive, or empty for a single-tone run.",
+        "f2/f1",
+        &mut setup.f2_over_f1,
+        "Between 0 and 1, exclusive; empty for a single-tone run",
     );
 }

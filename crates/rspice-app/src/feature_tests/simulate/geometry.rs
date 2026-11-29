@@ -50,62 +50,59 @@ fn painted_lines(shapes: &[egui::epaint::ClippedShape]) -> Vec<PaintedLine> {
     lines
 }
 
-/// An option field states its value and nothing beside its caption.
+/// An option field states its value and no tag beside it.
 ///
 /// Every option field once carried a tag on its caption row, and every tag
 /// read `default` — including the fields holding the plan's own value, where
 /// it said nothing the value did not. An empty well the engine resolves now
-/// reads `default` inside itself, below its caption, and a well holding a value
-/// shows only the value.
+/// reads `default` inside itself, and a well holding a value shows only the
+/// value. The row shows the option's words; its SPICE name is in the hover.
 #[test]
 fn an_option_field_states_default_only_inside_an_empty_well() {
     use rspice_app_state::simulation::plan::NumericOverrideOption as O;
 
     let lines = analyses_form_lines(AnalysisKind::Transient, ROUTE_WIDTH)
         .expect("the default plan holds a transient");
-    let caption = |label: &str| {
+    let caption = |option: O| {
+        let label = option.label();
+        let shown = label.split(" \u{00b7} ").next().unwrap_or(label);
         lines
             .iter()
-            .find(|line| line.text == label)
-            .unwrap_or_else(|| panic!("the transient form draws {label:?}"))
+            .find(|line| line.text == shown)
+            .unwrap_or_else(|| panic!("the transient form draws {shown:?}"))
             .clone()
     };
     // The plan states a truncation bound, so its well holds a number; the
     // plan states no LTE bound, so that well is empty.
-    let valued = caption(O::Trtol.label());
-    let empty = caption(O::LteReltol.label());
-    let on_row = |row: &PaintedLine| {
+    let valued = caption(O::Trtol);
+    let empty = caption(O::LteReltol);
+    // What the row shows after its label: the well's text, and nothing else.
+    let beside = |row: &PaintedLine| {
         lines
             .iter()
-            .filter(|line| (line.top - row.top).abs() < 0.5)
+            .filter(|line| {
+                !line.text.is_empty() && (line.top - row.top).abs() < 6.0 && line.left > row.right
+            })
             .map(|line| line.text.clone())
             .collect::<Vec<_>>()
     };
     for row in [&valued, &empty] {
-        let beside = on_row(row);
+        let beside = beside(row);
         assert!(
             beside
                 .iter()
-                .all(|text| !matches!(text.as_str(), "default" | "override" | "study default")),
-            "{:?} carries a tag on its caption row: {beside:?}",
+                .all(|text| !matches!(text.as_str(), "override" | "study default")),
+            "{:?} carries a tag on its row: {beside:?}",
             row.text
         );
     }
-    let placeholder = lines.iter().find(|line| {
-        line.text == "default"
-            && line.top > empty.top
-            && line.top < empty.top + 40.0
-            && line.left >= empty.left
-    });
-    assert!(
-        placeholder.is_some(),
-        "the empty LTE well reads `default` inside itself"
+    assert_eq!(
+        beside(&empty),
+        vec!["default".to_owned()],
+        "the empty LTE well reads `default` inside itself, and nothing else does"
     );
     assert!(
-        !lines.iter().any(|line| line.text == "default"
-            && line.top > valued.top
-            && line.top < valued.top + 40.0
-            && (line.left - valued.left).abs() < 20.0),
+        !beside(&valued).iter().any(|text| text == "default"),
         "a well holding the plan's value shows only the value"
     );
 }

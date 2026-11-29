@@ -542,21 +542,17 @@ fn a_saved_output_dc_family_reveals_all_members_without_changing_retained_data()
     );
 }
 
-/// The heading, the hop and the contract card name one run or none.
+/// The hop names a run only once it holds a dataset.
 ///
 /// A run exists from the moment it is dispatched: history carries it at the
-/// front with its prepared receipt attached and nothing in it. Two of these
-/// three sites used to find their own prior run over a predicate that accepted
-/// exactly that — so the instant a run started, the heading announced "prior
-/// Run 1 immutable" and the card announced "Run 1 retained · immutable" for the
-/// run that was at that moment executing, while the hop between them stayed
-/// disabled saying no dataset existed. Three statements about one row, two of
-/// them false.
+/// front with its prepared receipt attached and nothing in it. A derivation
+/// over a predicate that accepted exactly that named the run that was at that
+/// moment executing, while nothing in it could be opened.
 ///
 /// The hop is drawn only where the derivation finds a run holding a dataset,
 /// so a run that holds nothing yet draws none.
 #[test]
-fn the_heading_the_hop_and_the_contract_card_agree_about_the_prior_run() {
+fn the_hop_names_a_run_only_once_it_holds_a_dataset() {
     let dispatched = render_with(SimulationPage::Analyses, 1400.0, |state| {
         start_prepared_run_for_active_plan(state, None);
         // The fixture is the exact shape that fooled the two inline
@@ -582,10 +578,6 @@ fn the_heading_the_hop_and_the_contract_card_agree_about_the_prior_run() {
         "a run holding nothing is not a dataset the hop may name, so none is \
          drawn:\n{dispatched}"
     );
-    assert!(
-        dispatched.contains("No prior datasets"),
-        "and the contract card says the same thing in its own register:\n{dispatched}"
-    );
 
     let landed = render_with(SimulationPage::Analyses, 1400.0, |state| {
         retain_run_for_active_plan(
@@ -597,19 +589,13 @@ fn the_heading_the_hop_and_the_contract_card_agree_about_the_prior_run() {
         landed.contains("Open Run 1"),
         "once a result lands the hop names the run:\n{landed}"
     );
-    assert!(
-        landed.contains("Run 1 finished"),
-        "and so does the card:\n{landed}"
-    );
 }
 
-/// "Immutable" is a claim about a sealed dataset, so a live run is not one.
-///
-/// The run an execution still owns is the one Results is filling in as its
-/// partials arrive. Both sites say so; the hop stays live, because a partial
+/// The run an execution still owns keeps its hop live, and nothing calls it
+/// immutable: Results is filling it in as its partials arrive, and a partial
 /// dataset is exactly what a reader wants to open at that moment.
 #[test]
-fn a_run_still_executing_is_named_as_in_progress_rather_than_immutable() {
+fn a_run_still_executing_keeps_its_hop_and_is_not_called_immutable() {
     let executing = render_with(SimulationPage::Analyses, 1400.0, |state| {
         retain_run_for_active_plan(
             state,
@@ -622,12 +608,8 @@ fn a_run_still_executing_is_named_as_in_progress_rather_than_immutable() {
         );
     });
     assert!(
-        executing.contains("Run 1 in progress"),
-        "the heading and the card both stop calling the live run immutable:\n{executing}"
-    );
-    assert!(
         !executing.contains("immutable"),
-        "neither of them may still be claiming it:\n{executing}"
+        "nothing may call the live run immutable:\n{executing}"
     );
     assert!(
         executing.contains("Open Run 1"),

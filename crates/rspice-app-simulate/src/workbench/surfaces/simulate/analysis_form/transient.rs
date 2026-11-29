@@ -86,14 +86,16 @@ pub(super) fn fields(
             policy,
             locale,
         );
-        super::field_note(
-            ui,
-            "Keep the latest accepted state at this interval and at the stop time. Stopping a run preserves its last completed checkpoint. Capture may occur just after a requested time.",
-        );
     }
     noise_block(ui, setup, policy, locale);
 }
 
+/// What the checkpoint list says when it has nothing to offer.
+const NO_CHECKPOINTS: &str =
+    "No checkpoints available. Enable retention for a run or import a checkpoint file.";
+
+/// The refusal a chosen checkpoint that has gone away earns.
+const CHECKPOINT_GONE: &str = "A selected checkpoint is unavailable. Restore its run, import its file, or clear the selection.";
 /// The Noise block, under its own header: off, or the band, seed and scale of
 /// the device noise the run injects on this transient's own card.
 ///
@@ -106,7 +108,7 @@ fn noise_block(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    super::sub_header(ui, "Noise");
+    super::sub_header_words(ui, "Noise", if setup.noise.enabled { "On" } else { "Off" });
     switch_row(ui, "Transient noise", &mut setup.noise.enabled);
     if setup.noise.enabled {
         let noise = &mut setup.noise;
@@ -131,7 +133,6 @@ fn noise_block(
             .on_hover_text("Empty: the run's own seed. 0 is a seed like any other.");
         input_row(ui, "Scale", &mut noise.scale).on_hover_text("0 injects no noise");
     }
-    super::clear_pending_cell(ui);
 }
 
 /// Immutable image buffers are shared while rendering; compatibility is checked
@@ -197,14 +198,9 @@ pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
         )
         .filter(|(_, image)| seen.insert(image.digest()))
         .collect::<Vec<_>>();
-    super::field_note(
-        ui,
-        if candidates.is_empty() {
-            "No checkpoints available. Enable retention for a run or import a checkpoint file."
-        } else {
-            "Select one compatible checkpoint for each requested Run Set point. Every point must match exactly one selection. Set stop time after its accepted time. Resumed results contain the continuation; earlier samples remain in the original run. Imported checkpoints are saved with the project."
-        },
-    );
+    if candidates.is_empty() {
+        super::field_note(ui, NO_CHECKPOINTS);
+    }
     for (label, checkpoint) in candidates {
         let digest = checkpoint.digest();
         let mut chosen = setup
@@ -247,10 +243,7 @@ pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
     }
     if let Some(draft) = &mut setup.checkpoint {
         if draft.resume.iter().any(|digest| !seen.contains(digest)) {
-            super::field_note(
-                ui,
-                "A selected checkpoint is unavailable. Restore its run, import its file, or clear the selection.",
-            );
+            super::field_advisory(ui, CHECKPOINT_GONE);
         }
         if !draft.resume.is_empty() && super::action_line(ui, "Clear selection — start fresh") {
             draft.resume.clear();
@@ -259,6 +252,5 @@ pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
             setup.checkpoint = None;
         }
     }
-    super::clear_pending_cell(ui);
     action
 }

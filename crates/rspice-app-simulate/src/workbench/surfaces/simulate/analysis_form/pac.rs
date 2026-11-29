@@ -41,7 +41,7 @@ pub(super) fn fields(
         &mut setup.num_points,
     );
     choice_row(ui, "Sweep", SWEEP_KINDS, &mut setup.sweep_type_idx);
-    input_row(ui, "Input src", &mut setup.input_source);
+    input_row(ui, "Input source", &mut setup.input_source);
     input_row(ui, "Output", &mut setup.output_node);
     input_row(ui, "Output ref", &mut setup.output_ref);
     input_row(ui, "Magnitude", &mut setup.pac_magnitude);

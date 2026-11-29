@@ -37,7 +37,7 @@ pub(super) const HB_FIELD_LABELS: [&str; 16] = [
     "Harmonics",
     "Source",
     "Oversample",
-    "Max iters",
+    "Max iterations",
     "Solver",
     "Source stepping",
     "Mixing order",
@@ -53,7 +53,7 @@ pub(super) const HB_FIELD_LABELS: [&str; 16] = [
 
 /// The solver choices, in the order the engine's own flag reads them: index
 /// one is `use_krylov`.
-pub(super) const HB_SOLVER_CHOICES: [&str; 2] = ["newton", "krylov"];
+pub(super) const HB_SOLVER_CHOICES: [&str; 2] = ["Newton", "Krylov"];
 
 /// Which solver choice the GMRES restart belongs to.
 const HB_KRYLOV_CHOICE: usize = 1;

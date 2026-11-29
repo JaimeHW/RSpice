@@ -21,7 +21,7 @@ use crate::product::AnalysisInstanceId;
 use crate::state::SimulationPage;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogSize, Problem, problem_line};
+use crate::ui::widgets::{Dialog, DialogSize};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -43,20 +43,6 @@ pub struct InstanceParticipation {
     pub(super) keys: Vec<String>,
     /// Why this participation does not resolve against the declared space.
     pub(super) refusal: Option<String>,
-}
-
-impl InstanceParticipation {
-    /// The compact stat a row or a card carries: `nominal`, `15 pts`, `4/15`.
-    pub(super) fn stat(&self, matrix: usize) -> String {
-        if self.refusal.is_some() {
-            return "unresolved".to_owned();
-        }
-        match self.run_at {
-            AnalysisRunAt::AllPoints => format!("{} pts", self.keys.len()),
-            AnalysisRunAt::NominalPoint => "nominal".to_owned(),
-            AnalysisRunAt::SelectedPoints(_) => format!("{}/{matrix}", self.keys.len()),
-        }
-    }
 }
 
 /// The whole plan's participation against the working run set.
@@ -518,20 +504,6 @@ fn point_labels(model: &Model) -> Vec<String> {
         .collect()
 }
 
-/// A selection this run set refuses, led by the mark that owns its colour.
-///
-/// The stat beside the control states the selection and nothing about its
-/// standing, so this is the only place the refusal is said — once, as a
-/// problem, in the neutral ink every other note on the row uses.
-fn refusal_note(ui: &mut Ui, text: &str) {
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            problem_line(ui, Problem::Failure, text);
-        });
-}
-
 fn picker_note(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE
@@ -551,67 +523,33 @@ fn picker_note(ui: &mut Ui, text: &str) {
 
 // -------------------------------------------------- the instance's control
 
-/// Gap between the participation row's controls.
-const CONTROL_ROW_GAP: f32 = 8.0;
-/// What [`CONTROL_ROW_MIN_WIDTH`] budgets for the row's trailing group — the
-/// point picker, the stat that says how many points are chosen, and the gaps
-/// around both.
-///
-/// The paint does not spend this, and this is not a bound on what the paint
-/// spends. The trailing group has no constant width: the picker is offered
-/// under one of the three modes and not the other two, and the stat is anything
-/// from "4/15" to "unresolved", which is two and a half times as wide. So the
-/// paint measures the picker and the stat it is about to draw, and the select
-/// takes what they leave. A trailing group wider than this budget narrows the
-/// select; it does not overrun the column.
-///
-/// A `const` floor cannot measure, which is why the floor keeps a budget at
-/// all. Nothing but the floor reads it.
-const TRAILING_GROUP_BUDGET: f32 = 118.0;
-/// The narrowest the run-at select is worth reading at.
-///
-/// Its longest option is "Selected points", and below this the value is clipped
-/// to a fragment. Not a floor the row clamps up to — see [`participation_row`]
-/// — but the width [`CONTROL_ROW_MIN_WIDTH`] is built to leave it.
-const RUN_AT_SELECT_MIN_WIDTH: f32 = 150.0;
-/// The widest it grows to. Past this the select is a long empty well.
-const RUN_AT_SELECT_MAX_WIDTH: f32 = 260.0;
-/// Where a property list starts its value column once its label column has
-/// reached the cap `crate::workbench::design_system` puts on it.
-///
-/// Spelled here rather than derived because that column's width is a function
-/// of the row's, so the row's requirement cannot be solved for in one
-/// direction. `the_participation_row_fits_the_column_it_asks_for` reads it back
-/// out of `property_row_control_columns`, which is what keeps the two from
-/// drifting.
-const PROPERTY_VALUE_COLUMN: f32 = 194.0;
-
-/// The narrowest column this row can be read in.
-///
-/// It is laid out against the property list's own label column, then a select,
-/// then the trailing group — which is the sum below. Given less, the select
-/// falls under [`RUN_AT_SELECT_MIN_WIDTH`], so the caller that decides how wide
-/// a column to give it — [`super::CONTRACT_SPLIT_MIN_WIDTH`] — stacks its two
-/// columns instead.
-///
-/// A readability threshold, not a fit guarantee: the row fits whatever column
-/// it is handed, because the select takes what the *measured* trailing group
-/// leaves rather than what [`TRAILING_GROUP_BUDGET`] assumes. This is the width
-/// below which what it leaves stops being worth reading.
-pub(super) const CONTROL_ROW_MIN_WIDTH: f32 =
-    PROPERTY_VALUE_COLUMN + CONTROL_ROW_GAP + RUN_AT_SELECT_MIN_WIDTH + TRAILING_GROUP_BUDGET;
-
 /// What a participation edit on the Analyses page asks for.
 pub(super) enum ParticipationAction {
     /// Commit one of the two modes that need no point list.
     Set(AnalysisRunAt),
-    /// Open the picker; the selection itself is committed from there.
+    /// Open the point table; the selection itself is committed from there.
     ChoosePoints,
 }
 
-/// The Analyses page's own participation control, on the instance contract.
+/// How the Points row names each mode, as the list's Runs at column does.
+pub(super) const RUN_AT_CHOICES: [&str; 3] = ["All points", "Nominal", "Chosen"];
+
+/// What the Points row shows for `entry`: the mode, and for chosen points
+/// how many of the run set's are chosen.
+pub(super) fn run_at_value(entry: &InstanceParticipation, matrix: usize) -> String {
+    match entry.run_at {
+        AnalysisRunAt::AllPoints => RUN_AT_CHOICES[0].to_owned(),
+        AnalysisRunAt::NominalPoint => RUN_AT_CHOICES[1].to_owned(),
+        AnalysisRunAt::SelectedPoints(_) => {
+            format!("{}: {} of {matrix}", RUN_AT_CHOICES[2], entry.keys.len())
+        }
+    }
+}
+
+/// The Analyses page's own participation control, the Points row under the
+/// editor's Run at band.
 ///
-/// It sits with the contract rather than in the analysis form because it is not
+/// It sits with the editor rather than in the analysis form because it is not
 /// a property of the analysis kind: every kind has one, none of them spell it
 /// differently, and a copy per form is thirty-odd places for the three options
 /// to drift apart.
@@ -619,7 +557,7 @@ pub(super) enum ParticipationAction {
 /// The row is only drawn where it means something. With no run-set axis
 /// enabled every analysis runs exactly once, and a three-way choice about which
 /// of one point to run at would be a control whose every setting is the same
-/// run, so the block says nothing about run-set points at all.
+/// run.
 pub(super) fn participation_row(
     ui: &mut Ui,
     resolved: &PlanParticipation,
@@ -630,92 +568,32 @@ pub(super) fn participation_row(
     }
     let matrix = resolved.point_keys.len();
     let entry = resolved.for_instance(id)?;
-    let options: Vec<String> = [
-        AnalysisRunAt::AllPoints,
-        AnalysisRunAt::NominalPoint,
-        AnalysisRunAt::SelectedPoints(Vec::new()),
-    ]
-    .iter()
-    .map(|mode| mode.label().to_owned())
-    .collect();
-    let mut action = None;
-    let t = Tokens::get(ui.ctx());
-    // "Selected points" is the one mode the select cannot commit on its own, so
-    // it is the one mode the picker belongs to. Offered under "All points" and
-    // "Nominal point only" it opened a picker over a selection those modes do
-    // not have, and left the contract block carrying a control that answers
-    // nothing at two of its three settings.
-    let picker_offered = matches!(entry.run_at, AnalysisRunAt::SelectedPoints(_));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let row_width = ui.available_width().max(1.0);
-        super::paint_control_row_label(ui, "Run-set points", row_width);
-        ui.spacing_mut().item_spacing.x = CONTROL_ROW_GAP;
-        let stat = entry.stat(matrix);
-        let stat_font = theme::mono(tokens::FS_0, FontWeight::Regular);
-        // Neutral whatever the selection resolves to: a refusal is stated once,
-        // under the row, with the mark that owns the colour.
-        let stat_tone = t.color.text_faint;
-        let picker = picker_offered.then(|| crate::ui::widgets::Button::new("Choose\u{2026}"));
-        // What the row will spend after the select: a gap before each remaining
-        // control, and each control at the width it is actually about to be
-        // drawn at.
-        //
-        // Both halves of that used to be authored constants, and both were
-        // wrong. The gaps were not counted at all, and the stat was reserved 48
-        // points — enough for "4/15" and "8 pts", not for "nominal" at 58 or
-        // "unresolved" at 83. So a nominal-only instance overran its column by
-        // twenty-six points — and `Ui::columns` answers an overflowing column
-        // by advancing its parent past the widest one, which widened the whole
-        // analysis editor. Every row below inherited that width and was painted
-        // outside the pane, where there is no horizontal scroll to reach it.
-        let trailing = CONTROL_ROW_GAP
-            + picker
-                .as_ref()
-                .map_or(0.0, |picker| picker.measured_width(ui) + CONTROL_ROW_GAP)
-            + CONTROL_ROW_GAP
-            + ui.painter()
-                .layout_no_wrap(stat.clone(), stat_font.clone(), stat_tone)
-                .size()
-                .x;
-        // Never wider than the room the row actually has. The floor used to be
-        // `RUN_AT_SELECT_MIN_WIDTH` unconditionally, so in a column too narrow
-        // for it the row overflowed the same way. The select clips its own
-        // value, so a narrow one is at least legible; an off-surface one is not.
-        // `CONTRACT_SPLIT_MIN_WIDTH` is what keeps the row above the floor in
-        // the first place.
-        let width = (ui.available_width() - trailing).clamp(1.0, RUN_AT_SELECT_MAX_WIDTH);
-        if let Some(picked) = crate::ui::widgets::select(
+    let options: Vec<String> = RUN_AT_CHOICES
+        .iter()
+        .map(|choice| (*choice).to_owned())
+        .collect();
+    let current = run_at_value(entry, matrix);
+    let picked = rspice_ui_kit::panels::property_row_control(ui, "Points", |ui| {
+        crate::ui::widgets::select(
             ui,
             "analysis-run-at",
-            "Run-set points this analysis is executed at",
-            entry.run_at.label(),
+            "Points",
+            &current,
             &options,
-            width,
-        ) {
-            action = match picked {
-                0 => Some(ParticipationAction::Set(AnalysisRunAt::AllPoints)),
-                1 => Some(ParticipationAction::Set(AnalysisRunAt::NominalPoint)),
-                // "Selected points" is not a value the select can commit: it
-                // needs the points themselves, and committing an empty list
-                // here would be an instance that runs nowhere.
-                _ => Some(ParticipationAction::ChoosePoints),
-            };
-        }
-        if let Some(picker) = picker
-            && picker
-                .show(ui)
-                .on_hover_text("Pick the run-set points this instance runs at")
-                .clicked()
-        {
-            action = Some(ParticipationAction::ChoosePoints);
-        }
-        ui.label(egui::RichText::new(stat).font(stat_font).color(stat_tone));
+            ui.available_width(),
+        )
     });
     if let Some(refusal) = entry.refusal.as_deref() {
-        refusal_note(ui, refusal);
+        crate::ui::widgets::problem_line(ui, crate::ui::widgets::Problem::Failure, refusal);
     }
-    action
+    picked.map(|picked| match picked {
+        0 => ParticipationAction::Set(AnalysisRunAt::AllPoints),
+        1 => ParticipationAction::Set(AnalysisRunAt::NominalPoint),
+        // Chosen is not a value the select can commit: it needs the points
+        // themselves, and committing an empty list here would be an analysis
+        // that runs nowhere.
+        _ => ParticipationAction::ChoosePoints,
+    })
 }
 
 // ------------------------------------------- reconciling a run-set edit

@@ -176,7 +176,6 @@ pub(super) fn selected_analysis(
             .collect(),
         prerequisite_roles,
         prerequisite_candidates,
-        lifecycle: instance.lifecycle(),
         issues,
         contextual_dependency_error: reason,
         repair_label,

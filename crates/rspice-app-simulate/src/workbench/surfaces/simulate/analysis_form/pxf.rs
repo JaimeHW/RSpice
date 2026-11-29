@@ -47,7 +47,7 @@ pub(super) fn fields(
     input_row(ui, "Output", &mut setup.output_node);
     input_row(ui, "Output ref", &mut setup.output_ref);
     input_row(ui, "Out sideband", &mut setup.output_sideband);
-    input_row(ui, "Input src", &mut setup.input_source);
+    input_row(ui, "Input source", &mut setup.input_source);
     // Both ends of the transfer, each next to the probe it belongs to.
     // The input sideband was pinned to 1 in the run-configuration
     // builder, so a mixer's down-conversion path was not authorable

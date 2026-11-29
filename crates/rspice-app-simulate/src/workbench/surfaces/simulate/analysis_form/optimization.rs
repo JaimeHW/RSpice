@@ -15,10 +15,7 @@ use egui::Ui;
 
 use crate::simulation::dialog::OptimizationDialogState;
 
-use super::{
-    choice_row, clear_pending_cell, field_note, hinted_input_row, input_row, input_row_enabled,
-    sub_header,
-};
+use super::{choice_row, hinted_input_row, input_row, input_row_enabled, sub_header};
 
 /// Render the optimization fields.
 pub(super) fn fields(
@@ -44,40 +41,29 @@ pub(super) fn fields(
         ui,
         "Measurement",
         &mut setup.objective_measurement,
-        "measure or selector",
+        "A .MEAS name, scalar:name, last:signal or bin:index:quantity[:signal]",
         configured && !weighted,
     );
-    if configured {
-        field_note(
-            ui,
-            "Each candidate runs the selected analysis at this study's Run Set point. Use a .MEAS name for a measured scalar, scalar:name for a native scalar, or last:signal for the final sample (AC real component). For HB/Fourier/FFT use bin:1:magnitude (or real, imag, phase in degrees), with :signal appended for multiple HB/Fourier outputs; scalar:THD(%) and scalar:DC select Fourier scalars. Fourier/FFT rerun their bound transient producer for each candidate; HB reruns its harmonic balance solve and reports peak-amplitude phasors. HBSP/HBNOISE rerun their bound HB producer on each varied circuit. Use bin:0:real:S11 or bin:0:real:PN_NF for HBSP; bin:0:real:output_noise, bin:0:real:noise_figure_db and scalar:noise.output_rms for HBNOISE. Noise figure and integrated noise must be enabled to measure those results. PSS first reruns its bound OP configuration, then shooting; use bin:1:magnitude:V(out), bin:1:imag:I(V1), last:V(out), or scalar:pss.frequency/period/iterations. PSS harmonics use the retained time grid and configured harmonic count. PAC/PXF/PNOISE/PSTB/PSP also rerun their bound periodic producer with the full selected configuration. Use bin:0:magnitude:V(out)[sb=+0] for PAC, bin:0:real:H(sb1->sb1, V(out)) for PXF, scalar:pstb.max_multiplier_magnitude for PSTB, and the noise or scattering selectors above for PNOISE/PSP. QPSS/QPAC/QPXF/QPNOISE use their full selected configurations and rerun the bound QPSS producer. For QPSS use tuple:1,-1:magnitude:V(out); for dependent traces use bin:index:quantity:trace with the complete lattice label. QPNOISE supports scalar:qpnoise.output_rms(1), scalar:qpnoise.input_rms(1), and scalar:qpnoise.contributor_rms(1,RS thermal), with output numbers starting at 1.",
-        );
-    }
     input_row(ui, "Variables", &mut setup.variables_text)
         .on_hover_text("One per line or comma, spelled name:min:max[:initial].");
     variable_domains(ui, setup);
     if configured {
         constraints(ui, setup);
     }
-    input_row_enabled(
+    super::hinted_input_row_enabled(
         ui,
         "Expression",
         &mut setup.objective_expression,
+        "A scalar expression, such as -V(supply)*I(VSUP); empty uses the Objective node",
         !configured,
     );
-    if !configured {
-        field_note(
-            ui,
-            "Optional scalar expression, e.g. -V(supply)*I(VSUP) for supplied power. Empty uses the node voltage below.",
-        );
-    }
     let node_objective = !configured && setup.objective_expression.trim().is_empty();
     input_row_enabled(ui, "Objective", &mut setup.objective_node, node_objective);
     input_row_enabled(ui, "Obj ref", &mut setup.objective_ref, node_objective);
     super::choice_row_enabled(
         ui,
         "Goal",
-        &["min", "max", "target"],
+        &["Minimize", "Maximize", "Target"],
         &mut setup.goal_mode,
         !weighted,
     );
@@ -100,7 +86,7 @@ pub(super) fn fields(
         &["gradient", "pattern", "anneal"],
         &mut setup.algorithm,
     );
-    input_row(ui, "Max iters", &mut setup.max_iterations);
+    input_row(ui, "Max iterations", &mut setup.max_iterations);
     input_row(ui, "Tolerance", &mut setup.cost_tolerance);
 
     sub_header(ui, "Step sizes");
@@ -123,7 +109,6 @@ pub(super) fn fields(
         &mut setup.min_step,
         "at most the first step",
     );
-    clear_pending_cell(ui);
     sub_header(ui, "Annealing");
     input_row_enabled(
         ui,
@@ -144,21 +129,21 @@ pub(super) fn fields(
         setup.algorithm == 2,
     )
     .on_hover_text("Repeatable random sequence. Seeds 0 and 1 select the same sequence.");
-    clear_pending_cell(ui);
 }
 
 fn weighted_objectives(ui: &mut Ui, setup: &mut OptimizationDialogState) {
-    field_note(
-        ui,
-        "All objectives use the selected base analysis. Cost is the sum of weighted terms: minimize value/scale, maximize -value/scale, or target ((value-target)/scale)². Values, targets and scales use the selected unit (blank keeps native units); weight sets relative importance. Tolerance applies to the combined cost.",
-    );
     let mut remove = None;
     for (index, term) in setup.objective_terms.iter_mut().enumerate() {
         ui.push_id(("optimization-objective", index), |ui| {
             sub_header(ui, &format!("Objective {}", index + 1));
             input_row(ui, "Measurement", &mut term.measurement);
             super::hinted_input_row(ui, "Unit", &mut term.unit, "blank: native; e.g. mV, ns, mW");
-            choice_row(ui, "Goal", &["min", "max", "target"], &mut term.goal);
+            choice_row(
+                ui,
+                "Goal",
+                &["Minimize", "Maximize", "Target"],
+                &mut term.goal,
+            );
             input_row_enabled(ui, "Target", &mut term.target, term.goal == 2);
             input_row(ui, "Scale", &mut term.scale);
             input_row(ui, "Weight", &mut term.weight);
@@ -177,10 +162,6 @@ fn weighted_objectives(ui: &mut Ui, setup: &mut OptimizationDialogState) {
 
 fn variable_domains(ui: &mut Ui, setup: &mut OptimizationDialogState) {
     sub_header(ui, "Variable domains");
-    field_note(
-        ui,
-        "Variables use continuous linear ranges by default. Add an override for a logarithmic range, a uniform grid anchored at the minimum, or an increasing list of allowed values. The initial value must be allowed. Grid/list variables require pattern search or annealing. All reported values remain in physical units.",
-    );
     let mut remove = None;
     for (index, row) in setup.variable_domains.iter_mut().enumerate() {
         ui.push_id(("optimization-domain", index), |ui| {
@@ -208,10 +189,6 @@ fn variable_domains(ui: &mut Ui, setup: &mut OptimizationDialogState) {
 
 fn constraints(ui: &mut Ui, setup: &mut OptimizationDialogState) {
     sub_header(ui, "Measurement constraints");
-    field_note(
-        ui,
-        "Limits use the selected base analysis. Leave one bound blank for a one-sided limit; set equal bounds for equality. Values, bounds, tolerance and scale use the selected unit (blank keeps native units). Tolerance is an absolute allowance. Scale normalizes violations while searching for feasibility. A feasible design always outranks an infeasible design, regardless of objective cost.",
-    );
     let mut remove = None;
     for (index, row) in setup.constraints.iter_mut().enumerate() {
         ui.push_id(("optimization-constraint", index), |ui| {

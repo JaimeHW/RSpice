@@ -1,9 +1,12 @@
-//! The selected analysis's editor: its header, toolbar and form, and the
-//! netlist names the form offers.
+//! The selected analysis's editor: one panel body of section bands, the
+//! kind's with the analysis's name at its end, then the form's own, Run at
+//! and Netlist, and the netlist names the form offers.
 
 use super::*;
 use crate::simulation::plan::NumericOverrideOption;
+use crate::ui::widgets::problem_line;
 use crate::workbench::state::{DraftEdit, OpenDraft, OpenField};
+use rspice_ui_kit::panels::{panel_body, property_row_input, section_header};
 
 #[derive(Clone)]
 pub(super) struct SelectedAnalysis {
@@ -18,7 +21,6 @@ pub(super) struct SelectedAnalysis {
     pub(super) dependency_names: Vec<(AnalysisInstanceId, String)>,
     pub(super) prerequisite_roles: Vec<AnalysisKind>,
     pub(super) prerequisite_candidates: Vec<(AnalysisKind, Vec<DependencyCandidate>)>,
-    pub(super) lifecycle: AnalysisLifecycleState,
     pub(super) issues: Vec<AnalysisPlanIssue>,
     pub(super) contextual_dependency_error: Option<String>,
     pub(super) repair_label: Option<String>,
@@ -286,7 +288,6 @@ fn tf_inference_catalog(ui: &Ui, model: &Model) -> TfInferenceCatalog {
 pub(super) fn analysis_editor(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
-    viewport_width: f32,
     scroll_content_origin_y: f32,
     resolved_participation: &participation::PlanParticipation,
 ) {
@@ -327,15 +328,6 @@ pub(super) fn analysis_editor(
         }
     };
 
-    // The card's summary and the hop under it are the same run, read once.
-    // The summary used to find its own, over a predicate that accepted a run
-    // holding nothing — so a started run made the card claim a retained
-    // immutable dataset while the hop beside it stayed disabled.
-    let prior_run = prior_plan_run(cx.model);
-    let prior_datasets = prior_run.map_or_else(
-        || "No prior datasets".to_owned(),
-        PriorPlanRun::contract_summary,
-    );
     // The form shows what its open field holds, typed and not committed yet;
     // otherwise what the plan holds.
     let held = cx
@@ -353,7 +345,7 @@ pub(super) fn analysis_editor(
     };
     drafts::begin_form(ui, held);
     let mut action = None;
-    let mut open_prior_dataset = false;
+    let mut name_commit = None;
     let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
         .then_some(&dependency_sources);
     let validation_error = analysis_validation_error(cx.model, &draft, envelope_sources);
@@ -364,37 +356,43 @@ pub(super) fn analysis_editor(
     let mut option_fields = analysis_form::options::OptionFields::default();
     let mut checkpoint_action = None;
 
+    let blocked = blocking_reason(cx.model, &selected, validation_error.as_deref());
     let t = Tokens::get(ui.ctx());
     let editor_response = egui::Frame::new().fill(t.color.bg_app).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        analysis_form_header(ui, &selected, validation_error.as_deref());
-        analysis_contract(
-            ui,
-            &selected,
-            &plan_statement,
-            ContractDatasets {
-                summary: &prior_datasets,
-                sequence: prior_run.map(|prior| prior.sequence),
-                open: &mut open_prior_dataset,
-            },
-            resolved_participation,
-            &mut participation_action,
-            viewport_width <= 760.0,
-            &mut action,
-        );
-        analysis_form_body(
-            ui,
-            cx.model,
-            cx.wb,
-            &mut draft,
-            envelope_sources,
-            selected.id,
-            held_option
-                .as_ref()
-                .map(|(option, text)| (*option, text.as_str())),
-            &mut option_fields,
-            &mut checkpoint_action,
-        )
+        panel_body(ui, |ui| {
+            editor_band(ui, &selected);
+            if let Some(reason) = &blocked {
+                problem_line(ui, Problem::Failure, reason);
+            }
+            name_commit = name_row(ui, &selected);
+            if let Some(asked) = analysis_form::prerequisite_rows(ui, &selected) {
+                action = Some(asked);
+            }
+            if let Some(label) = selected.configure_pss_label.as_deref()
+                && configure_pss_button(ui, label)
+            {
+                action = Some(AnalysisAction::PrepareAutonomousPss);
+            }
+            let form_top = analysis_form_body(
+                ui,
+                cx.model,
+                cx.wb,
+                &mut draft,
+                envelope_sources,
+                selected.id,
+                held_option
+                    .as_ref()
+                    .map(|(option, text)| (*option, text.as_str())),
+                &mut option_fields,
+                &mut checkpoint_action,
+            );
+            if let Some(asked) = run_at_block(ui, resolved_participation, selected.id) {
+                participation_action = Some(asked);
+            }
+            netlist_block(ui, &plan_statement);
+            form_top
+        })
     });
     let open_field = drafts::end_form(ui);
     if let Some(action) = checkpoint_action {
@@ -431,12 +429,10 @@ pub(super) fn analysis_editor(
         cx.state.form_committed = true;
         ui.ctx().request_repaint();
     }
-    if open_prior_dataset
-        && let Some(PriorPlanRun { index, .. }) = prior_run
-        && cx.model.simulation.select_run(index)
+    if let Some(text) = name_commit
+        && let Err(error) = commit_analysis_name(cx, selected.id, &text)
     {
-        cx.execute(ids::OPEN_RUN_IN_RESULTS);
-        return;
+        record_failure(cx, "Rename", &error);
     }
     if let Some(asked) = participation_action {
         match asked {
@@ -603,115 +599,109 @@ pub(super) fn content_space_anchor(screen_y: f32, scroll_content_origin_y: f32) 
     screen_y - scroll_content_origin_y
 }
 
-/// Draw the analysis editor's header; `true` when its one control was pressed.
-fn analysis_form_header(ui: &mut Ui, selected: &SelectedAnalysis, validation_error: Option<&str>) {
-    let t = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0, t.color.border),
-    );
-    let icon_rect = Rect::from_min_size(
-        egui::pos2(rect.left() + 11.0, rect.center().y - 12.0),
-        Vec2::splat(24.0),
-    );
-    analysis_icon(selected.kind).paint(ui.painter(), icon_rect.shrink(4.0), t.color.text_dim);
-    let text_left = icon_rect.right() + 9.0;
-    // A blocked analysis says so with its mark; a production one says nothing
-    // about its availability, and any other availability is named neutrally.
-    let blocked = !selected.issues.is_empty()
-        || selected.contextual_dependency_error.is_some()
-        || validation_error.is_some();
-    let status = if blocked {
-        Some("cannot run")
+/// The editor's first band: the kind, and at its end what this analysis is
+/// called, with the kind's availability when it is not a production one.
+fn editor_band(ui: &mut Ui, selected: &SelectedAnalysis) {
+    let availability = availability_label(selected.kind);
+    let meta = if availability == "Production" {
+        selected.name.clone()
     } else {
-        Some(availability_label(selected.kind)).filter(|label| *label != "Production")
+        format!("{} \u{00b7} {availability}", selected.name)
     };
-    let status_right = rect.right() - 11.0;
-    let status_left = status.map_or(status_right, |status| {
-        let status_font = theme::sans(tokens::FS_0, FontWeight::Regular);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(status.to_owned(), status_font, t.color.text_dim);
-        let text_left = status_right - galley.size().x;
-        ui.painter().galley(
-            egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
-            galley,
-            t.color.text_dim,
-        );
-        if blocked {
-            paint_row_mark(
-                ui,
-                text_left - ROW_MARK_ADVANCE,
-                rect.center().y,
-                Problem::Failure,
-            ) - ROW_MARK_ADVANCE
-        } else {
-            text_left
-        }
-    });
-    let text_right = (status_left - 10.0).max(text_left);
-    // The title is the instance, the line under it is the kind. When nothing
-    // has been named the two agree, which is the state every plan starts in.
-    paint_text_elided_to_fit(
-        ui,
-        Rect::from_min_max(
-            egui::pos2(text_left, rect.top() + 5.0),
-            egui::pos2(text_right, rect.top() + 22.0),
-        ),
-        &selected.name,
-        theme::sans(tokens::FS_1, FontWeight::SemiBold),
-        t.color.text,
-    );
-    paint_text_elided_to_fit(
-        ui,
-        Rect::from_min_max(
-            egui::pos2(text_left, rect.top() + 21.0),
-            egui::pos2(text_right, rect.bottom() - 3.0),
-        ),
-        &format!("{} · {}", selected.kind.label(), selected.lifecycle),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    if let Some(error) = validation_error {
-        response.on_hover_text(error);
-    }
+    section_header(ui, selected.kind.label(), Some(&meta));
 }
 
-fn analysis_icon(kind: AnalysisKind) -> WorkbenchIcon {
-    match kind {
-        AnalysisKind::OperatingPoint
-        | AnalysisKind::PoleZero
-        | AnalysisKind::Stb
-        | AnalysisKind::SParameter
-        | AnalysisKind::Hbsp
-        | AnalysisKind::Psp
-        | AnalysisKind::Optimization
-        | AnalysisKind::DcMismatch => WorkbenchIcon::Target,
-        AnalysisKind::MonteCarlo => WorkbenchIcon::Grid,
-        AnalysisKind::Ac
-        | AnalysisKind::AcData
-        | AnalysisKind::DcSweep
-        | AnalysisKind::Fourier
-        | AnalysisKind::Fft
-        | AnalysisKind::TransferFunction
-        | AnalysisKind::Disto => WorkbenchIcon::Results,
-        AnalysisKind::Transient
-        | AnalysisKind::Noise
-        | AnalysisKind::Sensitivity
-        | AnalysisKind::Pss
-        | AnalysisKind::Qpss
-        | AnalysisKind::HarmonicBalance
-        | AnalysisKind::Hbnoise
-        | AnalysisKind::Pac
-        | AnalysisKind::Pnoise
-        | AnalysisKind::Pxf
-        | AnalysisKind::Pstb
-        | AnalysisKind::Qpac
-        | AnalysisKind::Qpnoise
-        | AnalysisKind::Qpxf
-        | AnalysisKind::Envelope => WorkbenchIcon::Simulate,
+/// Why the analysis cannot run, when it cannot: what it uses that is wrong,
+/// what its own settings refuse on, or the plan's first finding about it.
+fn blocking_reason(
+    model: &Model,
+    selected: &SelectedAnalysis,
+    validation_error: Option<&str>,
+) -> Option<String> {
+    if let Some(reason) = &selected.contextual_dependency_error {
+        return Some(reason.clone());
+    }
+    if let Some(error) = validation_error {
+        return Some(error.to_owned());
+    }
+    let plan = model.sim_setup.stable_analysis_plan().ok()?;
+    selected
+        .issues
+        .first()
+        .map(|issue| issue_reason(plan, issue))
+}
+
+/// The Name row: the analysis's name, typed in place. What is typed is held
+/// while the field has the keyboard and committed when it lets go; an empty
+/// name gives the analysis back its kind's.
+fn name_row(ui: &mut Ui, selected: &SelectedAnalysis) -> Option<String> {
+    let key = egui::Id::new("analysis-editor-name").with(selected.id);
+    let mut text = ui
+        .data_mut(|data| data.get_temp::<String>(key))
+        .unwrap_or_else(|| selected.name.clone());
+    // An explicit identity, so the refusal line above it cannot move it.
+    let response = ui
+        .scope_builder(
+            egui::UiBuilder::new().id(egui::Id::new("analysis-editor-name-row")),
+            |ui| property_row_input(ui, "Name", &mut text, false),
+        )
+        .inner
+        .on_hover_text("Empty gives the analysis its kind's name");
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(key, text));
+        return None;
+    }
+    ui.data_mut(|data| data.remove::<String>(key));
+    response.lost_focus().then_some(text)
+}
+
+/// The control that opens the autonomous PSS a dependent can use, under its
+/// Uses row.
+fn configure_pss_button(ui: &mut Ui, label: &str) -> bool {
+    ui.add_space(tokens::FORM_ROW_GAP);
+    Button::new(label)
+        .icon(Icon::Add)
+        .show(ui)
+        .on_hover_text(
+            "Open the autonomous PSS this analysis can use, adding one, switched off, when the test has none.",
+        )
+        .clicked()
+}
+
+/// The Run at band and its Points row, where the run set has points to
+/// choose among.
+fn run_at_block(
+    ui: &mut Ui,
+    resolved: &participation::PlanParticipation,
+    id: AnalysisInstanceId,
+) -> Option<participation::ParticipationAction> {
+    if !resolved.has_axes || resolved.for_instance(id).is_none() {
+        return None;
+    }
+    section_header(ui, "Run at", None);
+    participation::participation_row(ui, resolved, id)
+}
+
+/// The Netlist band: the line this analysis adds to the deck, in the deck's
+/// notation, or why it adds none.
+fn netlist_block(ui: &mut Ui, statement: &Result<String, String>) {
+    section_header(ui, "Netlist", None);
+    ui.add_space(tokens::FORM_ROW_GAP);
+    match statement {
+        Ok(statement) => {
+            let t = Tokens::get(ui.ctx());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(engineering_statement(statement))
+                        .font(theme::mono(tokens::FS_0, FontWeight::Regular))
+                        .color(t.color.text),
+                )
+                .wrap(),
+            );
+        }
+        Err(error) => {
+            problem_line(ui, Problem::Warning, error);
+        }
     }
 }
 
@@ -794,64 +784,55 @@ fn analysis_form_body(
     } else {
         Vec::new()
     };
-    let t = Tokens::get(ui.ctx());
-    let content_width = (ui.available_width() - 16.0).max(1.0);
-    egui::Frame::new()
-        .fill(t.color.bg_app)
-        .inner_margin(egui::Margin {
-            left: 8,
-            right: 8,
-            top: 7,
-            bottom: 10,
-        })
-        .show(ui, |ui| {
-            ui.set_width(content_width);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // Each kind's form gets its own widget identities. A field's
-            // identity is otherwise where it sits in the grid, so the Nth
-            // control of one kind's form and the Nth of another's were one
-            // egui widget: they shared its retained state, and AccessKit
-            // published two different controls under one node.
-            ui.push_id(draft.kind(), |ui| {
-                analysis_form::form(
+    let top = ui.cursor().top();
+    // Each kind's form gets its own widget identities. A field's identity is
+    // otherwise where it sits in the form, so the Nth control of one kind's
+    // form and the Nth of another's were one egui widget: they shared its
+    // retained state, and AccessKit published two different controls under
+    // one node. The identity is explicit rather than pushed: a pushed one
+    // still counts the widgets above it, so a line appearing there (the
+    // refusal under the band) would move every field's identity and take
+    // the keyboard from the one being typed in.
+    ui.scope_builder(
+        egui::UiBuilder::new().id(egui::Id::new(("analysis-form", draft.kind()))),
+        |ui| {
+            analysis_form::form(
+                ui,
+                draft,
+                model.preferences.quantity_presentation_policy(),
+                wb.number_locale,
+                envelope_sources.map_or(&[], |catalog| catalog.names.as_slice()),
+                &placed_loop_probes,
+                &placed_rf_ports,
+                noise_domain
+                    .as_ref()
+                    .map(NoiseDomainCatalog::domain)
+                    .unwrap_or_default(),
+                tf_inference.as_ref().map(|catalog| &catalog.inference),
+                op_context,
+                &study_bases,
+            );
+            // Under the analysis's own parameters, because that is what
+            // they are: a bound this analysis states, in the same grid and
+            // with the same label over the same well.
+            if let AnalysisDraft::MonteCarlo(setup) = draft {
+                *checkpoint_action =
+                    analysis_form::checkpoint_sources(ui, setup, &model.simulation, selected);
+            }
+            if let AnalysisDraft::Transient(setup) = draft {
+                *checkpoint_action = analysis_form::transient_checkpoint_sources(
                     ui,
-                    draft,
-                    model.preferences.quantity_presentation_policy(),
-                    wb.number_locale,
-                    envelope_sources.map_or(&[], |catalog| catalog.names.as_slice()),
-                    &placed_loop_probes,
-                    &placed_rf_ports,
-                    noise_domain
-                        .as_ref()
-                        .map(NoiseDomainCatalog::domain)
-                        .unwrap_or_default(),
-                    tf_inference.as_ref().map(|catalog| &catalog.inference),
-                    op_context,
-                    &study_bases,
-                );
-                // Under the analysis's own parameters, because that is what
-                // they are: a bound this analysis states, in the same grid and
-                // with the same label over the same well.
-                if let AnalysisDraft::MonteCarlo(setup) = draft {
-                    *checkpoint_action =
-                        analysis_form::checkpoint_sources(ui, setup, &model.simulation, selected);
-                }
-                if let AnalysisDraft::Transient(setup) = draft {
-                    *checkpoint_action = analysis_form::transient_checkpoint_sources(
-                        ui,
-                        setup,
-                        &model.simulation,
-                        selected,
-                    )
-                    .map(checkpoint_exchange::Action::Transient);
-                }
-                *option_fields =
-                    analysis_form::options::fields(ui, model, draft, selected, held_option);
-            });
-        })
-        .response
-        .rect
-        .top()
+                    setup,
+                    &model.simulation,
+                    selected,
+                )
+                .map(checkpoint_exchange::Action::Transient);
+            }
+            *option_fields =
+                analysis_form::options::fields(ui, model, draft, selected, held_option);
+        },
+    );
+    top
 }
 
 pub(super) fn analysis_validation_error(

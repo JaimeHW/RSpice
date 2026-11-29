@@ -535,7 +535,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Analyses/Ac", 4),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
-    ("Analyses/Stb", 8),
+    ("Analyses/Stb", 7),
     ("Analyses/Pss", 30),
     ("Excitations", 2),
     ("Variables", 2),
@@ -682,7 +682,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// Name… went, and the page bar gained Duplicate and Remove, which act on
 /// the list's selection. The rename dialog left with its four controls
 /// (255).
-const PRESSED_FLOOR: usize = 255;
+///
+/// Then the editor's Points row lost its Choose… button: the row's Chosen
+/// opens the point table, so the Stability surface, where it was first
+/// published, presses seven (254).
+const PRESSED_FLOOR: usize = 254;
 
 /// Controls that are wired to nothing.
 ///
@@ -760,7 +764,11 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 /// Four, down from five: the editor's Name…, which opened the rename
 /// dialog, went; an analysis is renamed on its row and in the editor's
 /// Name field.
-const MODAL_OPENERS_FLOOR: usize = 4;
+///
+/// Three, down from four: the Points row's Choose…, which opened the point
+/// table, went; the row's Chosen opens it, through a select the sweep
+/// presses open rather than through a choice.
+const MODAL_OPENERS_FLOOR: usize = 3;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -775,7 +783,6 @@ const MODAL_OPENERS_FLOOR: usize = 4;
 /// neither total can be quietly re-cut.
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Analyses/Transient", 1, 1),
-    ("Analyses/Stb", 0, 1),
     ("Solver", 1, 0),
     ("Variables", 0, 1),
     ("Save", 0, 1),
