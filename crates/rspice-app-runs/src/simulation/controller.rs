@@ -85,6 +85,7 @@ pub use machine_memory::machine_memory;
 #[cfg(test)]
 mod manual_deck_tests;
 mod monte_carlo_checkpoint;
+mod optimization_run;
 pub mod prepared_run;
 #[cfg(test)]
 mod projection_ratchet;
@@ -336,6 +337,8 @@ pub struct SimulationController {
     /// Each is an independent prepared run; this record only schedules them
     /// and sums them up.
     pub active_campaign: Option<ActiveSimulationCampaign>,
+    /// The optimization a Run press started, between its candidates' runs.
+    active_optimization: Option<optimization_run::ActiveOptimization>,
 }
 
 impl Default for SimulationController {
@@ -419,6 +422,7 @@ impl SimulationController {
             deck_preparation_hold: None,
             touchstone_export_policy: TouchstoneExportPolicy::disabled(),
             active_campaign: None,
+            active_optimization: None,
         }
     }
 
@@ -487,6 +491,7 @@ impl SimulationController {
                         campaign.pending.clear();
                         campaign.cancelled = true;
                     }
+                    self.stop_optimization();
                     model.simulation.execution.status = "Cancelling".to_owned();
                     self.run_line(model, LogSeverity::Info, "Cancellation requested");
                 }
@@ -1022,12 +1027,23 @@ impl SimulationController {
         self.running_task = None;
         self.transient_post = transient_post::TransientPostCoordinator::default();
         self.active_campaign = None;
+        self.active_optimization = None;
     }
 
     fn start_manual_deck_simulation(&mut self, state: &mut impl RunHost) {
         self.start_authorized_snapshot(state);
     }
     fn start_simulate_run_set(&mut self, state: &mut impl RunHost) {
+        if state.model().sim_setup.run_set.mode
+            == rspice_simulation_contract::run_set::RunMode::Optimization
+        {
+            if self.has_active_batch() || self.active_optimization.is_some() {
+                state.prompt("A run is already in progress. Wait for it to finish, or cancel it.");
+                return;
+            }
+            self.start_optimization(state);
+            return;
+        }
         self.start_authorized_snapshot(state);
     }
     /// Start the next analysis in the queue
@@ -2244,6 +2260,7 @@ impl SimulationController {
         };
 
         self.complete_campaign_member(state, run_success);
+        self.complete_optimization_candidate(state, completed_run_id);
 
         log::info!("Simulation batch completed");
     }

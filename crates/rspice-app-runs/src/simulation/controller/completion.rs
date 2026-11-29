@@ -348,6 +348,7 @@ impl SimulationController {
                     analysis
                 });
                 self.seal_aborted_run(state.model_mut(), partial.take());
+                let aborted_run = self.current_run_id;
                 if let Some(run_sequence) = self.current_run_id {
                     super::run_lines::announce_run_end(state.model_mut(), run_sequence);
                 }
@@ -386,6 +387,7 @@ impl SimulationController {
                 manual_run.pending_run_buffer = None;
                 state.model_mut().simulation.execution.status = "Aborted".to_string();
                 self.complete_campaign_member(state, false);
+                self.complete_optimization_candidate(state, aborted_run);
             }
             Err(e) => {
                 let attribution = e.attribution().cloned();
