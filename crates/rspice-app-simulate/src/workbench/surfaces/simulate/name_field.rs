@@ -34,11 +34,19 @@ const LIST_MIN_ROWS: f32 = 4.0;
 /// click names what is under it for `request.owner`'s field, and Escape
 /// gives the pick up. The names come back through [`take_picked_names`].
 pub(crate) fn pick_on_schematic(wb: &mut WorkbenchSession, request: PickRequest) {
-    let prompt = format!(
-        "Click {} on the schematic for {}, or press Escape to cancel.",
-        request.kind.what(),
-        request.label
-    );
+    let prompt = if request.repeat {
+        format!(
+            "Click each {} on the schematic for {}, then press Escape.",
+            request.kind.what(),
+            request.label
+        )
+    } else {
+        format!(
+            "Click {} on the schematic for {}, or press Escape to cancel.",
+            request.kind.what(),
+            request.label
+        )
+    };
     wb.schematic_pick.arm(request);
     wb.activate(Workspace::Design);
     wb.prompt(prompt);
@@ -57,6 +65,8 @@ pub(crate) struct PickAsk {
     pub field: u64,
     pub kind: PickKind,
     pub label: String,
+    /// The field gathers a set of names: the pick keeps taking clicks.
+    pub repeat: bool,
 }
 
 fn ask_slot() -> Id {
@@ -108,6 +118,9 @@ pub(crate) struct NameFieldSpec<'a> {
     pub stale: Option<&'a str>,
     /// What a pick on the schematic names, when the field offers one.
     pub pick: Option<PickKind>,
+    /// The list is a set of names: a pick keeps taking clicks until Escape,
+    /// each name joining the set.
+    pub repeat: bool,
     /// What the list says when the design offers nothing to list.
     pub empty: &'a str,
 }
@@ -317,6 +330,24 @@ fn with_token(value: &str, name: &str, list: bool) -> String {
     }
 }
 
+/// `value` with the names picked on the schematic for it. A set takes each
+/// name it does not hold yet after the names it has; otherwise each pick
+/// takes the last name's place.
+fn with_picked(value: &str, picked: &[String], set: bool, list: bool) -> String {
+    picked.iter().fold(value.to_owned(), |value, name| {
+        let held = value
+            .split(',')
+            .any(|held| held.trim().eq_ignore_ascii_case(name));
+        if !set || last_token(&value, list).is_empty() {
+            with_token(&value, name, list)
+        } else if held {
+            value
+        } else {
+            format!("{}, {name}", value.trim_end())
+        }
+    })
+}
+
 /// The offered names whose text holds `query` anywhere, ignoring case.
 pub(crate) fn matching<'a>(offered: &'a [String], query: &str) -> Vec<&'a String> {
     let query = query.to_lowercase();
@@ -362,7 +393,7 @@ pub(crate) fn name_field(
             let well_id = ui.make_persistent_id(("rspice.name-field", label));
             let well = well(ui, label, value, spec, well_id, well_width);
             if let Some(kind) = spec.pick {
-                pick_button(ui, label, kind, well_id.value(), height);
+                pick_button(ui, label, kind, well_id.value(), height, spec.repeat);
             }
             well
         },
@@ -386,16 +417,17 @@ fn well(
         .data(|data| data.get_temp::<NameList>(state_id))
         .unwrap_or_default();
 
-    // A name picked on the schematic for this field.
-    let picked = ui.data_mut(|data| {
+    // The names picked on the schematic for this field.
+    let picked: Vec<String> = ui.data_mut(|data| {
         let answers = data.get_temp_mut_or_default::<Vec<(u64, String)>>(answer_slot());
-        let at = answers
-            .iter()
-            .position(|(field, _)| *field == well_id.value())?;
-        Some(answers.remove(at).1)
+        let (mine, others) = std::mem::take(answers)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(field, _)| *field == well_id.value());
+        *answers = others;
+        mine.into_iter().map(|(_, name)| name).collect()
     });
-    if let Some(name) = picked {
-        *value = with_token(value, &name, spec.list);
+    if !picked.is_empty() {
+        *value = with_picked(value, &picked, spec.list && spec.repeat, spec.list);
         list.close();
     }
 
@@ -552,7 +584,7 @@ fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32, inset: f32) -> (egui
 
 /// The square button that picks the field's name on the schematic, lit
 /// while its pick is armed.
-fn pick_button(ui: &mut Ui, label: &str, kind: PickKind, field: u64, side: f32) {
+fn pick_button(ui: &mut Ui, label: &str, kind: PickKind, field: u64, side: f32, repeat: bool) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let armed = ui.data(|data| data.get_temp::<u64>(armed_slot())) == Some(field);
@@ -593,6 +625,7 @@ fn pick_button(ui: &mut Ui, label: &str, kind: PickKind, field: u64, side: f32) 
             field,
             kind,
             label: label.to_owned(),
+            repeat,
         };
         ui.data_mut(|data| data.insert_temp(ask_slot(), ask));
     }
@@ -609,6 +642,20 @@ mod tests {
         assert_eq!(shown, ["x1.out", "x1.n2"]);
         let shown: Vec<_> = matching(&offered, "ut").into_iter().cloned().collect();
         assert_eq!(shown, ["out", "x1.out"]);
+    }
+
+    #[test]
+    fn picks_join_a_set_and_replace_a_single_name() {
+        let picked = ["V2".to_owned(), "V3".to_owned(), "v2".to_owned()];
+        assert_eq!(with_picked("V1", &picked, true, true), "V1, V2, V3");
+        assert_eq!(with_picked("", &picked[..1], true, true), "V2");
+        assert_eq!(with_picked("V1, ", &picked[..1], true, true), "V1, V2");
+        assert_eq!(
+            with_picked("out, r", &picked[..1], false, true),
+            "out, V2",
+            "a pair's pick takes its last name's place"
+        );
+        assert_eq!(with_picked("out", &picked, false, false), "v2");
     }
 
     #[test]
@@ -658,6 +705,7 @@ mod tests {
             list: false,
             stale,
             pick: Some(PickKind::Net),
+            repeat: false,
             empty: "The design has no nets",
         };
         let well = std::cell::Cell::new(0_u64);

@@ -69,6 +69,7 @@ pub(super) fn row(
         list: false,
         stale: names.stale(DesignNameKind::Probe, false, &before),
         pick: Some(PickKind::Probe),
+        repeat: false,
         empty: "The design has no loop probes".to_owned(),
     };
     stated_field(ui, label, &hint, |ui| {

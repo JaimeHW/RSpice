@@ -235,12 +235,12 @@ impl AnalysisDraft {
             }
             Self::Qpxf(setup) => {
                 let current = setup.current_output;
-                let single = matches!(
-                    setup.source_selection,
-                    crate::quasi_periodic_draft::QpxfSourceSelection::Single
-                );
+                use crate::quasi_periodic_draft::QpxfSourceSelection;
+                let single = matches!(setup.source_selection, QpxfSourceSelection::Single);
+                let named = matches!(setup.source_selection, QpxfSourceSelection::Named);
                 vec![
                     field("Input source", Source, &mut setup.input_source).read_when(single),
+                    list("Selected sources", Source, &mut setup.input_sources).read_when(named),
                     field("Current branch", Instance, &mut setup.output_branch).read_when(current),
                     field("Output", Net, &mut setup.output_node).read_when(!current),
                     field("Reference node", Net, &mut setup.output_ref).read_when(!current),

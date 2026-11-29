@@ -14,8 +14,8 @@ use crate::simulation::plan::{
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row,
-    design_name_row, design_name_row_enabled, frequency_sweep_fields, full_width_field, input_row,
-    input_row_enabled, name_input_row, sub_header, switch_row,
+    design_name_row, design_name_row_enabled, design_name_set_row, frequency_sweep_fields,
+    full_width_field, input_row, input_row_enabled, name_input_row, sub_header, switch_row,
 };
 
 /// Render the QPSS fields.
@@ -317,7 +317,13 @@ pub(super) fn transfer_fields(
             );
         }
         Sources::Named => {
-            transfer_list(ui, "Source names, one per line", &mut setup.input_sources);
+            design_name_set_row(
+                ui,
+                "Selected sources",
+                DesignNameKind::Source,
+                &mut setup.input_sources,
+                names,
+            );
         }
         Sources::AllIndependent => {}
     }

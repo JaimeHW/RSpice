@@ -30,7 +30,7 @@ pub struct QuasiPeriodicTransferDraft {
     pub frequency_axis: QpxfFrequencyAxis,
     pub source_selection: QpxfSourceSelection,
     pub input_source: String,
-    /// One complete name per line; spaces and hierarchy punctuation are preserved.
+    /// The sources' names, separated by commas or one a line.
     pub input_sources: String,
     pub current_output: bool,
     pub output_node: String,
@@ -116,7 +116,7 @@ impl QuasiPeriodicTransferDraft {
             QpxfSourceSelection::Named => {
                 let mut names: Vec<String> = self
                     .input_sources
-                    .lines()
+                    .split([',', '\n'])
                     .map(str::trim)
                     .filter(|v| !v.is_empty())
                     .map(String::from)
@@ -248,5 +248,30 @@ impl QuasiPeriodicTransferDraft {
             "{source} → {output} · {sweep} {axis} · [{}]",
             self.output_lattice
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_sources_are_read_from_commas_and_lines() {
+        for written in ["V1, I2", "V1\nI2", "V1,\n I2,"] {
+            let draft = QuasiPeriodicTransferDraft {
+                source_selection: QpxfSourceSelection::Named,
+                input_sources: written.into(),
+                ..Default::default()
+            };
+            let AnalysisSpec::Qpxf { controls, .. } = draft.to_spec().expect("the draft reads")
+            else {
+                panic!("a QPXF draft states a QPXF analysis");
+            };
+            assert_eq!(
+                controls.input_sources,
+                Some(QpxfSources::Named(vec!["V1".into(), "I2".into()])),
+                "{written:?}"
+            );
+        }
     }
 }

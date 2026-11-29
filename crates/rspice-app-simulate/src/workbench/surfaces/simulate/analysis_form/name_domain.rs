@@ -102,6 +102,7 @@ pub(super) fn hinted_design_name_row(
             list,
             stale: names.stale(kind, list, value),
             pick: Some(pick_kind(kind)),
+            repeat: false,
             empty: nothing_of(kind, names.names),
         },
         true,
@@ -127,6 +128,7 @@ pub(super) fn design_name_row_enabled(
             list: false,
             stale: enabled.then(|| names.stale(kind, false, value)).flatten(),
             pick: Some(pick_kind(kind)),
+            repeat: false,
             empty: nothing_of(kind, names.names),
         },
         enabled,
@@ -139,6 +141,9 @@ pub(super) struct NameRow<'a> {
     pub list: bool,
     pub stale: Option<String>,
     pub pick: Option<PickKind>,
+    /// The list is a set of names, gathered by a pick that keeps taking
+    /// clicks.
+    pub repeat: bool,
     pub empty: String,
 }
 
@@ -180,6 +185,7 @@ pub(super) fn name_row_control(
                 list: row.list,
                 stale: row.stale.as_deref(),
                 pick: row.pick,
+                repeat: row.repeat,
                 empty: &row.empty,
             },
             width,
@@ -224,6 +230,32 @@ pub(super) fn stale_line(ui: &mut Ui, reason: &str) {
     });
 }
 
+/// A row that names a set of the design's names of `kind`, separated by
+/// commas, which a pick on the schematic gathers one click at a time.
+pub(super) fn design_name_set_row(
+    ui: &mut Ui,
+    label: &str,
+    kind: DesignNameKind,
+    value: &mut String,
+    names: FormNames<'_>,
+) -> Response {
+    offered_name_row(
+        ui,
+        label,
+        None,
+        value,
+        NameRow {
+            offered: names.names.offered(kind),
+            list: true,
+            stale: names.stale(kind, true, value),
+            pick: Some(pick_kind(kind)),
+            repeat: true,
+            empty: nothing_of(kind, names.names),
+        },
+        true,
+    )
+}
+
 /// The row that names the periodic sources a form modulates or tones on: a
 /// list of names from the design's periodic sources.
 pub(super) fn named_periodic_source_row(
@@ -243,6 +275,7 @@ pub(super) fn named_periodic_source_row(
             list: true,
             stale,
             pick: Some(PickKind::Source),
+            repeat: true,
             empty: "The design has no periodic sources".to_owned(),
         },
         true,

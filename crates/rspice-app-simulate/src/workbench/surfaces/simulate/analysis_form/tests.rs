@@ -796,6 +796,52 @@ fn a_transfer_function_port_the_design_does_not_hold_is_marked_stale() {
     );
 }
 
+/// QPXF's selected sources are a set of the design's sources in one name
+/// field: each is read against the design, and one it lacks is marked with
+/// the fields' own sentence and kept as written.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn qpxf_selected_sources_are_read_against_the_design() {
+    use crate::workbench::app_state::design_names::DesignNames;
+    use rspice_simulation_contract::quasi_periodic_draft::QpxfSourceSelection;
+
+    let design = DesignNames::listed(
+        "amp",
+        vec!["0".to_owned(), "OUT".to_owned()],
+        vec!["VDD".to_owned(), "VIN".to_owned()],
+        vec!["VDD".to_owned(), "VIN".to_owned()],
+        Vec::new(),
+    );
+    let names = FormNames {
+        names: &design,
+        variables: &[],
+    };
+    let mut draft = AnalysisDraft::for_kind(AnalysisKind::Qpxf);
+    let AnalysisDraft::Qpxf(setup) = &mut draft else {
+        unreachable!("the draft is the one just built");
+    };
+    setup.source_selection = QpxfSourceSelection::Named;
+    setup.input_sources = "VIN, V9".to_owned();
+    let (painted, nodes) = xf_form_frames(&mut draft, names, &Err(String::new()), None);
+    let field = nodes
+        .iter()
+        .find(|node| {
+            node.role() == egui::accesskit::Role::TextInput
+                && node.label() == Some("Selected sources")
+        })
+        .expect("the selected sources are one name field");
+    assert!(
+        field.invalid().is_some(),
+        "a source the design lacks is marked"
+    );
+    assert_eq!(field.description(), Some("No source V9 in amp"));
+    assert!(painted.iter().any(|line| line == "No source V9 in amp"));
+    let AnalysisDraft::Qpxf(setup) = &draft else {
+        unreachable!("the draft is the one just built");
+    };
+    assert_eq!(setup.input_sources, "VIN, V9", "kept as written");
+}
+
 /// A deck with a supply beside its signal generator is exactly the case an
 /// inference must not answer, and the form says so where the offer would be.
 #[test]

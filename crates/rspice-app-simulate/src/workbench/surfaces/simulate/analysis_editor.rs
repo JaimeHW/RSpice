@@ -414,7 +414,7 @@ pub(super) fn analysis_editor(
                 owner: pick_owner,
                 field: ask.field,
                 label: ask.label,
-                repeat: false,
+                repeat: ask.repeat,
                 return_to: Workspace::Simulate,
             },
         );

@@ -212,6 +212,7 @@ fn stepped_rows(
                 list: false,
                 stale: form.stale(DesignNameKind::Swept, false, &before),
                 pick: kind.pick(),
+                repeat: false,
                 empty: format!("The design has no {}", kind.plural()),
             },
             ui.is_enabled(),
