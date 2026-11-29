@@ -152,19 +152,22 @@ pub(super) fn plan_variables(model: &crate::workbench::app_state::Model) -> Vec<
         .unwrap_or_default()
 }
 
-/// One grid under its section header.
+/// One grid under its section header. Returns where the grid's bottom edge
+/// stands: the body's closing gap under it is not the grid's.
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
     kind: StartupKind,
     nets: Nets<'_>,
     variables: &[DesignVariable],
-) {
-    panel_body(ui, |ui| {
+) -> f32 {
+    let bottom = panel_body(ui, |ui| {
         section_header(ui, kind.label(), None);
         table(ui, cx, kind, nets, variables);
+        ui.cursor().top()
     });
     row_menu(ui, cx, kind);
+    bottom
 }
 
 /// What a row of the grid shows: its net as the deck spells it, its value,

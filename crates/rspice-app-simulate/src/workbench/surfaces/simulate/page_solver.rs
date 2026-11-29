@@ -43,7 +43,8 @@ pub struct OptionsPage {
 }
 
 /// The page: the form in two columns of equal width, the grids under it in
-/// the same two, one rule between the columns from the bar to the grids' end.
+/// the same two, one rule between the columns from the bar to the grids'
+/// bottom edge, flush with their last row's rule.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let t = Tokens::get(ui.ctx());
     let top = ui.cursor().top();
@@ -53,13 +54,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let nets = cx.model.simulation_occurrence_nets();
     let nets = nets.as_deref().map(Vec::as_slice);
     let variables = startup::plan_variables(cx.model);
-    let bottom = halves(ui, split, |ui, right| {
+    let mut bottom = top;
+    halves(ui, split, |ui, right| {
         let kind = if right {
             rspice_simulation_contract::options::StartupKind::NodeSet
         } else {
             rspice_simulation_contract::options::StartupKind::InitialCondition
         };
-        startup::show(ui, cx, kind, nets, &variables);
+        bottom = bottom.max(startup::show(ui, cx, kind, nets, &variables));
     });
     ui.painter().vline(
         left + split,
@@ -69,8 +71,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 }
 
 /// Lay `add` out twice side by side from the cursor, left of `split` and
-/// right of it, and move the cursor under the taller. Returns its bottom.
-fn halves(ui: &mut Ui, split: f32, mut add: impl FnMut(&mut Ui, bool)) -> f32 {
+/// right of it, and move the cursor under the taller.
+fn halves(ui: &mut Ui, split: f32, mut add: impl FnMut(&mut Ui, bool)) {
     let origin = ui.cursor().min;
     let width = ui.available_width();
     let mut bottom = origin.y;
@@ -96,7 +98,6 @@ fn halves(ui: &mut Ui, split: f32, mut add: impl FnMut(&mut Ui, bool)) -> f32 {
         origin,
         egui::pos2(origin.x + width, bottom),
     ));
-    bottom
 }
 
 /// What Reset to defaults leaves the plan holding: every field of the form
