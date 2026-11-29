@@ -1,4 +1,13 @@
-//! Add a scalar measurement to the pane the reader is working in.
+//! Add a scalar measurement to the outputs of the test that made the run
+//! the reader is working in, or to the pane they are working in.
+//!
+//! Over a run of the open test the measurement is the test's: it is added
+//! to the test's outputs, the same output the Outputs page lists and Verify
+//! gives a limit, and read on this run at once and on every run after.
+//! Opened from Simulate's dock it is added for the open test whether or not
+//! a run of it is shown. Over any other result (an imported one, a
+//! netlist's run, a run of another test) it is kept with the view, as
+//! follows.
 //!
 //! The expression is evaluated on the selected pane's bound analysis and
 //! kept with the document as `AddScalarMeasurement`. Like `.MEASURE` and the
@@ -25,13 +34,140 @@ use rspice_results_ui::document_dialogs::measurement::{
 
 use super::*;
 use crate::analysis::calculator;
+use crate::product::SimulationPlanId;
+use crate::state::EvidenceDomain;
 use crate::state::{AnalysisResultFamilyMetadata, AnalysisResultPayload, RetainedTrace};
+use crate::workbench::framework::requests::AddToOutputs;
+use rspice_simulation_contract::design_names::DesignNameKind;
+
+/// What Add measurement says where there is no test to add to.
+const NO_TEST: &str = "Add an analysis first: outputs belong to its test.";
 
 /// Open Add measurement on the result the reader is looking at.
 pub fn open_measurement(state: &mut ResultsParts<'_>) {
     *state.result_document_dialog = Some(ResultDocumentDialog::Measurement(
         MeasurementDraft::default(),
     ));
+}
+
+/// Open Add measurement for the open test, over whatever workspace is in
+/// front: what it adds goes to the test's outputs, with or without a run.
+pub fn open_measurement_for_test(state: &mut ResultsParts<'_>) {
+    *state.result_document_dialog = Some(ResultDocumentDialog::Measurement(MeasurementDraft {
+        for_test: true,
+        ..MeasurementDraft::default()
+    }));
+}
+
+/// The open test, by identity and name.
+fn open_test(state: ResultsReads<'_>) -> Option<(SimulationPlanId, String)> {
+    let plan = state.model.sim_setup.stable_analysis_plan().ok()?.id();
+    let name = state.model.sim_setup.active_plan_name().as_str().to_owned();
+    Some((plan, name))
+}
+
+/// Whether test `plan` made `run`.
+fn made_by(run: &SimulationRun, plan: SimulationPlanId) -> bool {
+    run.evidence_domain(Some(plan)) == EvidenceDomain::ThisPlan
+}
+
+/// Where Add to outputs adds a signal or an expression of the run
+/// `dataset`: to the open test, named, where it made the run; else why not.
+pub fn outputs_target(
+    state: ResultsReads<'_>,
+    dataset: crate::product::DatasetId,
+) -> Result<String, String> {
+    let (plan, test) = open_test(state).ok_or_else(|| NO_TEST.to_owned())?;
+    let run = state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| run.dataset_id == dataset)
+        .ok_or_else(|| "The run is no longer held.".to_owned())?;
+    match run.evidence_domain(Some(plan)) {
+        EvidenceDomain::ThisPlan => Ok(test),
+        EvidenceDomain::AnotherPlan => {
+            Err("Another test made this run; open that test to add outputs to it.".to_owned())
+        }
+        EvidenceDomain::ManualDeck => {
+            Err("A netlist made this run, and a netlist has no outputs.".to_owned())
+        }
+        EvidenceDomain::Legacy | EvidenceDomain::NoDataset => {
+            Err("This run names no test to add outputs to.".to_owned())
+        }
+    }
+}
+
+/// Add `expression` to the open test's outputs straight after this call,
+/// as one step of Undo, or select the output that already reads it; the
+/// status bar names the test.
+pub fn send_to_outputs(state: &mut ResultsParts<'_>, expression: String) {
+    state.workbench.outbox.push(AddToOutputs(expression));
+}
+
+/// Why the test would refuse `expression` as an output, as a sentence.
+fn output_check(expression: &str) -> Result<(), String> {
+    crate::state::SavedOutput::new(
+        "measurement",
+        expression,
+        crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .map(drop)
+    .map_err(|reason| {
+        let reason = reason.trim().trim_end_matches('.');
+        let mut characters = reason.chars();
+        characters.next().map_or_else(String::new, |first| {
+            format!("{}{}.", first.to_uppercase(), characters.as_str())
+        })
+    })
+}
+
+/// The form with nothing to read and nothing it may add, and why.
+fn refused(refusal: String) -> MeasurementPreview {
+    MeasurementPreview {
+        pane: String::new(),
+        signals: Vec::new(),
+        signal_units: Vec::new(),
+        x_unit: String::new(),
+        value: Ok(None),
+        refusal: Some(refusal),
+        family: None,
+        adds_to: None,
+        unread: None,
+    }
+}
+
+/// The form opened for `test` with no run of it shown: the design's
+/// signals to pick from, and the expression checked as the test would
+/// check it, to be read on the test's next run.
+fn unread(state: ResultsReads<'_>, draft: &MeasurementDraft, test: String) -> MeasurementPreview {
+    let expression = draft.expression.trim();
+    let signals = state
+        .model
+        .design_names()
+        .offered(DesignNameKind::Signal)
+        .to_vec();
+    let signal_units = signals
+        .iter()
+        .map(|signal| if signal.starts_with("I(") { "A" } else { "V" }.to_owned())
+        .collect();
+    MeasurementPreview {
+        pane: String::new(),
+        signals,
+        signal_units,
+        x_unit: String::new(),
+        value: if expression.is_empty() {
+            Ok(None)
+        } else {
+            output_check(expression).map(|()| None)
+        },
+        refusal: None,
+        family: None,
+        unread: Some(format!("It is read on the next run of {test}.")),
+        adds_to: Some(test),
+    }
 }
 
 /// The result document a measurement lands in: Results' own while Results
@@ -85,20 +221,23 @@ fn remembered<T: Clone>(
 
 /// What the form shows for `draft` on this frame.
 pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> MeasurementPreview {
-    let (run, analysis) = match reading_analysis(state) {
-        Ok(found) => found,
-        Err(refusal) => {
-            return MeasurementPreview {
-                pane: String::new(),
-                signals: Vec::new(),
-                signal_units: Vec::new(),
-                x_unit: String::new(),
-                value: Ok(None),
-                refusal: Some(refusal),
-                family: None,
-            };
+    let test = open_test(state);
+    let reading = reading_analysis(state);
+    if draft.for_test {
+        let Some((plan, name)) = &test else {
+            return refused(NO_TEST.to_owned());
+        };
+        if !matches!(&reading, Ok((run, _)) if made_by(run, *plan)) {
+            return unread(state, draft, name.clone());
         }
+    }
+    let (run, analysis) = match reading {
+        Ok(found) => found,
+        Err(refusal) => return refused(refusal),
     };
+    let adds_to = test
+        .filter(|(plan, _)| made_by(run, *plan))
+        .map(|(_, name)| name);
     let pane = measured_document(state).and_then(|document_id| {
         let (_, pane_id) = super::super::persistent_document::reading_position(state, document_id)?;
         let document = state
@@ -137,6 +276,26 @@ pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> Measurement
     let format =
         |value: f64| rspice_results::number_format::fmt_si_significant(value, &unit, digits);
     let (value, family) = match family {
+        // An output reads every member, and its limit is Verify's: the
+        // members' distribution is what the form reads.
+        Some(noun) if adds_to.is_some() => {
+            let statistics = if expression.is_empty() {
+                Ok(None)
+            } else {
+                output_check(expression).and_then(|()| {
+                    remembered(&memo.family, source, || {
+                        measure_family(run, analysis, expression)
+                    })
+                    .map(|measured| Some(statistics_line(&measured, format)))
+                })
+            };
+            let preview = FamilyPreview {
+                family: noun,
+                statistics: statistics.clone(),
+                judged: None,
+            };
+            (statistics, Some(preview))
+        }
         Some(noun) => {
             let measured = (!expression.is_empty())
                 .then(|| {
@@ -176,6 +335,8 @@ pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> Measurement
         None => (
             if expression.is_empty() {
                 Ok(None)
+            } else if let (Some(_), Err(reason)) = (&adds_to, output_check(expression)) {
+                Err(reason)
             } else {
                 remembered(&memo.value, source, || evaluate(analysis, expression))
                     .map(|value| Some(format(value)))
@@ -215,6 +376,8 @@ pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> Measurement
         value,
         refusal: None,
         family,
+        adds_to,
+        unread: None,
     }
 }
 
@@ -285,6 +448,12 @@ pub(super) fn commit(
     if expression.is_empty() {
         return Err("Enter an expression to measure.".to_owned());
     }
+    if adds_to_test(state.results_reads(), draft, &expression)? {
+        // The test takes it straight after this call, as one step of Undo,
+        // and the status bar names the test.
+        send_to_outputs(state, expression);
+        return Ok(None);
+    }
     let (run, analysis) = reading_analysis(state.results_reads())?;
     // What could not be read now is refused, as the preview says why; what
     // is kept is the definition alone.
@@ -351,6 +520,35 @@ pub(super) fn commit(
     };
     transact(state, document_id, vec![edit])?;
     Ok(None)
+}
+
+/// Whether Add sends `expression` to the open test's outputs: over a run
+/// the test made, or opened for the test. What the test would refuse, or
+/// what does not read on the run shown, is refused here, as the preview
+/// says why, before anything is written.
+fn adds_to_test(
+    state: ResultsReads<'_>,
+    draft: &MeasurementDraft,
+    expression: &str,
+) -> Result<bool, String> {
+    let test = open_test(state).map(|(plan, _)| plan);
+    let shown = reading_analysis(state)
+        .ok()
+        .filter(|(run, _)| test.is_some_and(|plan| made_by(run, plan)));
+    if !draft.for_test && shown.is_none() {
+        return Ok(false);
+    }
+    if test.is_none() {
+        return Err(NO_TEST.to_owned());
+    }
+    output_check(expression)?;
+    if let Some((run, analysis)) = shown {
+        match family_of(run, analysis) {
+            Some(_) => drop(measure_family(run, analysis, expression)?),
+            None => drop(evaluate(analysis, expression)?),
+        }
+    }
+    Ok(true)
 }
 
 /// Keep `expression` as a measurement of the view that keeps the strip of

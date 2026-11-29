@@ -9,6 +9,8 @@ fn preview(value: Result<Option<String>, String>) -> MeasurementPreview {
         value,
         refusal: None,
         family: None,
+        adds_to: None,
+        unread: None,
     }
 }
 

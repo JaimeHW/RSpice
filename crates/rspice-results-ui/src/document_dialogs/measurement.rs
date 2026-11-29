@@ -1,4 +1,6 @@
-//! Add a scalar measurement to the selected pane of a result document.
+//! Add a scalar measurement to the outputs of the test that made the run
+//! shown, or, over a result no open test made, to the selected pane of a
+//! result document.
 //!
 //! The reader picks a measurement from the catalogue — searchable, grouped
 //! by what it measures — and fills its labelled arguments; the fields write
@@ -32,6 +34,9 @@ pub struct MeasurementDraft {
     /// Over a family: the limits a yield is judged against, as typed.
     pub lower: String,
     pub upper: String,
+    /// Opened over Simulate for the open test: it is added to the test's
+    /// outputs, and needs no run to be.
+    pub for_test: bool,
 }
 
 /// What the host resolved a family pane's draft to: the measurement is
@@ -67,6 +72,13 @@ pub struct MeasurementPreview {
     pub refusal: Option<String>,
     /// Present when the pane shows a family of results.
     pub family: Option<FamilyPreview>,
+    /// The test whose outputs it is added to, when it goes there: over a
+    /// run of the open test, or opened for the test. `None` keeps it with
+    /// the view, as over an imported result or a netlist's run.
+    pub adds_to: Option<String>,
+    /// What the value line says once an expression is typed and no run of
+    /// the test is shown to read it on: it is added unread.
+    pub unread: Option<String>,
 }
 
 /// What the line under Expression says before anything is typed.
@@ -102,67 +114,97 @@ pub fn show(
         .function
         .and_then(|spec| spec.call(&draft.arguments).err());
     let family = preview.family.as_ref();
-    CommandForm::new("Add measurement", "Add")
-        .wide()
-        .describe(if family.is_some() {
+    let test = preview.adds_to.as_deref();
+    // Typed, and waiting for a run of the test to read it on.
+    let unread = preview
+        .unread
+        .as_deref()
+        .filter(|_| !draft.expression.trim().is_empty() && matches!(preview.value, Ok(None)));
+    let describe = match (test, family) {
+        (Some(test), _) => format!(
             "Pick a measurement and fill its arguments, or type any expression that reduces to \
-             one number. It is evaluated once on every member of the family the pane shows, and \
-             the distribution is kept in the document."
+             one number. It is added to the outputs of {test} and read on every run of it, where \
+             Verify can give it a limit."
+        ),
+        (None, Some(_)) => "Pick a measurement and fill its arguments, or type any expression \
+                            that reduces to one number. It is evaluated once on every member of \
+                            the family the pane shows, and the distribution is kept in the view."
+            .to_owned(),
+        (None, None) => "Pick a measurement and fill its arguments, or type any expression that \
+                         reduces to one number. Its value on the selected pane is kept in the \
+                         view."
+            .to_owned(),
+    };
+    let ready = matches!(preview.value, Ok(Some(_))) || unread.is_some();
+    CommandForm::new(
+        "Add measurement",
+        if test.is_some() {
+            "Add to outputs"
         } else {
-            "Pick a measurement and fill its arguments, or type any expression that reduces to \
-             one number. Its value on the selected pane is kept in the document."
-        })
-        .primary_enabled(
-            refusal.is_none() && incomplete.is_none() && matches!(preview.value, Ok(Some(_))),
-        )
-        .status(refusal.map_or(Ok(None), Err))
-        .show(ctx, |rows| {
+            "Add to view"
+        },
+    )
+    .wide()
+    .describe(&describe)
+    .primary_enabled(refusal.is_none() && incomplete.is_none() && ready)
+    .status(refusal.map_or(Ok(None), Err))
+    .show(ctx, |rows| {
+        if let Some(test) = test {
+            rows.value("Test", test);
+            if !preview.pane.is_empty() {
+                rows.value("Run", &preview.pane);
+            }
+        } else {
             rows.value("Pane", &preview.pane);
-            if let Some(family) = family {
-                rows.value("Family", &family.family);
-            }
-            let groups = picker_groups();
-            let selected = draft
-                .function
-                .map_or_else(|| CUSTOM.to_owned(), MeasureSpec::short_signature);
-            if let Some((group, option)) = rows.searchable_select(
-                "Measurement",
-                FUNCTION_SALT,
-                &selected,
-                &groups,
-                &mut draft.search,
-            ) {
-                pick(
-                    draft,
-                    in_group(MeasureGroup::ALL[group])[option],
-                    &preview.signals,
-                );
-            }
-            function_rows(rows, draft, preview);
-            if rows
-                .text("Expression", field, &mut draft.expression, "rms(V(out))")
-                .changed()
-            {
-                reread(draft);
-            }
-            // Over a family the line states the members' distribution; the
-            // statistic kept is picked below it.
-            let value = family.map_or(&preview.value, |family| &family.statistics);
-            // The line is never blank: before anything is typed it says what
-            // Add waits for, so the form keeps one pitch.
-            match (&incomplete, value) {
-                (Some(problem), _) => rows.field_line(Some(field), FieldLine::Error(problem)),
-                (None, Ok(None)) => {
-                    rows.field_line(Some(field), FieldLine::Derived(EXPRESSION_MISSING));
-                }
-                (None, Ok(Some(value))) => value_rows(rows, field, value),
-                (None, Err(reason)) => rows.field_line(Some(field), FieldLine::Error(reason)),
-            }
-            if let Some(family) = family {
-                family_rows(rows, draft, family, preview);
-            }
-            Some(field)
-        })
+        }
+        if let Some(family) = family {
+            rows.value("Family", &family.family);
+        }
+        let groups = picker_groups();
+        let selected = draft
+            .function
+            .map_or_else(|| CUSTOM.to_owned(), MeasureSpec::short_signature);
+        if let Some((group, option)) = rows.searchable_select(
+            "Measurement",
+            FUNCTION_SALT,
+            &selected,
+            &groups,
+            &mut draft.search,
+        ) {
+            pick(
+                draft,
+                in_group(MeasureGroup::ALL[group])[option],
+                &preview.signals,
+            );
+        }
+        function_rows(rows, draft, preview);
+        if rows
+            .text("Expression", field, &mut draft.expression, "rms(V(out))")
+            .changed()
+        {
+            reread(draft);
+        }
+        // Over a family the line states the members' distribution; the
+        // statistic kept is picked below it.
+        let value = family.map_or(&preview.value, |family| &family.statistics);
+        // The line is never blank: before anything is typed it says what
+        // Add waits for, so the form keeps one pitch.
+        match (&incomplete, value) {
+            (Some(problem), _) => rows.field_line(Some(field), FieldLine::Error(problem)),
+            (None, Ok(None)) => rows.field_line(
+                Some(field),
+                FieldLine::Derived(unread.unwrap_or(EXPRESSION_MISSING)),
+            ),
+            (None, Ok(Some(value))) => value_rows(rows, field, value),
+            (None, Err(reason)) => rows.field_line(Some(field), FieldLine::Error(reason)),
+        }
+        // A test's output reports every member's value, and Verify judges
+        // them; the statistic and the yield are a view's.
+        if let Some(family) = family.filter(|_| test.is_none()) {
+            family_rows(rows, draft, family, preview);
+        }
+        Some(field)
+    })
 }
 
 /// The rows of `draft`'s catalogued function: what it measures, then its

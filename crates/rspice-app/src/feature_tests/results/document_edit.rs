@@ -653,7 +653,7 @@ fn a_measurement_added_over_the_plot_page_is_on_the_measurements_page() {
     replay.choose_command("Add measurement");
     replay.click("Expression", Role::TextInput);
     replay.type_text("rms(V(out))");
-    replay.click("Add", Role::Button);
+    replay.click("Add to view", Role::Button);
     assert!(
         replay.app.state.results.result_document_dialog.is_none(),
         "Add keeps the measurement"

@@ -144,6 +144,50 @@ impl Engineer {
         self.step(vec![button(at, false)])
     }
 
+    /// The menu of the first control named `label` a reader can click,
+    /// opened with a right click at its centre once two frames in a row have
+    /// drawn it there.
+    pub(super) fn context_menu(&mut self, label: &str) -> &[Control] {
+        let clickable = |control: &&Control| {
+            control.label == label
+                && matches!(
+                    control.role,
+                    Role::Button
+                        | Role::TreeItem
+                        | Role::Row
+                        | Role::ListItem
+                        | Role::ListBoxOption
+                )
+        };
+        let mut before = self
+            .shown
+            .iter()
+            .find(clickable)
+            .map(|control| control.center);
+        let mut at = None;
+        for _ in 0..4 {
+            let now = self
+                .step(Vec::new())
+                .iter()
+                .find(clickable)
+                .map(|control| control.center);
+            if now.is_some() && now == before {
+                at = now;
+                break;
+            }
+            before = now;
+        }
+        let at = at.unwrap_or_else(|| panic!("no {label} to right-click"));
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.step(vec![egui::Event::PointerMoved(at), secondary(true)]);
+        self.step(vec![secondary(false)])
+    }
+
     /// The text one frame paints, a run of text a line: what a reader sees,
     /// including the cells no control names.
     pub(super) fn painted(&mut self) -> String {
@@ -775,12 +819,16 @@ impl Engineer {
     }
 
     /// Add measurement over the result on show: the command, `expression`
-    /// typed into its field, and Add. The value the project keeps.
+    /// typed into its field, and Add to outputs, which adds it to the test
+    /// that made the run. The value the project reads of it.
     pub(super) fn measure(&mut self, expression: &str) -> f64 {
         self.command("Add measurement");
         self.press("Expression", Role::TextInput);
         self.type_text(expression);
-        let shown = self.press("Add", Role::Button).to_vec();
+        let shown = self.press("Add to outputs", Role::Button).to_vec();
+        // The test takes it after the frame, and reads it from the run on
+        // the next.
+        self.step(Vec::new());
         // A form that stays open says why under its field, or in the status
         // line.
         assert!(
@@ -857,11 +905,45 @@ impl Drop for Scratch {
     }
 }
 
-/// What the project's kept measurement `expression` reads: on the run shown,
-/// else on the first run that reads it. The project keeps the definition,
-/// never a value.
+/// What the open test's output `expression` reads on the run shown, else on
+/// the first run that kept a value of it: one number, or why there is none.
+pub(super) fn output_value(app: &RSpiceApp, expression: &str) -> Option<Result<f64, String>> {
+    use rspice_app_state::state::SavedOutputMaterializationStatus as Status;
+    let model = &app.state.model;
+    let plan = model.sim_setup.stable_analysis_plan().ok()?.id();
+    let output = model
+        .workspace
+        .content
+        .plan_data(plan)?
+        .saved_outputs
+        .iter()
+        .find(|output| output.source_expression == expression)?;
+    let simulation = &model.simulation;
+    let mut why = None;
+    for run in simulation
+        .active_run()
+        .into_iter()
+        .chain(simulation.retained.runs.iter())
+    {
+        for (_, receipt) in simulation.output_receipts(run, output.id) {
+            match &receipt.status {
+                Status::Evaluated { value } => return Some(Ok(value.value())),
+                Status::Unavailable { reason } => why = why.or_else(|| Some(reason.clone())),
+                _ => {}
+            }
+        }
+    }
+    Some(Err(why.unwrap_or_else(|| "no run read it".to_owned())))
+}
+
+/// What the project's measurement `expression` reads: the open test's
+/// output, else the measurement a view keeps, on the run shown, else on the
+/// first run that reads it. The project keeps the definition, never a value.
 pub(super) fn kept(app: &RSpiceApp, expression: &str) -> f64 {
     use rspice_app_results::workbench::documents::result_document::document_edit::measurement_reading::read_kept;
+    if let Some(value) = output_value(app, expression) {
+        return value.unwrap_or_else(|why| panic!("{expression} reads no value: {why}"));
+    }
     let simulation = &app.state.model.simulation;
     app.state
         .model
