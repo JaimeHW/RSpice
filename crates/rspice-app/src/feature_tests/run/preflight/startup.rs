@@ -689,8 +689,8 @@ fn a_net_inside_an_instance_is_typed_by_its_address_and_starts_the_run_there() {
             "X1.R1_p",
             "R1_p is a port of /X1: name the net it connects to",
         ),
-        ("/X9/out", "the design has no instance /X9"),
-        ("/X1/nosuch", "/X1 has no net nosuch"),
+        ("/X9/out", "No net /X9/out in "),
+        ("/X1/nosuch", "No net /X1/nosuch in "),
         (
             "/X1/0",
             "/X1/0: 0 is ground, the reference every voltage is measured from",
@@ -800,7 +800,7 @@ fn a_net_a_row_cannot_name_is_refused_in_place() {
         "Edit Node: Add node\u{2026}",
         "nosuch",
     );
-    assert!(says(&page, "the design has no net nosuch"));
+    assert!(says(&page, "No net nosuch in "));
     retype_cell(
         &mut page,
         Grid::NodeSets,
@@ -965,7 +965,7 @@ fn a_row_naming_a_net_the_design_lost_is_marked_and_refuses_the_run() {
     app.state.model.sim_setup.commit_options(&options);
     let page = Page::open_on(app, SimulationPage::Solver);
     assert!(
-        says(&page, "the design has no net gone"),
+        says(&page, "No net gone in "),
         "the stale row says why it cannot start the run"
     );
     let mut app = page.app;

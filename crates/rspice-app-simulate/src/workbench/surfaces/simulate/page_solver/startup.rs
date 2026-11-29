@@ -25,9 +25,10 @@
 use egui::Ui;
 use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net, startup_value};
 use rspice_simulation::output_contract::selection::OccurrenceNets;
+use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::options::{
-    NodeVoltage, SimulationOptions, StartupKind, parse_si_value,
+    NodeVoltage, SimulationOptions, StartupKind, net_name_problem, parse_si_value,
 };
 use rspice_ui_kit::panels::{panel_body, section_header};
 
@@ -37,6 +38,7 @@ use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
     fitted_standard_width,
 };
+use crate::workbench::app_state::design_names::DesignNames;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
 use crate::workbench::state::Workspace;
@@ -183,10 +185,15 @@ pub(super) fn show(
 
 /// What a row of the grid shows: its net as the deck spells it, its value,
 /// and the failure's mark on the net when the run could not start there.
-fn stored_cells(row: &NodeVoltage, nets: Nets<'_>, variables: &[DesignVariable]) -> Vec<Cell> {
+fn stored_cells(
+    row: &NodeVoltage,
+    nets: Nets<'_>,
+    names: &DesignNames,
+    variables: &[DesignVariable],
+) -> Vec<Cell> {
     let net = row.deck_net();
     let stale = nets.ok().and_then(|nets| {
-        startup_net(&row.net, nets)
+        row_net(&row.net, nets, names)
             .and_then(|_| startup_value(&row.value, variables))
             .err()
     });
@@ -242,6 +249,7 @@ fn table(
     variables: &[DesignVariable],
 ) {
     let rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let names = cx.model.design_names();
     let grid = &mut cx.state.options.grids[slot(kind)];
     let count = rows.len() + 1;
     let place_at = |index: usize| -> Option<Place> {
@@ -272,7 +280,7 @@ fn table(
 
     let mut cells = rows
         .iter()
-        .map(|row| stored_cells(row, nets, variables))
+        .map(|row| stored_cells(row, nets, &names, variables))
         .collect::<Vec<_>>();
     cells.push(new_cells(grid.adding.as_deref()));
     if let Some(refused) = &grid.refused
@@ -638,6 +646,21 @@ fn cancel_cell(cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind, cell: &OpenC
     }
 }
 
+/// The design's spelling of the net `name` names, or why a row cannot name
+/// it. A net the design lacks is said as every name field says it; a name
+/// no net can have, ground among them, keeps its own reason.
+fn row_net(name: &str, nets: &[OccurrenceNets], names: &DesignNames) -> Result<String, String> {
+    startup_net(name, nets).map_err(|problem| {
+        let leaf = name.trim().rsplit(['/', '.']).next().unwrap_or_default();
+        if net_name_problem(leaf).is_some() {
+            return problem;
+        }
+        names
+            .stale(DesignNameKind::Net, false, name, &[])
+            .unwrap_or(problem)
+    })
+}
+
 /// The design's spelling of the net `text` names, or why the grid's row at
 /// `place` cannot name it.
 fn drawn_net(
@@ -645,9 +668,10 @@ fn drawn_net(
     place: Place,
     text: &str,
     nets: Nets<'_>,
+    names: &DesignNames,
 ) -> Result<String, String> {
     let nets = nets.map_err(Clone::clone)?;
-    let net = startup_net(text, nets)?;
+    let net = row_net(text, nets, names)?;
     let taken = rows
         .iter()
         .enumerate()
@@ -669,6 +693,7 @@ fn close_cell(
 ) -> bool {
     let text = cell.text.trim().to_owned();
     let mut rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let names = cx.model.design_names();
     let grid = &mut cx.state.options.grids[slot(kind)];
     let outcome = match (cell.place, cell.col) {
         // A new row with no net was never wanted.
@@ -677,7 +702,7 @@ fn close_cell(
             grid.refused = None;
             return true;
         }
-        (Place::New, Col::Node) => drawn_net(&rows, Place::New, &text, nets).map(|net| {
+        (Place::New, Col::Node) => drawn_net(&rows, Place::New, &text, nets, &names).map(|net| {
             grid.adding = Some(net);
             grid.refused = None;
             grid.open = Some(OpenCell {
@@ -698,7 +723,7 @@ fn close_cell(
             })
         }
         (Place::Row(index), Col::Node) => {
-            drawn_net(&rows, cell.place, &text, nets).map(|net| match rows.get_mut(index) {
+            drawn_net(&rows, cell.place, &text, nets, &names).map(|net| match rows.get_mut(index) {
                 Some(row) if row.net != net => {
                     row.net = net;
                     Some(rows)
@@ -821,6 +846,7 @@ fn paste_rows(
     variables: &[DesignVariable],
 ) {
     let mut rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let names = cx.model.design_names();
     let mut problems = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let mut words = line.split('\t').map(str::trim);
@@ -833,7 +859,7 @@ fn paste_rows(
         }
         let read = nets
             .map_err(Clone::clone)
-            .and_then(|nets| startup_net(node, nets))
+            .and_then(|nets| row_net(node, nets, &names))
             .and_then(|net| startup_value(value, variables).map(|value| (net, value)));
         match read {
             Ok((net, value)) => match rows
