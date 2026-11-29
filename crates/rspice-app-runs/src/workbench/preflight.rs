@@ -1167,6 +1167,7 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
             if let Some(observed) = unread_output(plan, payload, output) {
                 blockers.push(PreflightIssue {
                     check: "Specification measurement".to_owned(),
+                    headline: None,
                     observed,
                     required: "An enabled analysis that gives each limited output a value"
                         .to_owned(),
