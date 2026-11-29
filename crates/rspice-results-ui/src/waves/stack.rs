@@ -540,15 +540,46 @@ pub fn model_is_visible(
     }
 }
 
+/// What draws the strips a tool acts on, which decides whether a strip is
+/// there to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripSurface {
+    /// The Results sheet: it draws the strips it does not hide, or the one
+    /// it maximizes.
+    Sheet,
+    /// A stack fitted to one analysis, as the dock's Plot page: it draws
+    /// that analysis' strip, none while it has nothing to draw, whatever the
+    /// sheet hides or maximizes, and no strip drawn against a signal.
+    Fitted(Option<AnalysisPresentationKey>),
+}
+
+impl StripSurface {
+    /// Whether this surface draws `model`'s strip, one of `models`.
+    pub fn draws(
+        self,
+        model: &StripModel,
+        models: &[StripModel],
+        results: &ResultViewerState,
+    ) -> bool {
+        match self {
+            Self::Sheet => model_is_visible(model, models, results),
+            Self::Fitted(drawn) => drawn == Some(model.analysis_key),
+        }
+    }
+}
+
+/// The active pane, while `surface` draws its strip: its strip model, its
+/// place among the strip's panes and the pane.
 pub fn active_pane<'a>(
     models: &'a [StripModel],
     results: &ResultViewerState,
+    surface: StripSurface,
 ) -> Option<(&'a StripModel, usize, UnitPane<'a>)> {
     let active = results.active_wave_pane.as_ref()?;
     let model = models
         .iter()
         .find(|model| model.analysis_key == active.analysis)
-        .filter(|model| model_is_visible(model, models, results))?;
+        .filter(|model| surface.draws(model, models, results))?;
     model
         .unit_panes()
         .into_iter()

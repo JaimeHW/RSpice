@@ -108,7 +108,12 @@ fn zoom_from_a_companion_pane_moves_the_strips_shared_abscissa() {
         analysis,
         unit: units[phase_ordinal].clone(),
     });
-    zoom_active_pane(&mut state.results_parts(), &Tokens::default(), 0.5);
+    zoom_active_pane(
+        &mut state.results_parts(),
+        &Tokens::default(),
+        0.5,
+        StripSurface::Sheet,
+    );
 
     let shared = pane_x(&state, analysis, rspice_results_ui::waves::SHARED_X_SLOT)
         .expect("the strip's shared window took the zoom");
@@ -165,7 +170,12 @@ fn a_logarithmic_pane_zooms_about_its_geometric_centre() {
         .analysis_plot_view_pane_mut(super::super::super::ResultViewer::Waves, analysis, 0)
         .y = Some(before);
 
-    zoom_active_pane(&mut state.results_parts(), &Tokens::default(), 0.5);
+    zoom_active_pane(
+        &mut state.results_parts(),
+        &Tokens::default(),
+        0.5,
+        StripSurface::Sheet,
+    );
 
     let after = state
         .results
@@ -217,7 +227,11 @@ fn fitting_a_pane_releases_every_ordinal_the_strip_pinned() {
         unit: units[0].clone(),
     });
 
-    fit_active_pane(&mut state.results_parts(), &Tokens::default());
+    fit_active_pane(
+        &mut state.results_parts(),
+        &Tokens::default(),
+        StripSurface::Sheet,
+    );
 
     assert!(
         !state.results.results.session.analysis_strip_axis_is_pinned(

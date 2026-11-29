@@ -180,7 +180,7 @@ pub(super) fn reconcile_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
         presentation.complex_number_display(),
         t,
     );
-    if active_pane(&models, &state.results.session).is_some() {
+    if active_pane(&models, &state.results.session, StripSurface::Sheet).is_some() {
         return;
     }
 
@@ -224,12 +224,13 @@ pub(super) fn reconcile_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
 /// when the sheet has it, else the first, as the page fits it. While the
 /// page is in front its band's tools act on that strip, so an active pane
 /// of an analysis the page does not draw, or a strip drawn against a signal
-/// it does not draw, hands them to the page's top pane.
+/// it does not draw, hands them to the page's top pane. Returns the
+/// analysis the page draws, none while it has nothing to draw.
 pub(super) fn reconcile_plot_page_pane(
     state: &mut ResultsParts<'_>,
     t: &Tokens,
     shown: Option<AnalysisPresentationKey>,
-) {
+) -> Option<AnalysisPresentationKey> {
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
         &state.model.simulation,
@@ -237,12 +238,9 @@ pub(super) fn reconcile_plot_page_pane(
         presentation.complex_number_display(),
         t,
     );
-    let Some(model) = shown
+    let model = shown
         .and_then(|shown| models.iter().find(|model| model.analysis_key == shown))
-        .or_else(|| models.first())
-    else {
-        return;
-    };
+        .or_else(|| models.first())?;
     let session = &mut state.results.session;
     session.xy_focus.active = None;
     let panes = model.unit_panes();
@@ -255,6 +253,7 @@ pub(super) fn reconcile_plot_page_pane(
             unit: pane.unit.to_owned(),
         });
     }
+    Some(model.analysis_key)
 }
 
 fn matching_spec_limits(
@@ -329,9 +328,9 @@ pub(super) fn spec_limits_available(state: &mut ResultsParts<'_>, t: &Tokens) ->
         presentation.complex_number_display(),
         t,
     );
-    active_pane(&models, &state.results.session).is_some_and(|(model, _, pane)| {
-        !matching_spec_limits(state.results_reads(), model, &pane, t).is_empty()
-    })
+    active_pane(&models, &state.results.session, StripSurface::Sheet).is_some_and(
+        |(model, _, pane)| !matching_spec_limits(state.results_reads(), model, &pane, t).is_empty(),
+    )
 }
 
 pub(super) fn family_envelope_available(state: &mut ResultsParts<'_>, t: &Tokens) -> bool {
@@ -343,7 +342,8 @@ pub(super) fn family_envelope_available(state: &mut ResultsParts<'_>, t: &Tokens
         t,
     );
     let generation = state.results.models.generation();
-    let Some((model, _, pane)) = active_pane(&models, &state.results.session) else {
+    let Some((model, _, pane)) = active_pane(&models, &state.results.session, StripSurface::Sheet)
+    else {
         return false;
     };
     !extent::family_envelopes(&mut state.results.plans.envelopes, generation, model, &pane)
@@ -374,7 +374,7 @@ fn cursor_marker_target(
         .cursors
         .a
         .filter(|value| value.is_finite())?;
-    let (model, _, pane) = active_pane(models, &state.results.session)?;
+    let (model, _, pane) = active_pane(models, &state.results.session, StripSurface::Sheet)?;
     let pane_traces = pane
         .traces
         .iter()
