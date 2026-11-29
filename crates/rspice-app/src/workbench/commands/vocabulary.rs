@@ -584,7 +584,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SimulateCommand::Run.key(),
     SimulateCommand::Stop.key(),
     SimulateCommand::Check.key(),
-    SimulateCommand::ManagePlans.key(),
     SimulateCommand::AddAnalysis.key(),
     SourceCommand::GenerateNetlist.key(),
     SourceCommand::ShowInSchematic.key(),

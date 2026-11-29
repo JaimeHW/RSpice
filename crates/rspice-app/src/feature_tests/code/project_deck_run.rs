@@ -217,7 +217,6 @@ fn the_run_menu_reads_run_deck_and_offers_nothing_of_a_plan() {
         "Run deck"
     );
     for plan in [
-        SimulateCommand::ManagePlans,
         SimulateCommand::AddAnalysis,
         SimulateCommand::Page(SimulationPage::Solver),
         SimulateCommand::Page(SimulationPage::Analyses),

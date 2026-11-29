@@ -472,9 +472,7 @@ fn the_analysis_catalogue_is_hosted_by_the_frame_on_every_route() {
 /// [`every_studio_workflow_draft_has_an_overlay_fixture`] counts the list
 /// against the enum rather than trusting the sentence.
 pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
-    use rspice_app_simulate::workbench::state::workflow_drafts::{
-        ClonePlanDraft, SimulationPlanManagerDraft, SimulationWorkflowDialog,
-    };
+    use rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog;
     use rspice_app_state::simulation::plan::{
         AnalysisKind, AnalysisNumericOverride, NumericOverrideOption, SolverOwnership,
     };
@@ -508,21 +506,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         overlays.push(("analysis options · Operating point".to_owned(), app));
     }
 
-    // The plan manager.
-    let mut app = studio_route(SimulationPage::Analyses, None);
-    let plan_id = app
-        .state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("the fixture holds a stable plan")
-        .id();
-    let plan_name = app.state.model.sim_setup.active_plan_name().to_string();
-    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::PlanManager(
-        SimulationPlanManagerDraft::new(plan_id, plan_name),
-    ));
-    overlays.push(("plan manager".to_owned(), app));
-
     // Compare, on two tests that differ.
     let mut app = studio_route(SimulationPage::Analyses, None);
     let first = app
@@ -537,21 +520,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         rspice_app_simulate::workbench::state::CompareTestsDraft { first, second },
     ));
     overlays.push(("compare tests".to_owned(), app));
-
-    // Cloning the plan, from the header that offers it.
-    let mut app = studio_route(SimulationPage::Analyses, None);
-    let plan_id = app
-        .state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("the fixture holds a stable plan")
-        .id();
-    let plan_name = app.state.model.sim_setup.active_plan_name().to_string();
-    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::ClonePlan(
-        ClonePlanDraft::for_source(plan_id, &plan_name),
-    ));
-    overlays.push(("clone plan".to_owned(), app));
 
     // The guided variable import, opened through its own entry point on a
     // sheet carrying a resolvable row and an unreadable one — both panes of
@@ -598,22 +566,15 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                 .simulation_workflow
                 .as_ref()
                 .map(|workflow| match workflow {
-                    SimulationWorkflowDialog::PlanManager(_) => "PlanManager",
                     SimulationWorkflowDialog::CompareTests(_) => "CompareTests",
-                    SimulationWorkflowDialog::ClonePlan(_) => "ClonePlan",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
                 })
         })
         .collect();
-    let missing: Vec<&str> = [
-        "PlanManager",
-        "CompareTests",
-        "ClonePlan",
-        "DesignVariableImport",
-    ]
-    .into_iter()
-    .filter(|variant| !opened.contains(variant))
-    .collect();
+    let missing: Vec<&str> = ["CompareTests", "DesignVariableImport"]
+        .into_iter()
+        .filter(|variant| !opened.contains(variant))
+        .collect();
     assert!(
         missing.is_empty(),
         "these workflow dialogs are outside every overlay sweep: {missing:?}"
@@ -690,7 +651,7 @@ fn every_studio_text_field_and_switch_announces_a_name() {
          reaching the surfaces it claims to check"
     );
     assert!(
-        swept >= studio_routes().len() + 4 + analysis_catalogue_fixtures().len(),
+        swept >= studio_routes().len() + 3 + analysis_catalogue_fixtures().len(),
         "the sweep ran {swept} surfaces; every route and every overlay is one"
     );
 }

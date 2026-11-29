@@ -49,11 +49,6 @@ fn poll_waiting_preparations(app: &mut RSpiceApp) {
             rspice_app_code::workbench::code::SourceFeature,
         >(app));
     }
-    if app.state.runs.waiting.campaign.is_some() {
-        rspice_app_simulate::workbench::surfaces::simulate::plan_manager::poll_waiting_campaign(
-            &mut features::cx::<rspice_app_simulate::workbench::simulate::SimulateFeature>(app),
-        );
-    }
 }
 
 /// Draw the page in front, and then carry out the commands that waited for
@@ -2281,27 +2276,36 @@ mod tests {
         );
     }
 
-    /// The plan manager is opened by a global command — the run configuration
-    /// chip, the Simulate menu and the palette all reach it from any
-    /// workspace — but the only host that painted it ran inside the Simulate
-    /// surface. Off that surface the command set its draft and nothing
-    /// appeared, so every one of those controls was dead.
+    /// A workflow dialog is drawn over whatever workspace the reader is on:
+    /// Compare opens from the tests list, which the navigator draws beside
+    /// other workspaces too. The only host that painted such a dialog once
+    /// ran inside the Simulate surface, so off it the draft was set and
+    /// nothing appeared.
     ///
     /// The assertion is the rendered tree rather than the draft: the draft was
     /// already correct when the defect shipped.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn the_plan_manager_paints_from_a_workspace_that_is_not_simulate() {
-        use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
-
+    fn a_workflow_dialog_paints_from_a_workspace_that_is_not_simulate() {
         let ctx = Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let mut app = RSpiceApp::test_instance();
         app.state.open_project_session();
         app.state.workbench.workspace = Workspace::Design;
-
-        app.execute_command_key(SimulateCommand::ManagePlans.key());
+        let first = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .unwrap()
+            .id();
+        let second = app.state.model.add_test("ota_tran").unwrap();
+        app.state.simulate.simulation_workflow = Some(
+            rspice_app_simulate::workbench::state::SimulationWorkflowDialog::CompareTests(
+                rspice_app_simulate::workbench::state::CompareTestsDraft { first, second },
+            ),
+        );
         assert_ne!(app.state.workbench.workspace, Workspace::Simulate);
 
         let output = ctx.run_ui(
@@ -2334,12 +2338,12 @@ mod tests {
             .nodes;
         let hosts = nodes
             .iter()
-            .filter(|(_, node)| node.label() == Some("Simulation plans"))
+            .filter(|(_, node)| node.label() == Some("Compare tests"))
             .count();
         assert_eq!(
             hosts,
             1,
-            "the plan manager has {hosts} hosts off the Simulate surface; \
+            "Compare has {hosts} hosts off the Simulate surface; \
              labels: {:?}",
             nodes
                 .iter()

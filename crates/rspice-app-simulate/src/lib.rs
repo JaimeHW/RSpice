@@ -77,11 +77,9 @@ pub mod workbench {
 
         pub(crate) use model::Model;
         pub(crate) use session::shortcuts::runtime_command_platform;
-        pub(crate) use sim_setup::plan_catalog::{
-            SimulationPlanCloneOptions, SimulationPlanLineage, SimulationPlanName,
-        };
+        pub(crate) use sim_setup::plan_catalog::SimulationPlanName;
         pub(crate) use sim_setup::{
-            AcSetup, DcSetup, ReferencePvtPoint, SimSetupState, SimulationSavePolicy, TranSetup,
+            AcSetup, DcSetup, SimSetupState, SimulationSavePolicy, TranSetup,
         };
     }
     pub mod chrome {

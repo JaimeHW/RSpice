@@ -8,7 +8,6 @@
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::User;
-use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
     ModelBindingAction, apply_model_binding_action,
 };
@@ -246,23 +245,6 @@ fn follow_the_reference(app: &mut RSpiceApp) {
             corner: None,
         },
     );
-}
-
-/// The chip's whole purpose is the plan manager. Navigating to Simulation
-/// Studio instead left the manager reachable only from a button inside it.
-#[test]
-fn the_plan_chip_owns_no_dialog_construction_of_its_own() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    app.state.workbench.workspace = Workspace::Design;
-
-    app.execute_command_key(SimulateCommand::ManagePlans.key());
-
-    assert!(matches!(
-        app.state.simulate.simulation_workflow,
-        Some(rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog::PlanManager(_))
-    ));
-    assert_ne!(app.state.workbench.workspace, Workspace::Simulate);
 }
 
 /// A plan picked in the popover is the one Run runs, and the chip names it.

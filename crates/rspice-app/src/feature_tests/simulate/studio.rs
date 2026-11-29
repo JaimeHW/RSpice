@@ -7,32 +7,26 @@ use super::workflow_dialogs::show_workflow_dialogs_on_stage;
 use crate::workbench::RSpiceApp;
 use egui::Rect;
 use egui::vec2;
-use rspice_app_simulate::workbench::state::workflow_drafts::ClonePlanDraft;
-use rspice_app_simulate::workbench::surfaces::simulate::workflows::commit_clone_plan;
+use rspice_app_simulate::workbench::simulate::SimulateFeature;
+use rspice_app_simulate::workbench::state::workflow_drafts::SavedOutputDraft;
 use rspice_app_simulate::workbench::surfaces::simulate::workflows::finish_workflow_choice;
 use rspice_app_workbench::ui::widgets::DialogChoice;
+use rspice_app_workbench::workbench::framework::feature::Cx;
 
 /// A committed plan edit is answered on the status bar: the reader made the
 /// gesture and is looking at its result, so nothing is toasted.
 #[test]
 fn a_committed_simulation_workflow_answers_on_the_status_bar() {
+    fn commit(_: &mut Cx<'_, SimulateFeature>, _: &SavedOutputDraft) -> Result<String, String> {
+        Ok("Output saved.".to_owned())
+    }
     let mut app = RSpiceApp::test_instance();
-    let mut draft = ClonePlanDraft::for_source(
-        app.state
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .unwrap()
-            .id(),
-        app.state.model.sim_setup.active_plan_name().as_str(),
-    );
-    draft.name = "Committed clone".to_owned();
 
     finish_workflow_choice(
         &mut crate::workbench::features::cx(&mut app),
         DialogChoice::Primary,
-        draft,
-        commit_clone_plan,
+        SavedOutputDraft::default(),
+        commit,
     );
     app.state.drain_notices(&egui::Context::default());
 

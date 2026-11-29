@@ -24,7 +24,6 @@ pub mod pages;
 pub mod participation;
 mod plan_configuration;
 mod plan_issue_wording;
-pub mod plan_manager;
 mod run_points;
 mod shared_fields;
 pub(crate) mod tests_compare;
@@ -57,7 +56,7 @@ pub use tests_list::TestsListState;
 
 use std::collections::HashSet;
 
-use egui::{Align, Align2, Color32, Layout, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
+use egui::{Align, Align2, Layout, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 
 use crate::product::{AnalysisInstanceId, ContentDigest, SimulationPlanId};
 use crate::simulation::SimulationController;
@@ -78,14 +77,11 @@ use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::{CommandSet, Cx};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
-use crate::workbench::state::{
-    ClonePlanDraft, SimulationPlanManagerDraft, SimulationPlanManagerMode,
-    SimulationWorkflowDialog, WorkbenchSession, Workspace,
-};
+use crate::workbench::state::{SimulationWorkflowDialog, WorkbenchSession, Workspace};
 use rspice_simulation::runner::{TfRunConfig, infer_tf_run_config};
 
 use super::super::design_system::{
-    StatusMark, WorkbenchIcon, property_row, property_row_control_columns, property_row_problem,
+    WorkbenchIcon, property_row, property_row_control_columns, property_row_problem,
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 
@@ -243,13 +239,10 @@ impl SimulateFeature {
     /// Paint whichever plan-editing overlay is open, over whatever workspace the
     /// reader is on, and carry any refusal it raised to a toast.
     ///
-    /// The frame calls this, not [`show`]. Only one of the nine overlays is
-    /// genuinely chrome: the plan manager, which the toolbar's run configuration
-    /// chip and `SimulateCommand::ManagePlans` open from the menu bar, the
-    /// palette and the shortcut map, on any workspace. The other seven drafts are
-    /// each opened by a control on one setup page — cloning the plan and renaming
-    /// an analysis from the Analyses route, a design variable from Variables, a
-    /// saved output from Outputs, and so on.
+    /// The frame calls this, not [`show`]. Compare is opened from the tests
+    /// list, which the navigator draws beside other workspaces too; the other
+    /// drafts are each opened by a control on one setup page — a design
+    /// variable from Variables, a saved output from Outputs, and so on.
     ///
     /// The catalogue is the reason they are hosted together anyway. Its invoker is
     /// the navigator's creating action, which the panel draws on all nine setup

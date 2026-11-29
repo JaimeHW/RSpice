@@ -491,7 +491,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
     (
         ApplicationMenu::Simulate,
         &[
-            "Tests… | manage-simulation-plans |  | on",
             "Add analysis… | add-analysis |  | on",
             "---",
             "Setup >",

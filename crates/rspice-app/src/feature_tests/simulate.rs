@@ -28,8 +28,6 @@ mod page_runset_parity;
 mod pages;
 mod participation;
 mod plan_create;
-mod plan_exchange;
-mod plan_manager;
 mod plan_removal;
 mod press_sweep;
 mod receipt_log;

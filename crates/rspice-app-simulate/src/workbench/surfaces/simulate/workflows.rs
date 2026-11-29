@@ -5,10 +5,8 @@
 //! The draft also reports who consumes the thing being edited, because these
 //! edits are shared across every analysis in the plan.
 
-mod clone_plan;
 mod commit;
 
-pub use clone_plan::*;
 pub use commit::*;
 
 use super::*;
@@ -35,13 +33,9 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
         return;
     };
     match workflow {
-        SimulationWorkflowDialog::PlanManager(draft) => {
-            super::plan_manager::plan_manager_dialog(ctx, cx, draft);
-        }
         SimulationWorkflowDialog::CompareTests(draft) => {
             super::tests_compare::compare_dialog(ctx, cx, draft);
         }
-        SimulationWorkflowDialog::ClonePlan(draft) => clone_plan_dialog(ctx, cx, draft),
         // Moved out above.
         SimulationWorkflowDialog::DesignVariableImport(_) => {}
     }

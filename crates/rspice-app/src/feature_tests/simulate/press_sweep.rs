@@ -561,8 +561,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Solver", 0),
     ("analysis catalogue · Results workspace", 0),
     ("analysis options · Operating point", 12),
-    ("plan manager", 11),
-    ("clone plan", 8),
+    ("compare tests", 0),
     ("design variable import", 12),
 ];
 
@@ -705,7 +704,10 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// The Save page and the saved output and capture group dialogs went with
 /// their eighteen controls; the Outputs page's bar carries Add output and the
 /// Save menu (215).
-const PRESSED_FLOOR: usize = 215;
+///
+/// The plan manager and the clone dialog went, the tests list in their
+/// place, and Compare came (196).
+const PRESSED_FLOOR: usize = 196;
 
 /// Controls that are wired to nothing.
 ///
@@ -731,9 +733,9 @@ const DEAD_CONTROLS: &[&str] = &[];
 
 /// How many presses the segmented-selection arm excuses.
 ///
-/// Four: the analysis stack's selected instance on each of the two Analyses
-/// fixtures that select one the other does not, the plan manager's active plan,
-/// and the Options page's Balanced preset. A stack row announces a fresh identity per
+/// Three: the analysis stack's selected instance on each of the two Analyses
+/// fixtures that select one the other does not, and the Options page's
+/// Balanced preset. A stack row announces a fresh identity per
 /// fixture, so the operating point's own selected row is a second control of the
 /// same shape rather than the same control seen twice — it arrived with the
 /// analysis-options surface, which moved from the Solver route, where no stack
@@ -741,10 +743,10 @@ const DEAD_CONTROLS: &[&str] = &[];
 /// asserted by name below: reselecting the preset the plan already holds
 /// changes nothing.
 ///
-/// Five since the operating point's temperature became three side-by-side
+/// Four since the operating point's temperature became three side-by-side
 /// choices: its selected "Follow run set" holds its selection like the
 /// Options page's preset does.
-const HELD_SELECTION_CEILING: usize = 5;
+const HELD_SELECTION_CEILING: usize = 4;
 
 /// Presses whose whole product leaves this process.
 ///
@@ -812,7 +814,6 @@ const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Analyses/Transient", 1, 1),
     ("Solver", 1, 0),
     ("analysis options · Operating point", 2, 0),
-    ("plan manager", 1, 0),
 ];
 
 /// Modals a sweep press opened that Escape does not close here.
@@ -1138,9 +1139,8 @@ surface_press_cases! {
         every_control_on_the_catalogue_over_the_results_workspace_answers_its_press),
     (22, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
-    (23, "plan manager", every_control_on_the_plan_manager_answers_its_press),
-    (24, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (25, "design variable import",
+    (23, "compare tests", every_control_on_the_compare_dialog_answers_its_press),
+    (24, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 
@@ -1291,9 +1291,9 @@ fn press_every_destructive_control() {
 ///
 /// `page_variables.rs`'s "Import…" and the Corners & sweeps page's Import… and
 /// Export… are the controls any surface this sweep opens reaches `rfd` from.
-/// Every other picker in the studio is behind a route the
-/// sweep's fixtures do not stand on — the plan manager's package import and
-/// export are drawn only in its exchange mode, and its draft opens in Browse.
+/// Every other picker in the studio is behind a route the sweep's fixtures do
+/// not stand on: the tests list's Export setup… and Import setup… are rows of
+/// a menu only a secondary click opens.
 /// This control used to raise a real Open dialog on the developer's desktop
 /// and hold the test thread until a person closed it, so an unattended sweep
 /// hung and an attended one recorded whichever file the person picked.

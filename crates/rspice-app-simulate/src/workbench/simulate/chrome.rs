@@ -60,7 +60,6 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
             ui,
             cx.model,
             &chip_state(cx),
-            cx.foreign_availability(SimulateCommand::ManagePlans.key()),
             cx.foreign_availability(SimulateCommand::AddAnalysis.key()),
             cx.wb.workspace == Workspace::Design,
             layout.run_control_height,
@@ -71,22 +70,16 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
 }
 
 /// Do what the reader asked of the run chip, each through the path the
-/// Simulate pages take: open the plan manager or the analysis catalogue,
-/// make a plan active as the manager does, include an analysis or leave it
+/// Simulate pages take: open the analysis catalogue, open a test as the
+/// tests list does, include an analysis or leave it
 /// out as the Analyses page does, open an analysis there, or set the
 /// reference PVT.
 fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequest) {
     match request {
-        RunChipRequest::ManagePlans => cx.execute(SimulateCommand::ManagePlans.key()),
         RunChipRequest::AddAnalysis => cx.execute(SimulateCommand::AddAnalysis.key()),
         RunChipRequest::EditSetup => setup_panel::open(cx, None),
         RunChipRequest::ActivatePlan(id) => {
-            match crate::workbench::surfaces::simulate::plan_manager::lifecycle::commit_activate_plan(
-                cx, id,
-            ) {
-                Ok(message) => cx.wb.prompt(message),
-                Err(error) => cx.wb.prompt(format!("Could not open the plan: {error}")),
-            }
+            crate::workbench::surfaces::simulate::tests_list::open_test(cx, id);
         }
         RunChipRequest::Include(id, included) => {
             crate::workbench::surfaces::simulate::lifecycle::apply_analysis_action(

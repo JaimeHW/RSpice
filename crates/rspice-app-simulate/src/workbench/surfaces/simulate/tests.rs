@@ -46,35 +46,6 @@ fn add_named_output(
     super::page_outputs::add_output(&mut harness.cx(), "V(out)", "V(out)").expect("source output");
 }
 
-/// A load resistance with its bounds, as a test bench would write it, added
-/// to the active plan through the store.
-fn seed_design_variable(model: &mut crate::workbench::app_state::Model) {
-    use crate::state::{DesignVariable, DesignVariableQuantity, DesignVariableRange};
-
-    let plan_id = model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable plan")
-        .id();
-    let variable = DesignVariable::new(
-        "RLOAD_TEST",
-        "10 kohm",
-        DesignVariableQuantity::Resistance,
-        "Verification load used by characterization plans",
-        Some(DesignVariableRange {
-            minimum: "1 kohm".to_owned(),
-            maximum: "1 Mohm".to_owned(),
-        }),
-        false,
-    )
-    .expect("a valid variable");
-    model
-        .workspace
-        .content
-        .add_design_variable(plan_id, variable)
-        .expect("the plan accepts it");
-}
-
 #[test]
 fn run_set_workload_counts_generated_pss_spectrum_task() {
     let mut harness = SimulateTestHost::harness();
@@ -1031,183 +1002,31 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
 }
 
 #[test]
-fn clone_workflow_creates_fresh_plan_and_payload_identities_without_results() {
-    let mut harness = SimulateTestHost::harness();
-    harness.model.provision_test_project_technology_contract();
-    seed_design_variable(&mut harness.model);
-    add_named_output(&mut harness);
-    let source_id = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable source plan")
-        .id();
-    let source_payload = harness
-        .model
-        .workspace
-        .content
-        .plan_data(source_id)
-        .expect("source payload")
-        .clone();
-    let retained_runs_before = harness
-        .model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .map(|run| (run.run_id, run.dataset_id, run.id))
-        .collect::<Vec<_>>();
-    let mut draft = ClonePlanDraft::for_source(
-        harness.model.sim_setup.stable_analysis_plan().unwrap().id(),
-        harness.model.sim_setup.active_plan_name().as_str(),
-    );
-    draft.name = "Independent characterization".to_owned();
-
-    commit_clone_plan(&mut harness.cx(), &draft).expect("valid clone");
-
-    let clone_id = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("active clone")
-        .id();
-    assert_ne!(clone_id, source_id);
-    assert_eq!(
-        harness.model.sim_setup.active_plan_name().as_str(),
-        draft.name
-    );
-    let clone_payload = harness
-        .model
-        .workspace
-        .content
-        .plan_data(clone_id)
-        .expect("cloned payload");
-    assert_eq!(clone_payload.design_variables.len(), 1);
-    assert_eq!(clone_payload.saved_outputs.len(), 1);
-    assert_ne!(
-        clone_payload.design_variables[0].id,
-        source_payload.design_variables[0].id
-    );
-    assert_ne!(
-        clone_payload.saved_outputs[0].id,
-        source_payload.saved_outputs[0].id
-    );
-    assert_eq!(
-        harness
-            .model
-            .simulation
-            .retained
-            .runs
-            .iter()
-            .map(|run| (run.run_id, run.dataset_id, run.id))
-            .collect::<Vec<_>>(),
-        retained_runs_before
-    );
-}
-
-#[test]
-fn plan_manager_export_import_remaps_all_local_identities() {
-    let mut harness = SimulateTestHost::harness();
-    harness.model.provision_test_project_technology_contract();
-    seed_design_variable(&mut harness.model);
-    add_named_output(&mut harness);
-    let source_plan = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable source plan");
-    let source_id = source_plan.id();
-    let source_analysis_ids = source_plan
-        .instances()
-        .iter()
-        .map(|instance| instance.id())
-        .collect::<Vec<_>>();
-    let source_payload = harness
-        .model
-        .workspace
-        .content
-        .plan_data(source_id)
-        .expect("source payload")
-        .clone();
-    let json = super::plan_manager::export_simulation_plan_package(&harness.model, source_id)
-        .expect("portable export");
-
-    let (imported_id, _) = super::plan_manager::commit_import_simulation_plan(
-        &mut harness.cx(),
-        &json,
-        "Imported independent characterization",
-    )
-    .expect("portable import validates and commits");
-
-    assert_ne!(imported_id, source_id);
-    assert_eq!(
-        harness.model.sim_setup.active_plan_name().as_str(),
-        "Imported independent characterization"
-    );
-    let imported_plan = harness.model.sim_setup.stable_analysis_plan().unwrap();
-    assert!(
-        imported_plan
-            .instances()
-            .iter()
-            .all(|instance| !source_analysis_ids.contains(&instance.id()))
-    );
-    let imported_payload = harness
-        .model
-        .workspace
-        .content
-        .plan_data(imported_id)
-        .expect("imported payload");
-    assert_eq!(imported_payload.design_variables.len(), 1);
-    assert_eq!(imported_payload.saved_outputs.len(), 1);
-    assert_ne!(
-        imported_payload.design_variables[0].id,
-        source_payload.design_variables[0].id
-    );
-    assert_ne!(
-        imported_payload.saved_outputs[0].id,
-        source_payload.saved_outputs[0].id
-    );
-    assert_eq!(imported_payload.regression_baseline_run, None);
-}
-
-#[test]
 fn cancelling_a_simulation_workflow_never_invokes_its_commit() {
+    use crate::workbench::state::DesignVariableImportDraft;
+    fn refuse(
+        _: &mut Cx<'_, SimulateFeature>,
+        _: &DesignVariableImportDraft,
+    ) -> Result<String, String> {
+        panic!("a cancelled dialog commits nothing");
+    }
     let mut harness = SimulateTestHost::harness();
-    let source_id = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable source plan")
-        .id();
-    let inactive_before = harness.model.sim_setup.inactive_plans().len();
-    let mut draft = ClonePlanDraft::for_source(
-        harness.model.sim_setup.stable_analysis_plan().unwrap().id(),
-        harness.model.sim_setup.active_plan_name().as_str(),
-    );
-    draft.name = "Cancelled clone".to_owned();
-    harness.state.simulation_workflow = Some(SimulationWorkflowDialog::ClonePlan(draft.clone()));
+    let draft = DesignVariableImportDraft {
+        source_name: "sheet.csv".to_owned(),
+        headers: Vec::new(),
+        cells: Vec::new(),
+        binding: Vec::new(),
+        rows: Vec::new(),
+        sheet_refusal: None,
+        validation_error: None,
+    };
+    harness.state.simulation_workflow = Some(SimulationWorkflowDialog::DesignVariableImport(
+        draft.clone(),
+    ));
 
-    finish_workflow_choice(
-        &mut harness.cx(),
-        DialogChoice::Cancelled,
-        draft,
-        commit_clone_plan,
-    );
+    finish_workflow_choice(&mut harness.cx(), DialogChoice::Cancelled, draft, refuse);
 
     assert!(harness.state.simulation_workflow.is_none());
-    assert_eq!(
-        harness
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("stable source plan")
-            .id(),
-        source_id
-    );
-    assert_eq!(
-        harness.model.sim_setup.inactive_plans().len(),
-        inactive_before
-    );
 }
 
 /// What the sealed judge answers of one specification over a run: the worst

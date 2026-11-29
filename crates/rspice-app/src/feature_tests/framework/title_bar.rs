@@ -193,7 +193,7 @@ fn rendered_simulate_menu_rows(
     if !stable_analysis_plan {
         app.state.model.sim_setup.analysis_plan = None;
     }
-    let availability = app.command_availability(SimulateCommand::ManagePlans.key());
+    let availability = app.command_availability(SimulateCommand::AddAnalysis.key());
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -899,21 +899,21 @@ fn offered_rows_and_empty_submenus_are_left_out() {
 /// names the reason, not a row that opens an empty dialog.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn simulate_menu_plan_manager_row_reports_the_commands_truthful_unavailable_reason() {
+fn simulate_menu_add_analysis_row_reports_the_commands_truthful_unavailable_reason() {
     let (availability, available) = rendered_simulate_menu_rows(true);
     assert_eq!(availability, CommandAvailability::Available);
     assert_eq!(
-        simulate_menu_row_description(&available, SimulateCommand::ManagePlans),
+        simulate_menu_row_description(&available, SimulateCommand::AddAnalysis),
         Some(None),
-        "an available plan manager row must not describe itself as unavailable: {available:?}"
+        "an available Add analysis row must not describe itself as unavailable: {available:?}"
     );
 
     let (availability, disabled) = rendered_simulate_menu_rows(false);
     let CommandAvailability::Disabled(reason) = availability else {
-        panic!("the plan manager stayed available with no stable analysis plan");
+        panic!("Add analysis stayed available with no stable analysis plan");
     };
     assert_eq!(
-        simulate_menu_row_description(&disabled, SimulateCommand::ManagePlans),
+        simulate_menu_row_description(&disabled, SimulateCommand::AddAnalysis),
         Some(Some(reason.to_owned())),
         "the disabled row must name the command's own reason: {disabled:?}"
     );

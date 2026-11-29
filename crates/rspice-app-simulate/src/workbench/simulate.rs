@@ -17,12 +17,9 @@ use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureInspector, FeatureNavigator, FeatureRegistry, NoHandles, Reads,
 };
 use crate::workbench::slots::SimulateState;
-use crate::workbench::state::{
-    SimulationPlanManagerDraft, SimulationWorkflowDialog, WorkbenchSession, Workspace,
-};
+use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::surfaces::simulate::drafts;
 use commands::SimulateCommand;
-pub(in crate::workbench) use run_host::run_host;
 
 /// The simulate feature.
 pub struct SimulateFeature;
@@ -36,7 +33,7 @@ impl Feature for SimulateFeature {
     /// of the active plan. The Analyses route's heading states why the
     /// split stage will not open, in the dispatcher's own words. The
     /// toolbar's run controls and run chip offer Run or Stop, Check,
-    /// Options, Tests and Add analysis as the dispatcher answers them,
+    /// Options and Add analysis as the dispatcher answers them,
     /// its guards included, and the deck chip that stands in for the run chip
     /// where Run runs a deck offers Show deck.
     const FOREIGN_AVAILABILITY: &'static [CommandKey] = &[
@@ -45,7 +42,6 @@ impl Feature for SimulateFeature {
         ids::SHOW_PLOT,
         SimulateCommand::Check.key(),
         SimulateCommand::Page(SimulationPage::Solver).key(),
-        SimulateCommand::ManagePlans.key(),
         SimulateCommand::AddAnalysis.key(),
         ids::SHOW_RUN_DECK,
     ];
@@ -89,8 +85,8 @@ impl CommandSet for SimulateCommand {
     /// An unrunnable plan leaves Run enabled on purpose, so the run says why
     /// it cannot start; Run is grey only while one runs. Stop is enabled
     /// while a check or a run can take it, and names why not otherwise.
-    /// Preflight waits for the decks of the last check. The plan manager and
-    /// the analysis catalogue edit the plan catalog through the active plan's
+    /// Preflight waits for the decks of the last check. The analysis
+    /// catalogue edits the plan catalog through the active plan's
     /// stable identity, so a project whose plan never migrated to it has
     /// nothing to select, nothing to add to, and no dialog worth opening.
     /// The run history, the solver settings and the pages always run, but
@@ -100,7 +96,7 @@ impl CommandSet for SimulateCommand {
         let simulation = &reads.model.simulation;
         let runs_its_deck = reads.model.is_netlist_first_without_schematic();
         let (enabled, reason) = match self {
-            Self::ManagePlans | Self::AddAnalysis | Self::Page(_) if runs_its_deck => {
+            Self::AddAnalysis | Self::Page(_) if runs_its_deck => {
                 (false, "this project runs its deck, not a test")
             }
             // A Run pressed while a run goes waits behind it; only a press
@@ -128,10 +124,6 @@ impl CommandSet for SimulateCommand {
             Self::Check => (
                 reads.runs.preflight.checking.is_none(),
                 "the engine is still building the decks of the last check",
-            ),
-            Self::ManagePlans => (
-                reads.model.sim_setup.stable_analysis_plan().is_ok(),
-                "no test is open",
             ),
             Self::AddAnalysis => (
                 reads.model.sim_setup.stable_analysis_plan().is_ok(),
@@ -192,22 +184,6 @@ impl CommandSet for SimulateCommand {
                 let (mut host, controller) = run_host::run_host(cx);
                 rspice_app_runs::workbench::preflight::start(&mut host, controller, false);
             }
-            // Sole owner of "open the tests". The run chip and the palette
-            // route here instead of building the draft themselves.
-            Self::ManagePlans => match cx
-                .model
-                .sim_setup
-                .stable_analysis_plan()
-                .map(|plan| plan.id())
-            {
-                Ok(plan_id) => {
-                    let name = cx.model.sim_setup.active_plan_name().clone();
-                    cx.state.simulation_workflow = Some(SimulationWorkflowDialog::PlanManager(
-                        SimulationPlanManagerDraft::new(plan_id, name.as_str()),
-                    ));
-                }
-                Err(error) => cx.wb.prompt(error),
-            },
             Self::AddAnalysis => open_analysis_catalog(cx.model, cx.wb),
             Self::Page(page) => {
                 if drafts::commit_open_drafts(cx).is_err() {

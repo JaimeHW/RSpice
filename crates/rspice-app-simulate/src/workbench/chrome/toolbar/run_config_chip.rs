@@ -9,7 +9,7 @@
 //! workspace: which of the project's plans is active, and which of its
 //! analyses take part. It never changes what an analysis is: a row opens the
 //! analysis on the Analyses page, where it is edited, and the analysis
-//! catalogue and the plan manager stand under a rule at its foot.
+//! catalogue stands under a rule at its foot.
 //!
 //! The chip is measured, painted, and announced from one derivation of its
 //! copy, because its width, its two clipped lines, and its accessibility label
@@ -43,8 +43,6 @@ use crate::workbench::layout::RUN_CONFIG_CHIP_MAX_WIDTH;
 /// an analysis is or whether the plan holds it.
 #[derive(Debug, Clone)]
 pub(in crate::workbench) enum RunChipRequest {
-    /// Open the plan manager.
-    ManagePlans,
     /// Open the analysis catalogue, the Analyses page's add flow.
     AddAnalysis,
     /// Open the test's setup beside the drawing, on Design's Setup tab.
@@ -107,12 +105,11 @@ const PROCESS: &str = "Process";
 const CELSIUS: &str = "\u{00b0}C";
 const NO_ANALYSIS: &str = "This test runs no analysis.";
 const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
-const MANAGE_PLANS: &str = "Tests\u{2026}";
 /// Design's foot button to the test's setup beside the drawing.
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
 const CHOOSE: &str = "choose the test, the analyses and the reference PVT Run runs";
-/// Air between the footer's two buttons, and over and under them.
+/// Air between the footer's buttons, and over and under them.
 const FOOTER_GAP: f32 = 8.0;
 const FOOTER_PAD: f32 = 6.0;
 /// Air between a Reference row's label and its control, and between a typed
@@ -330,23 +327,22 @@ fn run_config_chip_width(title_width: f32, summary_width: f32, chevron: bool) ->
     (31.0 + title_width.max(summary_width) + tail).min(RUN_CONFIG_CHIP_MAX_WIDTH)
 }
 
-/// Draw the run chip over `model` as `state` has it, enabled as `manage`,
-/// the dispatcher's answer for Manage plans, says. A press opens the popover
-/// that picks the test and the analyses Run runs, whose Add analysis… is
-/// enabled as `add` says, or, on a finding, the row it is about; returns
-/// what the reader asked of it.
+/// Draw the run chip over `model` as `state` has it, enabled as `add`, the
+/// dispatcher's answer for Add analysis, says: both need an open test. A
+/// press opens the popover that picks the test and the analyses Run runs,
+/// or, on a finding, the row it is about; returns what the reader asked of
+/// it.
 pub(in crate::workbench) fn run_config_selector(
     ui: &mut egui::Ui,
     model: &Model,
     state: &ChipState<'_>,
-    manage: CommandAvailability,
     add: CommandAvailability,
     in_design: bool,
     height: f32,
 ) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let copy = run_config_chip_copy(model, state);
-    let availability = manage;
+    let availability = add;
     let repair = match state {
         ChipState::Finding(issue) => Some(issue.remediation.clone()),
         _ => None,
@@ -491,7 +487,6 @@ pub(in crate::workbench) fn run_config_selector(
         let room = rect.right() - ui.ctx().content_rect().left() - SCREEN_MARGIN;
         let commands = Commands {
             add: add == CommandAvailability::Available,
-            manage: enabled,
             setup: in_design,
             opening: !open,
         };
@@ -509,8 +504,7 @@ pub(in crate::workbench) fn run_config_selector(
                 if matches!(
                     request,
                     Some(
-                        RunChipRequest::ManagePlans
-                            | RunChipRequest::AddAnalysis
+                        RunChipRequest::AddAnalysis
                             | RunChipRequest::EditSetup
                             | RunChipRequest::Open(_)
                     )
@@ -537,7 +531,6 @@ pub(in crate::workbench) fn run_config_selector(
 #[derive(Clone, Copy)]
 struct Commands {
     add: bool,
-    manage: bool,
     /// The popover offers Edit setup: Design's Setup tab, beside the drawing.
     setup: bool,
     /// The popover opened this frame: the keyboard goes into it, and its
@@ -1074,19 +1067,19 @@ fn empty_line(ui: &mut Ui, text: &str) {
     );
 }
 
-/// The foot's buttons, in order: Add analysis… and Tests…, and in Design
-/// Edit setup first.
+/// The foot's buttons, in order: Add analysis…, and in Design Edit setup
+/// first.
 fn footer_labels(commands: Commands) -> &'static [&'static str] {
     if commands.setup {
-        &[EDIT_SETUP, ADD_ANALYSIS, MANAGE_PLANS]
+        &[EDIT_SETUP, ADD_ANALYSIS]
     } else {
-        &[ADD_ANALYSIS, MANAGE_PLANS]
+        &[ADD_ANALYSIS]
     }
 }
 
-/// The foot under the tables' last rule: Add analysis… and Tests…, and in
-/// Design Edit setup before them, equal shares of the popover's width.
-/// Returns which was pressed.
+/// The foot under the tables' last rule: Add analysis…, and in Design Edit
+/// setup before it, equal shares of the popover's width. Returns which was
+/// pressed.
 fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let height = compact_height(&t.metrics);
@@ -1107,7 +1100,6 @@ fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipReq
     } else {
         (None, lead)
     };
-    let second = first.translate(step);
     let button = |ui: &mut Ui, rect: Rect, label: &str, enabled: bool| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             Button::new(label)
@@ -1120,18 +1112,13 @@ fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipReq
     };
     let setup = setup.map(|rect| button(ui, rect, EDIT_SETUP, true));
     let add = button(ui, first, ADD_ANALYSIS, commands.add);
-    let manage = button(ui, second, MANAGE_PLANS, commands.manage);
     if focus_add {
         add.request_focus();
     }
     if setup.is_some_and(|setup| setup.clicked()) {
         Some(RunChipRequest::EditSetup)
-    } else if add.clicked() {
-        Some(RunChipRequest::AddAnalysis)
-    } else if manage.clicked() {
-        Some(RunChipRequest::ManagePlans)
     } else {
-        None
+        add.clicked().then_some(RunChipRequest::AddAnalysis)
     }
 }
 

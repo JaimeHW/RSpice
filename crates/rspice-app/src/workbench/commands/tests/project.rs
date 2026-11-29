@@ -183,7 +183,6 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
     for command in [
         SimulateCommand::Page(SimulationPage::Variables),
         SimulateCommand::Check,
-        SimulateCommand::ManagePlans,
         SimulateCommand::Page(SimulationPage::Solver),
         SimulateCommand::Verify(VerificationPage::MonteCarlo),
     ] {

@@ -194,12 +194,6 @@ pub trait WorkflowDraft {
     fn set_error(&mut self, error: String);
 }
 
-impl WorkflowDraft for ClonePlanDraft {
-    fn set_error(&mut self, error: String) {
-        self.validation_error = Some(error);
-    }
-}
-
 impl WorkflowDraft for crate::workbench::state::DesignVariableImportDraft {
     fn set_error(&mut self, error: String) {
         self.validation_error = Some(error);
@@ -208,12 +202,6 @@ impl WorkflowDraft for crate::workbench::state::DesignVariableImportDraft {
 
 pub(super) fn set_workflow_error(draft: &mut impl WorkflowDraft, error: String) {
     draft.set_error(error);
-}
-
-impl From<ClonePlanDraft> for SimulationWorkflowDialog {
-    fn from(draft: ClonePlanDraft) -> Self {
-        Self::ClonePlan(draft)
-    }
 }
 
 impl From<crate::workbench::state::DesignVariableImportDraft> for SimulationWorkflowDialog {

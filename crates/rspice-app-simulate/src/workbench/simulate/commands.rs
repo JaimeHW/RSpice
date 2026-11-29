@@ -24,11 +24,6 @@ pub enum SimulateCommand {
     Stop,
     /// Check the active test as Run would, without running it.
     Check,
-    /// The tests: which one is open, and making, renaming and removing them.
-    /// The run chip, the palette and the shortcut map all reach the manager
-    /// through this one command rather than constructing its draft
-    /// themselves.
-    ManagePlans,
     /// Open the analysis catalogue over whatever workspace the reader is on.
     ///
     /// The navigator's creating action, the empty analysis rail and the
@@ -96,11 +91,10 @@ const STOP: &[ShortcutBinding] = &[
 
 impl SimulateCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 17] = [
         Self::Run,
         Self::Stop,
         Self::Check,
-        Self::ManagePlans,
         Self::AddAnalysis,
         Self::Page(SimulationPage::Analyses),
         Self::Page(SimulationPage::Excitations),
@@ -126,7 +120,6 @@ impl SimulateCommand {
             Self::Run => ids::RUN_SIMULATION,
             Self::Stop => ids::STOP_SIMULATION,
             Self::Check => CommandKey::new("check"),
-            Self::ManagePlans => CommandKey::new("manage-simulation-plans"),
             Self::AddAnalysis => CommandKey::new("add-analysis"),
             Self::Page(SimulationPage::Analyses) => ids::SIMULATION_ANALYSES,
             Self::Page(SimulationPage::Excitations) => ids::SIMULATION_EXCITATIONS,
@@ -157,7 +150,7 @@ impl SimulateCommand {
     /// Running and stopping act on whatever is open and keep the run chords,
     /// whose desktop key a browser keeps for itself; the run history needs
     /// no project either. Everything else needs an open project. Running,
-    /// checking, the pages, the plan manager, the analysis catalogue and the
+    /// checking, the pages, the analysis catalogue and the
     /// solver options commit a pending inspector edit and the open Simulate
     /// field before they act.
     pub const fn declared_spec(self) -> CommandSpec {
@@ -188,18 +181,6 @@ impl SimulateCommand {
                 navigates.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
                 ShortcutContext::RunnableProject,
                 CHECK,
-            ),
-            // Deliberately global, unlike the Simulate workspace's own
-            // commands: the plan chip that owns this action lives in the
-            // context toolbar, which is chrome shown in every workspace. A
-            // Simulate-workspace context would withdraw the keyboard route
-            // from every place the chip itself is still clickable.
-            Self::ManagePlans => (
-                "Tests\u{2026}",
-                "Simulate",
-                navigates,
-                ShortcutContext::Global,
-                NONE,
             ),
             Self::AddAnalysis => (
                 "Add analysis\u{2026}",

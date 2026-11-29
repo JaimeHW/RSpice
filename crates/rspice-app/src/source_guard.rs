@@ -40,26 +40,9 @@ pub(crate) fn production_half(source: &str) -> &str {
     panic!("the scanned source declares no `#[cfg(test)] mod tests` block to stop at")
 }
 
-/// Everything a source file ships, whichever of the two shapes it has.
-///
-/// Splitting a module leaves submodules that carry no tests of their own, and
-/// a guard has to be able to scan those too. A file with no `#[cfg(test)]`
-/// anywhere is production in full. A file that has test-only code still must
-/// declare the `mod tests` boundary, so the ambiguity [`production_half`]
-/// panics on -- a boundary that stopped matching -- stays a red test here as
-/// well. What is never allowed is scanning a file that mixes the two without
-/// saying where the seam is.
-pub(crate) fn production_source(source: &str) -> &str {
-    if source.contains("#[cfg(test)]") {
-        production_half(source)
-    } else {
-        source
-    }
-}
-
 /// `source` with every `#[cfg(test)]` item blanked, line for line.
 ///
-/// [`production_source`] answers "where does the shipped half stop", which
+/// [`production_half`] answers "where does the shipped half stop", which
 /// only works for a file whose test-only code is one trailing module. A crate
 /// carries the other shapes too: a `#[cfg(test)] pub use` re-export halfway
 /// down, a `#[cfg(test)] fn` fixture between two shipped functions, several

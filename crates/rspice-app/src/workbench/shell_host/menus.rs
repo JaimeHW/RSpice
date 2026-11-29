@@ -615,11 +615,8 @@ const STANDARD_VALUES_MENU: &[MenuEntry] = &[
 /// editor it also shows the deck Run runs and compares the generated
 /// netlist with an earlier build.
 const SIMULATE_MENU: &[MenuEntry] = &[
-    // The manager owns which test is open, and every row below it acts on
-    // that test. Filling the chosen test reads directly under choosing it;
-    // the navigator, the catalogue's other route, is a panel a reader can
-    // collapse.
-    simulate(SimulateCommand::ManagePlans).access('E'),
+    // Every row acts on the open test, which the navigator's tests list
+    // picks.
     simulate(SimulateCommand::AddAnalysis).access('A'),
     Separator,
     MenuEntry::submenu("Setup", SETUP_MENU).access('U'),

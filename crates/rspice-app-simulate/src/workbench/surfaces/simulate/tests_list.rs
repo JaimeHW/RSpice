@@ -518,18 +518,7 @@ pub(crate) fn apply_tests_actions(
 
 fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAction) {
     match action {
-        TestsAction::Open(id) => {
-            // The open field commits before the test it belongs to goes. A
-            // test that opens says nothing; one that cannot says why.
-            if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_err() {
-                return;
-            }
-            match cx.model.open_test(id) {
-                Ok(true) => opened(cx),
-                Ok(false) => {}
-                Err(error) => record_plan_refusal(cx, error),
-            }
-        }
+        TestsAction::Open(id) => open_test(cx, id),
         TestsAction::SetEnabled(ids, enabled) => {
             if let Err(error) = cx.model.set_tests_enabled(&ids, enabled) {
                 record_plan_refusal(cx, error);
@@ -679,6 +668,20 @@ fn delete(cx: &mut Cx<'_, SimulateFeature>, ids: &[SimulationPlanId]) {
         };
         cx.model.record_plan_receipt(kept.clone());
         cx.wb.prompt(kept);
+    }
+}
+
+/// Open `id` in place of the open test, as a click on its row does. The
+/// open field commits before the test it belongs to goes. A test that opens
+/// says nothing; one that cannot says why.
+pub(crate) fn open_test(cx: &mut Cx<'_, SimulateFeature>, id: SimulationPlanId) {
+    if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_err() {
+        return;
+    }
+    match cx.model.open_test(id) {
+        Ok(true) => opened(cx),
+        Ok(false) => {}
+        Err(error) => record_plan_refusal(cx, error),
     }
 }
 
