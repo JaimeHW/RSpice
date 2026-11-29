@@ -243,6 +243,23 @@ impl AnalysisResultPvtPoint {
         label.push_str(&format!(" \u{00b7} {} \u{00b0}C", self.temperature_celsius));
         label
     }
+
+    /// The point's values as a run's progress and task list spell them:
+    /// `SS, 0.9 V, 125 °C`, then each value it sweeps, `rload = 2k`.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let mut words = vec![self.process.to_ascii_uppercase()];
+        if let Some(volts) = self.supply_voltage {
+            words.push(format!("{volts} V"));
+        }
+        words.push(format!("{} \u{b0}C", self.temperature_celsius));
+        words.extend(
+            self.swept_values
+                .iter()
+                .map(|swept| format!("{} = {}", swept.name, swept.value)),
+        );
+        words.join(", ")
+    }
 }
 
 /// The transient state a small-signal result was linearized around, for a

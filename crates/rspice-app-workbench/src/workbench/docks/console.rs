@@ -1,8 +1,9 @@
-//! Unified console, problems, measurements, and task history.
+//! Unified console, problems, measurements, and every run's tasks.
 
 pub mod log_anchor;
 pub mod problems;
 mod references;
+pub mod runs;
 pub mod transcript;
 
 use problems::{ProblemCount, active_problem_count, problems};
@@ -10,7 +11,6 @@ use problems::{ProblemCount, active_problem_count, problems};
 use egui::{Align, Layout, ScrollArea, Sense, Ui, Vec2};
 
 use crate::diagnostics::LogSeverity;
-use crate::simulation::status::simulation_progress_percent;
 use crate::state::SimulationState;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -117,7 +117,7 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             ConsolePage::Measurements => measurements(ui, app),
             ConsolePage::Cursors => app.session_mut().cursors_page(ui),
             ConsolePage::Calculator => app.session_mut().calculator_page(ui),
-            ConsolePage::TaskLog => task_log(ui, app),
+            ConsolePage::Runs => runs::page(ui, app),
             ConsolePage::References => references::references(ui, app),
         },
     );
@@ -366,7 +366,7 @@ pub fn console_tabs(
                     .session()
                     .measurements_count()
                     .unwrap_or_else(|| active_measurement_count(&app.model().simulation)),
-                ConsolePage::TaskLog => app.model().simulation.retained.runs.len(),
+                ConsolePage::Runs => runs::failed_task_count(app.model()),
                 ConsolePage::Plot
                 | ConsolePage::Console
                 | ConsolePage::Cursors
@@ -385,6 +385,7 @@ pub fn console_tabs(
             let status = plot_status.as_ref().filter(|_| page == ConsolePage::Plot);
             let breakdown = match page {
                 ConsolePage::Problems if count > 0 => Some(problems.announcement()),
+                ConsolePage::Runs if count > 0 => Some(format!("{count} failed")),
                 ConsolePage::Plot => status.map(rspice_results_ui::operational::sentence),
                 _ => None,
             };
@@ -732,83 +733,6 @@ fn measurements(ui: &mut Ui, app: &mut impl WorkbenchHost) {
         app.workbench_mut()
             .activate(crate::workbench::state::Workspace::Results);
         app.execute(ids::MEASUREMENT_LIBRARY);
-    }
-}
-
-fn task_log(ui: &mut Ui, app: &mut impl WorkbenchHost) {
-    let mut open_log = None;
-    ScrollArea::vertical()
-        .id_salt("workbench.task_log")
-        .auto_shrink([false, true])
-        // egui otherwise keeps a scrolled area at least 64 points tall, past
-        // the bottom edge of a dock dragged shorter than that.
-        .min_scrolled_height(0.0)
-        .show(ui, |ui| {
-            if app.model().simulation.retained.runs.is_empty() {
-                padded(ui, |ui| {
-                    muted(
-                        ui,
-                        "Queued, active, cancelled, and completed simulation tasks will appear here.",
-                    );
-                });
-            }
-            // Both columns fit their widest text, measured in the row's own
-            // font: the status over every state a run can be in, so a row
-            // does not shift when its run finishes, and the label over the
-            // runs listed.
-            let columns = TaskColumns {
-                status: widest_status_width(ui),
-                label: app.model().simulation
-                    .retained
-                    .runs
-                    .iter()
-                    .map(|run| task_text_width(ui, &run.label, FontWeight::Medium))
-                    .fold(0.0, f32::max),
-            };
-            for run in &app.model().simulation.retained.runs {
-                let active = app.model().simulation.execution.active_execution
-                    == run.execution_identity()
-                    && !run.lifecycle.is_terminal();
-                let (status, problem) = run_lifecycle_presentation(run.lifecycle);
-                let progress = if active {
-                    format!(
-                        " · {}%",
-                        simulation_progress_percent(app.model().simulation.execution.progress)
-                    )
-                } else {
-                    String::new()
-                };
-                let revision = run.prepared_receipt().map_or_else(
-                    || "revision unavailable".to_owned(),
-                    |receipt| format!("revision {}", receipt.project_revision().get()),
-                );
-                let analyses = run.analyses.len();
-                let row = issue_row(
-                    ui,
-                    columns,
-                    problem,
-                    status,
-                    &run.label,
-                    &format!(
-                        "{analyses} {} · {}{progress} · {revision}",
-                        if analyses == 1 {
-                            "analysis"
-                        } else {
-                            "analyses"
-                        },
-                        crate::quantity::format_elapsed(run.elapsed_time)
-                    ),
-                );
-                row.context_menu(|ui| {
-                    if ui.button("Open run log").clicked() {
-                        open_log = Some(run.id);
-                        ui.close();
-                    }
-                });
-            }
-        });
-    if let Some(run) = open_log {
-        app.open_run_log(run);
     }
 }
 
@@ -1407,91 +1331,6 @@ fn paint_row_fill(ui: &Ui, row: egui::Rect, right: f32, fill: egui::Color32) {
     painter.rect_filled(row.with_max_x(right), 0.0, fill);
 }
 
-/// A run's lifecycle word, and the mark it earns. Lifecycle words are states,
-/// not severities: only a failed run is a problem.
-pub fn run_lifecycle_presentation(
-    lifecycle: crate::state::SimulationRunLifecycle,
-) -> (&'static str, Option<Problem>) {
-    use crate::state::SimulationRunLifecycle as Lifecycle;
-    match lifecycle {
-        Lifecycle::Imported => ("IMPORTED", None),
-        Lifecycle::Preparing => ("QUEUED", None),
-        Lifecycle::Running => ("RUNNING", None),
-        Lifecycle::Cancelling => ("CANCELLING", None),
-        Lifecycle::Completed => ("DONE", None),
-        Lifecycle::Failed => ("FAIL", Some(Problem::Failure)),
-        Lifecycle::Aborted => ("CANCELLED", None),
-        Lifecycle::Interrupted => ("INTERRUPTED", None),
-    }
-}
-
-/// One task-history row: a leading mark for a failed run, then the run's
-/// lifecycle, its label and its figures in neutral columns. It senses a
-/// press so it can carry a context menu, and takes no focus.
-fn issue_row(
-    ui: &mut Ui,
-    columns: TaskColumns,
-    problem: Option<Problem>,
-    status: &str,
-    label: &str,
-    message: &str,
-) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    row_with_sense(
-        ui,
-        columns,
-        problem,
-        status,
-        label,
-        message,
-        t.color.text_dim,
-        t.color.text,
-        Sense::CLICK,
-    )
-}
-
-/// The widths of a task row's status and label columns.
-#[derive(Debug, Clone, Copy)]
-struct TaskColumns {
-    status: f32,
-    label: f32,
-}
-
-/// The width of the widest status a run can show.
-pub fn widest_status_width(ui: &Ui) -> f32 {
-    use crate::state::SimulationRunLifecycle as Lifecycle;
-    [
-        Lifecycle::Imported,
-        Lifecycle::Preparing,
-        Lifecycle::Running,
-        Lifecycle::Cancelling,
-        Lifecycle::Completed,
-        Lifecycle::Failed,
-        Lifecycle::Aborted,
-        Lifecycle::Interrupted,
-    ]
-    .into_iter()
-    .map(|lifecycle| {
-        task_text_width(
-            ui,
-            run_lifecycle_presentation(lifecycle).0,
-            FontWeight::Regular,
-        )
-    })
-    .fold(0.0, f32::max)
-}
-
-pub fn task_text_width(ui: &Ui, text: &str, weight: FontWeight) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.to_owned(),
-            theme::mono(CONSOLE_FONT_SIZE, weight),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
-}
-
 pub fn log_problem(severity: LogSeverity) -> Option<Problem> {
     match severity {
         LogSeverity::Error => Some(Problem::Failure),
@@ -1529,96 +1368,6 @@ pub fn console_clear_action(session_has_output: bool) -> ConsoleClearAction {
             "The session log is already empty"
         },
     }
-}
-
-/// One task-history line: the problem-mark gutter, then the status, run and
-/// figures columns. Severity is the mark's alone; the columns are neutral.
-///
-/// The row runs from side to side of the dock, so its hover fill does; its
-/// text stands in the page's text column.
-fn row_with_sense(
-    ui: &mut Ui,
-    columns: TaskColumns,
-    problem: Option<Problem>,
-    status: &str,
-    label: &str,
-    message: &str,
-    label_color: egui::Color32,
-    message_color: egui::Color32,
-    sense: egui::Sense,
-) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let message_x_offset = CONSOLE_BODY_PADDING_X
-        + CONSOLE_MARK_GUTTER
-        + columns.status
-        + CONSOLE_COLUMN_GAP
-        + columns.label
-        + CONSOLE_COLUMN_GAP;
-    let message_width = (ui.available_width() - message_x_offset - CONSOLE_BODY_PADDING_X).max(1.0);
-    let message_galley = ui.painter().layout(
-        message.to_owned(),
-        theme::mono(CONSOLE_FONT_SIZE, FontWeight::Regular),
-        message_color,
-        message_width,
-    );
-    let row_height = message_galley.size().y.max(CONSOLE_ROW_MIN_HEIGHT);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), row_height), sense);
-    // All three columns are painted galleys. Without this the row is
-    // invisible to a screen reader, and a row a focusable sense turns into a
-    // tab stop would take focus with nothing announced and nothing drawn.
-    let announcement = announced_row(problem, &[status, label, message]);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            if sense.is_focusable() {
-                egui::WidgetType::Button
-            } else {
-                egui::WidgetType::Label
-            },
-            ui.is_enabled(),
-            announcement.clone(),
-        )
-    });
-    // A row that can be clicked says so under the pointer. Painted before the
-    // columns, so the fill sits behind its own text rather than over it.
-    if sense.senses_click() && response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
-    }
-    let text_left = rect.left() + CONSOLE_BODY_PADDING_X;
-    paint_row_mark(ui, text_left, rect.top(), problem);
-    let status_x = text_left + CONSOLE_MARK_GUTTER;
-    let label_x = status_x + columns.status + CONSOLE_COLUMN_GAP;
-    let message_x = label_x + columns.label + CONSOLE_COLUMN_GAP;
-    ui.painter().text(
-        egui::pos2(status_x, rect.top() + CONSOLE_ROW_MIN_HEIGHT * 0.5),
-        egui::Align2::LEFT_CENTER,
-        status,
-        theme::mono(CONSOLE_FONT_SIZE, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    ui.painter().text(
-        egui::pos2(label_x, rect.top() + CONSOLE_ROW_MIN_HEIGHT * 0.5),
-        egui::Align2::LEFT_CENTER,
-        label,
-        theme::mono(CONSOLE_FONT_SIZE, FontWeight::Medium),
-        label_color,
-    );
-    let message_clip = egui::Rect::from_min_max(
-        egui::pos2(message_x, rect.top()),
-        egui::pos2(rect.right() - CONSOLE_BODY_PADDING_X, rect.bottom()),
-    );
-    let message_y = if message_galley.size().y <= CONSOLE_ROW_MIN_HEIGHT {
-        rect.center().y - message_galley.size().y * 0.5
-    } else {
-        rect.top()
-    };
-    ui.painter().with_clip_rect(message_clip).galley(
-        egui::pos2(message_x, message_y),
-        message_galley,
-        message_color,
-    );
-    theme::paint_focus_ring(ui, &response, rect);
-    response
 }
 
 /// Run `add` in the page's text column: the page less `CONSOLE_BODY_PADDING_X`

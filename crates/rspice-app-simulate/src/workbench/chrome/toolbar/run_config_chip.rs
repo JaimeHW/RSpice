@@ -134,7 +134,7 @@ struct RunConfigChipCopy {
 }
 
 /// Where a failed run's chip sends the reader for the whole error.
-const SEE_TASK_LOG: &str = " \u{00b7} Task log";
+const SEE_RUNS: &str = " \u{00b7} Runs tab";
 
 fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCopy {
     let test = model.sim_setup.active_plan_name().as_str().to_owned();
@@ -181,13 +181,13 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
                 format!("Run {run} failed")
             },
             why.as_deref().map_or_else(
-                || "See the Task log".to_owned(),
-                |why| format!("{}{SEE_TASK_LOG}", sentence_words(why)),
+                || "See the Runs tab".to_owned(),
+                |why| format!("{}{SEE_RUNS}", sentence_words(why)),
             ),
         ),
     };
     let opens_popover = !matches!(state, ChipState::Finding(_));
-    let kept_tail = Some(SEE_TASK_LOG).filter(|tail| summary.ends_with(tail));
+    let kept_tail = Some(SEE_RUNS).filter(|tail| summary.ends_with(tail));
     let accessibility = match state {
         ChipState::Idle => format!("Test {title}, {summary}; {CHOOSE}"),
         ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
@@ -1298,7 +1298,7 @@ mod tests {
             },
         );
         assert_eq!(failed.title, "Run 6 \u{00b7} 3 of 90 tasks failed");
-        assert_eq!(failed.summary, "Time step too small \u{00b7} Task log");
+        assert_eq!(failed.summary, "Time step too small \u{00b7} Runs tab");
     }
 
     /// The chip counts the analyses Run runs, a sweep's own operating point

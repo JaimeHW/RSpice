@@ -285,7 +285,8 @@ pub enum ConsolePage {
     /// The waveform calculator over the shown result. Its tab shows while
     /// Results is in front.
     Calculator,
-    TaskLog,
+    /// Every task of every retained run: its state, time and what failed.
+    Runs,
     /// What Find references found. Its tab shows only while there is a list.
     References,
 }
@@ -297,7 +298,7 @@ impl ConsolePage {
         Self::Console,
         Self::Problems,
         Self::Measurements,
-        Self::TaskLog,
+        Self::Runs,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -308,10 +309,53 @@ impl ConsolePage {
             Self::Measurements => "Measurements",
             Self::Cursors => "Cursors",
             Self::Calculator => "Calculator",
-            Self::TaskLog => "Task log",
+            Self::Runs => "Runs",
             Self::References => "References",
         }
     }
+}
+
+/// One task of a retained run: the run, by its stable identity, and the
+/// task's place in the run's prepared order (or, for a run prepared with no
+/// task list, its result's place).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RunTask {
+    pub run: crate::product::RunId,
+    pub task: usize,
+}
+
+/// Which tasks the Runs page keeps by their state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunTaskFilter {
+    #[default]
+    All,
+    Failed,
+    Running,
+    Done,
+}
+
+impl RunTaskFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::Failed, Self::Running, Self::Done];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All states",
+            Self::Failed => "Failed",
+            Self::Running => "Running",
+            Self::Done => "Done",
+        }
+    }
+}
+
+/// The Runs page's reading position.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunsView {
+    /// The task the bar's commands act on.
+    pub selected: Option<RunTask>,
+    pub table: crate::ui::widgets::table::TableState,
+    /// Words a task's row must hold to be listed.
+    pub filter: String,
+    pub state: RunTaskFilter,
 }
 
 /// One place Find references found a name.
@@ -517,6 +561,10 @@ pub struct WorkbenchSession {
     /// grid's order, filters and groups. A reading position over the
     /// evidence, never evidence itself, and never persisted.
     pub problems_view: ProblemsView,
+    /// Where the reader is standing on the Runs page: the task selected, the
+    /// table's order and what its filters keep. A reading position, never
+    /// persisted.
+    pub runs_view: RunsView,
     /// Active and locally closed document presentations in each workspace.
     /// Stable object IDs ensure a reordered run history or analysis plan does
     /// not silently retarget a restored tab.
@@ -641,6 +689,7 @@ impl Default for WorkbenchSession {
             source_references: None,
             console_view: ConsoleView::default(),
             problems_view: ProblemsView::default(),
+            runs_view: RunsView::default(),
             documents: WorkspaceDocumentRegistry::default(),
             prompt: None,
             navigator_trees: NavigatorTrees::default(),

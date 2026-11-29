@@ -280,14 +280,16 @@ impl Request for OpenInVerify {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// Open the source the engine executed for the run of sequence `seq`, or
-/// say why it cannot be; and once it is open, leave the run history when
-/// `close_manager_on_success` says the history asked. Raised by the
-/// results feature's Open task deck command and by the run history's
-/// executed-deck row, and taken straight after the call that raised it.
+/// Open the source the engine executed for task `point` of the run of
+/// sequence `seq`, or say why it cannot be; and once it is open, leave the
+/// run history when `close_manager_on_success` says the history asked.
+/// Raised by the results feature's Open task deck command, the Runs page's
+/// Open netlist and the run history's executed-deck row, and taken straight
+/// after the call that raised it.
 #[derive(Clone, Copy, Debug)]
 pub struct RevealExecutedDeck {
     pub seq: u64,
+    pub point: usize,
     pub close_manager_on_success: bool,
 }
 

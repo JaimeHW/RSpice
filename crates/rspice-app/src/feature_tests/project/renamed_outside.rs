@@ -248,7 +248,7 @@ fn a_project_renamed_while_open_is_not_written_at_its_old_name_and_loses_no_run(
             .collect();
         assert!(
             logged.iter().any(|line| line.contains(&words)),
-            "the Task log says why: {logged:?}"
+            "the run's log says why: {logged:?}"
         );
         assert!(has_unsaved_changes_fresh(&state), "the work stays unsaved");
         assert_eq!(runs_read(&state), runs, "no run is lost");

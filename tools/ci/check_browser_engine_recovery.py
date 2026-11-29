@@ -153,20 +153,21 @@ def run(browser, fault, cancel_startup=False):
     # One press checks the deck and runs it again.
     browser.click(run_deck_label(browser), "button")
 
-    # A finished run is a DONE row in the Task log. The run ends on the
-    # Netlist, which opens the dock on the run's Plot page, so the Task log is
+    # A finished run is a done task on the Runs tab. The run ends on the
+    # Netlist, which opens the dock on the run's Plot page, so the Runs tab is
     # a tab away. Press the tab until the row shows: a press opens the dock on
     # its page wherever the reader stands and changes nothing on an open one.
     def completed():
         shown = controls(browser.snapshot())
-        if any(text.startswith("DONE · Run 2 ")
-               for control in shown for text in (control["label"], control["value"])):
+        if any(control["label"].startswith("Run: 2, ") and "State: Done" in control["label"]
+               for control in shown):
             return True
-        task_log = next((control for control in shown
-                         if control["label"].startswith("Task log")), None)
-        if task_log:
+        runs = next((control for control in shown
+                     if control["label"] == "Runs" or control["label"].startswith("Runs, ")),
+                    None)
+        if runs:
             try:
-                browser.click(task_log["label"], task_log["role"])
+                browser.click(runs["label"], runs["role"])
             except AssertionError:
                 pass  # The tab's count changed between the two frames.
         return False

@@ -1899,6 +1899,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/docks.rs", "navigator"),
             ("workbench/docks/console.rs", "log_anchor"),
             ("workbench/docks/console.rs", "problems"),
+            ("workbench/docks/console.rs", "runs"),
             ("workbench/docks/console.rs", "transcript"),
             ("workbench/docks/console/problems.rs", "arrange"),
             ("workbench/docks/console/problems.rs", "detail"),

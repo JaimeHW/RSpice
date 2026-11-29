@@ -618,6 +618,7 @@ fn show_in_deck(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     let run = verification_run(cx.model).ok_or("There is no run to read.")?;
     cx.wb.outbox.push(RevealExecutedDeck {
         seq: run.id,
+        point: 0,
         close_manager_on_success: false,
     });
     Ok(())

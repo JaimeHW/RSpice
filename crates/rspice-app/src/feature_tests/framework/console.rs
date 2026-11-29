@@ -743,27 +743,6 @@ fn measurement_table_combines_every_contract_and_reports_the_limiting_margin() {
     assert_eq!(row.margin, "\u{2212}1 dB");
 }
 
-/// Lifecycle words are states, not severities: only a failed run is marked.
-#[test]
-fn task_lifecycle_copy_distinguishes_cancelled_failed_and_interrupted() {
-    assert_eq!(
-        run_lifecycle_presentation(rspice_app_state::state::SimulationRunLifecycle::Aborted),
-        ("CANCELLED", None)
-    );
-    assert_eq!(
-        run_lifecycle_presentation(rspice_app_state::state::SimulationRunLifecycle::Failed),
-        ("FAIL", Some(Problem::Failure))
-    );
-    assert_eq!(
-        run_lifecycle_presentation(rspice_app_state::state::SimulationRunLifecycle::Interrupted),
-        ("INTERRUPTED", None)
-    );
-    assert_eq!(
-        run_lifecycle_presentation(rspice_app_state::state::SimulationRunLifecycle::Completed),
-        ("DONE", None)
-    );
-}
-
 #[test]
 fn measurement_badge_counts_only_the_active_immutable_dataset() {
     let mut simulation = SimulationState::default();
@@ -897,15 +876,11 @@ fn a_console_tab_press_survives_widgets_coming_and_going_before_the_strip() {
 
     let (shapes, page) = frame(1, Vec::new());
     assert_eq!(page, ConsolePage::Console);
-    let at = label_center(&shapes, ConsolePage::TaskLog.label()).expect("the Task log tab");
+    let at = label_center(&shapes, ConsolePage::Runs.label()).expect("the Runs tab");
     frame(1, vec![egui::Event::PointerMoved(at), press(at, true)]);
     frame(0, vec![press(at, false)]);
     let (_, page) = frame(0, Vec::new());
-    assert_eq!(
-        page,
-        ConsolePage::TaskLog,
-        "the press on Task log opened its page"
-    );
+    assert_eq!(page, ConsolePage::Runs, "the press on Runs opened its page");
 }
 
 /// A collapsed dock shows its tabs and no page, so no tab is marked as the

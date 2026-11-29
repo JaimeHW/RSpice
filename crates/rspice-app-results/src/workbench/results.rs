@@ -363,6 +363,7 @@ fn render_run_details(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
     if let Some(run_id) = routes.open_deck {
         cx.wb.outbox().push(RevealExecutedDeck {
             seq: run_id,
+            point: 0,
             close_manager_on_success: false,
         });
     }
@@ -1090,6 +1091,7 @@ impl CommandSet for ResultsCommand {
             Self::OpenTaskDeck => match task_deck_hop(cx.state.reads(cx.model, cx.wb)) {
                 Ok(sequence) => cx.wb.outbox().push(RevealExecutedDeck {
                     seq: sequence,
+                    point: 0,
                     close_manager_on_success: false,
                 }),
                 Err(reason) => cx

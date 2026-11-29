@@ -487,9 +487,10 @@ impl RSpiceApp {
             |app,
              RevealExecutedDeck {
                  seq,
+                 point,
                  close_manager_on_success,
              }| {
-                if open_task_deck(&mut app.state, seq) && close_manager_on_success {
+                if open_task_deck(&mut app.state, seq, point) && close_manager_on_success {
                     rspice_app_simulate::workbench::simulate::close_jobs_manager(
                         &mut app.state.workbench,
                     );
@@ -696,14 +697,18 @@ impl RSpiceApp {
 /// `netlist_document::reveal_executed_deck` and spelled its own refusal beside
 /// it; a second caller spelling a second refusal for the same missing deck is
 /// how one absence acquires two names.
-pub(crate) fn open_task_deck(state: &mut crate::workbench::AppState, sequence: u64) -> bool {
+pub(crate) fn open_task_deck(
+    state: &mut crate::workbench::AppState,
+    sequence: u64,
+    point: usize,
+) -> bool {
     if rspice_app_code::workbench::documents::netlist_document::reveal_executed_deck(
         &mut state.model,
         &mut state.code.netlist,
         &state.runs,
         &mut state.workbench,
         sequence,
-        0,
+        point,
     ) {
         return true;
     }

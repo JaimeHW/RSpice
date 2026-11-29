@@ -96,22 +96,6 @@ mod run_lines;
 use rspice_app_state::state::TaskProgress;
 use run_lines::write_run_line;
 
-/// A point as the run set spells it: `SS, 0.9 V, 125 °C`, then each value
-/// it sweeps, `rload = 2k`.
-fn point_words(point: &rspice_results::provenance::AnalysisResultPvtPoint) -> String {
-    let mut words = vec![point.process().to_ascii_uppercase()];
-    if let Some(volts) = point.supply_voltage() {
-        words.push(format!("{volts} V"));
-    }
-    words.push(format!("{} \u{b0}C", point.temperature_celsius()));
-    words.extend(
-        point
-            .swept_values()
-            .iter()
-            .map(|swept| format!("{} = {}", swept.name, swept.value)),
-    );
-    words.join(", ")
-}
 mod run_queue;
 mod stored_results;
 mod task_pool;
@@ -2452,7 +2436,7 @@ impl SimulationController {
             task: self.current_analysis_idx,
             tasks: self.total_analyses,
             analysis,
-            point: point.map(point_words),
+            point: point.map(rspice_results::provenance::AnalysisResultPvtPoint::words),
             left: TaskProgress::measured_left(clock.elapsed(), finished, self.total_analyses),
         });
         state.model_mut().simulation.execution.task_progress = progress;

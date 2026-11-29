@@ -72,8 +72,8 @@ fn press_run_deck(replay: &mut Replay) {
 
 /// `author_deck` and the native half of `run`: the editor takes the typed
 /// deck, one press of Run checks and runs it, the finished run shows on the
-/// dock's Plot tab under the editor, a press of the Task log tab shows its
-/// DONE row there, and the palette opens the History page on its Create
+/// dock's Plot tab under the editor, a press of the Runs tab shows its done
+/// task there, and the palette opens the History page on its Create
 /// checkpoint.
 #[test]
 fn the_engine_recovery_script_authors_and_runs_its_deck() {
@@ -83,9 +83,9 @@ fn the_engine_recovery_script_authors_and_runs_its_deck() {
     press_run_deck(&mut replay);
     // The run ends where Run was pressed: the Netlist stays in front, and the
     // dock opens on the run's Plot page under the editor. Results opens only
-    // when the reader asks for it. The script reads the DONE row through a
-    // press of the Task log tab, which opens the dock on that page wherever
-    // the reader stands.
+    // when the reader asks for it. The script reads the done task through a
+    // press of the Runs tab, which opens the dock on that page wherever the
+    // reader stands.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !replay
         .app
@@ -114,19 +114,17 @@ fn the_engine_recovery_script_authors_and_runs_its_deck() {
         replay.app.state.workbench.dock_shows(ConsolePage::Plot),
         "the finished run shows on the dock's Plot tab"
     );
-    let task_log = replay
+    let runs = replay
         .frames(Vec::new())
         .into_iter()
-        .find(|control| control.label.starts_with("Task log"))
-        .expect("the bottom dock keeps its Task log tab");
-    replay.click(&task_log.label, task_log.role);
+        .find(|control| control.label == "Runs" || control.label.starts_with("Runs, "))
+        .expect("the bottom dock keeps its Runs tab");
+    replay.click(&runs.label, runs.role);
     assert!(
         replay.frames(Vec::new()).iter().any(|control| {
-            [&control.label, &control.value]
-                .iter()
-                .any(|text| text.starts_with("DONE · Run 1 "))
+            control.label.starts_with("Run: 1, ") && control.label.contains("State: Done")
         }),
-        "a press of the Task log tab shows the run's DONE row"
+        "a press of the Runs tab shows the run's done task"
     );
 
     let recovery = replay.choose_command("History");

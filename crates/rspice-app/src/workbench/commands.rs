@@ -200,7 +200,7 @@ impl ShellCommand {
                 | ConsolePage::Measurements
                 | ConsolePage::Cursors
                 | ConsolePage::Calculator
-                | ConsolePage::TaskLog
+                | ConsolePage::Runs
                 | ConsolePage::References => {}
             },
             Self::ToggleFocusMode => {

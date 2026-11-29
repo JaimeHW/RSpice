@@ -438,6 +438,7 @@ impl SimulateFeature {
         if let Some(sequence) = requested_open_deck {
             cx.wb.outbox.push(RevealExecutedDeck {
                 seq: sequence,
+                point: 0,
                 close_manager_on_success: true,
             });
             return;
