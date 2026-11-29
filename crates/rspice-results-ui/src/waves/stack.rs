@@ -980,12 +980,17 @@ pub fn show(
         (rows, 0)
     };
     // A strip drawn against a signal that stands maximized stands alone: its
-    // analysis' strip is maximized with it, and gives it the sheet.
+    // analysis' strip is maximized with it, and gives it the sheet. An
+    // analysis' strip that stands maximized stands alone too: the strips
+    // that plot its panes against a signal step aside with the rest.
     let rows = match host.session().maximized_xy_strip() {
         Some(index) if rows.iter().any(|(_, xy)| *xy == Some(index)) => rows
             .into_iter()
             .filter(|(_, xy)| *xy == Some(index))
             .collect(),
+        None if host.session().maximized_strip.is_some() => {
+            rows.into_iter().filter(|(_, xy)| xy.is_none()).collect()
+        }
         _ => rows,
     };
     let separators = rows.len().saturating_sub(1) as f32 * STRIP_DIVIDER;
@@ -1192,6 +1197,11 @@ pub fn open_expression_editor(session: &mut ResultViewerState, analysis: Analysi
 pub fn toggle_maximized_strip(session: &mut ResultViewerState, analysis: AnalysisPresentationKey) {
     session.maximized_strip = (session.maximized_strip != Some(analysis)).then_some(analysis);
     session.xy_focus.maximized = None;
+    // Standing alone, it is the strip worked in: the strips drawn against a
+    // signal have stepped aside.
+    if session.maximized_strip.is_some() {
+        session.xy_focus.active = None;
+    }
 }
 
 /// Maximize the strip drawn against a signal at `index`, alone on the
