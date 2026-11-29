@@ -1,122 +1,111 @@
-//! What a retained dataset says about the plan that produced it.
+//! What a retained run says about the test that made it.
 //!
 //! Two surfaces render this claim — the dataset manifest and the results
 //! inspector — and one command acts on it. Resolving it here, over the
-//! simulation history and the stable plan rather than over the application
-//! root, is what lets the read-only documents ask the same question the
-//! dispatcher answers without any of them reaching up a layer for it.
+//! simulation history and the project's tests rather than over the
+//! application root, is what lets the read-only documents ask the same
+//! question the dispatcher answers without any of them reaching up a layer
+//! for it.
 
-use crate::product::AnalysisInstanceId;
+use crate::product::{AnalysisInstanceId, SimulationPlanId};
 use crate::simulation::plan::SimulationPlan;
 use crate::state::{AnalysisResultProvenance, SimulationState};
+use rspice_app_state::workbench::app_state::sim_setup::SimSetupState;
 
-/// Where "open the producing plan" lands, once it is known to land at all.
+/// Where "Open producing test" lands, once it is known to land at all.
 pub(crate) struct ProducingPlanHop {
-    /// The analysis instance to select on arrival, when the plan still owns
-    /// the one that produced the selected analysis.
+    /// The test that made the run, whether it is the open one or not.
+    pub(crate) test: SimulationPlanId,
+    /// The analysis to select on arrival, when the test still holds the one
+    /// that made the selected result.
     pub(crate) instance: Option<AnalysisInstanceId>,
-    /// What the hop selected, said by name.
-    ///
-    /// The identity is a UUID, so a hop that only reported the identity told
-    /// the reader nothing about where they had landed. Naming the analysis is
-    /// what makes the arrival legible.
-    pub(crate) selected_note: Option<String>,
-    /// What the reader is owed when the plan is reachable but the instance
-    /// that produced this analysis is not. The hop still lands — the plan is
-    /// the object being asked for — but it must not pretend the selection was
-    /// carried.
-    pub(crate) instance_note: Option<String>,
+    /// What the status bar says on arrival: the test by name, the analysis
+    /// selected, and what the reader is owed when that analysis is gone or
+    /// the test has changed since the run.
+    pub(crate) note: String,
 }
 
-/// Resolve the hop from the active retained dataset back to its plan.
+/// Resolve the hop from the active retained run back to the test that made
+/// it, the open test or any other.
 ///
 /// Fails closed with the exact reason, which the disabled control shows and
-/// the console refusal repeats: a dataset with no receipt, a manual deck, and
-/// a plan that is no longer the active one are three different facts, and
+/// the refusal repeats: a run made before runs recorded their test, a run of
+/// a deck, and a test since deleted are three different facts, and
 /// collapsing them into "unavailable" tells the reader nothing.
 pub(crate) fn producing_plan_hop(
     simulation: &SimulationState,
-    plan: Option<&SimulationPlan>,
+    setup: &SimSetupState,
 ) -> Result<ProducingPlanHop, &'static str> {
-    let run = simulation
-        .active_run()
-        .ok_or("no retained dataset is selected")?;
-    let plan_id = run
+    let run = simulation.active_run().ok_or("no run is selected")?;
+    let test = run
         .prepared_receipt()
-        .ok_or("this dataset was not run from a plan, so it names no producing plan")?
+        .ok_or("this run does not record the test that made it")?
         .simulation_plan_id()
-        .ok_or("this dataset was produced by a manual deck, not a simulation plan")?;
-    let plan = plan.ok_or("the active simulation plan is unavailable")?;
-    if plan.id() != plan_id {
-        return Err("the plan that produced this dataset is not the active simulation plan");
-    }
+        .ok_or("this run was made by a deck, not a test")?;
+    let (name, plan) =
+        producing_test(setup, test).ok_or("the test that made this run was deleted")?;
     let provenance = simulation
         .active_analysis()
         .and_then(|analysis| analysis.provenance.as_ref());
     let produced_by = provenance.map(AnalysisResultProvenance::authored_source_instance_id);
-    // The plan is the same object; it may not be the same version of it. The
-    // task's provenance retains the plan revision it was prepared from, so a
-    // plan edited since the run can be said to have moved on rather than
-    // presented as the thing that produced these numbers.
+    // The test is the same object; it may not be the same version of it. The
+    // task's provenance retains the revision it was prepared from, so a test
+    // edited since the run can be said to have moved on rather than presented
+    // as the thing that produced these numbers.
     let moved_on = provenance
         .map(AnalysisResultProvenance::source_revision)
         .is_some_and(|prepared| !plan.is_current_for(prepared));
     let produced_by_name = produced_by
         .and_then(|id| plan.instance(id))
         .map(|entry| entry.display_name().to_owned());
-    let (instance, selected_note, instance_note) = match (produced_by, produced_by_name) {
-        (Some(id), Some(name)) => (
+    let (instance, mut note) = match (produced_by, produced_by_name) {
+        (Some(id), Some(analysis)) => (
             Some(id),
-            Some(format!(
-                "Opened simulation plan {plan_id} with \"{name}\" selected — the analysis that \
-                 produced the selected result."
-            )),
-            None,
+            format!("Opened {name}, with {analysis} selected."),
         ),
-        (Some(id), None) => (
+        (Some(_), None) => (
             None,
-            None,
-            Some(format!(
-                "Opened simulation plan {plan_id}. The analysis instance {id} that produced the \
-                 selected result is no longer in the plan, so nothing was selected on arrival."
-            )),
+            format!("Opened {name}. The analysis that made this result is no longer in it."),
         ),
         (None, _) => (
             None,
-            None,
-            Some(format!(
-                "Opened simulation plan {plan_id}. The selected result does not record which \
-                 analysis in the plan produced it, so nothing was selected on arrival."
-            )),
+            format!("Opened {name}. This result does not record which analysis made it."),
         ),
     };
-    let instance_note = match (instance_note, moved_on) {
-        (Some(note), true) => Some(format!(
-            "{note} The plan has also been edited since this run, so what it declares now is not \
-             what produced these results."
-        )),
-        (Some(note), false) => Some(note),
-        (None, true) => Some(format!(
-            "Simulation plan {plan_id} has been edited since this run, so what it declares now is \
-             not what produced these results."
-        )),
-        (None, false) => None,
-    };
+    if moved_on {
+        note.push_str(" The test has changed since this run.");
+    }
     Ok(ProducingPlanHop {
+        test,
         instance,
-        selected_note,
-        instance_note,
+        note,
     })
 }
 
-/// Why the dataset in view cannot be traced back to a plan, if it cannot.
+/// The name and plan of the test `id`: the open one, or one the list keeps.
+fn producing_test(setup: &SimSetupState, id: SimulationPlanId) -> Option<(&str, &SimulationPlan)> {
+    if let Some(open) = setup
+        .stable_analysis_plan()
+        .ok()
+        .filter(|open| open.id() == id)
+    {
+        return Some((setup.active_plan_name().as_str(), open));
+    }
+    setup
+        .inactive_plans()
+        .iter()
+        .find(|stored| stored.id() == id)
+        .map(|stored| (stored.name().as_str(), stored.analysis_plan()))
+}
+
+/// Why the run in view cannot be traced back to a test, if it cannot.
 ///
 /// The read-only surfaces use this to disable their own control with the same
 /// sentence the command would have refused with, so the reason is on screen
 /// before the click rather than in the console after it.
 pub(crate) fn producing_plan_block(
     simulation: &SimulationState,
-    plan: Option<&SimulationPlan>,
+    setup: &SimSetupState,
 ) -> Option<&'static str> {
-    producing_plan_hop(simulation, plan).err()
+    producing_plan_hop(simulation, setup).err()
 }

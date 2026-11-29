@@ -280,7 +280,8 @@ fn open_console_page(workbench: &mut crate::workbench::state::WorkbenchSession) 
     workbench.console_page = crate::workbench::state::ConsolePage::Console;
 }
 
-/// Resolve the producing-plan hop for the running application.
+/// Resolve the hop to the test that made the run, for the running
+/// application.
 ///
 /// One line of glue over the owner in `workbench::state::plan_provenance`, so
 /// the dispatcher and the read-only surfaces that draw the same claim cannot
@@ -288,10 +289,7 @@ fn open_console_page(workbench: &mut crate::workbench::state::WorkbenchSession) 
 pub(crate) fn producing_plan_hop(
     state: ResultsReads<'_>,
 ) -> Result<ProducingPlanHop, &'static str> {
-    plan_provenance::producing_plan_hop(
-        &state.model.simulation,
-        state.model.sim_setup.stable_analysis_plan().ok(),
-    )
+    plan_provenance::producing_plan_hop(&state.model.simulation, &state.model.sim_setup)
 }
 
 /// The run whose executed source the deck hop would open, or why there is

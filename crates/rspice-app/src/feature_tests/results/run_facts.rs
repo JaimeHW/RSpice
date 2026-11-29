@@ -280,8 +280,8 @@ fn a_plan_run_at_85_c_records_and_shows_its_variables_and_options() {
         "an option at the product's own default is shown: {rows:?}"
     );
     assert!(value(rows, "Simulator").starts_with("RSpice "), "{rows:?}");
-    // A plan's run is named by its plan, which says what kind of run it was.
-    shows(rows, "Plan", &divider_plan_name());
+    // A test's run is named by its test, which says what kind of run it was.
+    shows(rows, "Test", &divider_plan_name());
     // What goes without saying is not said: the kind of run beside its plan,
     // the default configuration, the check its source passed, and the engine
     // of the computer it ran on.
@@ -370,9 +370,9 @@ fn a_manual_deck_shows_what_its_deck_set() {
     shows(rows, "RELTOL", "1e-4");
     shows(rows, "ABSTOL", "1e-10");
     assert!(value(rows, "Simulator").starts_with("RSpice "), "{rows:?}");
-    // A deck no plan produced says what it was, and has no Plan row.
+    // A deck no test made says what it was, and has no Test row.
     shows(rows, "Source", "Manual deck");
-    shows_no(rows, "Plan");
+    shows_no(rows, "Test");
 }
 
 #[test]

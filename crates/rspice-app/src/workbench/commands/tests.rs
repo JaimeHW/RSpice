@@ -121,9 +121,8 @@ pub(crate) fn plan_binding(app: &RSpiceApp) -> (SimulationPlanId, AnalysisInstan
 pub(crate) enum RunOrigin {
     /// The app's own active plan, so the return edge resolves.
     ActivePlan,
-    /// A plan that is not the active one — a retained dataset from a plan the
-    /// project has since switched away from.
-    ForeignPlan,
+    /// A test the project no longer has: deleted since its run.
+    DeletedTest,
     /// No plan at all: a deck run by hand.
     ManualDeck,
 }
@@ -140,7 +139,7 @@ pub(crate) fn app_with_prepared_run(origin: RunOrigin) -> RSpiceApp {
             Some(active_plan),
             PreparedSourceCheckReceipt::SchematicDrc(ContentDigest::from_bytes([0x33; 32])),
         ),
-        RunOrigin::ForeignPlan => (
+        RunOrigin::DeletedTest => (
             AnalysisResultSourceDomain::SimulationPlan,
             Some(SimulationPlanId::new()),
             PreparedSourceCheckReceipt::SchematicDrc(ContentDigest::from_bytes([0x33; 32])),

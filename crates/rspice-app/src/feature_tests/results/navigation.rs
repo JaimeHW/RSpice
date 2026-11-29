@@ -1,10 +1,10 @@
-//! The studio's return edges: run → Results, and dataset → producing plan.
+//! The studio's return edges: run → Results, and run → the test that made it.
 //!
 //! Each case asserts the whole destination rather than the fact that
 //! something happened. A hop that activates Results without carrying the run,
-//! or opens the Analyses page without selecting the instance that produced the
-//! result, has lost the object it was taken for — which is the defect these
-//! edges exist to close.
+//! or opens a test without selecting the analysis that made the result, has
+//! lost the object it was taken for — which is the defect these edges exist
+//! to close.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::commands::tests::{RunOrigin, app_with_prepared_run, plan_binding};
@@ -105,8 +105,22 @@ fn the_newest_retained_run_is_what_an_unnamed_results_hop_opens() {
     );
 }
 
+/// The test's name and the analysis selected, as the status bar says them.
+fn open_test_and_analysis(app: &RSpiceApp) -> (String, String) {
+    let setup = &app.state.model.sim_setup;
+    let plan = setup.stable_analysis_plan().expect("a test is open");
+    let analysis = app
+        .state
+        .simulate
+        .active_analysis_instance
+        .and_then(|id| plan.instance(id))
+        .map(|entry| entry.display_name().to_owned())
+        .unwrap_or_default();
+    (setup.active_plan_name().as_str().to_owned(), analysis)
+}
+
 #[test]
-fn the_producing_plan_hop_carries_the_instance_that_made_the_result() {
+fn open_producing_test_selects_the_analysis_that_made_the_result() {
     let mut app = app_with_prepared_run(RunOrigin::ActivePlan);
     let (_, analysis_id) = plan_binding(&app);
     app.state.workbench.activate(Workspace::Results);
@@ -118,25 +132,79 @@ fn the_producing_plan_hop_carries_the_instance_that_made_the_result() {
     assert_eq!(
         app.state.simulate.simulation_page,
         SimulationPage::Analyses,
-        "the plan opens on the page that owns its instances"
+        "the test opens on the page that holds its analyses"
     );
     assert_eq!(
         app.state.simulate.active_analysis_instance,
         Some(analysis_id),
-        "and the producing instance is selected on arrival"
+        "and the analysis that made the result is selected on arrival"
+    );
+    let (test, analysis) = open_test_and_analysis(&app);
+    assert_eq!(
+        app.state.prompt_text(),
+        Some(format!("Opened {test}, with {analysis} selected.").as_str()),
+        "the status bar names the test"
     );
 }
 
-/// A hop whose producing instance is gone must not leave the previous one lit.
-///
-/// The instance was written only when the hop resolved one, so the
-/// producer-gone branch landed on the plan with whatever had been highlighted
-/// before still highlighted — while the console note beside it said nothing had
-/// been selected. Removing the producer also moves the plan on from the
-/// revision the run was prepared at, which the note now says as well: the plan
-/// is the same object, and it is not the version that produced these numbers.
+/// A run made by a test that is not the open one opens that test: the reader
+/// asked for the test that made the run, not for the one they had open.
 #[test]
-fn a_hop_to_a_plan_that_no_longer_owns_the_producer_clears_the_highlight() {
+fn open_producing_test_opens_the_test_that_made_the_run_when_another_is_open() {
+    let mut app = app_with_prepared_run(RunOrigin::ActivePlan);
+    let (producer, analysis_id) = plan_binding(&app);
+    let producer_name = app
+        .state
+        .model
+        .sim_setup
+        .active_plan_name()
+        .as_str()
+        .to_owned();
+    let other = app
+        .state
+        .model
+        .add_test("Another test")
+        .expect("a second test opens");
+    assert_ne!(other, producer);
+    app.state.workbench.activate(Workspace::Results);
+
+    assert!(app.command_key_enabled(ResultsCommand::OpenProducingPlan.key()));
+    app.execute_command_key(ResultsCommand::OpenProducingPlan.key());
+
+    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(
+        app.state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .unwrap()
+            .id(),
+        producer,
+        "the test that made the run is open"
+    );
+    assert_eq!(
+        app.state.simulate.active_analysis_instance,
+        Some(analysis_id)
+    );
+    assert!(
+        app.state
+            .prompt_text()
+            .is_some_and(|text| text.starts_with(&format!("Opened {producer_name}, with "))),
+        "{:?}",
+        app.state.prompt_text()
+    );
+}
+
+/// A hop whose analysis is gone must not leave the previous one lit.
+///
+/// The analysis was written only when the hop resolved one, so the
+/// analysis-gone branch landed on the test with whatever had been highlighted
+/// before still highlighted — while the note beside it said nothing had been
+/// selected. Removing the analysis also moves the test on from the revision
+/// the run was prepared at, which the note says as well: the test is the same
+/// object, and it is not the version that made these numbers.
+#[test]
+fn a_hop_to_a_test_that_no_longer_holds_the_analysis_clears_the_highlight() {
     let mut app = app_with_prepared_run(RunOrigin::ActivePlan);
     let (_, analysis_id) = plan_binding(&app);
     app.state.simulate.active_analysis_instance = Some(analysis_id);
@@ -158,24 +226,30 @@ fn a_hop_to_a_plan_that_no_longer_owns_the_producer_clears_the_highlight() {
         "the hop selected nothing, so nothing may stay selected"
     );
     assert_eq!(app.state.model.log_buffer.revision(), before);
-    assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|text| text.contains("has also been edited since this run")),
-        "a plan that has moved on since the run says so"
+    let (test, _) = open_test_and_analysis(&app);
+    assert_eq!(
+        app.state.prompt_text(),
+        Some(
+            format!(
+                "Opened {test}. The analysis that made this result is no longer in it. The \
+                 test has changed since this run."
+            )
+            .as_str()
+        ),
+        "a test that has moved on since the run says so"
     );
 }
 
-/// Three different facts, three different refusals: a manual deck, a dataset
-/// that predates receipts, and a plan that is no longer the active one are not
-/// one "unavailable".
+/// Three different facts, three different refusals: a deck's run, a run
+/// that predates receipts, and a test since deleted are not one
+/// "unavailable".
 #[test]
-fn each_reason_a_dataset_cannot_name_its_plan_is_stated_exactly() {
+fn each_reason_a_run_cannot_name_its_test_is_stated_exactly() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     assert_eq!(
         app.command_availability(ResultsCommand::OpenProducingPlan.key()),
-        CommandAvailability::Disabled("no retained dataset is selected")
+        CommandAvailability::Disabled("no run is selected")
     );
 
     let mut legacy = RSpiceApp::test_instance();
@@ -189,29 +263,23 @@ fn each_reason_a_dataset_cannot_name_its_plan_is_stated_exactly() {
     legacy.state.model.simulation.view.active_run_idx = Some(0);
     assert_eq!(
         legacy.command_availability(ResultsCommand::OpenProducingPlan.key()),
-        CommandAvailability::Disabled(
-            "this dataset was not run from a plan, so it names no producing plan"
-        )
+        CommandAvailability::Disabled("this run does not record the test that made it")
     );
 
     let manual = app_with_prepared_run(RunOrigin::ManualDeck);
     assert_eq!(
         manual.command_availability(ResultsCommand::OpenProducingPlan.key()),
-        CommandAvailability::Disabled(
-            "this dataset was produced by a manual deck, not a simulation plan"
-        )
+        CommandAvailability::Disabled("this run was made by a deck, not a test")
     );
 
-    let foreign = app_with_prepared_run(RunOrigin::ForeignPlan);
+    let deleted = app_with_prepared_run(RunOrigin::DeletedTest);
     assert_eq!(
-        foreign.command_availability(ResultsCommand::OpenProducingPlan.key()),
-        CommandAvailability::Disabled(
-            "the plan that produced this dataset is not the active simulation plan"
-        )
+        deleted.command_availability(ResultsCommand::OpenProducingPlan.key()),
+        CommandAvailability::Disabled("the test that made this run was deleted")
     );
 
     // A refused hop must not move anything: the status bar carries the reason.
-    let mut refused = foreign;
+    let mut refused = deleted;
     refused.state.workbench.activate(Workspace::Results);
     refused.execute_command_key(ResultsCommand::OpenProducingPlan.key());
     assert_eq!(refused.state.workbench.workspace, Workspace::Results);

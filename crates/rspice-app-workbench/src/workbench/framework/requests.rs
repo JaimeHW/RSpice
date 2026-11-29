@@ -246,13 +246,18 @@ impl Request for ExportDataset {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// Select an analysis instance on the simulation plan's Analyses page, or
-/// none. Raised by the results feature's hop back to the plan that produced
-/// a dataset, and taken straight after it returns, before the page draws.
-#[derive(Clone, Copy, Debug)]
-pub struct SelectAnalysisInstance(pub Option<crate::product::AnalysisInstanceId>);
+/// Open the test `test` with the analysis `analysis` selected, or none, and
+/// say `note` on the status bar once it is open. Raised by the results
+/// feature's hop back to the test that made a run, and taken straight after
+/// it returns, before the page draws.
+#[derive(Clone, Debug)]
+pub struct OpenTestAt {
+    pub test: crate::product::SimulationPlanId,
+    pub analysis: Option<crate::product::AnalysisInstanceId>,
+    pub note: String,
+}
 
-impl Request for SelectAnalysisInstance {
+impl Request for OpenTestAt {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 

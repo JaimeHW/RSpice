@@ -292,7 +292,7 @@ pub fn show(
         .then(|| {
             crate::workbench::state::plan_provenance::producing_plan_block(
                 &model.simulation,
-                model.sim_setup.stable_analysis_plan().ok(),
+                &model.sim_setup,
             )
         });
     let digits = usize::from(
@@ -685,20 +685,20 @@ fn inputs(
                 .prepared_receipt()
                 .and_then(|receipt| receipt.simulation_plan_id())
             {
-                // A plan's run is named by its plan, which says what kind of
+                // A test's run is named by its test, which says what kind of
                 // run it was.
                 Some(id) => {
                     let name = plan_name(model, run, id);
                     lines.push(match plan_block {
                         Some(None) => {
                             plan = Some(lines.len());
-                            Line::new("Plan", name).linked(
-                                "Opens the Analyses page of the plan that produced this run, \
-                                 with the producing analysis selected",
+                            Line::new("Test", name).linked(
+                                "Opens the test that made this run, with the analysis that \
+                                 made it selected",
                             )
                         }
-                        Some(Some(reason)) => Line::new("Plan", name).whole(sentence(reason)),
-                        None => Line::new("Plan", name),
+                        Some(Some(reason)) => Line::new("Test", name).whole(sentence(reason)),
+                        None => Line::new("Test", name),
                     });
                 }
                 None => lines.push(Line::new("Source", sentence(&authority.source_domain))),

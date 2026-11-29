@@ -271,6 +271,25 @@ impl SimulateFeature {
         cx.state.active_analysis_instance = instance;
     }
 
+    /// Open the test `test` with the analysis `analysis` selected, or none,
+    /// and say `note` once it is open, as Open producing test asks.
+    pub fn open_test_at(
+        cx: &mut Cx<'_, Self>,
+        test: crate::product::SimulationPlanId,
+        analysis: Option<crate::product::AnalysisInstanceId>,
+        note: String,
+    ) {
+        crate::workbench::surfaces::simulate::tests_list::open_test(cx, test);
+        let open = cx.model.sim_setup.stable_analysis_plan().ok();
+        if open.is_some_and(|plan| plan.id() == test) {
+            // Selected unconditionally, `None` included: a hop whose analysis
+            // is gone must not arrive with another one lit while the status
+            // bar says nothing was selected.
+            cx.state.active_analysis_instance = analysis;
+            cx.wb.prompt(note);
+        }
+    }
+
     /// Add `expression` to the open test's outputs as one step of Undo, or
     /// select the output that already reads it, as Results, the calculator
     /// or the dock's measurement form asks. The status bar names the test.

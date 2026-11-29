@@ -72,10 +72,10 @@ use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
     ArmPartPlacement, AskNewSheetFormat, BindComponentModel, CellHousekeeping, ClearSelectedModel,
     CloseForLiveMirror, ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign,
-    OpenInVerify, OpenPropertyEditor, OpenStimulusDefinition, OpenSymbolAuthoring, PrintActiveView,
-    ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway,
-    SelectAnalysisInstance, SetFamilyFilter, ShowOnSchematic, ShowProjectDeck,
-    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    OpenInVerify, OpenPropertyEditor, OpenStimulusDefinition, OpenSymbolAuthoring, OpenTestAt,
+    PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel,
+    RunPlanAnyway, SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations,
+    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// Whether the command `key` names runs at once while the focused source
@@ -467,8 +467,13 @@ impl RSpiceApp {
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |app, SelectAnalysisInstance(instance)| {
-                SimulateFeature::select_analysis_instance(&mut features::cx(app), instance);
+            |app,
+             OpenTestAt {
+                 test,
+                 analysis,
+                 note,
+             }| {
+                SimulateFeature::open_test_at(&mut features::cx(app), test, analysis, note);
             },
         );
         requests::drain(

@@ -611,7 +611,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Older run | older-run | PageDown | off: open a result in Results",
             "  ---",
             "  Open run in Results | open-run-in-results |  | off: the selected run has no retained dataset to open in Results",
-            "  Open producing simulation plan | open-producing-plan |  | off: no retained dataset is selected",
+            "  Open producing test | open-producing-plan |  | off: no run is selected",
             "  Open run input | open-task-deck |  | off: no run is selected",
             "  Open producing run log | reveal-producer-log |  | off: no run is selected",
             "  ---",

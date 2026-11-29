@@ -36,7 +36,7 @@ use crate::workbench::framework::feature::{
     FeatureSurface, Reads, RoutedCommand, Session,
 };
 use crate::workbench::framework::requests::{
-    ClipboardText, ExportDataset, RevealExecutedDeck, SelectAnalysisInstance,
+    ClipboardText, ExportDataset, OpenTestAt, RevealExecutedDeck,
 };
 use crate::workbench::slots::ResultsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
@@ -1070,24 +1070,17 @@ impl CommandSet for ResultsCommand {
             Self::OpenProducingPlan => {
                 match producing_plan_hop(cx.state.reads(cx.model, cx.wb)) {
                     Ok(hop) => {
-                        // Selected unconditionally, `None` included. A hop
-                        // whose producing instance is gone used to leave the
-                        // previously highlighted one selected, so the page
-                        // arrived showing an analysis that produced nothing
-                        // the reader was looking at — while the note said
-                        // nothing had been selected.
-                        cx.wb.outbox().push(SelectAnalysisInstance(hop.instance));
-                        let notes = [hop.selected_note, hop.instance_note]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>();
-                        if !notes.is_empty() {
-                            cx.wb.prompt(notes.join(" "));
-                        }
+                        // The test opens, whichever it is, and the status bar
+                        // names it once it has.
+                        cx.wb.outbox().push(OpenTestAt {
+                            test: hop.test,
+                            analysis: hop.instance,
+                            note: hop.note,
+                        });
                         cx.execute(ids::SIMULATION_ANALYSES);
                     }
                     Err(reason) => cx.wb.prompt(format!(
-                        "Could not open the producing simulation plan: {reason}."
+                        "Could not open the test that made this run: {reason}."
                     )),
                 }
             }

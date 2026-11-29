@@ -415,7 +415,7 @@ impl ResultsCommand {
                 NONE,
             ),
             Self::OpenProducingPlan => (
-                "Open producing simulation plan",
+                "Open producing test",
                 "Results",
                 PROJECT_HOP,
                 ShortcutContext::ResultsWorkspace,
