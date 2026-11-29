@@ -98,8 +98,8 @@ pub const CELL_PAD: f32 = 8.0;
 /// The narrowest the reader can drag a column: room for a letter and an
 /// ellipsis between its pads.
 const MIN_COLUMN_W: f32 = 2.0 * CELL_PAD + 16.0;
-/// The room a head's note line adds under its words.
-const HEAD_NOTE_H: f32 = 14.0;
+/// What parts a head's words from its note.
+const HEAD_NOTE_GAP: &str = "  ";
 /// The widest a table reads the way a phone does: the width the
 /// application's own layout turns to bottom navigation at. A table no wider
 /// than this freezes its first column only, and shows its pinned column
@@ -198,7 +198,7 @@ pub struct Column {
     /// The column is a column of check boxes, and its head holds a box
     /// showing this.
     check: Option<crate::widgets::CheckState>,
-    /// A second, muted line under the head's words.
+    /// Muted words after the head's own, on its line.
     note: Option<String>,
 }
 
@@ -216,12 +216,20 @@ impl Column {
         }
     }
 
-    /// The same column with `note` muted under its head's words: the limit
-    /// its values are read against, say. A table with a note in any head
-    /// gives its head the room of a second line.
+    /// The same column with `note` muted after its head's words, on their
+    /// line: the limit its values are read against, say. Size the column to
+    /// [`Column::head_words`].
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into()).filter(|note: &String| !note.trim().is_empty());
         self
+    }
+
+    /// The words the head shows: its own, then its note.
+    pub fn head_words(&self) -> String {
+        match &self.note {
+            Some(note) => format!("{}{HEAD_NOTE_GAP}{note}", self.head),
+            None => self.head.clone(),
+        }
     }
 
     /// A column of names that takes the width the fixed columns leave.
@@ -473,20 +481,9 @@ pub struct Cell {
     runs: Vec<TextRun>,
     /// The row names something switched off: its words are faint.
     dimmed: bool,
-    /// A thin bar under the words: how much of its limit the value uses,
-    /// from none to all of it, in its tone.
+    /// A meter beside the words: how much of its limit the value uses, from
+    /// none to all of it, in its tone.
     meter: Option<(f32, Tone)>,
-    /// Values drawn as dots along the cell, with their limits as rules.
-    strip: Option<Strip>,
-}
-
-/// A row of values drawn along one cell: each a dot at its place from the
-/// cell's left edge (0) to its right (1), in its tone, and the limits they
-/// are read against as rules across the line.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Strip {
-    pub dots: Vec<(f32, Tone)>,
-    pub rules: Vec<f32>,
 }
 
 /// Whether a cell's row opens and closes in a tree.
@@ -527,7 +524,6 @@ impl Cell {
             runs: Vec::new(),
             dimmed: false,
             meter: None,
-            strip: None,
         }
     }
 
@@ -738,26 +734,21 @@ impl Cell {
         self
     }
 
-    /// The same words over a short faint track with a mark at `at` along
-    /// it, from its start at 0 to its end at 1, in `tone`: where a value sits
-    /// between the bounds it is held to. Past either bound the mark stands at
-    /// that end.
-    pub fn gauge(mut self, at: f32, tone: Tone) -> Self {
-        self.gauge = Some((at.clamp(0.0, 1.0), tone));
-        self
-    }
-
-    /// The same words over a thin bar that fills `used` of its length, from
-    /// nothing at 0 to all of it at 1, in `tone`: how much of its limit a
-    /// value uses.
+    /// The same words beside a meter: a short faint track at the far side of
+    /// the cell from them, centred on their line, `used` of it drawn over the
+    /// track from its left in `tone`, from nothing at 0 to all of it at 1.
+    /// How much of its limit a value uses. A fitted column makes room for it.
     pub fn meter(mut self, used: f32, tone: Tone) -> Self {
         self.meter = Some((used.clamp(0.0, 1.0), tone));
         self
     }
 
-    /// The cell drawn as `strip`: values as dots along it, limits as rules.
-    pub fn strip(mut self, strip: Strip) -> Self {
-        self.strip = Some(strip);
+    /// The same words beside a gauge: a short faint track at the far side of
+    /// the cell from them, centred on their line, with a mark at `at` along
+    /// it, from its start at 0 to its end at 1, in `tone`: where a value sits
+    /// between the bounds it is held to. A fitted column makes room for it.
+    pub fn gauge(mut self, at: f32, tone: Tone) -> Self {
+        self.gauge = Some((at.clamp(0.0, 1.0), tone));
         self
     }
 
@@ -1354,7 +1345,8 @@ impl<'a> DataTable<'a> {
     /// under a head as tall as a form's section band and in its grey: a list a
     /// page reads on its own, beside a form, rather than a dense results grid.
     /// Its words are a size up, so size its columns with
-    /// [`fitted_standard_width`], and only its head is ruled between columns.
+    /// [`fitted_standard_width`], and only its head is ruled between columns:
+    /// its rows keep the frozen edge ([`DataTable::freeze`]) alone.
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
@@ -1447,13 +1439,10 @@ impl<'a> DataTable<'a> {
             self.bands = &[];
             LineHeights::list(&t)
         };
-        // A table that continues another has no head of its own; a head
-        // with a note under any column's words takes the room of its line.
+        // A table that continues another has no head of its own.
         let head_h = if self.continues.is_some() {
             self.bands = &[];
             0.0
-        } else if self.columns.iter().any(|column| column.note.is_some()) {
-            head_h + HEAD_NOTE_H
         } else {
             head_h
         };
@@ -2109,17 +2098,12 @@ impl<'a> DataTable<'a> {
         }
         if geometry.frozen() > 0 {
             let edge = viewport_left + geometry.freeze_edge();
-            // The edge stops under the last row: below the rows there are no
-            // columns for it to divide.
-            let rows_bottom = (output.inner_rect.top() + output.content_size.y
-                - output.state.offset.y)
+            // The edge runs down every row, a standard table's too, though
+            // it rules its other columns in the head alone: it divides what
+            // a row is from what it is read against. It stops under the
+            // last row: below the rows there are no columns for it to divide.
+            let bottom = (output.inner_rect.top() + output.content_size.y - output.state.offset.y)
                 .min(output.inner_rect.bottom());
-            // A standard table rules its columns in the head alone.
-            let bottom = if self.standard {
-                head_block.bottom()
-            } else {
-                rows_bottom
-            };
             ui.painter().vline(
                 edge,
                 head_block.top()..=bottom,

@@ -14,7 +14,9 @@ use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
 use super::geometry::Columns;
-use super::{Align, CELL_PAD, DataTable, Sort, SortDirection, View, Words, paint_words};
+use super::{
+    Align, CELL_PAD, DataTable, Sort, SortDirection, TextRun, View, Words, paint_runs, paint_words,
+};
 
 /// The width of a sort mark, and the room it takes beside a head's words,
 /// which a page sizing a column to its head adds to them.
@@ -178,45 +180,31 @@ impl DataTable<'_> {
                     Align::Right => span.min = (span.min + SORT_MARK_ROOM).min(span.max),
                 }
             }
-            // A note sits under the words, the two lines centred together.
-            let (words_line, note_line) = match &column.note {
-                Some(_) => (
-                    cell.translate(egui::vec2(0.0, -super::HEAD_NOTE_H * 0.5)),
-                    Some(cell.translate(egui::vec2(0.0, super::HEAD_NOTE_H * 0.5))),
-                ),
-                None => (cell, None),
+            let words = Words {
+                text: &column.head,
+                font: theme::sans(tokens::FS_0, FontWeight::Medium),
+                align: column.align,
+                color: t.color.text_dim,
+                problem: None,
+                slot: 0.0,
             };
-            let landed = paint_words(
-                ui,
-                words_line,
-                clip,
-                span,
-                Words {
-                    text: &column.head,
-                    font: theme::sans(tokens::FS_0, FontWeight::Medium),
-                    align: column.align,
-                    color: t.color.text_dim,
-                    problem: None,
-                    slot: 0.0,
-                },
-            )
-            .map(|painted| painted.landed);
-            if let (Some(note), Some(line)) = (&column.note, note_line) {
-                let _ = paint_words(
+            // A note follows the words on their line, muted.
+            let landed = match &column.note {
+                Some(note) => paint_runs(
                     ui,
-                    line,
+                    cell,
                     clip,
                     span,
-                    Words {
-                        text: note,
-                        font: theme::sans(tokens::FS_0, FontWeight::Regular),
-                        align: column.align,
-                        color: t.color.text_faint,
-                        problem: None,
-                        slot: 0.0,
-                    },
-                );
+                    words,
+                    &[
+                        TextRun::Value(column.head.clone()),
+                        TextRun::Muted(format!("{}{note}", super::HEAD_NOTE_GAP)),
+                    ],
+                    t.color.text_faint,
+                ),
+                None => paint_words(ui, cell, clip, span, words),
             }
+            .map(|painted| painted.landed);
             if let Some(direction) = direction {
                 let centre_x = match (column.align, landed) {
                     (Align::Left, Some(words)) => {
@@ -368,7 +356,9 @@ impl DataTable<'_> {
             return;
         }
         ui.painter().rect_filled(row, 0.0, t.color.bg_panel_2);
-        let (frozen, scrolled) = view.regions(geometry, row.y_range());
+        let (_, scrolled) = view.regions(geometry, row.y_range());
+        let clip = scrolled.intersect(ui.clip_rect());
+        let painter = ui.painter().with_clip_rect(clip);
         let stroke = egui::Stroke::new(1.0, t.color.border);
         let font = theme::sans(tokens::FS_0, FontWeight::Medium);
         for (index, span) in spans.iter().enumerate() {
@@ -378,14 +368,6 @@ impl DataTable<'_> {
             let Some(place) = geometry.span_at(span, view.offset, view.width) else {
                 continue;
             };
-            // A span over frozen columns alone shows where they stand.
-            let region = if span.last < geometry.frozen() {
-                frozen
-            } else {
-                scrolled
-            };
-            let clip = region.intersect(ui.clip_rect());
-            let painter = ui.painter().with_clip_rect(clip);
             let extent = Rect::from_x_y_ranges(
                 view.left + place.left..=view.left + place.right,
                 row.y_range(),

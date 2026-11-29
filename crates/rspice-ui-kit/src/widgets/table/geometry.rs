@@ -171,19 +171,8 @@ impl Columns {
     /// part of it in view. A span over frozen columns shows only over the
     /// scrolled ones it reaches: the frozen columns' band cells are blank.
     pub(super) fn span_at(&self, span: &Span, offset: f32, viewport: f32) -> Option<SpanPlace> {
-        let last = span.last.min(self.len().checked_sub(1)?);
-        // A span over frozen columns alone stands still with them.
-        if last < self.frozen {
-            let left = self.lefts[span.first.min(last)];
-            let right = self.rights[last];
-            let shown_right = right.min(viewport);
-            return (shown_right > left).then_some(SpanPlace {
-                left,
-                right,
-                shown: left..shown_right,
-            });
-        }
         let first = span.first.max(self.frozen);
+        let last = span.last.min(self.len().checked_sub(1)?);
         if first > last {
             return None;
         }
