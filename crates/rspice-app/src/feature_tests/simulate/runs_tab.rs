@@ -74,8 +74,8 @@ fn every_task_of_a_run_is_a_row_with_its_corner_and_state() {
     }
     assert_eq!(runs::failed_task_count(&app.state.model), 0);
 
-    // The engine refused the second point: that row alone is marked, and
-    // its message is what the engine said.
+    // The engine refused the second point: that row alone is marked, it
+    // leads its run, and its message is what the engine said.
     let run = &mut app.state.model.simulation.retained.runs[0];
     let failed = shown[1].result.unwrap();
     run.analyses[failed].success = false;
@@ -86,14 +86,15 @@ fn every_task_of_a_run_is_a_row_with_its_corner_and_state() {
     assert_eq!(
         states,
         [
-            TaskState::Done,
             TaskState::Failed,
+            TaskState::Done,
             TaskState::Done,
             TaskState::Done
         ]
     );
+    assert_eq!(shown[0].task.task, 1);
     assert_eq!(
-        shown[1].message,
+        shown[0].message,
         "Timestep too small at 1.2 ns: raise Max step or loosen RELTOL"
     );
     assert_eq!(
@@ -165,27 +166,36 @@ fn a_run_under_way_lists_its_done_running_and_waiting_tasks() {
         controller.update(&mut host, &export_io);
     }
     let (done, under_way) = seen.expect("the run was seen between its first and last task");
+    // The running task leads, the waiting ones follow it, and the done ones
+    // come last, each in the order the run prepared them.
     let states: Vec<TaskState> = under_way.iter().map(|row| row.state).collect();
     assert_eq!(states.len(), 4, "every task is a row before it runs");
     assert!(
-        states[..done].iter().all(|state| *state == TaskState::Done),
-        "{states:?}"
+        matches!(states[0], TaskState::Running(_)),
+        "the running task leads: {states:?}"
     );
-    assert!(
-        matches!(states[done], TaskState::Running(_)),
-        "the next task is the running one: {states:?}"
+    assert_eq!(
+        under_way[0].task.task, done,
+        "the next task is the running one"
     );
+    let waiting = 1..4 - done;
     assert!(
-        states[done + 1..]
+        states[waiting.clone()]
             .iter()
             .all(|state| *state == TaskState::Waiting),
         "{states:?}"
     );
     assert!(
-        under_way[done + 1..]
+        under_way[waiting]
             .iter()
             .all(|row| row.seconds(f64::MAX).is_none()),
         "a waiting task has taken no time"
+    );
+    assert!(
+        states[4 - done..]
+            .iter()
+            .all(|state| *state == TaskState::Done),
+        "{states:?}"
     );
     let finished = runs::task_rows(&host.model);
     assert!(

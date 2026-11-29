@@ -79,6 +79,17 @@ impl TaskState {
         }
     }
 
+    /// Where its run lists it: what is running, then what failed, then what
+    /// waits, then what ended well or never started.
+    const fn place(self) -> u8 {
+        match self {
+            Self::Running(_) | Self::Stopping => 0,
+            Self::Failed => 1,
+            Self::Waiting => 2,
+            Self::Done | Self::Stopped | Self::NotRun => 3,
+        }
+    }
+
     /// Whether the page's state filter keeps a task in this state.
     #[must_use]
     pub const fn kept_by(self, filter: RunTaskFilter) -> bool {
@@ -306,8 +317,10 @@ fn file_word(words: &str) -> String {
     word.trim_end_matches('_').to_owned()
 }
 
-/// Every task of `run`, in the order the run prepared them.
+/// Every task of `run`: what is running, then what failed, then what waits,
+/// then the rest, each in the order the run prepared them.
 fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
+    let first = rows.len();
     let simulation = &model.simulation;
     let plan = run
         .prepared_receipt()
@@ -431,6 +444,7 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
             }
         }
     }
+    rows[first..].sort_by_key(|row| row.state.place());
 }
 
 /// The first failed task of `run`, as its row names it.
@@ -443,8 +457,9 @@ pub fn first_failed_task(model: &Model, run: &SimulationRun) -> Option<RunTask> 
         .map(|row| row.task)
 }
 
-/// Every task of every retained run, newest run first and each run's tasks
-/// in the order it prepared them.
+/// Every task of every retained run, newest run first. A run lists what is
+/// running, then what failed, then what waits, then the rest, each in the
+/// order the run prepared them.
 #[must_use]
 pub fn task_rows(model: &Model) -> Vec<TaskRow> {
     let mut rows = Vec::new();
@@ -738,11 +753,12 @@ const HEADS: [&str; 7] = [
     "Run", "Test", "Analysis", "Corner", "State", "Time", "Message",
 ];
 
-/// One row's cells at `now`.
+/// One row's cells at `now`. What a task does not know yet, or has none
+/// of, is a faint dash; only a success's message is left blank.
 fn cells(row: &TaskRow, now: f64) -> Vec<Cell> {
     let words = |text: &str| {
         if text.is_empty() {
-            Cell::empty()
+            Cell::absent()
         } else {
             Cell::text(text)
         }
@@ -753,7 +769,7 @@ fn cells(row: &TaskRow, now: f64) -> Vec<Cell> {
     }
     .sort_by(SortKey::Status(row.state.severity()));
     let time = row.seconds(now).map_or_else(
-        || Cell::empty().sort_by(SortKey::Missing),
+        || Cell::absent().sort_by(SortKey::Missing),
         |seconds| {
             let words = crate::quantity::format_elapsed(seconds);
             Cell::runs(time_runs(&words)).sort_by(SortKey::Number(seconds))
@@ -885,18 +901,25 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
         .collect::<Vec<_>>();
     let view = &mut app.workbench_mut().runs_view;
     view.table.filter = view.filter.clone();
-    match selected {
+    // A task chosen from elsewhere, as a failed run chooses its first failed
+    // task, is brought into view.
+    let reveal = match selected {
         Some(at) if view.table.selected_row() != Some(at) => {
             view.table.select(at, Some(keys[at].clone()));
+            true
         }
-        None => view.table.selection = None,
-        Some(_) => {}
-    }
+        None => {
+            view.table.selection = None;
+            false
+        }
+        Some(_) => false,
+    };
     let response = DataTable::new("workbench.console.runs", &columns, shown.len())
         .state(&mut view.table)
         .keys(&keys)
         .standard_rows()
         .revision(revision)
+        .reveal_selection(reveal)
         .max_height(page.available_height())
         .show(&mut page, |index| table_rows[index].clone());
     let chosen = view.table.selected_row().map(|at| rows[shown[at]].clone());
