@@ -98,6 +98,8 @@ pub const CELL_PAD: f32 = 8.0;
 /// The narrowest the reader can drag a column: room for a letter and an
 /// ellipsis between its pads.
 const MIN_COLUMN_W: f32 = 2.0 * CELL_PAD + 16.0;
+/// The room a head's note line adds under its words.
+const HEAD_NOTE_H: f32 = 14.0;
 /// The widest a table reads the way a phone does: the width the
 /// application's own layout turns to bottom navigation at. A table no wider
 /// than this freezes its first column only, and shows its pinned column
@@ -196,6 +198,8 @@ pub struct Column {
     /// The column is a column of check boxes, and its head holds a box
     /// showing this.
     check: Option<crate::widgets::CheckState>,
+    /// A second, muted line under the head's words.
+    note: Option<String>,
 }
 
 impl Column {
@@ -208,7 +212,16 @@ impl Column {
             align,
             sortable: true,
             check: None,
+            note: None,
         }
+    }
+
+    /// The same column with `note` muted under its head's words: the limit
+    /// its values are read against, say. A table with a note in any head
+    /// gives its head the room of a second line.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into()).filter(|note: &String| !note.trim().is_empty());
+        self
     }
 
     /// A column of names that takes the width the fixed columns leave.
@@ -457,6 +470,20 @@ pub struct Cell {
     runs: Vec<TextRun>,
     /// The row names something switched off: its words are faint.
     dimmed: bool,
+    /// A thin bar under the words: how much of its limit the value uses,
+    /// from none to all of it, in its tone.
+    meter: Option<(f32, Tone)>,
+    /// Values drawn as dots along the cell, with their limits as rules.
+    strip: Option<Strip>,
+}
+
+/// A row of values drawn along one cell: each a dot at its place from the
+/// cell's left edge (0) to its right (1), in its tone, and the limits they
+/// are read against as rules across the line.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Strip {
+    pub dots: Vec<(f32, Tone)>,
+    pub rules: Vec<f32>,
 }
 
 /// Whether a cell's row opens and closes in a tree.
@@ -495,6 +522,8 @@ impl Cell {
             prefix_slot: false,
             runs: Vec::new(),
             dimmed: false,
+            meter: None,
+            strip: None,
         }
     }
 
@@ -702,6 +731,20 @@ impl Cell {
     /// enough to read them on.
     pub fn wash(mut self, wash: egui::Color32) -> Self {
         self.wash = Some(wash);
+        self
+    }
+
+    /// The same words over a thin bar that fills `used` of its length, from
+    /// nothing at 0 to all of it at 1, in `tone`: how much of its limit a
+    /// value uses.
+    pub fn meter(mut self, used: f32, tone: Tone) -> Self {
+        self.meter = Some((used.clamp(0.0, 1.0), tone));
+        self
+    }
+
+    /// The cell drawn as `strip`: values as dots along it, limits as rules.
+    pub fn strip(mut self, strip: Strip) -> Self {
+        self.strip = Some(strip);
         self
     }
 
@@ -1391,10 +1434,13 @@ impl<'a> DataTable<'a> {
             self.bands = &[];
             LineHeights::list(&t)
         };
-        // A table that continues another has no head of its own.
+        // A table that continues another has no head of its own; a head
+        // with a note under any column's words takes the room of its line.
         let head_h = if self.continues.is_some() {
             self.bands = &[];
             0.0
+        } else if self.columns.iter().any(|column| column.note.is_some()) {
+            head_h + HEAD_NOTE_H
         } else {
             head_h
         };
@@ -2468,7 +2514,7 @@ fn paint_words(
         problem,
         slot,
     } = words;
-    if text.is_empty() {
+    if text.is_empty() && problem.is_none() {
         return None;
     }
     let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };

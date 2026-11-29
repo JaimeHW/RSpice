@@ -22,6 +22,76 @@ use super::{
 
 /// Side of the fold mark in front of a group's label.
 const FOLD_MARK_SIDE: f32 = 12.0;
+/// A meter's thickness, its gap above the row's bottom edge, and its
+/// length under the words.
+const METER_H: f32 = 2.0;
+const METER_LIFT: f32 = 4.0;
+const METER_W: f32 = 56.0;
+/// A strip's dot radius, and its rules' half height.
+const STRIP_DOT_R: f32 = 3.0;
+const STRIP_RULE_HALF_H: f32 = 7.0;
+
+/// A tone's ink for a mark that is not words: a neutral one stands back.
+fn tone_ink(t: &Tokens, tone: Tone) -> egui::Color32 {
+    match tone {
+        Tone::Neutral => t.color.text_faint,
+        Tone::Caution => t.color.warn,
+        Tone::Error => t.color.err,
+    }
+}
+
+/// A meter under a cell's words: a short track on the words' edge of the
+/// cell, and `used` of it filled from its left in `tone`.
+fn paint_meter(
+    ui: &Ui,
+    (cell, clip): (Rect, Rect),
+    span: egui::Rangef,
+    align: Align,
+    (used, tone): (f32, Tone),
+) {
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter().with_clip_rect(clip);
+    let bottom = cell.bottom() - METER_LIFT;
+    let length = METER_W.min(span.span());
+    let span = match align {
+        Align::Left => egui::Rangef::new(span.min, span.min + length),
+        Align::Right => egui::Rangef::new(span.max - length, span.max),
+    };
+    let track = Rect::from_x_y_ranges(span.min..=span.max, bottom - METER_H..=bottom);
+    painter.rect_filled(track, 1.0, t.color.border);
+    let fill = Rect::from_x_y_ranges(span.min..=span.min + span.span() * used, track.y_range());
+    painter.rect_filled(fill, 1.0, tone_ink(&t, tone));
+}
+
+/// A strip along a cell's span: a hairline, its rules across it, then its
+/// dots, the worst last so a failing value lands on top.
+fn paint_strip(ui: &Ui, (cell, clip): (Rect, Rect), span: egui::Rangef, strip: &super::Strip) {
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter().with_clip_rect(clip);
+    let y = cell.center().y;
+    let x = |at: f32| span.min + span.span() * at.clamp(0.0, 1.0);
+    painter.hline(
+        span.min..=span.max,
+        y,
+        egui::Stroke::new(1.0, t.color.border),
+    );
+    for rule in &strip.rules {
+        painter.vline(
+            x(*rule),
+            y - STRIP_RULE_HALF_H..=y + STRIP_RULE_HALF_H,
+            egui::Stroke::new(1.0, t.color.text_dim),
+        );
+    }
+    let mut dots = strip.dots.clone();
+    dots.sort_by_key(|(_, tone)| tone.severity());
+    for (at, tone) in dots {
+        let ink = match tone {
+            Tone::Neutral => t.color.text_dim,
+            tone => tone_ink(&t, tone),
+        };
+        painter.circle_filled(pos2(x(at), y), STRIP_DOT_R, ink);
+    }
+}
 /// Radius of the selection mark a coarse pointer finds before each row.
 const LEAD_MARK_RADIUS: f32 = 8.0;
 /// Side of a cell's icon, and the gap between it and the words.
@@ -552,11 +622,17 @@ impl DataTable<'_> {
                 problem,
                 slot: super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot),
             };
+            if let Some(strip) = &cell.strip {
+                paint_strip(ui, (cell_rect, clip), span, strip);
+            }
             let painted = if cell.runs.is_empty() {
                 paint_words(ui, cell_rect, clip, span, words)
             } else {
                 paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
             };
+            if let Some(meter) = cell.meter {
+                paint_meter(ui, (cell_rect, clip), span, column.align, meter);
+            }
             // A suffix follows whole words in what they leave of the span;
             // behind words cut short it is not shown, and the tip has it.
             let mut last = painted;
