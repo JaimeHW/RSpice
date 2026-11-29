@@ -15,7 +15,8 @@ use crate::tokens::{self, Tokens};
 
 use super::geometry::Columns;
 use super::{
-    Align, CELL_PAD, DataTable, Sort, SortDirection, TextRun, View, Words, paint_runs, paint_words,
+    Align, CELL_PAD, CellEditor, DataTable, EditOutcome, HeadEditor, Sort, SortDirection, TextRun,
+    View, Words, paint_runs, paint_words,
 };
 
 /// The width of a sort mark, and the room it takes beside a head's words,
@@ -29,7 +30,7 @@ pub const CHECK_HEAD_ROOM: f32 = crate::widgets::CHECK_BOX_SIDE + 6.0;
 const EDGE_GRIP: f32 = 6.0;
 
 /// Where a table's head goes this frame.
-pub(super) struct HeadPlace<'g> {
+pub(super) struct HeadPlace<'g, 'e> {
     /// The band rows and the head row, allocated before the body.
     pub(super) block: Rect,
     pub(super) response: &'g egui::Response,
@@ -42,11 +43,17 @@ pub(super) struct HeadPlace<'g> {
     pub(super) sort: Option<Sort>,
     /// The table has state, so a head click can sort it.
     pub(super) sortable: bool,
+    /// The column head open for entry.
+    pub(super) editor: Option<&'g mut HeadEditor<'e>>,
 }
 
 /// What the reader did to a table's head this frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct HeadAnswer {
+    /// The column, in the page's order, whose menu was asked for, and where.
+    pub(super) menu: Option<(usize, egui::Pos2)>,
+    /// How the open head was closed.
+    pub(super) edited: Option<EditOutcome>,
     /// The column whose head was clicked to sort by.
     pub(super) sort: Option<usize>,
     /// The column whose right edge was dragged, and the width it is dragged
@@ -59,8 +66,9 @@ pub(super) struct HeadAnswer {
 
 impl DataTable<'_> {
     /// Paint the band rows and the head row, and report a head clicked to
-    /// sort by and an edge dragged to size its column.
-    pub(super) fn head(&self, ui: &mut Ui, place: HeadPlace<'_>) -> HeadAnswer {
+    /// sort by, an edge dragged to size its column, a head's menu asked for
+    /// and how an open head was closed.
+    pub(super) fn head(&self, ui: &mut Ui, place: HeadPlace<'_, '_>) -> HeadAnswer {
         let t = Tokens::get(ui.ctx());
         let HeadPlace {
             block,
@@ -71,7 +79,10 @@ impl DataTable<'_> {
             geometry,
             sort,
             sortable,
+            mut editor,
         } = place;
+        let mut menu = None;
+        let mut edited = None;
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Label,
@@ -122,25 +133,50 @@ impl DataTable<'_> {
                 }
             }
             let sorts = sortable && column.sortable;
+            let page = self.page_column(index);
+            let open = editor.as_deref_mut().filter(|editor| editor.column == page);
             let direction = sort
                 .filter(|sort| sort.column == index)
                 .map(|sort| sort.direction);
-            if sorts || column.tooltip.is_some() {
+            if let Some(open) = open {
+                // The open head is a field in its place: what it would
+                // answer as a head waits until it is closed.
+                let mut field = CellEditor {
+                    row: usize::MAX,
+                    column: page,
+                    text: &mut *open.text,
+                    focus: std::mem::take(&mut open.focus),
+                };
+                edited = self
+                    .edit_cell(ui, usize::MAX, column, cell, clip, &mut field)
+                    .0;
+                if index > 0 {
+                    ui.painter().with_clip_rect(clip).vline(
+                        cell.left(),
+                        cell.y_range(),
+                        egui::Stroke::new(1.0, t.color.border),
+                    );
+                }
+                continue;
+            }
+            let menus = self.head_menus;
+            if sorts || menus || column.tooltip.is_some() {
                 let head = ui.interact(
                     cell.intersect(clip),
                     ui.id().with((self.id, "head", index)),
-                    if sorts {
+                    if sorts || menus {
                         Sense::click()
                     } else {
                         Sense::hover()
                     },
                 );
-                if sorts {
+                if sorts || menus {
                     head.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Button,
                             ui.is_enabled(),
                             match direction {
+                                _ if !sorts => format!("{}, column menu", column.head),
                                 Some(SortDirection::Ascending) => {
                                     format!("{}, sorted ascending", column.head)
                                 }
@@ -160,8 +196,17 @@ impl DataTable<'_> {
                     if theme::focus_is_visible(ui.ctx(), &head) {
                         theme::paint_focus_ring(ui, &head, cell.intersect(clip));
                     }
-                    if head.clicked() {
+                    if sorts && head.clicked() {
                         clicked = Some(index);
+                    }
+                    // A head that does not sort opens its menu on a press,
+                    // or Enter, under itself; any head on a secondary press,
+                    // where the pointer is.
+                    if menus && head.secondary_clicked() {
+                        let at = head.interact_pointer_pos().unwrap_or(cell.left_bottom());
+                        menu = Some((page, at));
+                    } else if menus && !sorts && head.clicked() {
+                        menu = Some((page, cell.left_bottom()));
                     }
                 }
                 if let Some(tooltip) = &column.tooltip {
@@ -267,6 +312,8 @@ impl DataTable<'_> {
             egui::Stroke::new(1.0, t.color.border),
         );
         HeadAnswer {
+            menu,
+            edited,
             sort: clicked,
             resize,
             check_all,

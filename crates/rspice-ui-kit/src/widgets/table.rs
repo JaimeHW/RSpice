@@ -41,6 +41,8 @@ mod continue_tests;
 mod geometry;
 mod head;
 #[cfg(test)]
+mod head_tests;
+#[cfg(test)]
 mod list_tests;
 mod state;
 #[cfg(test)]
@@ -792,6 +794,16 @@ pub struct CellEditor<'a> {
     pub focus: bool,
 }
 
+/// The one column head open for entry, a column's name typed where it
+/// stands: which column, in the page's order, and what has been typed.
+pub struct HeadEditor<'a> {
+    pub column: usize,
+    pub text: &'a mut String,
+    /// Set on the frame the head opens: the field takes the keyboard, with
+    /// its words selected so the first keystroke replaces them.
+    pub focus: bool,
+}
+
 /// How an open cell was closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditOutcome {
@@ -864,6 +876,11 @@ pub struct TableResponse {
     /// A row dragged out of a table was let go over this row: this row,
     /// and the one dragged.
     pub dropped: Option<(usize, RowDrag)>,
+    /// The reader asked for a column head's menu, on a table that offers
+    /// them: the column, in the page's order, and where to draw the menu.
+    pub head_menu: Option<(usize, egui::Pos2)>,
+    /// How the open column head was closed this frame, if it was.
+    pub head_edited: Option<EditOutcome>,
 }
 
 /// What a table is drawn as, and announced as.
@@ -931,6 +948,10 @@ pub struct DataTable<'a> {
     continues: Option<&'a str>,
     /// Copy the selected rows this frame, as Ctrl+C does.
     copy: bool,
+    /// A column head answers a press, or a secondary press, with its menu.
+    head_menus: bool,
+    /// The column head open for entry, painted as a field in its place.
+    head_editor: Option<HeadEditor<'a>>,
 }
 
 /// Where a table's columns stood the frame it last drew, for a table that
@@ -1229,7 +1250,26 @@ impl<'a> DataTable<'a> {
             ends_on_rule: false,
             continues: None,
             copy: false,
+            head_menus: false,
+            head_editor: None,
         }
+    }
+
+    /// A column head answers a secondary press with its menu, and a head
+    /// that does not sort answers a press, or Enter, with it too: a table
+    /// whose columns are things the reader names and removes, as a corner
+    /// table's corners are. The page draws the menu
+    /// [`TableResponse::head_menu`] asks for.
+    pub fn head_menus(mut self) -> Self {
+        self.head_menus = true;
+        self
+    }
+
+    /// The column head open for entry, painted as a field in its place; how
+    /// it closed is [`TableResponse::head_edited`].
+    pub fn editing_head(mut self, editor: Option<HeadEditor<'a>>) -> Self {
+        self.head_editor = editor;
+        self
     }
 
     /// The same table continued under `first`, a table drawn above it this
@@ -1469,6 +1509,7 @@ impl<'a> DataTable<'a> {
             row_h
         };
         let mut editor = self.editor.take();
+        let mut head_editor = self.head_editor.take();
         let mut state = self.state.take();
         let mut response = TableResponse::default();
         if let (Some(state), Some(keys)) = (state.as_deref_mut(), self.keys) {
@@ -2109,9 +2150,12 @@ impl<'a> DataTable<'a> {
                     geometry: &geometry,
                     sort,
                     sortable: state.is_some(),
+                    editor: head_editor.as_mut(),
                 },
             );
             response.checked_all = answer.check_all;
+            response.head_menu = answer.menu;
+            response.head_edited = answer.edited;
             if let Some(state) = state.as_deref_mut() {
                 if let Some(column) = answer.sort {
                     state.cycle_sort(column);

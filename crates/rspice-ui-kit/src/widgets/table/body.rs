@@ -959,7 +959,7 @@ impl DataTable<'_> {
     ///
     /// The field's words sit where the cell's did: the same mono face, the same
     /// edge, the same padding, so opening a cell moves nothing but the caret.
-    fn edit_cell(
+    pub(super) fn edit_cell(
         &self,
         ui: &mut Ui,
         index: usize,
