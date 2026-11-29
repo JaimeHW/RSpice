@@ -546,7 +546,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Correlation scatter | result-scatter |  | hidden",
             "  Box and violin | result-distribution |  | hidden",
             "  Event history | result-events |  | hidden",
-            "  Safe operating area | result-safe-operating-area |  | hidden",
             "  Optimization | result-optimization |  | hidden",
             "  Sweep | result-sweep |  | hidden",
             "  Sample table | result-table |  | hidden",

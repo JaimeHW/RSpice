@@ -362,8 +362,6 @@ pub enum AnalysisSpec {
     },
     /// Parametric sweep
     Parametric,
-    /// Corner analysis
-    Corner,
     /// Optimization analysis.
     Optimization {
         #[serde(default)]
@@ -383,25 +381,6 @@ pub enum AnalysisSpec {
         fd_step: f64,
         initial_step: f64,
         min_step: f64,
-    },
-    /// Safety / SOA analysis.
-    Soa {
-        #[serde(default)]
-        import_model_voltage_ratings: bool,
-        #[serde(default)]
-        observation: crate::soa_observation::SoaObservationConfig,
-        #[serde(default)]
-        rules: Vec<crate::soa_rule::SoaRuleConfig>,
-        stop_time: f64,
-        step_time: f64,
-        check_vgs_max: bool,
-        max_vgs: f64,
-        check_vds_max: bool,
-        max_vds: f64,
-        check_vbe_max: bool,
-        max_vbe: f64,
-        check_vce_max: bool,
-        max_vce: f64,
     },
     /// S-parameter analysis
     SParameter {
@@ -580,7 +559,8 @@ pub enum AnalysisSpec {
         stop_time: f64,
         step_time: f64,
         start_time: f64,
-        max_timestep: f64,
+        /// `None` leaves the bound to the engine, as a card without one does.
+        max_timestep: Option<f64>,
         /// None inherits `.OPTIONS SEED` or the engine's repeatable default.
         seed: Option<u64>,
         noise_fmax: f64,

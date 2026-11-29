@@ -412,18 +412,6 @@ pub fn retained_result_artifacts(
                 None,
                 ResultViewer::TransferFunction,
             ),
-            AnalysisResultPayload::Soa {
-                source_history: _,
-                evaluations,
-                violations,
-            } => (
-                "payload/safe-operating-area",
-                "Safe-operating-area checks",
-                ResultArtifactKind::Contribution,
-                evaluations.len() + violations.len(),
-                None,
-                ResultViewer::Soa,
-            ),
             AnalysisResultPayload::FftSpectrum { spectrum } => (
                 "payload/recorded-fft",
                 "Recorded FFT spectrum",
@@ -544,9 +532,6 @@ pub fn retained_result_artifacts(
                 iterations.len(),
                 ResultViewer::Optimization,
             ),
-            AnalysisResultFamilyMetadata::Soa { time } => {
-                ("SOA time coordinates", time.len(), ResultViewer::Soa)
-            }
             AnalysisResultFamilyMetadata::PeriodicNoise { .. } => {
                 ("Periodic noise", 1, ResultViewer::PhaseNoise)
             }
@@ -1777,7 +1762,7 @@ pub(super) fn result_run_operational_label(run: &crate::state::SimulationRun) ->
     use crate::state::SimulationRunLifecycle;
 
     match run.lifecycle {
-        SimulationRunLifecycle::LegacyUnknown => "legacy / unknown",
+        SimulationRunLifecycle::Imported => "imported",
         SimulationRunLifecycle::Preparing => "loading / preparing",
         SimulationRunLifecycle::Running => "loading",
         SimulationRunLifecycle::Cancelling => "loading / cancelling",
@@ -1831,18 +1816,16 @@ pub(super) fn result_analysis_completeness(
         // An import records no lifecycle, as RSpice did not run it, but it is
         // whole: it keeps every row its source holds, and a source cut short
         // of the rows it declares is refused.
-        SimulationRunLifecycle::LegacyUnknown
+        SimulationRunLifecycle::Imported
             if analysis.success && analysis.import_source.is_some() =>
         {
             ResultCompletenessClass::Complete
         }
-        SimulationRunLifecycle::LegacyUnknown if analysis.success => {
-            ResultCompletenessClass::Partial
-        }
+        SimulationRunLifecycle::Imported if analysis.success => ResultCompletenessClass::Partial,
         SimulationRunLifecycle::Completed
         | SimulationRunLifecycle::Failed
         | SimulationRunLifecycle::Interrupted
-        | SimulationRunLifecycle::LegacyUnknown => ResultCompletenessClass::Failed,
+        | SimulationRunLifecycle::Imported => ResultCompletenessClass::Failed,
     }
 }
 

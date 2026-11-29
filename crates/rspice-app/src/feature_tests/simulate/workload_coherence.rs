@@ -171,38 +171,6 @@ fn a_participation_that_refuses_is_priced_at_the_whole_matrix() {
 }
 
 #[test]
-fn a_refused_composition_is_not_priced_at_all() {
-    // A temperature sweep owns its own point expansion — in both axis modes,
-    // since inheriting the run-set axis authors the numbers once but still
-    // walks them here — and so does an enabled global Run Set. Two expansions
-    // over one run is refused by `validate_for_plan` and refused again by the
-    // prepared snapshot before it mints a task.
-    //
-    // So there is no queue, and the run set says so rather than letting a
-    // rate times the matrix describe a run that cannot start.
-    let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Temperature]);
-    enable_only_the_temperature_axis(&mut app.state);
-
-    let validation = plan_run_set_validation(&app.state.model);
-    assert!(
-        validation
-            .errors
-            .iter()
-            .any(|error| error.id == "RUNSET-ANALYSIS-COMPOSITION"),
-        "the fixture must actually be the refused composition"
-    );
-
-    // The prepared expansion agrees, and mints nothing.
-    let frozen = app.state.clone();
-    assert!(
-        app.simulation_controller
-            .preflight_run_set(&frozen)
-            .is_err(),
-        "the expansion refuses a plan with two point authorities"
-    );
-}
-
-#[test]
 fn every_surface_counts_the_same_queue() {
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
     drive_pss_from_the_fixture_supply(&mut app.state);
@@ -247,28 +215,28 @@ fn a_plan_with_no_axes_prices_every_analysis_once() {
 
 #[test]
 fn an_invalid_workload_refuses_rather_than_pricing_the_plan_short() {
-    let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Temperature]);
-    // A temperature sweep declares its own points, and an unparseable one has
-    // no number of them. Pricing it at one task would understate the queue by
-    // however many temperatures it actually holds, which is precisely the
-    // budget an operator would approve by mistake.
-    let temperature = instance_of(&app.state, AnalysisKind::Temperature);
+    let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
+    // A PSS that retains harmonics mints a second task, and an unparseable
+    // one has no number of them. Pricing it at one task would understate the
+    // queue, which is precisely the budget an operator would approve by
+    // mistake.
+    let pss = instance_of(&app.state, AnalysisKind::Pss);
     app.state
         .model
         .sim_setup
         .analysis_plan
         .as_mut()
         .expect("stable plan")
-        .edit(temperature, |draft| {
-            let AnalysisDraft::Temperature(draft) = draft else {
-                panic!("a temperature instance owns a temperature draft");
+        .edit(pss, |draft| {
+            let AnalysisDraft::Pss(draft) = draft else {
+                panic!("a PSS instance owns a PSS draft");
             };
             // Set before the initialization flag so `ensure_initialized` does
             // not reset the draft out from under the edit.
             draft.initialized = true;
-            draft.specific_temps = "not a temperature".to_owned();
+            draft.fund_freq = "not a frequency".to_owned();
         })
-        .expect("the temperature list edits");
+        .expect("the PSS fundamental edits");
 
     let refusal = PlanWorkload::resolve(&app.state.model);
     assert!(

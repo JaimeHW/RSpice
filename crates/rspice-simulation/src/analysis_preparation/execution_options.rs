@@ -8,7 +8,6 @@ pub fn analysis_spec_execution_options(
     draft: &rspice_simulation_contract::analysis_draft::AnalysisDraft,
     periodic_producer: Option<&rspice_simulation_contract::analysis_draft::AnalysisDraft>,
     spec: &AnalysisSpec,
-    sealed_model_sources: &crate::model_sources::SealedModelExecutionSources,
 ) -> Result<SpecExecutionOptions, String> {
     use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 
@@ -40,73 +39,6 @@ pub fn analysis_spec_execution_options(
                     .then_some(config.histogram_bins),
                 mc_statistics: config.statistics,
                 ..Default::default()
-            })
-        }
-        AnalysisSpec::Parametric => {
-            let AnalysisDraft::Temperature(temp_state) = draft else {
-                return Err("Temperature specification requires its authored draft".into());
-            };
-            let mut temp_state = temp_state.clone();
-            temp_state.ensure_initialized();
-            if temp_state.base_analysis.is_some() {
-                // The frozen projection resolved the bound instance's kind.
-                // The authored index is only a legacy fallback and may be stale.
-                temp_state.base_idx = sim_setup.temp.base_idx;
-            }
-            let temp_cfg = temp_state
-                .to_config(&sim_setup.run_set, sim_setup.reference_pvt)
-                .map_err(|e| format!("invalid temperature sweep settings: {}", e))?;
-            Ok(SpecExecutionOptions {
-                mc_histogram_bins: None,
-                mc_statistics: None,
-                mc_checkpoint: None,
-                tran_checkpoint: None,
-                study_base: None,
-                temp: Some(crate::analysis_preparation::temp_run_config_from_dialog(
-                    sim_setup, &temp_cfg,
-                )?),
-                parametric_base: None,
-                corner: None,
-                pac: None,
-                pxf: None,
-                pnoise: None,
-                pstb: None,
-                member: None,
-                resume_at: None,
-            })
-        }
-        AnalysisSpec::Corner => {
-            let AnalysisDraft::Corner(corner_state) = draft else {
-                return Err("Corner specification requires its authored draft".into());
-            };
-            let mut corner_state = corner_state.clone();
-            corner_state.ensure_initialized();
-            if corner_state.base_analysis.is_some() {
-                // The bound base, not the legacy index, selects the run mode.
-                corner_state.base_analysis_idx = sim_setup.corner.base_analysis_idx;
-            }
-            let corner_cfg = corner_state
-                .to_config(&sim_setup.run_set, sim_setup.reference_pvt)
-                .map_err(|e| format!("invalid corner settings: {}", e))?;
-            Ok(SpecExecutionOptions {
-                mc_histogram_bins: None,
-                mc_statistics: None,
-                mc_checkpoint: None,
-                tran_checkpoint: None,
-                study_base: None,
-                temp: None,
-                parametric_base: None,
-                corner: Some(crate::analysis_preparation::corner_run_config_from_dialog(
-                    sim_setup,
-                    &corner_cfg,
-                    sealed_model_sources,
-                )?),
-                pac: None,
-                pxf: None,
-                pnoise: None,
-                pstb: None,
-                member: None,
-                resume_at: None,
             })
         }
         AnalysisSpec::Pac => {
@@ -171,13 +103,13 @@ pub fn analysis_spec_execution_options(
             study_base: None,
             temp: None,
             parametric_base: None,
-            corner: None,
             pac: None,
             pxf: None,
             pnoise: None,
             pstb: None,
             member: None,
             resume_at: None,
+            soa_checks: None,
         }),
     }
 }

@@ -37,8 +37,8 @@ fn run(sequence: u64, signals: usize, points: usize, offset: f64) -> SimulationR
     );
     run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
         .expect("legacy provenance");
-    run.restore_lifecycle(SimulationRunLifecycle::LegacyUnknown, 0.0)
-        .expect("legacy lifecycle");
+    run.restore_lifecycle(SimulationRunLifecycle::Imported, 0.0)
+        .expect("an imported lifecycle");
     run
 }
 

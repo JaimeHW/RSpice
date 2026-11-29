@@ -6,7 +6,7 @@
 use rspice_ui_kit::panels::Problem;
 
 use super::shared::count_label;
-use crate::state::{AnalysisResultPayload, SoaRuleVerdictEvidence};
+use crate::state::SoaRuleVerdictEvidence;
 
 /// A safe-operating-area verdict as a row states it: the worst margin, or the
 /// violation count, with a problem's mark when the stress is near or past a
@@ -17,29 +17,21 @@ pub struct ComponentSoaDisplay {
     pub problem: Option<Problem>,
 }
 
-/// The worst verdict one SOA analysis holds across every device it checked,
-/// or `None` when the analysis carries no evaluations to judge.
-pub fn analysis_soa_display(
-    analysis: &crate::state::AnalysisResult,
-) -> Option<ComponentSoaDisplay> {
-    let Some(AnalysisResultPayload::Soa {
-        evaluations,
-        violations,
-        ..
-    }) = analysis.result_payload.as_ref()
-    else {
-        return None;
-    };
-    component_soa_display(&evaluations.iter().collect::<Vec<_>>(), violations.len())
-}
-
-/// The verdict a set of evaluations and violations amounts to: the violation
-/// count when any limit was crossed, else the worst margin. `None` when there
-/// is nothing to judge.
+/// The verdict a set of evaluations amounts to: how many rules failed when
+/// any limit was crossed, else the worst margin. `None` when there is
+/// nothing to judge.
 pub fn component_soa_display(
     evaluations: &[&crate::state::SoaEvaluationEvidence],
-    violations: usize,
 ) -> Option<ComponentSoaDisplay> {
+    let violations = evaluations
+        .iter()
+        .filter(|evaluation| {
+            matches!(
+                evaluation.verdict,
+                SoaRuleVerdictEvidence::Violation | SoaRuleVerdictEvidence::Critical
+            )
+        })
+        .count();
     if violations > 0 {
         return Some(ComponentSoaDisplay {
             label: count_label(violations, "violation"),
@@ -116,21 +108,28 @@ mod tests {
             verdict: SoaRuleVerdictEvidence::Warning,
         };
 
-        let display = component_soa_display(&[&pass, &warning], 0).expect("a verdict");
+        let display = component_soa_display(&[&pass, &warning]).expect("a verdict");
         assert_eq!(display.label, "25.0% margin");
         assert_eq!(display.problem, Some(Problem::Warning));
 
-        let passed = component_soa_display(&[&pass], 0).expect("a verdict");
+        let passed = component_soa_display(&[&pass]).expect("a verdict");
         assert_eq!(passed.label, "40.0% margin");
         assert_eq!(passed.problem, None, "a pass is neutral");
 
-        let failed = component_soa_display(&[&pass], 2).expect("a verdict");
+        let failing = |device_id: &str| crate::state::SoaEvaluationEvidence {
+            device_id: device_id.to_owned(),
+            worst_actual_value: 6.0,
+            verdict: SoaRuleVerdictEvidence::Critical,
+            ..pass.clone()
+        };
+        let (first, second) = (failing("M1"), failing("M2"));
+        let failed = component_soa_display(&[&pass, &first, &second]).expect("a verdict");
         assert_eq!(failed.label, "2 violations");
         assert_eq!(failed.problem, Some(Problem::Failure));
     }
 
     #[test]
     fn soa_display_does_not_invent_evidence() {
-        assert_eq!(component_soa_display(&[], 0), None);
+        assert_eq!(component_soa_display(&[]), None);
     }
 }

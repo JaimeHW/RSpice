@@ -1,4 +1,4 @@
-//! Retained safe-operating-area rule and violation evidence.
+//! The safe-operating-area verdicts a transient's checks retain, rule by rule.
 
 /// Electrical quantity governed by a retained safe-operating-area rule.
 #[derive(
@@ -153,17 +153,6 @@ impl SoaParameterEvidence {
     }
 }
 
-/// Severity assigned by the SOA rule evaluator.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SoaViolationSeverityEvidence {
-    Warning,
-    Violation,
-    Critical,
-}
-
 /// Verdict for one fully evaluated safe-operating-area rule.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -217,16 +206,103 @@ pub struct SoaEvaluationEvidence {
     pub verdict: SoaRuleVerdictEvidence,
 }
 
-/// One exact, source-attributed safe-operating-area violation.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SoaViolationEvidence {
-    pub device_id: String,
-    pub parameter: SoaParameterEvidence,
-    pub limit_value: f64,
-    pub actual_value: f64,
-    pub time_s: f64,
-    pub severity: SoaViolationSeverityEvidence,
+impl SoaEvaluationEvidence {
+    /// Check one analysis's SOA verdicts: each rule states finite, consistent
+    /// evidence, and names its device and parameter once, in canonical order.
+    pub fn validate_all(evaluations: &[Self]) -> Result<(), String> {
+        let mut previous: Option<&Self> = None;
+        for evaluation in evaluations {
+            evaluation.validate()?;
+            if previous.is_some_and(|previous| {
+                previous
+                    .device_id
+                    .cmp(&evaluation.device_id)
+                    .then_with(|| previous.parameter.cmp(&evaluation.parameter))
+                    .is_ge()
+            }) {
+                return Err("SOA evaluations must have unique canonical rule identities".to_owned());
+            }
+            previous = Some(evaluation);
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        self.thresholds.validate()?;
+        if let Some(duration) = self.duration {
+            duration.validate()?;
+        }
+        crate::validation::require_non_empty(&self.device_id, "SOA device identity")?;
+        crate::validation::require_non_empty(&self.unit, "SOA rule unit")?;
+        crate::validation::require_non_empty(&self.description, "SOA rule description")?;
+        for (label, value) in [
+            ("limit", self.limit_value),
+            ("worst observed value", self.worst_actual_value),
+            ("worst-point time", self.worst_time_s),
+        ] {
+            if !value.is_finite() {
+                return Err(format!(
+                    "SOA evaluation for '{}' has non-finite {label}",
+                    self.device_id
+                ));
+            }
+        }
+        if let Some(derating) = self.derating {
+            derating.validate()?;
+            if self.parameter != SoaParameterEvidence::PowerDissipation || self.unit != "W" {
+                return Err(
+                    "SOA temperature derating requires a power-dissipation rule in watts".into(),
+                );
+            }
+        }
+        if let Some(envelope) = &self.envelope {
+            envelope.curve.validate()?;
+            if !envelope.maximum_current_a.is_finite()
+                || envelope.maximum_current_a <= 0.0
+                || self.unit != "A"
+                || crate::safety::SoaCurrentEnvelope::voltage_parameter(
+                    self.parameter.runtime_parameter(),
+                )
+                .is_none()
+                || self.derating.is_some()
+            {
+                return Err("An SOA current/voltage curve needs a positive current cap and an Id/Ic/Ia rule in amperes".into());
+            }
+        }
+        if self.limit_value < 0.0
+            || (self.limit_value == 0.0
+                && !self.parameter.is_directional()
+                && self.derating.is_none()
+                && self.envelope.is_none())
+        {
+            return Err(format!(
+                "SOA evaluation for '{}' has an invalid limit",
+                self.device_id
+            ));
+        }
+        if self.worst_actual_value < 0.0 || self.worst_time_s < 0.0 || self.sample_count == 0 {
+            return Err(format!(
+                "SOA evaluation for '{}' has an invalid sample count or time",
+                self.device_id
+            ));
+        }
+        let expected = match self
+            .thresholds
+            .verdict(self.worst_actual_value, self.limit_value)
+        {
+            crate::safety::SoARuleVerdict::Pass => SoaRuleVerdictEvidence::Pass,
+            crate::safety::SoARuleVerdict::Warning => SoaRuleVerdictEvidence::Warning,
+            crate::safety::SoARuleVerdict::Violation => SoaRuleVerdictEvidence::Violation,
+            crate::safety::SoARuleVerdict::Critical => SoaRuleVerdictEvidence::Critical,
+        };
+        if self.duration.is_none() && self.verdict != expected {
+            return Err(format!(
+                "SOA evaluation for '{}' has a verdict inconsistent with its worst value",
+                self.device_id
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl SoaParameterEvidence {

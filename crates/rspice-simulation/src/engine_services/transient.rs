@@ -18,13 +18,6 @@ pub struct TransientData {
 
     /// Node voltages: (node_name, values)
     pub voltages: Vec<(String, Vec<Value>)>,
-
-    /// What the solver had to do to produce these waveforms.
-    ///
-    /// Force-accepted points converged in Newton but failed the local
-    /// truncation error test. Missing evidence means the quality is unknown.
-    pub convergence:
-        Option<std::sync::Arc<rspice_results::convergence_quality::TransientConvergenceEvidence>>,
 }
 
 impl TransientData {
@@ -97,9 +90,6 @@ impl TransientData {
         Ok(Self {
             time: result.time,
             voltages,
-            // The engine is not in scope here; callers that have it overwrite
-            // this from `Engine::convergence_quality`.
-            convergence: None,
         })
     }
 }

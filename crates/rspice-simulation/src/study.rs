@@ -177,8 +177,7 @@ pub fn analysis_for_environment(
         if let Some(environment) = environment {
             if matches!(
                 op.temperature_mode,
-                rspice_simulation_contract::config::OpTemperatureMode::PvtRunSet
-                    | rspice_simulation_contract::config::OpTemperatureMode::ActiveRunSetAxis
+                rspice_simulation_contract::config::OpTemperatureMode::RunSet
             ) {
                 op.temperature_celsius = environment.temperature_celsius;
             }
@@ -197,8 +196,7 @@ pub fn analysis_for_environment(
         if let Some(environment) = environment {
             if matches!(
                 op.temperature_mode,
-                rspice_simulation_contract::config::OpTemperatureMode::PvtRunSet
-                    | rspice_simulation_contract::config::OpTemperatureMode::ActiveRunSetAxis
+                rspice_simulation_contract::config::OpTemperatureMode::RunSet
             ) {
                 op.temperature_celsius = environment.temperature_celsius;
             }

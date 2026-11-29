@@ -33,7 +33,6 @@ fn state_with_typed_result(analysis: AnalysisResult) -> AppState {
         AnalysisType::PoleZero => rspice_app_results::workbench::documents::result_document::ResultViewer::PoleZero,
         AnalysisType::Sensitivity => rspice_app_results::workbench::documents::result_document::ResultViewer::Contribution,
         AnalysisType::Tf => rspice_app_results::workbench::documents::result_document::ResultViewer::TransferFunction,
-        AnalysisType::Soa => rspice_app_results::workbench::documents::result_document::ResultViewer::Soa,
         AnalysisType::Optimization => rspice_app_results::workbench::documents::result_document::ResultViewer::Optimization,
         kind if kind.is_time_domain() => rspice_app_results::workbench::documents::result_document::ResultViewer::Waves,
         kind if kind.is_bode_response() || kind.is_raw_frequency_curve() => {
@@ -192,7 +191,7 @@ fn event_source_vcd_export_reimport_keeps_levels_and_marks_canonical_strengths()
         rspice_app_services::io::simulation_state_from_results(restored.file.simulation_results)
             .unwrap();
     let run = restored.active_run().unwrap();
-    assert_eq!(run.lifecycle, SimulationRunLifecycle::LegacyUnknown);
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Imported);
     assert!(run.prepared_receipt().is_none());
     let result = restored.active_analysis().unwrap();
     assert_eq!(

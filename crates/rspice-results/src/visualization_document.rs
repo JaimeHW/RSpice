@@ -1173,7 +1173,6 @@ const fn pane_kind_for_viewer_art(art: ViewerArt) -> PaneKind {
         | ViewerArt::Bathtub
         | ViewerArt::Margin
         | ViewerArt::DigitalEvents
-        | ViewerArt::Soa
         | ViewerArt::Optimization
         | ViewerArt::PoleZero
         | ViewerArt::Thermal
@@ -2619,7 +2618,7 @@ impl VisualizationDocument {
     /// stating any other version is refused, never migrated. Unknown
     /// extension fields are ignored; a new required meaning takes a new
     /// version.
-    pub const SCHEMA_VERSION: u16 = 16;
+    pub const SCHEMA_VERSION: u16 = 17;
 
     pub fn new(
         title: impl Into<String>,

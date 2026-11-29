@@ -118,13 +118,11 @@ fn execution_support(kind: AnalysisKind) -> Support {
         | AnalysisKind::Qpxf
         | AnalysisKind::Qpnoise
         | AnalysisKind::DcMatch => Support::supported(),
-        AnalysisKind::Soa
-        | AnalysisKind::Optimize
-        | AnalysisKind::Psp
-        | AnalysisKind::Hbsp
-        | AnalysisKind::HbNoise => Support::partial(
-            "Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.",
-        ),
+        AnalysisKind::Optimize | AnalysisKind::Psp | AnalysisKind::Hbsp | AnalysisKind::HbNoise => {
+            Support::partial(
+                "Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.",
+            )
+        }
     }
 }
 

@@ -517,7 +517,7 @@ fn imported_dataset_is_unattributed_stable_immutable_and_saveable() {
         .simulation
         .active_run()
         .expect("imported run selected");
-    assert_eq!(run.lifecycle, SimulationRunLifecycle::LegacyUnknown);
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Imported);
     assert_eq!(run.elapsed_time, 0.0);
     assert!(run.job_id.is_none());
     assert!(run.execution_target.is_none());
@@ -564,7 +564,7 @@ fn imported_dataset_is_unattributed_stable_immutable_and_saveable() {
         rspice_app_services::io::simulation_state_from_results(restored.file.simulation_results)
             .unwrap();
     let run = restored.active_run().unwrap();
-    assert_eq!(run.lifecycle, SimulationRunLifecycle::LegacyUnknown);
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Imported);
     assert_eq!(run.elapsed_time, 0.0);
     assert!(run.execution_identity().is_none());
     assert!(run.execution_target.is_none());

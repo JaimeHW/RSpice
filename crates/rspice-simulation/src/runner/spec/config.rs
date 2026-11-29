@@ -97,7 +97,7 @@ pub(super) fn analysis_config_from_spec(spec: &AnalysisSpec) -> Option<AnalysisC
             stop_time: *stop_time,
             step_time: *step_time,
             start_time: *start_time,
-            max_timestep: Some(*max_timestep),
+            max_timestep: *max_timestep,
             uic: *uic,
         })),
         AnalysisSpec::Ac {

@@ -67,7 +67,7 @@ fn base(noise: bool) -> StudyRunConfig {
         }, operating_point: StudyOperatingPoint {
             instance_id: AnalysisInstanceId::new(), source_revision: ObjectRevision::INITIAL,
             config: rspice_simulation_contract::config::OpConfig {
-                temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Explicit,
+                temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Fixed,
                 temperature_celsius: 27.0, ..Default::default()
             }, numeric_options: ".options GMIN=1e-7".into(),
         } })),

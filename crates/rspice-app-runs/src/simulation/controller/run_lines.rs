@@ -255,10 +255,6 @@ pub(super) fn analysis_figures(
     if let SimulationResult::Transient {
         convergence: Some(convergence),
         ..
-    }
-    | SimulationResult::Soa {
-        convergence: Some(convergence),
-        ..
     } = result
     {
         let report = &convergence.transient;

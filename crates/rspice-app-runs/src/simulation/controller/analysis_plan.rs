@@ -40,24 +40,7 @@ impl SimulationController {
                 return invalid_saved_output_reports(outputs.len(), errors.join("; "));
             }
         };
-        // Rendering an output table is not authorization to run, so a project
-        // without an attached technology compiles it from the model library.
-        let sealed_sources = if model.technology_inputs().project_technology_in_effect() {
-            model
-                .technology_inputs()
-                .seal_project_execution_model_sources()
-        } else {
-            model
-                .model_library_manager
-                .seal_execution_sources_for_plan(&model.sim_setup.model_bindings)
-        };
-        let sealed_models = match sealed_sources {
-            Ok(sealed) => sealed,
-            Err(error) => {
-                return invalid_saved_output_reports(outputs.len(), error);
-            }
-        };
-        let tasks = match Self::build_queue_from_plan(model, &plan, &sealed_models) {
+        let tasks = match Self::build_queue_from_plan(model, &plan) {
             Ok(tasks) => tasks,
             Err(errors) => {
                 return invalid_saved_output_reports(outputs.len(), errors.join("; "));
@@ -85,12 +68,10 @@ impl SimulationController {
     pub(super) fn build_queue_from_plan(
         model: &Model,
         plan: &FrozenSimulationPlan,
-        sealed_model_sources: &crate::state::model_library::SealedModelExecutionSources,
     ) -> Result<Vec<PreparedTask>, Vec<String>> {
         crate::simulation::execution::prepare_plan_tasks(
             analysis_inputs(model),
             plan,
-            sealed_model_sources,
             &model.simulation.retained.imported_monte_carlo_checkpoints,
             &model.simulation.retained.imported_transient_checkpoints,
             model.schematic.session.current_file.as_deref(),

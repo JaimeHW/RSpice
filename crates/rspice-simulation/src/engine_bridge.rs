@@ -42,6 +42,9 @@ pub struct EngineBridge {
     /// Core engine instance
     engine: rspice_core::Engine,
     measurement_references: crate::measurement_references::PreparedMeasurementReferences,
+    /// The plan's SOA limits a transient run through this bridge judges on
+    /// its own solve.
+    soa_checks: Option<std::sync::Arc<crate::engine_services::SoaRunConfig>>,
 }
 
 /// The supply corner one PVT point is solved at.
@@ -153,11 +156,23 @@ impl EngineBridge {
         self
     }
 
+    /// A bridge whose transients judge `checks` on their own solve.
+    pub(crate) fn with_soa_checks(
+        mut self,
+        checks: Option<&rspice_simulation_contract::soa_draft::SoaConfig>,
+    ) -> Self {
+        self.soa_checks = checks.map(|checks| {
+            std::sync::Arc::new(crate::engine_services::SoaRunConfig::from(checks.clone()))
+        });
+        self
+    }
+
     /// Create a new engine bridge with default configuration
     pub fn new() -> Self {
         Self {
             engine: rspice_core::Engine::default(),
             measurement_references: Default::default(),
+            soa_checks: None,
         }
     }
 
@@ -172,6 +187,7 @@ impl EngineBridge {
         Ok(Self {
             engine: rspice_core::Engine::try_new(config)?,
             measurement_references: Default::default(),
+            soa_checks: None,
         })
     }
 
@@ -473,7 +489,13 @@ impl EngineBridge {
                 abort_flag,
             );
         }
-        Self::run_materialized_with_abort(&self.engine, input.config, &netlist, abort_flag)
+        Self::run_materialized_checking(
+            &self.engine,
+            self.soa_checks.clone(),
+            input.config,
+            &netlist,
+            abort_flag,
+        )
     }
 
     /// Execute an analysis on an already materialized study circuit. The worker
@@ -482,6 +504,18 @@ impl EngineBridge {
     /// No source reparse or second supply scaling is performed at this boundary.
     pub(crate) fn run_materialized_with_abort(
         engine: &rspice_core::Engine,
+        config: &AnalysisConfig,
+        netlist: &rspice_core::Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<SimulationResult, SimulationError> {
+        Self::run_materialized_checking(engine, None, config, netlist, abort)
+    }
+
+    /// [`Self::run_materialized_with_abort`], judging `soa_checks` on a
+    /// transient's solve.
+    fn run_materialized_checking(
+        engine: &rspice_core::Engine,
+        soa_checks: Option<std::sync::Arc<crate::engine_services::SoaRunConfig>>,
         config: &AnalysisConfig,
         netlist: &rspice_core::Netlist,
         abort: &dyn AbortSignal,
@@ -496,6 +530,7 @@ impl EngineBridge {
         Self {
             engine: engine.resolved_for_netlist(netlist),
             measurement_references: Default::default(),
+            soa_checks,
         }
         .dispatch_analysis(config, netlist, abort)
     }

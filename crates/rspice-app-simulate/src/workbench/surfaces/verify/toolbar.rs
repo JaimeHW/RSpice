@@ -101,8 +101,11 @@ impl Summary {
 pub(super) struct ToolbarAction<'a> {
     label: &'a str,
     enabled: bool,
+    /// A latched control, and whether it is on.
+    toggle: bool,
     toggled: bool,
     disabled_reason: Option<&'a str>,
+    problem: Option<Problem>,
 }
 
 impl<'a> ToolbarAction<'a> {
@@ -110,8 +113,10 @@ impl<'a> ToolbarAction<'a> {
         Self {
             label,
             enabled: true,
+            toggle: false,
             toggled: false,
             disabled_reason: None,
+            problem: None,
         }
     }
 
@@ -120,10 +125,17 @@ impl<'a> ToolbarAction<'a> {
         self
     }
 
-    /// A latched control: painted in the accent while on, and checked in
-    /// the More menu.
+    /// A latched control: lit while on, never in the accent, which is the
+    /// Run control's alone, and checked in the More menu.
     pub(super) fn toggled(mut self, toggled: bool) -> Self {
+        self.toggle = true;
         self.toggled = toggled;
+        self
+    }
+
+    /// The worst of what the action's subject found, marked after its label.
+    pub(super) fn problem(mut self, problem: Option<Problem>) -> Self {
+        self.problem = problem;
         self
     }
 
@@ -133,10 +145,17 @@ impl<'a> ToolbarAction<'a> {
         self
     }
 
+    /// What the action is called.
+    pub(super) const fn label(&self) -> &'a str {
+        self.label
+    }
+
     fn button(&self) -> Button<'a> {
-        let button = Button::new(self.label).enabled(self.enabled);
-        if self.toggled {
-            button.accent()
+        let button = Button::new(self.label)
+            .enabled(self.enabled)
+            .problem(self.problem);
+        if self.toggle {
+            button.selected(self.toggled)
         } else {
             button
         }

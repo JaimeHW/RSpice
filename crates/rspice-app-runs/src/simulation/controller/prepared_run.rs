@@ -18,8 +18,6 @@ use crate::simulation::execution::PreparedRunMetadata;
 use crate::simulation::execution::PreparedRunSnapshot;
 #[cfg(test)]
 use crate::simulation::execution::TouchstoneExportPolicy;
-#[cfg(test)]
-use crate::simulation::execution::preparation::reject_deferred_corner_model_sources;
 use crate::state::CampaignMemberRefusal;
 use rspice_vocabulary::canonical::content_digest;
 
@@ -1395,12 +1393,13 @@ pub fn design_inspection_input_digest(model: &Model) -> crate::product::ContentD
 
 #[cfg(test)]
 fn touchstone_export_policy<'a>(
+    dialog: &rspice_simulation_contract::sp_draft::SpDialogState,
     model: &Model,
     tasks: impl IntoIterator<Item = &'a QueuedAnalysis>,
     source_path: Option<&Path>,
 ) -> Result<TouchstoneExportPolicy, PreparationError> {
     crate::simulation::execution::preparation::touchstone_export_policy(
-        &model.sim_setup.sp,
+        dialog,
         model.schematic.document(),
         tasks,
         source_path,

@@ -134,7 +134,7 @@ fn every_release_target_has_an_exact_native_renderer_identity() {
         .iter()
         .filter(|viewer| viewer.release == ViewerReleaseClass::ReleaseTarget)
         .collect::<Vec<_>>();
-    assert_eq!(release_targets.len(), 21);
+    assert_eq!(release_targets.len(), 20);
     for viewer in release_targets {
         let native = ResultViewer::from_viewer_document_id(viewer.id);
         assert!(
@@ -212,7 +212,6 @@ fn interactive_result_viewers_keep_canonical_document_identity() {
         ResultViewer::Smith,
         ResultViewer::PoleZero,
         ResultViewer::Events,
-        ResultViewer::Soa,
         ResultViewer::Optimization,
     ] {
         let document_id = viewer.viewer_document_id();

@@ -7,6 +7,9 @@
 //! what it observed against what limit, when it broke and for how long; the
 //! inspector states the rest of the selected one. Only the status is
 //! coloured, and only when it is not a pass.
+//!
+//! The plan's SOA limits are set up here too, in place of the rows: every
+//! transient is checked against them, and their verdicts are these rows.
 
 use rspice_core::ModelFinishPoint;
 use rspice_core::config::{HdlPoint, HdlSeverity};
@@ -21,8 +24,11 @@ use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::{RevealExecutedDeck, SoaCheckRef};
 use crate::workbench::state::CheckRowOrder;
 
-/// The toolbar's one action.
+/// The toolbar's actions.
 const VIOLATIONS_ONLY: &str = "Violations only";
+const SOA_LIMITS: &str = "SOA limits";
+const ADD_RULE: &str = "Add rule";
+const REMOVE_RULE: &str = "Remove rule";
 
 /// Where a row's menu or a double-click takes the reader.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,15 +52,53 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         session.checks_violations_only,
     );
     let total = checks.rows.len();
-    let actions = [ToolbarAction::new(VIOLATIONS_ONLY).toggled(session.checks_violations_only)];
+    let limits_on = session
+        .checks_soa_draft
+        .as_ref()
+        .map_or(cx.model.sim_setup.soa_checks.is_some(), |draft| {
+            draft.limits.is_some()
+        });
+    let soa = ToolbarAction::new(SOA_LIMITS)
+        .toggled(session.checks_soa_limits)
+        .problem(soa_problem(checks, session.checks_soa_draft.as_ref()));
+    // The filter has nothing to filter before a run, and nothing to filter
+    // under the limits; the limits are always there to set up.
+    let actions = if session.checks_soa_limits {
+        vec![
+            ToolbarAction::new(ADD_RULE)
+                .enabled(limits_on)
+                .disabled_reason("Check each transient to add a rule"),
+            ToolbarAction::new(REMOVE_RULE)
+                .enabled(limits_on && soa_limits::selected_rule(ui.ctx()).is_some())
+                .disabled_reason("Select a scoped rule to remove it"),
+            soa,
+        ]
+    } else if total > 0 {
+        vec![
+            ToolbarAction::new(VIOLATIONS_ONLY).toggled(session.checks_violations_only),
+            soa,
+        ]
+    } else {
+        vec![soa]
+    };
+    let shown = &actions[..];
     let output = PageToolbar {
         title: VerificationPage::Checks.label(),
         runs: &RunChoice::default(),
         summary: (total > 0).then(|| checks_summary(checks)),
-        actions: if total > 0 { &actions } else { &[] },
+        actions: shown,
     }
     .show(ui);
-    if output.action == Some(0) {
+    let clicked = output.action.and_then(|index| shown.get(index));
+    let request = match clicked.map(ToolbarAction::label) {
+        Some(ADD_RULE) => Some(soa_limits::BarRequest::AddRule),
+        Some(REMOVE_RULE) => Some(soa_limits::BarRequest::RemoveRule),
+        _ => None,
+    };
+    if clicked.is_some_and(|action| action.label() == SOA_LIMITS) {
+        session.checks_soa_limits = !session.checks_soa_limits;
+    }
+    if clicked.is_some_and(|action| action.label() == VIOLATIONS_ONLY) {
         session.checks_violations_only = !session.checks_violations_only;
         ordered |= order_rows(
             &mut session.checks_rows,
@@ -64,6 +108,10 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         );
     }
     action_problem_line(ui, cx.model, cx.state);
+    if cx.state.verification.checks_soa_limits {
+        soa_limits::editor(ui, cx, request);
+        return;
+    }
     let session = &mut cx.state.verification;
 
     if total == 0 {
@@ -72,11 +120,8 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         } else {
             "No run yet. Run the plan to evaluate its checks."
         };
-        if empty_line(ui, text, Some("Edit SOA checks")) {
-            let result =
-                open_analysis_configuration(cx, crate::simulation::plan::AnalysisKind::Soa);
-            record_action(&mut cx.state.verification, result);
-        }
+        // The toolbar carries the limits' action already.
+        let _ = empty_line(ui, text, None);
         return;
     }
     if session.checks_rows.rows.is_empty() {
@@ -122,6 +167,30 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             Leave::Results(index) => open_in_results(cx, index),
         };
         record_action(&mut cx.state.verification, result);
+    }
+}
+
+/// The mark on the SOA limits button: limits that do not read, or else the
+/// worst of what the run's SOA checks found.
+fn soa_problem(
+    checks: &Checks,
+    draft: Option<&crate::workbench::state::SoaLimitsDraft>,
+) -> Option<Problem> {
+    if draft.is_some_and(|draft| draft.refusal.is_some()) {
+        return Some(Problem::Failure);
+    }
+    let worst = checks
+        .rows
+        .iter()
+        .filter(|row| matches!(row.check, Check::Soa(_)))
+        .map(|row| row.status)
+        .max()?;
+    if worst.is_violation() {
+        Some(Problem::Failure)
+    } else if worst == CheckStatus::Warning {
+        Some(Problem::Warning)
+    } else {
+        None
     }
 }
 
@@ -554,9 +623,10 @@ fn show_in_deck(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     Ok(())
 }
 
-/// Open a check's evidence in Results: an SOA rule in the safe-operating-area
-/// viewer, an assertion's checked waveform in the waveform viewer, and an HDL
-/// record's analysis there too.
+/// Open a check's evidence in Results: an SOA analysis's rule in the
+/// safe-operating-area viewer, an assertion's checked waveform in the
+/// waveform viewer, and the analysis of a transient's SOA verdict or an HDL
+/// record there too.
 fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(), String> {
     let row = cx
         .model
@@ -567,13 +637,6 @@ fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(),
         .ok_or("That check is no longer in the run.")?;
     let analysis = row.analysis;
     let waveform = match &row.check {
-        Check::Soa(_) => {
-            if !cx.model.simulation.select_analysis(analysis) {
-                return Err("The run no longer holds that analysis.".to_owned());
-            }
-            cx.execute(ids::RESULT_SAFE_OPERATING_AREA);
-            return Ok(());
-        }
         Check::Assertion(assertion) => cx
             .model
             .simulation
@@ -585,7 +648,7 @@ fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(),
                     .iter()
                     .position(|waveform| waveform.name.eq_ignore_ascii_case(&assertion.target))
             }),
-        Check::Hdl { .. } | Check::Finish(_) => None,
+        Check::Soa(_) | Check::Hdl { .. } | Check::Finish(_) => None,
     };
     match waveform {
         Some(waveform) => {
@@ -745,6 +808,8 @@ pub(crate) fn soa_parameter_display(parameter: crate::state::SoaParameterEvidenc
         }
     }
 }
+
+mod soa_limits;
 
 #[cfg(test)]
 mod tests;

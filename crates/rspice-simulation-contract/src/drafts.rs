@@ -9,11 +9,8 @@ pub mod parse;
 mod statistical;
 
 pub use ac_data::{AcDataDraft, AcDataParameterDraft};
-pub use core::{AcSetup, DcSetup, DistoDraft, NoiseSetup, TranSetup};
+pub use core::{AcSetup, DcSetup, DistoDraft, TranNoise, TranSetup};
 pub use fft::FftDraft;
 pub use frequency_sweep::FrequencySweepDraft;
 pub use noise::NoiseDraft;
-pub use statistical::{
-    DcMismatchDraft, TransientNoiseDraft, dc_mismatch_share_threshold, validate_dc_mismatch,
-    validate_transient_noise,
-};
+pub use statistical::{DcMismatchDraft, dc_mismatch_share_threshold, validate_dc_mismatch};

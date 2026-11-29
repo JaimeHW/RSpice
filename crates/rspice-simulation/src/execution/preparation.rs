@@ -21,10 +21,8 @@ use crate::netlist_preparation::dependencies::{
     expand_generated_dependencies_with_sealed_sources, expand_manual_dependencies,
 };
 use crate::netlist_preparation::{
-    ExecutableHierarchy, contains_external_include_directive, deferred_external_source_reason,
-    executable_logical_lines, measurements, parse_executable,
+    ExecutableHierarchy, contains_external_include_directive, measurements, parse_executable,
     reject_deferred_external_sources_with_project_runtimes, unparsed_executable_source,
-    validated_executable_hierarchy_with_limits_and_abort,
 };
 use crate::output_contract::selection::{effective_plan_capture, projection_occurrence_nets};
 use crate::preparation::{QueuedAnalysis, validate_prepared_periodic_sources};
@@ -195,9 +193,10 @@ fn execution_limits_for(
 pub fn build_analysis_plan(
     state: &rspice_simulation_contract::setup_state::SimulationSetup,
 ) -> Result<rspice_simulation_contract::plan_model::FrozenSimulationPlan, Vec<String>> {
-    let plan = state.analysis_plan.as_ref().ok_or_else(|| {
-        vec!["The simulation plan has not been migrated to stable analysis instances".to_owned()]
-    })?;
+    let plan = state
+        .analysis_plan
+        .as_ref()
+        .ok_or_else(|| vec!["The setup holds no simulation plan".to_owned()])?;
     plan.freeze().map_err(|error| vec![error.to_string()])
 }
 
@@ -328,7 +327,6 @@ where
     let tasks = prepare_plan_tasks(
         inputs.analysis,
         &plan,
-        &sealed_models,
         inputs.imported_checkpoints,
         inputs.imported_transient_checkpoints,
         inputs.schematic_file,
@@ -395,31 +393,16 @@ where
                 format!("Run Set is invalid: {error}"),
             )
         })?;
-    let run_set_contract = crate::analysis_preparation::corner_run_config_from_dialog(
-        inputs.analysis.sim_setup,
-        &run_set_config,
-        &sealed_models,
-    )
-    .map_err(|error| {
-        PreparationError::new(
-            PreparationStage::ModelBindings,
-            format!("Run Set model binding failed: {error}"),
-        )
-    })?;
-    // Every process a deck of this run may be materialized for: the Run Set's
-    // and each corner run's own.
-    let corner_processes = run_set_contract
-        .process_corners
-        .iter()
-        .chain(tasks.iter().flat_map(|task| {
-            task.queued_analysis()
-                .spec_options
-                .corner
-                .iter()
-                .flat_map(|corner| corner.process_corners.iter())
-        }))
-        .copied()
-        .collect::<Vec<_>>();
+    let run_set_contract =
+        crate::analysis_preparation::corner_run_config_from_dialog(&run_set_config, &sealed_models)
+            .map_err(|error| {
+                PreparationError::new(
+                    PreparationStage::ModelBindings,
+                    format!("Run Set model binding failed: {error}"),
+                )
+            })?;
+    // Every process a deck of this run may be materialized for.
+    let corner_processes = run_set_contract.process_corners.clone();
     let prepared_run_set = super::PreparedRunSet::new(
         inputs.analysis.sim_setup.run_set.clone(),
         run_set_contract,
@@ -602,12 +585,6 @@ where
         has_project_technology,
     )?;
     PreparationError::check_abort(abort)?;
-    reject_deferred_corner_model_sources_under(
-        tasks.iter().map(PreparedTask::queued_analysis),
-        &netlist,
-        hierarchy.limits(),
-    )?;
-    PreparationError::check_abort(abort)?;
     let project_model_sources =
         prepared_project_model_sources_of(inputs.technology.models, &hierarchy)?;
 
@@ -626,10 +603,6 @@ where
         .collect::<Vec<_>>();
     append_model_execution_plan_identity(&model_execution_plan, &mut model_identities);
     append_pdk_model_identity(&sealed_models, &mut model_identities);
-    append_corner_model_identities(
-        tasks.iter().map(PreparedTask::queued_analysis),
-        &mut model_identities,
-    );
 
     let mut advisories = generated.warnings;
     advisories.extend(
@@ -638,7 +611,7 @@ where
             .map(|violation| format!("{} · {}", violation.message, violation.location.display())),
     );
     let touchstone_export = touchstone_export_policy(
-        &inputs.analysis.sim_setup.sp,
+        &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.schematic,
         tasks.iter().map(PreparedTask::queued_analysis),
         root_schematic.current_file(),
@@ -1118,11 +1091,6 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         inputs.analysis.sim_setup.reference_pvt.temperature_celsius,
         inputs.execution_limits(),
     )?;
-    reject_deferred_corner_model_sources_under(
-        tasks.iter().map(PreparedTask::queued_analysis),
-        &expanded,
-        hierarchy.limits(),
-    )?;
     let analysis_config_digests = tasks
         .iter()
         .map(PreparedTask::config_digest)
@@ -1150,12 +1118,8 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         append_model_execution_plan_identity(plan, &mut model_identities);
     }
     append_pdk_model_identity(&sealed_models, &mut model_identities);
-    append_corner_model_identities(
-        tasks.iter().map(PreparedTask::queued_analysis),
-        &mut model_identities,
-    );
     let touchstone_export = touchstone_export_policy(
-        &inputs.analysis.sim_setup.sp,
+        &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.schematic,
         tasks.iter().map(PreparedTask::queued_analysis),
         origin,
@@ -1436,94 +1400,6 @@ pub(crate) fn reject_unresolved_models_in(
     ))
 }
 
-pub fn reject_deferred_corner_model_sources<'a>(
-    tasks: impl IntoIterator<Item = &'a QueuedAnalysis>,
-    executable_netlist: &str,
-) -> Result<(), PreparationError> {
-    reject_deferred_corner_model_sources_under(
-        tasks,
-        executable_netlist,
-        rspice_core::ResourceLimits::default(),
-    )
-}
-
-/// [`reject_deferred_corner_model_sources`], flattening each corner's deck
-/// under `limits`, the limits the run executes under.
-pub(crate) fn reject_deferred_corner_model_sources_under<'a>(
-    tasks: impl IntoIterator<Item = &'a QueuedAnalysis>,
-    executable_netlist: &str,
-    limits: rspice_core::ResourceLimits,
-) -> Result<(), PreparationError> {
-    for task in tasks {
-        let Some(corner) = task.spec_options.corner.as_ref() else {
-            continue;
-        };
-        for binding in &corner.model_bindings {
-            for (line_number, logical_line) in
-                executable_logical_lines(&binding.materialized_model_cards)
-            {
-                if let Some(reason) = deferred_external_source_reason(&logical_line) {
-                    return Err(PreparationError::new(
-                        PreparationStage::ModelBindings,
-                        format!(
-                            "The corner's model file '{}' reads a file that is not kept with the run ({reason}) at line {line_number}: {logical_line}",
-                            binding.source_label
-                        ),
-                    ));
-                }
-            }
-        }
-        if corner.model_bindings.is_empty() {
-            continue;
-        }
-        for &process in &corner.process_corners {
-            // Use the runner's own composition so root parameters and active
-            // subcircuit instances resolve against this corner's actual cards.
-            let source = crate::netlist_preparation::materialize_corner_process_source(
-                executable_netlist,
-                corner,
-                process,
-                &rspice_core::abort_signal::NoAbort,
-            )
-            .map_err(|error| {
-                PreparationError::new(PreparationStage::ModelBindings, error.to_string())
-            })?;
-            validated_executable_hierarchy_with_limits_and_abort(
-                &source,
-                limits,
-                &rspice_core::abort_signal::NoAbort,
-            )
-            .map_err(|error| {
-                PreparationError::new(
-                    PreparationStage::ModelBindings,
-                    format!("Materialized {process:?} corner source failed validation: {error}"),
-                )
-            })?;
-        }
-    }
-    Ok(())
-}
-
-fn append_corner_model_identities<'a>(
-    tasks: impl IntoIterator<Item = &'a QueuedAnalysis>,
-    identities: &mut Vec<ModelSourceIdentity>,
-) {
-    for task in tasks {
-        let Some(corner) = task.spec_options.corner.as_ref() else {
-            continue;
-        };
-        for binding in &corner.model_bindings {
-            identities.push(ModelSourceIdentity::new(
-                binding.source_label.clone(),
-                content_digest(
-                    "rspice.materialized-corner-model-cards/v1",
-                    binding.materialized_model_cards.as_bytes(),
-                ),
-            ));
-        }
-    }
-}
-
 fn append_pdk_model_identity(
     sealed_sources: &crate::model_sources::SealedModelExecutionSources,
     identities: &mut Vec<ModelSourceIdentity>,
@@ -1551,6 +1427,24 @@ fn append_model_execution_plan_identity(
         ),
         plan.digest(),
     ));
+}
+
+/// The S-parameter settings a run's Touchstone export follows: the plan's
+/// first enabled S-parameter analysis, or the defaults when it has none.
+fn plan_sparameter_draft(
+    setup: &rspice_simulation_contract::setup_state::SimulationSetup,
+) -> rspice_simulation_contract::sp_draft::SpDialogState {
+    match setup
+        .first_enabled_instance_of(
+            rspice_simulation_contract::analysis_kind::AnalysisKind::SParameter,
+        )
+        .map(|instance| instance.draft())
+    {
+        Some(rspice_simulation_contract::analysis_draft::AnalysisDraft::SParameter(draft)) => {
+            draft.clone()
+        }
+        _ => rspice_simulation_contract::sp_draft::SpDialogState::default(),
+    }
 }
 
 #[cfg(test)]

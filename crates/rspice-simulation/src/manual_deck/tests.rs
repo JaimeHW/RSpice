@@ -144,7 +144,7 @@ fn a_manual_deck_with_noisefmax_is_read_as_transient_noise() {
     assert_eq!(*stop_time, 1.0e-6);
     assert_eq!(*step_time, 1.0e-9);
     assert_eq!(*start_time, 0.0);
-    assert_eq!(*max_timestep, 2.0e-9);
+    assert_eq!(*max_timestep, Some(2.0e-9));
     assert_eq!(*seed, Some(97));
     assert_eq!(*noise_fmax, 5.0e8);
     assert_eq!(*noise_fmin, Some(1.0e3));
@@ -184,7 +184,7 @@ fn the_studio_card_round_trips_through_the_manual_deck_reader() {
                 stop_time: 1.0e-6,
                 step_time: 1.0e-9,
                 start_time: 2.0e-7,
-                max_timestep: 2.5e-10,
+                max_timestep: Some(2.5e-10),
                 seed: Some(0),
                 noise_fmax: 5.0e8,
                 noise_fmin,

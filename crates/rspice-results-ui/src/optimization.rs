@@ -2,14 +2,13 @@
 
 use crate::presentation::{PlotView, stat_table, with_table_state};
 use crate::strip::StripHeader;
-use egui::{RichText, Ui};
+use egui::Ui;
 use rspice_results::optimization::OptimizationObjectiveGoal;
 use rspice_results::waveform::{HeldColumn, RetainedTrace};
 use rspice_results::{analysis_result::AnalysisResult, optimization::history::OptimizationView};
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_si_significant};
-use rspice_ui_kit::theme::{self, FontWeight};
-use rspice_ui_kit::tokens::{self, Tokens};
+use rspice_ui_kit::tokens::Tokens;
 use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, LineHeights, SortKey, Tone};
 use rspice_ui_kit::widgets::{Button, SegmentedWidth, segmented};
 use std::collections::BTreeMap;
@@ -903,10 +902,6 @@ fn candidate_matches_best(
                 .and_then(|waveform| waveform.y.sample(index))
                 .is_some_and(|value| value.to_bits() == best.to_bits())
         })
-}
-
-pub(crate) fn mono(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::mono(tokens::FS_0, FontWeight::Regular)));
 }
 
 /// The outcome cell, in sentence case. A run that stopped short of

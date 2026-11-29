@@ -1760,7 +1760,7 @@ pub mod tests {
         let mut state = state_with_operating_point();
         let analysis = &mut state.model.simulation.retained.runs[0].analyses[0];
         analysis.result_payload = Some(AnalysisResultPayload::OperatingPoint {
-            temperature_mode: OperatingPointTemperatureEvidence::PvtRunSet,
+            temperature_mode: OperatingPointTemperatureEvidence::RunSet,
             temperature_celsius: 27.0,
             initial_guess: OperatingPointInitialGuessEvidence::Automatic,
             node_initialization: OperatingPointNodeInitializationEvidence::UseIcAndNodeset,

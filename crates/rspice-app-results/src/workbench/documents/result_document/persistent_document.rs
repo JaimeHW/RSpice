@@ -1838,7 +1838,6 @@ pub(super) fn renderer_supports_analysis(id: &str, analysis: &AnalysisResult) ->
         "viewer-digital-events" => {
             super::view_context::analysis_supports_viewer(ResultViewer::Events, analysis)
         }
-        "viewer-soa" => super::view_context::analysis_supports_viewer(ResultViewer::Soa, analysis),
         "viewer-optimization" => {
             super::view_context::analysis_supports_viewer(ResultViewer::Optimization, analysis)
         }

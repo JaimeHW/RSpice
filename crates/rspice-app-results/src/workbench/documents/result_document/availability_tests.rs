@@ -8,7 +8,7 @@ use crate::state::{
     AnalysisType, RetainedTrace, SensitivityResultMode, SensitivityResultRow, SimulationRun,
 };
 use crate::workbench::documents::result_document::test_fixtures::{
-    events_analysis, optimization_analysis, soa_analysis,
+    events_analysis, optimization_analysis,
 };
 
 mod markers;
@@ -633,7 +633,6 @@ fn each_analysis_kind_opens_on_the_sheet_the_table_names() {
     for (analysis, expected) in [
         (sensitivity, ResultViewer::Contribution),
         (operating_point, ResultViewer::Op),
-        (soa_analysis(), ResultViewer::Soa),
         (optimization_analysis(), ResultViewer::Optimization),
     ] {
         let kind = analysis.analysis_type;
@@ -756,13 +755,12 @@ fn hidden_wave_strips_make_the_instrument_restore_control_reachable() {
 }
 
 /// Every campaign analysis the Simulate catalog can launch must land on a
-/// sheet that draws it. These four sheets shipped in the repository for
-/// months with no `mod` declaration, so SOA, optimizer and event
-/// runs produced results the Results workspace could not show at all.
+/// sheet that draws it. These sheets shipped in the repository for months
+/// with no `mod` declaration, so optimizer and event runs produced results
+/// the Results workspace could not show at all.
 #[test]
 fn every_campaign_analysis_reaches_a_sheet_that_can_draw_it() {
     for (analysis, viewer) in [
-        (soa_analysis(), ResultViewer::Soa),
         (optimization_analysis(), ResultViewer::Optimization),
         (events_analysis(), ResultViewer::Events),
     ] {
@@ -830,7 +828,6 @@ fn rendered_tab_labels(analysis: AnalysisResult) -> Vec<String> {
 #[test]
 fn each_new_sheet_gets_a_tab_on_its_own_evidence_and_only_then() {
     let cases = [
-        (soa_analysis(), "SOA"),
         (optimization_analysis(), "Optimization"),
         (events_analysis(), "Events"),
     ];
@@ -857,7 +854,7 @@ fn every_tab_the_strip_draws_can_be_opened() {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let mut state = state_with_analysis(soa_analysis());
+    let mut state = state_with_analysis(optimization_analysis());
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

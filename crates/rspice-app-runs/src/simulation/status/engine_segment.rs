@@ -27,7 +27,7 @@ pub fn simulation_engine_status(
         Some(crate::state::SimulationRunLifecycle::Cancelling) => "stopping",
         Some(crate::state::SimulationRunLifecycle::Running)
         | Some(
-            crate::state::SimulationRunLifecycle::LegacyUnknown
+            crate::state::SimulationRunLifecycle::Imported
             | crate::state::SimulationRunLifecycle::Completed
             | crate::state::SimulationRunLifecycle::Failed
             | crate::state::SimulationRunLifecycle::Aborted

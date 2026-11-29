@@ -281,7 +281,7 @@ pub(super) fn commit_run_at(
     };
     match result {
         Ok(receipt) => {
-            super::lifecycle::refresh_analysis_projections(cx);
+            super::lifecycle::invalidate_after_analysis_edit(cx);
             cx.model
                 .record_plan_receipt(super::lifecycle::receipt_line(&receipt));
             Ok(())
@@ -367,7 +367,7 @@ pub(super) fn analysis_run_points_dialog(
         .analysis_plan
         .as_ref()
         .and_then(|plan| plan.instance(draft.instance))
-        .and_then(|instance| super::workload::instance_task_rate(cx.model, instance.draft()));
+        .and_then(|instance| super::workload::instance_task_rate(instance.draft()));
 
     // Points the run set has dropped since the dialog opened are struck from
     // the draft as they are drawn, so a selection can never be committed

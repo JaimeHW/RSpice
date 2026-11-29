@@ -336,7 +336,6 @@ fn populate_workbench(
         Some(rspice_app_state::product::RunId::new());
     state.models.models_page = ModelsPage::Bins;
     state.models.models_view.catalog_query = "nch".to_owned();
-    state.simulate.active_analysis = 3;
     state.simulate.active_analysis_instance = Some(operating_point);
     state.simulate.selected_specification = Some("gain".to_owned());
     state.simulate.selected_design_variable = Some("rload".to_owned());

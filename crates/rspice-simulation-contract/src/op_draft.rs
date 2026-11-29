@@ -48,6 +48,13 @@ impl Default for OpDialogState {
 }
 
 impl OpDialogState {
+    /// Whether the solve takes its temperature from the run set.
+    pub fn follows_run_set(&self) -> bool {
+        OpTemperatureMode::ALL
+            .get(self.temperature_mode_idx)
+            .is_some_and(|mode| mode.follows_run_set())
+    }
+
     pub fn from_config(config: &OpConfig) -> Self {
         Self {
             temperature_mode_idx: index_of(&OpTemperatureMode::ALL, config.temperature_mode),
@@ -84,7 +91,7 @@ impl OpDialogState {
             "temperature",
         )?;
         let temperature_celsius = match temperature_mode {
-            OpTemperatureMode::Nominal27C => 27.0,
+            OpTemperatureMode::Nominal => 27.0,
             _ => self
                 .temperature
                 .parse()
@@ -138,8 +145,7 @@ impl OpDialogState {
         // treating it as the new index-zero PVT policy would silently replace
         // it with the workspace reference temperature during preparation.
         if self.temperature_mode_idx == usize::MAX {
-            self.temperature_mode_idx =
-                index_of(&OpTemperatureMode::ALL, OpTemperatureMode::Explicit);
+            self.temperature_mode_idx = index_of(&OpTemperatureMode::ALL, OpTemperatureMode::Fixed);
         }
         if self.source_stepping == Some(true) {
             self.homotopy_idx = index_of(&OpHomotopy::ALL, OpHomotopy::SourceStepping);
@@ -242,7 +248,7 @@ mod tests {
         assert_eq!(restored.temperature, "88");
         assert_eq!(
             restored.temperature_mode_idx,
-            index_of(&OpTemperatureMode::ALL, OpTemperatureMode::Explicit)
+            index_of(&OpTemperatureMode::ALL, OpTemperatureMode::Fixed)
         );
         assert_eq!(restored.to_config().unwrap().temperature_celsius, 88.0);
         assert_eq!(restored.homotopy_idx, 1);

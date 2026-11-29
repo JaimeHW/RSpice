@@ -41,7 +41,6 @@ pub mod simulation {
     pub use rspice_app_runs::simulation::status;
     pub(crate) use rspice_app_state::simulation::placed_sources;
     pub(crate) use rspice_app_state::simulation::plan;
-    pub(crate) use rspice_simulation::execution;
     pub(crate) use rspice_simulation_contract::accuracy;
     pub(crate) use rspice_simulation_contract::config;
 

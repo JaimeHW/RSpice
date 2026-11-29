@@ -504,29 +504,16 @@ fn reject_optimization_of_untunable_design_variables(
     ))
 }
 
-pub fn build_soa_spec(
-    draft: &rspice_simulation_contract::soa_draft::SoaDialogState,
-) -> Result<AnalysisSpec, String> {
-    let mut soa_state = draft.clone();
+/// The SOA limits of `limits` as one transient checks them, over its window.
+pub fn soa_checks(
+    limits: &rspice_simulation_contract::soa_draft::SoaDialogState,
+    timing: &rspice_simulation_contract::soa_draft::SoaTiming,
+) -> Result<rspice_simulation_contract::soa_draft::SoaConfig, String> {
+    let mut soa_state = limits.clone();
     soa_state.ensure_initialized();
-    let cfg = soa_state
-        .to_config()
-        .map_err(|e| format!("invalid SOA settings: {}", e))?;
-    Ok(AnalysisSpec::Soa {
-        import_model_voltage_ratings: cfg.import_model_voltage_ratings,
-        observation: cfg.observation,
-        rules: cfg.rules,
-        stop_time: cfg.stop_time,
-        step_time: cfg.step_time,
-        check_vgs_max: cfg.check_vgs_max,
-        max_vgs: cfg.max_vgs,
-        check_vds_max: cfg.check_vds_max,
-        max_vds: cfg.max_vds,
-        check_vbe_max: cfg.check_vbe_max,
-        max_vbe: cfg.max_vbe,
-        check_vce_max: cfg.check_vce_max,
-        max_vce: cfg.max_vce,
-    })
+    soa_state
+        .to_config(timing)
+        .map_err(|e| format!("invalid SOA limits: {}", e))
 }
 
 pub fn build_tf_spec(
@@ -659,7 +646,7 @@ where
     W: AsRef<rspice_results::waveform::RetainedWaveform> + 'a,
 {
     let mut op = draft.clone();
-    if matches!(op.temperature_mode_idx, 0 | 3) {
+    if op.follows_run_set() {
         op.temperature = state
             .sim_setup
             .reference_pvt

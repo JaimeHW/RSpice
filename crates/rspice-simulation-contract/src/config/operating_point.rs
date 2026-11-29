@@ -8,20 +8,23 @@ use rspice_vocabulary::product::{ContentDigest, ProcessCorner};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpTemperatureMode {
+    /// The temperature of each run-set point, or the plan's reference
+    /// temperature when the run set steps none.
     #[default]
-    PvtRunSet,
-    Nominal27C,
-    Explicit,
-    ActiveRunSetAxis,
+    RunSet,
+    /// The nominal 27 °C.
+    Nominal,
+    /// The temperature the analysis states.
+    Fixed,
 }
 
 impl OpTemperatureMode {
-    pub const ALL: [Self; 4] = [
-        Self::PvtRunSet,
-        Self::Nominal27C,
-        Self::Explicit,
-        Self::ActiveRunSetAxis,
-    ];
+    pub const ALL: [Self; 3] = [Self::RunSet, Self::Nominal, Self::Fixed];
+
+    /// Whether the solve takes its temperature from the run set.
+    pub const fn follows_run_set(self) -> bool {
+        matches!(self, Self::RunSet)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,7 +291,7 @@ pub struct OpConfig {
 impl Default for OpConfig {
     fn default() -> Self {
         Self {
-            temperature_mode: OpTemperatureMode::PvtRunSet,
+            temperature_mode: OpTemperatureMode::RunSet,
             temperature_celsius: 27.0,
             initial_guess: OpInitialGuess::Automatic,
             node_initialization: OpNodeInitialization::UseIcAndNodeset,

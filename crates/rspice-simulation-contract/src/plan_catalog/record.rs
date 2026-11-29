@@ -13,6 +13,7 @@ use crate::plan_model::SimulationPlan;
 use crate::run_set::{ReferencePoint, RunSetState};
 
 use super::{SimulationPlanLineage, SimulationPlanName};
+use crate::soa_draft::SoaDialogState;
 
 /// Complete persisted state for an inactive named plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +42,8 @@ pub struct StoredSimulationPlan {
     #[serde(default)]
     archived: bool,
     options: SimulationOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    soa_checks: Option<SoaDialogState>,
 }
 
 fn legacy_inactive_run_set() -> RunSetState {
@@ -68,6 +71,7 @@ impl StoredSimulationPlan {
             save_policy: document.save_policy,
             archived: false,
             options: document.options,
+            soa_checks: document.soa_checks,
         }
     }
 
@@ -85,6 +89,7 @@ impl StoredSimulationPlan {
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
             options: self.options.clone(),
+            soa_checks: self.soa_checks.clone(),
         }
     }
 
@@ -102,6 +107,7 @@ impl StoredSimulationPlan {
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
             options: self.options,
+            soa_checks: self.soa_checks,
         }
     }
 
@@ -204,6 +210,8 @@ pub struct SimulationPlanImportDocument {
     #[serde(default)]
     pub save_policy: SimulationSavePolicy,
     pub options: SimulationOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soa_checks: Option<SoaDialogState>,
 }
 
 pub fn validate_model_binding_list(bindings: &[SimulationPlanModelBinding]) -> Result<(), String> {

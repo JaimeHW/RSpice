@@ -29,16 +29,7 @@ where
     let [producer] = producers.as_slice() else {
         return Err("A periodic study requires exactly one explicitly bound, enabled operating-point producer".into());
     };
-    let producer_state_setup = state
-        .sim_setup
-        .frozen_instance_projection(plan, producer)
-        .map_err(|error| error.to_string())?;
-    let producer_state = AnalysisInputs {
-        sim_setup: &producer_state_setup,
-        ..*state
-    };
-    let producer_spec =
-        crate::analysis_preparation::analysis_draft_spec(&producer_state, producer.draft())?;
+    let producer_spec = crate::analysis_preparation::analysis_draft_spec(state, producer.draft())?;
     let AnalysisConfig::DcOp(config) =
         crate::analysis_preparation::analysis_spec_to_config(&producer_spec)?
     else {
@@ -119,42 +110,34 @@ where
             base.display_name()
         ));
     }
-    let projected_setup = state
-        .sim_setup
-        .frozen_instance_projection(plan, base)
-        .map_err(|error| error.to_string())?;
-    let projected = AnalysisInputs {
-        sim_setup: &projected_setup,
-        ..*state
-    };
-    let spec = crate::analysis_preparation::analysis_draft_spec(&projected, base.draft())?;
+    let spec = crate::analysis_preparation::analysis_draft_spec(state, base.draft())?;
     let periodic_producer = bound_periodic_producer(plan, base)?;
     use crate::study::StudyPeriodicOptions;
     let periodic_options = match base.draft() {
         AnalysisDraft::Pac(draft) => Some(StudyPeriodicOptions::Pac(
             crate::analysis_preparation::pac_run_config_from_dialog(
-                projected.sim_setup,
+                state.sim_setup,
                 draft,
                 periodic_producer.map(|producer| producer.draft()),
             )?,
         )),
         AnalysisDraft::Pxf(draft) => Some(StudyPeriodicOptions::Pxf(
             crate::analysis_preparation::pxf_run_config_from_dialog(
-                projected.sim_setup,
+                state.sim_setup,
                 draft,
                 periodic_producer.map(|producer| producer.draft()),
             )?,
         )),
         AnalysisDraft::Pnoise(draft) => Some(StudyPeriodicOptions::Pnoise(
             crate::analysis_preparation::pnoise_run_config_from_dialog(
-                projected.sim_setup,
+                state.sim_setup,
                 draft,
                 periodic_producer.map(|producer| producer.draft()),
             )?,
         )),
         AnalysisDraft::Pstb(draft) => Some(StudyPeriodicOptions::Pstb(
             crate::analysis_preparation::pstb_run_config_from_dialog(
-                projected.sim_setup,
+                state.sim_setup,
                 draft,
                 periodic_producer.map(|producer| producer.draft()),
             )?,
@@ -209,16 +192,8 @@ where
         let [producer] = producers.as_slice() else {
             return Err("A spectral study requires exactly one explicitly bound, enabled producer of the required analysis kind".into());
         };
-        let producer_state_setup = state
-            .sim_setup
-            .frozen_instance_projection(plan, producer)
-            .map_err(|error| error.to_string())?;
-        let producer_state = AnalysisInputs {
-            sim_setup: &producer_state_setup,
-            ..*state
-        };
         let producer_spec =
-            crate::analysis_preparation::analysis_draft_spec(&producer_state, producer.draft())?;
+            crate::analysis_preparation::analysis_draft_spec(state, producer.draft())?;
         crate::prepared_dependency::validate_prepared_dependency_contract_with_options(
             &spec,
             &execution_options,
@@ -240,7 +215,7 @@ where
                 producer_instance_id: producer.id(),
                 producer_source_revision: plan.revision(),
                 producer_analysis_line: crate::analysis_preparation::analysis_spec_to_spice_line(
-                    &producer_state,
+                    state,
                     producer.draft(),
                     &producer_spec,
                 )?,
@@ -273,7 +248,7 @@ where
         source_revision: plan.revision(),
         analysis,
         analysis_line: crate::analysis_preparation::analysis_spec_to_spice_line(
-            &projected,
+            state,
             base.draft(),
             &spec,
         )?,

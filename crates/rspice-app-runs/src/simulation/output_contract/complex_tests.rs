@@ -1,4 +1,4 @@
-//! Rectangular arithmetic and historical recipes through real AC execution.
+//! Rectangular and magnitude arithmetic through real AC execution.
 
 use super::binding_tests::{check_value, close, execute};
 use super::fixtures::{ac, output};
@@ -92,7 +92,7 @@ fn complex_saved_outputs_keep_policy_and_components_after_reload_and_deferred_ev
                 .iter()
                 .find(|wave| wave.name == "Difference")
                 .unwrap();
-            if policy.is_legacy() {
+            if policy.reads_magnitudes() {
                 assert!(wave.complex.is_none());
             } else {
                 let complex = wave
@@ -113,7 +113,7 @@ fn complex_saved_outputs_keep_policy_and_components_after_reload_and_deferred_ev
             check_value(
                 &state.retained.runs[0],
                 0,
-                if policy.is_legacy() { 0.0 } else { 2.0 },
+                if policy.reads_magnitudes() { 0.0 } else { 2.0 },
             );
             let restorable = crate::io::capture_simulation_results(&state);
             restorable.validate().unwrap();
@@ -132,21 +132,21 @@ fn complex_policy_is_bound_to_prepared_contract_and_retained_digest() {
     let rectangular = PreparedSavedOutput::prepare(&output, id, &ac())
         .unwrap()
         .unwrap();
-    output.complex_policy = ComplexExpressionPolicy::LegacyMagnitude;
-    let legacy = PreparedSavedOutput::prepare(&output, id, &ac())
+    output.complex_policy = ComplexExpressionPolicy::Magnitude;
+    let magnitudes = PreparedSavedOutput::prepare(&output, id, &ac())
         .unwrap()
         .unwrap();
-    assert_ne!(rectangular.digest(), legacy.digest());
+    assert_ne!(rectangular.digest(), magnitudes.digest());
     assert_eq!(rectangular.rebind_analysis(id, &ac()).unwrap(), rectangular);
     for policy in ComplexExpressionPolicy::ALL {
         let original = history(policy, true);
         let mut corrupt = original.clone();
-        corrupt.runs[0].analyses[0].saved_output_receipts[0].complex_policy = if policy.is_legacy()
-        {
-            ComplexExpressionPolicy::Rectangular
-        } else {
-            ComplexExpressionPolicy::LegacyMagnitude
-        };
+        corrupt.runs[0].analyses[0].saved_output_receipts[0].complex_policy =
+            if policy.reads_magnitudes() {
+                ComplexExpressionPolicy::Rectangular
+            } else {
+                ComplexExpressionPolicy::Magnitude
+            };
         assert!(corrupt.validate().unwrap_err().contains("digest"));
     }
 }

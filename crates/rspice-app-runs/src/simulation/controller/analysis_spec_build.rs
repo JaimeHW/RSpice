@@ -34,7 +34,7 @@ mod manifest_tests {
     fn single_frequency_noise_stb_and_disto_drafts_reach_valid_worker_specs() {
         use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
 
-        let mut state = RunTestHost::default();
+        let state = RunTestHost::default();
         for (index, noise_sweep) in [
             NoiseSweepType::Decade,
             NoiseSweepType::Octave,
@@ -59,11 +59,12 @@ mod manifest_tests {
             disto.sweep.points = "1".into();
             disto.sweep.sweep = index;
 
-            state.model.sim_setup.stb.ensure_initialized();
-            state.model.sim_setup.stb.start_freq = "1k".into();
-            state.model.sim_setup.stb.stop_freq = "1k".into();
-            state.model.sim_setup.stb.num_points = "1".into();
-            state.model.sim_setup.stb.sweep_type_idx = index;
+            let mut stb = rspice_simulation_contract::stb_draft::StbDialogState::default();
+            stb.ensure_initialized();
+            stb.start_freq = "1k".into();
+            stb.stop_freq = "1k".into();
+            stb.num_points = "1".into();
+            stb.sweep_type_idx = index;
 
             let specs = [
                 rspice_simulation::analysis_preparation::analysis_draft_spec(
@@ -76,8 +77,7 @@ mod manifest_tests {
                     &AnalysisDraft::Disto(disto),
                 )
                 .unwrap(),
-                rspice_simulation::analysis_preparation::build_stb_spec(&state.model.sim_setup.stb)
-                    .unwrap(),
+                rspice_simulation::analysis_preparation::build_stb_spec(&stb).unwrap(),
             ];
             for spec in specs {
                 spec.validate().unwrap();
@@ -107,11 +107,9 @@ mod manifest_tests {
     }
 
     #[test]
-    fn noise_manifest_freezes_every_selected_field_without_singleton_fallback() {
+    fn noise_manifest_freezes_every_selected_field() {
         let mut state = RunTestHost::default();
         state.model.sim_setup.reference_pvt.temperature_celsius = 125.0;
-        state.model.sim_setup.noise.output = "wrong_singleton".to_owned();
-        state.model.sim_setup.ac.points = "999".to_owned();
         let mut draft = crate::simulation::plan::NoiseDraft::default();
         draft.output = "V(out,ref)".to_owned();
         draft.input = "VIN_EXACT".to_owned();
@@ -149,12 +147,8 @@ mod manifest_tests {
     }
 
     #[test]
-    fn disto_manifest_freezes_its_owned_sweep_without_singleton_fallback() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.ac.fstart = "900".to_owned();
-        state.model.sim_setup.ac.fstop = "2k".to_owned();
-        state.model.sim_setup.ac.points = "7".to_owned();
-        state.model.sim_setup.disto_f2_over_f1 = "0.2".to_owned();
+    fn disto_manifest_freezes_its_owned_sweep() {
+        let state = RunTestHost::default();
 
         let mut draft = crate::simulation::plan::DistoDraft::default();
         draft.sweep.fstart = "3k".to_owned();
@@ -202,10 +196,9 @@ mod manifest_tests {
             ("1m", 1e-3),
             ("1mil", 25.4e-6),
         ] {
-            let mut state = RunTestHost::default();
-            let mut draft = state.model.sim_setup.tran.clone();
+            let state = RunTestHost::default();
+            let mut draft = rspice_simulation_contract::drafts::TranSetup::default();
             draft.stop = typed.to_owned();
-            state.model.sim_setup.tran.stop = "stale singleton".to_owned();
 
             let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
                 &analysis_inputs(&state.model),
@@ -225,7 +218,7 @@ mod manifest_tests {
         // run at a decade the engine would not have agreed with.
         for typed in ["1micro", "1wat", "1k5"] {
             let state = RunTestHost::default();
-            let mut draft = state.model.sim_setup.tran.clone();
+            let mut draft = rspice_simulation_contract::drafts::TranSetup::default();
             draft.stop = typed.to_owned();
             assert!(
                 rspice_simulation::analysis_preparation::analysis_draft_spec(
@@ -240,13 +233,12 @@ mod manifest_tests {
 
     #[test]
     fn ac_and_dc_specs_read_exact_authored_drafts() {
-        let mut state = RunTestHost::default();
-        let mut ac = state.model.sim_setup.ac.clone();
+        let state = RunTestHost::default();
+        let mut ac = rspice_simulation_contract::drafts::AcSetup::default();
         ac.fstart = "3k".to_owned();
         ac.fstop = "30k".to_owned();
         ac.points = "41".to_owned();
         ac.sweep = 2;
-        state.model.sim_setup.ac.fstart = "stale singleton".to_owned();
         let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
             &AnalysisDraft::Ac(ac),
@@ -262,10 +254,9 @@ mod manifest_tests {
             }
         ));
 
-        let mut dc = state.model.sim_setup.dc.clone();
+        let mut dc = rspice_simulation_contract::drafts::DcSetup::default();
         dc.source = "VEXACT".to_owned();
         dc.stop = "3".to_owned();
-        state.model.sim_setup.dc.source = "stale singleton".to_owned();
         let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
             &AnalysisDraft::DcSweep(dc),
@@ -293,21 +284,19 @@ mod manifest_tests {
     /// would pass just as well if the form were still ignored.
     #[test]
     fn the_optimizer_step_sizes_are_authorable_and_reach_the_run() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.optimization.ensure_initialized();
+        let state = RunTestHost::default();
+        let mut optimization =
+            rspice_simulation_contract::optimization_draft::OptimizationDialogState::default();
+        optimization.ensure_initialized();
 
-        let defaults = state
-            .model
-            .sim_setup
-            .optimization
+        let defaults = optimization
             .to_config()
             .expect("the default optimization draft is runnable");
 
-        state.model.sim_setup.optimization.fd_step = "2.5e-3".to_owned();
-        state.model.sim_setup.optimization.initial_step = "0.25".to_owned();
-        state.model.sim_setup.optimization.min_step = "1e-6".to_owned();
-        let draft = AnalysisDraft::Optimization(state.model.sim_setup.optimization.clone());
-        state.model.sim_setup.optimization.fd_step = "not a number".to_owned();
+        optimization.fd_step = "2.5e-3".to_owned();
+        optimization.initial_step = "0.25".to_owned();
+        optimization.min_step = "1e-6".to_owned();
+        let draft = AnalysisDraft::Optimization(optimization.clone());
 
         let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
@@ -362,12 +351,12 @@ mod manifest_tests {
 
     #[test]
     fn sp_noise_dialog_reaches_the_typed_request() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.sp.port_source_idx = Some(1);
+        let state = RunTestHost::default();
+        let mut sp = rspice_simulation_contract::sp_draft::SpDialogState::default();
+        sp.port_source_idx = Some(1);
         for requested in [false, true] {
-            let mut draft = state.model.sim_setup.sp.clone();
+            let mut draft = sp.clone();
             draft.do_noise = requested;
-            state.model.sim_setup.sp.do_noise = !requested;
             let draft = AnalysisDraft::SParameter(draft);
             let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
                 &analysis_inputs(&state.model),
@@ -397,7 +386,6 @@ mod manifest_tests {
             AnalysisKind::Qpac,
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
-            AnalysisKind::TransientNoise,
             AnalysisKind::DcMismatch,
             AnalysisKind::Fft,
         ] {
@@ -416,10 +404,6 @@ mod manifest_tests {
                     | (AnalysisKind::Qpac, AnalysisSpec::Qpac { .. })
                     | (AnalysisKind::Qpnoise, AnalysisSpec::Qpnoise { .. })
                     | (AnalysisKind::Qpxf, AnalysisSpec::Qpxf { .. })
-                    | (
-                        AnalysisKind::TransientNoise,
-                        AnalysisSpec::TransientNoise { .. }
-                    )
                     | (AnalysisKind::DcMismatch, AnalysisSpec::DcMismatch { .. })
                     | (AnalysisKind::Fft, AnalysisSpec::Fft { .. })
             ));
@@ -454,25 +438,24 @@ mod manifest_tests {
 
     #[test]
     fn pss_draft_projects_every_owned_execution_field() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.pss.ensure_initialized();
-        state.model.sim_setup.pss.fund_freq = "2.5Meg".to_owned();
-        state.model.sim_setup.pss.tone_sources = "VIN_LO, VIN_MOD".to_owned();
-        state.model.sim_setup.pss.tstab_periods = "37".to_owned();
-        state.model.sim_setup.pss.points_per_period = "1024".to_owned();
-        state.model.sim_setup.pss.tolerance = "2e-9".to_owned();
-        state.model.sim_setup.pss.num_harmonics = "17".to_owned();
-        state.model.sim_setup.pss.integration_method_idx = 0;
+        let mut pss = rspice_simulation_contract::pss_draft::PssDialogState::default();
+        pss.ensure_initialized();
+        pss.fund_freq = "2.5Meg".to_owned();
+        pss.tone_sources = "VIN_LO, VIN_MOD".to_owned();
+        pss.tstab_periods = "37".to_owned();
+        pss.points_per_period = "1024".to_owned();
+        pss.tolerance = "2e-9".to_owned();
+        pss.num_harmonics = "17".to_owned();
+        pss.integration_method_idx = 0;
         // Driven: this draft names two tones, and an autonomous solve naming a
         // tone is a refused contradiction rather than a projectable draft. The
         // retained oscillator node is deliberately left set to prove the driven
         // projection drops it rather than carrying a node it will not use.
-        state.model.sim_setup.pss.osc_mode = false;
-        state.model.sim_setup.pss.osc_node = "osc_out".to_owned();
+        pss.osc_mode = false;
+        pss.osc_node = "osc_out".to_owned();
 
         let spec =
-            rspice_simulation::analysis_preparation::build_pss_spec(&state.model.sim_setup.pss)
-                .expect("PSS spec builds");
+            rspice_simulation::analysis_preparation::build_pss_spec(&pss).expect("PSS spec builds");
         assert_eq!(
             spec,
             AnalysisSpec::Pss {
@@ -500,16 +483,15 @@ mod manifest_tests {
     /// tone, and the oscillator node it does name reaches the spec.
     #[test]
     fn an_autonomous_pss_draft_projects_its_oscillator_node_and_no_tones() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.pss.ensure_initialized();
-        state.model.sim_setup.pss.integration_method_idx = 0;
-        state.model.sim_setup.pss.tone_sources.clear();
-        state.model.sim_setup.pss.osc_mode = true;
-        state.model.sim_setup.pss.osc_node = "osc_out".to_owned();
+        let mut pss = rspice_simulation_contract::pss_draft::PssDialogState::default();
+        pss.ensure_initialized();
+        pss.integration_method_idx = 0;
+        pss.tone_sources.clear();
+        pss.osc_mode = true;
+        pss.osc_node = "osc_out".to_owned();
 
         let spec =
-            rspice_simulation::analysis_preparation::build_pss_spec(&state.model.sim_setup.pss)
-                .expect("PSS spec builds");
+            rspice_simulation::analysis_preparation::build_pss_spec(&pss).expect("PSS spec builds");
         assert!(
             matches!(
                 spec,
@@ -526,14 +508,14 @@ mod manifest_tests {
 
     #[test]
     fn fourier_spec_and_command_use_frozen_draft() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.fourier.ensure_initialized();
-        state.model.sim_setup.fourier.compute_thd = false;
-        state.model.sim_setup.fourier.normalize = true;
-        state.model.sim_setup.fourier.fundamental = "2k".into();
-        state.model.sim_setup.fourier.stop_time = "5m".into();
-        let draft = AnalysisDraft::Fourier(state.model.sim_setup.fourier.clone());
-        state.model.sim_setup.fourier.fundamental = "3k".into();
+        let state = RunTestHost::default();
+        let mut fourier = rspice_simulation_contract::fourier_draft::FourierDialogState::default();
+        fourier.ensure_initialized();
+        fourier.compute_thd = false;
+        fourier.normalize = true;
+        fourier.fundamental = "2k".into();
+        fourier.stop_time = "5m".into();
+        let draft = AnalysisDraft::Fourier(fourier.clone());
 
         let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
@@ -561,17 +543,18 @@ mod manifest_tests {
 
     #[test]
     fn envelope_spec_uses_frozen_draft_execution_fields() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.envelope.ensure_initialized();
-        state.model.sim_setup.envelope.carrier_tones = "1Meg, 2.5Meg".to_owned();
-        state.model.sim_setup.envelope.stop_time = "10m".to_owned();
-        state.model.sim_setup.envelope.envelope_step = "1u".to_owned();
-        state.model.sim_setup.envelope.harmonic_order = "11".to_owned();
-        state.model.sim_setup.envelope.modulation_sources = "VIN_AM, VCTRL".to_owned();
-        state.model.sim_setup.envelope.initial_periodic_solve_idx = 1;
-        state.model.sim_setup.envelope.adaptive_mode_idx = 2;
-        let draft = AnalysisDraft::Envelope(Box::new(state.model.sim_setup.envelope.clone()));
-        state.model.sim_setup.envelope.carrier_tones = "not a frequency".into();
+        let state = RunTestHost::default();
+        let mut envelope =
+            rspice_simulation_contract::envelope_draft::EnvelopeDialogState::default();
+        envelope.ensure_initialized();
+        envelope.carrier_tones = "1Meg, 2.5Meg".to_owned();
+        envelope.stop_time = "10m".to_owned();
+        envelope.envelope_step = "1u".to_owned();
+        envelope.harmonic_order = "11".to_owned();
+        envelope.modulation_sources = "VIN_AM, VCTRL".to_owned();
+        envelope.initial_periodic_solve_idx = 1;
+        envelope.adaptive_mode_idx = 2;
+        let draft = AnalysisDraft::Envelope(Box::new(envelope.clone()));
 
         let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
@@ -605,47 +588,87 @@ mod manifest_tests {
         );
     }
 
+    /// A plan with SOA limits checks each transient on its own task, over
+    /// that transient's own window: two transients are two tasks, each
+    /// carrying the limits, and no task of their own. A plan without limits
+    /// checks nothing.
     #[test]
-    fn soa_spec_and_command_use_frozen_draft() {
-        let mut state = RunTestHost::default();
-        state.model.sim_setup.soa.ensure_initialized();
-        state.model.sim_setup.soa.stop_time = "2m".into();
-        state.model.sim_setup.soa.step_time = "2u".into();
-        let draft = AnalysisDraft::Soa(state.model.sim_setup.soa.clone());
-        state.model.sim_setup.soa.stop_time = "not a time".into();
+    fn the_soa_limits_ride_on_each_transient_task_over_its_window() {
+        use crate::simulation::controller::SimulationController;
+        use crate::simulation::plan::AnalysisKind;
 
-        let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
-            &analysis_inputs(&state.model),
-            &draft,
-        )
-        .unwrap();
-        assert!(matches!(
-            &spec,
-            AnalysisSpec::Soa {
-                stop_time,
-                step_time,
-                ..
-            } if *stop_time == 2e-3 && *step_time == 2e-6
-        ));
+        let mut state = RunTestHost::default();
+        let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
+        for id in plan
+            .instances()
+            .iter()
+            .map(|instance| instance.id())
+            .collect::<Vec<_>>()
+        {
+            plan.set_enabled(id, false).unwrap();
+        }
+        for (stop, step) in [("2m", "2u"), ("1m", "1u")] {
+            let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
+            plan.edit(transient, |draft| {
+                *draft = AnalysisDraft::Transient(rspice_simulation_contract::drafts::TranSetup {
+                    stop: stop.into(),
+                    step: step.into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+        }
+        let tasks = |state: &RunTestHost| {
+            let plan = SimulationController::build_analysis_plan(&state.model.sim_setup)
+                .unwrap_or_else(|errors| panic!("the plan compiles: {}", errors.join("; ")));
+            SimulationController::build_queue_from_plan(&state.model, &plan)
+                .unwrap_or_else(|errors| panic!("the queue builds: {}", errors.join("; ")))
+        };
+        let unchecked = tasks(&state);
+        assert_eq!(unchecked.len(), 2, "two transients are two tasks");
         assert!(
-            rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
-                &analysis_inputs(&state.model),
-                &draft,
-                &spec
-            )
-            .unwrap()
-            .starts_with(".soa stop=0.002 step=0.000002 ")
+            unchecked
+                .iter()
+                .all(|task| task.queued_analysis().spec_options.soa_checks.is_none()),
+            "a plan without limits checks nothing"
+        );
+
+        let mut limits = rspice_simulation_contract::soa_draft::SoaDialogState::default();
+        limits.ensure_initialized();
+        state.model.sim_setup.soa_checks = Some(limits);
+        let checked = tasks(&state);
+        let windows = checked
+            .iter()
+            .map(|task| {
+                assert!(
+                    matches!(task.queued_analysis().spec, AnalysisSpec::Transient { .. }),
+                    "every task is a transient: {:?}",
+                    task.queued_analysis().spec
+                );
+                let checks = task
+                    .queued_analysis()
+                    .spec_options
+                    .soa_checks
+                    .as_deref()
+                    .expect("each transient carries the limits");
+                (checks.stop_time, checks.step_time)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            windows,
+            [(2e-3, 2e-6), (1e-3, 1e-6)],
+            "the limits are checked over each transient's own window, on its own task"
         );
     }
 
     #[test]
     fn pole_zero_sensitivity_and_transfer_function_use_frozen_drafts() {
-        let mut state = RunTestHost::default();
+        let state = RunTestHost::default();
 
-        state.model.sim_setup.pz.ensure_initialized();
-        state.model.sim_setup.pz.input_pos = "PZ_IN".into();
-        let pz_draft = AnalysisDraft::PoleZero(state.model.sim_setup.pz.clone());
-        state.model.sim_setup.pz.input_pos.clear();
+        let mut pz = rspice_simulation_contract::pz_draft::PzDialogState::default();
+        pz.ensure_initialized();
+        pz.input_pos = "PZ_IN".into();
+        let pz_draft = AnalysisDraft::PoleZero(pz.clone());
         let pz_spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
             &pz_draft,
@@ -665,10 +688,10 @@ mod manifest_tests {
             .contains("PZ_IN")
         );
 
-        state.model.sim_setup.sens.ensure_initialized();
-        state.model.sim_setup.sens.output_expr = "V(SENS_OUT)".into();
-        let sens_draft = AnalysisDraft::Sensitivity(state.model.sim_setup.sens.clone());
-        state.model.sim_setup.sens.output_expr.clear();
+        let mut sens = rspice_simulation_contract::sens_draft::SensDialogState::default();
+        sens.ensure_initialized();
+        sens.output_expr = "V(SENS_OUT)".into();
+        let sens_draft = AnalysisDraft::Sensitivity(sens.clone());
         let sens_spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
             &sens_draft,
@@ -688,11 +711,11 @@ mod manifest_tests {
             .contains("V(SENS_OUT)")
         );
 
-        state.model.sim_setup.xf.ensure_initialized();
-        state.model.sim_setup.xf.input_source = "VTF".into();
-        state.model.sim_setup.xf.output_expression = "V(TF_OUT)".into();
-        let tf_draft = AnalysisDraft::TransferFunction(state.model.sim_setup.xf.clone());
-        state.model.sim_setup.xf.input_source.clear();
+        let mut xf = rspice_simulation_contract::xf_draft::XfDialogState::default();
+        xf.ensure_initialized();
+        xf.input_source = "VTF".into();
+        xf.output_expression = "V(TF_OUT)".into();
+        let tf_draft = AnalysisDraft::TransferFunction(xf.clone());
         let tf_spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),
             &tf_draft,
@@ -717,10 +740,9 @@ mod manifest_tests {
     fn operating_point_uses_frozen_draft_and_live_reference_temperature() {
         let mut state = RunTestHost::default();
         state.model.sim_setup.reference_pvt.temperature_celsius = 42.0;
-        let mut authored = state.model.sim_setup.op.clone();
+        let mut authored = rspice_simulation_contract::op_draft::OpDialogState::default();
         authored.temperature_mode_idx = 0;
         authored.temperature = "unfinished edit".into();
-        state.model.sim_setup.op.temperature_mode_idx = usize::MAX;
         let draft = AnalysisDraft::OperatingPoint(authored.clone());
         let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
             &analysis_inputs(&state.model),

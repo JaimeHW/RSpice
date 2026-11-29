@@ -485,7 +485,7 @@ fn qpss_op_handoff_preserves_environment_and_consumers_across_worker_transport()
     );
     let mut op = OpConfig {
         temperature_celsius: 37.0,
-        temperature_mode: OpTemperatureMode::Explicit,
+        temperature_mode: OpTemperatureMode::Fixed,
         ..Default::default()
     };
     op.run_point.supply_voltage = Some(2.0);

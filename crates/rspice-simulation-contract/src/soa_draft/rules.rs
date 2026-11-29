@@ -109,10 +109,18 @@ pub struct SoaRuleDraft {
     pub derating_watts_per_kelvin: String,
     #[serde(default)]
     pub intrinsic_voltage: bool,
+    /// Whether the rule is checked. A rule switched off is kept as written
+    /// and is not evaluated, so its fields need not read either.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     pub parameter: usize,
     pub max_value: String,
     pub devices: String,
     pub models: String,
+}
+
+const fn default_enabled() -> bool {
+    true
 }
 
 fn default_derating_temperature() -> String {
@@ -133,6 +141,7 @@ impl Default for SoaRuleDraft {
             derating_temperature_celsius: default_derating_temperature(),
             derating_watts_per_kelvin: default_derating_slope(),
             intrinsic_voltage: false,
+            enabled: true,
             parameter: 2,
             max_value: "1.8".into(),
             devices: String::new(),
@@ -282,6 +291,8 @@ impl SoaRuleDraft {
                 .unwrap_or_else(default_derating_slope),
             intrinsic_voltage: config.voltage_basis
                 == rspice_results::safety::SoaVoltageBasis::IntrinsicNodes,
+            // A configuration holds only the rules that are evaluated.
+            enabled: true,
             parameter: PARAMETERS
                 .iter()
                 .position(|parameter| *parameter == config.parameter)

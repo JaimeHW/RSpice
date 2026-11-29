@@ -1039,24 +1039,6 @@ fn plan_validation_accepts_periodic_analysis_composition() {
     assert_eq!(validation.forecast.task_count, 3);
 }
 
-#[test]
-fn plan_validation_rejects_nested_point_declarations_with_global_axes() {
-    let mut state = RunSetState::pvt_fixture_off();
-    enable(&mut state, RunSetDimensionKind::Temperature, true);
-
-    let validation = validate_for_plan(
-        &state,
-        &[AnalysisKind::Corner],
-        Some(3),
-        &RunSetTargets::unchecked(),
-    );
-
-    assert!(!validation.is_ready());
-    assert!(validation.errors.iter().any(|error| {
-        error.id == "RUNSET-ANALYSIS-COMPOSITION" && error.message.contains("internal point")
-    }));
-}
-
 /// The declared dimension order is the order the points run in: the first
 /// enabled dimension is the outermost loop. Moving one therefore reorders the
 /// run.

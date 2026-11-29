@@ -1,7 +1,7 @@
 //! A family's signal basis must describe every retained point without invention.
 
 use super::*;
-use crate::sweeps::{CornerRunConfig, TempRunConfig};
+use crate::sweeps::TempRunConfig;
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_simulation_contract::config::FrequencySweep;
@@ -70,7 +70,7 @@ fn base_modes() -> [CornerBaseMode; 6] {
     ]
 }
 
-fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> SimulationRun {
+fn run_projected(deck: &str, base: CornerBaseMode) -> SimulationRun {
     use crate::preparation::QueuedAnalysis;
     use rspice_results::saved_output::SavedOutputKind;
     use rspice_results::saved_output::SavedOutputPolicy;
@@ -78,17 +78,8 @@ fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> Simu
     use rspice_simulation_contract::analysis_spec::AnalysisSpec;
     use rspice_simulation_contract::saved_output::SavedOutput;
     use rspice_simulation_contract::saved_output::SavedOutputCompatibility;
-    let corner = family == AnalysisType::Corner;
     let options = crate::execution_options::SpecExecutionOptions {
-        corner: corner.then(|| CornerRunConfig {
-            temperatures_c: vec![27.0, 85.0],
-            voltages: vec![1.8],
-            nominal_voltage: Some(1.8),
-            supply_source_names: vec!["VDD".to_owned()],
-            base_mode: base.clone(),
-            ..Default::default()
-        }),
-        temp: (!corner).then_some(TempRunConfig {
+        temp: Some(TempRunConfig {
             temperatures_c: vec![27.0, 85.0],
             base_mode: base,
         }),
@@ -108,14 +99,10 @@ fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> Simu
         "Projected family",
         QueuedAnalysis {
             numeric_override: None,
-            spec: if corner {
-                AnalysisSpec::Corner
-            } else {
-                AnalysisSpec::Parametric
-            },
+            spec: AnalysisSpec::Parametric,
             config: None,
             spec_options: options,
-            analysis_line: if corner { ".corner" } else { ".step temp" }.to_owned(),
+            analysis_line: ".step temp".to_owned(),
         },
         27.0,
         crate::execution::SavePolicy::PlanOwned {
@@ -133,184 +120,152 @@ fn run_projected(family: AnalysisType, deck: &str, base: CornerBaseMode) -> Simu
 
 #[test]
 fn pvt_family_uses_the_solved_basis_before_authored_aliases_filter_point_outputs() {
-    for family in [AnalysisType::Parametric, AnalysisType::Corner] {
-        for base in base_modes() {
-            let run = run_projected(family, REORDERED, base.clone());
-            assert_eq!(run.analyses.len(), 3);
-            assert!(
-                run.analyses.iter().all(|a| a.success),
-                "{family:?} {base:?}: {:?}",
-                run.analyses[2].error_message
+    for base in base_modes() {
+        let run = run_projected(REORDERED, base.clone());
+        assert_eq!(run.analyses.len(), 3);
+        assert!(
+            run.analyses.iter().all(|a| a.success),
+            "{base:?}: {:?}",
+            run.analyses[2].error_message
+        );
+        let summary = &run.analyses[2];
+        assert_eq!(summary.waveforms.len(), 1);
+        assert_eq!(summary.waveforms[0].name, "Chosen voltage");
+        assert_eq!(summary.waveforms[0].y.in_memory().unwrap(), &[2.0, 2.0]);
+        for point in &run.analyses[..2] {
+            let members = if matches!(base, CornerBaseMode::DcSweepNested { .. }) {
+                2
+            } else {
+                1
+            };
+            assert_eq!(
+                point.waveforms.len(),
+                members,
+                "{base:?}: {:?}",
+                point.saved_output_receipts
             );
-            let summary = &run.analyses[2];
-            assert_eq!(summary.waveforms.len(), 1);
-            assert_eq!(summary.waveforms[0].name, "Chosen voltage");
-            assert_eq!(summary.waveforms[0].y.in_memory().unwrap(), &[2.0, 2.0]);
-            for point in &run.analyses[..2] {
-                let members = if matches!(base, CornerBaseMode::DcSweepNested { .. }) {
-                    2
-                } else {
-                    1
-                };
-                assert_eq!(
-                    point.waveforms.len(),
-                    members,
-                    "{family:?} {base:?}: {:?}",
-                    point.saved_output_receipts
-                );
-                assert_eq!(point.saved_output_receipts.len(), 1);
-                let materialized = point.saved_output_receipts[0]
-                    .status
-                    .materialized_waveforms()
-                    .collect::<Vec<_>>();
-                assert_eq!(materialized.len(), members);
-                for (name, _) in materialized {
-                    assert!(name.starts_with("Chosen voltage"));
-                    assert!(point.waveforms.iter().any(|waveform| waveform.name == name));
-                }
-                point.validate_retained_evidence().unwrap();
+            assert_eq!(point.saved_output_receipts.len(), 1);
+            let materialized = point.saved_output_receipts[0]
+                .status
+                .materialized_waveforms()
+                .collect::<Vec<_>>();
+            assert_eq!(materialized.len(), members);
+            for (name, _) in materialized {
+                assert!(name.starts_with("Chosen voltage"));
+                assert!(point.waveforms.iter().any(|waveform| waveform.name == name));
             }
-            run.validate_provenance().unwrap();
+            point.validate_retained_evidence().unwrap();
         }
+        run.validate_provenance().unwrap();
     }
 }
 
 #[test]
 fn pvt_output_filtering_cannot_conceal_a_changed_solved_node_basis() {
-    for family in [AnalysisType::Parametric, AnalysisType::Corner] {
-        for base in base_modes() {
-            let run = run_projected(family, CONDITIONAL, base.clone());
-            assert!(run.analyses[..2].iter().all(|a| a.success));
-            let summary = &run.analyses[2];
-            assert!(!summary.success, "{family:?} {base:?}");
-            assert!(
-                summary
-                    .error_message
-                    .as_deref()
-                    .unwrap()
-                    .contains("changed the solved node basis")
-            );
-        }
+    for base in base_modes() {
+        let run = run_projected(CONDITIONAL, base.clone());
+        assert!(run.analyses[..2].iter().all(|a| a.success));
+        let summary = &run.analyses[2];
+        assert!(!summary.success, "{base:?}");
+        assert!(
+            summary
+                .error_message
+                .as_deref()
+                .unwrap()
+                .contains("changed the solved node basis")
+        );
     }
 }
 
 #[test]
 fn pvt_nested_dc_reduces_the_last_solved_pair_in_both_traversal_directions() {
-    for family in [AnalysisType::Parametric, AnalysisType::Corner] {
-        for descending in [false, true] {
-            let base = CornerBaseMode::DcSweepNested {
-                modes: Default::default(),
-                source_name: "VDD".to_owned(),
-                start: if descending { 1.0 } else { 0.0 },
-                stop: if descending { 0.0 } else { 1.0 },
-                step: if descending { -0.3 } else { 0.3 },
-                source2: "VBIAS".to_owned(),
-                start2: 3.0e-7,
-                stop2: 0.0,
-                step2: -1.1e-7,
-            };
-            let result = run(family, REORDERED, [27.0, 85.0], base);
-            let summary = &result.analyses[2];
-            assert!(summary.success, "{:?}", summary.error_message);
-            assert_eq!(
-                summary.waveforms.len(),
-                4,
-                "only the four actual node voltages enter the family"
+    for descending in [false, true] {
+        let base = CornerBaseMode::DcSweepNested {
+            modes: Default::default(),
+            source_name: "VDD".to_owned(),
+            start: if descending { 1.0 } else { 0.0 },
+            stop: if descending { 0.0 } else { 1.0 },
+            step: if descending { -0.3 } else { 0.3 },
+            source2: "VBIAS".to_owned(),
+            start2: 3.0e-7,
+            stop2: 0.0,
+            step2: -1.1e-7,
+        };
+        let result = run(REORDERED, [27.0, 85.0], base);
+        let summary = &result.analyses[2];
+        assert!(summary.success, "{:?}", summary.error_message);
+        assert_eq!(
+            summary.waveforms.len(),
+            4,
+            "only the four actual node voltages enter the family"
+        );
+        for (name, expected) in [
+            ("V(VDD)", if descending { 0.1 } else { 0.9 }),
+            ("V(BIAS)", 0.8e-7),
+        ] {
+            let trace = summary.waveforms.iter().find(|w| w.name == name).unwrap();
+            assert!(
+                trace
+                    .y
+                    .in_memory()
+                    .unwrap()
+                    .iter()
+                    .all(|value| (value - expected).abs() < 1e-12),
+                "{name}: {:?}",
+                trace.y
             );
-            for (name, expected) in [
-                ("V(VDD)", if descending { 0.1 } else { 0.9 }),
-                ("V(BIAS)", 0.8e-7),
-            ] {
-                let trace = summary.waveforms.iter().find(|w| w.name == name).unwrap();
-                assert!(
-                    trace
-                        .y
-                        .in_memory()
-                        .unwrap()
-                        .iter()
-                        .all(|value| (value - expected).abs() < 1e-12),
-                    "{name}: {:?}",
-                    trace.y
-                );
-            }
         }
     }
 }
 
-fn run(
-    family: AnalysisType,
-    deck: &str,
-    temperatures: [f64; 2],
-    base_mode: CornerBaseMode,
-) -> SimulationRun {
+fn run(deck: &str, temperatures: [f64; 2], base_mode: CornerBaseMode) -> SimulationRun {
     use crate::runner::pvt_point_evidence;
 
-    let result = match family {
-        AnalysisType::Parametric => pvt_point_evidence::run_temperature_declaration(
-            deck,
-            TempRunConfig {
-                temperatures_c: temperatures.to_vec(),
-                base_mode,
-            },
-            27.0,
-        ),
-        AnalysisType::Corner => pvt_point_evidence::run_corner_declaration(
-            deck,
-            CornerRunConfig {
-                temperatures_c: temperatures.to_vec(),
-                voltages: vec![1.8],
-                nominal_voltage: Some(1.8),
-                supply_source_names: vec!["VDD".to_owned()],
-                base_mode,
-                ..Default::default()
-            },
-            27.0,
-        ),
-        _ => unreachable!(),
-    };
+    let result = pvt_point_evidence::run_temperature_declaration(
+        deck,
+        TempRunConfig {
+            temperatures_c: temperatures.to_vec(),
+            base_mode,
+        },
+        27.0,
+    );
     let result = result.expect("the real PVT declaration prepares, authorizes, and executes");
     assert_eq!(result.analyses.len(), 3);
     result
 }
 
 fn assert_basis_failure(temperatures: [f64; 2]) {
-    for family in [AnalysisType::Parametric, AnalysisType::Corner] {
-        for base in base_modes() {
-            let run = run(family, CONDITIONAL, temperatures, base.clone());
-            for (index, temperature) in temperatures.into_iter().enumerate() {
-                let point = &run.analyses[index];
-                assert!(
-                    point.success,
-                    "{family:?} {base:?}: {:?}",
-                    point.error_message
-                );
-                let values = point_node_values(point, &base)
-                    .unwrap()
-                    .expect("the point retains node values");
-                assert_eq!(
-                    values.iter().any(|(name, _)| name.contains("EXTRA")),
-                    temperature < 50.0,
-                    "conditional topology really differs at the two executed points"
-                );
-            }
-            let summary = &run.analyses[2];
-            assert_eq!(summary.analysis_type, family);
-            assert!(
-                !summary.success,
-                "{family:?} {base:?} must not fabricate zeros or drop later signals: {:?}",
-                summary.waveforms
+    for base in base_modes() {
+        let run = run(CONDITIONAL, temperatures, base.clone());
+        for (index, temperature) in temperatures.into_iter().enumerate() {
+            let point = &run.analyses[index];
+            assert!(point.success, "{base:?}: {:?}", point.error_message);
+            let values = point_node_values(point, &base)
+                .unwrap()
+                .expect("the point retains node values");
+            assert_eq!(
+                values.iter().any(|(name, _)| name.contains("EXTRA")),
+                temperature < 50.0,
+                "conditional topology really differs at the two executed points"
             );
-            assert!(summary.waveforms.is_empty());
-            assert!(
-                summary
-                    .error_message
-                    .as_deref()
-                    .unwrap()
-                    .contains("point 2 changed the solved node basis")
-            );
-            run.validate_provenance()
-                .expect("the failed family still answers its authorized task");
         }
+        let summary = &run.analyses[2];
+        assert_eq!(summary.analysis_type, AnalysisType::Parametric);
+        assert!(
+            !summary.success,
+            "{base:?} must not fabricate zeros or drop later signals: {:?}",
+            summary.waveforms
+        );
+        assert!(summary.waveforms.is_empty());
+        assert!(
+            summary
+                .error_message
+                .as_deref()
+                .unwrap()
+                .contains("point 2 changed the solved node basis")
+        );
+        run.validate_provenance()
+            .expect("the failed family still answers its authorized task");
     }
 }
 
@@ -326,53 +281,46 @@ fn pvt_family_rejects_a_node_added_by_a_later_successful_point() {
 
 #[test]
 fn pvt_family_reorders_matching_nodes_and_preserves_physical_zero() {
-    for family in [AnalysisType::Parametric, AnalysisType::Corner] {
-        for base in base_modes() {
-            let run = run(family, REORDERED, [27.0, 85.0], base.clone());
-            assert!(run.analyses.iter().all(|point| point.success));
-            let summary = &run.analyses[2];
-            let bias = if matches!(base, CornerBaseMode::DcSweepNested { .. }) {
-                0.1
+    for base in base_modes() {
+        let run = run(REORDERED, [27.0, 85.0], base.clone());
+        assert!(run.analyses.iter().all(|point| point.success));
+        let summary = &run.analyses[2];
+        let bias = if matches!(base, CornerBaseMode::DcSweepNested { .. }) {
+            0.1
+        } else {
+            0.0
+        };
+        for (node, expected) in [("A", 0.0), ("B", 2.0), ("BIAS", bias)] {
+            let name = if matches!(base, CornerBaseMode::Ac { .. }) {
+                format!("|V({node})|")
             } else {
-                0.0
+                format!("V({node})")
             };
-            for (node, expected) in [("A", 0.0), ("B", 2.0), ("BIAS", bias)] {
-                let name = if matches!(base, CornerBaseMode::Ac { .. }) {
-                    format!("|V({node})|")
-                } else {
-                    format!("V({node})")
+            let trace = summary
+                .waveforms
+                .iter()
+                .find(|trace| trace.name == name)
+                .unwrap_or_else(|| panic!("{base:?}: missing {name} in {:?}", summary.waveforms));
+            assert_eq!(
+                trace.y.in_memory().unwrap(),
+                &[expected, expected],
+                "{base:?} {node}"
+            );
+        }
+        if matches!(base, CornerBaseMode::Op) {
+            let order = |point: &AnalysisResult| {
+                let Some(AnalysisResultPayload::OperatingPoint { mna_node_names, .. }) =
+                    &point.result_payload
+                else {
+                    unreachable!()
                 };
-                let trace = summary
-                    .waveforms
-                    .iter()
-                    .find(|trace| trace.name == name)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "{family:?} {base:?}: missing {name} in {:?}",
-                            summary.waveforms
-                        )
-                    });
-                assert_eq!(
-                    trace.y.in_memory().unwrap(),
-                    &[expected, expected],
-                    "{family:?} {base:?} {node}"
-                );
-            }
-            if matches!(base, CornerBaseMode::Op) {
-                let order = |point: &AnalysisResult| {
-                    let Some(AnalysisResultPayload::OperatingPoint { mna_node_names, .. }) =
-                        &point.result_payload
-                    else {
-                        unreachable!()
-                    };
-                    mna_node_names.clone()
-                };
-                assert_ne!(
-                    order(&run.analyses[0]),
-                    order(&run.analyses[1]),
-                    "the core really changed its node ordering"
-                );
-            }
+                mna_node_names.clone()
+            };
+            assert_ne!(
+                order(&run.analyses[0]),
+                order(&run.analyses[1]),
+                "the core really changed its node ordering"
+            );
         }
     }
 }

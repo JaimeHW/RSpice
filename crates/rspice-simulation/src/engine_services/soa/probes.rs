@@ -4,13 +4,19 @@ use super::*;
 use rspice_core::netlist::{Netlist, SaveSignal, TerminalCurrentProbe};
 use std::collections::HashSet;
 
+/// Each probe's source, by device index and limited parameter.
+pub(super) type CurrentProbes = HashMap<(usize, SoAParameter), String>;
+
+/// Probe each terminal whose current a rule limits. Returns each probe's
+/// source by device and parameter, and the signals the probes add (each
+/// probe's node and current), which name nothing of the deck.
 pub(super) fn register(
     netlist: &mut Netlist,
     elements: &[Element],
     resolved: &[(usize, SoADefinition)],
     layouts: &super::terminals::TerminalLayouts,
     abort: &dyn AbortSignal,
-) -> ServiceRunResult<HashMap<(usize, SoAParameter), String>> {
+) -> ServiceRunResult<(CurrentProbes, Vec<String>)> {
     let names = elements
         .iter()
         .map(|e| e.name.to_ascii_uppercase())
@@ -21,6 +27,7 @@ pub(super) fn register(
         .map(|n| n.to_ascii_uppercase())
         .collect::<HashSet<_>>();
     let mut probes = HashMap::new();
+    let mut signals = Vec::new();
     let mut next = 0usize;
     for (index, definition) in resolved {
         for limit in &definition.limits {
@@ -47,8 +54,10 @@ pub(super) fn register(
                 device: elements[*index].name.clone(),
                 terminal,
                 source_name: source_name.clone(),
-                node_name,
+                node_name: node_name.clone(),
             });
+            signals.push(node_name);
+            signals.push(format!("I({source_name})"));
             netlist
                 .saves
                 .signals
@@ -56,5 +65,5 @@ pub(super) fn register(
             probes.insert((*index, parameter), source_name);
         }
     }
-    Ok(probes)
+    Ok((probes, signals))
 }

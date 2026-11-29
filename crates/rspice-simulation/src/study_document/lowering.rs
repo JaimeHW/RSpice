@@ -74,7 +74,7 @@ impl StudyDocument {
                 check_abort(abort)?;
                 let context = |message: String| invalid(format!("task {:?}: {message}", task.id));
                 task.analysis.validate().map_err(&context)?;
-                if matches!(task.analysis, AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric | AnalysisSpec::Corner) {
+                if matches!(task.analysis, AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric) {
                     return Err(StudyDocumentError::UnsupportedCapability {
                         capability: "study.structured_sweeps",
                         detail: format!("task {:?}: study documents refuse structured sweep settings (Monte Carlo, parametric and corner); run the sweep from a deck with `rspice run`", task.id),
@@ -126,7 +126,7 @@ impl StudyTask {
         let canonical = crate::execution_identity::canonical_analysis_kind(&self.analysis);
         let kind = rspice_simulation_contract::analysis_kind::AnalysisKind::ALL
             .into_iter()
-            .find(|kind| kind.canonical_kind() == canonical);
+            .find(|kind| kind.prepares_tag(canonical.tag()));
         let Some(kind) = kind else {
             // A retained PSS spectrum performs no solve of its own.
             if !self.numeric.is_empty() {
@@ -272,7 +272,7 @@ fn analysis_cards(spec: &AnalysisSpec) -> Result<String, String> {
         | AnalysisSpec::Sensitivity { .. } => {
             analysis_spec_to_config(spec).map(|config| config.to_spice())
         }
-        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric | AnalysisSpec::Corner => {
+        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric => {
             Err("study documents refuse structured sweep settings; use `rspice run`".into())
         }
         // These runners consume their complete typed specification. No second

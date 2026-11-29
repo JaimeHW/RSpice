@@ -446,83 +446,6 @@ pub fn semantic_result_summary<W: AsRef<RetainedWaveform>>(
                 rows,
             });
         }
-        ResultViewer::Soa => {
-            let Some(AnalysisResultPayload::Soa {
-                source_history: _,
-                evaluations,
-                violations,
-            }) = &analysis.result_payload
-            else {
-                return Err(HardcopySourceError::MissingViewerEvidence(
-                    "safe operating area",
-                ));
-            };
-            tables.push(SemanticTable {
-                title: format!(
-                    "Safe-operating-area rules · {} retained violation events",
-                    violations.len()
-                ),
-                columns: vec![
-                    "Device".to_owned(),
-                    "Rule".to_owned(),
-                    "Observed".to_owned(),
-                    "Limit".to_owned(),
-                    "Unit".to_owned(),
-                    "Worst time (s)".to_owned(),
-                    "Verdict".to_owned(),
-                ],
-                rows: evaluations
-                    .iter()
-                    .map(|evaluation| {
-                        vec![
-                            evaluation.device_id.clone(),
-                            evaluation.description.clone(),
-                            exact_number(evaluation.worst_actual_value),
-                            exact_number(evaluation.limit_value),
-                            evaluation.unit.clone(),
-                            exact_number(evaluation.worst_time_s),
-                            evaluation.verdict.label().to_owned(),
-                        ]
-                    })
-                    .collect(),
-            });
-            for evaluation in evaluations {
-                if let Some(envelope) = &evaluation.envelope {
-                    let curve = &envelope.curve;
-                    let mut rows = Vec::new();
-                    if let Some(dc) = &curve.dc_currents_a {
-                        for (v, i) in curve.voltages_v.iter().zip(dc) {
-                            rows.push(vec!["DC".into(), exact_number(*v), exact_number(*i)]);
-                        }
-                    }
-                    for pulse in &curve.pulses {
-                        for (v, i) in curve.voltages_v.iter().zip(&pulse.currents_a) {
-                            rows.push(vec![
-                                exact_number(pulse.duration_s),
-                                exact_number(*v),
-                                exact_number(*i),
-                            ]);
-                        }
-                    }
-                    tables.push(SemanticTable {
-                        title: format!(
-                            "{} SOA curves · {} · {} · voltage {:?}, pulse {:?}",
-                            evaluation.device_id,
-                            curve.source,
-                            curve.conditions,
-                            curve.voltage_interpolation,
-                            curve.pulse_interpolation
-                        ),
-                        columns: vec![
-                            "Pulse (s) / DC".into(),
-                            "Voltage (V)".into(),
-                            "Allowed current (A)".into(),
-                        ],
-                        rows,
-                    });
-                }
-            }
-        }
         ResultViewer::Optimization => {
             let Some(AnalysisResultFamilyMetadata::Optimization {
                 best_cost,
@@ -928,7 +851,7 @@ fn periodic_result_tables(payload: &AnalysisResultPayload) -> Option<Vec<Semanti
                 },
             ])
         }
-        AnalysisResultPayload::DcSweep { .. } | AnalysisResultPayload::OperatingPoint { .. } | AnalysisResultPayload::PoleZero { .. } | AnalysisResultPayload::Sensitivity { .. } | AnalysisResultPayload::SensitivityStudy { .. } | AnalysisResultPayload::DcMismatch { .. } | AnalysisResultPayload::ScalarMeasurements { .. } | AnalysisResultPayload::TransferFunction { .. } | AnalysisResultPayload::Soa { .. } | AnalysisResultPayload::TransientEvents { .. }
+        AnalysisResultPayload::DcSweep { .. } | AnalysisResultPayload::OperatingPoint { .. } | AnalysisResultPayload::PoleZero { .. } | AnalysisResultPayload::Sensitivity { .. } | AnalysisResultPayload::SensitivityStudy { .. } | AnalysisResultPayload::DcMismatch { .. } | AnalysisResultPayload::ScalarMeasurements { .. } | AnalysisResultPayload::TransferFunction { .. } | AnalysisResultPayload::TransientEvents { .. }
         // A recorded spectrum exports through the ordinary complex waveform
         // path; its payload states the transform, not a table of its own.
         | AnalysisResultPayload::FftSpectrum { .. } | AnalysisResultPayload::Qpac { .. } | AnalysisResultPayload::Qpxf { .. } | AnalysisResultPayload::Qpnoise { .. }

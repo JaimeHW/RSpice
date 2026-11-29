@@ -19,7 +19,7 @@ pub fn waveform_value(
     };
     let x = whole(&waveform.x)?;
     if let Some(complex) = &waveform.complex
-        && !policy.is_legacy()
+        && !policy.reads_magnitudes()
     {
         let (real, imag) = (whole(&complex.real)?, whole(&complex.imag)?);
         // The real samples are not read here: their check is of their length, which a slice of
@@ -39,7 +39,10 @@ pub fn waveform_value(
     } else {
         let y = whole(&waveform.y)?;
         interpolation::validate_samples(&x, &y).map_err(invalid)?;
-        if !policy.is_legacy() && waveform.name.starts_with('|') && waveform.name.ends_with('|') {
+        if !policy.reads_magnitudes()
+            && waveform.name.starts_with('|')
+            && waveform.name.ends_with('|')
+        {
             return Err(EvaluationError::PhaseUnavailable(waveform.name.clone()));
         }
         Ok(CalcValue::create_waveform(x.into_owned(), y.into_owned()))
@@ -63,7 +66,7 @@ pub fn magnitude_value(
 ) -> Result<CalcValue, EvaluationError> {
     let value = match value {
         Err(EvaluationError::PhaseUnavailable(_)) if source.is_some() => {
-            waveform_value(source.unwrap(), ComplexExpressionPolicy::LegacyMagnitude)
+            waveform_value(source.unwrap(), ComplexExpressionPolicy::Magnitude)
         }
         value => value,
     }?;
@@ -393,11 +396,9 @@ impl<W: AsRef<RetainedWaveform>> EvaluationContext for WaveformsContext<'_, W> {
         dataset: Option<&str>,
     ) -> Result<CalcValue, EvaluationError> {
         let value = match self.get_waveform(signal, dataset) {
-            Err(EvaluationError::PhaseUnavailable(_)) => self.get_waveform_with_policy(
-                signal,
-                dataset,
-                ComplexExpressionPolicy::LegacyMagnitude,
-            ),
+            Err(EvaluationError::PhaseUnavailable(_)) => {
+                self.get_waveform_with_policy(signal, dataset, ComplexExpressionPolicy::Magnitude)
+            }
             value => value,
         }?;
         dispatch("mag", vec![value])
