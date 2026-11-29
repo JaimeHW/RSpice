@@ -164,7 +164,7 @@ fn each_preset_writes_its_three_bounds_and_orders_the_step_count() {
         );
         let ceiling = tran_max_step(&netlist).expect("a stated step ceiling");
         assert!(
-            (ceiling / accuracy.step_ceiling(0.0, 20e-6) - 1.0).abs() < 1e-12,
+            (ceiling / accuracy.step_ceiling(20e-6) - 1.0).abs() < 1e-12,
             "{accuracy:?}: {ceiling}"
         );
         counts.push((accuracy, steps(&run)));
@@ -172,9 +172,12 @@ fn each_preset_writes_its_three_bounds_and_orders_the_step_count() {
     let [(_, liberal), (_, moderate), (_, conservative)] = counts[..] else {
         unreachable!("three presets");
     };
+    // Moderate is the engine's own tolerances and ceiling.
+    let (run, _) = run_and_read(None, "auto", None);
+    let without = steps(&run);
     assert!(
-        liberal < moderate && moderate < conservative,
-        "steps by preset: {counts:?}"
+        liberal < moderate && moderate == without && moderate < conservative,
+        "steps by preset: {counts:?}, without a preset {without}"
     );
 }
 

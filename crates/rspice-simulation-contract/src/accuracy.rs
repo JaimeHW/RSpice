@@ -204,18 +204,18 @@ fn tighten(value: &mut f64, ceiling: Option<f64>) {
 ///
 /// A preset states three bounds together: the relative bound on each step's
 /// truncation error (`TIMEINT RELTOL`), the LTE ratio that multiplies it
-/// (`TRTOL`), and the step ceiling as a share of the window. Each is a
+/// (`TRTOL`), and the step ceiling as a share of the stop time. Each is a
 /// default for the analysis: a bound the analysis states itself keeps its
 /// value, as an explicit parameter beside `errpreset` does in Spectre. With
-/// no preset the transient takes the Options page's tolerances and steps no
-/// wider than its own output step.
+/// no preset the transient takes the Options page's tolerances and the
+/// engine's own ceiling for the compatibility it runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransientAccuracy {
     /// The loosest bounds: fewest steps.
     Liberal,
-    /// The engine's default tolerances, with a ceiling of a fiftieth of the
-    /// window.
+    /// The engine's default tolerances, and the default compatibility's
+    /// ceiling of a 1024th of the stop time, which QSPICE and LTspice use.
     Moderate,
     /// The tightest bounds: most steps.
     Conservative,
@@ -251,18 +251,20 @@ impl TransientAccuracy {
         }
     }
 
-    /// How many steps of the ceiling span the window.
-    pub const fn window_divisions(self) -> u32 {
+    /// How many steps of the ceiling span the stop time. The run starts at
+    /// zero whatever its start time, so the ceiling is a share of the stop
+    /// time, as the default compatibility's own is.
+    pub const fn stop_divisions(self) -> u32 {
         match self {
-            Self::Liberal => 20,
-            Self::Moderate => 50,
-            Self::Conservative => 100,
+            Self::Liberal => 256,
+            Self::Moderate => 1024,
+            Self::Conservative => 4096,
         }
     }
 
-    /// The step ceiling over the window from `start` to `stop`.
-    pub fn step_ceiling(self, start: f64, stop: f64) -> f64 {
-        (stop - start) / f64::from(self.window_divisions())
+    /// The step ceiling of a transient that stops at `stop`.
+    pub fn step_ceiling(self, stop: f64) -> f64 {
+        stop / f64::from(self.stop_divisions())
     }
 
     /// `record` with this preset's two tolerances wherever it states neither.
