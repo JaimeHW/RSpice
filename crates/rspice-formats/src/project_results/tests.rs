@@ -154,6 +154,7 @@ fn a_pvt_points_swept_values_survive_the_project_file() {
         corner_contract: None,
         nominal: false,
         swept_values: unnamed,
+        corner: None,
     };
     let error = stored.into_point().expect_err("an unnamed swept value");
     assert!(error.contains("no name"), "{error}");

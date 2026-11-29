@@ -9,7 +9,7 @@
 //! letter never stands alone where a unit would be: half of a unitless
 //! number is `0.5`, never `500 m`, which reads as metres.
 
-use crate::number_format::{fmt_si_significant, is_plane_angle, unit_takes_prefix};
+use crate::number_format::{fmt_si_significant, is_plane_angle, names_no_unit, unit_takes_prefix};
 use crate::specification::SpecificationComparison;
 
 /// Whether [`format_value`] prints `value` with an SI prefix: `1.160 mA` is,
@@ -30,11 +30,17 @@ fn with_unit(number: &str, unit: &str) -> String {
     }
 }
 
+/// The unit a number is printed with: none for a count or a ratio, whose
+/// recorded unit is no unit (`3`, never `3 count`).
+fn printed(unit: &str) -> &str {
+    if names_no_unit(unit) { "" } else { unit }
+}
+
 /// A measured value in engineering notation with its unit: four significant
 /// digits, an SI prefix where the unit takes one.
 #[must_use]
 pub fn format_value(value: f64, unit: &str) -> String {
-    fmt_si_significant(value, unit, 4)
+    fmt_si_significant(value, printed(unit), 4)
 }
 
 /// One bound of a limit in the notation of the values held against it,
@@ -43,7 +49,7 @@ pub fn format_value(value: f64, unit: &str) -> String {
 /// a rounding resolved them leaves it as it was written.
 #[must_use]
 pub fn format_bound(value: f64, unit: &str) -> String {
-    fmt_si_significant(value, unit, 4)
+    fmt_si_significant(value, printed(unit), 4)
 }
 
 /// A limit as a verdict states it: `≥ 40 dB`, `≤ 1.2 mA`, `10 MHz … 20 MHz`,
@@ -92,6 +98,7 @@ fn last_digit_decade(value: f64) -> i32 {
 /// of -0.5 from 12.60 `-0.50`, and 40 µA from 1.160 mA `+40 µA`.
 #[must_use]
 pub fn difference_text(difference: f64, of: f64, unit: &str) -> String {
+    let unit = printed(unit);
     let decade = last_digit_decade(of);
     let steps = shifted(difference, -decade).round();
     if !steps.is_finite() {

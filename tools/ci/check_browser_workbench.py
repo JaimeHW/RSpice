@@ -327,7 +327,7 @@ def model_validation_clock(browser):
     retry_finished_ms = time.time_ns() // 1_000_000
     before_save = files
     # Normal Save must include the active model catalog's evidence as well.
-    choose_command(browser, "Save")
+    choose_command(browser, "Save", group="File")
     files, retried_receipt = wait_for(persisted, "the model receipt saved after clock recovery")
     if (retried_receipt == receipt or not retry_started_ms <=
             retried_receipt["validated_at_unix_ms"] <= retry_finished_ms):
@@ -457,7 +457,7 @@ def provider_decision_clock(browser):
 def edit_transient(browser, *edits):
     """Set the plan's transient fields on the Simulation workspace, each `(label, value)` typed
     and committed as a reader does, and wait until the page holds each value."""
-    choose_command(browser, "Open simulation workspace")
+    choose_command(browser, "Open Simulate workspace")
     browser.click("Analyses, 1 / 1", "button")
 
     def field(label):
@@ -479,12 +479,12 @@ def run_with_saved_provider(browser, decision):
     # plan's 1 ms transient, so it edits that transient first, as a reader who
     # wants it does; a step bound leaves its stop time as it is.
     edit_transient(browser, ("Max step", "1u"))
-    browser.click("Run active simulation plan at 27 °C (Ctrl+Enter)", "button")
+    browser.click("Run the test at 27 °C (Ctrl+Enter)", "button")
     # Run leaves the reader on the schematic and opens Results when the run
     # completes there; how fast this deck finishes decides which of the two
     # the next frame shows. The Simulation workspace states the plan's newest
     # run either way, so read the outcome there rather than race the hop.
-    choose_command(browser, "Open simulation workspace")
+    choose_command(browser, "Open Simulate workspace")
     wait_for(lambda: any(c["value"] == "Run 1 finished"
                         for c in controls(browser.snapshot())), "the saved-provider simulation", 120)
     browser.capture("provider-run-completed")
@@ -698,7 +698,7 @@ def restore_checkpoint(browser, records, project, review_intervals):
     verify_review(kept, review_intervals)
 
 
-def choose_command(browser, label, *, input_burst=False, keyboard=()):
+def choose_command(browser, label, *, input_burst=False, keyboard=(), group=None):
     if input_burst:
         browser.key_sequence((("k", ("\ue009",)), ("wrong", ()), ("a", ("\ue009",)), (label, ())))
         snapshot = browser.capture("palette-input-burst")
@@ -721,6 +721,14 @@ def choose_command(browser, label, *, input_burst=False, keyboard=()):
             raise AssertionError(f"{label}: {control['description']}")
     if label == "Save all":
         browser.capture("save-all-command")
+    if group is not None:
+        # A command and a page can share a name (File > Save, Simulate > Setup > Save):
+        # the palette tells them apart by the group it lists under each option.
+        option = next(control for control in controls(browser.snapshot())
+                      if control["label"] == label and control["role"] == "listBoxOption"
+                      and control["description"] == group)
+        click_control(browser, option)
+        return
     browser.click(label, "listBoxOption", keyboard=keyboard)
 
 
@@ -753,7 +761,7 @@ def configuration_opening_input(browser):
                         for control in controls(browser.snapshot())), "the schematic canvas")
 
 
-SAVE_PAGE = "Save, streaming & retention policy"
+SAVE_PAGE = "Save"
 KEPT = "kept in this browser's storage"
 HELD_ELSEWHERE = "another tab holds this project's results store"
 UNREAD = "cannot be read"
@@ -821,7 +829,7 @@ def stated_storage(browser, wanted, description, timeout=120):
 
     while True:
         try:
-            choose_command(browser, SAVE_PAGE)
+            choose_command(browser, SAVE_PAGE, group="Simulate › Setup")
             return wait_for(statement, description, min(20, max(1, deadline - time.monotonic())))
         except AssertionError as error:
             if not str(error).startswith("Timed out waiting for") or time.monotonic() >= deadline:
@@ -1164,7 +1172,7 @@ def quota_stop_cuts_a_page_run(browser):
     browser.click("Collapse console", "button")
     browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin, "quotaSize": quota})
     try:
-        browser.click("Run active simulation plan at 27 °C (Ctrl+Enter)", "button")
+        browser.click("Run the test at 27 °C (Ctrl+Enter)", "button")
         wait_for(lambda: reports(controls(browser.snapshot()), "results storage full"),
                  "the run stopped by the full storage", 300)
         # The finished run opens on Results, whose console starts collapsed; the stop's finding
@@ -1215,7 +1223,7 @@ def quota_refusal_keeps_nothing(browser):
     edit_transient(browser, ("Stop time", "3m"), ("Max step", "auto"))
     browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin, "quotaSize": quota})
     try:
-        browser.click("Run active simulation plan at 27 °C (Ctrl+Enter)", "button")
+        browser.click("Run the test at 27 °C (Ctrl+Enter)", "button")
         wait_for(lambda: reports(controls(browser.snapshot()), "results not kept"),
                  "the run the full storage did not keep", 120)
         browser.click("Expand console", "button")

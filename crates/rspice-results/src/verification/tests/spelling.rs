@@ -26,3 +26,13 @@ fn a_difference_in_degrees_stands_against_its_number() {
     assert_eq!(difference_text(0.25, 45.12, "\u{b0}"), "+0.25\u{b0}");
     assert_eq!(difference_text(0.0, 45.12, "\u{b0}"), "0.00\u{b0}");
 }
+
+/// A count is a bare number wherever a verdict states it: its value, a
+/// bound of its limit and a difference from it carry no unit word.
+#[test]
+fn a_count_is_a_bare_number() {
+    assert_eq!(format_value(3.0, "count"), "3");
+    assert_eq!(format_bound(2.0, "count"), "2");
+    assert_eq!(difference_text(1.0, 3.0, "count"), "+1");
+    assert_eq!(format_value(0.5, "ratio"), "0.5");
+}

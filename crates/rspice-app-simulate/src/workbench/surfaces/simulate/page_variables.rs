@@ -1,252 +1,423 @@
 //! Design variables.
 //!
-//! The typed parameters this plan resolves. The registry is the whole page's
-//! subject: a selected row opens its record beside the table, and every
-//! mutation goes through a plan-configuration transaction so the change
-//! produces a receipt and invalidates preflight.
+//! One table of the plan's variables, each cell edited where it stands, a
+//! leading cross on each that does not resolve and a meter under a bounded
+//! reading saying where it sits between its bounds. Every edit is one step of Undo.
+//! A cell the plan refuses keeps what was typed behind the failure mark,
+//! with the reason, until it is corrected or let go. Several rows may be
+//! selected: Space, a box's click, the row menu's Tunable and Delete act on
+//! every selected row as one step.
+//! Add variable appends a row with its name open; the row is a variable once
+//! its value is typed. Sweep puts a variable on an axis of Corners & sweeps.
+//! Import… adds the variables a CSV sheet lists; Export… writes every variable
+//! to one.
 
 use egui::Ui;
+use rspice_project::SimulationConfigurationError;
+use rspice_simulation_contract::design_variable_quantity::{
+    number_written_with_unit, quantity_written, read_number,
+};
+use rspice_simulation_contract::design_variable_resolution::{
+    Unresolved, resolve_design_variables,
+};
+use rspice_simulation_contract::run_set::{
+    AxisTarget, RunSetAction, RunSetDimensionKind, RunSetState, dispatch_for_plan,
+};
+use rspice_vocabulary::text_validation::validate_parameter_name;
 
 use crate::product::{DesignVariableId, SimulationPlanId};
-use crate::state::DesignVariableQuantity;
-use crate::state::workspace::SimulationPlanPayload;
-use crate::ui::widgets::Button;
-use crate::workbench::app_state::Model;
-use crate::workbench::framework::feature::Cx;
-use crate::workbench::simulate::SimulateFeature;
-
-use crate::ui::widgets::{mono_input, select};
-
-use super::page_kit::{
-    RowPress, Tone, card, card_body, card_head_row, card_note, field_pair, ledger_head, ledger_row,
-    rule_row,
+use crate::state::{
+    DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
 };
+use crate::ui::widgets::table::{
+    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun, Tone,
+    fitted_standard_width,
+};
+use crate::ui::widgets::{Button, Problem};
+use crate::workbench::app_state::Model;
+use crate::workbench::app_state::design_history::SetupParts;
+use crate::workbench::framework::feature::Cx;
+use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
+
 use super::workflows::{commit_plan_change, unique_copy_name};
 
-const REGISTRY_COLUMNS: [f32; 6] = [0.14, 0.12, 0.18, 0.20, 0.18, 0.18];
+const TABLE_ID: &str = "workbench.simulate.variables";
+/// The leading mark column's width: the mark and the air around it.
+const MARK_COLUMN_W: f32 = 28.0;
+/// How near a bound, as a share of the range, a value reads as close to it.
+const NEAR_BOUND: f64 = 0.05;
 
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    let Some((plan_id, payload)) = plan_payload(cx.model) else {
-        card(
-            ui,
-            "Variable registry",
-            Some(("no stable plan", Tone::Error)),
-            |ui| {
-                card_note(
-                    ui,
-                    "This workspace has no stable analysis plan yet, so it owns no variables. \
-                     Add an analysis first; the plan it creates is what a variable belongs to.",
-                );
-            },
-        );
-        return;
-    };
-    registry(ui, cx, plan_id, &payload);
-    selected_record(ui, cx, &payload);
+/// The table's columns, in the page's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Mark,
+    Name,
+    Value,
+    Resolved,
+    Min,
+    Max,
+    Tunable,
+    Description,
 }
 
-fn plan_payload(model: &Model) -> Option<(SimulationPlanId, SimulationPlanPayload)> {
-    let plan_id = model.sim_setup.stable_analysis_plan().ok()?.id();
-    let payload = model.workspace.content.plan_data(plan_id)?.clone();
-    Some((plan_id, payload))
+impl Col {
+    const ALL: [Self; 8] = [
+        Self::Mark,
+        Self::Name,
+        Self::Value,
+        Self::Resolved,
+        Self::Min,
+        Self::Max,
+        Self::Tunable,
+        Self::Description,
+    ];
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    fn at(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    const fn head(self) -> &'static str {
+        match self {
+            Self::Mark => "",
+            Self::Name => "Name",
+            Self::Value => "Value",
+            Self::Resolved => "Resolved",
+            Self::Min => "Min",
+            Self::Max => "Max",
+            Self::Tunable => "Tunable",
+            Self::Description => "Description",
+        }
+    }
+
+    /// The column's words as a sentence names them.
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Mark => "mark",
+            Self::Name => "name",
+            Self::Value | Self::Resolved => "value",
+            Self::Min => "minimum",
+            Self::Max => "maximum",
+            Self::Tunable => "tunable mark",
+            Self::Description => "description",
+        }
+    }
 }
 
-fn registry(
-    ui: &mut Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    plan_id: SimulationPlanId,
-    payload: &SimulationPlanPayload,
-) {
-    let variables = &payload.design_variables;
-    // Every value is resolved the way the run resolves it, so the number
-    // beside the text is the number the deck gives the engine.
-    let resolved =
-        rspice_simulation_contract::design_variable_resolution::resolve_design_variables(variables);
-    let digits = usize::from(
-        cx.model
-            .preferences
-            .result_presentation_policy()
-            .displayed_significant_digits()
-            .get(),
-    );
-    let selected = cx.state.selected_design_variable.clone();
-    let selected_index = selected
-        .as_ref()
-        .and_then(|name| variables.iter().position(|variable| &variable.name == name));
-    // The optimizer tunes only ticked variables; a run-set axis may sweep
-    // any of them.
-    let status = format!(
-        "{} \u{b7} {} tunable",
-        match variables.len() {
-            1 => "1 variable".to_owned(),
-            count => format!("{count} variables"),
-        },
-        variables.iter().filter(|variable| variable.tunable).count()
-    );
-    // A spec sheet the picker has finished reading is adopted before the head
-    // is drawn, so the rows it adds are in this frame's registry.
-    super::variable_import::poll_pending_import(ui.ctx(), cx, plan_id);
+/// What the page keeps between frames.
+#[derive(Debug, Clone, Default)]
+pub struct VariablesPage {
+    table: TableState,
+    /// The cell open for entry.
+    open: Option<OpenCell>,
+    /// The cell the plan last refused, closed, with what was typed and why.
+    refused: Option<RefusedCell>,
+    /// One end of a range typed on a variable that has none, held until the
+    /// other end is typed: the plan keeps a range only with both ends.
+    half_range: Option<HalfRange>,
+    /// The row whose menu is up, and where.
+    menu: Option<(DesignVariableId, egui::Pos2)>,
+    /// The row Add variable appended, while it is no variable yet.
+    adding: Option<NewRow>,
+    /// Scroll the selected row into view on the next frame.
+    reveal: bool,
+    /// What was pressed on the page's buttons in Simulate's bar this frame,
+    /// applied once the table has been drawn.
+    pressed: BarPresses,
+    view: View,
+}
 
-    let mut duplicate = false;
-    let mut remove = false;
-    let mut import = false;
-    let mut pick = None;
-    super::page_kit::card_with_head(
-        ui,
-        |ui| {
-            card_head_row(
-                ui,
-                "Variable registry",
-                Some((status.as_str(), Tone::Neutral)),
-                |ui| {
-                    import = Button::new("Import…")
-                        .show(ui)
-                        .on_hover_text(
-                            "Add every variable in a spec-sheet CSV as one transaction. The \
-                             header row names the columns; a row that fails is reported by line \
-                             and nothing is imported.",
-                        )
-                        .clicked();
-                    remove = Button::new("Remove")
-                        .enabled(selected_index.is_some())
-                        .show(ui)
-                        .clicked();
-                    duplicate = Button::new("Duplicate")
-                        .enabled(selected_index.is_some())
-                        .show(ui)
-                        .clicked();
-                },
-            );
-        },
-        |ui| {
-            ledger_head(
-                ui,
-                &REGISTRY_COLUMNS,
-                &[
-                    "Name",
-                    "Quantity",
-                    "Expression",
-                    "Resolved",
-                    "Bounds",
-                    "Tunable",
-                ],
-            );
-            if variables.is_empty() {
-                ledger_row(
-                    ui,
-                    &REGISTRY_COLUMNS,
-                    &[
-                        ("No design variables", Tone::Neutral),
-                        ("—", Tone::Neutral),
-                        ("—", Tone::Neutral),
-                        ("—", Tone::Neutral),
-                        ("—", Tone::Neutral),
-                        ("—", Tone::Neutral),
-                    ],
-                    false,
-                    RowPress::Ignored,
-                );
-            }
-            for (index, variable) in variables.iter().enumerate() {
-                let bounds = variable.allowed_range.as_ref().map_or_else(
-                    || "unbounded".to_owned(),
-                    |range| format!("{} … {}", range.minimum, range.maximum),
-                );
-                let (value, value_tone) = match resolved.value(index) {
-                    Some(Ok(value)) => (
-                        resolved_text(*value, variable.quantity, digits),
-                        Tone::Neutral,
-                    ),
-                    Some(Err(error)) => (error.clone(), Tone::Error),
-                    None => (String::new(), Tone::Neutral),
-                };
-                let row = ledger_row(
-                    ui,
-                    &REGISTRY_COLUMNS,
-                    &[
-                        (variable.name.as_str(), Tone::Text),
-                        (variable.quantity.label(), Tone::Neutral),
-                        (variable.expression.as_str(), Tone::Neutral),
-                        (value.as_str(), value_tone),
-                        (bounds.as_str(), Tone::Neutral),
-                        (if variable.tunable { "yes" } else { "no" }, Tone::Neutral),
-                    ],
-                    selected_index == Some(index),
-                    RowPress::Taken,
-                );
-                // An error is longer than its cell; the whole sentence is one
-                // hover away.
-                let row = if value_tone == Tone::Error {
-                    row.on_hover_text(format!("{}: {value}", variable.name))
-                } else {
-                    row
-                };
-                if row.clicked() {
-                    pick = Some(variable.name.clone());
-                }
-            }
-        },
-    );
+/// The page's buttons in Simulate's bar that were pressed.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct BarPresses {
+    add: bool,
+    sweep: bool,
+    import: bool,
+    export: bool,
+}
 
-    if let Some(name) = pick {
-        // A draft belongs to the row it was typed into. Selecting another row
-        // must not carry a half-typed expression or bound onto it.
-        if cx.state.selected_design_variable.as_deref() != Some(name.as_str()) {
-            cx.state.design_variable_expression_draft = None;
-            cx.state.design_variable_bounds_draft = None;
-        }
-        cx.state.selected_design_variable = Some(name);
-    }
-    if import {
-        super::variable_import::import_from_file(ui.ctx(), cx);
-    }
-    let mut removal = None;
-    if let Some(index) = selected_index {
-        let name = variables[index].name.clone();
-        let id = variables[index].id;
-        if duplicate {
-            let copy = unique_copy_name(&name, |candidate| {
-                variables
-                    .iter()
-                    .any(|variable| variable.name.eq_ignore_ascii_case(candidate))
-            });
-            let detail = format!("Duplicated design variable {name} as {copy}.");
-            let committed = copy.clone();
-            if commit_plan_change(cx, plan_id, &detail, move |workspace, plan_id| {
-                workspace
-                    .content
-                    .duplicate_design_variable(plan_id, id, copy)
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            }) {
-                // The copy carries the original's whole typed contract, so the
-                // record editor should open on it — that is the field the copy
-                // exists to change.
-                cx.state.design_variable_expression_draft = None;
-                cx.state.design_variable_bounds_draft = None;
-                cx.state.selected_design_variable = Some(committed);
-            }
-        } else if remove {
-            // One click and one step of Undo. A variable whose value named
-            // this one says so on its own row, and Check says the same.
-            removal = Some((id, name));
-        }
-    }
-    if let Some((id, name)) = removal {
-        let detail = format!("Removed design variable {name}.");
-        // A refused removal leaves the variable in the registry, so the
-        // selection has to survive with it — clearing regardless would
-        // close the editor on a row that is still there.
-        if commit_plan_change(cx, plan_id, &detail, move |workspace, plan_id| {
-            workspace
-                .content
-                .remove_design_variable(plan_id, id)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }) && cx.state.selected_design_variable.as_deref() == Some(name.as_str())
+/// Which row a cell is on: a stored variable's, or the new row, which is no
+/// variable until its value is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Stored(DesignVariableId),
+    New,
+}
+
+/// What has been typed into the new row so far.
+#[derive(Debug, Clone, Default)]
+struct NewRow {
+    name: String,
+    value: String,
+}
+
+#[derive(Debug, Clone)]
+struct OpenCell {
+    row: Row,
+    col: Col,
+    text: String,
+    focus: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RefusedCell {
+    row: Row,
+    col: Col,
+    text: String,
+    reason: String,
+}
+
+#[derive(Debug, Clone)]
+struct HalfRange {
+    id: DesignVariableId,
+    /// The end that was typed: `Min` or `Max`.
+    col: Col,
+    text: String,
+}
+
+/// The rows as drawn, made when the variables change rather than on every
+/// frame: resolving the plan and setting a cell for every value is the cost of
+/// the whole registry, and a frame needs only the rows it shows.
+#[derive(Debug, Clone, Default)]
+struct View {
+    /// What the rows were made from: the plan, its variables and the digits
+    /// a reading is printed to.
+    source: Option<(SimulationPlanId, Vec<DesignVariable>, usize)>,
+    rows: Vec<Vec<Cell>>,
+    /// One key per row, and one more for the new row after them.
+    keys: Vec<RowKey>,
+    /// Each column's least width, measured once per change of the rows.
+    widths: Option<[f32; 8]>,
+    /// Moves whenever a row's words change, the overlay of a refused cell
+    /// included, so a sorted table reads its rows again.
+    revision: u64,
+}
+
+impl View {
+    /// Make the rows again when anything they are made from changed. True
+    /// when they were made again.
+    fn refresh(
+        &mut self,
+        plan_id: SimulationPlanId,
+        variables: &[DesignVariable],
+        digits: usize,
+    ) -> bool {
+        if let Some((held_plan, held, held_digits)) = &self.source
+            && *held_plan == plan_id
+            && *held_digits == digits
+            && held.as_slice() == variables
         {
-            cx.state.selected_design_variable = None;
+            return false;
         }
+        let resolution = resolve_design_variables(variables);
+        self.rows = variables
+            .iter()
+            .enumerate()
+            .map(|(index, variable)| row_cells(variable, resolution.value(index), digits))
+            .collect();
+        self.keys = variables
+            .iter()
+            .map(|variable| RowKey::Text(variable.id.to_string()))
+            .chain(std::iter::once(RowKey::Text(String::new())))
+            .collect();
+        self.source = Some((plan_id, variables.to_vec(), digits));
+        self.widths = None;
+        self.revision += 1;
+        true
+    }
+
+    fn clear(&mut self) {
+        if self.source.is_some() {
+            *self = Self {
+                revision: self.revision + 1,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn variables(&self) -> &[DesignVariable] {
+        self.source
+            .as_ref()
+            .map_or(&[], |(_, variables, _)| variables.as_slice())
+    }
+
+    fn row_of(&self, id: DesignVariableId) -> Option<usize> {
+        self.variables()
+            .iter()
+            .position(|variable| variable.id == id)
+    }
+
+    fn row_named(&self, name: &str) -> Option<usize> {
+        self.variables()
+            .iter()
+            .position(|variable| variable.name == name)
+    }
+
+    /// Where `row` is drawn: the new row after every stored one.
+    fn index(&self, row: Row, adding: bool) -> Option<usize> {
+        match row {
+            Row::Stored(id) => self.row_of(id),
+            Row::New => adding.then_some(self.rows.len()),
+        }
+    }
+
+    /// The row drawn at `index`.
+    fn row_at(&self, index: usize) -> Row {
+        self.variables()
+            .get(index)
+            .map_or(Row::New, |variable| Row::Stored(variable.id))
+    }
+}
+
+/// The new row's cells: only its name and value open, and nothing it holds
+/// resolves until it is a variable.
+fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
+    vec![
+        Cell::empty(),
+        Cell::text(adding.name.clone()).editable(),
+        Cell::code(adding.value.clone()).editable(),
+        Cell::absent(),
+        Cell::absent(),
+        Cell::absent(),
+        Cell::empty(),
+        Cell::empty(),
+    ]
+}
+
+/// One variable's cells, as stored.
+fn row_cells(
+    variable: &DesignVariable,
+    resolved: Option<&Result<f64, Unresolved>>,
+    digits: usize,
+) -> Vec<Cell> {
+    let mark = mark_cell(resolved);
+    let resolved = match resolved {
+        Some(Ok(value)) => {
+            let reading = reading_cell(*value, variable.quantity, digits);
+            match variable
+                .allowed_range
+                .as_ref()
+                .and_then(|range| place_in_range(*value, range, variable.quantity))
+            {
+                Some((at, tone)) => reading.meter(at, tone),
+                None => reading,
+            }
+        }
+        Some(Err(why)) => {
+            Cell::text(unresolved_text(why, variable.quantity, digits)).toned(Tone::Error)
+        }
+        None => Cell::absent(),
+    };
+    let (minimum, maximum) = variable.allowed_range.as_ref().map_or_else(
+        || (Cell::absent().editable(), Cell::absent().editable()),
+        |range| {
+            (
+                bound_cell(&range.minimum, variable.quantity),
+                bound_cell(&range.maximum, variable.quantity),
+            )
+        },
+    );
+    vec![
+        mark,
+        Cell::text(variable.name.clone()).editable(),
+        value_cell(&variable.expression, variable.quantity),
+        resolved,
+        minimum,
+        maximum,
+        Cell::empty()
+            .check(variable.tunable)
+            .sort_by(SortKey::Number(f64::from(u8::from(variable.tunable)))),
+        Cell::runs(vec![TextRun::Muted(variable.description.clone())]).editable(),
+    ]
+}
+
+/// The row's mark, standing alone in its leading column: the failure's cross
+/// of a value that does not resolve, whose reason Resolved states. A row
+/// that resolves shows nothing, as does the new row; a sort on the column
+/// still puts the crosses together.
+fn mark_cell(resolved: Option<&Result<f64, Unresolved>>) -> Cell {
+    match resolved {
+        Some(Ok(_)) => Cell::empty().sort_by(SortKey::Status(0)),
+        Some(Err(_)) => Cell::problem("", Problem::Failure)
+            .hint("Does not resolve")
+            .sort_by(SortKey::Status(4)),
+        None => Cell::empty(),
+    }
+}
+
+/// Why a variable has no value, in the page's words: a value its bounds
+/// exclude printed as Resolved prints a value, then the bounds as typed.
+fn unresolved_text(why: &Unresolved, quantity: DesignVariableQuantity, digits: usize) -> String {
+    match why {
+        Unresolved::OutsideRange {
+            value,
+            minimum,
+            maximum,
+        } => format!(
+            "{} is outside {minimum} \u{2026} {maximum}",
+            resolved_text(*value, quantity, digits)
+        ),
+        Unresolved::Reason(reason) => reason.clone(),
+    }
+}
+
+/// A value as typed: a number as a bound is, its unit muted; an expression
+/// in mono, so its names and operators line up from row to row.
+fn value_cell(expression: &str, quantity: DesignVariableQuantity) -> Cell {
+    if read_number(expression, quantity).is_ok() {
+        bound_cell(expression, quantity)
+    } else {
+        Cell::code(expression.to_owned()).editable()
+    }
+}
+
+/// Where `value` sits between the bounds of `range`, from 0 at the least to
+/// 1 at the greatest, and its tone: red outside them, amber within a
+/// twentieth of the range of either, neutral between. `None` when either
+/// bound does not read as a number.
+fn place_in_range(
+    value: f64,
+    range: &DesignVariableRange,
+    quantity: DesignVariableQuantity,
+) -> Option<(f32, Tone)> {
+    let one = read_number(&range.minimum, quantity).ok()?;
+    let other = read_number(&range.maximum, quantity).ok()?;
+    let (least, greatest) = (one.min(other), one.max(other));
+    let span = greatest - least;
+    if !value.is_finite() || !span.is_finite() {
+        return None;
+    }
+    let at = if span > 0.0 {
+        (value - least) / span
+    } else if value < least {
+        0.0
+    } else if value > greatest {
+        1.0
+    } else {
+        0.5
+    };
+    let tone = if value < least || value > greatest {
+        Tone::Error
+    } else if value - least <= NEAR_BOUND * span || greatest - value <= NEAR_BOUND * span {
+        Tone::Caution
+    } else {
+        Tone::Neutral
+    };
+    Some((at.clamp(0.0, 1.0) as f32, tone))
+}
+
+/// The unit a variable's label prints its readings in.
+const fn unit_of(quantity: DesignVariableQuantity) -> &'static str {
+    match quantity {
+        DesignVariableQuantity::Resistance => "\u{3a9}",
+        DesignVariableQuantity::Capacitance => "F",
+        DesignVariableQuantity::Voltage => "V",
+        DesignVariableQuantity::Current => "A",
+        DesignVariableQuantity::Temperature => "\u{b0}C",
+        DesignVariableQuantity::Dimensionless => "",
     }
 }
 
@@ -254,14 +425,7 @@ fn registry(
 /// digits, an SI prefix, and the unit the variable's label names, if any.
 pub(super) fn resolved_text(value: f64, quantity: DesignVariableQuantity, digits: usize) -> String {
     use rspice_results::number_format::{fmt_column_reading, fmt_register_reading};
-    let unit = match quantity {
-        DesignVariableQuantity::Resistance => "\u{3a9}",
-        DesignVariableQuantity::Capacitance => "F",
-        DesignVariableQuantity::Voltage => "V",
-        DesignVariableQuantity::Current => "A",
-        DesignVariableQuantity::Temperature => "\u{b0}C",
-        DesignVariableQuantity::Dimensionless => "",
-    };
+    let unit = unit_of(quantity);
     if unit.is_empty() {
         fmt_register_reading(value, unit, digits)
     } else {
@@ -269,286 +433,1380 @@ pub(super) fn resolved_text(value: f64, quantity: DesignVariableQuantity, digits
     }
 }
 
-fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &SimulationPlanPayload) {
-    let selected = cx.state.selected_design_variable.as_ref().and_then(|name| {
-        payload
-            .design_variables
-            .iter()
-            .find(|variable| &variable.name == name)
-    });
-    let Some(variable) = selected else {
-        card(
-            ui,
-            "Selected variable",
-            Some(("none selected", Tone::Neutral)),
-            |ui| {
-                card_note(
-                    ui,
-                    "Select a row above to see its complete record: value, quantity, bounds \
-                     and whether the optimizer may tune it.",
-                );
-            },
-        );
-        return;
+/// A reading in the primary text, its unit muted.
+fn reading_cell(value: f64, quantity: DesignVariableQuantity, digits: usize) -> Cell {
+    let text = resolved_text(value, quantity, digits);
+    let unit = unit_of(quantity);
+    let runs = match text.strip_suffix(unit) {
+        Some(stem) if !unit.is_empty() => {
+            let number = stem.trim_end();
+            vec![
+                TextRun::Value(number.to_owned()),
+                TextRun::Muted(text[number.len()..].to_owned()),
+            ]
+        }
+        _ => vec![TextRun::Value(text)],
     };
-    let variable = variable.clone();
-    let title = format!("Selected variable · {}", variable.name);
-    let variable_id = variable.id;
-    let mut draft = cx
-        .state
-        .design_variable_expression_draft
-        .clone()
-        .unwrap_or_else(|| variable.expression.clone());
-    let stored_bounds = variable.allowed_range.as_ref().map_or_else(
-        || (String::new(), String::new()),
-        |range| (range.minimum.clone(), range.maximum.clone()),
-    );
-    let mut bounds = cx
-        .state
-        .design_variable_bounds_draft
-        .clone()
-        .unwrap_or_else(|| stored_bounds.clone());
-    let quantities: Vec<String> = DesignVariableQuantity::ALL
-        .iter()
-        .map(|quantity| quantity.label().to_owned())
-        .collect();
+    Cell::runs(runs).sort_by(SortKey::Number(value))
+}
 
-    // One slot for the whole card: `field_pair` holds two controls at once,
-    // and two closures cannot borrow the same variable mutably.
-    let edit: std::cell::Cell<Option<VariableEdit>> = std::cell::Cell::new(None);
-    let released = std::cell::Cell::new(false);
-    card(ui, &title, None, |ui| {
-        card_body(ui, |ui| {
-            // The expression is the one field an engineer changes repeatedly
-            // while exploring, so it is editable in place rather than only
-            // through the create dialog. It commits on release, as one
-            // validated transaction that advances the variable's revision.
-            field_pair(
-                ui,
-                ("Expression", &mut |ui: &mut Ui, width: f32| {
-                    released.set(
-                        released.get()
-                            | mono_input(ui, "Expression", &mut draft, width).lost_focus(),
-                    );
-                }),
-                Some(("Quantity", &mut |ui: &mut Ui, width: f32| {
-                    if let Some(index) = select(
-                        ui,
-                        "simulation.variables.quantity",
-                        "Quantity",
-                        variable.quantity.label(),
-                        &quantities,
-                        width,
-                    ) {
-                        edit.set(Some(VariableEdit::Quantity(
-                            DesignVariableQuantity::ALL[index],
-                        )));
-                    }
-                })),
-            );
-            let mut tunable = variable.tunable;
-            if super::page_kit::switch_row(ui, "Tunable", &mut tunable) {
-                edit.set(Some(VariableEdit::Tunable(tunable)));
-            }
-            // Bounds are expressions, not numbers, so suffixes and owner
-            // variables survive the round trip. Clearing both makes the
-            // variable unbounded, which is a real choice rather than a
-            // missing value.
-            field_pair(
-                ui,
-                ("Minimum", &mut |ui: &mut Ui, width: f32| {
-                    released.set(
-                        released.get()
-                            | mono_input(ui, "Minimum", &mut bounds.0, width).lost_focus(),
-                    );
-                }),
-                Some(("Maximum", &mut |ui: &mut Ui, width: f32| {
-                    released.set(
-                        released.get()
-                            | mono_input(ui, "Maximum", &mut bounds.1, width).lost_focus(),
-                    );
-                })),
-            );
-            if !variable.description.trim().is_empty() {
-                rule_row(ui, "Description", &variable.description);
-            }
-        });
-    });
-
-    if let Some(edit) = edit.take() {
-        let detail = edit.detail(&variable.name);
-        replace_variable(cx, variable_id, &detail, |target| edit.apply(target));
-        return;
+/// A number as it was typed, a bound or a value, the unit it was written in
+/// muted.
+fn bound_cell(text: &str, quantity: DesignVariableQuantity) -> Cell {
+    let unit = number_written_with_unit(text, quantity)
+        .and_then(|_| written_unit(text, quantity))
+        .filter(|unit| unit.len() < text.len());
+    let runs = match unit {
+        Some(unit) => {
+            let stem = &text[..text.len() - unit.len()];
+            let number = stem.trim_end();
+            vec![
+                TextRun::Value(number.to_owned()),
+                TextRun::Muted(text[number.len()..].to_owned()),
+            ]
+        }
+        None => vec![TextRun::Value(text.to_owned())],
+    };
+    let cell = Cell::runs(runs).editable();
+    match read_number(text, quantity) {
+        Ok(value) => cell.sort_by(SortKey::Number(value)),
+        Err(_) => cell,
     }
-    if released.get() {
-        // A refused commit keeps its draft. The workspace re-validates the
-        // whole configuration, so an expression that breaks a bound or a
-        // dimensional rule leaves the plan exactly as it was — and clearing the
-        // draft regardless snapped the field back to the stored value, taking
-        // the engineer's typed text with it and leaving a toast as the only
-        // trace of what they had written. The field keeps the refused text so
-        // the correction is one character rather than one retype.
-        let expression_settled = draft.trim() == variable.expression.trim()
-            || commit_expression(cx, variable_id, &draft, &variable.name);
-        let bounds_settled =
-            bounds == stored_bounds || commit_bounds(cx, variable_id, &bounds, &variable.name);
-        if expression_settled {
-            cx.state.design_variable_expression_draft = None;
+}
+
+/// The unit `text` ends in, of those `quantity` is written in.
+fn written_unit(text: &str, quantity: DesignVariableQuantity) -> Option<&str> {
+    let units: &[&str] = match quantity {
+        DesignVariableQuantity::Resistance => &["ohm", "\u{3a9}"],
+        DesignVariableQuantity::Capacitance => &["F"],
+        DesignVariableQuantity::Voltage => &["V"],
+        DesignVariableQuantity::Current => &["A"],
+        DesignVariableQuantity::Temperature => &["\u{b0}C"],
+        DesignVariableQuantity::Dimensionless => &[],
+    };
+    units.iter().find_map(|unit| {
+        let split = text.len().checked_sub(unit.len())?;
+        let tail = text.get(split..)?;
+        let matches = if unit.len() > 1 && unit.is_ascii() {
+            tail.eq_ignore_ascii_case(unit)
         } else {
-            cx.state.design_variable_expression_draft = Some(draft);
+            tail == *unit
+        };
+        matches.then_some(tail)
+    })
+}
+
+/// `message` as a sentence: a capital first letter and a full stop.
+fn sentence(message: &str) -> String {
+    let message = message.trim().trim_end_matches('.');
+    let mut characters = message.chars();
+    let Some(first) = characters.next() else {
+        return String::new();
+    };
+    format!("{}{}.", first.to_uppercase(), characters.as_str())
+}
+
+/// The plan's refusal in the words of the page: never the plan's internal
+/// names for its records.
+fn plain(error: &SimulationConfigurationError) -> String {
+    use SimulationConfigurationError as Refused;
+    match error {
+        Refused::InvalidDesignVariable { message, .. } => sentence(message),
+        Refused::DesignVariableNameConflict { name, .. } => {
+            format!("{name} is taken by another variable.")
         }
-        if bounds_settled {
-            cx.state.design_variable_bounds_draft = None;
-        } else {
-            cx.state.design_variable_bounds_draft = Some(bounds);
+        Refused::DuplicateDesignVariableName { .. } => {
+            "Two variables would share a name.".to_owned()
         }
-        return;
-    }
-    if draft != variable.expression {
-        cx.state.design_variable_expression_draft = Some(draft);
-    }
-    if bounds != stored_bounds {
-        cx.state.design_variable_bounds_draft = Some(bounds);
+        Refused::DesignVariableNotFound { .. } => {
+            "The variable is no longer in this test.".to_owned()
+        }
+        _ => "The test's setup would not be valid with this change.".to_owned(),
     }
 }
 
-/// One accepted change to a design variable's typed contract.
-enum VariableEdit {
-    Quantity(DesignVariableQuantity),
-    Tunable(bool),
-}
-
-impl VariableEdit {
-    fn apply(self, target: &mut crate::state::DesignVariable) {
-        match self {
-            Self::Quantity(quantity) => target.quantity = quantity,
-            Self::Tunable(tunable) => target.tunable = tunable,
-        }
-    }
-
-    fn detail(&self, name: &str) -> String {
-        match self {
-            Self::Quantity(quantity) => format!(
-                "Typed design variable {name} as {}.",
-                quantity.label().to_lowercase()
-            ),
-            Self::Tunable(true) => format!("Made design variable {name} tunable."),
-            Self::Tunable(false) => format!("Made design variable {name} not tunable."),
-        }
-    }
-}
-
-/// Replace one variable's typed contract as a single validated transaction.
-///
-/// Reports whether the transaction was adopted, so an in-place editor can tell
-/// a refusal from a change and keep the refused text on the field.
-fn replace_variable(
-    cx: &mut Cx<'_, SimulateFeature>,
-    variable_id: DesignVariableId,
-    detail: &str,
-    apply: impl FnOnce(&mut crate::state::DesignVariable),
-) -> bool {
-    let Ok(plan_id) = cx
-        .model
+/// The active plan, when it resolves.
+fn plan_id(model: &Model) -> Option<SimulationPlanId> {
+    model
         .sim_setup
         .stable_analysis_plan()
+        .ok()
         .map(|plan| plan.id())
-    else {
-        return false;
-    };
-    let Some(mut replacement) = cx
-        .model
+}
+
+fn variables(model: &Model, plan_id: SimulationPlanId) -> &[DesignVariable] {
+    model
         .workspace
         .content
         .plan_data(plan_id)
-        .and_then(|payload| {
-            payload
-                .design_variables
-                .iter()
-                .find(|variable| variable.id == variable_id)
-                .cloned()
-        })
-    else {
-        return false;
-    };
-    apply(&mut replacement);
-    commit_replacement(cx, plan_id, variable_id, replacement, detail)
+        .map_or(&[], |payload| payload.design_variables.as_slice())
 }
 
-/// Replace one variable's inclusive bounds. Clearing both fields removes the
-/// range outright, which is what makes the variable unbounded again.
-///
-/// Reports whether the bounds were adopted.
-fn commit_bounds(
-    cx: &mut Cx<'_, SimulateFeature>,
-    variable_id: DesignVariableId,
-    bounds: &(String, String),
-    name: &str,
-) -> bool {
-    let range = (!bounds.0.trim().is_empty() || !bounds.1.trim().is_empty()).then(|| {
-        crate::state::DesignVariableRange {
-            minimum: bounds.0.trim().to_owned(),
-            maximum: bounds.1.trim().to_owned(),
+fn variable(model: &Model, id: DesignVariableId) -> Option<&DesignVariable> {
+    let plan_id = plan_id(model)?;
+    variables(model, plan_id)
+        .iter()
+        .find(|variable| variable.id == id)
+}
+
+fn significant_digits(model: &Model) -> usize {
+    usize::from(
+        model
+            .preferences
+            .result_presentation_policy()
+            .displayed_significant_digits()
+            .get(),
+    )
+}
+
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let plan = plan_id(cx.model);
+    if let Some(plan_id) = plan {
+        // A sheet the picker has finished reading opens the import.
+        super::variable_import::poll_pending_import(ui.ctx(), cx, plan_id);
+        let digits = significant_digits(cx.model);
+        cx.state
+            .variables
+            .view
+            .refresh(plan_id, variables(cx.model, plan_id), digits);
+    } else {
+        cx.state.variables.view.clear();
+    }
+    super::variable_import::poll_export(ui.ctx(), cx);
+    forget_what_is_gone(cx);
+
+    let pressed = std::mem::take(&mut cx.state.variables.pressed);
+    if let Some(plan_id) = plan {
+        table(ui, cx, plan_id);
+        row_menu(ui, cx, plan_id);
+        // After the table, so a cell the press took the keyboard from has
+        // been committed first.
+        if pressed.add {
+            begin_add(cx, plan_id);
         }
+        if pressed.sweep
+            && let Some(Row::Stored(id)) = selected_row(cx)
+        {
+            sweep_variable(cx, plan_id, id);
+        }
+    }
+    if pressed.import {
+        super::variable_import::import_from_file(ui.ctx(), cx);
+    }
+    if pressed.export {
+        let variables = cx.state.variables.view.variables().to_vec();
+        super::variable_import::export_to_file(ui.ctx(), cx, &variables);
+    }
+}
+
+/// The row of the variable every surface has selected, if the table shows it.
+fn selected_row(cx: &Cx<'_, SimulateFeature>) -> Option<Row> {
+    let view = &cx.state.variables.view;
+    cx.state
+        .selected_design_variable
+        .as_deref()
+        .and_then(|name| view.row_named(name))
+        .map(|row| view.row_at(row))
+}
+
+/// The page's buttons in Simulate's bar: Add variable, Sweep… for the
+/// selected row, Import… and Export…. Returns what was pressed,
+/// which [`hold_presses`] keeps for the page to apply after its table.
+pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
+    /// Why Add variable and Import… wait, while the test has no plan.
+    const NO_PLAN: &str = "Add an analysis first: variables belong to its plan.";
+    let plan = plan_id(cx.model).is_some();
+    let swept = matches!(selected_row(cx), Some(Row::Stored(_)));
+    let any = !cx.state.variables.view.variables().is_empty();
+    let add = Button::new("Add variable")
+        .enabled(plan)
+        .show(ui)
+        .on_disabled_hover_text(NO_PLAN)
+        .clicked();
+    let sweep = Button::new("Sweep\u{2026}")
+        .enabled(swept)
+        .show(ui)
+        .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
+        .clicked();
+    let import = Button::new("Import\u{2026}")
+        .enabled(plan)
+        .show(ui)
+        .on_hover_text("Add the variables a CSV file lists, after a look at what each row becomes.")
+        .on_disabled_hover_text(NO_PLAN)
+        .clicked();
+    let export = Button::new("Export\u{2026}")
+        .enabled(any)
+        .show(ui)
+        .on_hover_text("Write every variable to a CSV file that Import\u{2026} reads back.")
+        .clicked();
+    BarPresses {
+        add,
+        sweep,
+        import,
+        export,
+    }
+}
+
+/// Keep what was pressed in the bar for the page to apply this frame.
+pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
+    cx.state.variables.pressed = presses;
+}
+
+/// Append the new row with its name open, or go back to it when it is there.
+fn begin_add(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
+    if let Some(cell) = cx.state.variables.open.take() {
+        let _ = close_cell(cx, plan_id, cell);
+    }
+    let page = &mut cx.state.variables;
+    let adding = page.adding.get_or_insert_with(NewRow::default);
+    let col = if adding.name.is_empty()
+        || page
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.row == Row::New && refused.col == Col::Name)
+    {
+        Col::Name
+    } else {
+        Col::Value
+    };
+    let text = match page
+        .refused
+        .as_ref()
+        .filter(|refused| refused.row == Row::New && refused.col == col)
+    {
+        Some(refused) => refused.text.clone(),
+        None if col == Col::Name => adding.name.clone(),
+        None => adding.value.clone(),
+    };
+    page.open = Some(OpenCell {
+        row: Row::New,
+        col,
+        text,
+        focus: true,
     });
+    page.reveal = true;
+    page.view.revision += 1;
+    cx.state.selected_design_variable = None;
+}
+
+/// Let go of an open, refused or half-typed cell whose variable has gone,
+/// by an undo, an import or another page.
+fn forget_what_is_gone(cx: &mut Cx<'_, SimulateFeature>) {
+    let page = &mut cx.state.variables;
+    let view = &page.view;
+    let adding = page.adding.is_some();
+    if page
+        .open
+        .as_ref()
+        .is_some_and(|open| view.index(open.row, adding).is_none())
+    {
+        page.open = None;
+    }
+    if page
+        .refused
+        .as_ref()
+        .is_some_and(|refused| view.index(refused.row, adding).is_none())
+    {
+        page.refused = None;
+        page.view.revision += 1;
+    }
+    if page
+        .half_range
+        .as_ref()
+        .is_some_and(|half| page.view.row_of(half.id).is_none())
+    {
+        page.half_range = None;
+        page.view.revision += 1;
+    }
+    if page
+        .menu
+        .as_ref()
+        .is_some_and(|(id, _)| page.view.row_of(*id).is_none())
+    {
+        page.menu = None;
+    }
+}
+
+/// What the reader did in the table, applied once it has been drawn.
+enum Act {
+    Select(Option<String>),
+    Commit(OpenCell),
+    Cancel(OpenCell),
+    Open(Row, Col),
+    Tunable(Vec<DesignVariableId>, bool),
+    Delete(Vec<Row>),
+    Menu(DesignVariableId, egui::Pos2),
+}
+
+fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
+    let selected_name = cx.state.selected_design_variable.clone();
+    let VariablesPage {
+        table,
+        open,
+        refused,
+        half_range,
+        adding,
+        reveal,
+        view,
+        ..
+    } = &mut cx.state.variables;
+    let count = view.rows.len() + usize::from(adding.is_some());
+
+    // The table selects the variable every surface has selected, and the new
+    // row while nothing else is.
+    let wanted = match selected_name.as_deref() {
+        Some(name) => view.row_named(name),
+        None => view.index(Row::New, adding.is_some()),
+    };
+    match wanted {
+        Some(row) if table.selected_row() != Some(row) => {
+            table.select(row, view.keys.get(row).cloned());
+        }
+        None => table.selection = None,
+        Some(_) => {}
+    }
+
+    let held = (refused.as_ref(), half_range.as_ref());
+    let new_row = adding.as_ref();
+    let measured = *view.widths.get_or_insert_with(|| measure(ui, &view.rows));
+    let held_rows = [
+        held.0.map(|refused| refused.row),
+        held.1.map(|half| Row::Stored(half.id)),
+        new_row.map(|_| Row::New),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|row| view.index(row, new_row.is_some()))
+    .map(|index| shown_cells(view, index, new_row, held))
+    .collect::<Vec<_>>();
+    let widths = widened(ui, measured, &held_rows, open.as_ref());
+    let columns = columns(&widths);
+    let open_at = open
+        .as_ref()
+        .and_then(|cell| Some((view.index(cell.row, adding.is_some())?, cell.col)));
+    let editor = match (open.as_mut(), open_at) {
+        (Some(cell), Some((row, col))) => Some(CellEditor {
+            row,
+            column: col.index(),
+            text: &mut cell.text,
+            focus: std::mem::take(&mut cell.focus),
+        }),
+        _ => None,
+    };
+    let response = DataTable::new(TABLE_ID, &columns, count)
+        .state(table)
+        .keys(&view.keys[..count])
+        .standard_rows()
+        .cell_selection()
+        .multi_select()
+        .max_height(ui.available_height())
+        .revision(view.revision)
+        .reveal_selection(std::mem::take(reveal))
+        .editing(editor)
+        .show(ui, |index| shown_cells(view, index, new_row, held));
+
+    let rows = |index: usize| (index < count).then(|| view.row_at(index));
+    let ids = |index: usize| match rows(index) {
+        Some(Row::Stored(id)) => Some(id),
+        _ => None,
+    };
+    let mut acts = Vec::new();
+    if response.selection_changed {
+        acts.push(Act::Select(
+            table
+                .selected_row()
+                .and_then(|row| view.variables().get(row))
+                .map(|variable| variable.name.clone()),
+        ));
+    }
+    match response.edited {
+        Some(EditOutcome::Commit) => acts.extend(open.take().map(Act::Commit)),
+        Some(EditOutcome::Cancel) => acts.extend(open.take().map(Act::Cancel)),
+        None => {}
+    }
+    if let Some((index, column)) = response.edit
+        && let (Some(row), Some(col)) = (rows(index), Col::at(column))
+    {
+        acts.push(Act::Open(row, col));
+    }
+    if let Some((row, on)) = response.checked {
+        acts.push(Act::Tunable(together(table, view, row), on));
+    }
+    let selected = table
+        .selected_rows()
+        .into_iter()
+        .filter_map(rows)
+        .collect::<Vec<_>>();
+    if response.delete && open.is_none() && !selected.is_empty() {
+        acts.push(Act::Delete(selected));
+    }
+    if let Some(request) = response.context_menu
+        && let Some(id) = ids(request.cell.row)
+    {
+        acts.push(Act::Menu(id, request.position));
+    }
+
+    for act in acts {
+        match act {
+            Act::Select(name) => cx.state.selected_design_variable = name,
+            Act::Commit(cell) => {
+                // A refused cell stays shut: Tab does not carry the reader on
+                // past it.
+                if close_cell(cx, plan_id, cell).is_err() {
+                    break;
+                }
+            }
+            Act::Cancel(cell) => cancel_cell(cx, &cell),
+            // A cell the commit opened, the other end of a range, comes first.
+            Act::Open(row, col) if cx.state.variables.open.is_none() => open_cell(cx, row, col),
+            Act::Open(..) => {}
+            Act::Tunable(ids, on) => set_tunable(cx, plan_id, &ids, on),
+            Act::Delete(rows) => {
+                if rows.contains(&Row::New) {
+                    let_new_row_go(cx);
+                }
+                let ids = rows
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        Row::Stored(id) => Some(id),
+                        Row::New => None,
+                    })
+                    .collect::<Vec<_>>();
+                delete(cx, plan_id, &ids);
+            }
+            Act::Menu(id, position) => {
+                cx.state.variables.menu = Some((id, position));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
+/// The table's columns at `widths`: each as wide as its widest words but the
+/// description, which takes what they leave. No head holds a box: the
+/// selected rows' marks change together, by Space or the row menu.
+fn columns(widths: &[f32; 8]) -> Vec<Column> {
+    Col::ALL
+        .into_iter()
+        .map(|col| {
+            let width = widths[col.index()];
+            match col {
+                Col::Description => Column::name(col.head(), width),
+                Col::Mark | Col::Name | Col::Value | Col::Tunable => {
+                    Column::words(col.head(), width)
+                }
+                Col::Resolved | Col::Min | Col::Max => Column::number(col.head(), width),
+            }
+        })
+        .collect()
+}
+
+/// The variables an act on row `row` reaches: every selected row's when
+/// `row` is one of them, else that row's alone.
+fn together(table: &TableState, view: &View, row: usize) -> Vec<DesignVariableId> {
+    let rows = if table.is_selected(row) {
+        table.selected_rows()
+    } else {
+        vec![row]
+    };
+    rows.into_iter()
+        .filter_map(|row| match view.row_at(row) {
+            Row::Stored(id) => Some(id),
+            Row::New => None,
+        })
+        .collect()
+}
+
+/// Each column's least width: what shows every row's words whole, the reason
+/// a row does not resolve included, and the description its head.
+fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 8] {
+    let mut widths = [0.0; 8];
+    for col in Col::ALL {
+        let cells = rows.iter().filter_map(|cells| cells.get(col.index()));
+        widths[col.index()] = match col {
+            Col::Mark => MARK_COLUMN_W,
+            Col::Description => fitted_standard_width(ui, col.head(), std::iter::empty()),
+            _ => fitted_standard_width(ui, col.head(), cells),
+        };
+    }
+    widths
+}
+
+/// `measured` widened to what the page holds over the stored rows, the
+/// new row and a refused or half-typed cell among them, and to the words
+/// typed in the open cell, so each shows whole as it is typed.
+fn widened(ui: &Ui, mut widths: [f32; 8], held: &[Vec<Cell>], open: Option<&OpenCell>) -> [f32; 8] {
+    let typed = open.map(|cell| {
+        let mut cells = vec![Cell::empty(); Col::ALL.len()];
+        cells[cell.col.index()] = if cell.col == Col::Value {
+            Cell::code(cell.text.clone())
+        } else {
+            Cell::text(cell.text.clone())
+        };
+        cells
+    });
+    for cells in held.iter().chain(&typed) {
+        for col in [Col::Name, Col::Value, Col::Min, Col::Max] {
+            if let Some(cell) = cells.get(col.index()) {
+                let width = fitted_standard_width(ui, col.head(), [cell]);
+                widths[col.index()] = widths[col.index()].max(width);
+            }
+        }
+    }
+    widths
+}
+
+/// The cells drawn at `index`: the stored row's, or the new row's after
+/// them, with what the page holds over them.
+fn shown_cells(
+    view: &View,
+    index: usize,
+    new_row: Option<&NewRow>,
+    (refused, half_range): (Option<&RefusedCell>, Option<&HalfRange>),
+) -> Vec<Cell> {
+    let mut cells = match (view.rows.get(index), new_row) {
+        (Some(cells), _) => cells.clone(),
+        (None, Some(adding)) => new_row_cells(adding),
+        (None, None) => Vec::new(),
+    };
+    overlay(&mut cells, view.row_at(index), refused, half_range);
+    cells
+}
+
+/// What the page holds over the stored words: a refused cell's text behind
+/// the failure mark, and an end of a range waiting for the other.
+fn overlay(
+    cells: &mut [Cell],
+    row: Row,
+    refused: Option<&RefusedCell>,
+    half_range: Option<&HalfRange>,
+) {
+    if let Some(half) = half_range.filter(|half| row == Row::Stored(half.id))
+        && let Some(cell) = cells.get_mut(half.col.index())
+    {
+        *cell = Cell::runs(vec![TextRun::Value(half.text.clone())]).editable();
+    }
+    if let Some(refused) = refused.filter(|refused| refused.row == row)
+        && let Some(cell) = cells.get_mut(refused.col.index())
+    {
+        let words = if refused.col == Col::Value {
+            Cell::code(refused.text.clone())
+        } else {
+            Cell::text(refused.text.clone())
+        };
+        *cell = words
+            .marked(Problem::Failure)
+            .hint(refused.reason.clone())
+            .editable();
+    }
+}
+
+fn name_of(model: &Model, id: DesignVariableId) -> String {
+    variable(model, id).map_or_else(String::new, |variable| variable.name.clone())
+}
+
+/// Open `col` of `row` for entry, seeded with what it holds: the refused text
+/// when the plan refused the last entry there.
+fn open_cell(cx: &mut Cx<'_, SimulateFeature>, row: Row, col: Col) {
+    let page = &cx.state.variables;
+    let refused = page
+        .refused
+        .as_ref()
+        .filter(|refused| refused.row == row && refused.col == col)
+        .map(|refused| refused.text.clone());
+    let id = match row {
+        Row::Stored(id) => id,
+        Row::New => {
+            let Some(adding) = page.adding.as_ref() else {
+                return;
+            };
+            let text = match col {
+                Col::Name => refused.unwrap_or_else(|| adding.name.clone()),
+                Col::Value => refused.unwrap_or_else(|| adding.value.clone()),
+                _ => return,
+            };
+            cx.state.variables.open = Some(OpenCell {
+                row,
+                col,
+                text,
+                focus: true,
+            });
+            return;
+        }
+    };
+    let Some(stored) = variable(cx.model, id) else {
+        return;
+    };
+    let text = if let Some(refused) = refused {
+        refused
+    } else if let Some(half) = page
+        .half_range
+        .as_ref()
+        .filter(|half| half.id == id && half.col == col)
+    {
+        half.text.clone()
+    } else {
+        match col {
+            Col::Name => stored.name.clone(),
+            Col::Value => stored.expression.clone(),
+            Col::Min => stored
+                .allowed_range
+                .as_ref()
+                .map_or_else(String::new, |range| range.minimum.clone()),
+            Col::Max => stored
+                .allowed_range
+                .as_ref()
+                .map_or_else(String::new, |range| range.maximum.clone()),
+            Col::Description => stored.description.clone(),
+            Col::Mark | Col::Resolved | Col::Tunable => return,
+        }
+    };
+    cx.state.variables.open = Some(OpenCell {
+        row,
+        col,
+        text,
+        focus: true,
+    });
+}
+
+/// Escape: the cell keeps what it held, and a refusal or a half-typed range
+/// there is let go with it. On the new row, the row goes.
+fn cancel_cell(cx: &mut Cx<'_, SimulateFeature>, cell: &OpenCell) {
+    if cell.row == Row::New {
+        let_new_row_go(cx);
+        return;
+    }
+    let page = &mut cx.state.variables;
+    if page
+        .refused
+        .as_ref()
+        .is_some_and(|refused| refused.row == cell.row && refused.col == cell.col)
+    {
+        page.refused = None;
+        page.view.revision += 1;
+    }
+    if page
+        .half_range
+        .as_ref()
+        .is_some_and(|half| cell.row == Row::Stored(half.id))
+    {
+        page.half_range = None;
+        page.view.revision += 1;
+    }
+}
+
+/// Take the new row away, with anything open or refused on it.
+fn let_new_row_go(cx: &mut Cx<'_, SimulateFeature>) {
+    let page = &mut cx.state.variables;
+    page.adding = None;
+    if page.open.as_ref().is_some_and(|open| open.row == Row::New) {
+        page.open = None;
+    }
+    if page
+        .refused
+        .as_ref()
+        .is_some_and(|refused| refused.row == Row::New)
+    {
+        page.refused = None;
+    }
+    page.view.revision += 1;
+}
+
+/// Apply what was typed into `cell`. A refusal keeps the text on the cell,
+/// behind the failure mark, and says why there.
+fn close_cell(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    cell: OpenCell,
+) -> Result<(), String> {
+    let applied = match cell.row {
+        Row::Stored(id) => apply_cell(cx, plan_id, id, cell.col, &cell.text),
+        Row::New => apply_new(cx, plan_id, cell.col, &cell.text),
+    };
+    match applied {
+        Ok(()) => {
+            let page = &mut cx.state.variables;
+            if page
+                .refused
+                .as_ref()
+                .is_some_and(|refused| refused.row == cell.row && refused.col == cell.col)
+            {
+                page.refused = None;
+                page.view.revision += 1;
+            }
+            Ok(())
+        }
+        Err(reason) => {
+            let page = &mut cx.state.variables;
+            page.refused = Some(RefusedCell {
+                row: cell.row,
+                col: cell.col,
+                text: cell.text,
+                reason: reason.clone(),
+            });
+            page.view.revision += 1;
+            Err(reason)
+        }
+    }
+}
+
+/// Apply `text` to `col` of the new row. A name that reads opens the value;
+/// a value that reads makes the row a variable, as one step of Undo.
+fn apply_new(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    col: Col,
+    text: &str,
+) -> Result<(), String> {
+    let text = text.trim().to_owned();
+    let Some(mut adding) = cx.state.variables.adding.clone() else {
+        return Ok(());
+    };
+    match col {
+        Col::Name => {
+            if text.is_empty() && adding.value.is_empty() {
+                // Nothing was typed: the row was never wanted.
+                let_new_row_go(cx);
+                return Ok(());
+            }
+            validate_parameter_name(&text).map_err(|reason| sentence(&reason))?;
+            if variables(cx.model, plan_id)
+                .iter()
+                .any(|variable| variable.name.eq_ignore_ascii_case(&text))
+            {
+                return Err(format!("{text} is taken by another variable."));
+            }
+            adding.name = text;
+        }
+        Col::Value => adding.value = text,
+        _ => return Ok(()),
+    }
+    let page = &mut cx.state.variables;
+    page.adding = Some(adding.clone());
+    page.view.revision += 1;
+    let missing = if adding.name.is_empty() {
+        Some(Col::Name)
+    } else if adding.value.is_empty() {
+        Some(Col::Value)
+    } else {
+        None
+    };
+    match missing {
+        // The value is the one cell left: it opens, and an empty value
+        // committed is refused there.
+        Some(Col::Value) if col == Col::Value => Err(format!("{} needs a value.", adding.name)),
+        Some(next) => {
+            page.open = Some(OpenCell {
+                row: Row::New,
+                col: next,
+                text: String::new(),
+                focus: true,
+            });
+            Ok(())
+        }
+        None => add_new(cx, plan_id, adding),
+    }
+}
+
+/// Make the new row a variable, as one step of Undo, and select it. A value
+/// written with a unit labels it with that unit's quantity.
+fn add_new(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    adding: NewRow,
+) -> Result<(), String> {
+    let NewRow { name, value } = adding;
+    let quantity = quantity_written(&value).unwrap_or(DesignVariableQuantity::Dimensionless);
+    let variable = DesignVariable::new(name.clone(), value, quantity, "", None, false)
+        .map_err(|reason| sentence(&reason))?;
+    let detail = format!("Created design variable {name}.");
+    commit(cx, plan_id, &detail, move |workspace, plan_id| {
+        workspace.content.add_design_variable(plan_id, variable)
+    })?;
+    let_new_row_go(cx);
+    cx.state.selected_design_variable = Some(name);
+    cx.state.variables.reveal = true;
+    Ok(())
+}
+
+/// Apply `text` to `col` of the variable `id`, as one step of Undo.
+fn apply_cell(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    id: DesignVariableId,
+    col: Col,
+    text: &str,
+) -> Result<(), String> {
+    let Some(stored) = variable(cx.model, id).cloned() else {
+        return Err("The variable is no longer in this test.".to_owned());
+    };
+    let text = text.trim().to_owned();
+    match col {
+        Col::Name => {
+            if text == stored.name {
+                return Ok(());
+            }
+            let detail = format!("Renamed design variable {} to {text}.", stored.name);
+            let name = text.clone();
+            replace(cx, plan_id, id, &detail, move |variable| {
+                variable.name = name;
+            })?;
+            if cx.state.selected_design_variable.as_deref() == Some(stored.name.as_str()) {
+                cx.state.selected_design_variable = Some(text);
+            }
+            Ok(())
+        }
+        Col::Value => {
+            if text == stored.expression {
+                return Ok(());
+            }
+            if text.is_empty() {
+                return Err(format!("{} needs a value.", stored.name));
+            }
+            let detail = format!("Set design variable {} to {text}.", stored.name);
+            replace(cx, plan_id, id, &detail, move |variable| {
+                // A value written with a unit labels the variable with that
+                // unit's quantity; one written without keeps its label.
+                if let Some(quantity) = quantity_written(&text) {
+                    variable.quantity = quantity;
+                }
+                variable.expression = text;
+            })
+        }
+        Col::Min | Col::Max => apply_bound(cx, plan_id, &stored, col, text),
+        Col::Description => {
+            if text == stored.description {
+                return Ok(());
+            }
+            let detail = format!("Described design variable {}.", stored.name);
+            replace(cx, plan_id, id, &detail, move |variable| {
+                variable.description = text;
+            })
+        }
+        Col::Mark | Col::Resolved | Col::Tunable => Ok(()),
+    }
+}
+
+/// One end of a range. The plan keeps a range only with both ends, so an end
+/// typed on a variable with none is held and the other end opened; emptying
+/// an end takes the range away.
+fn apply_bound(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    stored: &DesignVariable,
+    col: Col,
+    text: String,
+) -> Result<(), String> {
+    let id = stored.id;
+    let other_end = if col == Col::Min { Col::Max } else { Col::Min };
+    let pending = cx.state.variables.half_range.take();
+    if pending.is_some() {
+        cx.state.variables.view.revision += 1;
+    }
+    let held = pending.filter(|half| half.id == id && half.col == other_end);
+    let range = match (&stored.allowed_range, held) {
+        _ if text.is_empty() => None,
+        (_, Some(half)) => Some(if col == Col::Min {
+            (text, half.text)
+        } else {
+            (half.text, text)
+        }),
+        (Some(range), None) => Some(if col == Col::Min {
+            (text, range.maximum.clone())
+        } else {
+            (range.minimum.clone(), text)
+        }),
+        (None, None) => {
+            cx.state.variables.half_range = Some(HalfRange { id, col, text });
+            cx.state.variables.open = Some(OpenCell {
+                row: Row::Stored(id),
+                col: other_end,
+                text: String::new(),
+                focus: true,
+            });
+            cx.state.variables.view.revision += 1;
+            return Ok(());
+        }
+    };
+    let range = range.map(|(minimum, maximum)| DesignVariableRange { minimum, maximum });
+    if range == stored.allowed_range {
+        return Ok(());
+    }
     let detail = range.as_ref().map_or_else(
-        || format!("Removed the bounds on design variable {name}."),
+        || format!("Removed the range of design variable {}.", stored.name),
         |range| {
             format!(
-                "Bounded design variable {name} to {} … {}.",
-                range.minimum, range.maximum
+                "Bounded design variable {} to {} \u{2026} {}.",
+                stored.name, range.minimum, range.maximum
             )
         },
     );
-    replace_variable(cx, variable_id, &detail, |target| {
-        target.allowed_range = range;
+    replace(cx, plan_id, id, &detail, move |variable| {
+        variable.allowed_range = range;
     })
 }
 
-/// Reports whether the replacement was adopted.
-fn commit_replacement(
+/// Replace one variable as one step of Undo.
+fn replace(
     cx: &mut Cx<'_, SimulateFeature>,
     plan_id: SimulationPlanId,
-    variable_id: DesignVariableId,
-    replacement: crate::state::DesignVariable,
+    id: DesignVariableId,
     detail: &str,
-) -> bool {
-    commit_plan_change(cx, plan_id, detail, move |workspace, plan_id| {
+    apply: impl FnOnce(&mut DesignVariable),
+) -> Result<(), String> {
+    let Some(mut replacement) = variable(cx.model, id).cloned() else {
+        return Err("The variable is no longer in this test.".to_owned());
+    };
+    apply(&mut replacement);
+    commit(cx, plan_id, detail, move |workspace, plan_id| {
         workspace
             .content
-            .replace_design_variable(plan_id, variable_id, replacement)
+            .replace_design_variable(plan_id, id, replacement)
             .map(|_| ())
-            .map_err(|error| error.to_string())
     })
 }
 
-/// Replace one variable's expression as a single validated transaction.
-///
-/// The workspace mutator advances the variable's revision and re-validates the
-/// whole configuration, so an expression that breaks a bound or a dimensional
-/// rule leaves the plan exactly as it was and reports why. Reports whether the
-/// expression was adopted, which is what lets the field keep a refused edit.
-fn commit_expression(
+/// Apply `change` to the plan as one step of Undo, or say in the page's words
+/// why the plan refused it.
+fn commit(
     cx: &mut Cx<'_, SimulateFeature>,
-    variable_id: DesignVariableId,
-    expression: &str,
-    name: &str,
-) -> bool {
-    let Ok(plan_id) = cx
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .map(|plan| plan.id())
-    else {
-        return false;
+    plan_id: SimulationPlanId,
+    detail: &str,
+    change: impl FnOnce(
+        &mut ProjectWorkspace,
+        SimulationPlanId,
+    ) -> Result<(), SimulationConfigurationError>,
+) -> Result<(), String> {
+    // Judged on a copy first, so the reason is the plan's own and not the
+    // configuration's record path.
+    let mut prepared = cx.model.workspace.clone();
+    change(&mut prepared, plan_id)
+        .and_then(|()| prepared.content.validate_simulation_configuration())
+        .map_err(|error| plain(&error))?;
+    if commit_plan_change(cx, plan_id, detail, move |workspace, _| {
+        *workspace = prepared;
+        Ok(())
+    }) {
+        Ok(())
+    } else {
+        Err("The test's setup did not take the change.".to_owned())
+    }
+}
+
+/// Set the tunable mark of the variables `ids` to `on`, as one step of Undo:
+/// a box's click or Space, on one row or on every selected row, or the row
+/// menu's Tunable.
+fn set_tunable(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    ids: &[DesignVariableId],
+    on: bool,
+) {
+    let changed = variables(cx.model, plan_id)
+        .iter()
+        .filter(|variable| ids.contains(&variable.id) && variable.tunable != on)
+        .map(|variable| {
+            let mut variable = variable.clone();
+            variable.tunable = on;
+            variable
+        })
+        .collect::<Vec<_>>();
+    let detail = match (changed.as_slice(), on) {
+        ([], _) => return,
+        ([one], true) => format!("Marked {} tunable.", one.name),
+        ([one], false) => format!("Cleared the tunable mark of {}.", one.name),
+        (several, true) => format!("Marked {} variables tunable.", several.len()),
+        (several, false) => format!("Cleared the tunable mark of {} variables.", several.len()),
     };
-    let detail = format!("Updated design variable {name} to {expression}.");
-    let expression = expression.to_owned();
-    commit_plan_change(cx, plan_id, &detail, move |workspace, plan_id| {
+    if let Err(reason) = commit(cx, plan_id, &detail, move |workspace, plan_id| {
+        changed.into_iter().try_for_each(|variable| {
+            workspace
+                .content
+                .replace_design_variable(plan_id, variable.id, variable)
+                .map(|_| ())
+        })
+    }) {
+        record_plan_refusal(cx, reason);
+    }
+}
+
+/// Delete the variables `ids`, as one step of Undo; the row after the last
+/// of them, or before the first at the end, takes the selection.
+fn delete(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, ids: &[DesignVariableId]) {
+    let list = variables(cx.model, plan_id);
+    let gone = |variable: &&DesignVariable| ids.contains(&variable.id);
+    let names = list
+        .iter()
+        .filter(gone)
+        .map(|variable| variable.name.clone())
+        .collect::<Vec<_>>();
+    let (Some(first), Some(last)) = (
+        list.iter().position(|variable| gone(&variable)),
+        list.iter().rposition(|variable| gone(&variable)),
+    ) else {
+        return;
+    };
+    let next = list[last + 1..]
+        .iter()
+        .find(|variable| !gone(variable))
+        .or_else(|| list[..first].iter().rev().find(|variable| !gone(variable)))
+        .map(|variable| variable.name.clone());
+    let listed = names.join(", ");
+    let detail = match names.len() {
+        1 => format!("Removed design variable {listed}."),
+        _ => format!("Removed design variables {listed}."),
+    };
+    let ids = ids.to_vec();
+    match commit(cx, plan_id, &detail, move |workspace, plan_id| {
+        ids.iter().try_for_each(|id| {
+            workspace
+                .content
+                .remove_design_variable(plan_id, *id)
+                .map(|_| ())
+        })
+    }) {
+        Ok(()) => {
+            if cx
+                .state
+                .selected_design_variable
+                .as_ref()
+                .is_some_and(|selected| names.contains(selected))
+            {
+                cx.state.selected_design_variable = next;
+            }
+        }
+        Err(reason) => {
+            let verb = if names.len() == 1 { "was" } else { "were" };
+            record_plan_refusal(cx, format!("{listed} {verb} not deleted: {reason}"));
+        }
+    }
+}
+
+/// Copy the variable `id` under the first free name, as one step of Undo,
+/// and select the copy.
+fn duplicate(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, id: DesignVariableId) {
+    let list = variables(cx.model, plan_id);
+    let Some(name) = list
+        .iter()
+        .find(|variable| variable.id == id)
+        .map(|variable| variable.name.clone())
+    else {
+        return;
+    };
+    let copy = unique_copy_name(&name, |candidate| {
+        list.iter()
+            .any(|variable| variable.name.eq_ignore_ascii_case(candidate))
+    });
+    let detail = format!("Duplicated design variable {name} as {copy}.");
+    let named = copy.clone();
+    match commit(cx, plan_id, &detail, move |workspace, plan_id| {
         workspace
             .content
-            .update_design_variable_expression(plan_id, variable_id, expression)
+            .duplicate_design_variable(plan_id, id, named)
             .map(|_| ())
-            .map_err(|error| error.to_string())
-    })
+    }) {
+        Ok(()) => cx.state.selected_design_variable = Some(copy),
+        Err(reason) => record_plan_refusal(cx, format!("{name} was not duplicated: {reason}")),
+    }
 }
+
+/// Put the variable `id` on an axis of Corners & sweeps and open that page
+/// on the axis. A variable an axis already sweeps opens that axis.
+fn sweep_variable(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    id: DesignVariableId,
+) {
+    let list = variables(cx.model, plan_id);
+    let Some(index) = list.iter().position(|variable| variable.id == id) else {
+        return;
+    };
+    let variable = list[index].clone();
+    let resolved = resolve_design_variables(list).value(index).cloned();
+    let swept = cx
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .find(|dimension| {
+            matches!(&dimension.target, AxisTarget::Variable { name: Some(name) }
+                if name.eq_ignore_ascii_case(&variable.name))
+        })
+        .map(|dimension| dimension.id.clone());
+    let axis = match swept {
+        Some(axis) => axis,
+        None => match add_axis(cx, &variable, resolved) {
+            Ok(axis) => axis,
+            Err(reason) => {
+                record_plan_refusal(cx, format!("{} was not swept: {reason}", variable.name));
+                return;
+            }
+        },
+    };
+    cx.state.simulation_page = SimulationPage::RunSet;
+    cx.state.selected_run_set_dimension = Some(axis);
+    cx.state.run_set_values_draft = None;
+}
+
+/// Add an axis that sweeps `variable` from its value, as one step of Undo,
+/// through the run set's own actions. The id of the new axis, or why the run
+/// set refused it.
+fn add_axis(
+    cx: &mut Cx<'_, SimulateFeature>,
+    variable: &DesignVariable,
+    resolved: Option<Result<f64, Unresolved>>,
+) -> Result<String, String> {
+    // The value the axis starts from: as typed when it is a number, what it
+    // resolves to when it names other variables.
+    let values = if read_number(&variable.expression, variable.quantity).is_ok() {
+        variable.expression.clone()
+    } else {
+        match resolved {
+            Some(Ok(value)) => format!("{value}"),
+            Some(Err(why)) => {
+                let digits = significant_digits(cx.model);
+                return Err(unresolved_text(&why, variable.quantity, digits));
+            }
+            None => return Err("it has no value to sweep from".to_owned()),
+        }
+    };
+    let step = cx
+        .model
+        .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES));
+    let before = cx.model.sim_setup.run_set.clone();
+    let targets = super::page_runset::run_set_targets(cx.model);
+    let mut space = before.clone();
+    let dispatch = |space: &mut RunSetState, action: RunSetAction| -> Result<(), String> {
+        let transaction = dispatch_for_plan(space, action, &targets);
+        if transaction.was_adopted() {
+            Ok(())
+        } else {
+            Err(transaction.refusal.as_ref().map_or_else(
+                || transaction.receipt.status_line(),
+                |refusal| refusal.message.clone(),
+            ))
+        }
+    };
+    dispatch(
+        &mut space,
+        RunSetAction::AddDimension(RunSetDimensionKind::Parameter),
+    )?;
+    let axis = space
+        .dimensions
+        .last()
+        .map(|dimension| dimension.id.clone())
+        .ok_or_else(|| "the run set added no axis".to_owned())?;
+    for action in [
+        RunSetAction::SetTarget {
+            id: axis.clone(),
+            text: variable.name.clone(),
+        },
+        RunSetAction::SetValues {
+            id: axis.clone(),
+            text: values,
+        },
+        RunSetAction::Rename {
+            id: axis.clone(),
+            name: variable.name.clone(),
+        },
+    ] {
+        dispatch(&mut space, action)?;
+    }
+
+    // As the run set page commits its own edits: the point selections the
+    // new space re-scopes move with it, or nothing does.
+    cx.model.sim_setup.run_set = space;
+    let prunes = match super::participation::reconcile_selections(cx.model) {
+        Ok(prunes) => prunes,
+        Err(reason) => {
+            cx.model.sim_setup.run_set = before;
+            return Err(reason);
+        }
+    };
+    for prune in prunes {
+        let _ = super::participation::commit_run_at(cx, prune.id, prune.kept);
+    }
+    let line = format!("Swept design variable {}.", variable.name);
+    match cx
+        .model
+        .sim_setup
+        .commit_active_plan_configuration_change(line)
+    {
+        Ok(receipt) => {
+            cx.model
+                .record_setup_change(SimulationPage::RunSet.label(), step);
+            invalidate_preflight(cx);
+            cx.model.record_plan_receipt(receipt.status_line());
+            Ok(axis)
+        }
+        Err(error) => {
+            cx.model.sim_setup.run_set = before;
+            Err(error.to_string())
+        }
+    }
+}
+
+/// The row's menu, while it is up.
+fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
+    let Some((id, position)) = cx.state.variables.menu else {
+        return;
+    };
+    #[derive(Clone, Copy)]
+    enum Choice {
+        Sweep,
+        Tunable(bool),
+        Duplicate,
+        Delete,
+    }
+    let name = name_of(cx.model, id);
+    let page = &cx.state.variables;
+    let reached = page
+        .view
+        .row_of(id)
+        .map_or_else(|| vec![id], |row| together(&page.table, &page.view, row));
+    let tunable = reached
+        .iter()
+        .filter(|id| variable(cx.model, **id).is_some_and(|variable| variable.tunable))
+        .count();
+    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let mut open = true;
+    let mut chosen = None;
+    egui::Popup::new(
+        menu_id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(position),
+        egui::LayerId::new(egui::Order::Foreground, menu_id),
+    )
+    .kind(egui::PopupKind::Menu)
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        if ui.button(format!("Sweep {name}\u{2026}")).clicked() {
+            chosen = Some(Choice::Sweep);
+        }
+        ui.separator();
+        let mut on = tunable == reached.len();
+        let mixed = tunable > 0 && !on;
+        if ui
+            .add(egui::Checkbox::new(&mut on, "Tunable").indeterminate(mixed))
+            .clicked()
+        {
+            chosen = Some(Choice::Tunable(on));
+        }
+        ui.separator();
+        if ui.button("Duplicate").clicked() {
+            chosen = Some(Choice::Duplicate);
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new("Delete").shortcut_text("Del"))
+            .clicked()
+        {
+            chosen = Some(Choice::Delete);
+        }
+    });
+    if !open || chosen.is_some() {
+        cx.state.variables.menu = None;
+    }
+    match chosen {
+        Some(Choice::Sweep) => sweep_variable(cx, plan_id, id),
+        Some(Choice::Tunable(on)) => set_tunable(cx, plan_id, &reached, on),
+        Some(Choice::Duplicate) => duplicate(cx, plan_id, id),
+        Some(Choice::Delete) => delete(cx, plan_id, &reached),
+        None => {}
+    }
+}
+
+/// Commit the open cell before a command that reads the variables, such as
+/// Run or another page. A cell the plan refuses, now or before, keeps its
+/// text and is named in the error.
+pub(super) fn commit_open_cell(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
+    let page = &mut cx.state.variables;
+    // The other end of a half-typed range, still empty, is waiting to be
+    // typed: it keeps the keyboard rather than letting the range go.
+    let waiting = match (&mut page.open, &page.half_range) {
+        // An empty cell of the new row is said below, not refused.
+        (Some(open), _) if open.row == Row::New && open.text.trim().is_empty() => true,
+        (Some(open), Some(half))
+            if open.row == Row::Stored(half.id) && open.text.trim().is_empty() =>
+        {
+            open.focus = true;
+            true
+        }
+        _ => false,
+    };
+    if !waiting
+        && let Some(cell) = page.open.take()
+        && let Some(plan_id) = plan_id(cx.model)
+    {
+        let _ = close_cell(cx, plan_id, cell);
+    }
+    // A new row with nothing typed was never wanted; one half typed waits,
+    // its empty cell taking the keyboard back.
+    if let Some(adding) = cx.state.variables.adding.clone() {
+        if adding.name.is_empty() && adding.value.is_empty() {
+            let_new_row_go(cx);
+        } else if !cx
+            .state
+            .variables
+            .refused
+            .as_ref()
+            .is_some_and(|refused| refused.row == Row::New)
+        {
+            let col = if adding.name.is_empty() {
+                Col::Name
+            } else {
+                Col::Value
+            };
+            cx.state.variables.open = Some(OpenCell {
+                row: Row::New,
+                col,
+                text: String::new(),
+                focus: true,
+            });
+            return Err(if col == Col::Name {
+                "The new variable needs a name.".to_owned()
+            } else {
+                format!("{} needs a value before it is added.", adding.name)
+            });
+        }
+    }
+    let page = &cx.state.variables;
+    if let Some(half) = page.half_range.as_ref()
+        && let Some(stored) = variable(cx.model, half.id)
+    {
+        let other = if half.col == Col::Min {
+            Col::Max
+        } else {
+            Col::Min
+        };
+        return Err(format!(
+            "The range of {} needs its {} as well as its {}.",
+            stored.name,
+            other.noun(),
+            half.col.noun()
+        ));
+    }
+    let Some(refused) = page.refused.as_ref() else {
+        return Ok(());
+    };
+    let name = match refused.row {
+        Row::Stored(id) => match variable(cx.model, id) {
+            Some(stored) => stored.name.clone(),
+            None => {
+                cx.state.variables.refused = None;
+                return Ok(());
+            }
+        },
+        Row::New => "the new variable".to_owned(),
+    };
+    Err(format!(
+        "The {} of {name} was not set: {}",
+        refused.col.noun(),
+        refused.reason
+    ))
+}
+
+#[cfg(test)]
+mod tests;

@@ -620,6 +620,10 @@ struct PreparedPvtPoint {
     /// expansion mints one; a corner or temperature declaration owns its own
     /// space, which no per-analysis participation addresses.
     run_set_point_key: Option<String>,
+    /// The name the run set gives this point where a named corner made it:
+    /// the corner's name, then the coordinates that tell it from the
+    /// corner's other points.
+    corner: Option<String>,
 }
 
 /// Read-only fields rendered by the existing mockup preflight surface.
@@ -1747,7 +1751,8 @@ impl PreparedRunSnapshot {
                 None,
             ),
         };
-        saved_outputs::bind_decks(&mut parts.tasks, &parsed_netlist, limits, abort, progress)?;
+        saved_outputs::bind_decks(&mut parts.tasks, &parsed_netlist, limits, abort, progress)
+            .map_err(|error| error.about(crate::preparation::PreparationSubject::Outputs))?;
         let model_bin_config = rspice_core::SimulationConfig {
             resource_limits: limits,
             temperature: rspice_core::constants::celsius_to_kelvin(
@@ -2275,15 +2280,19 @@ fn derive_pvt_points(
         if let Some(error) = validation.errors.first() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                format!("Run Set is not executable: {}", error.message),
-            ));
+                format!("Corners and sweeps will not run: {}", error.message),
+            )
+            .about(crate::preparation::PreparationSubject::RunSet {
+                dimension_id: error.dimension_id.clone(),
+            }));
         }
         let points =
             rspice_simulation_contract::run_set::resolve(&run_set.state).ok_or_else(|| {
                 PreparationError::new(
                     PreparationStage::AnalysisPlan,
-                    "Run Set could not be expanded into exact execution points",
+                    "The corners and sweeps do not make a set of points to run",
                 )
+                .about(crate::preparation::PreparationSubject::RunSet { dimension_id: None })
             })?;
         // On the reader's own machine the run set is as large as the machine
         // holds; where the host cannot say what it has, the engine's fixed
@@ -2296,6 +2305,7 @@ fn derive_pvt_points(
         let mut prepared = Vec::with_capacity(points.len());
         for point in points {
             let run_set_point_key = point.point_key();
+            let corner = point.corner.map(|_| point.label());
             let mut process = reference_process;
             let mut voltage = None;
             let mut supply_source_names = Vec::new();
@@ -2352,6 +2362,7 @@ fn derive_pvt_points(
                 source_overrides,
                 corner_contract: Some(run_set.corner_contract.clone()),
                 run_set_point_key: Some(run_set_point_key),
+                corner,
             });
         }
         if prepared.is_empty() {
@@ -2461,6 +2472,7 @@ fn reference_pvt_point(process: ProcessCorner, temperature_celsius: f64) -> Prep
         source_overrides: Vec::new(),
         corner_contract: None,
         run_set_point_key: None,
+        corner: None,
     }
 }
 

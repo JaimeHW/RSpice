@@ -105,7 +105,6 @@ pub mod workbench {
         pub mod inspector {
             pub use rspice_app_workbench::workbench::docks::inspector::*;
 
-            pub mod simulation;
             pub mod verify;
         }
         pub mod navigator {

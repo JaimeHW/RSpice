@@ -537,19 +537,18 @@ impl Engineer {
         assert!(defined, "the plan defines {name} as {card}");
     }
 
-    /// The design variable `name` given `value` on Design variables: Add
-    /// variable, its name and expression, a dimensionless quantity, and
-    /// Create variable.
+    /// The design variable `name` given `value` on Variables: Add
+    /// variable, its name and Enter, its value and Enter. The new row's name
+    /// opens a frame after the press, and its value a frame after the Enter.
     pub(super) fn variable(&mut self, name: &str, value: &str) {
-        self.setup_page("Design variables");
-        self.press("Add variable\u{2026}", Role::Button);
-        self.press("Name", Role::TextInput);
+        self.setup_page("Variables");
+        self.press("Add variable", Role::Button);
+        self.step(Vec::new());
         self.type_text(name);
-        self.press("Expression", Role::TextInput);
+        self.key(Key::Enter, Modifiers::NONE);
+        self.step(Vec::new());
         self.type_text(value);
-        self.press("Quantity", Role::ComboBox);
-        self.press("Dimensionless", Role::ListBoxOption);
-        self.press("Create variable", Role::Button);
+        self.key(Key::Enter, Modifiers::NONE);
         let model = &self.replay.app.state.model;
         let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
         let created = model.workspace.content.plan_data(plan).is_some_and(|data| {
@@ -565,21 +564,21 @@ impl Engineer {
     /// `module`'s `cells` typed into its column.
     pub(super) fn run_connect_rules(&mut self, module: &str, cells: &[(&str, &str)]) {
         self.setup_page("Connect rules");
-        self.press("Connect rules \u{b7} CONNECTRULES choices", Role::Button);
+        self.press("Rule set choices", Role::Button);
         self.press("run_rules", Role::ListBoxOption);
         for (column, text) in cells {
             self.field(&format!("{module} {column}"), text);
         }
     }
 
-    /// Simulate > Setup > Models & sections > Add library > From file…, the
+    /// Simulate > Setup > Models > Add library > From file…, the
     /// picker answered with `file`. The library the file became, once the
     /// plan binds it, or what the page says instead.
     pub(super) fn add_model_file(&mut self, file: &Path) -> Result<String, String> {
         use rspice_app_services::io::file_exchange::{
             ScriptedChoice, script_next_choice, take_pickers_opened,
         };
-        self.setup_page("Models & sections");
+        self.setup_page("Models");
         let bound = |engineer: &Self| {
             engineer
                 .replay
@@ -636,7 +635,7 @@ impl Engineer {
     }
 
     /// The section of the one library the plan binds set to `section`, on
-    /// its row of Models & sections.
+    /// its row of Models.
     pub(super) fn model_section(&mut self, section: &str) {
         self.press("Corner section", Role::ComboBox);
         self.press(section, Role::ListBoxOption);

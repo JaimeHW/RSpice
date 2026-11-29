@@ -35,6 +35,9 @@ pub enum AnalysisResultSourceDomain {
 /// A run set that also sweeps a design variable or a source value solves
 /// several points that share one process, supply and temperature; the swept
 /// values are what tell those points apart, so the record keeps them too.
+///
+/// A point a named corner made keeps the name the run set gave it, which is
+/// what every reader shows the point by; the coordinates stay beside it.
 #[derive(Debug, Clone)]
 pub struct AnalysisResultPvtPoint {
     process: String,
@@ -43,6 +46,7 @@ pub struct AnalysisResultPvtPoint {
     corner_contract: Option<ContentDigest>,
     nominal: bool,
     swept_values: Vec<AnalysisResultSweptValue>,
+    corner: Option<String>,
 }
 
 /// The kind of run-set axis a swept value was set by.
@@ -106,6 +110,7 @@ impl PartialEq for AnalysisResultPvtPoint {
             && self.corner_contract == other.corner_contract
             && self.nominal == other.nominal
             && self.swept_values == other.swept_values
+            && self.corner == other.corner
     }
 }
 
@@ -146,7 +151,32 @@ impl AnalysisResultPvtPoint {
             corner_contract,
             nominal,
             swept_values: Vec::new(),
+            corner: None,
         })
+    }
+
+    /// Record the name the run set gave this point, where a named corner
+    /// made it: the corner's name, then the coordinates that tell it from
+    /// the corner's other points (`SS_hot`, `SS_hot · -40 °C`).
+    pub fn with_corner(mut self, corner: Option<String>) -> Result<Self, String> {
+        if let Some(name) = &corner {
+            if name.trim().is_empty() {
+                return Err("attributed PVT point names a corner with no name".to_owned());
+            }
+            if name.chars().any(char::is_control) {
+                return Err(format!(
+                    "attributed PVT point corner {name:?} contains a control character"
+                ));
+            }
+        }
+        self.corner = corner;
+        Ok(self)
+    }
+
+    /// The name the run set gave this point, where a named corner made it.
+    #[must_use]
+    pub fn corner(&self) -> Option<&str> {
+        self.corner.as_deref()
     }
 
     /// Record the design-variable and source values this point was solved at,
@@ -199,9 +229,13 @@ impl AnalysisResultPvtPoint {
         self.nominal
     }
 
-    /// The point spelled the way a results table names it.
+    /// The point spelled the way a results table names it: by its corner
+    /// where a named corner made it, otherwise by its coordinates.
     #[must_use]
     pub fn label(&self) -> String {
+        if let Some(corner) = &self.corner {
+            return corner.clone();
+        }
         let mut label = self.process.clone();
         if let Some(voltage) = self.supply_voltage {
             label.push_str(&format!(" \u{00b7} {voltage} V"));

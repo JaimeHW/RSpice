@@ -69,7 +69,7 @@ fn assert_no_tool_under_another_in(replay: &mut Replay, window: egui::Vec2) -> V
     assert!(
         controls
             .iter()
-            .any(|(label, _)| label.starts_with("Run active simulation plan")),
+            .any(|(label, _)| label.starts_with("Run the test at")),
         "the run controls stand in the toolbar: {controls:?}"
     );
     for (label, rect) in &controls {
@@ -209,9 +209,9 @@ fn the_tool_lane_reaches_the_run_controls_at_every_desktop_width() {
         let run_controls = controls
             .iter()
             .filter(|(label, _)| {
-                label.starts_with("Run active simulation plan")
+                label.starts_with("Run the test at")
                     || label.starts_with("Simulation plan")
-                    || label.starts_with("Analysis ")
+                    || label.starts_with("Test ")
             })
             .map(|(_, rect)| rect.left())
             .fold(f32::INFINITY, f32::min);

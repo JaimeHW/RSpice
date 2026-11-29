@@ -71,7 +71,7 @@
 //! [`every_swept_surface_has_a_case_that_presses_it`] is what keeps a surface
 //! the studio grows from having no case at all.
 //!
-//! What the cases share is the enumeration — thirty-five surfaces built and
+//! What the cases share is the enumeration — thirty-two surfaces built and
 //! settled — and that is run once for the whole binary by
 //! [`studio_enumeration`]. What it caches is identities, names and rectangles.
 //! No `egui::Context` and no application outlive the pass that made them, and
@@ -531,7 +531,7 @@ fn announced(node: &Node) -> String {
 /// The saved output and capture group dialogs each lost their stored precision
 /// picker, which changed nothing a run kept: one control apiece.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
-    ("Analyses/Transient", 47),
+    ("Analyses/Transient", 44),
     ("Analyses/Ac", 5),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
@@ -559,7 +559,6 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("plan manager", 11),
     ("rename analysis", 4),
     ("run points", 12),
-    ("design variable", 8),
     ("saved output", 7),
     ("clone plan", 8),
     ("capture group", 5),
@@ -671,10 +670,19 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// this sweep does not press, where they were card buttons; what it presses
 /// there is the search and the dialog's own controls (274).
 ///
+/// Then the frame changed: the toolbar's plan check went into the one Check
+/// command on the menu and its key, every page opened with one bar naming
+/// the test, which the Analyses page's Plans and Clone plan left and its Add
+/// analysis came onto, and the rail lost its Add analysis slab. The
+/// Transient surface, where they are first published, presses 44 (271).
+///
+/// The Create design variable dialog went with its eight controls: a
+/// variable is added in a row of the Variables table (263).
+///
 /// The saved output dialog's kind, save policy and streaming selects became
 /// its Plot and Save switches, and the capture group's points and streaming
-/// one Save select (272).
-const PRESSED_FLOOR: usize = 272;
+/// one Save select (261).
+const PRESSED_FLOOR: usize = 261;
 
 /// Controls that are wired to nothing.
 ///
@@ -741,11 +749,17 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 
 /// How many sweep presses open a modal.
 ///
-/// Six, down from seven: "Validate plan" runs the preflight pass, and the
-/// pass no longer draws a report over the design. It states its outcome on
-/// the status line and files its findings on the Problems page, so pressing
-/// it opens nothing.
-const MODAL_OPENERS_FLOOR: usize = 6;
+/// Six, down from seven: the check no longer draws a report over the design.
+/// It states a finding on the status line and files its findings on the
+/// Problems page, so starting it opens nothing.
+///
+/// Five, down from six: the Analyses page's Plans, which opened the test
+/// manager, left the page's bar; Tests… on the menu and the run chip open
+/// it.
+///
+/// Four, down from five: Add variable appends a row to the Variables table
+/// rather than opening a dialog over it.
+const MODAL_OPENERS_FLOOR: usize = 4;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -759,10 +773,9 @@ const MODAL_OPENERS_FLOOR: usize = 6;
 /// summing to [`HELD_SELECTION_CEILING`] and [`MODAL_OPENERS_FLOOR`], so
 /// neither total can be quietly re-cut.
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
-    ("Analyses/Transient", 1, 3),
+    ("Analyses/Transient", 1, 2),
     ("Analyses/Stb", 0, 1),
     ("Solver", 1, 0),
-    ("Variables", 0, 1),
     ("Save", 0, 1),
     ("analysis options · Operating point", 2, 0),
     ("plan manager", 1, 0),
@@ -1095,11 +1108,10 @@ surface_press_cases! {
     (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
     (26, "rename analysis", every_control_on_the_rename_analysis_dialog_answers_its_press),
     (27, "run points", every_control_on_the_run_points_picker_answers_its_press),
-    (28, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
-    (29, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (30, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (31, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (32, "design variable import",
+    (28, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
+    (29, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (30, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
+    (31, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

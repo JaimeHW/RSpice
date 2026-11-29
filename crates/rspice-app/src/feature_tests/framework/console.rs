@@ -108,7 +108,7 @@ fn every_producer_puts_its_failures_on_the_page_as_canonical_records() {
                 // The real command, on an empty design: a schematic with no
                 // components cannot be dispatched, so the pass blocks.
                 app.state.model.schematic = rspice_app_state::state::SchematicState::default();
-                app.execute_command_key(SimulateCommand::Preflight.key());
+                app.execute_command_key(SimulateCommand::Check.key());
             }
             DiagnosticOwner::Run => {
                 use rspice_results::convergence_attribution::{

@@ -1,8 +1,8 @@
 //! A unit pane's curves plotted against another signal, in a strip of their
 //! own after the strip drawn against time: the pane's menu makes it, its one
-//! horizontal axis is the signal, its header narrows the span of time it
-//! draws, its cursor points are the time cursors, and the project and saved
-//! views keep it.
+//! horizontal axis is the signal, the sheet's bar carries its tools and the
+//! span of time it draws while the reader works in it, its cursor points are
+//! the time cursors, and the project and saved views keep it.
 
 use super::conversion::{click, find, texts};
 use super::lanes::{frame, theme_context};
@@ -148,9 +148,10 @@ fn strip_top(painted: &[(String, egui::Rect)], subtitle: &str) -> f32 {
 }
 
 /// The time strip's pane header offers the strip's signals; choosing V(a)
-/// adds a strip after it, headed "vs V(a)", whose ruler names V(a) and its
-/// unit. That caption chooses again, choosing what is already shown makes
-/// nothing twice, and the strip's close button takes it away.
+/// adds a strip after it, its legend row naming what it is drawn against
+/// ("vs V(a)"), whose ruler names V(a) and its unit; it is the strip the
+/// reader works in. That caption chooses again, choosing what is already
+/// shown makes nothing twice, and the strip's rows' menu takes it away.
 #[test]
 fn the_panes_menu_makes_a_strip_against_a_signal_and_its_x_axis_chooses_again() {
     let mut state = lissajous_host();
@@ -175,6 +176,11 @@ fn the_panes_menu_makes_a_strip_against_a_signal_and_its_x_axis_chooses_again() 
     assert_eq!(
         strips(&state),
         [XyStrip::new(analysis, "V", signal("V(a)"))]
+    );
+    assert_eq!(
+        state.results.results.session.active_xy_strip(),
+        Some(0),
+        "the strip made is the one the bar's tools act on"
     );
     let painted = painted_texts(&ctx, &mut state);
     let top = strip_top(&painted, "vs V(a)");
@@ -204,29 +210,31 @@ fn the_panes_menu_makes_a_strip_against_a_signal_and_its_x_axis_chooses_again() 
         [XyStrip::new(analysis, "V", signal("V(b)"))]
     );
 
-    // The strip header's close button, its one action, takes it away. The
+    // No row of the strip carries a control: its rows' menu closes it. The
     // strip against the signal is drawn after the time strip.
-    let close = controls_named(&ctx, &mut state, "Close strip")
+    assert!(
+        controls_named(&ctx, &mut state, "Close strip").is_empty(),
+        "the strip draws no close button"
+    );
+    frame(&ctx, &mut state, Vec::new());
+    let band = controls_named(&ctx, &mut state, "V pane")
         .into_iter()
         .max_by(|a, b| a.top().total_cmp(&b.top()))
-        .expect("the strip against a signal can be closed");
+        .expect("the strip against a signal has a legend row");
     click(
         &ctx,
         &mut state,
-        close.center(),
-        egui::PointerButton::Primary,
+        band.center(),
+        egui::PointerButton::Secondary,
     );
+    let close = find(&ctx, &mut state, "Close strip");
+    click(&ctx, &mut state, close, egui::PointerButton::Primary);
     assert!(strips(&state).is_empty());
-}
-
-/// The centre of the X scale chip in the header of the strip whose subtitle
-/// stands at `top`: the "log X" on that row.
-fn x_toggle(painted: &[(String, egui::Rect)], top: f32) -> Option<egui::Pos2> {
-    painted
-        .iter()
-        .filter(|(text, _)| text == "log X")
-        .min_by(|(_, a), (_, b)| (a.top() - top).abs().total_cmp(&(b.top() - top).abs()))
-        .map(|(_, rect)| rect.center())
+    assert_eq!(
+        state.results.results.session.active_xy_strip(),
+        None,
+        "the bar's tools go back to the strip drawn against time"
+    );
 }
 
 /// Where each control the frame publishes as `name` stands.
@@ -263,10 +271,124 @@ fn controls_named(ctx: &egui::Context, state: &mut ResultsTestHost, name: &str) 
         .unwrap_or_default()
 }
 
-/// The header's X scale chip reads the abscissa over decades and back; a
-/// signed abscissa refuses it. The strip keeps its choice.
+/// One frame of the Waves sheet with its bar over the strips, as the
+/// Results sheet draws them.
+fn sheet_frame(
+    ctx: &egui::Context,
+    state: &mut ResultsTestHost,
+    events: Vec<egui::Event>,
+) -> Vec<ClippedShape> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            super::lanes::FRAME,
+        )),
+        events,
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            super::super::super::show_sheet_bar(ui, &mut state.results_parts(), None);
+            show(ui, &mut state.results_parts());
+        });
+    })
+    .shapes
+}
+
+/// Click `button` on `at` of the sheet with its bar, across the frames egui
+/// needs to see it.
+fn sheet_click(
+    ctx: &egui::Context,
+    state: &mut ResultsTestHost,
+    at: egui::Pos2,
+    button: egui::PointerButton,
+) {
+    let press = |pressed: bool| egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    sheet_frame(ctx, state, vec![egui::Event::PointerMoved(at)]);
+    sheet_frame(ctx, state, vec![press(true)]);
+    sheet_frame(ctx, state, vec![press(false)]);
+}
+
+fn sheet_texts(ctx: &egui::Context, state: &mut ResultsTestHost) -> Vec<(String, egui::Rect)> {
+    sheet_frame(ctx, state, Vec::new());
+    texts(&sheet_frame(ctx, state, Vec::new()))
+}
+
+/// A control of the sheet with its bar, as it publishes itself.
+#[derive(Debug, Clone, Copy)]
+struct Published {
+    rect: egui::Rect,
+    on: bool,
+    enabled: bool,
+}
+
+/// The control the sheet with its bar publishes as `name`, if it draws one.
+fn sheet_control(
+    ctx: &egui::Context,
+    state: &mut ResultsTestHost,
+    name: &str,
+) -> Option<Published> {
+    ctx.enable_accesskit();
+    sheet_frame(ctx, state, Vec::new());
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            super::lanes::FRAME,
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            super::super::super::show_sheet_bar(ui, &mut state.results_parts(), None);
+            show(ui, &mut state.results_parts());
+        });
+    });
+    output.platform_output.accesskit_update.and_then(|update| {
+        update.nodes.iter().find_map(|(_, node)| {
+            let bounds = node.bounds()?;
+            (node.label() == Some(name) && node.role() != egui::accesskit::Role::Label).then(|| {
+                Published {
+                    rect: egui::Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    ),
+                    on: node.toggled() == Some(egui::accesskit::Toggled::True),
+                    enabled: !node.is_disabled(),
+                }
+            })
+        })
+    })
+}
+
+/// Work in the strip whose legend row names `against`: a press on it makes
+/// it the strip the bar's tools act on.
+fn work_in(ctx: &egui::Context, state: &mut ResultsTestHost, against: &str) {
+    let painted = sheet_texts(ctx, state);
+    let row = painted
+        .iter()
+        .find(|(text, _)| text == against)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| panic!("a strip's legend row names {against:?}: {painted:?}"));
+    sheet_click(ctx, state, row, egui::PointerButton::Primary);
+    assert!(
+        state.results.results.session.active_xy_strip().is_some(),
+        "a press on the strip makes it the one worked in"
+    );
+}
+
+/// What the bar's X scale toggle is published as.
+const LOG_X: &str = "Logarithmic X axis";
+
+/// The bar's X scale toggle reads the abscissa of the strip the reader
+/// works in over decades and back; a signed abscissa refuses it. The strip
+/// keeps its choice, and no row of the strip carries the toggle.
 #[test]
-fn the_rulers_scale_toggle_reads_the_abscissa_over_decades() {
+fn the_bars_scale_toggle_reads_the_abscissa_over_decades() {
     // A diode's current against its voltage, which never goes negative.
     let time: Vec<f64> = (0..=200).map(|step| f64::from(step) * 1.0e-6).collect();
     let volts: Vec<f64> = time.iter().map(|t| 1.0e-3 + 0.7 * t / 200.0e-6).collect();
@@ -291,16 +413,30 @@ fn the_rulers_scale_toggle_reads_the_abscissa_over_decades() {
     state.model.simulation.view.active_analysis_idx = Some(0);
     open_strip(&mut state, "A", signal("V(d)"));
     let ctx = theme_context();
-    let painted = painted_texts(&ctx, &mut state);
+    work_in(&ctx, &mut state, "vs V(d)");
+    let painted = sheet_texts(&ctx, &mut state);
     let top = strip_top(&painted, "vs V(d)");
-    let toggle = |painted: &[(String, egui::Rect)]| x_toggle(painted, top);
-    let off = toggle(&painted).expect("the strip's header has its X scale chip");
-    click(&ctx, &mut state, off, egui::PointerButton::Primary);
+    assert_eq!(
+        painted
+            .iter()
+            .filter(|(text, rect)| text == "log X" && rect.top() > top - 10.0)
+            .count(),
+        0,
+        "no row of the strip carries the X scale toggle: {painted:?}"
+    );
+    let off = sheet_control(&ctx, &mut state, LOG_X).expect("the bar carries the X scale toggle");
+    assert!(!off.on && off.enabled, "unlit and offered: {off:?}");
+    sheet_click(
+        &ctx,
+        &mut state,
+        off.rect.center(),
+        egui::PointerButton::Primary,
+    );
     assert!(
         strips(&state)[0].log_x,
         "the toggle reads V(d) over decades"
     );
-    let painted = painted_texts(&ctx, &mut state);
+    let painted = sheet_texts(&ctx, &mut state);
     assert!(
         painted
             .iter()
@@ -314,21 +450,104 @@ fn the_rulers_scale_toggle_reads_the_abscissa_over_decades() {
                 && (text == "1m" || text == "10m" || text == "100m")),
         "decade ticks along the abscissa: {painted:?}"
     );
-    let on = toggle(&painted).expect("the lit toggle still reads log");
-    click(&ctx, &mut state, on, egui::PointerButton::Primary);
+    let on = sheet_control(&ctx, &mut state, LOG_X).expect("the bar keeps the toggle");
+    assert!(
+        on.on,
+        "the toggle is lit while the abscissa reads in decades"
+    );
+    sheet_click(
+        &ctx,
+        &mut state,
+        on.rect.center(),
+        egui::PointerButton::Primary,
+    );
     assert!(!strips(&state)[0].log_x);
 
     // The Lissajous figure's V(a) swings negative, so its ruler stays linear.
     let mut state = lissajous_host();
     open_strip(&mut state, "V", signal("V(a)"));
-    let painted = painted_texts(&ctx, &mut state);
-    let top = strip_top(&painted, "vs V(a)");
-    let off = x_toggle(&painted, top).expect("the strip's header has its X scale chip");
-    click(&ctx, &mut state, off, egui::PointerButton::Primary);
-    assert!(
-        !strips(&state)[0].log_x,
-        "a signed abscissa refuses decades"
+    work_in(&ctx, &mut state, "vs V(a)");
+    let refused =
+        sheet_control(&ctx, &mut state, LOG_X).expect("the bar carries the X scale toggle");
+    assert!(!refused.enabled, "a signed abscissa refuses decades");
+    sheet_click(
+        &ctx,
+        &mut state,
+        refused.rect.center(),
+        egui::PointerButton::Primary,
     );
+    assert!(!strips(&state)[0].log_x);
+}
+
+/// The bar's maximize stands the strip the reader works in alone on the
+/// sheet, the strip drawn against time with the rest put away, and restores
+/// every strip again.
+#[test]
+fn the_bars_maximize_stands_the_strip_against_a_signal_alone() {
+    let mut state = lissajous_host();
+    open_strip(&mut state, "V", signal("V(a)"));
+    let ctx = theme_context();
+    let tags =
+        |painted: &[(String, egui::Rect)]| painted.iter().filter(|(text, _)| text == "TR").count();
+    assert_eq!(
+        tags(&sheet_texts(&ctx, &mut state)),
+        2,
+        "the time strip and the strip against V(a) each start with the tag"
+    );
+    work_in(&ctx, &mut state, "vs V(a)");
+    let maximize = sheet_control(&ctx, &mut state, "Maximize strip").expect("the bar can maximize");
+    sheet_click(
+        &ctx,
+        &mut state,
+        maximize.rect.center(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(state.results.results.session.maximized_xy_strip(), Some(0));
+    let painted = sheet_texts(&ctx, &mut state);
+    assert_eq!(tags(&painted), 1, "the strip stands alone: {painted:?}");
+    strip_top(&painted, "vs V(a)");
+
+    let restore = sheet_control(&ctx, &mut state, "Restore strips").expect("the bar restores");
+    sheet_click(
+        &ctx,
+        &mut state,
+        restore.rect.center(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(state.results.results.session.maximized_xy_strip(), None);
+    assert_eq!(tags(&sheet_texts(&ctx, &mut state)), 2);
+}
+
+/// Maximizing the time strip stands it alone: the strip drawn against a
+/// signal steps aside with the rest, and restoring brings it back.
+#[test]
+fn a_maximized_time_strip_stands_alone_without_its_strips_against_a_signal() {
+    let mut state = lissajous_host();
+    let ctx = theme_context();
+    open_strip(&mut state, "V", signal("V(a)"));
+    strip_top(&painted_texts(&ctx, &mut state), "vs V(a)");
+    let analysis = super::lanes::strip(&mut state)[0].analysis_key;
+
+    rspice_results_ui::waves::stack::toggle_maximized_strip(
+        &mut state.results.results.session,
+        analysis,
+    );
+    let painted = painted_texts(&ctx, &mut state);
+    assert!(
+        !painted.iter().any(|(text, _)| text.starts_with("vs ")),
+        "a maximized time strip draws no strip against a signal: {painted:?}"
+    );
+    assert_eq!(
+        state.results.results.session.active_xy_strip(),
+        None,
+        "the strip standing alone is the one worked in"
+    );
+
+    rspice_results_ui::waves::stack::toggle_maximized_strip(
+        &mut state.results.results.session,
+        analysis,
+    );
+    strip_top(&painted_texts(&ctx, &mut state), "vs V(a)");
 }
 
 /// Making a strip against a signal leaves the strip drawn against time
@@ -375,9 +594,13 @@ fn making_or_closing_a_strip_against_a_signal_leaves_the_time_strip_as_it_was() 
     );
 }
 
-/// The header's span field narrows the curve to the time it names: typed
-/// "250u" for its end, the strip draws the first quarter period alone, where
-/// V(a) never goes negative.
+/// What the bar's span box is published as.
+const SPAN: &str = super::super::SPAN_BOX_NAME;
+
+/// The bar's span field narrows the curve to the time it names: typed
+/// "0 … 250u", the strip draws the first quarter period alone, where V(a)
+/// never goes negative. The field stands on the bar while the reader works
+/// in the strip, and no row of the strip carries it.
 #[test]
 fn the_span_field_clips_the_curve_to_the_time_it_names() {
     let mut state = lissajous_host();
@@ -389,51 +612,90 @@ fn the_span_field_clips_the_curve_to_the_time_it_names() {
             .filter(|(text, rect)| rect.top() > top && tick(text).is_some_and(|value| value < 0.0))
             .count()
     };
-    let painted = painted_texts(&ctx, &mut state);
+    assert!(
+        sheet_control(&ctx, &mut state, SPAN).is_none(),
+        "the bar has no span field before the reader works in the strip"
+    );
+    work_in(&ctx, &mut state, "vs V(a)");
+    let painted = sheet_texts(&ctx, &mut state);
     let top = strip_top(&painted, "vs V(a)");
     assert!(
         negative_ticks(&painted, top) > 0,
         "a whole period spans ±1 V"
     );
-
-    let row = header_row(&painted, top);
-    let end = span_end(&row)
-        .map(|(_, rect)| rect.center())
-        .unwrap_or_else(|| panic!("the header shows the record's end: {row:?}"));
-    type_into(&ctx, &mut state, end, "250u");
-    assert_eq!(strips(&state)[0].sweep_range, Some((0.0, 250.0e-6)));
-    let painted = painted_texts(&ctx, &mut state);
-    assert_eq!(negative_ticks(&painted, top), 0, "{painted:?}");
-    let row = header_row(&painted, top);
+    let end = sheet_control(&ctx, &mut state, SPAN)
+        .unwrap_or_else(|| panic!("the bar carries the span field: {painted:?}"));
     assert!(
-        span_end(&row).is_some_and(|(text, _)| text.starts_with("250")),
-        "the field reads the span it draws: {row:?}"
+        end.rect.bottom() < top,
+        "the field stands on the bar, over the strips: {end:?}"
     );
-}
+    assert!(
+        reading(&painted, end.rect) == Some("0 \u{2026} 1 ms"),
+        "the field reads the whole record as the details panel's range fields write it: \
+         {painted:?}"
+    );
 
-/// The texts of the header row of the strip whose top is `top`, left to
-/// right.
-fn header_row(painted: &[(String, egui::Rect)], top: f32) -> Vec<(String, egui::Rect)> {
-    let mut row: Vec<(String, egui::Rect)> = painted
+    type_into(&ctx, &mut state, end.rect.center(), "0 \u{2026} 250u");
+    assert_eq!(strips(&state)[0].sweep_range, Some((0.0, 250.0e-6)));
+    let painted = sheet_texts(&ctx, &mut state);
+    assert_eq!(negative_ticks(&painted, top), 0, "{painted:?}");
+    assert!(
+        reading(&painted, end.rect) == Some("0 \u{2026} 250 \u{b5}s"),
+        "the field reads the span it draws: {painted:?}"
+    );
+
+    // Working in the strip drawn against time, the bar has no span field.
+    let time = painted
         .iter()
-        .filter(|(_, rect)| (rect.center().y - (top + 7.0)).abs() < 10.0)
-        .cloned()
-        .collect();
-    row.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
-    row
+        .filter(|(text, rect)| text == "V(b)" && rect.bottom() < top)
+        .map(|(_, rect)| rect.center())
+        .next()
+        .unwrap_or_else(|| panic!("the time strip's legend names V(b): {painted:?}"));
+    sheet_click(
+        &ctx,
+        &mut state,
+        time + egui::vec2(0.0, 80.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(state.results.results.session.active_xy_strip(), None);
+    assert!(sheet_control(&ctx, &mut state, SPAN).is_none());
 }
 
-/// The span field's end in a header row: the last text before the "follow"
-/// toggle.
-fn span_end(row: &[(String, egui::Rect)]) -> Option<&(String, egui::Rect)> {
-    let follow = row.iter().position(|(text, _)| text == "follow")?;
-    row[..follow].last()
+/// The span box reads an interval as the details panel's range fields do,
+/// holds it inside the record, takes empty text and the whole record for no
+/// span, and refuses text that does not read or a span that runs backwards.
+#[test]
+fn a_typed_span_reads_as_an_interval_inside_the_record() {
+    use super::super::typed_span;
+    let record = (0.0, 1.0e-3);
+    assert_eq!(
+        typed_span("250u \u{2026} 750 \u{b5}s", "s", record),
+        Some(Some((250.0e-6, 750.0e-6)))
+    );
+    assert_eq!(
+        typed_span("0 .. 0.5ms", "s", record),
+        Some(Some((0.0, 0.5e-3)))
+    );
+    // Past the record's ends is the record's end; the whole record is none.
+    assert_eq!(typed_span("-1 \u{2026} 2", "s", record), Some(None));
+    assert_eq!(typed_span("0 \u{2026} 1 ms", "s", record), Some(None));
+    assert_eq!(typed_span("  ", "s", record), Some(None));
+    assert_eq!(typed_span("600u \u{2026} 400u", "s", record), None);
+    assert_eq!(typed_span("later", "s", record), None);
 }
 
-/// Click the text box at `at`, replace what it holds with `text` and press
-/// Enter.
+/// The text painted inside `rect`: what a box on the bar reads.
+fn reading(painted: &[(String, egui::Rect)], rect: egui::Rect) -> Option<&str> {
+    painted
+        .iter()
+        .find(|(_, at)| rect.contains(at.center()))
+        .map(|(text, _)| text.as_str())
+}
+
+/// Click the text box at `at` on the sheet with its bar, replace what it
+/// holds with `text` and press Enter.
 fn type_into(ctx: &egui::Context, state: &mut ResultsTestHost, at: egui::Pos2, text: &str) {
-    click(ctx, state, at, egui::PointerButton::Primary);
+    sheet_click(ctx, state, at, egui::PointerButton::Primary);
     let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
         key,
         physical_key: None,
@@ -441,13 +703,13 @@ fn type_into(ctx: &egui::Context, state: &mut ResultsTestHost, at: egui::Pos2, t
         repeat: false,
         modifiers,
     };
-    frame(
+    sheet_frame(
         ctx,
         state,
         vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
     );
-    frame(ctx, state, vec![egui::Event::Text(text.to_owned())]);
-    frame(
+    sheet_frame(ctx, state, vec![egui::Event::Text(text.to_owned())]);
+    sheet_frame(
         ctx,
         state,
         vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
@@ -469,19 +731,19 @@ fn a_following_strip_draws_the_window_the_time_strip_shows() {
             .filter(|(text, rect)| rect.top() > top && tick(text).is_some_and(|value| value < 0.0))
             .count()
     };
-    let painted = painted_texts(&ctx, &mut state);
+    work_in(&ctx, &mut state, "vs V(a)");
+    let painted = sheet_texts(&ctx, &mut state);
     let top = strip_top(&painted, "vs V(a)");
-    let row = header_row(&painted, top);
-    let follow = row
+    let follow = painted
         .iter()
-        .find(|(text, _)| text == "follow")
+        .find(|(text, rect)| text == "Follow" && rect.bottom() < top)
         .map(|(_, rect)| rect.center())
-        .unwrap_or_else(|| panic!("the header offers to follow: {row:?}"));
+        .unwrap_or_else(|| panic!("the bar offers to follow: {painted:?}"));
     assert!(
         !strips(&state)[0].follow_view,
         "a new strip does not follow"
     );
-    click(&ctx, &mut state, follow, egui::PointerButton::Primary);
+    sheet_click(&ctx, &mut state, follow, egui::PointerButton::Primary);
     assert!(strips(&state)[0].follow_view);
 
     let analysis = super::lanes::strip(&mut state)[0].analysis_key;
@@ -490,12 +752,12 @@ fn a_following_strip_draws_the_window_the_time_strip_shows() {
         analysis,
         Some((0.0, 250.0e-6)),
     );
-    let painted = painted_texts(&ctx, &mut state);
+    let painted = sheet_texts(&ctx, &mut state);
     assert_eq!(negative_ticks(&painted, top), 0, "{painted:?}");
-    let row = header_row(&painted, top);
+    let end = sheet_control(&ctx, &mut state, SPAN).expect("the bar carries the span field");
     assert!(
-        span_end(&row).is_some_and(|(text, _)| text.starts_with("250")),
-        "the field reads the window it follows: {row:?}"
+        reading(&painted, end.rect) == Some("0 \u{2026} 250 \u{b5}s"),
+        "the field reads the window it follows: {painted:?}"
     );
     assert_eq!(
         strips(&state)[0].sweep_range,
@@ -504,14 +766,13 @@ fn a_following_strip_draws_the_window_the_time_strip_shows() {
     );
 
     // Typed, the span is the strip's own again and it follows no longer.
-    let end = span_end(&row).map(|(_, rect)| rect.center()).unwrap();
-    type_into(&ctx, &mut state, end, "500u");
+    type_into(&ctx, &mut state, end.rect.center(), "0 \u{2026} 500u");
     assert!(
         !strips(&state)[0].follow_view,
         "typing a span stops following"
     );
     assert_eq!(strips(&state)[0].sweep_range, Some((0.0, 500.0e-6)));
-    let painted = painted_texts(&ctx, &mut state);
+    let painted = sheet_texts(&ctx, &mut state);
     assert!(
         negative_ticks(&painted, top) > 0,
         "half a period spans ±1 V"

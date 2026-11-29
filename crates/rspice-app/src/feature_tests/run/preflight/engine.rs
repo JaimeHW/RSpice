@@ -417,8 +417,7 @@ fn a_crossing_the_connect_rules_cannot_bridge_is_shown_on_the_device() {
         "{crossing:?}"
     );
     assert!(
-        crossing.required.contains("Connect rules · CONNECTRULES")
-            && crossing.required.contains("Connect rules page"),
+        crossing.required.contains("Rule set") && crossing.required.contains("Connect rules page"),
         "{crossing:?}"
     );
     let remediation = crossing.remediation.clone();
@@ -482,10 +481,7 @@ fn two_connect_rule_blocks_are_refused_until_the_plan_names_one() {
             && unnamed.observed.contains("'High'"),
         "{unnamed:?}"
     );
-    assert!(
-        unnamed.required.contains("Connect rules · CONNECTRULES"),
-        "{unnamed:?}"
-    );
+    assert!(unnamed.required.contains("Rule set"), "{unnamed:?}");
     assert_eq!(unnamed.remediation, PreflightRemediation::ConnectRules);
 
     apply_remediation(&mut app, unnamed.remediation.clone());

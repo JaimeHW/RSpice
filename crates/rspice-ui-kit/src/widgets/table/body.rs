@@ -22,6 +22,31 @@ use super::{
 
 /// Side of the fold mark in front of a group's label.
 const FOLD_MARK_SIDE: f32 = 12.0;
+/// A meter's thickness, and its gap above the row's bottom edge.
+const METER_H: f32 = 2.0;
+const METER_LIFT: f32 = 4.0;
+
+/// A meter under a cell's words, which landed at `words`: a thin faint track
+/// exactly as wide as they are, and `used` of it drawn over the track from
+/// its left in `tone`'s ink, brighter than the track.
+fn paint_meter(ui: &Ui, (cell, clip): (Rect, Rect), words: Rect, (used, tone): (f32, Tone)) {
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter().with_clip_rect(clip);
+    let bottom = cell.bottom() - METER_LIFT;
+    let track = Rect::from_x_y_ranges(words.x_range(), bottom - METER_H..=bottom);
+    painter.rect_filled(track, 1.0, t.color.border);
+    let ink = match tone {
+        Tone::Neutral => t.color.text_faint,
+        Tone::Caution => t.color.warn,
+        Tone::Error => t.color.err,
+    };
+    let used = Rect::from_x_y_ranges(
+        track.left()..=track.left() + track.width() * used,
+        track.y_range(),
+    );
+    painter.rect_filled(used, 1.0, ink);
+}
+
 /// Radius of the selection mark a coarse pointer finds before each row.
 const LEAD_MARK_RADIUS: f32 = 8.0;
 /// Side of a cell's icon, and the gap between it and the words.
@@ -367,6 +392,9 @@ impl DataTable<'_> {
                     .in_view(view.offset, view.width)
                     .any(|shown| shown == *column)
             });
+        // Where the open cell's field stands: a right-click there is the
+        // field's, not the row's.
+        let mut open_field = None;
         for column_index in geometry.in_view(view.offset, view.width).chain(open_column) {
             let (Some(column), Some(cell)) =
                 (self.columns.get(column_index), cells.get(column_index))
@@ -472,6 +500,7 @@ impl DataTable<'_> {
                 .filter(|editor| editor.column == column_index)
             {
                 let (outcome, onward) = self.edit_cell(ui, index, column, after_lead, clip, open);
+                open_field = Some(after_lead.intersect(clip));
                 answered.edited = outcome;
                 if let Some(next) =
                     onward.and_then(|onward| next_editable(cells, column_index, onward))
@@ -553,6 +582,9 @@ impl DataTable<'_> {
             } else {
                 paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
             };
+            if let (Some(meter), Some(painted)) = (cell.meter, painted) {
+                paint_meter(ui, (cell_rect, clip), painted.landed, meter);
+            }
             // A suffix follows whole words in what they leave of the span;
             // behind words cut short it is not shown, and the tip has it.
             let mut last = painted;
@@ -673,6 +705,25 @@ impl DataTable<'_> {
                 selected,
                 name,
             );
+        }
+        // A right-click on what takes a press of its own, an editable cell, a
+        // check box, a twist or the selection mark, still asks for the row's
+        // menu: the press is the cell's, and the menu is the row's.
+        if self.clickable && answered.context.is_none() {
+            let at = ui.input(|input| {
+                input
+                    .pointer
+                    .secondary_clicked()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
+            if let Some(at) = at
+                && ui.rect_contains_pointer(rect)
+                && !open_field.is_some_and(|field: Rect| field.contains(at))
+            {
+                answered.context = Some(at);
+                answered.column = geometry.column_at(at.x - view.left, view.offset);
+            }
         }
         // A row ending on the body's edge leaves its rule to what the table
         // ends on, when that draws one; plain rows draw none.
@@ -993,6 +1044,7 @@ impl DataTable<'_> {
             rows,
             folded,
             foldable,
+            fold_room,
         } = head;
         let (rect, response) = ui.allocate_exact_size(
             vec2(geometry.content_width(), height),
@@ -1002,7 +1054,10 @@ impl DataTable<'_> {
                 Sense::hover()
             },
         );
-        let spoken = format!("{label}, {rows} {}", if rows == 1 { "row" } else { "rows" });
+        let spoken = match rows {
+            Some(rows) => format!("{label}, {rows} {}", if rows == 1 { "row" } else { "rows" }),
+            None => label.to_owned(),
+        };
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 if foldable {
@@ -1047,24 +1102,32 @@ impl DataTable<'_> {
                 icon.paint(&painter, mark, t.color.text_dim);
             }
             let count_font = theme::mono(tokens::FS_0, FontWeight::Regular);
-            let count = painter.layout_no_wrap(rows.to_string(), count_font, t.color.text_faint);
-            let words_left = if foldable {
+            let count = rows.map(|rows| {
+                painter.layout_no_wrap(rows.to_string(), count_font, t.color.text_faint)
+            });
+            let words_left = if foldable || fold_room {
                 mark.right() + CELL_PAD * 0.5
             } else {
                 shown.left() + TABLE_EDGE_INSET
             };
-            let room = (shown.right() - TABLE_EDGE_INSET - count.size().x - CELL_PAD - words_left)
-                .max(0.0);
+            let count_room = count
+                .as_ref()
+                .map_or(0.0, |count| count.size().x + CELL_PAD);
+            let room = (shown.right() - TABLE_EDGE_INSET - count_room - words_left).max(0.0);
             let label_font = theme::sans(tokens::FS_0, FontWeight::Medium);
             let words = elide_text(ui, label, &label_font, room);
             let words = painter.layout_no_wrap(words, label_font, t.color.text);
             let words_at = pos2(words_left, shown.center().y - words.size().y * 0.5);
-            let count_at = pos2(
-                words_at.x + words.size().x + CELL_PAD,
-                shown.center().y - count.size().y * 0.5,
-            );
+            let count_at = count.as_ref().map(|count| {
+                pos2(
+                    words_at.x + words.size().x + CELL_PAD,
+                    shown.center().y - count.size().y * 0.5,
+                )
+            });
             painter.galley(words_at, words, t.color.text);
-            painter.galley(count_at, count, t.color.text_faint);
+            if let Some((count, at)) = count.zip(count_at) {
+                painter.galley(at, count, t.color.text_faint);
+            }
             painter.hline(
                 shown.x_range(),
                 rect.bottom() - 0.5,
@@ -1078,10 +1141,15 @@ impl DataTable<'_> {
 /// A group head's words and whether a click folds it.
 pub(super) struct GroupHead<'a> {
     pub(super) label: &'a str,
-    /// How many of its rows the filter keeps.
-    pub(super) rows: usize,
+    /// How many of its rows the filter keeps; `None` for a band that states
+    /// no count.
+    pub(super) rows: Option<usize>,
     pub(super) folded: bool,
     pub(super) foldable: bool,
+    /// The label stands after a fold mark's room, whether or not the band
+    /// draws the mark: its table's other bands, or the table it continues,
+    /// fold.
+    pub(super) fold_room: bool,
 }
 
 /// The next editable cell of `cells` from `column`, one way or the other.

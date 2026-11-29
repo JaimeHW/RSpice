@@ -318,6 +318,8 @@ impl TableState {
 pub struct Group {
     pub label: String,
     pub first_row: usize,
+    /// The band states how many rows it holds after its label.
+    pub counted: bool,
 }
 
 impl Group {
@@ -325,7 +327,17 @@ impl Group {
         Self {
             label: label.into(),
             first_row,
+            counted: true,
         }
+    }
+
+    /// The same group with its label alone on its band: rows that are not
+    /// a set of like things, such as a summary's, have no count worth
+    /// stating.
+    #[must_use]
+    pub fn uncounted(mut self) -> Self {
+        self.counted = false;
+        self
     }
 }
 

@@ -57,7 +57,7 @@ fn a_specification_no_enabled_analysis_measures_blocks_on_its_row() {
     let blocker = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Specification measurement")
+        .find(|issue| issue.check == "Specifications")
         .unwrap_or_else(|| panic!("an unmeasurable specification blocks: {report:?}"));
     assert!(blocker.observed.contains("AC"), "{blocker:?}");
     assert_eq!(
@@ -79,7 +79,7 @@ fn a_specification_no_enabled_analysis_measures_blocks_on_its_row() {
         !report
             .blockers
             .iter()
-            .any(|issue| issue.check == "Specification measurement"),
+            .any(|issue| issue.check == "Specifications"),
         "{report:?}"
     );
 }
@@ -116,7 +116,7 @@ fn a_specification_read_from_a_disabled_analysis_is_advised_on_its_row() {
         !report
             .blockers
             .iter()
-            .any(|issue| issue.check == "Specification measurement"),
+            .any(|issue| issue.check == "Specifications"),
         "the run is sound: {report:?}"
     );
     let app = follow(advisory.remediation.clone().unwrap(), None);

@@ -113,7 +113,7 @@ impl ReferenceImport {
                 ));
             });
             ui.small("Reference name must match FILE in the measurement card. Column numbers start at zero.");
-            ui.small("For use outside Studio, export the reference table beside the netlist at the path named by FILE.");
+            ui.small("For use outside RSpice, export the reference table beside the netlist at the path named by FILE.");
             egui::CollapsingHeader::new("Reference preview").show(ui, |ui| {
                 for line in source.contents.lines().take(5) {
                     ui.monospace(line.chars().take(240).collect::<String>());

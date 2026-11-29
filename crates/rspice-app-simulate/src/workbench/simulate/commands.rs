@@ -24,11 +24,12 @@ pub enum SimulateCommand {
     Stop,
     /// The run history.
     JobsManager,
-    /// Check the active plan's run before starting it.
-    Preflight,
-    /// The versioned simulation plan manager. The toolbar's plan chip, the
-    /// palette and the shortcut map all reach the manager through this one
-    /// command rather than constructing its draft themselves.
+    /// Check the active test as Run would, without running it.
+    Check,
+    /// The tests: which one is open, and making, renaming and removing them.
+    /// The run chip, the palette and the shortcut map all reach the manager
+    /// through this one command rather than constructing its draft
+    /// themselves.
     ManagePlans,
     /// Open the analysis catalogue over whatever workspace the reader is on.
     ///
@@ -37,9 +38,7 @@ pub enum SimulateCommand {
     /// to set the four palette fields themselves, which is how the navigator
     /// came to arm a modal on eight routes that had nothing drawing it.
     AddAnalysis,
-    /// The global solver and convergence settings.
-    Options,
-    /// Open the Simulate workspace on one of its setup pages.
+    /// Open the Simulate workspace on one of its pages.
     Page(SimulationPage),
     /// Open the Verify workspace on one of its pages.
     Verify(VerificationPage),
@@ -83,6 +82,12 @@ const RUN: &[ShortcutBinding] = &[
     primary(chord(Key::F5, false, false, false, "F5"), DESKTOP),
     alternate(chord(Key::Enter, true, false, false, "Ctrl+Enter"), HOST),
 ];
+// Run's key with Ctrl, as Run's browser chord with Alt: the check before a
+// run sits beside the run.
+const CHECK: &[ShortcutBinding] = &[
+    primary(chord(Key::F5, true, false, false, "Ctrl+F5"), DESKTOP),
+    alternate(chord(Key::Enter, true, true, false, "Ctrl+Alt+Enter"), HOST),
+];
 const STOP: &[ShortcutBinding] = &[
     primary(chord(Key::F5, false, false, true, "Shift+F5"), DESKTOP),
     alternate(
@@ -93,14 +98,13 @@ const STOP: &[ShortcutBinding] = &[
 
 impl SimulateCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::Run,
         Self::Stop,
         Self::JobsManager,
-        Self::Preflight,
+        Self::Check,
         Self::ManagePlans,
         Self::AddAnalysis,
-        Self::Options,
         Self::Page(SimulationPage::Analyses),
         Self::Page(SimulationPage::Excitations),
         Self::Page(SimulationPage::Variables),
@@ -126,10 +130,9 @@ impl SimulateCommand {
             Self::Run => ids::RUN_SIMULATION,
             Self::Stop => ids::STOP_SIMULATION,
             Self::JobsManager => CommandKey::new("jobs-manager"),
-            Self::Preflight => CommandKey::new("check"),
+            Self::Check => CommandKey::new("check"),
             Self::ManagePlans => CommandKey::new("manage-simulation-plans"),
             Self::AddAnalysis => CommandKey::new("add-analysis"),
-            Self::Options => CommandKey::new("solver"),
             Self::Page(SimulationPage::Analyses) => ids::SIMULATION_ANALYSES,
             Self::Page(SimulationPage::Excitations) => ids::SIMULATION_EXCITATIONS,
             Self::Page(SimulationPage::Variables) => CommandKey::new("simulation-variables"),
@@ -170,14 +173,14 @@ impl SimulateCommand {
         let navigates = open.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let (label, group, flags, context, bindings) = match self {
             Self::Run => (
-                "Run active plan",
+                "Run",
                 "Simulate",
                 commits.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
                 ShortcutContext::RunnableProject,
                 RUN,
             ),
             Self::Stop => (
-                "Stop active run",
+                "Stop",
                 "Simulate",
                 palette.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
                 ShortcutContext::RunnableProject,
@@ -190,13 +193,14 @@ impl SimulateCommand {
                 ShortcutContext::Global,
                 NONE,
             ),
-            // No key of its own: Ctrl+E checks the cellview.
-            Self::Preflight => (
-                "Check and netlist",
+            // Wherever Run runs, as Run is: the chip that states what it
+            // found stands in every workspace's toolbar.
+            Self::Check => (
+                "Check",
                 "Simulate",
-                navigates,
-                ShortcutContext::SimulationWorkspace,
-                NONE,
+                navigates.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
+                ShortcutContext::RunnableProject,
+                CHECK,
             ),
             // Deliberately global, unlike the Simulate workspace's own
             // commands: the plan chip that owns this action lives in the
@@ -204,7 +208,7 @@ impl SimulateCommand {
             // Simulate-workspace context would withdraw the keyboard route
             // from every place the chip itself is still clickable.
             Self::ManagePlans => (
-                "Manage simulation plans\u{2026}",
+                "Tests\u{2026}",
                 "Simulate",
                 navigates,
                 ShortcutContext::Global,
@@ -217,18 +221,10 @@ impl SimulateCommand {
                 ShortcutContext::Global,
                 NONE,
             ),
-            Self::Options => (
-                "Global solver & convergence",
-                "Simulate",
-                navigates,
-                ShortcutContext::Global,
-                NONE,
-            ),
-            // Every setup route is addressable, the way the Project, Verify
-            // and Models pages are. The Solver route keeps its own dedicated
-            // command as well, because that one is also a menu action.
+            // Every page is addressable, the way the Project, Verify and
+            // Models pages are, by the page's one name.
             Self::Page(page) => (
-                simulation_page_label(page),
+                page.label(),
                 "Simulate",
                 navigates,
                 ShortcutContext::Global,
@@ -251,20 +247,5 @@ impl SimulateCommand {
             bindings,
             owner: CommandOwner::Simulate,
         }
-    }
-}
-
-/// What the command that opens the Simulate workspace on `page` is called.
-const fn simulation_page_label(page: SimulationPage) -> &'static str {
-    match page {
-        SimulationPage::Analyses => "Analyses",
-        SimulationPage::Excitations => "Excitations",
-        SimulationPage::Variables => "Design variables",
-        SimulationPage::Outputs => "Outputs & expressions",
-        SimulationPage::RunSet => "PVT, sweeps & variation",
-        SimulationPage::Models => "Models & sections",
-        SimulationPage::ConnectRules => "Connect rules",
-        SimulationPage::Solver => "Simulator options",
-        SimulationPage::Save => "Save, streaming & retention policy",
     }
 }

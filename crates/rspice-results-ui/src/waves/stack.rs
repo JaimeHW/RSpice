@@ -14,7 +14,6 @@ use crate::{
     derived::{DerivedSeries, Extremes, FRAME_EXTENTS, StoredExtent},
     presentation::well_hint,
     session::{ExprEditor, ResultViewerState, XyStrip},
-    strip::StripHeader,
 };
 use egui::Ui;
 use rspice_results::result_presentation::{
@@ -541,15 +540,77 @@ pub fn model_is_visible(
     }
 }
 
+/// How many strips the Results sheet stands, as [`show`] lays them out: each
+/// analysis' strip it shows and the strips drawn against a signal after it,
+/// or the one strip drawn against a signal that stands maximized.
+pub fn sheet_strip_count(models: &[StripModel], results: &ResultViewerState) -> usize {
+    let shown: Vec<&StripModel> = models
+        .iter()
+        .filter(|model| model_is_visible(model, models, results))
+        .collect();
+    let alone = results
+        .maximized_xy_strip()
+        .and_then(|index| results.xy_strips.get(index))
+        .is_some_and(|strip| {
+            shown
+                .iter()
+                .any(|model| model.analysis_key == strip.analysis)
+        });
+    if alone {
+        return 1;
+    }
+    shown
+        .iter()
+        .map(|model| {
+            1 + results
+                .xy_strips
+                .iter()
+                .filter(|strip| strip.analysis == model.analysis_key)
+                .count()
+        })
+        .sum()
+}
+
+/// What draws the strips a tool acts on, which decides whether a strip is
+/// there to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripSurface {
+    /// The Results sheet: it draws the strips it does not hide, or the one
+    /// it maximizes.
+    Sheet,
+    /// A stack fitted to one analysis, as the dock's Plot page: it draws
+    /// that analysis' strip, none while it has nothing to draw, whatever the
+    /// sheet hides or maximizes, and no strip drawn against a signal.
+    Fitted(Option<AnalysisPresentationKey>),
+}
+
+impl StripSurface {
+    /// Whether this surface draws `model`'s strip, one of `models`.
+    pub fn draws(
+        self,
+        model: &StripModel,
+        models: &[StripModel],
+        results: &ResultViewerState,
+    ) -> bool {
+        match self {
+            Self::Sheet => model_is_visible(model, models, results),
+            Self::Fitted(drawn) => drawn == Some(model.analysis_key),
+        }
+    }
+}
+
+/// The active pane, while `surface` draws its strip: its strip model, its
+/// place among the strip's panes and the pane.
 pub fn active_pane<'a>(
     models: &'a [StripModel],
     results: &ResultViewerState,
+    surface: StripSurface,
 ) -> Option<(&'a StripModel, usize, UnitPane<'a>)> {
     let active = results.active_wave_pane.as_ref()?;
     let model = models
         .iter()
         .find(|model| model.analysis_key == active.analysis)
-        .filter(|model| model_is_visible(model, models, results))?;
+        .filter(|model| surface.draws(model, models, results))?;
     model
         .unit_panes()
         .into_iter()
@@ -918,6 +979,20 @@ pub fn show(
     } else {
         (rows, 0)
     };
+    // A strip drawn against a signal that stands maximized stands alone: its
+    // analysis' strip is maximized with it, and gives it the sheet. An
+    // analysis' strip that stands maximized stands alone too: the strips
+    // that plot its panes against a signal step aside with the rest.
+    let rows = match host.session().maximized_xy_strip() {
+        Some(index) if rows.iter().any(|(_, xy)| *xy == Some(index)) => rows
+            .into_iter()
+            .filter(|(_, xy)| *xy == Some(index))
+            .collect(),
+        None if host.session().maximized_strip.is_some() => {
+            rows.into_iter().filter(|(_, xy)| xy.is_none()).collect()
+        }
+        _ => rows,
+    };
     let separators = rows.len().saturating_sub(1) as f32 * STRIP_DIVIDER;
     let share = (avail.height() - separators) / rows.len() as f32;
     // An analysis' block grows with its strips, each kept readable, and the
@@ -970,22 +1045,26 @@ pub fn show(
             }
             let strip_height = row_heights[position];
             if let Some(index) = xy {
+                // The expression editor opens over the analysis' own strip;
+                // where that is not drawn, as while this strip stands
+                // maximized, over this one.
+                let editor_here = !rows
+                    .iter()
+                    .any(|(own, xy)| xy.is_none() && own.analysis_key == model.analysis_key);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), strip_height),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_min_height(strip_height);
+                        if editor_here {
+                            host.edit_expression(ui, model);
+                        }
                         let mut edits = ExpressionEdits::default();
-                        // An XY strip keeps a place for the maximize
-                        // control the strips drawn against time carry
-                        // beside their close one, so every scale chip
-                        // ends on one rule.
-                        let slots = 1 + usize::from(pane_chrome && !maximized && n > 1);
                         if show_xy_strip(
                             ui,
                             host,
                             model,
-                            (index, slots, several),
+                            (index, several),
                             linked_cursor_domain.as_ref(),
                             options,
                             &mut edits,
@@ -1007,6 +1086,11 @@ pub fn show(
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_min_height(strip_height);
+                    // A press in it hands the bar's tools back from a strip
+                    // drawn against a signal.
+                    if pressed_within(ui, ui.max_rect()) {
+                        host.session_mut().xy_focus.active = None;
+                    }
                     // The strip may be closed, from its rows' menu, while
                     // several strips are shown and none is maximized.
                     let closable = pane_chrome && !maximized && n > 1;
@@ -1058,10 +1142,8 @@ pub fn show(
 
     // Apply deferred mutations.
     let results = host.session_mut();
-    if let Some(index) = close_xy
-        && index < results.xy_strips.len()
-    {
-        results.xy_strips.remove(index);
+    if let Some(index) = close_xy {
+        remove_xy_strip(results, index);
     }
     if let Some((analysis, index)) = toggle_expr
         && let Some(expr) = results
@@ -1114,6 +1196,51 @@ pub fn open_expression_editor(session: &mut ResultViewerState, analysis: Analysi
 /// strip: the bar's maximize does, for the active strip.
 pub fn toggle_maximized_strip(session: &mut ResultViewerState, analysis: AnalysisPresentationKey) {
     session.maximized_strip = (session.maximized_strip != Some(analysis)).then_some(analysis);
+    session.xy_focus.maximized = None;
+    // Standing alone, it is the strip worked in: the strips drawn against a
+    // signal have stepped aside.
+    if session.maximized_strip.is_some() {
+        session.xy_focus.active = None;
+    }
+}
+
+/// Maximize the strip drawn against a signal at `index`, alone on the
+/// sheet, or, when a strip stands maximized, restore every strip: the bar's
+/// maximize does, for the active strip.
+pub fn toggle_maximized_xy_strip(session: &mut ResultViewerState, index: usize) {
+    if session.maximized_strip.is_some() {
+        session.maximized_strip = None;
+        session.xy_focus.maximized = None;
+        return;
+    }
+    if let Some(strip) = session.xy_strips.get(index) {
+        session.maximized_strip = Some(strip.analysis);
+        session.xy_focus.maximized = Some(strip.key());
+    }
+}
+
+/// Take away the strip drawn against a signal at `index`: the bar's tools
+/// go back to the strips drawn against the sweep, and while it stood
+/// maximized every strip is restored.
+pub(crate) fn remove_xy_strip(session: &mut ResultViewerState, index: usize) {
+    if index >= session.xy_strips.len() {
+        return;
+    }
+    let key = session.xy_strips.remove(index).key();
+    if session.xy_focus.active.as_ref() == Some(&key) {
+        session.xy_focus.active = None;
+    }
+    if session.xy_focus.maximized.as_ref() == Some(&key) {
+        session.xy_focus.maximized = None;
+        session.maximized_strip = None;
+    }
+    session.xy_focus.drawn.remove(&key);
+}
+
+/// Whether a press of any button landed on `rect` this frame, on the layer
+/// drawn here rather than on a menu over it.
+fn pressed_within(ui: &Ui, rect: egui::Rect) -> bool {
+    ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(rect)
 }
 
 /// Close `model`'s strip, which the bar's "N hidden" restores; its cursors
@@ -1910,16 +2037,18 @@ fn route_expressions(
 }
 
 /// One strip plotting a unit pane's curves against a signal or an
-/// expression: a header naming the abscissa, with the span of the sweep it
-/// draws, its X scale chip and a close button; the pane's own header, whose legend and scale
-/// it shares; and the plot, whose one horizontal axis is the abscissa's
-/// ruler, without the overview track the sweep's has. True when the reader
+/// expression: the pane's legend row, which starts with the analysis tag and
+/// what the curves are drawn against, and whose menu chooses again or closes
+/// the strip; and the plot, whose one horizontal axis is the abscissa's
+/// ruler, without the overview track the sweep's has. No row of its own
+/// stands over it: while the reader works in it, its tools, the span of the
+/// sweep it draws among them, stand on the sheet's bar. True when the reader
 /// closed it.
 fn show_xy_strip(
     ui: &mut Ui,
     host: &mut impl StackHost,
     model: &StripModel,
-    (index, slots, several): (usize, usize, bool),
+    (index, several): (usize, bool),
     linked_cursor_domain: Option<&CursorDomain>,
     options: StackOptions,
     edits: &mut ExpressionEdits,
@@ -1929,20 +2058,23 @@ fn show_xy_strip(
     };
     let t = Tokens::get(ui.ctx());
     let identity = super::stable_hash(&(strip.analysis, &strip.unit, &strip.abscissa));
-    let subtitle = format!("vs {}", super::xy::abscissa_label(&strip.abscissa));
-    let field_width = super::xy::sweep_range_field_width(ui, model);
-    let header = StripHeader::new(&model.kind_tag, &subtitle, &[])
-        .id_salt(("xy-strip", identity))
-        .incomplete(model.incomplete)
-        .maximizable(false)
-        .closable(options.pane_chrome)
-        .zoomed(strip.x_view.is_some() || strip.y_view.is_some())
-        .field(field_width)
-        .pane_actions(options.pane_chrome)
-        .x_scale(true)
-        .window_slots(slots)
-        .show(ui);
-    let scale_rect = header.scale_rect;
+    let against = super::xy::abscissa_label(&strip.abscissa).to_owned();
+    let panes = model.unit_panes();
+    let ordinal = panes.iter().position(|pane| pane.axis == strip.unit);
+    // A press anywhere on the strip makes it the one worked in, whose tools
+    // the bar carries; the pane it plots is the active pane.
+    if let Some(ordinal) = ordinal
+        && pressed_within(ui, ui.max_rect())
+    {
+        host.session_mut().activate_xy_strip(
+            index,
+            WavePanePresentationKey {
+                analysis: model.analysis_key,
+                unit: panes[ordinal].unit.to_owned(),
+            },
+        );
+    }
+    let active = host.session().active_xy_strip() == Some(index);
     if ui
         .ctx()
         .data_mut(|data| data.get_temp::<u64>(xy_reveal_id()))
@@ -1951,60 +2083,17 @@ fn show_xy_strip(
         ui.ctx().data_mut(|data| data.remove::<u64>(xy_reveal_id()));
         ui.scroll_to_rect(ui.max_rect(), None);
     }
-    if header.close_clicked {
-        return true;
-    }
-    let panes = model.unit_panes();
-    let span = model
-        .x_range
-        .map(|domain| super::xy::drawn_span(host.session(), &strip, domain));
-    if let (Some(rect), Some(span)) = (header.field_rect, span)
-        && let Some(edit) = super::xy::sweep_range_field(
-            ui,
-            rect,
-            model,
-            (&strip, span),
-            (
-                identity,
-                usize::from(options.readout.displayed_significant_digits().get()),
-                options.quantity,
-            ),
-        )
-        && let Some(held) = host.session_mut().xy_strips.get_mut(index)
-    {
-        match edit {
-            super::xy::SpanEdit::Typed(range) => {
-                held.sweep_range = range;
-                held.follow_view = false;
-            }
-            super::xy::SpanEdit::Follow(true) => held.follow_view = true,
-            // Let go, the strip keeps the span it was following.
-            super::xy::SpanEdit::Follow(false) => {
-                held.follow_view = false;
-                held.sweep_range = (Some(span) != model.x_range).then_some(span);
-            }
+    // With nothing to draw, the strip still names its analysis and what it
+    // is drawn against, on a row that closes it.
+    let (Some(x_domain), Some(ordinal)) = (model.x_range, ordinal) else {
+        if pane_header::against_tag_row(ui, model, &against, options.pane_chrome) {
+            return true;
         }
-        // A range read on one span is no view of another.
-        if edit != super::xy::SpanEdit::Follow(false) {
-            held.x_view = None;
-            held.y_view = None;
-        }
-    }
-    if header.fit_clicked
-        && let Some(held) = host.session_mut().xy_strips.get_mut(index)
-    {
-        held.x_view = None;
-        held.y_view = None;
-    }
-    let Some(x_domain) = model.x_range else {
-        well_hint(ui, NO_SAMPLES);
-        return false;
-    };
-    let Some(ordinal) = panes.iter().position(|pane| pane.axis == strip.unit) else {
-        well_hint(
-            ui,
-            &format!("This analysis has no {} curves to plot", strip.unit),
-        );
+        let hint = match model.x_range {
+            None => NO_SAMPLES.to_owned(),
+            Some(_) => format!("This analysis has no {} curves to plot", strip.unit),
+        };
+        well_hint(ui, &hint);
         return false;
     };
     let mut pane_exprs = route_expressions(host, model, &panes, &t);
@@ -2017,19 +2106,19 @@ fn show_xy_strip(
         linked_cursor_domain,
         options,
         gutter,
-        window_slots: slots,
+        window_slots: 1,
         several,
         strips: None,
         unplaced: &[],
         top: false,
     };
 
-    // The pane's header: its legend, its unit and its scale, which the strip
-    // shares with the pane it plots.
+    // The pane's legend row: its names and its scale, which the strip shares
+    // with the pane it plots.
     let pane_range = pane_y_range(&mut host.session_mut().derived, model, &pane.traces, |_| {});
     let auto_y = pane_auto_y(pane_range, expressions_range(&exprs), &[]);
     let log_y_available = auto_y.is_some_and(|(minimum, maximum)| minimum > 0.0 && maximum > 0.0);
-    let mut log_y = pane_log_y(host.session(), model, pane) && log_y_available;
+    let log_y = pane_log_y(host.session(), model, pane) && log_y_available;
     let cursor_a = (host.session().cursor_readout_active()
         && host.session().cursor_strip == Some(model.analysis_index))
     .then(|| {
@@ -2041,42 +2130,32 @@ fn show_xy_strip(
     .flatten();
     let input = pane_header::PaneHeader {
         height: WAVE_PANE_HEADER_HEIGHT.min(ui.available_height()),
-        active: false,
-        dimmed: false,
-        log_y,
-        log_y_available,
+        active,
+        dimmed: several && !active,
         cursor_a,
         expressions: pane_expressions(host, model, (pane, &[]), &exprs, cursor_a, &t),
-        plotted: auto_y.is_some(),
         abscissa: options
             .pane_chrome
             .then(|| abscissa_menu(host.session(), model, pane, Some(strip.abscissa.clone()))),
-        window_slots: slots,
         arrange: false,
         folded_axes: Vec::new(),
-        legend_row: false,
-        tag: false,
-        closable: false,
+        tag: true,
+        against: Some(against),
+        closable: options.pane_chrome,
     };
     let header = ui
         .push_id(("xy-strip-pane", identity), |ui| {
             host.pane_header(ui, model, pane, input)
         })
         .inner;
+    if header.close_strip {
+        return true;
+    }
     edits.toggle = edits.toggle.or(header.toggle_expression);
     edits.remove = edits.remove.or(header.remove_expression);
     if let Some(abscissa) = header.abscissa {
         repoint_xy_strip(host.session_mut(), index, abscissa);
         return false;
-    }
-    if (header.autoscale_y || header.toggle_log_y)
-        && let Some(held) = host.session_mut().xy_strips.get_mut(index)
-    {
-        held.y_view = None;
-    }
-    if header.toggle_log_y {
-        log_y = !log_y;
-        set_pane_log_y(host.session_mut(), model, pane, log_y);
     }
     if ui.available_height() >= WAVE_MIN_PLOT_HEIGHT && (auto_y.is_some() || !exprs.is_empty()) {
         ui.push_id(("xy-strip-plot", identity), |ui| {
@@ -2088,8 +2167,7 @@ fn show_xy_strip(
                     exprs: &exprs,
                     frame,
                     strip: index,
-                    log_y,
-                    scale_rect,
+                    log_y: (log_y, log_y_available),
                 },
             );
         });
@@ -2110,12 +2188,27 @@ pub(crate) fn repoint_xy_strip(
         return;
     };
     let (analysis, unit) = (strip.analysis, strip.unit.clone());
+    // The strip the reader worked in, or maximized, is still that strip.
+    let (was, now) = (
+        strip.key(),
+        crate::session::XyStripKey {
+            analysis,
+            unit: unit.clone(),
+            abscissa: abscissa.clone(),
+        },
+    );
+    let focus = &mut session.xy_focus;
+    for held in [&mut focus.active, &mut focus.maximized] {
+        if held.as_ref() == Some(&was) {
+            *held = Some(now.clone());
+        }
+    }
     if session
         .xy_strips
         .iter()
         .any(|held| held.is(analysis, &unit, &abscissa))
     {
-        session.xy_strips.remove(index);
+        remove_xy_strip(session, index);
         return;
     }
     let strip = &mut session.xy_strips[index];
@@ -2335,13 +2428,11 @@ fn show_unit_pane(
         Vec::new()
     };
     let comparison = host.comparison_marks(model, pane, exprs, &t);
-    // A pane with nothing to draw has no Y axis for its header to act on.
-    let plotted = whole.range().is_some();
     // A logarithmic axis draws a pane's positive values; one with none has
     // nothing to draw on it.
     let log_y_available = whole.positive_range().is_some();
     settle_pane_log_y(host.session_mut(), model, pane, log_y_available);
-    let mut log_y = pane_log_y(host.session(), model, pane) && log_y_available;
+    let log_y = pane_log_y(host.session(), model, pane) && log_y_available;
     if !log_y_available && log_y {
         set_pane_log_y(host.session_mut(), model, pane, false);
     }
@@ -2349,6 +2440,10 @@ fn show_unit_pane(
         analysis: model.analysis_key,
         unit: pane.unit.to_owned(),
     };
+    // A strip drawn against a signal shares its pane's key: while the reader
+    // works in it, this pane is not the active one.
+    let active = host.session().active_wave_pane.as_ref() == Some(&pane_key)
+        && host.session().active_xy_strip().is_none();
     let cursor_a = (host.session().cursor_readout_active()
         && host.session().cursor_strip == Some(model.analysis_index))
     .then(|| {
@@ -2360,21 +2455,17 @@ fn show_unit_pane(
     .flatten();
     let input = pane_header::PaneHeader {
         height: WAVE_PANE_HEADER_HEIGHT.min(ui.available_height()),
-        active: host.session().active_wave_pane.as_ref() == Some(&pane_key),
-        dimmed: several && host.session().active_wave_pane.as_ref() != Some(&pane_key),
-        log_y,
-        log_y_available,
+        active,
+        dimmed: several && !active,
         cursor_a,
         expressions: pane_expressions(host, model, (pane, unplaced), all_exprs, cursor_a, &t),
-        plotted,
         abscissa: options
             .pane_chrome
             .then(|| abscissa_menu(host.session(), model, pane, None)),
-        window_slots,
         arrange: options.pane_chrome,
         folded_axes: folded_axes(model, pane, gutter),
-        legend_row: options.pane_chrome,
         tag: options.pane_chrome && top,
+        against: None,
         closable: options.pane_chrome && window_slots > 1,
     };
     let header = host.pane_header(ui, model, pane, input);
@@ -2387,19 +2478,7 @@ fn show_unit_pane(
     edits.toggle = edits.toggle.or(header.toggle_expression);
     edits.remove = edits.remove.or(header.remove_expression);
     if let Some(abscissa) = header.abscissa {
-        open_xy_strip(ui.ctx(), host.session_mut(), model, pane.axis, abscissa);
-    }
-    if header.autoscale_y || header.toggle_log_y {
-        let view = host.session_mut().analysis_plot_view_pane_mut(
-            ResultViewer::Waves,
-            model.analysis_key,
-            pane.slot,
-        );
-        view.y = None;
-    }
-    if header.toggle_log_y {
-        log_y = !log_y;
-        set_pane_log_y(host.session_mut(), model, pane, log_y);
+        open_xy_strip(ui.ctx(), host.session_mut(), model, pane, abscissa);
     }
 
     // The automatic fit follows the X window: a zoom in time refits Y to
@@ -2898,7 +2977,7 @@ fn act_on_plot_choice(
             }
         }
         super::plot_menu::PlotChoice::PlotAgainst(abscissa) => {
-            open_xy_strip(ui.ctx(), host.session_mut(), model, pane.axis, abscissa);
+            open_xy_strip(ui.ctx(), host.session_mut(), model, pane, abscissa);
         }
         _ => {}
     }
@@ -2932,24 +3011,37 @@ fn place_cursor(
 /// Plot the `unit` pane's curves of `model` against `abscissa` in a strip of
 /// their own after `model`'s, as ViVA's YvsY makes a new graph; the strip
 /// drawn against the sweep stays as it was. A plot the stack already shows
-/// is brought into view rather than made twice.
+/// is brought into view rather than made twice. Either way it is the strip
+/// the reader works in.
 pub(crate) fn open_xy_strip(
     ctx: &egui::Context,
     session: &mut ResultViewerState,
     model: &StripModel,
-    unit: &str,
+    pane: &UnitPane,
     abscissa: rspice_results::visualization_document::Abscissa,
 ) {
     let analysis = model.analysis_key;
-    if !session
+    let unit = pane.axis;
+    let index = match session
         .xy_strips
         .iter()
-        .any(|strip| strip.is(analysis, unit, &abscissa))
+        .position(|strip| strip.is(analysis, unit, &abscissa))
     {
-        session
-            .xy_strips
-            .push(XyStrip::new(analysis, unit, abscissa.clone()));
-    }
+        Some(index) => index,
+        None => {
+            session
+                .xy_strips
+                .push(XyStrip::new(analysis, unit, abscissa.clone()));
+            session.xy_strips.len() - 1
+        }
+    };
+    session.activate_xy_strip(
+        index,
+        WavePanePresentationKey {
+            analysis,
+            unit: pane.unit.to_owned(),
+        },
+    );
     ctx.data_mut(|data| {
         data.insert_temp(
             xy_reveal_id(),

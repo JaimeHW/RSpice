@@ -398,6 +398,7 @@ fn a_waiver_recorded_on_the_page_drops_the_report_that_refused_the_run() {
         &mut app.state,
         vec![rspice_app_state::state::PreflightIssue {
             check: "Schematic validation".to_owned(),
+            headline: None,
             observed: "1 design-rule error".to_owned(),
             required: "No error-level design-rule findings".to_owned(),
             remediation: rspice_app_state::state::PreflightRemediation::DesignChecks,

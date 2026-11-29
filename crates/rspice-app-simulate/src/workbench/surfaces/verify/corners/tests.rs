@@ -1,7 +1,9 @@
 //! Corners: a run-set sweep and a corner family both fill it, the head names
 //! every point without a legend, Transpose and Failing only rearrange the
-//! same cells, a selection is the same cell however the rows are sorted, and
-//! every colour is the sheet's.
+//! same cells, a selection is the same cell however the rows are sorted,
+//! every colour is the sheet's, the turned table groups its points and pins
+//! each specification's worst, least and greatest value, and the inspector
+//! states each specification while no point is selected.
 
 use egui::{Color32, Event, Modifiers, PointerButton, Pos2};
 
@@ -10,7 +12,7 @@ use super::super::raster::{
     seed_run_set,
 };
 use super::*;
-use crate::ui::widgets::table::{Selection, Sort, SortDirection};
+use crate::ui::widgets::table::{Group, Selection, Sort, SortDirection};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
@@ -104,6 +106,28 @@ fn click(pos: Pos2) -> Vec<Event> {
     vec![Event::PointerMoved(pos), edge(true), edge(false)]
 }
 
+fn right_click(pos: Pos2) -> Vec<Event> {
+    let edge = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    vec![Event::PointerMoved(pos), edge(true), edge(false)]
+}
+
+/// The text the frame put on the clipboard.
+fn copied(output: &egui::FullOutput) -> Option<String> {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
 /// The toolbar's line, as it was painted.
 fn summary_words(output: &egui::FullOutput) -> Option<String> {
     painted(output)
@@ -137,6 +161,8 @@ fn a_run_set_sweep_with_no_corner_analysis_fills_corners() {
         Summary::failing("18 points \u{00b7} 1 fails at SS 1.62 V 125 \u{00b0}C")
     );
 
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, geometry) = settled(&ctx, &mut harness);
     assert_eq!(
@@ -201,6 +227,8 @@ fn a_corner_family_fills_corners_too() {
         corners_summary(sheet),
         Summary::failing("7 points \u{00b7} 1 fails at SS 1.62 V 125 \u{00b0}C")
     );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (_, geometry) = settled(&ctx, &mut harness);
     assert_eq!(geometry.all("table.row").len(), 4);
@@ -264,6 +292,8 @@ fn one_varying_axis_has_no_band() {
             "125 \u{00b0}C"
         ]
     );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (_, geometry) = settled(&ctx, &mut harness);
     assert!(geometry.one("table.band").is_none());
@@ -300,14 +330,14 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
             geometry.all("table.band").len(),
         )
     };
-    assert_eq!(rows(&mut harness, false, false), (2, 2));
-    assert_eq!(rows(&mut harness, false, true), (1, 2));
     assert_eq!(
-        rows(&mut harness, true, false),
-        (18, 0),
-        "a point per row, and no band over the specifications"
+        rows(&mut harness, false, false),
+        (18 + 4, 0),
+        "a point per row, then the Summary's four, and no band over the specifications"
     );
-    assert_eq!(rows(&mut harness, true, true), (1, 0));
+    assert_eq!(rows(&mut harness, false, true), (1 + 4, 0));
+    assert_eq!(rows(&mut harness, true, false), (2, 2));
+    assert_eq!(rows(&mut harness, true, true), (1, 2));
 }
 
 /// The toolbar's Transpose turns the table and keeps the selected cell: the
@@ -315,6 +345,12 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
 #[test]
 fn transposing_keeps_the_selected_cell() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    assert!(
+        !harness.state.verification.corners_transposed,
+        "Corners opens with a point a row"
+    );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let point = sheet(&harness)
         .points
         .iter()
@@ -341,7 +377,10 @@ fn transposing_keeps_the_selected_cell() {
         .min_by(|left, right| left.left().total_cmp(&right.left()))
         .expect("Transpose stands on the row");
     let _ = frame(&ctx, &mut harness, click(transpose.center()));
-    assert!(harness.state.verification.corners_transposed);
+    assert!(
+        !harness.state.verification.corners_transposed,
+        "Transpose turns the table back to a point a row"
+    );
     let selection = harness
         .state
         .verification
@@ -359,12 +398,11 @@ fn transposing_keeps_the_selected_cell() {
     );
 }
 
-/// Sorting a transposed column moves the rows, and the selection follows its
-/// point rather than its place.
+/// Sorting a transposed column moves the rows within their section, and the
+/// selection follows its point rather than its place.
 #[test]
 fn sorting_a_transposed_column_keeps_the_selected_point() {
     let mut harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
-    harness.state.verification.corners_transposed = true;
     let sheet_now = sheet(&harness);
     let slow = sheet_now
         .points
@@ -372,7 +410,7 @@ fn sorting_a_transposed_column_keeps_the_selected_point() {
         .position(|point| point.label == "SS 1.62 V 125 \u{00b0}C")
         .expect("the slow corner");
     assert_ne!(slow, 0);
-    let gain = transposed_leading(sheet_now);
+    let gain = point_leading(sheet_now);
     harness.state.verification.corners_table.selection = Some(Selection {
         row: slow,
         key: Some(RowKey::Number(slow as u64)),
@@ -392,10 +430,12 @@ fn sorting_a_transposed_column_keeps_the_selected_point() {
         .clone()
         .expect("the selection survives the sort");
     assert_eq!(selection.key, Some(RowKey::Number(slow as u64)));
+    let rows = geometry.all("table.row");
     assert_eq!(
         geometry.one("table.selected").map(|row| row.top()),
-        geometry.all("table.row").first().map(|row| row.top()),
-        "the lowest gain sorts first, and the selection moved with it"
+        rows.get(1).map(|row| row.top()),
+        "the lowest gain sorts first among the sweep's points, under the nominal \
+         point's section, and the selection moved with it"
     );
     assert_eq!(
         selected_point(sheet(&harness), &harness.state.verification),
@@ -446,6 +486,8 @@ fn every_colour_is_the_sheets_status() {
         "42.3 and 42.4 dB clear the floor but not its guard band"
     );
 
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, _) = settled(&ctx, &mut harness);
     let t = crate::ui::tokens::Tokens::get(&ctx);
@@ -505,6 +547,8 @@ fn a_point_outside_the_scope_reads_not_applicable() {
             .iter()
             .all(|cell| cell.status == CellStatus::Excluded)
     );
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let ctx = context();
     let (output, _) = settled(&ctx, &mut harness);
     let t = crate::ui::tokens::Tokens::get(&ctx);
@@ -583,6 +627,8 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
 #[test]
 fn the_selected_cell_states_its_point_value_margin_and_analysis() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    // Transposed: a specification a row, the points across.
+    harness.state.verification.corners_transposed = true;
     let point = sheet(&harness)
         .points
         .iter()
@@ -633,17 +679,17 @@ fn the_selected_cell_states_its_point_value_margin_and_analysis() {
 fn the_exported_file_is_the_sheet_as_shown() {
     let harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
     let sheet = sheet(&harness);
-    let plain = corners_csv(sheet, false, false);
-    let lines = plain.lines().collect::<Vec<_>>();
+    let transposed = corners_csv(sheet, true, false);
+    let lines = transposed.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 3);
     assert!(lines[0].starts_with(
         "Specification,Unit,Limit,Min,Max,TT \u{00b7} 1.8 V \u{00b7} 27 \u{00b0}C (nominal),"
     ));
     assert!(lines[1].starts_with("gain,dB,\u{2265} 40 dB,39.4,"));
-    let failing = corners_csv(sheet, false, true);
+    let failing = corners_csv(sheet, true, true);
     assert_eq!(failing.lines().count(), 2, "only gain fails");
-    let turned = corners_csv(sheet, true, true);
-    let lines = turned.lines().collect::<Vec<_>>();
+    let points = corners_csv(sheet, false, true);
+    let lines = points.lines().collect::<Vec<_>>();
     assert_eq!(
         lines[0],
         "Point,Process,Supply,Temperature,Status,gain (dB),idd (A)"
@@ -679,4 +725,507 @@ fn one_point_is_one_line_and_the_run_set() {
     let (_, geometry) = settled(&ctx, &mut empty);
     assert!(geometry.one("empty").is_some());
     assert!(geometry.one("table.head").is_none());
+}
+
+/// Turned, a point's row holds each coordinate as a value alone under the
+/// axis's head, its unit muted where the axis has one, and the nominal
+/// point says so in the Corner column rather than in front of a value.
+#[test]
+fn a_transposed_row_holds_values_alone_and_the_nominal_mark_under_corner() {
+    use rspice_results::provenance::{AnalysisResultSweptAxis, AnalysisResultSweptValue};
+
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    let sheet = sheet(&harness);
+    let axes = point_axes(sheet);
+    assert_eq!(axes.first(), Some(&PointAxis::Corner));
+    assert_eq!(point_leading(sheet), axes.len() + 1);
+    let nominal = sheet
+        .points
+        .iter()
+        .find(|point| point.nominal)
+        .expect("the run's nominal point");
+    let words = |point: &Point| {
+        axes.iter()
+            .map(|axis| coordinate_cell(point, axis).text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        words(nominal),
+        ["Nominal", "TT", "1.8 V", "27 \u{00b0}C"],
+        "{axes:?}"
+    );
+    let slow = sheet
+        .points
+        .iter()
+        .find(|point| point.label == "SS 1.62 V 125 \u{00b0}C")
+        .expect("the slow corner");
+    assert_eq!(words(slow), ["", "SS", "1.62 V", "125 \u{00b0}C"]);
+
+    let mut swept = slow.clone();
+    swept.corner = Some("hot_heavy".to_owned());
+    swept.swept_values = vec![AnalysisResultSweptValue {
+        axis: AnalysisResultSweptAxis::Parameter,
+        name: "rload".to_owned(),
+        value: "1k".to_owned(),
+    }];
+    let rload = PointAxis::Swept {
+        axis: AnalysisResultSweptAxis::Parameter,
+        name: "rload".to_owned(),
+    };
+    assert_eq!(coordinate_cell(&swept, &rload).text, "1k");
+    assert_eq!(
+        coordinate_cell(&swept, &PointAxis::Corner).text,
+        "hot_heavy"
+    );
+
+    let ctx = context();
+    let (output, _) = settled(&ctx, &mut harness);
+    let painted = painted(&output);
+    assert!(
+        painted.iter().any(|(words, _)| words == "Nominal"),
+        "the nominal mark is painted on its own"
+    );
+    assert!(
+        !painted
+            .iter()
+            .any(|(words, _)| words.starts_with("Nominal ")),
+        "no coordinate carries the nominal mark: {painted:?}"
+    );
+}
+
+/// A whole point selected in the turned table states every condition it was
+/// solved at, one the table has no column for among them, then what it gave
+/// each specification against its limit and by its margin, a fact row each.
+#[test]
+fn a_selected_point_states_its_conditions_and_every_value_limit_and_margin() {
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[125.0]);
+    let point = point_at(sheet(&harness), "SS", 1.62, 125.0);
+    assert!(
+        !point_axes(sheet(&harness)).contains(&PointAxis::Temperature),
+        "one temperature: no column for it"
+    );
+    harness.state.verification.corners_table.selection = Some(Selection {
+        row: 0,
+        key: Some(RowKey::Number(point as u64)),
+        column: Some(0),
+    });
+    let facts = point_facts(&harness.model, &harness.state.verification);
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    assert_eq!(
+        facts[0].rows,
+        [
+            ("Process".to_owned(), "SS".to_owned()),
+            ("Supply".to_owned(), "1.62 V".to_owned()),
+            ("Temperature".to_owned(), "125 \u{00b0}C".to_owned()),
+            ("Nominal".to_owned(), "No".to_owned()),
+        ]
+    );
+    assert_eq!(facts[1].title, "Values");
+    let sheet = sheet(&harness);
+    let expected = sheet
+        .rows
+        .iter()
+        .map(|row| {
+            let words = reading_words(row, &row.cells[point]).expect("each specification measured");
+            (row.name.clone(), words)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(facts[1].rows, expected);
+    assert_eq!(
+        facts[1].rows[0],
+        (
+            "gain".to_owned(),
+            "39.4 dB: 0.6 dB over \u{2265} 40 dB".to_owned()
+        )
+    );
+}
+
+/// A point is judged by the specifications the status bar counts and by
+/// nothing else: points fail where a counted specification fails, and a
+/// point none of whose specifications has a limit has a blank Status, as
+/// the status bar counts none of them.
+#[test]
+fn a_point_is_judged_by_the_specifications_the_status_bar_counts() {
+    let mut harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    let statuses = |sheet: &Sheet| {
+        (0..sheet.points.len())
+            .map(|point| point_status(sheet, point))
+            .collect::<Vec<_>>()
+    };
+    let judged = sheet(&harness);
+    assert!(
+        judged.summary.counts.fail > 0,
+        "{:?}",
+        judged.summary.counts
+    );
+    let limited = statuses(judged);
+    assert!(limited.iter().all(Option::is_some), "{limited:?}");
+    assert!(limited.contains(&Some(CellStatus::Fail)));
+
+    let plan_id = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("default plan")
+        .id();
+    harness.model.workspace.content.replace_active_specs(
+        plan_id,
+        vec![
+            super::super::raster::limit("gain", None, None, "dB"),
+            super::super::raster::limit("idd", None, None, "A"),
+        ],
+    );
+    refresh_verification(&mut harness.model);
+    let tracked = sheet(&harness);
+    assert_eq!(
+        tracked.summary.counts.judged(),
+        0,
+        "the status bar counts no specification"
+    );
+    assert!(statuses(tracked).iter().all(Option::is_none));
+}
+
+/// The turned table lists the nominal point first, then the named corners,
+/// then the sweep's points, each run under its band in the sheet's order; a
+/// run with no point shown has no band.
+#[test]
+fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() {
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    let mut named = sheet(&harness).clone();
+    let nominal = named
+        .points
+        .iter()
+        .position(|point| point.nominal)
+        .expect("the run's nominal point");
+    let swept = (0..named.points.len())
+        .filter(|point| *point != nominal)
+        .collect::<Vec<_>>();
+    let (hot, cold) = (swept[4], swept[1]);
+    named.points[hot].corner = Some("hot_heavy".to_owned());
+    named.points[cold].corner = Some("cold_light".to_owned());
+    let all = (0..named.points.len()).collect::<Vec<_>>();
+    let grouped::Grouping { order, groups } = grouped::grouping(&named, &all);
+    let rest = swept
+        .iter()
+        .copied()
+        .filter(|point| ![hot, cold].contains(point));
+    let expected = [nominal, cold, hot]
+        .into_iter()
+        .chain(rest)
+        .collect::<Vec<_>>();
+    assert_eq!(order, expected);
+    assert_eq!(
+        groups,
+        [
+            Group::new("Nominal", 0),
+            Group::new("Corners", 1),
+            Group::new("Sweep points", 3),
+        ]
+    );
+    let grouped::Grouping { order, groups } = grouped::grouping(&named, &[hot, swept[0]]);
+    assert_eq!(order, [hot, swept[0]]);
+    assert_eq!(
+        groups,
+        [Group::new("Corners", 0), Group::new("Sweep points", 1)],
+        "no nominal point shown, no Nominal band"
+    );
+
+    let ctx = context();
+    let (output, geometry) = settled(&ctx, &mut harness);
+    let painted = painted(&output);
+    for band in ["Nominal", "Sweep points", "Summary"] {
+        assert!(
+            painted.iter().any(|(words, _)| words == band),
+            "{band}: {painted:?}"
+        );
+    }
+    assert_eq!(
+        geometry.all("table.band").len(),
+        0,
+        "one head row, no band row"
+    );
+}
+
+/// The Summary rows pin each specification's limit, its worst value, then
+/// its least and its greatest value across the run; the worst names its
+/// point on hover.
+#[test]
+fn the_summary_rows_state_each_limit_worst_min_and_max() {
+    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    let sheet = sheet(&harness);
+    let axes = point_axes(sheet).len().max(1);
+    let rows = grouped::summary_rows(sheet, axes);
+    let labels = rows
+        .iter()
+        .map(|cells| cells[1].text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Limit", "Worst", "Min", "Max"]);
+    for cells in &rows {
+        assert_eq!(cells.len(), 1 + axes + sheet.rows.len() + 1);
+    }
+    for (index, row) in sheet.rows.iter().enumerate() {
+        let column = 1 + axes + index;
+        let worst = row.worst.as_ref().expect("each specification has a worst");
+        let value = worst.value.expect("the worst has a value");
+        assert_eq!(rows[0][column].text, limit_text(row), "{}", row.name);
+        assert_eq!(
+            rows[1][column].text,
+            format_value(value, &row.unit),
+            "{}",
+            row.name
+        );
+        let (low, high) = extremes(row).expect("every point measured");
+        assert_eq!(rows[2][column].text, format_value(low, &row.unit));
+        assert_eq!(rows[3][column].text, format_value(high, &row.unit));
+    }
+    let gain = &sheet.rows[0];
+    assert_eq!(gain.name, "gain");
+    assert_eq!(
+        grouped::worst_point(sheet, gain).as_deref(),
+        Some("SS 1.62 V 125 \u{00b0}C"),
+        "gain's worst is the point that fails it"
+    );
+}
+
+/// The point of a run-set sweep at `process`, `volts` and `celsius`.
+fn point_at(sheet: &Sheet, process: &str, volts: f64, celsius: f64) -> usize {
+    sheet
+        .points
+        .iter()
+        .position(|point| {
+            point.process.as_deref() == Some(process)
+                && point.supply_voltage == Some(volts)
+                && point.temperature_celsius == Some(celsius)
+        })
+        .expect("the sweep solved the point")
+}
+
+/// A value's hover states it in full, then how far inside or over its limit
+/// it is, inside as a share of the limit too, and says so where it is near;
+/// the plain arrangement's cells and the turned one's hover alike.
+#[test]
+fn a_value_states_its_limit_and_its_margin_on_hover() {
+    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    let sheet = sheet(&harness);
+    let (gain, idd) = (&sheet.rows[0], &sheet.rows[1]);
+    let slow = point_at(sheet, "SS", 1.62, 125.0);
+    let fast = point_at(sheet, "FF", 1.98, 125.0);
+    let typical = point_at(sheet, "TT", 1.8, 27.0);
+    assert_eq!(gain.cells[slow].status, CellStatus::Fail);
+    assert_eq!(
+        reading_words(gain, &gain.cells[slow]).as_deref(),
+        Some("39.4 dB: 0.6 dB over \u{2265} 40 dB")
+    );
+    assert_eq!(idd.cells[fast].status, CellStatus::Near);
+    assert_eq!(
+        reading_words(idd, &idd.cells[fast]).as_deref(),
+        Some("1.16 mA: 40 \u{00b5}A inside \u{2264} 1.2 mA (3.3 %), near its limit")
+    );
+    assert_eq!(idd.cells[typical].status, CellStatus::Pass);
+    let typical_words = reading_words(idd, &idd.cells[typical]).expect("a value");
+    let value = idd.cells[typical].value.expect("a value");
+    assert!(
+        typical_words.starts_with(&format!("{}: ", format_value(value, &idd.unit)))
+            && typical_words.ends_with(" inside \u{2264} 1.2 mA (33 %)"),
+        "a passing value states its share of the limit and nothing of being near: \
+         {typical_words}"
+    );
+}
+
+/// With no point selected, the inspector states each specification: its
+/// worst value and the point it fell at, and how many of the points it
+/// judged pass; its limit is the table's Limit row, not the inspector's.
+#[test]
+fn with_no_point_selected_the_inspector_states_each_specification() {
+    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    assert!(harness.state.verification.corners_table.selection.is_none());
+    assert!(point_facts(&harness.model, &harness.state.verification).is_empty());
+    let facts = specification_facts(&harness.model);
+    let sheet = sheet(&harness);
+    assert_eq!(
+        facts
+            .iter()
+            .map(|facts| facts.title.as_str())
+            .collect::<Vec<_>>(),
+        ["gain", "idd"]
+    );
+    let gain = &sheet.rows[0];
+    let worst = gain.worst.as_ref().expect("gain has a worst");
+    assert_eq!(
+        facts[0].rows,
+        [
+            (
+                "Worst".to_owned(),
+                format!(
+                    "{} at SS 1.62 V 125 \u{00b0}C",
+                    format_value(worst.value.expect("a value"), &gain.unit)
+                )
+            ),
+            ("Passing".to_owned(), "17 of 18".to_owned()),
+        ]
+    );
+}
+
+/// The points table's first point, the nominal one, and the centre of its
+/// cell under specification `spec`, once the page has settled.
+fn nominal_cell(
+    ctx: &egui::Context,
+    harness: &mut FeatureHarness<SimulateFeature>,
+    spec: usize,
+) -> (usize, Pos2) {
+    let (_, geometry) = settled(ctx, harness);
+    let sheet = sheet(harness);
+    let nominal = sheet
+        .points
+        .iter()
+        .position(|point| point.nominal)
+        .expect("the run's nominal point");
+    let line = geometry.all("table.row")[0];
+    let head = geometry
+        .one(&format!("table.head.{}", point_leading(sheet) + spec))
+        .expect("the specification's head");
+    (nominal, Pos2::new(head.center().x, line.center().y))
+}
+
+/// Right-click a point's cell, then take `item` from its menu; the frame
+/// that took it.
+fn take_from_menu(
+    ctx: &egui::Context,
+    harness: &mut FeatureHarness<SimulateFeature>,
+    at: Pos2,
+    item: usize,
+) -> egui::FullOutput {
+    let _ = frame(ctx, harness, right_click(at));
+    let (output, geometry) = frame(ctx, harness, Vec::new());
+    let words = painted(&output)
+        .into_iter()
+        .map(|(words, _)| words)
+        .collect::<Vec<_>>();
+    for label in ["Open in Results", "Plot across corners", "Copy"] {
+        assert!(
+            words.iter().any(|words| words == label),
+            "{label}: {words:?}"
+        );
+    }
+    let row = geometry
+        .one(&format!("menu.{item}"))
+        .expect("the menu's item");
+    frame(ctx, harness, click(row.center())).0
+}
+
+/// A point's row menu opens the analysis that gave a value in Results, as a
+/// double-click and Enter do, plots the specification's own measurement
+/// across every point in Results' sweep viewer, and copies the selected row
+/// under its heads.
+#[test]
+fn a_points_menu_opens_plots_and_copies_it() {
+    let app = || run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    let evidence_for = |harness: &FeatureHarness<SimulateFeature>, spec: usize, point: usize| {
+        evidence_at(
+            harness.model.simulation.active_run().expect("run"),
+            sheet(harness),
+            spec,
+            point,
+        )
+        .expect("an analysis gave the value")
+    };
+    let ctx = context();
+
+    // Open in Results.
+    let mut harness = app();
+    let (nominal, at) = nominal_cell(&ctx, &mut harness, 0);
+    let evidence = evidence_for(&harness, 0, nominal);
+    let _ = take_from_menu(&ctx, &mut harness, at, 0);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(
+        harness.wb.workspace,
+        crate::workbench::state::Workspace::Results
+    );
+
+    // Enter opens the selected cell as the menu does.
+    let mut harness = app();
+    let (_, at) = nominal_cell(&ctx, &mut harness, 0);
+    let _ = frame(&ctx, &mut harness, click(at));
+    let enter = Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = frame(&ctx, &mut harness, vec![enter]);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(
+        harness.wb.workspace,
+        crate::workbench::state::Workspace::Results
+    );
+
+    // Plot across corners on supply current, the second specification: its
+    // analysis in Results' sweep viewer, drawing supply current, not the
+    // first measurement the viewer would draw unasked.
+    let mut harness = app();
+    let (nominal, at) = nominal_cell(&ctx, &mut harness, 1);
+    let evidence = evidence_for(&harness, 1, nominal);
+    let _ = take_from_menu(&ctx, &mut harness, at, 1);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(
+        harness
+            .wb
+            .outbox
+            .take::<crate::workbench::framework::requests::ShowSweepOutput>()
+            .map(|output| output.0),
+        Some("idd".to_owned())
+    );
+    assert_eq!(
+        harness.wb.workspace,
+        crate::workbench::state::Workspace::Results
+    );
+    let executed = std::iter::from_fn(|| {
+        harness
+            .wb
+            .outbox
+            .take::<crate::workbench::framework::feature::Execute>()
+    })
+    .map(|execute| execute.0)
+    .collect::<Vec<_>>();
+    assert!(
+        executed.contains(&ids::RESULT_SWEEP),
+        "the sweep viewer opens: {executed:?}"
+    );
+
+    // Copy: the selected point's row under the named heads.
+    let mut harness = app();
+    let (nominal, at) = nominal_cell(&ctx, &mut harness, 0);
+    let _ = take_from_menu(&ctx, &mut harness, at, 2);
+    let (output, _) = frame(&ctx, &mut harness, Vec::new());
+    let sheet = sheet(&harness);
+    let point = &sheet.points[nominal];
+    let axes = point_axes(sheet);
+    let heads = axes
+        .iter()
+        .map(axis_name)
+        .chain(sheet.rows.iter().map(|row| row.name.clone()))
+        .collect::<Vec<_>>()
+        .join("\t");
+    let line = axes
+        .iter()
+        .map(|axis| coordinate_cell(point, axis).text)
+        .chain(
+            sheet
+                .rows
+                .iter()
+                .map(|row| format_value(row.cells[nominal].value.expect("a value"), &row.unit)),
+        )
+        .collect::<Vec<_>>()
+        .join("\t");
+    assert_eq!(copied(&output), Some(format!("{heads}\n{line}")));
 }

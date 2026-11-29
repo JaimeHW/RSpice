@@ -12,7 +12,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use rspice_app_state::state::VerificationPage;
+use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 
 /// Canonical composition family for a GUI surface.
@@ -250,7 +250,7 @@ macro_rules! define_surface_catalog {
 define_surface_catalog! {
     Project => { id: "project", label: "Project overview", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=project" },
     Design => { id: "design", label: "Design entry", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=design" },
-    Simulate => { id: "simulate", label: "Simulation setup", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=simulate" },
+    Simulate => { id: "simulate", label: "Simulate", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=simulate" },
     Stimulus => { id: "stimulus", label: "Stimulus Library", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=stimulus" },
     Results => { id: "results", label: "Results", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=results" },
     Verify => { id: "verify", label: "Verify", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=verify" },
@@ -284,15 +284,25 @@ impl SurfaceId {
     pub const fn has_navigator(self) -> bool {
         !matches!(self, Self::Project)
     }
+
+    /// Whether the workspace keeps an inspector beside its page. Simulate
+    /// keeps none: each of its pages edits its selected row itself, and a
+    /// run's results are its bar's Open Run away.
+    #[must_use]
+    pub const fn has_inspector(self) -> bool {
+        !matches!(self, Self::Simulate)
+    }
 }
 
 /// A page of a workspace a link may open on, named after the workspace's
-/// own selector: `?view=verify&page=corners`. It says where a link lands,
-/// not which surface is open, so it is no part of a route's identity and the
-/// address the workbench writes back names none.
+/// own selector: `?view=verify&page=corners`, `?view=simulate&page=outputs`.
+/// It says where a link lands, not which surface is open, so it is no part
+/// of a route's identity and the address the workbench writes back names
+/// none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkedPage {
     Verify(VerificationPage),
+    Simulate(SimulationPage),
 }
 
 impl LinkedPage {
@@ -303,6 +313,10 @@ impl LinkedPage {
             SurfaceId::Verify => VerificationPage::NAVIGATION
                 .into_iter()
                 .map(Self::Verify)
+                .find(|page| page.name() == name),
+            SurfaceId::Simulate => SimulationPage::NAVIGATION
+                .into_iter()
+                .map(Self::Simulate)
                 .find(|page| page.name() == name),
             _ => None,
         }
@@ -317,6 +331,15 @@ impl LinkedPage {
             Self::Verify(VerificationPage::MonteCarlo) => "monte-carlo",
             Self::Verify(VerificationPage::Checks) => "checks",
             Self::Verify(VerificationPage::Reference) => "reference",
+            Self::Simulate(SimulationPage::Analyses) => "analyses",
+            Self::Simulate(SimulationPage::Excitations) => "stimuli",
+            Self::Simulate(SimulationPage::Variables) => "variables",
+            Self::Simulate(SimulationPage::Outputs) => "outputs",
+            Self::Simulate(SimulationPage::RunSet) => "corners-and-sweeps",
+            Self::Simulate(SimulationPage::Models) => "models",
+            Self::Simulate(SimulationPage::ConnectRules) => "connect-rules",
+            Self::Simulate(SimulationPage::Solver) => "options",
+            Self::Simulate(SimulationPage::Save) => "save",
         }
     }
 }

@@ -1,8 +1,7 @@
 //! Waveform instrument presentation over active-pane host operations.
 
 use super::{
-    ExportRequests, ResultBarMetrics, export_menu, instrument_control, instrument_segment,
-    instrument_separator,
+    ExportRequests, ResultBarMetrics, export_menu, instrument_segment, instrument_separator,
 };
 use egui::Ui;
 use rspice_ui_kit::{
@@ -56,7 +55,8 @@ pub struct InstrumentAvailability {
 }
 
 /// What the bar's strip tools read for the active strip: whether one is
-/// active for them to act on, its X scale, and whether a strip is maximized.
+/// active for them to act on, its X scale, whether a strip is maximized and
+/// whether the sheet stands more than one.
 #[derive(Debug, Clone, Default)]
 pub struct StripTools {
     /// Whether a strip is active for the tools to act on.
@@ -67,6 +67,9 @@ pub struct StripTools {
     pub log_x_refusal: Option<String>,
     /// Whether a strip stands maximized.
     pub maximized: bool,
+    /// Whether the sheet stands more than one strip, so that one could
+    /// stand alone.
+    pub several_strips: bool,
 }
 
 /// A request applied by the host to its current active pane and local tools.
@@ -108,6 +111,16 @@ pub trait WaveInstrumentHost {
     fn strip_tools(&self) -> Option<StripTools> {
         None
     }
+    /// The width the active strip's own field takes on the bar: the span of
+    /// the sweep a strip drawn against a signal draws, and the toggle that
+    /// has it follow its analysis' strip. `None` while the active strip has
+    /// none.
+    fn strip_field_width(&self) -> Option<f32> {
+        None
+    }
+    /// Draw the active strip's own field, left to right at the bar's
+    /// control height.
+    fn strip_field(&mut self, _ui: &mut Ui) {}
 }
 
 pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl WaveInstrumentHost) {
@@ -139,7 +152,22 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
                 }
                 let room = remaining.x - (ui.cursor().left() - left);
                 let controls = bar_controls(&availability, host);
-                let (shown, folded) = fold(ui, &controls, room);
+                // The active strip's own field comes last, after the
+                // window controls, so nothing moves when it comes. Where
+                // the bar has no room for it, it waits behind "More" with
+                // the controls that fold. It keeps a rule's width of air
+                // before the bar's right-hand actions, so it never reads as
+                // one of them.
+                let field = host.strip_field_width();
+                let field_on_bar = field.is_some_and(|width| {
+                    needed_widths(ui, &controls, None).iter().sum::<f32>()
+                        + SEPARATOR_WIDTH
+                        + width
+                        + SEPARATOR_WIDTH
+                        <= room
+                });
+                let field_folded = field.is_some() && !field_on_bar;
+                let (shown, folded) = fold(ui, &controls, room, field_folded, None);
                 let mut group = None;
                 for control in &controls[..shown] {
                     if group.is_some_and(|group| group != control.group) {
@@ -152,27 +180,12 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
                         host.request(action);
                     }
                 }
-                if folded {
+                if field_on_bar {
                     instrument_separator(ui);
-                    let more = Button::new(MORE)
-                        .menu()
-                        .show(ui)
-                        .on_hover_text("The instrument controls the bar has no room for");
-                    egui::Popup::menu(&more).show(|ui| {
-                        let mut group = None;
-                        for control in &controls[shown..] {
-                            if group.is_some_and(|group| group != control.group) {
-                                ui.separator();
-                            }
-                            group = Some(control.group);
-                            if control.show_in_menu(ui).clicked()
-                                && let Some(action) = control.action()
-                            {
-                                host.request(action);
-                                ui.close();
-                            }
-                        }
-                    });
+                    host.strip_field(ui);
+                }
+                if folded {
+                    more_menu(ui, host, &controls[shown..], None, field_folded);
                 }
             },
         );
@@ -180,50 +193,98 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
 }
 
 /// The plot tools a page beside a document offers on its toolbar band, at
-/// the band's control height: the A/B and horizontal cursors, then zoom and
-/// fit on the active strip. Box zoom and pan stay gestures (a right drag, a
-/// Shift drag), and the display toggles stay on the Results sheet. The
-/// cursor tools are the bar's segments, lit by the neutral fill, and the
-/// glyphs its flat tools, so the band reads as the bar does.
+/// the band's control height: the A/B and horizontal cursors, box zoom and
+/// pan, zoom and fit, and, where the host has a strip, its + Trace and
+/// log X, all acting on the active strip. They are the bar's own controls,
+/// in its order and with its actions: the cursor tools its segments, lit by
+/// the neutral fill, the glyphs its flat tools and + Trace and log X its
+/// buttons, at the band's height, so the band reads as the bar does. The
+/// display toggles, the exports and maximize stay on the Results sheet.
 pub fn show_plot_tools(ui: &mut Ui, host: &mut impl WaveInstrumentHost) {
     let availability = InstrumentAvailability {
         limits_available: false,
         envelope_available: false,
         marker_available: false,
     };
+    // The bar's own controls, in its order: the display toggles, the
+    // exports and maximize stay in Results, and the dock maximizes itself.
     let controls: Vec<BarControl> = bar_controls(&availability, &*host)
         .into_iter()
-        .filter(|control| matches!(control.group, CURSOR_GROUP | ZOOM_GROUP))
+        .filter(|control| {
+            matches!(
+                control.group,
+                CURSOR_GROUP | GESTURE_GROUP | ZOOM_GROUP | STRIP_GROUP
+            )
+        })
         .collect();
-    let height = ui.spacing().interact_size.y;
+    let height = Some(ui.spacing().interact_size.y);
     ui.spacing_mut().item_spacing.x = CONTROL_GAP;
+    // Where the band has no room for them all, the rest fold behind "More",
+    // as the bar's do.
+    let (shown, folded) = fold(ui, &controls, ui.available_width(), false, height);
     let mut group = None;
-    for control in &controls {
+    for control in &controls[..shown] {
         if group.is_some_and(|group| group != control.group) {
-            super::instrument_separator(ui);
+            instrument_separator(ui);
         }
         group = Some(control.group);
-        let response = if let ControlKind::Glyph(icon) = &control.kind {
-            IconButton::new(*icon)
-                .side(height)
-                .on(control.on)
-                .tooltip(&control.tooltip)
-                .show(ui)
-        } else {
-            let label = control.kind.label().unwrap_or_default();
-            instrument_segment(ui, label, control.on, &control.tooltip, height)
-        };
-        if response.clicked()
+        if control.show(ui, height).clicked()
             && let Some(action) = control.action()
         {
             host.request(action);
         }
     }
+    if folded {
+        more_menu(ui, host, &controls[shown..], height, false);
+    }
+}
+
+/// "More" and its menu: the `folded` controls, by group, and the active
+/// strip's own field when it `field_waits` there too; `compact` tall on a
+/// band whose controls stand at another height than the bar's.
+fn more_menu(
+    ui: &mut Ui,
+    host: &mut impl WaveInstrumentHost,
+    folded: &[BarControl],
+    compact: Option<f32>,
+    field_waits: bool,
+) {
+    instrument_separator(ui);
+    let more = Button::new(MORE).menu();
+    let more = if compact.is_some() {
+        more.compact()
+    } else {
+        more
+    }
+    .show(ui)
+    .on_hover_text("The instrument controls the bar has no room for");
+    egui::Popup::menu(&more).show(|ui| {
+        let mut group = None;
+        for control in folded {
+            if group.is_some_and(|group| group != control.group) {
+                ui.separator();
+            }
+            group = Some(control.group);
+            if control.show_in_menu(ui).clicked()
+                && let Some(action) = control.action()
+            {
+                host.request(action);
+                ui.close();
+            }
+        }
+        if field_waits {
+            if !folded.is_empty() {
+                ui.separator();
+            }
+            ui.horizontal(|ui| host.strip_field(ui));
+        }
+    });
 }
 
 /// The groups of the bar's controls a page beside a document offers: the
-/// cursor tools, and zoom and fit.
+/// cursor tools, box zoom and pan, zoom and fit, and the strip's own tools.
 const CURSOR_GROUP: u8 = 0;
+const GESTURE_GROUP: u8 = 1;
 const ZOOM_GROUP: u8 = 2;
 /// The active strip's tools, + Trace and log X, after the display
 /// toggles; then maximize, with the restore of closed strips beside it.
@@ -255,16 +316,6 @@ enum ControlKind {
     /// A glyph that latches a state of the sheet's windows, maximize: lit by
     /// the neutral fill and the full ink, as no accent is drawn for it.
     Latch(Icon),
-}
-
-impl ControlKind {
-    /// The words the control reads, or none for a glyph.
-    fn label(&self) -> Option<&str> {
-        match self {
-            Self::Segment(label) | Self::Toggle(label) | Self::Action(label) => Some(label),
-            Self::Glyph(_) | Self::Latch(_) => None,
-        }
-    }
 }
 
 /// One control of the bar, which it draws in its row while there is room
@@ -316,13 +367,20 @@ impl BarControl {
         }
     }
 
-    /// The width the control takes in the bar, its gap included.
-    fn width(&self, ui: &Ui) -> f32 {
-        let side = ResultBarMetrics::of(ui).instrument_control;
+    /// The width the control takes in the bar, or on a band where it stands
+    /// `compact` tall, its gap included.
+    fn width(&self, ui: &Ui, compact: Option<f32>) -> f32 {
+        let side = compact.unwrap_or_else(|| ResultBarMetrics::of(ui).instrument_control);
         let own = match &self.kind {
             ControlKind::Glyph(_) | ControlKind::Latch(_) => side,
             ControlKind::Toggle(label) | ControlKind::Action(label) => {
-                Button::new(label).measured_width(ui)
+                let button = Button::new(label);
+                if compact.is_some() {
+                    button.compact()
+                } else {
+                    button
+                }
+                .measured_width(ui)
             }
             ControlKind::Segment(label) => {
                 let galley = ui.painter().layout_no_wrap(
@@ -337,9 +395,27 @@ impl BarControl {
     }
 
     fn show_on_bar(&self, ui: &mut Ui) -> egui::Response {
+        self.show(ui, None)
+    }
+
+    /// Draw the control on the bar, or `compact` tall on a band whose
+    /// controls stand at another height, as the dock's Plot page band's
+    /// stand at the compact height: the same control, at that height.
+    fn show(&self, ui: &mut Ui, compact: Option<f32>) -> egui::Response {
+        fn sized(button: Button<'_>, compact: Option<f32>) -> Button<'_> {
+            if compact.is_some() {
+                button.compact()
+            } else {
+                button
+            }
+        }
+        let side = compact.unwrap_or_else(|| ResultBarMetrics::of(ui).instrument_control);
         match &self.kind {
             ControlKind::Toggle(label) => {
-                let button = Button::new(label).selected(self.on).enabled(self.enabled);
+                let button = sized(
+                    Button::new(label).selected(self.on).enabled(self.enabled),
+                    compact,
+                );
                 match self.accessible {
                     Some(name) => button.accessible_label(name),
                     None => button,
@@ -348,21 +424,20 @@ impl BarControl {
                 .on_hover_text(&self.tooltip)
                 .on_disabled_hover_text(self.disabled_hover())
             }
-            ControlKind::Action(label) => Button::new(label)
-                .enabled(self.enabled)
+            ControlKind::Action(label) => sized(Button::new(label).enabled(self.enabled), compact)
                 .show(ui)
                 .on_hover_text(&self.tooltip)
                 .on_disabled_hover_text(self.disabled_hover()),
             ControlKind::Segment(label) => self.explained(
                 ui.add_enabled_ui(self.enabled, |ui| {
-                    instrument_control(ui, label, self.on, &self.tooltip)
+                    instrument_segment(ui, label, self.on, &self.tooltip, side)
                 })
                 .inner,
             ),
             ControlKind::Glyph(icon) => self.explained(
                 ui.add_enabled_ui(self.enabled, |ui| {
                     IconButton::new(*icon)
-                        .side(ResultBarMetrics::of(ui).instrument_control)
+                        .side(side)
                         .on(self.on)
                         .tooltip(&self.tooltip)
                         .show(ui)
@@ -372,7 +447,7 @@ impl BarControl {
             ControlKind::Latch(icon) => self.explained(
                 ui.add_enabled_ui(self.enabled, |ui| {
                     IconButton::new(*icon)
-                        .side(ResultBarMetrics::of(ui).instrument_control)
+                        .side(side)
                         .on(self.on)
                         .plain()
                         .tooltip(&self.tooltip)
@@ -554,20 +629,25 @@ fn bar_controls(
                 || Some(InstrumentAction::ToggleLogX),
             )
         });
-        let (glyph, name) = if tools.maximized {
-            (Icon::Restore, "Restore strips")
-        } else {
-            (Icon::Maximize, "Maximize strip")
-        };
-        bar.push(control(
-            WINDOW_GROUP,
-            ControlKind::Latch(glyph),
-            name,
-            name,
-            tools.maximized,
-            tools.active || tools.maximized,
-            || Some(InstrumentAction::ToggleMaximize),
-        ));
+        // Maximize stands one strip alone: a sheet of one strip has nothing
+        // for it to do until a strip stands maximized, when it restores the
+        // rest.
+        if tools.maximized || tools.several_strips {
+            let (glyph, name) = if tools.maximized {
+                (Icon::Restore, "Restore strips")
+            } else {
+                (Icon::Maximize, "Maximize strip")
+            };
+            bar.push(control(
+                WINDOW_GROUP,
+                ControlKind::Latch(glyph),
+                name,
+                name,
+                tools.maximized,
+                tools.active || tools.maximized,
+                || Some(InstrumentAction::ToggleMaximize),
+            ));
+        }
     }
     let hidden = host.hidden_strip_count();
     if hidden > 0 {
@@ -594,37 +674,46 @@ fn capitalized(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// How many of `controls` the bar draws in `width`, and whether the rest
-/// fold behind "More": the controls in order while they fit, with room
-/// kept for "More" whenever any is left out.
-fn fold(ui: &Ui, controls: &[BarControl], width: f32) -> (usize, bool) {
-    let widths: Vec<f32> = controls.iter().map(|control| control.width(ui)).collect();
-    let separated = |index: usize| index > 0 && controls[index - 1].group != controls[index].group;
-    let total: f32 = widths
+/// The width each of `controls` takes in the bar, or `compact` tall on a
+/// band, its gap and the separator before it included.
+fn needed_widths(ui: &Ui, controls: &[BarControl], compact: Option<f32>) -> Vec<f32> {
+    controls
         .iter()
         .enumerate()
-        .map(|(index, width)| {
-            width
-                + if separated(index) {
-                    SEPARATOR_WIDTH
-                } else {
-                    0.0
-                }
+        .map(|(index, control)| {
+            let separated = index > 0 && controls[index - 1].group != control.group;
+            control.width(ui, compact) + if separated { SEPARATOR_WIDTH } else { 0.0 }
         })
-        .sum();
-    if total <= width {
+        .collect()
+}
+
+/// How many of `controls` the bar draws in `width`, and whether the rest
+/// fold behind "More": the controls in order while they fit, with room
+/// kept for "More" whenever any is left out, or whenever something else
+/// waits behind it already (`more_anyway`).
+fn fold(
+    ui: &Ui,
+    controls: &[BarControl],
+    width: f32,
+    more_anyway: bool,
+    compact: Option<f32>,
+) -> (usize, bool) {
+    let widths = needed_widths(ui, controls, compact);
+    if !more_anyway && widths.iter().sum::<f32>() <= width {
         return (controls.len(), false);
     }
-    let more = Button::new(MORE).menu().measured_width(ui) + CONTROL_GAP + SEPARATOR_WIDTH;
+    let more = Button::new(MORE).menu();
+    let more = if compact.is_some() {
+        more.compact()
+    } else {
+        more
+    }
+    .measured_width(ui)
+        + CONTROL_GAP
+        + SEPARATOR_WIDTH;
     let mut used = 0.0;
     let mut shown = 0;
-    for (index, control_width) in widths.iter().enumerate() {
-        let needed = control_width
-            + if separated(index) {
-                SEPARATOR_WIDTH
-            } else {
-                0.0
-            };
+    for (index, needed) in widths.iter().enumerate() {
         if used + needed + more > width {
             break;
         }

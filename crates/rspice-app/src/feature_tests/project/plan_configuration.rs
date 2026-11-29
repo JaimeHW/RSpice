@@ -263,7 +263,7 @@ fn a_plan_naming_a_deleted_configuration_is_refused_before_solving() {
         report
             .blockers
             .iter()
-            .any(|blocker| blocker.check == "Plan configuration"
+            .any(|blocker| blocker.check == "Design"
                 && blocker
                     .observed
                     .starts_with("The configuration this plan runs was deleted.")

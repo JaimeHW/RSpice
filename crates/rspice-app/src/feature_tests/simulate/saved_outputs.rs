@@ -252,7 +252,7 @@ fn divider_resistors(e: &mut Engineer) {
     e.transient("1u", "10u");
 }
 
-/// Outputs & expressions > Add output…: an expression named `name`
+/// Outputs > Add output…: an expression named `name`
 /// evaluating `expression`, stored at every point or, unless `save`d,
 /// evaluated on demand, and Add output.
 fn add_expression(e: &mut Engineer, name: &str, expression: &str, save: bool) {
@@ -262,7 +262,7 @@ fn add_expression(e: &mut Engineer, name: &str, expression: &str, save: bool) {
 /// An output added from Outputs' Add output dialog. Its kind is read from
 /// what `expression` says.
 fn add_output(e: &mut Engineer, name: &str, expression: &str, save: bool) {
-    e.setup_page("Outputs & expressions");
+    e.setup_page("Outputs");
     e.press("Add output\u{2026}", Role::Button);
     e.press("Name", Role::TextInput);
     e.type_text(name);
@@ -325,7 +325,7 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
     assert_eq!(
         remediation,
         PreflightRemediation::SavedOutput {
-            name: "typo".to_owned()
+            name: Some("typo".to_owned())
         }
     );
     e.replay.app.state.simulate.selected_saved_output = None;
@@ -354,7 +354,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
     let e = &mut engineer;
     divider(e);
     add_output(e, "vout", "V(out)", true);
-    e.setup_page("Outputs & expressions");
+    e.setup_page("Outputs");
     forget_output_check();
     take_output_checks_built();
     let outputs_page = e.painted();
@@ -365,7 +365,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
         "two frames with no edit build the check once"
     );
 
-    e.setup_page("Save, streaming & retention policy");
+    e.setup_page("Save");
     let save_page = e.painted();
     assert_eq!(
         take_output_checks_built(),
@@ -444,7 +444,7 @@ fn lowering_datasets_kept_deletes_no_run_until_the_next_run() {
     let (held, limit) = state(e);
     assert_eq!((held.len(), limit), (8, 20));
 
-    e.setup_page("Save, streaming & retention policy");
+    e.setup_page("Save");
     e.press("Datasets kept", Role::ComboBox);
     e.press("5 datasets", Role::ListBoxOption);
     e.painted();

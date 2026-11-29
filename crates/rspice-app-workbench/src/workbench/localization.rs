@@ -850,7 +850,7 @@ define_messages! {
     NetlistFirstOpenInNetlist => "Open in Netlist",
     NetlistFirstCreateSchematic => "Create schematic…",
     NetlistFirstNoSchematic => "No schematic in this project.",
-    NetlistFirstNoPlan => "This project runs its deck, not a simulation plan.",
+    NetlistFirstNoPlan => "This project runs its deck, not a test.",
     DeckSetupTitle => "Deck setup",
     DeckSetupSummary => "{analyses} · {settings}",
     DeckSetupAnalysisCountSingular => "{count} analysis",

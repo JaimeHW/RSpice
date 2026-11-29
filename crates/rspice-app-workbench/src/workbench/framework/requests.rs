@@ -362,6 +362,17 @@ impl Request for SetFamilyFilter {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Draw this output, by the name the sweep table gives it, in Results' sweep
+/// viewer. Raised by a hand-off that opens the viewer on one measurement
+/// across a sweep's points, as it runs the viewer's command, and taken
+/// straight after that command returns.
+#[derive(Clone, Debug)]
+pub struct ShowSweepOutput(pub String);
+
+impl Request for ShowSweepOutput {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Put this answer on the status bar once the commands the same call raised
 /// have run. Raised by a gesture that runs a command and then says what it
 /// did, so its answer is the one the bar shows, over anything the command's

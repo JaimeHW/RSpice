@@ -3,13 +3,12 @@
 //! Each view's second line is counted from what that view draws; the runs
 //! list puts the newest first and marks the reference.
 
-use super::super::simulate::simulate_nav_meta;
 use super::super::verify::{VerifyNavigator, verification_flow_presentation, verify};
 use super::flow_row_geometry;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+use crate::state::VerificationPage;
 use crate::state::pdk_config::PdkConfig;
 use crate::state::{AnalysisResult, AnalysisType, SimulationRun, SimulationState};
-use crate::state::{SimulationPage, VerificationPage};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::SimulateFeature;
@@ -34,31 +33,6 @@ fn result(trail: Vec<bool>) -> YieldResult {
         samples: vec![1.0; trail.len()],
         trail,
     }
-}
-
-#[test]
-fn simulation_models_meta_counts_only_active_plan_bindings() {
-    let mut model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
-
-    assert_eq!(
-        simulate_nav_meta(&model, SimulationPage::Models, "unused", None, 0),
-        None,
-        "globally available libraries are not owned by the active simulation plan",
-    );
-
-    model
-        .sim_setup
-        .model_bindings
-        .push(crate::state::model_library::SimulationPlanModelBinding {
-            library_name: "project-process-models".to_owned(),
-            source_digest: ContentDigest::from_bytes([0x6d; 32]),
-            selected_corner: Some("tt".to_owned()),
-        });
-
-    assert_eq!(
-        simulate_nav_meta(&model, SimulationPage::Models, "unused", None, 0),
-        Some("1".to_owned()),
-    );
 }
 
 /// The Checks row counts the run's checks as the Checks view lists them, and

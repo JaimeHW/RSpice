@@ -6,7 +6,10 @@
 
 use std::collections::HashSet;
 
-use super::{RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets};
+use super::{
+    RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets, WrittenValues,
+    read_value,
+};
 use crate::analysis_kind::AnalysisKind;
 
 /// One refusal, identified by a stable code.
@@ -16,24 +19,34 @@ pub struct RunSetError {
     pub id: &'static str,
     /// The dimension the refusal is about, when it is about one.
     pub dimension_id: Option<String>,
+    /// The named corner the refusal is about, when it is about one.
+    pub corner_id: Option<String>,
     /// What is wrong, in the words the user needs to fix it.
     pub message: String,
 }
 
 impl RunSetError {
-    fn global(id: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn global(id: &'static str, message: impl Into<String>) -> Self {
         Self {
             id,
             dimension_id: None,
+            corner_id: None,
             message: message.into(),
         }
     }
 
-    fn about(id: &'static str, dimension_id: &str, message: impl Into<String>) -> Self {
+    pub(super) fn about(id: &'static str, dimension_id: &str, message: impl Into<String>) -> Self {
         Self {
-            id,
             dimension_id: Some(dimension_id.to_owned()),
-            message: message.into(),
+            ..Self::global(id, message)
+        }
+    }
+
+    /// A refusal about the named corner `corner_id`.
+    pub(super) fn on_corner(id: &'static str, corner_id: &str, message: impl Into<String>) -> Self {
+        Self {
+            corner_id: Some(corner_id.to_owned()),
+            ..Self::global(id, message)
         }
     }
 }
@@ -292,6 +305,8 @@ pub fn validate_with_task_count(
         }
     }
 
+    corner_errors(state, targets, &mut errors);
+
     let lengths: Vec<usize> = axis_lengths(state);
 
     if state.composition.mode == RunSetCompositionMode::Zipped {
@@ -388,7 +403,7 @@ pub fn validate_with_task_count(
         });
     }
 
-    if lengths.is_empty() {
+    if lengths.is_empty() && state.enabled_corners().next().is_none() {
         warnings.push(RunSetWarning {
             id: "RUNSET-NO-DIMENSIONS",
             message: "The run set resolves to one nominal point because no dimensions are enabled."
@@ -412,6 +427,85 @@ pub fn validate_with_task_count(
     }
 }
 
+/// What stops the corners from running, each refusal about its corner and
+/// naming it: a name missing, not one line, or held by an earlier corner;
+/// and, on a switched-on corner, a value given to an axis the run set no
+/// longer has, or one its switched-on axis does not read. A switched-off
+/// corner makes no point, so only its name is checked; a value on a
+/// switched-off axis does nothing until the axis is switched on, and is
+/// checked then.
+fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<RunSetError>) {
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for (index, corner) in state.corners.iter().enumerate() {
+        let refuse = |id, message: String| RunSetError::on_corner(id, &corner.id, message);
+        let name = corner.name.trim();
+        if corner.id.trim().is_empty() || !seen_ids.insert(corner.id.as_str()) {
+            errors.push(refuse(
+                "RUNSET-CORNER-ID",
+                format!(
+                    "{} is held twice in the run set; remove it and add it again.",
+                    if name.is_empty() { "A corner" } else { name }
+                ),
+            ));
+        }
+        if name.is_empty() {
+            errors.push(refuse(
+                "RUNSET-CORNER-NAME",
+                "A corner has no name; give it one.".to_owned(),
+            ));
+        } else if name.chars().any(char::is_control) {
+            errors.push(refuse(
+                "RUNSET-CORNER-NAME",
+                format!(
+                    "The corner {} has a name of more than one line; write it on one.",
+                    name.escape_debug()
+                ),
+            ));
+        } else if state.corners[..index]
+            .iter()
+            .any(|earlier| earlier.is_named(name))
+        {
+            errors.push(refuse(
+                "RUNSET-CORNER-NAME",
+                format!("Two corners are named {name}; give each its own name."),
+            ));
+        }
+        if !corner.enabled {
+            continue;
+        }
+        for (axis_id, value) in corner.values() {
+            let Some(dimension) = state.dimension(axis_id) else {
+                errors.push(refuse(
+                    "RUNSET-CORNER-AXIS",
+                    format!(
+                        "{name} gives {} to an axis the run set no longer has; clear that value.",
+                        value.lexical
+                    ),
+                ));
+                continue;
+            };
+            if !dimension.enabled {
+                continue;
+            }
+            let reason = read_value(&value.lexical, dimension.kind())
+                .err()
+                .or_else(|| {
+                    let (quantity, takes) = targets.takes(&dimension.target)?;
+                    WrittenValues::List {
+                        values: vec![value.lexical.clone()],
+                    }
+                    .disagreement(quantity, &takes)
+                });
+            if let Some(reason) = reason {
+                errors.push(refuse(
+                    "RUNSET-CORNER-VALUE",
+                    format!("{name}: {}: {reason}", dimension.name),
+                ));
+            }
+        }
+    }
+}
+
 /// How the declared exclusions stand against the current space.
 #[derive(Default)]
 struct ExclusionStanding {
@@ -429,17 +523,21 @@ fn axis_lengths(state: &RunSetState) -> Vec<usize> {
         .collect()
 }
 
-/// How many points the declared space composes to, before any exclusion.
-///
-/// A product, not a walk: the size of a matrix follows from the lengths of its
-/// axes, and a zipped composition pairs them instead, so its size is the
-/// longest. Nothing here expands anything.
-#[must_use]
-fn composed_point_count(state: &RunSetState) -> usize {
-    let lengths = axis_lengths(state);
+/// How many values each enabled axis `corner` leaves blank contributes to
+/// the corner's points.
+fn corner_lengths(state: &RunSetState, corner: &super::RunSetCorner) -> Vec<usize> {
+    state
+        .enabled_dimensions()
+        .filter(|dimension| corner.value_for(&dimension.id).is_none())
+        .map(|dimension| dimension.values.len().max(1))
+        .collect()
+}
+
+/// How many combinations axes of `lengths` make under `mode`.
+fn combined_count(lengths: &[usize], mode: RunSetCompositionMode) -> usize {
     if lengths.is_empty() {
         1
-    } else if state.composition.mode == RunSetCompositionMode::Zipped {
+    } else if mode == RunSetCompositionMode::Zipped {
         lengths.iter().copied().max().unwrap_or(1)
     } else {
         lengths
@@ -447,6 +545,36 @@ fn composed_point_count(state: &RunSetState) -> usize {
             .try_fold(1usize, |total, length| total.checked_mul(*length))
             .unwrap_or(usize::MAX)
     }
+}
+
+/// [`combined_count`] as a number however large it is.
+fn reckoned_count(lengths: &[usize], mode: RunSetCompositionMode) -> f64 {
+    if lengths.is_empty() {
+        1.0
+    } else if mode == RunSetCompositionMode::Zipped {
+        lengths.iter().copied().max().unwrap_or(1) as f64
+    } else {
+        lengths.iter().map(|length| *length as f64).product()
+    }
+}
+
+/// How many points the declared space composes to, before any exclusion:
+/// the swept combinations and every switched-on corner's points.
+///
+/// A product, not a walk: the size of a matrix follows from the lengths of its
+/// axes, and a zipped composition pairs them instead, so its size is the
+/// longest. Nothing here expands anything.
+#[must_use]
+fn composed_point_count(state: &RunSetState) -> usize {
+    let mode = state.composition.mode;
+    state
+        .enabled_corners()
+        .map(|corner| combined_count(&corner_lengths(state, corner), mode))
+        .try_fold(
+            combined_count(&axis_lengths(state), mode),
+            |total, count| total.checked_add(count),
+        )
+        .unwrap_or(usize::MAX)
 }
 
 /// Why `machine` cannot hold the points `state` declares, reckoned from its
@@ -461,14 +589,12 @@ pub fn space_refusal(state: &RunSetState, machine: &super::RunSetMachine) -> Opt
 /// machine is asked to hold: a count past what a `usize` holds is still a
 /// count.
 fn reckoned_point_count(state: &RunSetState) -> f64 {
-    let lengths = axis_lengths(state);
-    let composed = if lengths.is_empty() {
-        1.0
-    } else if state.composition.mode == RunSetCompositionMode::Zipped {
-        lengths.iter().copied().max().unwrap_or(1) as f64
-    } else {
-        lengths.iter().map(|length| *length as f64).product()
-    };
+    let mode = state.composition.mode;
+    let composed = reckoned_count(&axis_lengths(state), mode)
+        + state
+            .enabled_corners()
+            .map(|corner| reckoned_count(&corner_lengths(state, corner), mode))
+            .sum::<f64>();
     (composed - classify_exclusions(state).applied as f64).max(0.0)
 }
 

@@ -1,0 +1,537 @@
+//! The Variables page through the real store: cells edited in place, the new
+//! row, Resolved, Sweep, and each edit as one step of Undo.
+
+use super::*;
+use crate::ui::widgets::table::Selection;
+use crate::workbench::framework::feature::harness::FeatureHarness;
+use crate::workbench::simulate::test_host::SimulateTestHost;
+
+/// A session whose plan owns `variables`, each a number with no label, added
+/// through the store.
+fn seeded(variables: &[(&str, &str)]) -> (FeatureHarness<SimulateFeature>, SimulationPlanId) {
+    let mut harness = SimulateTestHost::harness();
+    let plan_id = plan_id(&harness.model).expect("the test instance owns a stable plan");
+    for (name, value) in variables {
+        let variable = DesignVariable::new(
+            *name,
+            *value,
+            DesignVariableQuantity::Dimensionless,
+            "",
+            None,
+            false,
+        )
+        .expect("a valid variable");
+        harness
+            .model
+            .workspace
+            .content
+            .add_design_variable(plan_id, variable)
+            .expect("the plan accepts it");
+    }
+    (harness, plan_id)
+}
+
+fn names(harness: &FeatureHarness<SimulateFeature>, plan_id: SimulationPlanId) -> Vec<String> {
+    variables(&harness.model, plan_id)
+        .iter()
+        .map(|variable| variable.name.clone())
+        .collect()
+}
+
+fn stored<'a>(harness: &'a FeatureHarness<SimulateFeature>, name: &str) -> &'a DesignVariable {
+    let plan_id = plan_id(&harness.model).expect("a stable plan");
+    variables(&harness.model, plan_id)
+        .iter()
+        .find(|variable| variable.name == name)
+        .unwrap_or_else(|| panic!("the plan owns no variable {name}"))
+}
+
+/// Open `col` of `name` as a click does, type `text` over it and close it as
+/// Enter does.
+fn type_into(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    name: &str,
+    col: Col,
+    text: &str,
+) -> Result<(), String> {
+    let plan_id = plan_id(&harness.model).expect("a stable plan");
+    let id = stored(harness, name).id;
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::Stored(id), col);
+    let mut cell = cx.state.variables.open.take().expect("the cell opens");
+    cell.text = text.to_owned();
+    close_cell(&mut cx, plan_id, cell)
+}
+
+/// Type `text` into the new row's open cell and close it as Enter does.
+fn type_into_new_row(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    text: &str,
+) -> Result<(), String> {
+    let plan_id = plan_id(&harness.model).expect("a stable plan");
+    let mut cx = harness.cx();
+    let mut cell = cx.state.variables.open.take().expect("a cell is open");
+    assert_eq!(cell.row, Row::New, "the open cell is on the new row");
+    cell.text = text.to_owned();
+    close_cell(&mut cx, plan_id, cell)
+}
+
+fn open_at(harness: &FeatureHarness<SimulateFeature>) -> Option<(Row, Col)> {
+    harness
+        .state
+        .variables
+        .open
+        .as_ref()
+        .map(|cell| (cell.row, cell.col))
+}
+
+fn refused(harness: &FeatureHarness<SimulateFeature>) -> Option<(String, String)> {
+    harness
+        .state
+        .variables
+        .refused
+        .as_ref()
+        .map(|refused| (refused.text.clone(), refused.reason.clone()))
+}
+
+#[test]
+fn a_cell_edit_lands_as_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+
+    type_into(&mut harness, "W1", Col::Name, "W3").expect("a free name");
+    assert_eq!(names(&harness, plan_id), ["W3"]);
+    type_into(&mut harness, "W3", Col::Value, "8u").expect("a value that reads");
+    type_into(&mut harness, "W3", Col::Description, "Input pair width").expect("words");
+    assert_eq!(stored(&harness, "W3").expression, "8u");
+    assert_eq!(stored(&harness, "W3").description, "Input pair width");
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(stored(&harness, "W3").description, "");
+    harness.model.undo_simulation_setup();
+    assert_eq!(stored(&harness, "W3").expression, "4u");
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+    harness.model.redo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W3"]);
+}
+
+#[test]
+fn a_name_that_is_taken_or_not_an_identifier_is_refused_on_its_cell() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u")]);
+
+    let taken = type_into(&mut harness, "W2", Col::Name, "w1").expect_err("w1 is W1's name");
+    assert_eq!(taken, "w1 is taken by another variable.");
+    assert_eq!(refused(&harness), Some(("w1".to_owned(), taken)));
+
+    let malformed = type_into(&mut harness, "W2", Col::Name, "2x").expect_err("not an identifier");
+    assert!(
+        malformed.contains("must begin with"),
+        "the reason says what a name is: {malformed}"
+    );
+    assert!(
+        !malformed.contains("design_variables[") && !malformed.contains("plan"),
+        "the reason names no record path: {malformed}"
+    );
+    assert_eq!(
+        names(&harness, plan_id),
+        ["W1", "W2"],
+        "the plan is unchanged"
+    );
+
+    // The refused text is what the cell opens on again, and Escape lets it go.
+    let id = stored(&harness, "W2").id;
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::Stored(id), Col::Name);
+    let cell = cx.state.variables.open.take().expect("the cell opens");
+    assert_eq!(cell.text, "2x");
+    cancel_cell(&mut cx, &cell);
+    assert_eq!(refused(&harness), None);
+}
+
+#[test]
+fn a_value_that_does_not_read_is_refused_and_keeps_its_text() {
+    let (mut harness, _) = seeded(&[("W1", "4u")]);
+
+    let reason = type_into(&mut harness, "W1", Col::Value, "2*(").expect_err("does not read");
+    assert!(
+        reason.starts_with("The value 2*( does not read"),
+        "{reason}"
+    );
+    assert_eq!(stored(&harness, "W1").expression, "4u");
+    assert_eq!(refused(&harness), Some(("2*(".to_owned(), reason)));
+
+    let empty = type_into(&mut harness, "W1", Col::Value, "  ").expect_err("no value");
+    assert_eq!(empty, "W1 needs a value.");
+
+    // A value that names a variable not yet declared is stored: Resolved
+    // says what it lacks.
+    type_into(&mut harness, "W1", Col::Value, "VDD/2").expect("an expression");
+    assert_eq!(stored(&harness, "W1").expression, "VDD/2");
+    assert_eq!(refused(&harness), None, "the cell's refusal goes with it");
+}
+
+#[test]
+fn a_value_written_with_a_unit_labels_the_variable() {
+    let (mut harness, _) = seeded(&[("VDD", "1")]);
+
+    type_into(&mut harness, "VDD", Col::Value, "1.8 V").expect("a voltage");
+    assert_eq!(
+        stored(&harness, "VDD").quantity,
+        DesignVariableQuantity::Voltage
+    );
+    type_into(&mut harness, "VDD", Col::Value, "3.3").expect("a number");
+    assert_eq!(
+        stored(&harness, "VDD").quantity,
+        DesignVariableQuantity::Voltage,
+        "a number written without a unit keeps the label"
+    );
+}
+
+#[test]
+fn a_range_typed_one_end_at_a_time_lands_with_both_ends() {
+    let (mut harness, _) = seeded(&[("W1", "4u")]);
+
+    type_into(&mut harness, "W1", Col::Min, "1u").expect("one end is held");
+    assert_eq!(stored(&harness, "W1").allowed_range, None);
+    assert_eq!(
+        harness.state.variables.open.as_ref().map(|cell| cell.col),
+        Some(Col::Max),
+        "the other end opens"
+    );
+    let waiting = super::super::drafts::commit_open_drafts(&mut harness.cx())
+        .expect_err("half a range is not a range");
+    assert!(waiting.contains("needs its maximum"), "{waiting}");
+
+    type_into(&mut harness, "W1", Col::Max, "20u").expect("both ends");
+    assert_eq!(
+        stored(&harness, "W1").allowed_range,
+        Some(DesignVariableRange {
+            minimum: "1u".to_owned(),
+            maximum: "20u".to_owned(),
+        })
+    );
+
+    let outside = type_into(&mut harness, "W1", Col::Max, "2u").expect_err("4u is above 2u");
+    assert!(outside.contains("outside its range"), "{outside}");
+
+    type_into(&mut harness, "W1", Col::Max, "").expect("an empty end unbounds");
+    assert_eq!(stored(&harness, "W1").allowed_range, None);
+}
+
+#[test]
+fn deleting_a_row_selects_the_next_and_undo_brings_it_back() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u")]);
+    harness.state.selected_design_variable = Some("W1".to_owned());
+    let id = stored(&harness, "W1").id;
+
+    delete(&mut harness.cx(), plan_id, &[id]);
+    assert_eq!(names(&harness, plan_id), ["W2"]);
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("W2")
+    );
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1", "W2"]);
+}
+
+#[test]
+fn space_on_a_selected_row_marks_every_selected_row_tunable_as_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u"), ("W3", "1u")]);
+    let page = &mut harness.state.variables;
+    assert!(
+        page.view
+            .refresh(plan_id, variables(&harness.model, plan_id), 4)
+    );
+    // W1 and W3 selected, W1 the lead, as a click then Ctrl+click leave them.
+    page.table.select(0, None);
+    page.table.others.push(Selection {
+        row: 2,
+        key: None,
+        column: None,
+    });
+    let marks = |harness: &FeatureHarness<SimulateFeature>| {
+        variables(&harness.model, plan_id)
+            .iter()
+            .map(|variable| variable.tunable)
+            .collect::<Vec<_>>()
+    };
+
+    // Space on the lead, or a press on a selected row's box, or the row
+    // menu's Tunable there, reaches every selected row.
+    let reached = together(&page.table, &page.view, 0);
+    assert_eq!(reached.len(), 2);
+    set_tunable(&mut harness.cx(), plan_id, &reached, true);
+    assert_eq!(marks(&harness), [true, false, true]);
+
+    // A box on a row outside the selection flips that row alone.
+    let page = &harness.state.variables;
+    let reached = together(&page.table, &page.view, 1);
+    set_tunable(&mut harness.cx(), plan_id, &reached, true);
+    assert_eq!(marks(&harness), [true, true, true]);
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(marks(&harness), [true, false, true]);
+    harness.model.undo_simulation_setup();
+    assert_eq!(
+        marks(&harness),
+        [false, false, false],
+        "the selection's change is one step back"
+    );
+}
+
+#[test]
+fn delete_removes_every_selected_row_as_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u"), ("W3", "1u")]);
+    harness.state.selected_design_variable = Some("W1".to_owned());
+    let ids = [stored(&harness, "W1").id, stored(&harness, "W2").id];
+
+    delete(&mut harness.cx(), plan_id, &ids);
+    assert_eq!(names(&harness, plan_id), ["W3"]);
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("W3")
+    );
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1", "W2", "W3"]);
+}
+
+#[test]
+fn a_reading_between_its_bounds_is_placed_and_toned_by_how_near_it_is() {
+    let range = |minimum: &str, maximum: &str| DesignVariableRange {
+        minimum: minimum.to_owned(),
+        maximum: maximum.to_owned(),
+    };
+    let quantity = DesignVariableQuantity::Dimensionless;
+    let place = |value: f64, minimum: &str, maximum: &str| {
+        place_in_range(value, &range(minimum, maximum), quantity)
+    };
+    assert_eq!(place(5.0, "0", "10"), Some((0.5, Tone::Neutral)));
+    assert_eq!(
+        place(9.6, "0", "10").map(|(_, tone)| tone),
+        Some(Tone::Caution)
+    );
+    assert_eq!(
+        place(0.4, "0", "10").map(|(_, tone)| tone),
+        Some(Tone::Caution)
+    );
+    assert_eq!(place(12.0, "0", "10"), Some((1.0, Tone::Error)));
+    assert_eq!(place(-1.0, "0", "10"), Some((0.0, Tone::Error)));
+    assert_eq!(place(2.0, "2", "2"), Some((0.5, Tone::Caution)));
+}
+
+#[test]
+fn duplicating_a_row_selects_the_copy() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+    let id = stored(&harness, "W1").id;
+
+    duplicate(&mut harness.cx(), plan_id, id);
+    assert_eq!(names(&harness, plan_id), ["W1", "W1_copy"]);
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("W1_copy")
+    );
+}
+
+#[test]
+fn the_open_cell_commits_before_the_page_changes_and_a_refused_one_holds_it() {
+    let (mut harness, _) = seeded(&[("W1", "4u")]);
+    let id = stored(&harness, "W1").id;
+
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::Stored(id), Col::Value);
+    cx.state.variables.open.as_mut().expect("open").text = "6u".to_owned();
+    super::super::drafts::commit_open_drafts(&mut cx).expect("a value that reads commits");
+    assert_eq!(stored(&harness, "W1").expression, "6u");
+
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::Stored(id), Col::Value);
+    cx.state.variables.open.as_mut().expect("open").text = "2*(".to_owned();
+    let error = super::super::drafts::commit_open_drafts(&mut cx).expect_err("does not read");
+    assert!(
+        error.starts_with("The value of W1 was not set: "),
+        "{error}"
+    );
+    assert_eq!(stored(&harness, "W1").expression, "6u");
+    assert_eq!(
+        refused(&harness).map(|(text, _)| text).as_deref(),
+        Some("2*(")
+    );
+}
+
+#[test]
+fn resolved_follows_the_variable_it_names_and_rows_are_made_only_on_change() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "2*W1"), ("A", "B"), ("B", "A")]);
+    let resolved = |view: &View, row: usize| view.rows[row][Col::Resolved.index()].text.clone();
+
+    let mut view = View::default();
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert_eq!(resolved(&view, 1), "8.000 \u{b5}");
+    assert_eq!(resolved(&view, 2), "A and B name each other");
+
+    // Nothing changed, so nothing is made again.
+    let revision = view.revision;
+    assert!(!view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert_eq!(view.revision, revision);
+
+    type_into(&mut harness, "W1", Col::Value, "5u").expect("a value that reads");
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert_eq!(resolved(&view, 1), "10.00 \u{b5}", "W2 moves with W1");
+
+    type_into(&mut harness, "W1", Col::Value, "VDD/2").expect("an expression");
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert_eq!(resolved(&view, 0), "VDD is not defined");
+}
+
+#[test]
+fn a_value_its_bounds_exclude_states_the_value_in_the_readers_digits_then_the_bounds() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "2*W1")]);
+    type_into(&mut harness, "W2", Col::Min, "1u").expect("one end is held");
+    type_into(&mut harness, "W2", Col::Max, "6u").expect("both ends");
+    let resolved = |view: &View| view.rows[1][Col::Resolved.index()].text.clone();
+
+    let mut view = View::default();
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert_eq!(resolved(&view), "8.000 \u{b5} is outside 1u \u{2026} 6u");
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 6));
+    assert_eq!(resolved(&view), "8.00000 \u{b5} is outside 1u \u{2026} 6u");
+}
+
+#[test]
+fn a_variable_added_in_place_is_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+
+    begin_add(&mut harness.cx(), plan_id);
+    assert_eq!(open_at(&harness), Some((Row::New, Col::Name)));
+    type_into_new_row(&mut harness, "RL").expect("a free name");
+    assert_eq!(
+        names(&harness, plan_id),
+        ["W1"],
+        "a name alone is no variable"
+    );
+    assert_eq!(open_at(&harness), Some((Row::New, Col::Value)));
+    type_into_new_row(&mut harness, "10 kohm").expect("a value");
+
+    assert_eq!(names(&harness, plan_id), ["W1", "RL"]);
+    assert_eq!(
+        stored(&harness, "RL").quantity,
+        DesignVariableQuantity::Resistance
+    );
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("RL")
+    );
+    assert!(harness.state.variables.adding.is_none());
+    assert!(
+        harness.state.simulation_workflow.is_none(),
+        "no dialog opens on the way"
+    );
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+    harness.model.redo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1", "RL"]);
+}
+
+#[test]
+fn the_new_rows_name_is_refused_on_its_cell_and_escape_lets_the_row_go() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+
+    begin_add(&mut harness.cx(), plan_id);
+    let taken = type_into_new_row(&mut harness, "w1").expect_err("W1 holds it");
+    assert_eq!(taken, "w1 is taken by another variable.");
+    assert_eq!(refused(&harness), Some(("w1".to_owned(), taken)));
+
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::New, Col::Name);
+    let reopened = cx.state.variables.open.clone().expect("the cell opens");
+    assert_eq!(reopened.text, "w1", "the cell opens on what was refused");
+    let malformed = type_into_new_row(&mut harness, "9x").expect_err("not an identifier");
+    assert!(malformed.contains("must begin with"), "{malformed}");
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::New, Col::Name);
+    let cell = cx.state.variables.open.take().expect("the cell opens");
+    cancel_cell(&mut cx, &cell);
+    assert!(harness.state.variables.adding.is_none(), "the row goes");
+    assert_eq!(refused(&harness), None);
+}
+
+#[test]
+fn a_new_row_with_nothing_typed_goes_and_one_with_no_value_is_refused() {
+    let (mut harness, plan_id) = seeded(&[]);
+
+    begin_add(&mut harness.cx(), plan_id);
+    type_into_new_row(&mut harness, "").expect("nothing typed");
+    assert!(harness.state.variables.adding.is_none());
+
+    begin_add(&mut harness.cx(), plan_id);
+    type_into_new_row(&mut harness, "RL").expect("a free name");
+    let waiting = super::super::drafts::commit_open_drafts(&mut harness.cx())
+        .expect_err("a name with no value is not a variable");
+    assert_eq!(waiting, "RL needs a value before it is added.");
+    let empty = type_into_new_row(&mut harness, " ").expect_err("no value");
+    assert_eq!(empty, "RL needs a value.");
+    assert!(names(&harness, plan_id).is_empty());
+}
+
+#[test]
+fn sweep_puts_the_variable_on_an_axis_and_opens_corners_and_sweeps_on_it() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "2*W1")]);
+    let axes = harness.model.sim_setup.run_set.dimensions.len();
+    let id = stored(&harness, "W1").id;
+
+    sweep_variable(&mut harness.cx(), plan_id, id);
+    let axis = harness
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .last()
+        .expect("an axis")
+        .clone();
+    assert_eq!(harness.model.sim_setup.run_set.dimensions.len(), axes + 1);
+    assert_eq!(
+        axis.target,
+        AxisTarget::Variable {
+            name: Some("W1".to_owned())
+        }
+    );
+    assert_eq!(axis.name, "W1");
+    assert_eq!(axis.values_text(), "4u", "the axis starts from the value");
+    assert_eq!(harness.state.simulation_page, SimulationPage::RunSet);
+    assert_eq!(
+        harness.state.selected_run_set_dimension.as_deref(),
+        Some(axis.id.as_str()),
+        "the page opens on the axis"
+    );
+
+    // Swept again, the axis it has opens rather than a second one.
+    harness.state.simulation_page = SimulationPage::Variables;
+    sweep_variable(&mut harness.cx(), plan_id, id);
+    assert_eq!(harness.model.sim_setup.run_set.dimensions.len(), axes + 1);
+    assert_eq!(harness.state.simulation_page, SimulationPage::RunSet);
+
+    // A value that names another variable starts from what it resolves to.
+    let named = stored(&harness, "W2").id;
+    sweep_variable(&mut harness.cx(), plan_id, named);
+    let resolved = harness
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .last()
+        .expect("an axis")
+        .values_text();
+    assert_eq!(resolved, format!("{}", 8e-6));
+
+    harness.model.undo_simulation_setup();
+    harness.model.undo_simulation_setup();
+    assert_eq!(
+        harness.model.sim_setup.run_set.dimensions.len(),
+        axes,
+        "each axis is one step of Undo"
+    );
+}

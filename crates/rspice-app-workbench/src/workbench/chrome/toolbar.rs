@@ -246,33 +246,39 @@ pub fn toolbar_outer_gap(viewport_width: f32) -> f32 {
 }
 
 pub fn run_control_label(app: &impl WorkbenchHost, layout: LayoutSpec) -> String {
-    run_control_label_for(app.model(), app.run_preparing(), layout)
+    run_control_label_for(app.model(), layout)
 }
 
-/// [`run_control_label`] over what it reads: the model, and whether a run
-/// is being prepared.
+/// [`run_control_label`] over the model it reads. Run says Run while a run
+/// goes too: Stop stands beside it, as [`stop_control_label_for`] names it.
 pub fn run_control_label_for(
     model: &crate::workbench::app_state::Model,
-    preparing: bool,
     layout: LayoutSpec,
 ) -> String {
-    if preparing {
-        "Stop".to_owned()
-    } else if model.simulation.cancellation_is_pending() {
-        "Stopping…".to_owned()
-    } else if model.simulation.execution.has_active_execution() {
-        "Stop".to_owned()
-    } else if layout.compact_shell {
-        if reference_processes(model).is_empty() {
-            "Run".to_owned()
-        } else {
-            format!(
-                "Run · {}",
-                model.sim_setup.reference_pvt.process.short_name()
-            )
-        }
+    if layout.compact_shell && !reference_processes(model).is_empty() {
+        format!(
+            "Run · {}",
+            model.sim_setup.reference_pvt.process.short_name()
+        )
     } else {
-        "Run plan".to_owned()
+        "Run".to_owned()
+    }
+}
+
+/// What the Stop beside Run says while there is something to stop: a run, or
+/// a run or check being prepared; nothing while there is none.
+pub fn stop_control_label_for(
+    model: &crate::workbench::app_state::Model,
+    preparing: bool,
+) -> Option<&'static str> {
+    if preparing {
+        Some("Stop")
+    } else if model.simulation.cancellation_is_pending() {
+        Some("Stopping…")
+    } else if model.simulation.execution.has_active_execution() {
+        Some("Stop")
+    } else {
+        None
     }
 }
 
@@ -294,7 +300,21 @@ fn reserved_run_control_width(ui: &egui::Ui, app: &impl WorkbenchHost, layout: L
     } else {
         25.0
     };
-    primary_width + menu_width
+    // Stop beside Run while there is something to stop: its icon, its words
+    // and the button's padding, and the gap between the two.
+    let stop_width = stop_control_label_for(app.model(), app.run_preparing()).map_or(0.0, |stop| {
+        let words = ui
+            .painter()
+            .layout_no_wrap(
+                stop.to_owned(),
+                theme::sans(tokens::FS_1, FontWeight::Regular),
+                t.color.text,
+            )
+            .size()
+            .x;
+        words + 40.0 + TOOLBAR_CONTEXT_GAP
+    });
+    primary_width + menu_width + stop_width
 }
 
 /// Where the run controls' width, as they drew it in a layout like
@@ -932,8 +952,8 @@ pub fn explicit_label_width(ui: &egui::Ui, label: &str, selected: bool) -> f32 {
     labeled_icon_button_width(ui, label, selected).min(LABELLED_TOOL_MAX_WIDTH)
 }
 
-/// The widest a labelled toolbar tool grows, as wide as the plan chip may.
-const LABELLED_TOOL_MAX_WIDTH: f32 = RUN_CONFIG_CHIP_MAX_WIDTH;
+/// The widest a labelled toolbar tool grows.
+const LABELLED_TOOL_MAX_WIDTH: f32 = 224.0;
 
 #[cfg(test)]
 mod tests {

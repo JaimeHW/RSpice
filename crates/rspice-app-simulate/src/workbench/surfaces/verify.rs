@@ -41,7 +41,7 @@ use reference::reference_view;
 use regression_contract::*;
 use specifications::specifications;
 
-pub(crate) use corners::{FactSection, point_facts};
+pub(crate) use corners::{FactSection, point_facts, specification_facts};
 pub(crate) use monte_carlo::{campaign_facts, monte_carlo_gate, trial_facts, yields_below_gate};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         cx.state.verification.action_problem = None;
         ui.ctx().data_mut(|data| data.insert_temp(shown_page, page));
         if page == VerificationPage::Corners && phone_width(ui.ctx()) {
-            open_transposed(cx);
+            open_by_point(cx);
         }
     }
     let t = Tokens::get(ui.ctx());

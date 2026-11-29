@@ -1153,8 +1153,8 @@ fn bar_tool(
         })
 }
 
-/// The active strip's tools, + Trace, log X and maximize, stand on the
-/// document's bar, each once and centred on the band above the bar's rule.
+/// The active strip's tools, + Trace and log X, stand on the document's bar,
+/// each once and centred on the band above the bar's rule.
 /// No row of the strip's own stands over its panes: nothing but the bar
 /// offers them, and no control row names the analysis.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1166,7 +1166,7 @@ fn the_strips_tools_stand_on_the_bar_and_no_control_row_is_drawn() {
     let nodes = window.settled_frames();
     let (_, bar) =
         labelled(&nodes, Role::Toolbar, "Plot instrument controls").expect("the document's bar");
-    for tool in ["+ Trace", "Logarithmic X axis", "Maximize strip"] {
+    for tool in ["+ Trace", "Logarithmic X axis"] {
         let offered: Vec<egui::Rect> = nodes
             .iter()
             .filter(|(_, node)| node.role() != Role::Label && node.label() == Some(tool))
@@ -1199,9 +1199,8 @@ fn the_strips_tools_stand_on_the_bar_and_no_control_row_is_drawn() {
 }
 
 /// The bar's strip tools act on the document's active pane: log X turns its
-/// X axis to decades, which the document keeps, and reads lit; maximize
-/// trades its glyph for restore and back; + Trace opens the expression
-/// editor on the strip.
+/// X axis to decades, which the document keeps, and reads lit; + Trace opens
+/// the expression editor on the strip.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_bars_strip_tools_act_on_the_documents_active_pane() {
@@ -1241,16 +1240,6 @@ fn the_bars_strip_tools_act_on_the_documents_active_pane() {
         "log X reads lit"
     );
 
-    let (maximize, _, _) = bar_tool(&nodes, "Maximize strip").expect("the bar offers maximize");
-    let nodes = window.click(maximize);
-    let (restore, _, _) =
-        bar_tool(&nodes, "Restore strips").expect("a maximized strip offers to restore");
-    let nodes = window.click(restore);
-    assert!(
-        bar_tool(&nodes, "Maximize strip").is_some(),
-        "restored, the strips offer maximize again"
-    );
-
     let (expression, _, _) = bar_tool(&nodes, "+ Trace").expect("the bar offers + Trace");
     window.click(expression);
     assert!(
@@ -1263,6 +1252,257 @@ fn the_bars_strip_tools_act_on_the_documents_active_pane() {
             .expr_editor
             .is_some(),
         "+ Trace opens the expression editor"
+    );
+}
+
+/// The details panel's Active pane section speaks for the strip drawn
+/// against a signal the reader works in: its curves against V(in), its unit,
+/// both its scales and the window it draws, which its X and Y range fields
+/// move and their fit buttons fit. Back on the strip drawn against time, it
+/// speaks for that strip again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_active_pane_section_speaks_for_the_strip_drawn_against_a_signal() {
+    use egui::accesskit::{NodeId, Role};
+    use rspice_results::result_presentation::{AnalysisPresentationKey, WavePanePresentationKey};
+    use rspice_results::visualization_document::Abscissa;
+    const FIT: &str = "Fit this axis to the retained data";
+    // V(in) ramps 0 to 1.8 V over 1 ms and V(out) falls as it rises.
+    let time: Vec<f64> = (0..=100).map(|index| f64::from(index) * 1.0e-5).collect();
+    let input: Vec<f64> = time.iter().map(|t| 1.8 * t / 1.0e-3).collect();
+    let output: Vec<f64> = input.iter().map(|v| 1.8 - v).collect();
+    let mut run = SimulationRun::new(7);
+    run.lifecycle = SimulationRunLifecycle::Completed;
+    run.analyses.push(
+        AnalysisResult::new(11, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+            RetainedTrace::new("V(in)", time.clone(), input, "#55aaff").with_unit("V"),
+            RetainedTrace::new("V(out)", time, output, "#ffaa55").with_unit("V"),
+        ]),
+    );
+    let mut window = ResultsWindow::over(run);
+    // The sheet settles on the run before a strip joins it.
+    window.settled_frames();
+    let analysis = {
+        let run = window
+            .app
+            .state
+            .model
+            .simulation
+            .active_run()
+            .expect("the run");
+        AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0])
+    };
+    window.app.state.results.results.session.xy_strips.push(
+        rspice_results_ui::session::XyStrip::new(
+            analysis,
+            "V",
+            Abscissa::Signal {
+                name: "V(in)".to_owned(),
+            },
+        ),
+    );
+    window.settled_frames();
+    // The strip against V(in) is the one worked in, as a press on it makes
+    // it.
+    window.app.state.results.results.session.activate_xy_strip(
+        0,
+        WavePanePresentationKey {
+            analysis,
+            unit: "V".to_owned(),
+        },
+    );
+    let nodes = window.settled_frames();
+    type Nodes = [(NodeId, egui::accesskit::Node)];
+    let row = |nodes: &Nodes, label: &str| {
+        nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label) && node.value().is_some())
+            .and_then(|(_, node)| Some((node.value()?.to_owned(), node_rect(node)?)))
+    };
+    let value = |nodes: &Nodes, label: &str| row(nodes, label).map(|(value, _)| value);
+    assert_eq!(
+        value(&nodes, "Pane").as_deref(),
+        Some("TRAN \u{b7} V(out) vs V(in)"),
+        "the section names the strip drawn against V(in)"
+    );
+    assert_eq!(value(&nodes, "Unit").as_deref(), Some("V"));
+    assert_eq!(value(&nodes, "X scale").as_deref(), Some("linear"));
+    assert_eq!(value(&nodes, "Y scale").as_deref(), Some("linear"));
+    assert_eq!(
+        value(&nodes, "Limit mask"),
+        None,
+        "a strip drawn against a signal draws no specification limit"
+    );
+    assert_eq!(
+        value(&nodes, "X range").as_deref(),
+        Some("0 \u{2026} 1.8 V"),
+        "its X range reads V(in), not time"
+    );
+
+    // Typing an interval into a range field holds the strip's window to it.
+    let typed = |window: &mut ResultsWindow, label: &str, text: &str| {
+        let nodes = window.frames(Vec::new());
+        let (_, field) = row(&nodes, label).unwrap_or_else(|| panic!("no {label:?} field"));
+        window.press(field.center(), egui::PointerButton::Primary);
+        window.frames(vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            egui::Event::Text(text.to_owned()),
+        ]);
+        window.frames(
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec(),
+        )
+    };
+    typed(&mut window, "X range", "0.5 \u{2026} 1.5");
+    typed(&mut window, "Y range", "0 \u{2026} 1");
+    let strip =
+        |window: &ResultsWindow| window.app.state.results.results.session.xy_strips[0].clone();
+    assert_eq!(
+        strip(&window).x_view,
+        Some((0.5, 1.5)),
+        "X holds 0.5 to 1.5 V of V(in)"
+    );
+    assert_eq!(strip(&window).y_view, Some((0.0, 1.0)), "Y holds 0 to 1 V");
+    assert_eq!(
+        rspice_results_ui::waves::stack::shared_x_view(
+            &window.app.state.results.results.session,
+            analysis
+        ),
+        None,
+        "the strip drawn against time keeps its whole record"
+    );
+
+    // The fit beside X range lets X go back to the curves, and Y stays held.
+    let nodes = window.frames(Vec::new());
+    let (_, x_field) = row(&nodes, "X range").expect("the X range field");
+    let fit = nodes
+        .iter()
+        .filter(|(_, node)| node.label() == Some(FIT) && node.role() != Role::Label)
+        .find(|(_, node)| {
+            node_rect(node).is_some_and(|rect| (rect.center().y - x_field.center().y).abs() < 4.0)
+        })
+        .map(|(id, _)| *id)
+        .expect("a fit button beside X range");
+    window.click(fit);
+    assert_eq!(strip(&window).x_view, None, "X fits the curves again");
+    assert_eq!(strip(&window).y_view, Some((0.0, 1.0)), "Y stays held");
+
+    // A press on the strip drawn against time makes it the one worked in.
+    let time_plot = nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.starts_with("Waveform plot"))
+        })
+        .filter_map(|(_, node)| node_rect(node))
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the strip drawn against time");
+    window.press(time_plot.center(), egui::PointerButton::Primary);
+    let nodes = window.settled_frames();
+    assert_eq!(
+        window.app.state.results.results.session.active_xy_strip(),
+        None,
+        "the strip drawn against time is the one worked in"
+    );
+    assert_eq!(value(&nodes, "Pane").as_deref(), Some("TRAN"));
+    assert_eq!(value(&nodes, "Scale").as_deref(), Some("linear"));
+    assert!(value(&nodes, "Limit mask").is_some());
+    assert_eq!(value(&nodes, "X scale"), None);
+    assert_eq!(value(&nodes, "X range").as_deref(), Some("0 \u{2026} 1 ms"));
+}
+
+/// The bar offers maximize only where a strip could stand alone: not on the
+/// run's sheet of one strip, nor on a document of one pane, and on the
+/// run's sheet once a strip drawn against a signal stands after its strip.
+/// A strip standing alone offers to restore the rest.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_bar_offers_maximize_only_where_a_strip_could_stand_alone() {
+    use rspice_results::result_presentation::AnalysisPresentationKey;
+    use rspice_results::visualization_document::Abscissa;
+    const MAXIMIZE: &str = "Maximize strip";
+    const LOG_X: &str = "Logarithmic X axis";
+    let mut run = SimulationRun::new(7);
+    run.lifecycle = SimulationRunLifecycle::Completed;
+    let x = vec![0.0, 0.5, 1.0];
+    run.analyses.push(
+        AnalysisResult::new(11, AnalysisType::Transient, "analysis").with_waveforms(vec![
+            RetainedTrace::new("V(in)", x.clone(), vec![0.0, 1.0, 0.0], "#55aaff").with_unit("V"),
+            RetainedTrace::new("V(out)", x, vec![1.0, 0.0, 1.0], "#ffaa55").with_unit("V"),
+        ]),
+    );
+    let mut window = ResultsWindow::over(run);
+    let nodes = window.settled_frames();
+    assert!(
+        bar_tool(&nodes, LOG_X).is_some(),
+        "the bar carries the strip's tools"
+    );
+    assert!(
+        bar_tool(&nodes, MAXIMIZE).is_none(),
+        "a sheet of one strip offers no maximize"
+    );
+
+    let analysis = {
+        let run = window
+            .app
+            .state
+            .model
+            .simulation
+            .active_run()
+            .expect("the run");
+        AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0])
+    };
+    let session = &mut window.app.state.results.results.session;
+    session
+        .xy_strips
+        .push(rspice_results_ui::session::XyStrip::new(
+            analysis,
+            "V",
+            Abscissa::Signal {
+                name: "V(in)".to_owned(),
+            },
+        ));
+    let nodes = window.settled_frames();
+    let (maximize, _, _) =
+        bar_tool(&nodes, MAXIMIZE).expect("two strips offer maximize: one could stand alone");
+    let nodes = window.click(maximize);
+    let (restore, _, _) =
+        bar_tool(&nodes, "Restore strips").expect("a maximized strip offers to restore the rest");
+    let nodes = window.click(restore);
+    assert!(
+        bar_tool(&nodes, MAXIMIZE).is_some(),
+        "restored, maximize again"
+    );
+
+    window.app.state.results.results.session.xy_strips.clear();
+    window
+        .create_in(
+            "One pane",
+            ResultDocumentLayout::SinglePane,
+            &["V(in)", "V(out)"],
+        )
+        .expect("document commits");
+    let nodes = window.settled_frames();
+    assert!(
+        bar_tool(&nodes, LOG_X).is_some(),
+        "the document's bar carries its strip's tools"
+    );
+    assert!(
+        bar_tool(&nodes, MAXIMIZE).is_none(),
+        "a document of one pane offers no maximize"
     );
 }
 
