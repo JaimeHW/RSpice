@@ -30,6 +30,7 @@ pub mod time_compat;
 pub mod veriloga_library;
 
 pub mod simulation {
+    pub mod design_parameter_uses;
     pub mod placed_sources;
     pub mod plan;
     pub mod stimulus_realize;
