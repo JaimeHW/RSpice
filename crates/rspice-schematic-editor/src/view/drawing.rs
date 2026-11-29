@@ -1497,8 +1497,9 @@ fn draw_component_labels(
         label_layout::ValueClass::Value => {
             if let Some(pieces) = rspice_design::schematic::value_label::value_pieces(component) {
                 draw_value_pieces(painter, pos, scale, pieces, palette);
-            } else if let Some(size) = lod::annotation_size(
+            } else if let Some(size) = lod::companion_size(
                 component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
+                component.name_label_pos.size_world(INSTANCE_NAME_WORLD),
                 scale,
                 ppp,
             ) {

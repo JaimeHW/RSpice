@@ -213,8 +213,10 @@ pub fn quantize_font_size(size: f32) -> f32 {
     ((size * 4.0).round() * 0.25).max(1.0)
 }
 
-/// The smallest legible type, in device pixels.
-const LEGIBLE_DPX: f32 = 6.0;
+/// The smallest legible type, in device pixels: a part's 9-unit value and a
+/// net's reading still read at about 5.5 pixels, as a sheet fitted to a
+/// 1600 x 900 window draws them.
+const LEGIBLE_DPX: f32 = 5.0;
 /// The smallest legible type, in points: a 2x display resolves 3-point type,
 /// but nobody reads it.
 const LEGIBLE_PT: f32 = 3.5;
@@ -281,6 +283,17 @@ pub fn annotation_size(world_size: f32, zoom: f32, ppp: f32) -> Option<f32> {
         TextLod::Draw(size) => Some(size),
         TextLod::Greek(_) | TextLod::Hide => None,
     }
+}
+
+/// The drawn size of a label read with a lead label beside it, as a part's
+/// value is read with its name: it shows at its own size whenever the lead
+/// shows, so a part never stands named but unvalued, and below that it hides
+/// as any annotation does.
+pub fn companion_size(world_size: f32, lead_world_size: f32, zoom: f32, ppp: f32) -> Option<f32> {
+    annotation_size(world_size, zoom, ppp).or_else(|| {
+        annotation_size(lead_world_size, zoom, ppp)
+            .map(|_| quantize_font_size(world_size * zoom.max(0.0)))
+    })
 }
 
 /// The width of a greeked bar in points: `chars` glyphs of `glyph_wu` world
