@@ -26,14 +26,17 @@ const FOLD_MARK_SIDE: f32 = 12.0;
 const METER_H: f32 = 2.0;
 const METER_LIFT: f32 = 4.0;
 
-/// A meter under a cell's words, which landed at `words`: a thin faint track
-/// exactly as wide as they are, and `used` of it drawn over the track from
-/// its left in `tone`'s ink, brighter than the track.
-fn paint_meter(ui: &Ui, (cell, clip): (Rect, Rect), words: Rect, (used, tone): (f32, Tone)) {
+/// A meter under a cell's words: a thin faint track across `span`, the room
+/// the words have between the cell's pads, and `used` of it drawn over the
+/// track from its left in `tone`'s ink, brighter than the track. The room is
+/// the column's, not the words', so every row's track in a column starts and
+/// ends at the same x, and in a column fitted to its words it is as wide as
+/// the widest.
+fn paint_meter(ui: &Ui, (cell, clip): (Rect, Rect), span: egui::Rangef, (used, tone): (f32, Tone)) {
     let t = Tokens::get(ui.ctx());
     let painter = ui.painter().with_clip_rect(clip);
     let bottom = cell.bottom() - METER_LIFT;
-    let track = Rect::from_x_y_ranges(words.x_range(), bottom - METER_H..=bottom);
+    let track = Rect::from_x_y_ranges(span, bottom - METER_H..=bottom);
     painter.rect_filled(track, 1.0, t.color.border);
     let ink = match tone {
         Tone::Neutral => t.color.text_faint,
@@ -586,8 +589,8 @@ impl DataTable<'_> {
             } else {
                 paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
             };
-            if let (Some(meter), Some(painted)) = (cell.meter, painted) {
-                paint_meter(ui, (cell_rect, clip), painted.landed, meter);
+            if let Some(meter) = cell.meter.filter(|_| painted.is_some()) {
+                paint_meter(ui, (cell_rect, clip), span, meter);
             }
             // A suffix follows whole words in what they leave of the span;
             // behind words cut short it is not shown, and the tip has it.

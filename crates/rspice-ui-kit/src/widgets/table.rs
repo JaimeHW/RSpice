@@ -756,10 +756,10 @@ impl Cell {
         self
     }
 
-    /// The same words over a meter: a thin faint track under them, exactly as
-    /// wide as they are, `used` of it drawn over the track from its left in
-    /// `tone`, from nothing at 0 to all of it at 1. How much of its limit a
-    /// value uses.
+    /// The same words over a meter: a thin faint track under them across the
+    /// room the column gives its words, the same in every row, `used` of it
+    /// drawn over the track from its left in `tone`, from nothing at 0 to all
+    /// of it at 1. How much of its limit a value uses.
     pub fn meter(mut self, used: f32, tone: Tone) -> Self {
         self.meter = Some((used.clamp(0.0, 1.0), tone));
         self
