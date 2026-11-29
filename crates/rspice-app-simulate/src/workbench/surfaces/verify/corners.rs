@@ -538,7 +538,11 @@ pub(crate) fn selected_point(
 
 /// The same cell selected in the other arrangement, once the reader turns the
 /// table: a point with no specification has no cell in the transposed one.
-fn turned_selection(sheet: &Sheet, selected: SelectedPoint, transposed: bool) -> Option<Selection> {
+pub(super) fn turned_selection(
+    sheet: &Sheet,
+    selected: SelectedPoint,
+    transposed: bool,
+) -> Option<Selection> {
     if !transposed {
         Some(Selection {
             row: selected.point,

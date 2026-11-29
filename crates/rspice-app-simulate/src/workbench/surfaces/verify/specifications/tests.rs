@@ -647,3 +647,282 @@ fn the_csv_is_the_sheet_as_shown() {
     let filtered = sheet_csv(&view, "idd");
     assert_eq!(filtered.lines().count(), 2);
 }
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    ctx
+}
+
+/// One pass of the Verify surface over `events`, on a context kept across
+/// passes so a selection, the keyboard and an open menu carry over.
+fn frame(
+    ctx: &egui::Context,
+    harness: &mut Harness,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, super::super::raster::PageGeometry) {
+    harness.wb.activate(Workspace::Verify);
+    page_pass(ctx, page_input(events), |ui| {
+        super::super::show(ui, &mut harness.cx());
+    })
+}
+
+/// The surface laid out until it settles.
+fn settled(
+    ctx: &egui::Context,
+    harness: &mut Harness,
+) -> (egui::FullOutput, super::super::raster::PageGeometry) {
+    let _ = frame(ctx, harness, Vec::new());
+    let _ = frame(ctx, harness, Vec::new());
+    frame(ctx, harness, Vec::new())
+}
+
+/// A press and release of `button` at `at`.
+fn press(at: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
+    let edge = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(at), edge(true), edge(false)]
+}
+
+fn key(key: Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// The centre of the run of words `words` the pass painted.
+fn painted_at(output: &egui::FullOutput, words: &str) -> Option<egui::Pos2> {
+    fn walk(shape: &egui::Shape, words: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == words => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| walk(shape, words)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| walk(&clipped.shape, words))
+}
+
+/// The corner sweep's four specifications on Verify > Specifications.
+fn corner_harness() -> Harness {
+    let mut harness = SimulateTestHost::harness();
+    seed_corner(&mut harness.model);
+    refresh(&mut harness);
+    harness.state.verification_page = VerificationPage::Specifications;
+    harness
+}
+
+/// A point inside the first row, on its last column, which opens no cell.
+fn first_row(ctx: &egui::Context, harness: &mut Harness) -> egui::Pos2 {
+    let (_, geometry) = settled(ctx, harness);
+    let row = geometry.all("table.row")[0];
+    egui::pos2(row.right() - 24.0, row.center().y)
+}
+
+/// The first row's menu, open and settled.
+fn first_rows_menu(ctx: &egui::Context, harness: &mut Harness) -> egui::FullOutput {
+    harness.state.verification_page = VerificationPage::Specifications;
+    let at = first_row(ctx, harness);
+    let _ = frame(ctx, harness, press(at, egui::PointerButton::Secondary));
+    let _ = frame(ctx, harness, Vec::new());
+    frame(ctx, harness, Vec::new()).0
+}
+
+/// Take `item` from the first row's menu.
+fn take_from_menu(ctx: &egui::Context, harness: &mut Harness, item: &str) {
+    let output = first_rows_menu(ctx, harness);
+    let at = painted_at(&output, item).unwrap_or_else(|| panic!("the menu offers {item}"));
+    let _ = frame(ctx, harness, press(at, egui::PointerButton::Primary));
+}
+
+/// The analysis behind the gain row's worst value, and the place of the row
+/// and of the point it fell at.
+fn gains_worst(harness: &Harness) -> (super::super::corners::Evidence, usize, usize) {
+    let sheet = sheet(harness);
+    let row = sheet
+        .rows
+        .iter()
+        .position(|row| row.measurement == "gain")
+        .expect("a gain row");
+    let point = sheet.rows[row]
+        .worst
+        .as_ref()
+        .and_then(|worst| worst.point)
+        .expect("a point holds gain's worst");
+    let run = harness.model.simulation.active_run().expect("a run");
+    let evidence = evidence_at(run, sheet, row, point).expect("an analysis gave it");
+    (evidence, row, point)
+}
+
+/// A row's menu offers the four things a specification's row does: Show in
+/// Corners selects its column at its worst point, Open worst point in Results
+/// opens the analysis behind its worst value, Duplicate copies only a limit
+/// on an output, and Delete deletes it.
+#[test]
+fn a_rows_menu_shows_corners_opens_the_worst_point_duplicates_and_deletes() {
+    let ctx = context();
+    let mut harness = corner_harness();
+    assert_eq!(
+        sheet_view(&harness.model, None, egui::Color32::TRANSPARENT).rows[0].measurement,
+        "gain"
+    );
+    let output = first_rows_menu(&ctx, &mut harness);
+    for item in [
+        "Show in Corners",
+        "Open worst point in Results",
+        "Duplicate",
+        "Delete",
+    ] {
+        assert!(painted_at(&output, item).is_some(), "{item}");
+    }
+
+    let (evidence, row, point) = gains_worst(&harness);
+    take_from_menu(&ctx, &mut harness, "Show in Corners");
+    assert_eq!(harness.state.verification_page, VerificationPage::Corners);
+    let selection = harness
+        .state
+        .verification
+        .corners_table
+        .selection
+        .clone()
+        .expect("a cell selected in Corners");
+    assert_eq!(selection.key, Some(RowKey::Number(point as u64)));
+    assert_eq!(
+        selection.column,
+        Some(super::super::corners::point_leading(sheet(&harness)) + row)
+    );
+
+    take_from_menu(&ctx, &mut harness, "Open worst point in Results");
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(harness.wb.workspace, Workspace::Results);
+
+    // The run writes gain under that name only, so a copy would measure
+    // nothing: Duplicate does nothing here.
+    take_from_menu(&ctx, &mut harness, "Duplicate");
+    assert_eq!(definitions(&harness).len(), 4);
+
+    take_from_menu(&ctx, &mut harness, "Delete");
+    let left = definitions(&harness);
+    assert_eq!(left.len(), 3);
+    assert!(
+        left.iter()
+            .all(|definition| definition.measurement != "gain")
+    );
+}
+
+/// A limit on a plan output duplicates as one plan change: the same output
+/// and limit under a fresh identity, requirement key, measurement name and a
+/// numbered name, selected; one undo takes the copy away.
+#[test]
+fn duplicating_a_limit_on_an_output_copies_it_and_selects_the_copy() {
+    use crate::state::{SavedOutput, SavedOutputCompatibility};
+
+    let ctx = context();
+    let mut harness = corner_harness();
+    let plan = plan_id(&harness);
+    let output = SavedOutput::new(
+        "gain",
+        "db(V(out)/V(in))",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .expect("a valid output");
+    let output_id = output.id;
+    harness
+        .model
+        .workspace
+        .content
+        .add_saved_output(plan, output)
+        .expect("the plan accepts the output");
+    let mut limited = definitions(&harness);
+    let gain = limited
+        .iter_mut()
+        .find(|definition| definition.measurement == "gain")
+        .expect("a gain specification");
+    gain.output = Some(output_id);
+    gain.requirement_name = "Open-loop gain".to_owned();
+    let original = gain.clone();
+    harness
+        .model
+        .workspace
+        .content
+        .replace_active_specification_definitions(plan, limited);
+    refresh(&mut harness);
+
+    let before = revision(&harness);
+    take_from_menu(&ctx, &mut harness, "Duplicate");
+    assert_eq!(revision(&harness), before.next().expect("a next revision"));
+    let after = definitions(&harness);
+    assert_eq!(after.len(), 5);
+    let copy = after
+        .iter()
+        .find(|definition| definition.measurement == "gain_2")
+        .expect("the copy, under a measurement name of its own");
+    assert_eq!(copy.output, Some(output_id));
+    assert_eq!(copy.comparison, original.comparison);
+    assert_eq!(copy.unit, original.unit);
+    assert_eq!(copy.requirement_name, "Open-loop gain 2");
+    assert_ne!(copy.id, original.id);
+    assert_ne!(copy.requirement_key, original.requirement_key);
+    assert_eq!(
+        harness.state.selected_specification.as_deref(),
+        Some("gain_2")
+    );
+
+    assert!(harness.model.can_undo_simulation_setup());
+    let _ = harness.model.undo_simulation_setup();
+    assert_eq!(definitions(&harness).len(), 4);
+}
+
+/// Enter opens the selected row's worst point in Results, as its menu does;
+/// Delete deletes the row as one plan change, which one undo puts back.
+#[test]
+fn enter_opens_the_worst_point_and_delete_deletes_the_row() {
+    let ctx = context();
+    let mut harness = corner_harness();
+    let (evidence, ..) = gains_worst(&harness);
+    let at = first_row(&ctx, &mut harness);
+    let _ = frame(&ctx, &mut harness, press(at, egui::PointerButton::Primary));
+    assert_eq!(
+        harness.state.selected_specification.as_deref(),
+        Some("gain")
+    );
+    let _ = frame(&ctx, &mut harness, vec![key(Key::Enter)]);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(harness.wb.workspace, Workspace::Results);
+
+    let at = first_row(&ctx, &mut harness);
+    let _ = frame(&ctx, &mut harness, press(at, egui::PointerButton::Primary));
+    let before = revision(&harness);
+    let _ = frame(&ctx, &mut harness, vec![key(Key::Delete)]);
+    assert_eq!(revision(&harness), before.next().expect("a next revision"));
+    assert!(
+        definitions(&harness)
+            .iter()
+            .all(|definition| definition.measurement != "gain")
+    );
+    assert!(harness.model.can_undo_simulation_setup());
+    let _ = harness.model.undo_simulation_setup();
+    assert!(
+        definitions(&harness)
+            .iter()
+            .any(|definition| definition.measurement == "gain")
+    );
+}

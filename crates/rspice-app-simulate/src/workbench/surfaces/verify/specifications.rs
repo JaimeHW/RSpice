@@ -12,6 +12,10 @@
 //! the plan's limits keeps the same rows, with dashes where a value would be,
 //! and the summary says why.
 //!
+//! Every column sorts from its head. A row's menu shows the specification in
+//! Corners, opens its worst point in Results, duplicates it or deletes it;
+//! Enter opens the worst point and Delete deletes the row.
+//!
 //! The name and the limit are typed into their cells; everything else about a
 //! specification is the inspector's. Every edit is one plan change through
 //! [`super::specification_edit`], and the run is judged again the frame it
@@ -39,7 +43,8 @@ use crate::workbench::state::{
 };
 
 use super::corners::{
-    MARK_COLUMN_W, TRACKED_HINT, failure_wash, limit_runs, reading, reading_cell, reading_words,
+    MARK_COLUMN_W, SelectedPoint, TRACKED_HINT, evidence_at, failure_wash, limit_runs, reading,
+    reading_cell, reading_words, shown_points, shown_specifications, turned_selection,
     with_guard_band,
 };
 use super::specification_edit::{
@@ -271,6 +276,10 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
     let delete = draft.is_none()
         && focused
         && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete));
+    let enter = draft.is_none()
+        && focused
+        && !menu_open
+        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
     let deselect = draft.is_none()
         && had_focus
         && !focused
@@ -382,16 +391,21 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
     cx.state.verification.specification_cell_draft = draft;
 
     if let Some(cell) = response.double_clicked {
-        let target = match cell.column.and_then(|column| view.columns.get(column)) {
-            Some(Col::Nominal) => Some(Target::Nominal),
-            Some(Col::Worst | Col::At | Col::Margin | Col::Yield) => Some(Target::Worst),
-            _ => None,
-        };
-        if let Some(target) = target {
-            let measurement = view.rows[cell.row].measurement.clone();
-            let opened = open_in_results(cx, &measurement, target);
-            record_action(&mut cx.state.verification, opened);
+        let measurement = view.rows[cell.row].measurement.clone();
+        match cell.column.and_then(|column| view.columns.get(column)) {
+            Some(Col::Nominal) => {
+                let opened = open_in_results(cx, &measurement, Target::Nominal);
+                record_action(&mut cx.state.verification, opened);
+            }
+            Some(Col::Worst | Col::At | Col::Margin | Col::Yield) => {
+                open_worst_point(cx, &measurement);
+            }
+            _ => {}
         }
+    }
+    if enter && let Some(row) = cx.state.verification.specifications_table.selected_row() {
+        let measurement = view.rows[row].measurement.clone();
+        open_worst_point(cx, &measurement);
     }
     if let Some(request) = response.context_menu {
         cx.state.verification.specifications_menu = Some(SpecificationsMenu {
@@ -481,6 +495,171 @@ fn delete_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
             Err(format!("{measurement} was not deleted: {problem}.")),
         ),
     }
+}
+
+/// The plan's specification judged under `measurement`.
+fn plan_definition(model: &Model, measurement: &str) -> Option<SpecificationDefinition> {
+    let plan = verification_plan_id(model)?;
+    let definitions = &model
+        .workspace
+        .content
+        .plan_data(plan)?
+        .specification_definitions;
+    definition_index(definitions, None, measurement).map(|index| definitions[index].clone())
+}
+
+/// Whether a duplicate of the specification under `measurement` would be
+/// judged: one limiting a plan output reads that output under any name, while
+/// a measurement the run writes answers to its own name only.
+fn duplicable(model: &Model, measurement: &str) -> bool {
+    plan_definition(model, measurement).is_some_and(|definition| definition.output.is_some())
+}
+
+/// The name `name` numbered past every name already `taken`: `gain 2`,
+/// `gain 3`.
+fn numbered_name(name: &str, taken: &[String]) -> String {
+    (2..)
+        .map(|number| format!("{name} {number}"))
+        .find(|candidate| {
+            !taken
+                .iter()
+                .any(|taken| taken.eq_ignore_ascii_case(candidate))
+        })
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// Duplicate the specification under `measurement` as one plan change, and
+/// select the copy: the same output, limit, unit, role, scope, guard band,
+/// producer and reference table, under its own identity, requirement key and
+/// measurement name, and a name numbered past the plan's. A copy is the
+/// engineer's own, so it carries no imported requirement row and no waiver.
+fn duplicate_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
+    let Some(original) = plan_definition(cx.model, measurement) else {
+        record_action(
+            &mut cx.state.verification,
+            Err(format!("{measurement} is no longer in the plan.")),
+        );
+        return;
+    };
+    let plan = verification_plan_id(cx.model);
+    let definitions = plan
+        .and_then(|plan| cx.model.workspace.content.plan_data(plan))
+        .map(|data| data.specification_definitions.clone())
+        .unwrap_or_default();
+    let measurements = definitions
+        .iter()
+        .map(|definition| definition.measurement.to_lowercase())
+        .collect::<Vec<_>>();
+    let names = definitions
+        .iter()
+        .map(|definition| definition.requirement_name.clone())
+        .collect::<Vec<_>>();
+    let Some(copy_measurement) = measurement_name_for(&original.measurement, &measurements) else {
+        record_action(
+            &mut cx.state.verification,
+            Err(format!(
+                "{measurement} was not duplicated: no name is free for it."
+            )),
+        );
+        return;
+    };
+    let fresh = new_definition(&copy_measurement, &original.unit);
+    let requirement_name = if original
+        .requirement_name
+        .eq_ignore_ascii_case(&original.measurement)
+    {
+        copy_measurement.clone()
+    } else {
+        numbered_name(&original.requirement_name, &names)
+    };
+    add_definition(
+        cx,
+        SpecificationDefinition {
+            id: fresh.id,
+            requirement_key: fresh.requirement_key,
+            requirement_name,
+            measurement: copy_measurement,
+            source: None,
+            waiver: None,
+            ..original
+        },
+    );
+}
+
+/// Open the analysis behind `measurement`'s worst value in Results, at the
+/// point it fell at, as Corners' Open in Results does; a worst value no
+/// point holds opens where the run's evidence for it is.
+fn open_worst_point(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
+    let evidence = cx.model.simulation.active_run().and_then(|run| {
+        let sheet = cx.model.simulation.verification_sheet()?;
+        let row = sheet
+            .rows
+            .iter()
+            .position(|row| row.measurement.eq_ignore_ascii_case(measurement))?;
+        let point = sheet.rows[row].worst.as_ref()?.point?;
+        evidence_at(run, sheet, row, point)
+    });
+    match evidence {
+        Some(evidence) => super::corners::open_in_results(cx, evidence),
+        None => {
+            let opened = open_in_results(cx, measurement, Target::Worst);
+            record_action(&mut cx.state.verification, opened);
+        }
+    }
+}
+
+/// Show `measurement` in Corners: its column selected at the point its worst
+/// value fell at, or the nominal point, in whichever arrangement Corners
+/// was left in, with Failing only cleared where it would hide that cell.
+fn show_in_corners(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
+    let Some(sheet) = cx
+        .model
+        .simulation
+        .verification_sheet()
+        .filter(|sheet| sheet.points.len() > 1)
+    else {
+        record_action(
+            &mut cx.state.verification,
+            Err("Corners shows a run of more than one point.".to_owned()),
+        );
+        return;
+    };
+    let Some(spec) = sheet
+        .rows
+        .iter()
+        .position(|row| row.measurement.eq_ignore_ascii_case(measurement))
+    else {
+        record_action(
+            &mut cx.state.verification,
+            Err(format!("{measurement} is no longer in the plan.")),
+        );
+        return;
+    };
+    let point = sheet.rows[spec]
+        .worst
+        .as_ref()
+        .and_then(|worst| worst.point)
+        .or_else(|| sheet.points.iter().position(|point| point.nominal))
+        .unwrap_or(0);
+    let session = &mut cx.state.verification;
+    let hidden = if session.corners_transposed {
+        !shown_specifications(sheet, true).contains(&spec)
+    } else {
+        !shown_points(sheet, true).contains(&point)
+    };
+    if session.corners_failing_only && hidden {
+        session.corners_failing_only = false;
+    }
+    session.corners_table.selection = turned_selection(
+        sheet,
+        SelectedPoint {
+            point,
+            row: Some(spec),
+        },
+        session.corners_transposed,
+    );
+    record_action(session, Ok(()));
+    cx.state.verification_page = VerificationPage::Corners;
 }
 
 /// Add a specification of `measurement`, tracked until a limit is set, and
@@ -676,7 +855,9 @@ enum MenuChoice {
         measurement: String,
         unit: String,
     },
-    OpenInResults(String),
+    ShowInCorners(String),
+    OpenWorstPoint(String),
+    Duplicate(String),
     Delete(String),
 }
 
@@ -729,9 +910,29 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
                 cx.state.verification.specifications_menu = None;
                 return;
             }
+            let sheet = cx.model.simulation.verification_sheet();
+            let corners = sheet.is_some_and(|sheet| sheet.points.len() > 1);
+            let worst = sheet.is_some_and(|sheet| {
+                sheet.rows.iter().any(|row| {
+                    row.measurement.eq_ignore_ascii_case(measurement)
+                        && row
+                            .worst
+                            .as_ref()
+                            .is_some_and(|worst| worst.value.is_some())
+                })
+            });
             items.push((
-                "Open in Results".to_owned(),
-                Some(MenuChoice::OpenInResults(measurement.clone())),
+                "Show in Corners".to_owned(),
+                corners.then(|| MenuChoice::ShowInCorners(measurement.clone())),
+            ));
+            items.push((
+                "Open worst point in Results".to_owned(),
+                worst.then(|| MenuChoice::OpenWorstPoint(measurement.clone())),
+            ));
+            items.push((
+                "Duplicate".to_owned(),
+                (view.editable && duplicable(cx.model, measurement))
+                    .then(|| MenuChoice::Duplicate(measurement.clone())),
             ));
             items.push((
                 "Delete".to_owned(),
@@ -783,10 +984,9 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
             measurement,
             unit,
         }) => add_output_specification(cx, output, &measurement, &unit),
-        Some(MenuChoice::OpenInResults(measurement)) => {
-            let opened = open_in_results(cx, &measurement, Target::Worst);
-            record_action(&mut cx.state.verification, opened);
-        }
+        Some(MenuChoice::ShowInCorners(measurement)) => show_in_corners(cx, &measurement),
+        Some(MenuChoice::OpenWorstPoint(measurement)) => open_worst_point(cx, &measurement),
+        Some(MenuChoice::Duplicate(measurement)) => duplicate_specification(cx, &measurement),
         Some(MenuChoice::Delete(measurement)) => delete_specification(cx, &measurement),
         None => {}
     }
@@ -1362,7 +1562,11 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32))
                 Some(text) => with_guard_band(row, Cell::runs(limit_runs(&text))),
                 None => Cell::empty().hint(TRACKED_HINT),
             };
-            editable(cell.sort_by(SortKey::Text(String::new())))
+            let key = match row.comparison.bounds() {
+                (Some(bound), _) | (None, Some(bound)) => SortKey::Number(bound),
+                (None, None) => SortKey::Missing,
+            };
+            editable(cell.sort_by(key))
         }
         Col::Nominal => row.nominal_value.map_or_else(Cell::absent, |value| {
             Cell::runs(reading(value, unit)).sort_by(SortKey::Number(value))
