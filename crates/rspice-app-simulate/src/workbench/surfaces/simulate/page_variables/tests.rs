@@ -658,6 +658,26 @@ fn the_filter_typed_in_the_bar_reaches_the_table() {
     );
 }
 
+/// What the page's table copied on one frame drawn of it.
+fn copied_by_the_table(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    plan_id: SimulationPlanId,
+) -> Option<String> {
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        table(ui, &mut harness.cx(), plan_id);
+    });
+    output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
 #[test]
 fn rows_copied_here_paste_into_another_test_as_one_step_and_a_name_it_has_takes_the_value() {
     let (mut source, source_plan) = seeded(&[("W1", "4u"), ("VDD", "1.8")]);
@@ -672,7 +692,15 @@ fn rows_copied_here_paste_into_another_test_as_one_step_and_a_name_it_has_takes_
         key: None,
         column: None,
     });
-    let copied = copied_rows(&page.view, &page.table, 1);
+    source.state.selected_design_variable = Some("W1".to_owned());
+    let vdd = stored(&source, "VDD").id;
+    copy_rows(&mut source.cx(), Row::Stored(vdd), "VDD");
+    let copied = copied_by_the_table(&mut source, source_plan)
+        .expect("the row menu's Copy has the table copy the selected rows");
+    assert!(
+        !source.state.variables.copy_asked,
+        "the table copies once for each Copy"
+    );
     let lines = copied.lines().collect::<Vec<_>>();
     assert_eq!(
         lines[0],
@@ -698,6 +726,33 @@ fn rows_copied_here_paste_into_another_test_as_one_step_and_a_name_it_has_takes_
         "the paste is one step of Undo"
     );
     assert_eq!(stored(&other, "W1").expression, "2u");
+}
+
+#[test]
+fn copy_on_a_row_outside_the_selection_selects_it_alone() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("VDD", "1.8")]);
+    let page = &mut harness.state.variables;
+    assert!(
+        page.view
+            .refresh(plan_id, variables(&harness.model, plan_id), 4, None)
+    );
+    page.table.select(0, None);
+    harness.state.selected_design_variable = Some("W1".to_owned());
+    let vdd = stored(&harness, "VDD").id;
+    copy_rows(&mut harness.cx(), Row::Stored(vdd), "VDD");
+    assert_eq!(harness.state.variables.table.selected_rows(), [1]);
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("VDD")
+    );
+    let copied = copied_by_the_table(&mut harness, plan_id).expect("the table copies the row");
+    assert_eq!(copied.lines().count(), 2, "{copied}");
+    assert!(
+        copied
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.starts_with("VDD\t1.8\t"))
+    );
 }
 
 #[test]

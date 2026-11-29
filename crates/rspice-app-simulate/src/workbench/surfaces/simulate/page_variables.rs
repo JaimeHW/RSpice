@@ -146,6 +146,9 @@ pub struct VariablesPage {
     /// arrives as a paste a frame or two later, which the table takes then
     /// whether or not it has the keyboard.
     paste_asked: Option<u64>,
+    /// The row menu's Copy, answered by the table the next frame: it copies
+    /// its selected rows under their heads, as Ctrl+C does.
+    copy_asked: bool,
     /// The row Add variable appended, while it is no variable yet.
     adding: Option<NewRow>,
     /// Scroll the selected row into view on the next frame.
@@ -908,6 +911,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         reveal,
         view,
         paste_asked,
+        copy_asked,
         ..
     } = &mut cx.state.variables;
     let count = view.rows.len() + usize::from(adding.is_some());
@@ -962,6 +966,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         .max_height(ui.available_height())
         .revision(view.revision)
         .reveal_selection(std::mem::take(reveal))
+        .copy_selection(std::mem::take(copy_asked))
         .editing(editor)
         .show(ui, |index| shown_cells(view, index, new_row, held));
 
@@ -1983,13 +1988,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         (Some(Choice::Sweep), Some(id)) => sweep_variable(cx, plan_id, id),
         (Some(Choice::Tunable(on)), Some(_)) => set_tunable(cx, plan_id, &reached, on),
         (Some(Choice::Find), _) => find_in_design(cx, &name),
-        (Some(Choice::Copy), _) => {
-            let page = &cx.state.variables;
-            if let Some(index) = page.view.index(row, page.adding.is_some()) {
-                ui.ctx()
-                    .copy_text(copied_rows(&page.view, &page.table, index));
-            }
-        }
+        (Some(Choice::Copy), _) => copy_rows(cx, row, &name),
         (Some(Choice::Paste), _) => {
             cx.state.variables.paste_asked = Some(ui.ctx().cumulative_frame_nr());
             ui.ctx()
@@ -2001,43 +2000,18 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     }
 }
 
-/// The rows an act on row `row` reaches (every selected row when it is one
-/// of them) as the table's own Ctrl+C writes them: the named heads, then each
-/// row's words, tab-separated, with nothing for a value the row does not hold.
-fn copied_rows(view: &View, table: &TableState, row: usize) -> String {
-    let mut rows = if table.is_selected(row) {
-        table.selected_rows()
-    } else {
-        vec![row]
+/// The row menu's Copy on `row`: the selected rows when it is one of them,
+/// else `row` alone, selected; the table copies them the next frame.
+fn copy_rows(cx: &mut Cx<'_, SimulateFeature>, row: Row, name: &str) {
+    let page = &mut cx.state.variables;
+    let Some(index) = page.view.index(row, page.adding.is_some()) else {
+        return;
     };
-    rows.sort_unstable();
-    let named = Col::ALL
-        .into_iter()
-        .filter(|col| !col.head().is_empty())
-        .collect::<Vec<_>>();
-    let heads = named.iter().map(|col| col.head()).collect::<Vec<_>>();
-    std::iter::once(heads.join("\t"))
-        .chain(
-            rows.iter()
-                .filter_map(|row| view.rows.get(*row))
-                .map(|cells| {
-                    named
-                        .iter()
-                        .map(|col| {
-                            let text = cells.get(col.index()).map_or("", |cell| cell.text.as_str());
-                            // The table writes nothing for a value a row does not hold,
-                            // nor for a muted count of none.
-                            match (*col, text) {
-                                (_, "\u{2014}") | (Col::Uses, "0") => "",
-                                _ => text,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\t")
-                }),
-        )
-        .collect::<Vec<_>>()
-        .join("\n")
+    if !page.table.is_selected(index) {
+        page.table.select(index, page.view.keys.get(index).cloned());
+        cx.state.selected_design_variable = Some(name.to_owned());
+    }
+    cx.state.variables.copy_asked = true;
 }
 
 /// One row of pasted text: what each column the paste names holds.
