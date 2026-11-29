@@ -235,6 +235,54 @@ fn deleting_a_row_selects_the_next_and_undo_brings_it_back() {
 }
 
 #[test]
+fn the_box_over_tunable_sets_every_variable_as_one_step_of_undo() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "8u")]);
+    let id = stored(&harness, "W1").id;
+    replace(&mut harness.cx(), plan_id, id, "W1 tunable.", |variable| {
+        variable.tunable = true;
+    })
+    .expect("the plan takes the mark");
+    let marks = |harness: &FeatureHarness<SimulateFeature>| {
+        variables(&harness.model, plan_id)
+            .iter()
+            .map(|variable| variable.tunable)
+            .collect::<Vec<_>>()
+    };
+
+    set_every_tunable(&mut harness.cx(), plan_id, true);
+    assert_eq!(marks(&harness), [true, true]);
+    set_every_tunable(&mut harness.cx(), plan_id, false);
+    assert_eq!(marks(&harness), [false, false]);
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(marks(&harness), [true, true], "one press is one step back");
+}
+
+#[test]
+fn a_reading_between_its_bounds_is_placed_and_toned_by_how_near_it_is() {
+    let range = |minimum: &str, maximum: &str| DesignVariableRange {
+        minimum: minimum.to_owned(),
+        maximum: maximum.to_owned(),
+    };
+    let quantity = DesignVariableQuantity::Dimensionless;
+    let place = |value: f64, minimum: &str, maximum: &str| {
+        place_in_range(value, &range(minimum, maximum), quantity)
+    };
+    assert_eq!(place(5.0, "0", "10"), Some((0.5, Tone::Neutral)));
+    assert_eq!(
+        place(9.6, "0", "10").map(|(_, tone)| tone),
+        Some(Tone::Caution)
+    );
+    assert_eq!(
+        place(0.4, "0", "10").map(|(_, tone)| tone),
+        Some(Tone::Caution)
+    );
+    assert_eq!(place(12.0, "0", "10"), Some((1.0, Tone::Error)));
+    assert_eq!(place(-1.0, "0", "10"), Some((0.0, Tone::Error)));
+    assert_eq!(place(2.0, "2", "2"), Some((0.5, Tone::Caution)));
+}
+
+#[test]
 fn duplicating_a_row_selects_the_copy() {
     let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
     let id = stored(&harness, "W1").id;

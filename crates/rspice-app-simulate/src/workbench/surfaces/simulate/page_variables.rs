@@ -1,8 +1,10 @@
 //! Design variables.
 //!
-//! One table of the plan's variables, each cell edited where it stands. Every
-//! edit is one step of Undo. A cell the plan refuses keeps what was typed
-//! behind the failure mark, with the reason, until it is corrected or let go.
+//! One table of the plan's variables, each cell edited where it stands, a
+//! leading mark saying whether each resolves and a gauge under its reading
+//! saying where it sits between its bounds. Every edit is one step of Undo.
+//! A cell the plan refuses keeps what was typed behind the failure mark,
+//! with the reason, until it is corrected or let go.
 //! Add variable appends a row with its name open; the row is a variable once
 //! its value is typed. Sweep puts a variable on an axis of Corners & sweeps.
 //! Import… adds the variables a CSV sheet lists; Export… writes every variable
@@ -24,10 +26,10 @@ use crate::state::{
     DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
 };
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun,
-    fitted_standard_width,
+    CHECK_HEAD_ROOM, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
+    TextRun, Tone, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, PageBar, Problem};
+use crate::ui::widgets::{Button, CheckState, Outcome, PageBar, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -36,10 +38,15 @@ use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_p
 use super::workflows::{commit_plan_change, unique_copy_name};
 
 const TABLE_ID: &str = "workbench.simulate.variables";
+/// The leading mark column's width: the mark and the air around it.
+const MARK_COLUMN_W: f32 = 28.0;
+/// How near a bound, as a share of the range, a value reads as close to it.
+const NEAR_BOUND: f64 = 0.05;
 
 /// The table's columns, in the page's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Col {
+    Mark,
     Name,
     Value,
     Resolved,
@@ -50,7 +57,8 @@ enum Col {
 }
 
 impl Col {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
+        Self::Mark,
         Self::Name,
         Self::Value,
         Self::Resolved,
@@ -70,6 +78,7 @@ impl Col {
 
     const fn head(self) -> &'static str {
         match self {
+            Self::Mark => "",
             Self::Name => "Name",
             Self::Value => "Value",
             Self::Resolved => "Resolved",
@@ -83,6 +92,7 @@ impl Col {
     /// The column's words as a sentence names them.
     const fn noun(self) -> &'static str {
         match self {
+            Self::Mark => "mark",
             Self::Name => "name",
             Self::Value | Self::Resolved => "value",
             Self::Min => "minimum",
@@ -164,7 +174,7 @@ struct View {
     /// One key per row, and one more for the new row after them.
     keys: Vec<RowKey>,
     /// Each column's least width, measured once per change of the rows.
-    widths: Option<[f32; 7]>,
+    widths: Option<[f32; 8]>,
     /// Moves whenever a row's words change, the overlay of a refused cell
     /// included, so a sorted table reads its rows again.
     revision: u64,
@@ -250,6 +260,7 @@ impl View {
 /// resolves until it is a variable.
 fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
     vec![
+        Cell::empty(),
         Cell::text(adding.name.clone()).editable(),
         Cell::code(adding.value.clone()).editable(),
         Cell::absent(),
@@ -266,9 +277,20 @@ fn row_cells(
     resolved: Option<&Result<f64, String>>,
     digits: usize,
 ) -> Vec<Cell> {
+    let mark = mark_cell(resolved);
     let resolved = match resolved {
-        Some(Ok(value)) => reading_cell(*value, variable.quantity, digits),
-        Some(Err(reason)) => Cell::problem(reason.clone(), Problem::Failure),
+        Some(Ok(value)) => {
+            let reading = reading_cell(*value, variable.quantity, digits);
+            match variable
+                .allowed_range
+                .as_ref()
+                .and_then(|range| place_in_range(*value, range, variable.quantity))
+            {
+                Some((at, tone)) => reading.gauge(at, tone),
+                None => reading,
+            }
+        }
+        Some(Err(reason)) => Cell::text(reason.clone()).toned(Tone::Error),
         None => Cell::absent(),
     };
     let (minimum, maximum) = variable.allowed_range.as_ref().map_or_else(
@@ -281,16 +303,78 @@ fn row_cells(
         },
     );
     vec![
+        mark,
         Cell::text(variable.name.clone()).editable(),
-        Cell::code(variable.expression.clone()).editable(),
+        value_cell(&variable.expression, variable.quantity),
         resolved,
         minimum,
         maximum,
         Cell::empty()
             .check(variable.tunable)
             .sort_by(SortKey::Number(f64::from(u8::from(variable.tunable)))),
-        Cell::text(variable.description.clone()).editable(),
+        Cell::runs(vec![TextRun::Muted(variable.description.clone())]).editable(),
     ]
+}
+
+/// The row's mark, standing alone in its leading column: the neutral tick of
+/// a value that resolves, the failure's cross of one that does not, whose
+/// reason Resolved states; nothing before the row is a variable.
+fn mark_cell(resolved: Option<&Result<f64, String>>) -> Cell {
+    match resolved {
+        Some(Ok(_)) => Cell::empty()
+            .outcome(Outcome::Passed)
+            .hint("Resolves")
+            .sort_by(SortKey::Status(0)),
+        Some(Err(_)) => Cell::problem("", Problem::Failure)
+            .hint("Does not resolve")
+            .sort_by(SortKey::Status(4)),
+        None => Cell::empty(),
+    }
+}
+
+/// A value as typed: a number as a bound is, its unit muted; an expression
+/// in mono, so its names and operators line up from row to row.
+fn value_cell(expression: &str, quantity: DesignVariableQuantity) -> Cell {
+    if read_number(expression, quantity).is_ok() {
+        bound_cell(expression, quantity)
+    } else {
+        Cell::code(expression.to_owned()).editable()
+    }
+}
+
+/// Where `value` sits between the bounds of `range`, from 0 at the least to
+/// 1 at the greatest, and its tone: red outside them, amber within a
+/// twentieth of the range of either, neutral between. `None` when either
+/// bound does not read as a number.
+fn place_in_range(
+    value: f64,
+    range: &DesignVariableRange,
+    quantity: DesignVariableQuantity,
+) -> Option<(f32, Tone)> {
+    let one = read_number(&range.minimum, quantity).ok()?;
+    let other = read_number(&range.maximum, quantity).ok()?;
+    let (least, greatest) = (one.min(other), one.max(other));
+    let span = greatest - least;
+    if !value.is_finite() || !span.is_finite() {
+        return None;
+    }
+    let at = if span > 0.0 {
+        (value - least) / span
+    } else if value < least {
+        0.0
+    } else if value > greatest {
+        1.0
+    } else {
+        0.5
+    };
+    let tone = if value < least || value > greatest {
+        Tone::Error
+    } else if value - least <= NEAR_BOUND * span || greatest - value <= NEAR_BOUND * span {
+        Tone::Caution
+    } else {
+        Tone::Neutral
+    };
+    Some((at.clamp(0.0, 1.0) as f32, tone))
 }
 
 /// The unit a variable's label prints its readings in.
@@ -334,7 +418,8 @@ fn reading_cell(value: f64, quantity: DesignVariableQuantity, digits: usize) -> 
     Cell::runs(runs).sort_by(SortKey::Number(value))
 }
 
-/// A bound as it was typed, the unit it was written in muted.
+/// A number as it was typed, a bound or a value, the unit it was written in
+/// muted.
 fn bound_cell(text: &str, quantity: DesignVariableQuantity) -> Cell {
     let unit = number_written_with_unit(text, quantity)
         .and_then(|_| written_unit(text, quantity))
@@ -602,6 +687,7 @@ enum Act {
     Cancel(OpenCell),
     Open(Row, Col),
     Tunable(DesignVariableId, bool),
+    EveryTunable(bool),
     Delete(Row),
     Menu(DesignVariableId, egui::Pos2),
 }
@@ -635,7 +721,10 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     }
 
     let widths = *view.widths.get_or_insert_with(|| measure(ui, &view.rows));
-    let columns = columns(&widths);
+    let tunable = view.variables().iter().filter(|variable| variable.tunable);
+    let tunable = (!view.variables().is_empty())
+        .then(|| CheckState::of(tunable.count(), view.variables().len()));
+    let columns = columns(&widths, tunable);
     let open_at = open
         .as_ref()
         .and_then(|cell| Some((view.index(cell.row, adding.is_some())?, cell.col)));
@@ -698,6 +787,9 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     {
         acts.push(Act::Tunable(id, on));
     }
+    if let Some((_, on)) = response.checked_all {
+        acts.push(Act::EveryTunable(on));
+    }
     if response.delete
         && open.is_none()
         && let Some(row) = table.selected_row().and_then(rows)
@@ -732,6 +824,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
                     record_plan_refusal(cx, reason);
                 }
             }
+            Act::EveryTunable(on) => set_every_tunable(cx, plan_id, on),
             Act::Delete(Row::Stored(id)) => delete(cx, plan_id, id),
             Act::Delete(Row::New) => let_new_row_go(cx),
             Act::Menu(id, position) => {
@@ -743,28 +836,36 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
 }
 
 /// The table's columns at `widths`: the name and the description share what
-/// the fixed columns leave.
-fn columns(widths: &[f32; 7]) -> Vec<Column> {
+/// the fixed columns leave, and Tunable's head box shows `tunable`, what the
+/// rows' marks hold between them; with no variable there is no box, since it
+/// would stand for nothing.
+fn columns(widths: &[f32; 8], tunable: Option<CheckState>) -> Vec<Column> {
     Col::ALL
         .into_iter()
         .map(|col| {
             let width = widths[col.index()];
-            match col {
-                Col::Name | Col::Description => Column::name(col.head(), width),
-                Col::Value | Col::Tunable => Column::words(col.head(), width),
-                Col::Resolved | Col::Min | Col::Max => Column::number(col.head(), width),
+            match (col, tunable) {
+                (Col::Name | Col::Description, _) => Column::name(col.head(), width),
+                (Col::Mark | Col::Value, _) | (Col::Tunable, None) => {
+                    Column::words(col.head(), width)
+                }
+                (Col::Tunable, Some(state)) => Column::words(col.head(), width).checks(state),
+                (Col::Resolved | Col::Min | Col::Max, _) => Column::number(col.head(), width),
             }
         })
         .collect()
 }
 
 /// Each column's least width: what shows every row's words whole, the reason
-/// a row does not resolve included, and the description its head.
-fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 7] {
-    let mut widths = [0.0; 7];
+/// a row does not resolve included, Tunable's head beside its box, and the
+/// description its head.
+fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 8] {
+    let mut widths = [0.0; 8];
     for col in Col::ALL {
         let cells = rows.iter().filter_map(|cells| cells.get(col.index()));
         widths[col.index()] = match col {
+            Col::Mark => MARK_COLUMN_W,
+            Col::Tunable => fitted_standard_width(ui, col.head(), cells) + CHECK_HEAD_ROOM,
             Col::Description => fitted_standard_width(ui, col.head(), std::iter::empty()),
             _ => fitted_standard_width(ui, col.head(), cells),
         };
@@ -857,7 +958,7 @@ fn open_cell(cx: &mut Cx<'_, SimulateFeature>, row: Row, col: Col) {
                 .as_ref()
                 .map_or_else(String::new, |range| range.maximum.clone()),
             Col::Description => stored.description.clone(),
-            Col::Resolved | Col::Tunable => return,
+            Col::Mark | Col::Resolved | Col::Tunable => return,
         }
     };
     cx.state.variables.open = Some(OpenCell {
@@ -1082,7 +1183,7 @@ fn apply_cell(
                 variable.description = text;
             })
         }
-        Col::Resolved | Col::Tunable => Ok(()),
+        Col::Mark | Col::Resolved | Col::Tunable => Ok(()),
     }
 }
 
@@ -1189,6 +1290,38 @@ fn commit(
         Ok(())
     } else {
         Err("The test's setup did not take the change.".to_owned())
+    }
+}
+
+/// Set the tunable mark of every variable to `on`, as one step of Undo, as
+/// the box over Tunable asks.
+fn set_every_tunable(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, on: bool) {
+    let changed = variables(cx.model, plan_id)
+        .iter()
+        .filter(|variable| variable.tunable != on)
+        .map(|variable| {
+            let mut variable = variable.clone();
+            variable.tunable = on;
+            variable
+        })
+        .collect::<Vec<_>>();
+    if changed.is_empty() {
+        return;
+    }
+    let detail = if on {
+        "Marked every variable tunable."
+    } else {
+        "Cleared the tunable mark of every variable."
+    };
+    if let Err(reason) = commit(cx, plan_id, detail, move |workspace, plan_id| {
+        changed.into_iter().try_for_each(|variable| {
+            workspace
+                .content
+                .replace_design_variable(plan_id, variable.id, variable)
+                .map(|_| ())
+        })
+    }) {
+        record_plan_refusal(cx, reason);
     }
 }
 

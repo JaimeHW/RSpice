@@ -61,7 +61,7 @@ use crate::tokens::Tokens;
 use crate::widgets::{Problem, paint_problem_mark};
 
 pub use geometry::Span;
-pub use head::SORT_MARK_ROOM;
+pub use head::{CHECK_HEAD_ROOM, SORT_MARK_ROOM};
 pub use state::{Group, RowKey, Selection, Sort, SortDirection, SortKey, TableState};
 
 use geometry::Columns;
@@ -463,6 +463,9 @@ pub struct Cell {
     unsaved: bool,
     /// A fill behind the words, for a cell whose colour states a value.
     wash: Option<egui::Color32>,
+    /// A mark on a short track under the words: where the value sits
+    /// between its bounds, in its tone.
+    gauge: Option<(f32, Tone)>,
     /// The words are a reading whose unit's prefix takes a fixed slot.
     prefix_slot: bool,
     /// The words as values and the words around them, painted apart; empty
@@ -519,6 +522,7 @@ impl Cell {
             check: None,
             unsaved: false,
             wash: None,
+            gauge: None,
             prefix_slot: false,
             runs: Vec::new(),
             dimmed: false,
@@ -731,6 +735,15 @@ impl Cell {
     /// enough to read them on.
     pub fn wash(mut self, wash: egui::Color32) -> Self {
         self.wash = Some(wash);
+        self
+    }
+
+    /// The same words over a short faint track with a mark at `at` along
+    /// it, from its start at 0 to its end at 1, in `tone`: where a value sits
+    /// between the bounds it is held to. Past either bound the mark stands at
+    /// that end.
+    pub fn gauge(mut self, at: f32, tone: Tone) -> Self {
+        self.gauge = Some((at.clamp(0.0, 1.0), tone));
         self
     }
 

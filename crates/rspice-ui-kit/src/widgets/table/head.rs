@@ -20,6 +20,9 @@ use super::{Align, CELL_PAD, DataTable, Sort, SortDirection, View, Words, paint_
 /// which a page sizing a column to its head adds to them.
 const SORT_MARK_W: f32 = 7.0;
 pub const SORT_MARK_ROOM: f32 = SORT_MARK_W + 4.0;
+/// The room a check column's head box takes before the head's words: the box
+/// and the air after it.
+pub const CHECK_HEAD_ROOM: f32 = crate::widgets::CHECK_BOX_SIDE + 6.0;
 /// The width of the strip over a column's right edge that a press drags.
 const EDGE_GRIP: f32 = 6.0;
 
@@ -296,8 +299,6 @@ impl DataTable<'_> {
         span: &mut egui::Rangef,
     ) -> bool {
         use crate::widgets::CHECK_BOX_SIDE as SIDE;
-        /// The air between the box and the head's words.
-        const GAP: f32 = 6.0;
         let left = match column.align {
             Align::Left => span.min,
             Align::Right => (span.max - SIDE).max(span.min),
@@ -342,8 +343,8 @@ impl DataTable<'_> {
             theme::paint_focus_ring(ui, &pressed, target);
         }
         match column.align {
-            Align::Left => span.min = (span.min + SIDE + GAP).min(span.max),
-            Align::Right => span.max = (span.max - SIDE - GAP).max(span.min),
+            Align::Left => span.min = (span.min + CHECK_HEAD_ROOM).min(span.max),
+            Align::Right => span.max = (span.max - CHECK_HEAD_ROOM).max(span.min),
         }
         pressed.clicked()
     }

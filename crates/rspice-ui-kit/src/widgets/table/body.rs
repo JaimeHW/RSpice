@@ -222,6 +222,41 @@ pub(super) struct RowResponse {
     pub(super) dropped: Option<RowDrag>,
 }
 
+/// A gauge under a cell's words: a short faint track on the words' edge of
+/// the cell, as a meter's, and a mark across it at `at` in `tone`, a neutral
+/// one dim rather than faint so it reads on its track.
+fn paint_gauge(
+    ui: &Ui,
+    (cell, clip): (Rect, Rect),
+    span: egui::Rangef,
+    align: Align,
+    (at, tone): (f32, Tone),
+) {
+    /// The mark's width, and how far it stands past the track each way.
+    const MARK_W: f32 = 2.0;
+    const MARK_REACH: f32 = 1.5;
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter().with_clip_rect(clip);
+    let bottom = cell.bottom() - METER_LIFT;
+    let length = METER_W.min(span.span());
+    let span = match align {
+        Align::Left => egui::Rangef::new(span.min, span.min + length),
+        Align::Right => egui::Rangef::new(span.max - length, span.max),
+    };
+    let track = Rect::from_x_y_ranges(span.min..=span.max, bottom - METER_H..=bottom);
+    painter.rect_filled(track, 1.0, t.color.border);
+    let ink = match tone {
+        Tone::Neutral => t.color.text_dim,
+        tone => tone_ink(&t, tone),
+    };
+    let x = (span.min + span.span() * at).clamp(span.min + MARK_W * 0.5, span.max - MARK_W * 0.5);
+    let mark = Rect::from_x_y_ranges(
+        x - MARK_W * 0.5..=x + MARK_W * 0.5,
+        track.top() - MARK_REACH..=track.bottom() + MARK_REACH,
+    );
+    painter.rect_filled(mark, 0.5, ink);
+}
+
 /// The chip that follows the pointer while a row is dragged: the row's first
 /// words on a raised fill, over everything else on the screen.
 fn drag_chip(ui: &Ui, cells: &[Cell]) {
@@ -663,6 +698,9 @@ impl DataTable<'_> {
                 });
                 suffix_cut = shown.is_none_or(|shown| shown.elided);
                 last = shown.or(last);
+            }
+            if let Some(gauge) = cell.gauge {
+                paint_gauge(ui, (cell_rect, clip), span, column.align, gauge);
             }
             if cell.unsaved
                 && let Some(words) = last
