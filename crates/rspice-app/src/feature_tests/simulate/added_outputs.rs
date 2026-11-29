@@ -1,0 +1,258 @@
+//! Outputs added from outside the Outputs page: Results' Add measurement,
+//! the dock's measurement form, the calculator and a trace's menu. Each
+//! writes to the open test through the real store, as one step of Undo,
+//! names the test in the status bar, and selects the output that already
+//! reads an expression rather than adding it twice.
+
+use egui::accesskit::Role;
+use rspice_app_state::state::SimulationPage;
+use rspice_app_workbench::workbench::state::Workspace;
+use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
+
+use super::saved_outputs::one_pole_amplifier;
+use crate::feature_tests::engineer::{Engineer, output_value};
+
+/// The amplifier's phase margin, as a catalogue call.
+const PHASE_MARGIN: &str = "phaseMargin(V(out)/V(in))";
+
+/// The single pole's margin with a 1 kΩ load: `a0 = 10`, so
+/// `180° - atan(sqrt(99))`.
+fn margin_at_one_kilohm() -> f64 {
+    180.0 - 99.0_f64.sqrt().atan().to_degrees()
+}
+
+/// The open test's outputs, each its name and its expression.
+fn outputs(e: &Engineer) -> Vec<(String, String)> {
+    let model = &e.replay.app.state.model;
+    let plan = model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a new project has a test")
+        .id();
+    model
+        .workspace
+        .content
+        .plan_data(plan)
+        .map(|payload| {
+            payload
+                .saved_outputs
+                .iter()
+                .map(|output| (output.name.clone(), output.source_expression.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The open test's name.
+fn test_name(e: &Engineer) -> String {
+    e.replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .active_plan_name()
+        .as_str()
+        .to_owned()
+}
+
+/// What the status bar says, without the mark a repeated answer carries.
+fn status(e: &Engineer) -> String {
+    e.replay
+        .app
+        .state
+        .workbench
+        .prompt
+        .as_ref()
+        .map(|prompt| prompt.text.trim_end_matches('\u{a0}').to_owned())
+        .unwrap_or_default()
+}
+
+/// One step of Undo leaves the test's outputs as `before`.
+fn undo_once_restores(e: &mut Engineer, before: &[(String, String)]) {
+    assert!(
+        matches!(
+            e.replay.app.state.model.undo_simulation_setup(),
+            Some(Ok(_))
+        ),
+        "the change is a step of Undo"
+    );
+    assert_eq!(outputs(e), before, "one step of Undo takes it back");
+}
+
+/// A phase margin added over a run in Results is an output of the test that
+/// made the run, read on that run at once: the single pole's 95.74°. No view
+/// keeps it, the status bar names the test, and one step of Undo takes it
+/// back.
+#[test]
+fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    e.run();
+    let before = outputs(e);
+
+    let margin = e.measure(PHASE_MARGIN);
+
+    let expected = margin_at_one_kilohm();
+    assert!(
+        (margin - expected).abs() < 0.05,
+        "the run reads {margin}°, not the single pole's {expected}°"
+    );
+    let mut added = before.clone();
+    added.push((PHASE_MARGIN.to_owned(), PHASE_MARGIN.to_owned()));
+    assert_eq!(outputs(e), added, "the test gains the measurement");
+    assert!(
+        e.replay
+            .app
+            .state
+            .model
+            .workspace
+            .content
+            .visualization_documents
+            .iter()
+            .all(|document| document.measurements().is_empty()),
+        "no view keeps it"
+    );
+    assert_eq!(
+        status(e),
+        format!("Added {PHASE_MARGIN} to the outputs of {}.", test_name(e))
+    );
+    // Results lists it where it listed a measurement, under the test.
+    let workbench = &mut e.replay.app.state.workbench;
+    workbench.open_console();
+    workbench.choose_dock_page(ConsolePage::Measurements, false);
+    e.step(Vec::new());
+    let painted = e.painted();
+    assert!(
+        painted.contains(&format!("Outputs of {}", test_name(e)))
+            && painted.contains(&format!("{margin:.2}")),
+        "the Measurements page lists the output with its value: {painted}"
+    );
+    undo_once_restores(e, &before);
+}
+
+/// The dock's Add measurement over Simulate, before any run, adds to the
+/// open test and stays on Simulate, which shows the row on its Outputs page.
+#[test]
+fn the_docks_add_measurement_adds_to_the_open_test_with_no_run() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    e.setup_page("Analyses");
+    let before = outputs(e);
+    let workbench = &mut e.replay.app.state.workbench;
+    workbench.open_console();
+    workbench.choose_dock_page(ConsolePage::Measurements, false);
+
+    e.press("+ Add measurement\u{2026}", Role::Button);
+    e.press("Expression", Role::TextInput);
+    e.type_text(PHASE_MARGIN);
+    e.press("Add to outputs", Role::Button);
+    e.step(Vec::new());
+
+    let app = &e.replay.app;
+    assert!(app.state.model.simulation.retained.runs.is_empty());
+    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert!(app.state.results.result_document_dialog.is_none());
+    let mut added = before.clone();
+    added.push((PHASE_MARGIN.to_owned(), PHASE_MARGIN.to_owned()));
+    assert_eq!(outputs(e), added);
+    assert_eq!(
+        e.replay.app.state.simulate.simulation_page,
+        SimulationPage::Outputs
+    );
+    assert_eq!(
+        e.replay.app.state.simulate.selected_saved_output.as_deref(),
+        Some(PHASE_MARGIN)
+    );
+    assert_eq!(
+        status(e),
+        format!("Added {PHASE_MARGIN} to the outputs of {}.", test_name(e))
+    );
+    undo_once_restores(e, &before);
+
+    // The next run reads it.
+    e.press("+ Add measurement\u{2026}", Role::Button);
+    e.press("Expression", Role::TextInput);
+    e.type_text(PHASE_MARGIN);
+    e.press("Add to outputs", Role::Button);
+    e.run();
+    let margin = output_value(&e.replay.app, PHASE_MARGIN)
+        .expect("the output")
+        .expect("a value");
+    assert!((margin - margin_at_one_kilohm()).abs() < 0.05, "{margin}");
+}
+
+/// The calculator's Add to outputs adds its expression to the open test,
+/// read on the shown run at once; added again, it selects the output and
+/// adds nothing.
+#[test]
+fn the_calculator_adds_its_expression_and_a_second_add_selects_it() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    e.run();
+    let before = outputs(e);
+    // The calculator opens over Results, as E opens it.
+    e.replay.app.state.results.waveform_calculator_dialog = true;
+    e.replay.app.state.results.calculator_panel.expression = PHASE_MARGIN.to_owned();
+
+    e.press("Add to outputs", Role::Button);
+    e.step(Vec::new());
+
+    let mut added = before.clone();
+    added.push((PHASE_MARGIN.to_owned(), PHASE_MARGIN.to_owned()));
+    assert_eq!(outputs(e), added);
+    let margin = output_value(&e.replay.app, PHASE_MARGIN)
+        .expect("the output")
+        .expect("a value read on the shown run");
+    assert!((margin - margin_at_one_kilohm()).abs() < 0.05, "{margin}");
+
+    // Spelled otherwise, it is the same expression.
+    e.replay.app.state.results.calculator_panel.expression =
+        "phasemargin( v(out) / v(in) )".to_owned();
+    e.replay.app.state.simulate.selected_saved_output = None;
+    e.press("Add to outputs", Role::Button);
+    e.step(Vec::new());
+    assert_eq!(outputs(e), added, "nothing is added twice");
+    assert_eq!(
+        e.replay.app.state.simulate.selected_saved_output.as_deref(),
+        Some(PHASE_MARGIN),
+        "the output that reads it is selected"
+    );
+    assert_eq!(
+        status(e),
+        format!(
+            "phasemargin( v(out) / v(in) ) is already an output of {}.",
+            test_name(e)
+        )
+    );
+    undo_once_restores(e, &before);
+}
+
+/// A trace's Add to outputs adds the signal to the test that made its run.
+#[test]
+fn a_traces_menu_adds_its_signal_to_the_test() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    e.run();
+    let before = outputs(e);
+    assert!(
+        before.iter().all(|(_, expression)| expression != "V(out)"),
+        "the test does not read V(out) yet"
+    );
+
+    e.context_menu("V(out)");
+    e.press("Add to outputs", Role::Button);
+    e.step(Vec::new());
+
+    let mut added = before.clone();
+    added.push(("V(out)".to_owned(), "V(out)".to_owned()));
+    assert_eq!(outputs(e), added);
+    assert_eq!(
+        status(e),
+        format!("Added V(out) to the outputs of {}.", test_name(e))
+    );
+    undo_once_restores(e, &before);
+}

@@ -625,7 +625,7 @@ fn a_phase_margin_written_before_the_run_has_a_value_at_every_point() {
 /// transconductance from `in` into `out`, and `out` loaded by `rl` in
 /// parallel with 1 nF; an AC analysis from 1 Hz to 1 GHz alone, the run set
 /// sweeping the design variable `rl` over `loads`.
-fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
+pub(super) fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
     use rspice_app_state::product::AnalysisInstanceId;
     use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
     use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
