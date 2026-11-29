@@ -398,7 +398,17 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
                 _ => None,
             })),
             kind if kind.is_raw_frequency_curve() => Some(BodeInspector::Distortion),
-            _ => None,
+            _ => match &analysis.result_payload {
+                Some(crate::state::AnalysisResultPayload::SweptVariable {
+                    variable,
+                    frequency_hz,
+                    ..
+                }) => Some(BodeInspector::SweptVariable {
+                    variable,
+                    frequency_hz: *frequency_hz,
+                }),
+                _ => None,
+            },
         };
         if let Some(model) = specialized {
             inspector::right_panel(ui, model, &quantity_policy, digits);

@@ -21,6 +21,12 @@ pub enum BodeInspector<'a> {
     Qpac(Option<&'a QpacAnalysisResult>),
     Qpxf(Option<&'a QpxfAnalysisResult>),
     Distortion,
+    /// An AC swept over the temperature or a test variable at one
+    /// frequency: its points are values of that variable, not frequencies.
+    SweptVariable {
+        variable: &'a str,
+        frequency_hz: f64,
+    },
 }
 
 /// One measured frequency response.
@@ -181,6 +187,28 @@ pub fn right_panel(
         BodeInspector::NoResponse => {
             section_header(ui, "Response", None);
             crate::presentation::panel_note(ui, "No AC response in this run.");
+            None
+        }
+        // A bandwidth and a margin are read across frequency, which this
+        // sweep holds still.
+        BodeInspector::SweptVariable {
+            variable,
+            frequency_hz,
+        } => {
+            section_header(ui, "Response", None);
+            let point = if variable.eq_ignore_ascii_case("TEMP") {
+                "one temperature".to_owned()
+            } else {
+                format!("one value of {variable}")
+            };
+            crate::presentation::panel_note(
+                ui,
+                &format!(
+                    "Each point is the response at {point}, all at {}, so there is no \
+                     bandwidth or margin to read.",
+                    fmt_column_reading(frequency_hz, "Hz", 4)
+                ),
+            );
             None
         }
         BodeInspector::AnalysisFailed(reason) => {
