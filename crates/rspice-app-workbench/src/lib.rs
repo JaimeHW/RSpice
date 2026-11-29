@@ -93,6 +93,7 @@ pub mod workbench {
         pub mod pane_focus;
         pub mod problems_view;
         pub mod retired_documents;
+        pub mod schematic_pick;
         pub mod workbench_session;
 
         pub use console_views::{

@@ -579,6 +579,9 @@ pub struct WorkbenchSession {
     /// waiting for the frame point that takes each. Runtime-only: a request
     /// is an intent of this process, never session or project data.
     pub outbox: crate::workbench::framework::requests::Outbox,
+    /// The pick on the schematic a field asked for, and the names it gave
+    /// that their fields have not taken yet. Runtime-only.
+    pub schematic_pick: super::schematic_pick::SchematicPick,
 }
 
 pub const fn default_navigator_width() -> f32 {
@@ -655,6 +658,7 @@ impl Default for WorkbenchSession {
             active_source_editor: None,
             pane_focus: Default::default(),
             outbox: Default::default(),
+            schematic_pick: Default::default(),
         }
     }
 }
