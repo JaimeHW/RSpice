@@ -33,8 +33,8 @@ use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::simulate::commands::SimulateCommand;
 use crate::workbench::surfaces::simulate::page_kit::{Tone, note_line};
 use crate::workbench::surfaces::simulate::{
-    ListRow, delete_analyses, duplicate_analyses, inline_form, kept_plan_rows, page_outputs,
-    page_variables, set_analyses_enabled, workflows::commit_plan_change,
+    ListRow, delete_analyses, drafts, duplicate_analyses, inline_form, kept_plan_rows,
+    page_outputs, page_variables, set_analyses_enabled, workflows::commit_plan_change,
 };
 
 const ANALYSES: &str = "workbench.design.setup.analyses";
@@ -396,6 +396,11 @@ fn variables_table(
     let selected = cx.state.setup_panel.selected;
     let panel = &mut cx.state.setup_panel;
     select_in(&mut panel.variables, &keys, selected);
+    if panel.value.is_some() && drafts::escape_pressed(ui) {
+        // Escape puts the value back, though Cancel took the key first.
+        panel.value = None;
+        panel.refused = None;
+    }
     let editor = panel.value.as_mut().and_then(|open| {
         let row = rows.iter().position(|row| row.id == open.id)?;
         Some(CellEditor {
@@ -962,3 +967,6 @@ fn set_plot(cx: &mut Cx<'_, SimulateFeature>, id: SavedOutputId, on: bool) {
             .map_err(|error| error.to_string())
     });
 }
+
+#[cfg(test)]
+mod tests;

@@ -111,6 +111,24 @@ pub(super) fn end_form(ui: &Ui) -> Option<OpenField> {
     })
 }
 
+/// Whether Escape was pressed this frame, read off the frame's raw events:
+/// where Escape names a command, as Design's Cancel, the shortcut takes it
+/// from the frame's keys before a field drawn in a dock reads them.
+pub(crate) fn escape_pressed(ui: &Ui) -> bool {
+    ui.input(|input| {
+        input.raw.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        })
+    })
+}
+
 /// Ask the open field to let go before a command that commits it runs.
 /// True when the command has to wait: for the field's form to draw the
 /// let-go, and then once for the next frame, since a frame that edits the

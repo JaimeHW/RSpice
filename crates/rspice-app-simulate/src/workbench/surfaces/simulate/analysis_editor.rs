@@ -973,7 +973,7 @@ pub(crate) fn inline_form(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, id: Ana
         return;
     };
     let kind = committed.kind();
-    if ui.input(|input| input.key_pressed(egui::Key::Escape))
+    if drafts::escape_pressed(ui)
         && cx
             .state
             .open_draft
