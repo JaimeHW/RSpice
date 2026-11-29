@@ -134,13 +134,20 @@ pub fn tick_table(
     let mut state = ui
         .data_mut(|data| data.get_temp::<TableState>(state_id))
         .unwrap_or_default();
+    // A Corner column only where the run set names corners: without one
+    // it would be a column of dashes. Read off every row, not the rows
+    // shown, so a filter does not take it away.
+    let corners = table.rows.iter().any(|row| row.corner.is_some());
+    let first_axis = if corners { 2 } else { 1 };
     let cells = |row: &PointRow| {
-        let mut cells = vec![
-            Cell::text(row.number.to_string()).check(ticked.contains(&row.key)),
-            row.corner
-                .as_deref()
-                .map_or_else(|| Cell::faint("\u{2013}"), Cell::text),
-        ];
+        let mut cells = vec![Cell::text(row.number.to_string()).check(ticked.contains(&row.key))];
+        if corners {
+            cells.push(
+                row.corner
+                    .as_deref()
+                    .map_or_else(|| Cell::faint("\u{2013}"), Cell::text),
+            );
+        }
         cells.extend(row.values.iter().map(Cell::text));
         cells
     };
@@ -159,14 +166,20 @@ pub fn tick_table(
     let sample = "Point Point Point";
     let box_room = measured(Cell::text(sample).check(false)) - measured(Cell::text(sample));
     let point_width = fitted("Point", 0) + box_room;
-    let mut columns = vec![
+    // The corner's name takes the width left over; without corners the
+    // point's number does, which keeps the values at the table's right.
+    let point = if corners {
         Column::words("Point", point_width)
-            .checks(CheckState::of(on, rows.len()))
-            .unsortable(),
-        Column::name("Corner", fitted("Corner", 1)).unsortable(),
-    ];
+    } else {
+        Column::name("Point", point_width)
+    };
+    let mut columns = vec![point.checks(CheckState::of(on, rows.len())).unsortable()];
+    if corners {
+        columns.push(Column::name("Corner", fitted("Corner", 1)).unsortable());
+    }
     for (index, axis) in table.axes.iter().enumerate() {
-        let column = Column::words(axis.name.clone(), fitted(&axis.name, index + 2)).unsortable();
+        let column =
+            Column::words(axis.name.clone(), fitted(&axis.name, index + first_axis)).unsortable();
         columns.push(if axis.numeric {
             column.align(ColumnAlign::Right)
         } else {
