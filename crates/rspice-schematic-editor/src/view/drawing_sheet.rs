@@ -450,18 +450,14 @@ impl DrawingSheetPalette {
     }
 }
 
-/// How much further above the paper the grid stands than the canvas grid
-/// stands above the bare canvas: a dot is one device pixel where a plot's
-/// rule is a line, so it needs the larger step to read as plainly.
-const PAPER_GRID_LIFT: f32 = 1.6;
-
 /// The grid's ink on `paper`: the canvas grid's step off the bare canvas,
-/// taken from the paper instead and lifted by [`PAPER_GRID_LIFT`]. It follows
-/// the canvas contrast preference, which moves that step.
+/// taken from the paper instead, so the grid stays the quietest layer on the
+/// sheet, below its faintest lettering. It follows the canvas contrast
+/// preference, which moves that step.
 fn paper_grid(tokens: &Tokens, paper: Color32) -> Color32 {
     let (canvas, grid) = (tokens.color.canvas_bg, tokens.color.canvas_grid);
     let channel = |paper: u8, canvas: u8, grid: u8| {
-        let step = (f32::from(grid) - f32::from(canvas)) * PAPER_GRID_LIFT;
+        let step = f32::from(grid) - f32::from(canvas);
         (f32::from(paper) + step).round().clamp(0.0, 255.0) as u8
     };
     Color32::from_rgb(

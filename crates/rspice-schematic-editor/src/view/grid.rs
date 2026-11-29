@@ -38,8 +38,9 @@ impl GridStyle {
 }
 
 /// Minimum cell pitch in device pixels before selecting the next coarser
-/// engineering step.
-const MIN_DEVICE_PITCH: f32 = 5.0;
+/// engineering step. Closer than this, a dot falls inside a part's small
+/// lettering and reads as part of it; snapping keeps the authored pitch.
+const MIN_DEVICE_PITCH: f32 = 10.0;
 /// Dot and rule geometry is specified in device pixels, then converted to
 /// egui points for the active display scale.
 const DEVICE_HAIRLINE: f32 = 1.0;
