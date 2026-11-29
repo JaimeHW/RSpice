@@ -100,6 +100,41 @@ fn the_noise_output_lists_the_nets_inside_an_instance_by_their_address() {
     assert_eq!(noise_names(&page.app).0, "x1.out");
 }
 
+/// Whether one of the page's labels states `words`.
+fn says(page: &Page, words: &str) -> bool {
+    page.texts.iter().any(|text| text.contains(words))
+}
+
+/// What the Output field holds while it is typed in stays the field's: the
+/// plan, and the Netlist band that states it, keep the committed name until
+/// the field lets go, here by Enter on a listed name.
+#[test]
+fn a_typed_name_reaches_the_netlist_when_the_field_lets_go() {
+    let mut page = Page::open_on(with_noise(rc_in_a_block(), "out"), SimulationPage::Analyses);
+    assert!(
+        says(&page, ".noise V(out)"),
+        "the committed output is stated"
+    );
+    let at = output_well(&page).rect.center();
+    page.click_at(at);
+    page.type_over("x1.ou");
+    page.pass(Vec::new());
+    assert!(
+        says(&page, ".noise V(out)"),
+        "the typed name is not stated yet"
+    );
+    assert!(!says(&page, "V(x1.ou)"));
+    assert_eq!(noise_names(&page.app).0, "out", "nor held by the plan");
+    page.key(egui::Key::ArrowDown);
+    page.key(egui::Key::Enter);
+    page.pass(Vec::new());
+    assert_eq!(noise_names(&page.app).0, "x1.out");
+    assert!(
+        says(&page, ".noise V(x1.out)"),
+        "Enter states the name taken"
+    );
+}
+
 /// A noise output the design does not hold is marked where it stands,
 /// saying what is missing from where, kept as written, and the run is
 /// refused by the field in the same words.

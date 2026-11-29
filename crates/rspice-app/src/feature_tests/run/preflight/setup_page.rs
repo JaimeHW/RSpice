@@ -21,6 +21,9 @@ pub(super) struct Page {
     ctx: egui::Context,
     pub(super) app: RSpiceApp,
     pub(super) controls: Vec<Control>,
+    /// The text the page's labels state, which a label announces as its
+    /// value rather than as a name.
+    pub(super) texts: Vec<String>,
     /// The label of the control holding keyboard focus.
     pub(super) focused: Option<String>,
     /// The route the page asked for in the last pass.
@@ -40,6 +43,7 @@ impl Page {
             ctx,
             app,
             controls: Vec::new(),
+            texts: Vec::new(),
             focused: None,
             routed: None,
         };
@@ -81,6 +85,12 @@ impl Page {
             .iter()
             .find(|(id, _)| *id == update.focus)
             .and_then(|(_, node)| node.label().map(str::to_owned));
+        self.texts = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Label)
+            .filter_map(|(_, node)| node.value().map(str::to_owned))
+            .collect();
         self.controls = update
             .nodes
             .iter()

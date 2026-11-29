@@ -353,8 +353,10 @@ pub(super) fn analysis_editor(
         .then_some(&*dependency_sources);
     let validation_error = analysis_validation_error(cx.model, &draft, envelope_sources);
     // Distinct fields, borrowed separately, so the projection can be written
-    // into the state while the controller that reads it stays shared.
-    let plan_statement = plan_statement_for(cx.model, cx.handles.run_controller, &draft);
+    // into the state while the controller that reads it stays shared. The
+    // Netlist band states what the plan holds, as the analysis's row does:
+    // what a field holds reaches it when the field lets go.
+    let plan_statement = plan_statement_for(cx.model, cx.handles.run_controller, &selected.draft);
     let mut participation_action = None;
     let mut option_fields = analysis_form::options::OptionFields::default();
     let mut checkpoint_action = None;
