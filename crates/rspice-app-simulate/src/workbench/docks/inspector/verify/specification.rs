@@ -97,7 +97,6 @@ fn specification(
         }
     };
     commit("name", text(ui, "Name", &mut draft.requirement_name, ""));
-    commit("key", text(ui, "Key", &mut draft.requirement_key, ""));
     if pick_output(ui, &outputs, &mut draft.output) {
         // An output's value is what the run judges, in the unit it reads in.
         if let Some(picked) = draft.output {

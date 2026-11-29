@@ -1023,6 +1023,47 @@ fn no_route_writes_a_specification_a_measurement_card_of_its_own() {
     }
 }
 
+/// A specification's requirement key is its internal id: no route shows or
+/// edits it, and the plan keeps it through an edit in the inspector.
+#[test]
+fn no_route_shows_a_specifications_requirement_key() {
+    let mut engineer = Engineer::new_project("no key");
+    let e = &mut engineer;
+    divider(e);
+    add_expression(e, "gain", "db(V(out)/V(in))", true);
+    limit_output(e, "gain", "-10");
+    let key = |e: &Engineer| {
+        let model = &e.replay.app.state.model;
+        let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
+        model
+            .workspace
+            .content
+            .plan_data(plan)
+            .and_then(|data| {
+                data.specification_definitions
+                    .iter()
+                    .find(|definition| definition.measurement == "gain")
+                    .map(|definition| definition.requirement_key.clone())
+            })
+            .expect("the plan holds gain's specification")
+    };
+    let before = key(e);
+    let shown = inspecting(e, "gain");
+    assert!(
+        shown.iter().any(|control| control.label == "Comparison"),
+        "gain's inspector is open: {shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|control| control.label == "Key" || control.label.contains(&before)),
+        "{shown:?}"
+    );
+    e.field("Minimum", "-20");
+    let after = key(e);
+    assert_eq!(after, before);
+}
+
 /// An imported `.MEAS` card still measures the design and its limit still
 /// judges it: the divider's output averages 0.5 V, so at least 0.4 V passes,
 /// and moved to 0.6 V in the inspector it fails, with no new run.

@@ -142,11 +142,6 @@ fn every_property_commits_alone_as_one_plan_change() {
     });
     assert_eq!(selected(&harness).requirement_name, "Open-loop gain");
 
-    commit_edit(&mut harness, "key", |draft| {
-        draft.requirement_key = "AMP-1".to_owned();
-    });
-    assert_eq!(selected(&harness).requirement_key, "AMP-1");
-
     commit_edit(&mut harness, "comparison", |draft| {
         draft.comparison = ComparisonDraftKind::Range;
         draft.primary_limit = "40".to_owned();
@@ -210,6 +205,24 @@ fn no_row_writes_a_measurement_of_its_own() {
     ] {
         assert!(!words.iter().any(|word| word == gone), "{gone}: {words:?}");
     }
+}
+
+/// A specification's requirement key is its internal id: the inspector
+/// neither shows nor edits it, and an edit keeps it.
+#[test]
+fn the_requirement_key_stays_internal() {
+    let mut harness = harness_with_gain();
+    harness.state.selected_specification = Some("gain".to_owned());
+    let key = selected(&harness).requirement_key;
+    let words = inspector_words(&mut harness);
+    assert!(!words.iter().any(|word| word == "Key"), "{words:?}");
+    assert!(!words.iter().any(|word| word.contains(&key)), "{words:?}");
+
+    commit_edit(&mut harness, "name", |draft| {
+        draft.requirement_name = "Open-loop gain".to_owned();
+    });
+    assert_eq!(selected(&harness).requirement_name, "Open-loop gain");
+    assert_eq!(selected(&harness).requirement_key, key);
 }
 
 /// An imported specification keeps the `.MEAS` card it came with through an
@@ -412,6 +425,7 @@ fn a_draft_keeps_what_its_rows_do_not_show() {
 
     assert_eq!(retained.id, definition.id);
     assert_eq!(retained.requirement_name, "Input-referred offset");
+    assert_eq!(retained.requirement_key, "REQ-OFFSET-1");
     assert_eq!(retained.comparison, definition.comparison);
     assert_eq!(retained.source, definition.source);
     assert_eq!(retained.waiver, definition.waiver);

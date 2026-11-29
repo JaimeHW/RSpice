@@ -46,12 +46,12 @@ impl ComparisonDraftKind {
 /// One specification being edited: a limit on an output, or on a
 /// measurement the run writes. Numeric values remain text so partial
 /// engineering notation survives frames. `original` carries what no row
-/// edits: the identity, the measurement it is judged under, an imported
-/// `.MEAS` card, and the requirement table and waiver it came with.
+/// edits: the identity and requirement key, the measurement it is judged
+/// under, an imported `.MEAS` card, and the requirement table and waiver it
+/// came with.
 #[derive(Debug, Clone, Default)]
 pub struct SpecDraft {
     original: Option<SpecificationDefinition>,
-    pub requirement_key: String,
     pub requirement_name: String,
     /// The measurement the specification is judged under, which no row edits.
     measurement: String,
@@ -100,7 +100,6 @@ impl SpecDraft {
         };
         Self {
             original: Some(definition.clone()),
-            requirement_key: definition.requirement_key.clone(),
             requirement_name: definition.requirement_name.clone(),
             measurement: definition.measurement.clone(),
             output: definition.output,
@@ -188,11 +187,7 @@ impl SpecDraft {
             .original
             .clone()
             .unwrap_or_else(|| SpecificationDefinition::new_from_projection(&projected));
-        let requirement_key = self.requirement_key.trim();
         let requirement_name = self.requirement_name.trim();
-        if !requirement_key.is_empty() {
-            definition.requirement_key = requirement_key.to_owned();
-        }
         definition.requirement_name = if requirement_name.is_empty() {
             name.to_owned()
         } else {
