@@ -478,7 +478,7 @@ pub struct Cell {
     runs: Vec<TextRun>,
     /// The row names something switched off: its words are faint.
     dimmed: bool,
-    /// A meter beside the words: how much of its limit the value uses, from
+    /// A meter under the words: how much of its limit the value uses, from
     /// none to all of it, in its tone.
     meter: Option<(f32, Tone)>,
 }
@@ -730,10 +730,10 @@ impl Cell {
         self
     }
 
-    /// The same words beside a meter: a short faint track at the far side of
-    /// the cell from them, centred on their line, `used` of it drawn over the
-    /// track from its left in `tone`, from nothing at 0 to all of it at 1.
-    /// How much of its limit a value uses. A fitted column makes room for it.
+    /// The same words over a meter: a thin faint track under them, exactly as
+    /// wide as they are, `used` of it drawn over the track from its left in
+    /// `tone`, from nothing at 0 to all of it at 1. How much of its limit a
+    /// value uses.
     pub fn meter(mut self, used: f32, tone: Tone) -> Self {
         self.meter = Some((used.clamp(0.0, 1.0), tone));
         self
