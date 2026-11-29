@@ -767,7 +767,20 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         Some(_) => {}
     }
 
-    let widths = *view.widths.get_or_insert_with(|| measure(ui, &view.rows));
+    let held = (refused.as_ref(), half_range.as_ref());
+    let new_row = adding.as_ref();
+    let measured = *view.widths.get_or_insert_with(|| measure(ui, &view.rows));
+    let held_rows = [
+        held.0.map(|refused| refused.row),
+        held.1.map(|half| Row::Stored(half.id)),
+        new_row.map(|_| Row::New),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|row| view.index(row, new_row.is_some()))
+    .map(|index| shown_cells(view, index, new_row, held))
+    .collect::<Vec<_>>();
+    let widths = widened(ui, measured, &held_rows, open.as_ref());
     let tunable = view.variables().iter().filter(|variable| variable.tunable);
     let tunable = (!view.variables().is_empty())
         .then(|| CheckState::of(tunable.count(), view.variables().len()));
@@ -784,8 +797,6 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         }),
         _ => None,
     };
-    let held = (refused.as_ref(), half_range.as_ref());
-    let new_row = adding.as_ref();
     let response = DataTable::new(TABLE_ID, &columns, count)
         .state(table)
         .keys(&view.keys[..count])
@@ -795,15 +806,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         .revision(view.revision)
         .reveal_selection(std::mem::take(reveal))
         .editing(editor)
-        .show(ui, |index| {
-            let mut cells = match (view.rows.get(index), new_row) {
-                (Some(cells), _) => cells.clone(),
-                (None, Some(adding)) => new_row_cells(adding),
-                (None, None) => Vec::new(),
-            };
-            overlay(&mut cells, view.row_at(index), held.0, held.1);
-            cells
-        });
+        .show(ui, |index| shown_cells(view, index, new_row, held));
 
     let rows = |index: usize| (index < count).then(|| view.row_at(index));
     let ids = |index: usize| match rows(index) {
@@ -882,18 +885,18 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     }
 }
 
-/// The table's columns at `widths`: the name and the description share what
-/// the fixed columns leave, and Tunable's head box shows `tunable`, what the
-/// rows' marks hold between them; with no variable there is no box, since it
-/// would stand for nothing.
+/// The table's columns at `widths`: each as wide as its widest words but the
+/// description, which takes what they leave. Tunable's head box shows
+/// `tunable`, what the rows' marks hold between them; with no variable there
+/// is no box, since it would stand for nothing.
 fn columns(widths: &[f32; 8], tunable: Option<CheckState>) -> Vec<Column> {
     Col::ALL
         .into_iter()
         .map(|col| {
             let width = widths[col.index()];
             match (col, tunable) {
-                (Col::Name | Col::Description, _) => Column::name(col.head(), width),
-                (Col::Mark | Col::Value, _) | (Col::Tunable, None) => {
+                (Col::Description, _) => Column::name(col.head(), width),
+                (Col::Mark | Col::Name | Col::Value, _) | (Col::Tunable, None) => {
                     Column::words(col.head(), width)
                 }
                 (Col::Tunable, Some(state)) => Column::words(col.head(), width).checks(state),
@@ -918,6 +921,47 @@ fn measure(ui: &Ui, rows: &[Vec<Cell>]) -> [f32; 8] {
         };
     }
     widths
+}
+
+/// `measured` widened to what the page holds over the stored rows, the
+/// new row and a refused or half-typed cell among them, and to the words
+/// typed in the open cell, so each shows whole as it is typed.
+fn widened(ui: &Ui, mut widths: [f32; 8], held: &[Vec<Cell>], open: Option<&OpenCell>) -> [f32; 8] {
+    let typed = open.map(|cell| {
+        let mut cells = vec![Cell::empty(); Col::ALL.len()];
+        cells[cell.col.index()] = if cell.col == Col::Value {
+            Cell::code(cell.text.clone())
+        } else {
+            Cell::text(cell.text.clone())
+        };
+        cells
+    });
+    for cells in held.iter().chain(&typed) {
+        for col in [Col::Name, Col::Value, Col::Min, Col::Max] {
+            if let Some(cell) = cells.get(col.index()) {
+                let width = fitted_standard_width(ui, col.head(), [cell]);
+                widths[col.index()] = widths[col.index()].max(width);
+            }
+        }
+    }
+    widths
+}
+
+/// The cells drawn at `index`: the stored row's, or the new row's after
+/// them, with what the page holds over them.
+fn shown_cells(
+    view: &View,
+    index: usize,
+    new_row: Option<&NewRow>,
+    (refused, half_range): (Option<&RefusedCell>, Option<&HalfRange>),
+) -> Vec<Cell> {
+    let mut cells = match (view.rows.get(index), new_row) {
+        (Some(cells), _) => cells.clone(),
+        (None, Some(adding)) => new_row_cells(adding),
+        (None, None) => Vec::new(),
+    };
+    overlay(&mut cells, view.row_at(index), refused, half_range);
+    cells
 }
 
 /// What the page holds over the stored words: a refused cell's text behind
