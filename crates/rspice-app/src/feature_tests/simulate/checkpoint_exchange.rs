@@ -5,7 +5,7 @@ use rspice_formats::monte_carlo_checkpoint as checkpoint_file;
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_services::io::file_exchange;
 use rspice_app_simulate::workbench::surfaces::simulate::checkpoint_exchange::{
-    begin_export, begin_import, import_id, poll,
+    begin_export, begin_state_import, poll, state_import_id,
 };
 use rspice_app_state::state::MonteCarloCheckpointEvidence;
 
@@ -28,7 +28,7 @@ fn monte_carlo_checkpoint_file_actions_preserve_owner_and_project_storage() {
     assert_eq!(checkpoint_file::decode(&exported).unwrap(), checkpoint);
 
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path.clone()));
-    begin_import(&ctx, &mut app.state.model);
+    begin_state_import(&ctx, &mut app.state.model);
     app.state.model.design_execution_epoch += 1;
     poll(&ctx, &mut crate::workbench::features::cx(&mut app));
     assert!(
@@ -40,12 +40,12 @@ fn monte_carlo_checkpoint_file_actions_preserve_owner_and_project_storage() {
             .is_empty(),
         "stale picker cannot import into a replacement design"
     );
-    assert!(file_exchange::take_opened(&ctx, import_id()).is_none());
+    assert!(file_exchange::take_opened_binary(&ctx, state_import_id()).is_none());
 
     let before =
         rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&app.state).unwrap();
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path));
-    begin_import(&ctx, &mut app.state.model);
+    begin_state_import(&ctx, &mut app.state.model);
     poll(&ctx, &mut crate::workbench::features::cx(&mut app));
     let after =
         rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&app.state).unwrap();

@@ -41,7 +41,7 @@ impl McCheckpointDraft {
             .publish_every
             .trim()
             .parse::<NonZeroUsize>()
-            .map_err(|_| "Checkpoint interval must be a positive whole number of trials")?;
+            .map_err(|_| "Save state every must be a whole number of trials, 1 or more.")?;
         let mut unique = std::collections::HashSet::new();
         if self.resume.iter().any(|digest| !unique.insert(*digest)) {
             return Err("A Monte Carlo checkpoint is selected more than once".into());

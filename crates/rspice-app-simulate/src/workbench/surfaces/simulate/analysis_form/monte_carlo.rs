@@ -12,8 +12,8 @@ use egui::Ui;
 use crate::simulation::dialog::McDialogState;
 
 use super::{
-    choice_row, choice_row_with_disabled, field_note, hinted_input_row_enabled,
-    hinted_name_input_row_enabled, input_row, input_row_enabled, name_input_row,
+    choice_row, choice_row_with_disabled, hinted_input_row_enabled, hinted_name_input_row_enabled,
+    input_row, input_row_enabled, name_input_row,
 };
 
 /// Render the Monte Carlo fields.
@@ -79,14 +79,21 @@ pub(super) fn fields(
         states_spread,
     );
     confidence_fields(ui, setup);
-    super::sub_header(ui, "Retained trials");
-    super::switch_row(
-        ui,
-        "Retain trials for resume",
-        &mut setup.checkpoint.retain_trials,
-    );
-    input_row_enabled(ui, "Checkpoint every", &mut setup.checkpoint.publish_every, setup.checkpoint.retain_trials)
-        .on_hover_text("Publish a checkpoint after this many newly completed trials. Normal completion also saves the final remainder. A forced browser stop can recover only trials already published.");
+    let checkpoint = &mut setup.checkpoint;
+    let held = if checkpoint.retain_trials {
+        checkpoint.publish_every.clone()
+    } else {
+        String::new()
+    };
+    let mut every = held.clone();
+    hinted_input_row_enabled(ui, "Save state every", &mut every, "never", true)
+        .on_hover_text("Trials between the states the run saves for a later run to continue from; the last trials are saved as the run ends. Empty saves none.");
+    if every != held {
+        checkpoint.retain_trials = !every.trim().is_empty();
+        if checkpoint.retain_trials {
+            checkpoint.publish_every = every;
+        }
+    }
 }
 
 fn confidence_fields(ui: &mut Ui, setup: &mut McDialogState) {
@@ -105,15 +112,10 @@ fn confidence_fields(ui: &mut Ui, setup: &mut McDialogState) {
         .on_hover_text("An integer from 0 to 18446744073709551615 for the resampling stream. Changing it leaves the circuit trials unchanged.");
 }
 
-/// What the checkpoint list says when it has nothing to offer.
-const NO_CHECKPOINTS: &str =
-    "No checkpoints available. Run with trial retention enabled or import a checkpoint file.";
+/// What Continue from says when the trials it continued from have gone.
+const STATE_GONE: &str =
+    "The trials this continued from are no longer kept. Choose another run, or Nothing.";
 
-/// What it says while the checkpoints it lists cannot be chosen.
-const RETENTION_OFF: &str = "Trial retention is off, so no checkpoint can be resumed.";
-
-/// The refusal a chosen checkpoint that has gone away earns.
-const CHECKPOINT_GONE: &str = "A selected checkpoint is no longer available. Restore its run, import its checkpoint file, or clear the selection.";
 fn custom_statistics(ui: &mut Ui, setup: &mut McDialogState) {
     super::sub_header(ui, "Parameter distributions");
     let mut remove = None;
@@ -178,112 +180,146 @@ fn custom_statistics(ui: &mut Ui, setup: &mut McDialogState) {
     }
 }
 
-/// Offer retained evidence without decoding or cloning large trial buffers on
-/// every frame. The controller resolves and validates selected bytes at prepare.
+/// What a Monte Carlo can continue from: a run that saved this analysis'
+/// trials, every point's together, or an imported state file.
+struct Source {
+    /// The run's name, or the file's, and how many trials it holds.
+    label: String,
+    states: Vec<crate::state::MonteCarloCheckpointEvidence>,
+    imported: bool,
+}
+
+/// Every run that saved this analysis' trials, newest first, then every
+/// imported state file. Nothing is decoded: the label reads the trial count
+/// the state carries.
+fn sources(
+    simulation: &crate::state::SimulationState,
+    selected: crate::product::AnalysisInstanceId,
+) -> Vec<Source> {
+    let mut sources = simulation
+        .retained
+        .runs
+        .iter()
+        .filter_map(|run| {
+            let states = run
+                .analyses
+                .iter()
+                .filter(|analysis| {
+                    analysis.provenance().is_some_and(|provenance| {
+                        provenance.authored_source_instance_id() == selected
+                    })
+                })
+                .filter_map(|analysis| analysis.monte_carlo_checkpoint.clone())
+                .collect::<Vec<_>>();
+            let trials = states
+                .iter()
+                .map(crate::state::MonteCarloCheckpointEvidence::completed_trials)
+                .max()?;
+            Some(Source {
+                label: format!("{} \u{b7} {trials} trials", run.name()),
+                states,
+                imported: false,
+            })
+        })
+        .collect::<Vec<_>>();
+    sources.extend(
+        simulation
+            .retained
+            .imported_monte_carlo_checkpoints
+            .iter()
+            .map(|entry| Source {
+                label: format!(
+                    "{} \u{b7} {} trials",
+                    entry.name(),
+                    entry.checkpoint().completed_trials()
+                ),
+                states: vec![entry.checkpoint().clone()],
+                imported: true,
+            }),
+    );
+    sources
+}
+
+/// The trial after the last one any of `states` holds: where a run that
+/// continues from them starts drawing, so it draws no trial twice.
+fn next_trial(states: &[crate::state::MonteCarloCheckpointEvidence]) -> Option<usize> {
+    states
+        .iter()
+        .filter_map(|state| {
+            rspice_results::monte_carlo_checkpoint::StudyMonteCarloCheckpoint::from_bytes_with_limits(
+                state.bytes(),
+                rspice_core::ResourceLimits::default(),
+                &rspice_core::NoAbort,
+            )
+            .ok()?
+            .completed_indices()
+            .max()
+        })
+        .max()
+        .map(|last| last + 1)
+}
+
+/// The Continue from row: the run, or the imported state file, whose trials
+/// this Monte Carlo continues. Choosing a run chooses every point's trials,
+/// which preparation pairs with the points by their population; the run
+/// saves its own trials too, and starts drawing after the last trial held,
+/// so no trial is drawn twice. An imported file chosen here can be let go
+/// of again.
 pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
     ui: &mut Ui,
     setup: &mut McDialogState,
     simulation: &crate::state::SimulationState,
     selected: crate::product::AnalysisInstanceId,
 ) -> Option<crate::workbench::surfaces::simulate::checkpoint_exchange::Action> {
-    use crate::workbench::surfaces::simulate::checkpoint_exchange;
-    let mut action = None;
-    super::sub_header(ui, "Resume previous trials");
-    if super::action_line(ui, "Import checkpoint…") {
-        action = Some(checkpoint_exchange::Action::Import);
-    }
-    let mut seen = std::collections::HashSet::new();
-    let candidates = simulation
-        .retained
-        .runs
-        .iter()
-        .rev()
-        .flat_map(|run| {
-            run.analyses.iter().filter_map(move |analysis| {
-                if analysis.provenance()?.authored_source_instance_id() != selected {
-                    return None;
-                }
-                let checkpoint = analysis.monte_carlo_checkpoint.as_ref()?;
-                Some((
-                    format!(
-                        "{} · {} · {} trials",
-                        run.label,
-                        analysis.label,
-                        checkpoint.completed_trials()
-                    ),
-                    checkpoint.clone(),
-                ))
+    use crate::workbench::surfaces::simulate::checkpoint_exchange::Action;
+    let sources = sources(simulation, selected);
+    let resume = &setup.checkpoint.resume;
+    let chosen = if resume.is_empty() {
+        Some(0)
+    } else {
+        sources
+            .iter()
+            .position(|source| {
+                source.states.len() == resume.len()
+                    && source
+                        .states
+                        .iter()
+                        .all(|state| resume.contains(&state.digest()))
             })
-        })
-        .chain(
-            simulation
-                .retained
-                .imported_monte_carlo_checkpoints
-                .iter()
-                .map(|entry| {
-                    (
-                        format!(
-                            "Imported · {} · {} trials",
-                            entry.name(),
-                            entry.checkpoint().completed_trials()
-                        ),
-                        entry.checkpoint().clone(),
-                    )
-                }),
-        )
-        .filter(|(_, checkpoint)| seen.insert(checkpoint.digest()))
-        .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        field_note(ui, NO_CHECKPOINTS);
-    } else if !setup.checkpoint.retain_trials {
-        field_note(ui, RETENTION_OFF);
+            .map(|index| index + 1)
+    };
+    let mut options = vec!["Nothing"];
+    options.extend(sources.iter().map(|source| source.label.as_str()));
+    if chosen.is_none() {
+        options.push("Trials no longer kept");
     }
-    for (label, checkpoint) in candidates {
-        let digest = checkpoint.digest();
-        let mut chosen = setup.checkpoint.resume.contains(&digest);
-        ui.push_id(digest, |ui| {
-            ui.add_enabled_ui(setup.checkpoint.retain_trials, |ui| {
-                if super::switch_row(ui, &label, &mut chosen) {
-                    if chosen {
-                        setup.checkpoint.resume.push(digest);
-                    } else {
-                        setup.checkpoint.resume.retain(|id| *id != digest);
-                    }
+    let mut index = chosen.unwrap_or(options.len() - 1);
+    if super::choice_row(ui, "Continue from", &options, &mut index) {
+        match index.checked_sub(1).map(|index| sources.get(index)) {
+            None => setup.checkpoint.resume.clear(),
+            Some(Some(source)) => {
+                setup.checkpoint.resume =
+                    source.states.iter().map(|state| state.digest()).collect();
+                setup.checkpoint.retain_trials = true;
+                if let Some(next) = next_trial(&source.states) {
+                    setup.first_trial = next.to_string();
                 }
-            });
-            if super::action_line(ui, "Inspect checkpoint") {
-                action = Some(checkpoint_exchange::Action::Inspect(
-                    label,
-                    checkpoint.clone(),
-                ));
             }
-            if super::action_line(ui, "Export checkpoint…") {
-                action = Some(checkpoint_exchange::Action::Export(checkpoint.clone()));
-            }
-            if simulation
-                .retained
-                .imported_monte_carlo_checkpoints
-                .get(digest)
-                .is_some()
-                && super::action_line(ui, "Remove imported copy")
-            {
-                action = Some(checkpoint_exchange::Action::Remove(digest));
-                setup.checkpoint.resume.retain(|id| *id != digest);
-            }
-        });
+            Some(None) => {}
+        }
     }
-    if setup
-        .checkpoint
-        .resume
-        .iter()
-        .any(|digest| !seen.contains(digest))
+    let mut action = None;
+    if let Some(source) = chosen
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| sources.get(index))
+        .filter(|source| source.imported)
+        && super::action_line(ui, "Remove imported file")
     {
-        super::field_advisory(ui, CHECKPOINT_GONE);
-    }
-    if !setup.checkpoint.resume.is_empty()
-        && super::action_line(ui, "Clear selection — simulate all requested trials")
-    {
+        action = Some(Action::Remove(source.states[0].digest()));
         setup.checkpoint.resume.clear();
+    }
+    if chosen.is_none() {
+        super::field_advisory(ui, STATE_GONE);
     }
     action
 }

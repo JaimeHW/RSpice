@@ -28,7 +28,7 @@ impl TranCheckpointDraft {
             .map(|text| {
                 let interval = crate::spice_value::parse_spice_value_checked(text)?;
                 if !interval.is_finite() || interval <= 0.0 {
-                    return Err("Transient checkpoint interval must be finite and positive".into());
+                    return Err("Save state every must be a time greater than zero.".into());
                 }
                 Ok(interval)
             })

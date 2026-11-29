@@ -420,7 +420,7 @@ pub(super) fn analysis_editor(
         );
     }
     if let Some(action) = checkpoint_action {
-        checkpoint_exchange::apply(ui.ctx(), cx, action);
+        checkpoint_exchange::apply(cx, action);
     }
     let form_anchor_y = editor_response.inner;
     let form_anchor_content_y = content_space_anchor(form_anchor_y, scroll_content_origin_y);

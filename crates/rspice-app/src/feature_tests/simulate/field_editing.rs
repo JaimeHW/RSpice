@@ -169,27 +169,12 @@ impl Route {
 }
 
 #[test]
-fn transient_checkpoint_interval_edit_reaches_the_authored_plan() {
+fn transient_save_state_every_edit_reaches_the_authored_plan() {
     let mut route = Route::analyses(AnalysisKind::Transient);
     let selected = route.app.state.simulate.active_analysis_instance.unwrap();
-    route
-        .app
-        .state
-        .model
-        .sim_setup
-        .analysis_plan
-        .as_mut()
-        .unwrap()
-        .edit(selected, |draft| {
-            let AnalysisDraft::Transient(draft) = draft else {
-                unreachable!()
-            };
-            draft.checkpoint = Some(Default::default());
-        })
-        .unwrap();
     route.pass(Vec::new());
     route.pass(Vec::new());
-    route.retype("Checkpoint interval", "7n");
+    route.retype("Save state every", "7n");
     let plan = route
         .app
         .state

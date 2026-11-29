@@ -1,12 +1,15 @@
 //! One accepted checkpoint through every file action. Export writes the packed
 //! bytes unchanged; an import that lands after the design changed is dropped;
 //! the byte limit is enforced before decoding; a repeated import is stored once
-//! and survives a project round trip; a stale inspection closes.
+//! and survives a project round trip; Remove lets an imported one go.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_services::io::file_exchange;
+use rspice_app_simulate::workbench::surfaces::simulate::checkpoint_exchange::{
+    begin_state_import, poll as poll_imports, state_import_id,
+};
 use rspice_app_simulate::workbench::surfaces::simulate::transient_checkpoint_exchange::{
-    Action, Inspection, KIND, apply, import_id, inspection_id, poll,
+    Action, KIND, apply, begin_export, poll,
 };
 use rspice_results::transient_checkpoint::TransientCheckpointEvidence;
 
@@ -43,22 +46,14 @@ fn transient_checkpoint_file_actions_preserve_binary_identity_owner_and_project(
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("accepted.rspice-tran");
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path.clone()));
-    apply(
-        &ctx,
-        &mut crate::workbench::features::cx(&mut app),
-        Action::Export(checkpoint.clone()),
-    );
+    begin_export(&ctx, &mut app.state.model, &checkpoint, "accepted".into());
     poll(&ctx, &mut crate::workbench::features::cx(&mut app));
     assert_eq!(std::fs::read(&path).unwrap(), checkpoint.bytes());
 
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path.clone()));
-    apply(
-        &ctx,
-        &mut crate::workbench::features::cx(&mut app),
-        Action::Import,
-    );
+    begin_state_import(&ctx, &mut app.state.model);
     app.state.model.design_execution_epoch += 1;
-    poll(&ctx, &mut crate::workbench::features::cx(&mut app));
+    poll_imports(&ctx, &mut crate::workbench::features::cx(&mut app));
     assert!(
         app.state
             .model
@@ -67,13 +62,14 @@ fn transient_checkpoint_file_actions_preserve_binary_identity_owner_and_project(
             .imported_transient_checkpoints
             .is_empty()
     );
-    assert!(file_exchange::take_opened_binary(&ctx, import_id()).is_none());
+    assert!(file_exchange::take_opened_binary(&ctx, state_import_id()).is_none());
 
     // Size is checked before decoding, while binary payloads never visit UTF-8.
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path.clone()));
-    file_exchange::open_binary_file(&ctx, import_id(), KIND, checkpoint.bytes().len() - 1).unwrap();
+    file_exchange::open_binary_file(&ctx, state_import_id(), KIND, checkpoint.bytes().len() - 1)
+        .unwrap();
     assert!(
-        file_exchange::take_opened_binary(&ctx, import_id())
+        file_exchange::take_opened_binary(&ctx, state_import_id())
             .unwrap()
             .unwrap_err()
             .contains("byte limit")
@@ -83,12 +79,8 @@ fn transient_checkpoint_file_actions_preserve_binary_identity_owner_and_project(
         rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&app.state).unwrap();
     for _ in 0..2 {
         file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path.clone()));
-        apply(
-            &ctx,
-            &mut crate::workbench::features::cx(&mut app),
-            Action::Import,
-        );
-        poll(&ctx, &mut crate::workbench::features::cx(&mut app));
+        begin_state_import(&ctx, &mut app.state.model);
+        poll_imports(&ctx, &mut crate::workbench::features::cx(&mut app));
     }
     let after =
         rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&app.state).unwrap();
@@ -119,25 +111,6 @@ fn transient_checkpoint_file_actions_preserve_binary_identity_owner_and_project(
     );
 
     apply(
-        &ctx,
-        &mut crate::workbench::features::cx(&mut app),
-        Action::Inspect("accepted".into(), checkpoint.clone()),
-    );
-    assert_eq!(
-        ctx.data(|data| data.get_temp::<Inspection>(inspection_id()))
-            .unwrap()
-            .checkpoint
-            .accepted_time(),
-        checkpoint.accepted_time()
-    );
-    app.state.model.design_execution_epoch += 1;
-    poll(&ctx, &mut crate::workbench::features::cx(&mut app));
-    assert!(
-        ctx.data(|data| data.get_temp::<Inspection>(inspection_id()))
-            .is_none()
-    );
-    apply(
-        &ctx,
         &mut crate::workbench::features::cx(&mut app),
         Action::Remove(checkpoint.digest()),
     );
@@ -152,12 +125,8 @@ fn transient_checkpoint_file_actions_preserve_binary_identity_owner_and_project(
 
     std::fs::write(&path, b"wrong checkpoint kind").unwrap();
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path));
-    apply(
-        &ctx,
-        &mut crate::workbench::features::cx(&mut app),
-        Action::Import,
-    );
-    poll(&ctx, &mut crate::workbench::features::cx(&mut app));
+    begin_state_import(&ctx, &mut app.state.model);
+    poll_imports(&ctx, &mut crate::workbench::features::cx(&mut app));
     assert!(
         app.state
             .model

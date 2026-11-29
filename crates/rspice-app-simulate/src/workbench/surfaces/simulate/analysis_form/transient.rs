@@ -59,43 +59,41 @@ pub(super) fn fields(
         input_row(ui, "Max step", &mut setup.max_step);
     }
     switch_row(ui, "Use initial conditions", &mut setup.uic);
-    let mut capture = setup
+    let held = setup
         .checkpoint
         .as_ref()
-        .is_some_and(|draft| draft.interval.is_some());
-    if switch_row(ui, "Retain checkpoints", &mut capture) {
-        if capture {
-            setup
-                .checkpoint
-                .get_or_insert_with(Default::default)
-                .interval = Some("10u".into());
-        } else if let Some(draft) = &mut setup.checkpoint {
-            draft.interval = None;
+        .and_then(|draft| draft.interval.clone());
+    let mut every = held.clone().unwrap_or_default();
+    quantity_input_row(
+        ui,
+        "Save state every",
+        &mut every,
+        QuantityInputKind::Time,
+        policy,
+        locale,
+    )
+    .on_hover_text(
+        "How often the run saves the state a later run can continue from. Empty saves none.",
+    );
+    let every = (!every.trim().is_empty()).then_some(every);
+    if every != held {
+        let draft = setup.checkpoint.get_or_insert_with(Default::default);
+        draft.interval = every;
+        if draft.interval.is_none() && draft.resume.is_empty() {
+            setup.checkpoint = None;
         }
-    }
-    if let Some(interval) = setup
-        .checkpoint
-        .as_mut()
-        .and_then(|draft| draft.interval.as_mut())
-    {
-        quantity_input_row(
-            ui,
-            "Checkpoint interval",
-            interval,
-            QuantityInputKind::Time,
-            policy,
-            locale,
-        );
     }
 }
 
-/// What the Resume from row says, on its hover, while there is nothing to
-/// resume from.
-const NO_CHECKPOINTS: &str =
-    "No checkpoints yet. Turn on Retain checkpoints and run, or import a checkpoint file.";
+/// What Continue from says when the state it continued from has gone.
+const STATE_GONE: &str =
+    "The state this continued from is no longer kept. Choose another run, or Nothing.";
 
-/// The refusal a chosen checkpoint that has gone away earns.
-const CHECKPOINT_GONE: &str = "A selected checkpoint is unavailable. Restore its run, import its file, or clear the selection.";
+/// What Continue from offers first: a run that starts afresh.
+const NOTHING: &str = "Nothing";
+
+/// What Continue from shows while it names a state no longer kept.
+const GONE: &str = "A state no longer kept";
 /// The Noise block, under its own header: off, or the band, seed and scale of
 /// the device noise the run injects on this transient's own card.
 ///
@@ -135,23 +133,66 @@ pub(in crate::workbench::surfaces::simulate) fn noise_block(
     }
 }
 
-/// One checkpoint the transient can resume from: a run's retained one or an
-/// imported one, as the Resume from panel lists it.
-struct Checkpoint {
-    /// Where it came from: the run and analysis, or the imported file.
+/// What the transient can continue from: a run that saved this analysis'
+/// state, every point's together, or an imported state file.
+struct Source {
+    /// The run's name, or the file's.
     label: String,
-    image: rspice_results::transient_checkpoint::TransientCheckpointEvidence,
+    /// The states it holds, one per point the run solved.
+    states: Vec<crate::product::ContentDigest>,
     imported: bool,
 }
 
-/// The Resume from row: what the transient continues from, chosen in a panel
-/// of the checkpoints there are, with Import beside it. A run set of several
-/// points resumes each from its own checkpoint, so the panel ticks one or
-/// more; ticking none starts fresh. The panel inspects the row it has
-/// selected, and removes an imported copy.
+/// Every run that saved this analysis' state, newest first, then every
+/// imported state file.
+fn sources(
+    simulation: &crate::state::SimulationState,
+    selected: crate::product::AnalysisInstanceId,
+) -> Vec<Source> {
+    let mut sources = simulation
+        .retained
+        .runs
+        .iter()
+        .filter_map(|run| {
+            let states = run
+                .analyses
+                .iter()
+                .filter(|analysis| {
+                    analysis.provenance().is_some_and(|provenance| {
+                        provenance.authored_source_instance_id() == selected
+                    })
+                })
+                .filter_map(|analysis| analysis.transient_checkpoint.as_ref())
+                .map(rspice_results::transient_checkpoint::TransientCheckpointEvidence::digest)
+                .collect::<Vec<_>>();
+            (!states.is_empty()).then(|| Source {
+                label: run.name().to_owned(),
+                states,
+                imported: false,
+            })
+        })
+        .collect::<Vec<_>>();
+    sources.extend(
+        simulation
+            .retained
+            .imported_transient_checkpoints
+            .iter()
+            .map(|entry| Source {
+                label: entry.name().to_owned(),
+                states: vec![entry.checkpoint().digest()],
+                imported: true,
+            }),
+    );
+    sources
+}
+
+/// The Continue from row: the run, or the imported state file, the transient
+/// continues from. A run of several points continues each from its own state:
+/// choosing the run chooses them all, and preparation pairs each point with
+/// the state saved at it. An imported file chosen here can be removed again.
 ///
-/// Immutable image buffers are shared while rendering; compatibility is checked
-/// during preparation after the actual circuit and Run Set point are known.
+/// The states are checked against the circuit and the points at preparation,
+/// once the actual run set is known.
 pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
     ui: &mut Ui,
     setup: &mut TranSetup,
@@ -159,246 +200,64 @@ pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
     selected: crate::product::AnalysisInstanceId,
 ) -> Option<crate::workbench::surfaces::simulate::transient_checkpoint_exchange::Action> {
     use crate::workbench::surfaces::simulate::transient_checkpoint_exchange::Action;
-    let candidates = checkpoints(setup, simulation, selected);
+    let sources = sources(simulation, selected);
     let resume = setup
         .checkpoint
         .as_ref()
         .map_or_else(Vec::new, |draft| draft.resume.clone());
-    let shown = match resume.as_slice() {
-        [] => "None".to_owned(),
-        [one] => candidates
+    let chosen = if resume.is_empty() {
+        Some(0)
+    } else {
+        sources
             .iter()
-            .find(|checkpoint| checkpoint.image.digest() == *one)
-            .map_or_else(
-                || "1 checkpoint".to_owned(),
-                |checkpoint| checkpoint.label.clone(),
-            ),
-        many => format!("{} checkpoints", many.len()),
-    };
-    // The panel spans the editor, as the Points row's does.
-    let span = ui.max_rect().x_range();
-    let mut chosen = resume.clone();
-    let mut action = None;
-    super::field_cell(ui, "Resume from", None, |ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = crate::ui::tokens::FORM_ROW_GAP;
-            if crate::ui::widgets::Button::new("Import\u{2026}")
-                .show(ui)
-                .on_hover_text("Import a transient checkpoint file")
-                .clicked()
-            {
-                action = Some(Action::Import);
-            }
-            let width = ui.available_width();
-            let well = ui.add_enabled_ui(!candidates.is_empty(), |ui| {
-                crate::ui::widgets::select_panel(
-                    ui,
-                    "transient-resume-from",
-                    "Resume from",
-                    &shown,
-                    width,
-                    |_| span,
-                    |ui, room| resume_panel(ui, &candidates, &mut chosen, room),
-                )
-            });
-            if candidates.is_empty() {
-                well.response.on_disabled_hover_text(NO_CHECKPOINTS);
-            }
-            if let Some(Some(asked)) = well.inner.1 {
-                action = Some(asked);
-            }
-        });
-    });
-    if let Some(Action::Remove(digest)) = &action {
-        chosen.retain(|id| id != digest);
-    }
-    if chosen != resume {
-        setup
-            .checkpoint
-            .get_or_insert_with(|| {
-                rspice_simulation_contract::tran_checkpoint::TranCheckpointDraft {
-                    interval: None,
-                    resume: Vec::new(),
-                }
+            .position(|source| {
+                source.states.len() == resume.len()
+                    && source.states.iter().all(|state| resume.contains(state))
             })
-            .resume = chosen;
-    }
-    if let Some(draft) = &setup.checkpoint {
-        let available = |digest: &crate::product::ContentDigest| {
-            candidates
-                .iter()
-                .any(|checkpoint| checkpoint.image.digest() == *digest)
-        };
-        if !draft.resume.iter().all(available) {
-            super::field_advisory(ui, CHECKPOINT_GONE);
-        }
-        if draft.resume.is_empty() && draft.interval.is_none() {
-            setup.checkpoint = None;
-        }
-    }
-    action
-}
-
-/// What the Resume from row opens: a box on every checkpoint, ticked while
-/// the transient resumes from it, `room` tall at most, and under it what can
-/// be done with the one the panel has selected.
-fn resume_panel(
-    ui: &mut Ui,
-    candidates: &[Checkpoint],
-    chosen: &mut Vec<crate::product::ContentDigest>,
-    room: f32,
-) -> Option<crate::workbench::surfaces::simulate::transient_checkpoint_exchange::Action> {
-    use crate::ui::widgets::CheckState;
-    use crate::ui::widgets::table::{
-        Align as ColumnAlign, Cell, Column, DataTable, RowKey, TableState, fitted_standard_width,
+            .map(|index| index + 1)
     };
-    use crate::workbench::surfaces::simulate::transient_checkpoint_exchange::Action;
-
-    let state_id = egui::Id::new("transient-resume-from").with("state");
-    let mut state = ui
-        .data_mut(|data| data.get_temp::<TableState>(state_id))
-        .unwrap_or_default();
-    let rows = candidates
-        .iter()
-        .map(|checkpoint| {
-            vec![
-                Cell::text(&checkpoint.label).check(chosen.contains(&checkpoint.image.digest())),
-                Cell::text(rspice_results::number_format::fmt_si_significant(
-                    checkpoint.image.accepted_time(),
-                    "s",
-                    4,
-                )),
-            ]
-        })
-        .collect::<Vec<_>>();
-    let ticked = candidates
-        .iter()
-        .filter(|checkpoint| chosen.contains(&checkpoint.image.digest()))
-        .count();
-    let columns = vec![
-        Column::name("Checkpoint", 160.0)
-            .checks(CheckState::of(ticked, candidates.len()))
-            .unsortable(),
-        Column::words(
-            "Taken at",
-            fitted_standard_width(ui, "Taken at", rows.iter().map(|row| &row[1])),
-        )
-        .align(ColumnAlign::Right)
-        .unsortable(),
-    ];
-    let keys = candidates
-        .iter()
-        .map(|checkpoint| RowKey::Text(checkpoint.image.digest().to_string()))
-        .collect::<Vec<_>>();
-    let actions = crate::ui::widgets::control_height(ui) + 2.0 * crate::ui::tokens::FORM_ROW_GAP;
-    let response = DataTable::new("workbench.simulate.resume_from", &columns, rows.len())
-        .state(&mut state)
-        .keys(&keys)
-        .standard_rows()
-        .max_height((room - actions).max(0.0))
-        .show(ui, |index| rows[index].clone());
-    let lead = state
-        .selected_key()
-        .and_then(|key| keys.iter().position(|candidate| candidate == key))
-        .and_then(|index| candidates.get(index));
-    ui.data_mut(|data| data.insert_temp(state_id, state));
-    if let Some((index, on)) = response.checked
-        && let Some(checkpoint) = candidates.get(index)
+    let mut options = vec![NOTHING];
+    options.extend(sources.iter().map(|source| source.label.as_str()));
+    if chosen.is_none() {
+        options.push(GONE);
+    }
+    let mut index = chosen.unwrap_or(options.len() - 1);
+    if super::choice_row(ui, "Continue from", &options, &mut index) {
+        match index.checked_sub(1).map(|index| sources.get(index)) {
+            None => continue_from(setup, Vec::new()),
+            Some(Some(source)) => continue_from(setup, source.states.clone()),
+            Some(None) => {}
+        }
+    }
+    let mut action = None;
+    if let Some(source) = chosen
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| sources.get(index))
+        .filter(|source| source.imported)
+        && super::action_line(ui, "Remove imported file")
     {
-        let digest = checkpoint.image.digest();
-        chosen.retain(|id| *id != digest);
-        if on {
-            chosen.push(digest);
-        }
+        action = Some(Action::Remove(source.states[0]));
+        continue_from(setup, Vec::new());
     }
-    if let Some((_, on)) = response.checked_all {
-        chosen.clear();
-        if on {
-            chosen.extend(
-                candidates
-                    .iter()
-                    .map(|checkpoint| checkpoint.image.digest()),
-            );
-        }
+    if chosen.is_none() {
+        super::field_advisory(ui, STATE_GONE);
     }
-    let mut action = None;
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::same(crate::ui::tokens::FORM_ROW_GAP as i8))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = crate::ui::tokens::FORM_ROW_GAP;
-                if crate::ui::widgets::Button::new("Inspect\u{2026}")
-                    .enabled(lead.is_some())
-                    .show(ui)
-                    .clicked()
-                    && let Some(checkpoint) = lead
-                {
-                    action = Some(Action::Inspect(
-                        checkpoint.label.clone(),
-                        checkpoint.image.clone(),
-                    ));
-                }
-                let imported = lead.filter(|checkpoint| checkpoint.imported);
-                if crate::ui::widgets::Button::new("Remove imported copy")
-                    .enabled(imported.is_some())
-                    .show(ui)
-                    .clicked()
-                    && let Some(checkpoint) = imported
-                {
-                    action = Some(Action::Remove(checkpoint.image.digest()));
-                }
-            });
-        });
     action
 }
 
-/// Every checkpoint the transient can resume from: its own runs' retained
-/// ones, newest first, then the imported ones, each once.
-fn checkpoints(
-    setup: &TranSetup,
-    simulation: &crate::state::SimulationState,
-    selected: crate::product::AnalysisInstanceId,
-) -> Vec<Checkpoint> {
-    let mut seen = std::collections::HashSet::new();
-    let selected_images = setup
-        .checkpoint
-        .as_ref()
-        .map_or(&[][..], |draft| draft.resume.as_slice());
-    simulation
-        .retained
-        .runs
-        .iter()
-        .rev()
-        .flat_map(|run| {
-            run.analyses.iter().filter_map(move |analysis| {
-                let checkpoint = analysis.transient_checkpoint.as_ref()?;
-                // Cloning an analysis preserves its selected input. Keep that
-                // image visible even when it belongs to the original analysis.
-                if analysis.provenance()?.authored_source_instance_id() != selected
-                    && !selected_images.contains(&checkpoint.digest())
-                {
-                    return None;
-                }
-                Some(Checkpoint {
-                    label: format!("{} \u{00b7} {}", run.label, analysis.label),
-                    image: checkpoint.clone(),
-                    imported: false,
-                })
-            })
-        })
-        .chain(
-            simulation
-                .retained
-                .imported_transient_checkpoints
-                .iter()
-                .map(|entry| Checkpoint {
-                    label: format!("Imported \u{00b7} {}", entry.name()),
-                    image: entry.checkpoint().clone(),
-                    imported: true,
-                }),
-        )
-        .filter(|checkpoint| seen.insert(checkpoint.image.digest()))
-        .collect()
+/// Continue from `states`; none starts afresh. Choosing a state never turns
+/// saving on.
+fn continue_from(setup: &mut TranSetup, states: Vec<crate::product::ContentDigest>) {
+    let draft = setup.checkpoint.get_or_insert_with(|| {
+        rspice_simulation_contract::tran_checkpoint::TranCheckpointDraft {
+            interval: None,
+            resume: Vec::new(),
+        }
+    });
+    draft.resume = states;
+    if draft.resume.is_empty() && draft.interval.is_none() {
+        setup.checkpoint = None;
+    }
 }
 
 #[cfg(test)]
@@ -441,17 +300,17 @@ mod tests {
         simulation
     }
 
-    /// Draw the Resume from row for `setup`, pressing each of `presses` in
+    /// Draw the Continue from row for `setup`, pressing each of `presses` in
     /// turn by what its control announces. What the last frame announces.
     fn pressed(
         setup: &mut TranSetup,
         simulation: &crate::state::SimulationState,
+        selected: crate::product::AnalysisInstanceId,
         presses: &[&str],
     ) -> Vec<egui::accesskit::Node> {
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let selected = crate::product::AnalysisInstanceId::new();
         let pass = |setup: &mut TranSetup, events: Vec<egui::Event>| {
             ctx.run_ui(
                 egui::RawInput {
@@ -498,50 +357,156 @@ mod tests {
         nodes.into_iter().map(|(_, node)| node).collect()
     }
 
-    /// What the Resume from well says.
+    /// What the Continue from well says.
     fn shown(nodes: &[egui::accesskit::Node]) -> Option<String> {
         nodes
             .iter()
-            .find(|node| node.label() == Some("Resume from"))
+            .find(|node| node.label() == Some("Continue from"))
             .and_then(|node| node.value().map(str::to_owned))
     }
 
-    /// The Resume from row says None until a checkpoint is ticked in its
-    /// panel; ticked, the transient resumes from it and the row names it,
-    /// and the head's box clears the choice again, which starts fresh.
+    /// Continue from says Nothing until a source is chosen; an imported state
+    /// file chosen there is what the transient continues from, and Nothing
+    /// starts afresh again.
     #[test]
-    fn a_checkpoint_ticked_under_resume_from_is_what_the_transient_resumes_from() {
+    fn continue_from_names_what_the_transient_continues_from() {
         let simulation = imported("rc.rspice-tran");
         let digest = simulation
             .retained
             .imported_transient_checkpoints
             .iter()
             .next()
-            .expect("one checkpoint")
+            .expect("one state file")
             .checkpoint()
             .digest();
-        let label = "Imported \u{00b7} rc.rspice-tran";
+        let selected = crate::product::AnalysisInstanceId::new();
 
         let mut setup = TranSetup::default();
-        let nodes = pressed(&mut setup, &simulation, &[]);
-        assert_eq!(shown(&nodes).as_deref(), Some("None"));
+        let nodes = pressed(&mut setup, &simulation, selected, &[]);
+        assert_eq!(shown(&nodes).as_deref(), Some("Nothing"));
 
-        let nodes = pressed(&mut setup, &simulation, &["Resume from", label]);
+        let nodes = pressed(
+            &mut setup,
+            &simulation,
+            selected,
+            &["Continue from", "rc.rspice-tran"],
+        );
         assert_eq!(
             setup.checkpoint.as_ref().map(|draft| draft.resume.clone()),
             Some(vec![digest]),
-            "the tick chose the checkpoint"
+            "the file is what the transient continues from"
         );
-        assert_eq!(shown(&nodes).as_deref(), Some(label));
+        assert_eq!(shown(&nodes).as_deref(), Some("rc.rspice-tran"));
 
-        pressed(
+        let nodes = pressed(
             &mut setup,
             &simulation,
-            &["Resume from", "Every row: Checkpoint"],
+            selected,
+            &["Continue from", "Nothing"],
         );
         assert!(
             setup.checkpoint.is_none(),
-            "clearing every tick with no capture left starts fresh"
+            "Nothing, with no state being saved, starts afresh"
+        );
+        assert_eq!(shown(&nodes).as_deref(), Some("Nothing"));
+    }
+
+    /// Continue from a run of several points chooses the state every point
+    /// saved, and a later run continues each point from its own: one state
+    /// matches each point, or preparation refuses the run.
+    #[test]
+    fn continuing_from_a_run_of_several_points_continues_every_point() {
+        use crate::simulation::controller::test_execution::{pvt, run_generated_batches};
+        use crate::simulation::plan::AnalysisDraft;
+
+        let mut setup = TranSetup {
+            stop: "20n".into(),
+            step: "1n".into(),
+            max_step: "1n".into(),
+            ..Default::default()
+        };
+        setup.checkpoint = Some(Default::default());
+        if let Some(draft) = &mut setup.checkpoint {
+            draft.interval = Some("7n".into());
+        }
+        let mut host = run_generated_batches(
+            pvt::run_set_divider(AnalysisDraft::Transient(setup.clone()), &["-40", "125"]),
+            1,
+        );
+        let run = host
+            .model
+            .simulation
+            .retained
+            .runs
+            .first()
+            .expect("the run");
+        let name = run.name().to_owned();
+        let selected = run.analyses[0]
+            .provenance()
+            .expect("a prepared task")
+            .authored_source_instance_id();
+        let saved = run
+            .analyses
+            .iter()
+            .map(|result| {
+                result
+                    .transient_checkpoint
+                    .as_ref()
+                    .expect("every point's state")
+                    .digest()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(saved.len(), 4, "one state per point");
+
+        let nodes = pressed(
+            &mut setup,
+            &host.model.simulation,
+            selected,
+            &["Continue from", &name],
+        );
+        assert_eq!(shown(&nodes).as_deref(), Some(name.as_str()));
+        let resume = setup
+            .checkpoint
+            .as_ref()
+            .map(|draft| draft.resume.clone())
+            .unwrap_or_default();
+        assert!(
+            resume.len() == saved.len() && saved.iter().all(|state| resume.contains(state)),
+            "every point's state is chosen"
+        );
+
+        setup.stop = "40n".into();
+        host.model
+            .sim_setup
+            .analysis_plan
+            .as_mut()
+            .expect("the plan")
+            .edit(selected, |draft| {
+                *draft = AnalysisDraft::Transient(setup.clone())
+            })
+            .expect("the transient takes the edit");
+        let host = run_generated_batches(host, 1);
+        let run = host
+            .model
+            .simulation
+            .retained
+            .runs
+            .first()
+            .expect("the later run");
+        let continued = run
+            .analyses
+            .iter()
+            .map(|result| {
+                result
+                    .transient_checkpoint
+                    .as_ref()
+                    .map(|state| state.accepted_time())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            continued,
+            vec![Some(40e-9); 4],
+            "every point ran on to the new stop"
         );
     }
 }
