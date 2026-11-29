@@ -151,6 +151,40 @@ impl OptimizationGoal {
         })
     }
 
+    /// The size this goal's misses are measured against: its target's, or,
+    /// where it states none or a target of 0, the output's value at the
+    /// start; 1 where both are 0.
+    #[must_use]
+    pub fn scale(&self, start: f64) -> f64 {
+        [
+            self.target.filter(|_| self.kind.takes_target()),
+            Some(start),
+        ]
+        .into_iter()
+        .flatten()
+        .map(f64::abs)
+        .find(|size| size.is_finite() && *size > 0.0)
+        .unwrap_or(1.0)
+    }
+
+    /// This goal's share of a candidate's cost at `value`, its misses
+    /// measured against `scale`: nothing once an At least or At most is met
+    /// and the square of the miss until then; the square of the miss from a
+    /// Target; the value itself for Minimize and its negative for Maximize;
+    /// times the goal's weight.
+    #[must_use]
+    pub fn cost(&self, value: f64, scale: f64) -> f64 {
+        let target = self.target.unwrap_or(0.0);
+        let share = match self.kind {
+            GoalKind::AtLeast => ((target - value).max(0.0) / scale).powi(2),
+            GoalKind::AtMost => ((value - target).max(0.0) / scale).powi(2),
+            GoalKind::Target => ((value - target) / scale).powi(2),
+            GoalKind::Minimize => value / scale,
+            GoalKind::Maximize => -value / scale,
+        };
+        self.weight * share
+    }
+
     /// How far `value` is from meeting the goal, signed toward the target:
     /// positive where it falls short of an At least or overshoots an At most.
     #[must_use]
@@ -203,6 +237,28 @@ impl OptimizationSetup {
             1 => "Optimization, 1 step".to_owned(),
             steps => format!("Optimization, {steps} steps"),
         }
+    }
+
+    /// How close to its number a Target goal must come to be met: a
+    /// thousandth of the number.
+    pub const TARGET_TOLERANCE: f64 = 1e-3;
+
+    /// Whether every goal stated against a number is met by `values`, one per
+    /// goal in order; `false` where a goal has no value or none states a
+    /// number.
+    #[must_use]
+    pub fn every_goal_met(&self, values: &[Option<f64>]) -> bool {
+        let mut stated = false;
+        for (goal, value) in self.goals.iter().zip(values) {
+            if !goal.kind.takes_target() {
+                continue;
+            }
+            stated = true;
+            if value.and_then(|value| goal.met_by(value, Self::TARGET_TOLERANCE)) != Some(true) {
+                return false;
+            }
+        }
+        stated && values.len() == self.goals.len()
     }
 
     /// Whether this setup is the one a new run set starts with.
@@ -474,5 +530,23 @@ mod tests {
         );
         assert_eq!(goal(GoalKind::Minimize, None).met_by(1.0, 1e-4), None);
         assert!(goal(GoalKind::Target, None).refusal("ratio").is_some());
+
+        // A met At least costs nothing; a miss costs its square, measured
+        // against the target; Minimize costs the value against the start's.
+        let scale = at_least.scale(10e6);
+        assert_eq!(scale, 50e6);
+        assert_eq!(at_least.cost(60e6, scale), 0.0);
+        assert!((at_least.cost(45e6, scale) - 0.01).abs() < 1e-12);
+        let minimize = goal(GoalKind::Minimize, None);
+        assert_eq!(minimize.scale(-2e-4), 2e-4);
+        assert!((minimize.cost(1e-4, 2e-4) - 0.5).abs() < 1e-12);
+
+        let setup = OptimizationSetup {
+            goals: vec![at_least.clone(), minimize],
+            ..OptimizationSetup::default()
+        };
+        assert!(setup.every_goal_met(&[Some(51e6), None]));
+        assert!(!setup.every_goal_met(&[Some(49e6), Some(1.0)]));
+        assert!(!setup.every_goal_met(&[None, Some(1.0)]));
     }
 }
