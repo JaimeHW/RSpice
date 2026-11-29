@@ -1332,9 +1332,9 @@ impl<'a> DataTable<'a> {
     /// under a head as tall as a form's section band and in its grey: a list a
     /// page reads on its own, beside a form, rather than a dense results grid.
     /// Its words are a size up, so size its columns with
-    /// [`fitted_standard_width`], and only its head is ruled between columns:
-    /// its rows keep the frozen edge ([`DataTable::freeze`]) alone, which
-    /// breaks at each group's band so the band runs the table's full width.
+    /// [`fitted_standard_width`], and only its head is ruled between columns;
+    /// it draws no frozen edge ([`DataTable::freeze`]), the head's rule
+    /// standing where its frozen columns end.
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
@@ -1900,8 +1900,6 @@ impl<'a> DataTable<'a> {
             .unwrap_or_default();
         let modifiers = ui.input(|input| input.modifiers);
         let mut folds = Vec::new();
-        // Where each group's band was drawn, top to bottom.
-        let mut band_rows = Vec::new();
         let mut take_focus = false;
         // The table's one stop holds its rows for a reader: made before
         // them, so they find it.
@@ -1952,11 +1950,9 @@ impl<'a> DataTable<'a> {
             }
             ui.scope_builder(builder, |ui| {
                 ui.skip_ahead_auto_ids(first);
-                for (place, line) in (first..).zip(&lines[first..last]) {
+                for line in &lines[first..last] {
                     match *line {
                         Line::Group { group, rows: count } => {
-                            let line_top = top + place as f32 * row_h;
-                            band_rows.push(egui::Rangef::new(line_top, line_top + row_h));
                             let label = &self.groups[group].label;
                             let head = body::GroupHead {
                                 label,
@@ -2088,37 +2084,19 @@ impl<'a> DataTable<'a> {
                 }
             }
         }
-        if geometry.frozen() > 0 {
+        // A standard table rules its columns in the head alone and draws no
+        // frozen edge: the head's rule stands where its frozen columns end.
+        if geometry.frozen() > 0 && !self.standard {
             let edge = viewport_left + geometry.freeze_edge();
-            // The edge runs down every row, a standard table's too, though
-            // it rules its other columns in the head alone: it divides what
-            // a row is from what it is read against. It stops under the
-            // last row: below the rows there are no columns for it to divide.
+            // The edge stops under the last row: below the rows there are no
+            // columns for it to divide.
             let bottom = (output.inner_rect.top() + output.content_size.y - output.state.offset.y)
                 .min(output.inner_rect.bottom());
-            // A standard table's group bands run its full width, so its edge
-            // breaks at each of them.
-            let breaks = if self.standard {
-                band_rows.as_slice()
-            } else {
-                &[]
-            };
-            let stroke = egui::Stroke::new(1.0, t.color.border_strong);
-            let mut from = head_block.top();
-            for band in breaks {
-                let start = band.min.max(output.inner_rect.top());
-                let end = band.max.min(bottom);
-                if start >= end {
-                    continue;
-                }
-                if start > from {
-                    ui.painter().vline(edge, from..=start, stroke);
-                }
-                from = end;
-            }
-            if bottom > from {
-                ui.painter().vline(edge, from..=bottom, stroke);
-            }
+            ui.painter().vline(
+                edge,
+                head_block.top()..=bottom,
+                egui::Stroke::new(1.0, t.color.border_strong),
+            );
         }
         if self.order.is_some() {
             let page = |column: usize| self.page_column(column);

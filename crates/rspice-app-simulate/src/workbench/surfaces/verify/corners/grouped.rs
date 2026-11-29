@@ -3,8 +3,7 @@
 //!
 //! A row leads with its point's mark, then its coordinates, then each
 //! specification's value: the number bright and its unit muted, over a
-//! meter of how much of its limit it uses, washed red where it fails. One
-//! rule, the frozen edge, divides what a point is from what it gave. A
+//! meter of how much of its limit it uses, washed red where it fails. A
 //! specification's head names it, its limit on hover. Under the rows the
 //! Summary band pins each specification's limit, its worst value, red where
 //! it fails and the point it fell at on hover, then its least and its
