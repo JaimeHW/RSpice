@@ -6,6 +6,7 @@ use super::*;
 use crate::simulation::plan::NumericOverrideOption;
 use crate::ui::widgets::problem_line;
 use crate::workbench::state::{DraftEdit, OpenDraft, OpenField};
+use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_ui_kit::panels::{panel_body, property_row_input, section_header};
 
 #[derive(Clone)]
@@ -395,7 +396,12 @@ pub(super) fn analysis_editor(
                 &mut option_fields,
                 &mut checkpoint_action,
             );
-            if let Some(asked) = run_at_block(ui, resolved_participation, selected.id) {
+            if let Some(asked) = run_at_block(
+                ui,
+                resolved_participation,
+                &cx.model.sim_setup.run_set,
+                selected.id,
+            ) {
                 participation_action = Some(asked);
             }
             netlist_block(ui, &plan_statement);
@@ -442,15 +448,8 @@ pub(super) fn analysis_editor(
     {
         record_failure(cx, "Rename", &error);
     }
-    if let Some(asked) = participation_action {
-        match asked {
-            participation::ParticipationAction::Set(run_at) => {
-                let _ = participation::set_run_at(cx, selected.id, run_at);
-            }
-            participation::ParticipationAction::ChoosePoints => {
-                participation::open_point_picker(cx, selected.id);
-            }
-        }
+    if let Some(run_at) = participation_action {
+        let _ = participation::set_run_at(cx, selected.id, run_at);
         ui.ctx().request_repaint();
         return;
     }
@@ -681,13 +680,14 @@ fn configure_pss_button(ui: &mut Ui, label: &str) -> bool {
 fn run_at_block(
     ui: &mut Ui,
     resolved: &participation::PlanParticipation,
+    run_set: &rspice_simulation_contract::run_set::RunSetState,
     id: AnalysisInstanceId,
-) -> Option<participation::ParticipationAction> {
+) -> Option<AnalysisRunAt> {
     if !resolved.has_axes || resolved.for_instance(id).is_none() {
         return None;
     }
     section_header(ui, "Run at", None);
-    participation::participation_row(ui, resolved, id)
+    participation::participation_row(ui, resolved, run_set, id)
 }
 
 /// The Netlist band: the line this analysis adds to the deck, in the deck's

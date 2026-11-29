@@ -1118,3 +1118,101 @@ fn a_stop_typed_with_three_analyses_selected_is_written_to_all_three() {
         "one Undo takes the stop back from all three"
     );
 }
+
+/// Chosen points are ticked in the run set's point table, which opens from
+/// the editor's Points row. Among two hundred points nothing is refused; a
+/// value typed in the table's filter narrows it to the points at that value;
+/// a box pressed there takes its point out of the analysis's run; and the
+/// choice is the plan's, so it is still there when the table opens again.
+#[test]
+fn chosen_points_are_ticked_in_the_point_table_among_two_hundred() {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_runset::commit;
+    use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+    use rspice_simulation_contract::run_set::{self, RunSetAction, RunSetDimensionKind};
+
+    let mut app = two_row_list();
+    let selected = app
+        .state
+        .simulate
+        .active_analysis_instance
+        .expect("the fixture selects a row");
+    // Two hundred temperatures, 26 °C to 225 °C, and no other axis.
+    let axes = app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .map(|dimension| (dimension.id.clone(), dimension.kind()))
+        .collect::<Vec<_>>();
+    for (id, kind) in axes {
+        let temperature = kind == RunSetDimensionKind::Temperature;
+        commit(
+            &mut crate::workbench::features::cx(&mut app),
+            RunSetAction::SetEnabled {
+                id: id.clone(),
+                enabled: temperature,
+            },
+        );
+        if temperature {
+            let text = (26..226)
+                .map(|celsius: i32| celsius.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            commit(
+                &mut crate::workbench::features::cx(&mut app),
+                RunSetAction::SetValues { id, text },
+            );
+        }
+    }
+    let run_at = |app: &RSpiceApp| {
+        app.state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("plan")
+            .instance(selected)
+            .expect("the analysis")
+            .run_at()
+            .clone()
+    };
+    let points = |app: &RSpiceApp| {
+        let setup = &app.state.model.sim_setup;
+        let points = run_set::resolve(&setup.run_set).expect("the run set resolves");
+        let visited = run_set::participating_point_keys(&run_at(app), &points, setup.reference_pvt)
+            .expect("the analysis's points resolve against the run set");
+        (points.len(), visited)
+    };
+    assert_eq!(points(&app).0, 200);
+
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label == "Points");
+    studio.click(|label| label == "Chosen");
+    let (total, visited) = points(&studio.app);
+    assert_eq!(
+        visited.len(),
+        total,
+        "Chosen starts from every point it ran at"
+    );
+    assert!(matches!(
+        run_at(&studio.app),
+        AnalysisRunAt::SelectedPoints(_)
+    ));
+
+    studio.click(|label| label == "Filter points");
+    studio.send(vec![egui::Event::Text("125".to_owned())]);
+    // 125 °C is the hundredth point; its box is the only one the filter
+    // leaves.
+    studio.click(|label| label == "100");
+    let (_, visited) = points(&studio.app);
+    assert_eq!(visited.len(), 199, "the box takes its point out of the run");
+
+    studio.press(egui::Key::Escape, egui::Modifiers::NONE);
+    studio.click(|label| label == "Points");
+    assert_eq!(
+        points(&studio.app).1,
+        visited,
+        "the table opens again on the points chosen"
+    );
+}

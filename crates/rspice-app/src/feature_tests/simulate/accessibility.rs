@@ -22,7 +22,7 @@ use super::page_contracts::RENDER_VIEWPORT_HEIGHT;
 use super::stage::show_on_stage;
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::catalog::ANALYSIS_CATALOG_SEARCH_LABEL;
-use rspice_app_simulate::workbench::surfaces::simulate::{participation, variable_import};
+use rspice_app_simulate::workbench::surfaces::simulate::variable_import;
 use rspice_app_state::state::SimulationPage;
 
 /// A studio fixture that reaches every analysis form and every participation
@@ -379,23 +379,6 @@ pub(super) fn studio_routes() -> Vec<(
     routes
 }
 
-/// The first enabled analysis of a fixture, for the overlays that open on one.
-fn first_enabled_instance(app: &RSpiceApp) -> rspice_app_state::product::AnalysisInstanceId {
-    use rspice_app_state::simulation::plan::AnalysisInstance;
-    app.state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| {
-            plan.instances()
-                .iter()
-                .find(|instance| instance.enabled())
-                .map(AnalysisInstance::id)
-        })
-        .expect("the fixture holds an enabled analysis")
-}
-
 /// The analysis catalogue armed from every place its control is drawn.
 ///
 /// Ten fixtures for one window, because the control that opens it is on all of
@@ -529,12 +512,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     ));
     overlays.push(("plan manager".to_owned(), app));
 
-    // The run-points picker.
-    let mut app = studio_route(SimulationPage::Analyses, None);
-    let instance = first_enabled_instance(&app);
-    participation::open_point_picker(&mut crate::workbench::features::cx(&mut app), instance);
-    overlays.push(("run points".to_owned(), app));
-
     // A new design variable.
     let mut app = studio_route(SimulationPage::Variables, None);
     app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::DesignVariable(
@@ -621,7 +598,6 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                     SimulationWorkflowDialog::DesignVariable(_) => "DesignVariable",
                     SimulationWorkflowDialog::SavedOutput(_) => "SavedOutput",
                     SimulationWorkflowDialog::CaptureGroup(_) => "CaptureGroup",
-                    SimulationWorkflowDialog::AnalysisRunPoints(_) => "AnalysisRunPoints",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
                 })
         })
@@ -632,7 +608,6 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
         "DesignVariable",
         "SavedOutput",
         "CaptureGroup",
-        "AnalysisRunPoints",
         "DesignVariableImport",
     ]
     .into_iter()

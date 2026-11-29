@@ -41,9 +41,6 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
         SimulationWorkflowDialog::DesignVariable(draft) => design_variable_dialog(ctx, cx, draft),
         SimulationWorkflowDialog::SavedOutput(draft) => saved_output_dialog(ctx, cx, draft),
         SimulationWorkflowDialog::CaptureGroup(draft) => capture_group_dialog(ctx, cx, draft),
-        SimulationWorkflowDialog::AnalysisRunPoints(draft) => {
-            super::participation::analysis_run_points_dialog(ctx, cx, draft);
-        }
         SimulationWorkflowDialog::DesignVariableImport(draft) => {
             super::variable_import::design_variable_import_dialog(ctx, cx, draft);
         }

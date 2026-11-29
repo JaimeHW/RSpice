@@ -557,7 +557,6 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Results workspace", 0),
     ("analysis options · Operating point", 12),
     ("plan manager", 11),
-    ("run points", 12),
     ("design variable", 8),
     ("saved output", 8),
     ("clone plan", 8),
@@ -686,7 +685,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// Then the editor's Points row lost its Choose… button: the row's Chosen
 /// opens the point table, so the Stability surface, where it was first
 /// published, presses seven (254).
-const PRESSED_FLOOR: usize = 254;
+///
+/// Then the point table stopped being a dialog: it opens from the Points
+/// row over the editor, and the run points dialog left with its twelve
+/// controls (242).
+const PRESSED_FLOOR: usize = 242;
 
 /// Controls that are wired to nothing.
 ///
@@ -1115,12 +1118,11 @@ surface_press_cases! {
     (24, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
     (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
-    (26, "run points", every_control_on_the_run_points_picker_answers_its_press),
-    (27, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
-    (28, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (29, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (30, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (31, "design variable import",
+    (26, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
+    (27, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
+    (28, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (29, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
+    (30, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

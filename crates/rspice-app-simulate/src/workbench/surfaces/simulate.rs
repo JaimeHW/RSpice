@@ -24,6 +24,7 @@ pub mod participation;
 mod plan_configuration;
 mod plan_issue_wording;
 pub mod plan_manager;
+mod run_points;
 mod shared_fields;
 mod title_row;
 pub mod transient_checkpoint_exchange;
@@ -68,9 +69,8 @@ use crate::workbench::framework::feature::{CommandSet, Cx};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{
-    AnalysisRunPointsDraft, ClonePlanDraft, DesignVariableDraft, SavedOutputDraft,
-    SimulationPlanManagerDraft, SimulationPlanManagerMode, SimulationWorkflowDialog,
-    WorkbenchSession, Workspace,
+    ClonePlanDraft, DesignVariableDraft, SavedOutputDraft, SimulationPlanManagerDraft,
+    SimulationPlanManagerMode, SimulationWorkflowDialog, WorkbenchSession, Workspace,
 };
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation::output_contract::SavedOutputStorageEstimate;

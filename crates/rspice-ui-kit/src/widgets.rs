@@ -98,7 +98,7 @@ pub use select::{
     compact_select_with_response, editable_select_mono, select_mono_with_response, select_width,
     select_with_details, select_with_disabled, select_with_response, select_with_switch,
 };
-pub use select::{SelectOutput, select};
+pub use select::{SelectOutput, select, select_panel};
 pub use status_mark::{
     Outcome, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark,
     busy_mark, paint_busy_mark, paint_outcome_mark, paint_problem_mark, paint_status_mark,
