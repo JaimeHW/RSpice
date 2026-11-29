@@ -259,19 +259,15 @@ fn saved_output_aliases_target(
     };
     // A transient with its noise block on reports noise contributors as a
     // noise analysis does.
-    let noisy_transient = output.kind == SavedOutputKind::NoiseContributor
+    let noisy_transient = output.kind() == SavedOutputKind::NoiseContributor
         && matches!(instance.draft(), AnalysisDraft::Transient(draft) if draft.noise.enabled);
-    if !noisy_transient && !saved_output_kind_supports_analysis(output.kind, instance.kind()) {
+    if !noisy_transient && !saved_output_kind_supports_analysis(output.kind(), instance.kind()) {
         return false;
     }
     match &output.compatible_analyses {
-        SavedOutputCompatibility::OpTranAc => matches!(
-            instance.kind(),
-            AnalysisKind::OperatingPoint | AnalysisKind::Transient | AnalysisKind::Ac
-        ),
         SavedOutputCompatibility::AllCompatibleAnalyses => true,
-        SavedOutputCompatibility::SelectedAnalysis { analysis_id } => {
-            *analysis_id == target.source_instance_id
+        SavedOutputCompatibility::Chosen { analyses } => {
+            analyses.contains(&target.source_instance_id)
         }
     }
 }
@@ -341,8 +337,7 @@ fn plan_label(model: &Model, id: SimulationPlanId) -> String {
 mod tests {
     use super::*;
     use crate::product::{AnalysisInstanceId, ObjectRevision};
-    use crate::simulation::plan::AnalysisInstance;
-    use crate::state::{SavedOutputPolicy, SavedOutputStreaming};
+    use crate::simulation::plan::{AnalysisDraft, AnalysisInstance};
 
     #[test]
     fn semantic_token_matching_does_not_use_substrings() {
@@ -396,17 +391,8 @@ mod tests {
             instances,
         )
         .expect("valid two-analysis plan");
-        let output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "I(R1)",
-            "V(out)",
-            SavedOutputCompatibility::SelectedAnalysis {
-                analysis_id: first_id,
-            },
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
-        )
-        .expect("valid saved output");
+        let output = SavedOutput::new("I(R1)", "V(out)", SavedOutputCompatibility::only(first_id))
+            .expect("valid saved output");
         let target = |source_instance_id| RegressionTargetSelector {
             source_domain: AnalysisResultSourceDomain::SimulationPlan,
             source_instance_id,

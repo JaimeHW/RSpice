@@ -512,9 +512,12 @@ impl ProjectFile {
                 ))
             })?;
             for (index, output) in record.payload.saved_outputs.iter().enumerate() {
-                if let rspice_simulation_contract::saved_output::SavedOutputCompatibility::SelectedAnalysis { analysis_id } =
-                    &output.compatible_analyses
-                    && plan.instance(*analysis_id).is_none()
+                if let rspice_simulation_contract::saved_output::SavedOutputCompatibility::Chosen {
+                    analyses,
+                } = &output.compatible_analyses
+                    && let Some(analysis_id) = analyses
+                        .iter()
+                        .find(|analysis| plan.instance(**analysis).is_none())
                 {
                     return Err(ProjectIoError::InvalidData(format!(
                         "workspace.simulation_plan_payloads[{plan_id}].saved_outputs[{index}].compatible_analyses.analysis_id references analysis {analysis_id}, which is absent from its owning plan"

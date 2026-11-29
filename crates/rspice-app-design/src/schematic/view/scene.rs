@@ -469,7 +469,8 @@ fn probe_visual_statuses(state: &CanvasFacts<'_>) -> ProbeMaterializationStatuse
             } if hidden_waveforms.contains(&normalized_probe_expression(waveform_name)) => {
                 ProbeVisualStatus::Hidden
             }
-            crate::state::SavedOutputMaterializationStatus::Materialized { .. } => {
+            crate::state::SavedOutputMaterializationStatus::Materialized { .. }
+            | crate::state::SavedOutputMaterializationStatus::Evaluated { .. } => {
                 ProbeVisualStatus::Materialized
             }
             crate::state::SavedOutputMaterializationStatus::MaterializedDcFamily { members } => {
@@ -491,10 +492,7 @@ fn probe_visual_statuses(state: &CanvasFacts<'_>) -> ProbeMaterializationStatuse
                 );
                 ProbeVisualStatus::Unavailable
             }
-            crate::state::SavedOutputMaterializationStatus::Deferred
-            | crate::state::SavedOutputMaterializationStatus::SuppressedOnSuccess => {
-                ProbeVisualStatus::Pending
-            }
+            crate::state::SavedOutputMaterializationStatus::Deferred => ProbeVisualStatus::Pending,
         };
         statuses.by_output_id.insert(receipt.output_id, status);
         statuses.by_expression.insert(

@@ -9,40 +9,20 @@ use crate::feature_tests::engineer::Engineer;
 /// `20·log10(1/2)`: the gain of two equal resistors in series.
 const HALF_IN_DB: f64 = -6.020_599_913_279_624;
 
-/// An expression output runs under every save choice the Add output dialog
-/// offers, the first of them its default, and keeps what Results plots:
-/// `db(V(out)/V(in))` across a 1 kΩ/1 kΩ divider is 20·log10(1/2) at every
-/// point. An output kept on demand is evaluated from the run when Results asks
-/// for it; one kept only for a failed run is not written by a run that passed.
+/// An expression output runs saved and unsaved, saved being the Add output
+/// dialog's default, and keeps what Results plots: `db(V(out)/V(in))` across
+/// a 1 kΩ/1 kΩ divider is 20·log10(1/2) at every point. An output not saved
+/// is evaluated from the run when Results asks for it.
 #[test]
-fn an_expression_output_runs_under_every_save_choice() {
+fn an_expression_output_runs_saved_and_on_demand() {
     let mut engineer = Engineer::new_project("gain");
     let e = &mut engineer;
     divider(e);
-    add_expression(e, "gain_every", "db(V(out)/V(in))", None);
-    add_expression(
-        e,
-        "gain_selected",
-        "db(V(out)/V(in))",
-        Some("Selected + final points"),
-    );
-    add_expression(
-        e,
-        "gain_demand",
-        "db(V(out)/V(in))",
-        Some("On demand from retained state"),
-    );
-    add_expression(
-        e,
-        "gain_failure",
-        "db(V(out)/V(in))",
-        Some("Failure diagnostics only"),
-    );
+    add_expression(e, "gain_every", "db(V(out)/V(in))", true);
+    add_expression(e, "gain_demand", "db(V(out)/V(in))", false);
 
     let run = e.run();
-    for name in ["gain_every", "gain_selected"] {
-        assert_half(&run, name);
-    }
+    assert_half(&run, "gain_every");
 
     let (analysis, receipt) = receipt_of(&run, "gain_demand");
     assert_eq!(
@@ -70,12 +50,6 @@ fn an_expression_output_runs_under_every_save_choice() {
         .expect("the run is kept")
         .clone();
     assert_half(&kept, "gain_demand");
-
-    let (analysis, receipt) = receipt_of(&run, "gain_failure");
-    assert_eq!(
-        run.analyses[analysis].saved_output_receipts[receipt].status,
-        SavedOutputMaterializationStatus::SuppressedOnSuccess
-    );
 }
 
 /// A run on the plan's default save keeps every node voltage of a design
@@ -278,26 +252,24 @@ fn divider_resistors(e: &mut Engineer) {
     e.transient("1u", "10u");
 }
 
-/// Outputs > Add output…: a derived expression named `name`
-/// evaluating `expression`, under the save choice `policy` or the dialog's
-/// default, and Add output.
-fn add_expression(e: &mut Engineer, name: &str, expression: &str, policy: Option<&str>) {
-    add_output(e, "Derived expression", name, expression, policy);
+/// Outputs > Add output…: an expression named `name`
+/// evaluating `expression`, stored at every point or, unless `save`d,
+/// evaluated on demand, and Add output.
+fn add_expression(e: &mut Engineer, name: &str, expression: &str, save: bool) {
+    add_output(e, name, expression, save);
 }
 
-/// An output of `kind` added from Outputs' Add output dialog.
-fn add_output(e: &mut Engineer, kind: &str, name: &str, expression: &str, policy: Option<&str>) {
+/// An output added from Outputs' Add output dialog. Its kind is read from
+/// what `expression` says.
+fn add_output(e: &mut Engineer, name: &str, expression: &str, save: bool) {
     e.setup_page("Outputs");
     e.press("Add output\u{2026}", Role::Button);
-    e.press("Output kind", Role::ComboBox);
-    e.press(kind, Role::ListBoxOption);
     e.press("Name", Role::TextInput);
     e.type_text(name);
     e.press("Source or expression", Role::MultilineTextInput);
     e.type_text(expression);
-    if let Some(policy) = policy {
-        e.press("Save policy", Role::ComboBox);
-        e.press(policy, Role::ListBoxOption);
+    if !save {
+        e.press("Save every point", Role::CheckBox);
     }
     e.press("Add output", Role::Button);
     let model = &e.replay.app.state.model;
@@ -321,8 +293,8 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
     let mut engineer = Engineer::new_project("names");
     let e = &mut engineer;
     divider(e);
-    add_output(e, "Raw voltage / current", "typo", "V(outt)", None);
-    add_output(e, "Raw voltage / current", "vout", "V(out)", None);
+    add_output(e, "typo", "V(outt)", true);
+    add_output(e, "vout", "V(out)", true);
 
     let painted = e.painted();
     assert!(
@@ -381,7 +353,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
     let mut engineer = Engineer::new_project("checked");
     let e = &mut engineer;
     divider(e);
-    add_output(e, "Raw voltage / current", "vout", "V(out)", None);
+    add_output(e, "vout", "V(out)", true);
     e.setup_page("Outputs");
     forget_output_check();
     take_output_checks_built();
@@ -504,13 +476,8 @@ fn an_expression_undefined_at_a_point_keeps_a_gap_there_and_plots() {
     let mut engineer = Engineer::new_project("gap");
     let e = &mut engineer;
     sine_divider(e);
-    add_expression(e, "gain_db", "db(V(out)/V(in))", None);
-    add_expression(
-        e,
-        "gain_later",
-        "db(V(out)/V(in))",
-        Some("On demand from retained state"),
-    );
+    add_expression(e, "gain_db", "db(V(out)/V(in))", true);
+    add_expression(e, "gain_later", "db(V(out)/V(in))", false);
 
     let run = e.run();
     let (analysis, receipt) = receipt_of(&run, "gain_db");
@@ -610,4 +577,515 @@ fn sine_divider(e: &mut Engineer) {
     );
     e.connect(&pins, &["in", "0"]);
     divider_resistors(e);
+}
+
+/// A phase margin written before any run has a value after the run at every
+/// point of the run set. The amplifier is a 10 mS transconductance into a
+/// load `rl` in parallel with 1 nF, so its gain from `in` to `out` is
+/// `a0 / (1 + jf/fp)` with `a0 = 10 mS * rl`: one pole, whose phase margin is
+/// `180° - atan(sqrt(a0² - 1))` for any `a0` above 1, wherever the pole sits.
+/// The run set sweeps `rl` over 200 Ω, 1 kΩ and 10 kΩ, `a0` of 2, 10 and 100:
+/// margins of 120°, 95.74° and 90.57°.
+#[test]
+fn a_phase_margin_written_before_the_run_has_a_value_at_every_point() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["200", "1000", "10000"]);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
+
+    let run = e.run();
+    let mut loads = Vec::new();
+    for analysis in &run.analyses {
+        let rl = analysis
+            .provenance
+            .as_ref()
+            .and_then(|provenance| provenance.pvt_point())
+            .and_then(|point| {
+                point
+                    .swept_values()
+                    .iter()
+                    .find(|swept| swept.name == "rl")
+                    .map(|swept| swept.value.clone())
+            })
+            .expect("each point of the run set names its load");
+        let receipt = analysis
+            .saved_output_receipts
+            .iter()
+            .find(|receipt| receipt.name == "pm")
+            .unwrap_or_else(|| panic!("rl = {rl}: the point holds no pm"));
+        let margin = receipt
+            .value()
+            .unwrap_or_else(|| panic!("rl = {rl}: pm holds no value: {:?}", receipt.status))
+            .value();
+        let a0 = 0.01 * rl.parse::<f64>().expect("a load in ohms");
+        let expected = 180.0 - (a0 * a0 - 1.0).sqrt().atan().to_degrees();
+        assert!(
+            (margin - expected).abs() < 0.05,
+            "rl = {rl}: pm is {margin}°, the single pole's margin {expected}°"
+        );
+        loads.push(rl);
+    }
+    loads.sort();
+    assert_eq!(loads, ["1000", "10000", "200"], "one value per point");
+}
+
+/// The single-pole amplifier: a 1 V AC drive on `in`, a behavioural 10 mS
+/// transconductance from `in` into `out`, and `out` loaded by `rl` in
+/// parallel with 1 nF; an AC analysis from 1 Hz to 1 GHz alone, the run set
+/// sweeping the design variable `rl` over `loads`.
+fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
+    use rspice_app_state::product::AnalysisInstanceId;
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+
+    e.variable("rl", loads[0]);
+    e.top_sheet();
+    let pins = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[
+            ("Instance", "vin"),
+            ("DC voltage, V", "0"),
+            ("AC magnitude, V", "1"),
+        ],
+    );
+    e.connect(&pins, &["in", "0"]);
+    let pins = e.place(
+        "behavioral",
+        "Behavioral Source",
+        (250, 100),
+        &[("Instance", "bgm"), ("Expression", "I=-0.01*V(in)")],
+    );
+    e.connect(&pins, &["out", "0"]);
+    let pins = e.place(
+        "resistor",
+        "Resistor",
+        (400, 100),
+        &[("Instance", "rload"), ("Resistance, \u{3a9}", "{rl}")],
+    );
+    e.connect(&pins, &["out", "0"]);
+    let pins = e.place(
+        "capacitor",
+        "Capacitor",
+        (550, 100),
+        &[("Instance", "cload"), ("Capacitance, F", "1n")],
+    );
+    e.connect(&pins, &["out", "0"]);
+
+    let setup = &mut e.replay.app.state.model.sim_setup;
+    let plan = setup
+        .stable_analysis_plan_mut()
+        .expect("a new project owns a stable plan");
+    for id in plan
+        .instances()
+        .iter()
+        .map(|instance| instance.id())
+        .collect::<Vec<_>>()
+    {
+        plan.set_enabled(id, false).expect("an analysis disables");
+    }
+    let position = plan.instances().len();
+    plan.insert_draft_with_id(
+        AnalysisInstanceId::new(),
+        AnalysisDraft::for_kind(AnalysisKind::Ac),
+        true,
+        position,
+    )
+    .expect("an AC analysis has no prerequisites");
+    for dimension in &mut setup.run_set.dimensions {
+        dimension.enabled = false;
+    }
+    let mut axis = RunSetDimension::new("dimension-rl", RunSetDimensionKind::Parameter, loads);
+    axis.target = AxisTarget::Variable {
+        name: Some("rl".to_owned()),
+    };
+    setup.run_set.dimensions.push(axis);
+}
+
+/// A Verify specification is a limit on an output: added from Add
+/// specification, which offers the plan's outputs, it is judged from the
+/// value the run kept for that output at every point. The amplifier's margins are 120°, 95.74° and 90.57°, so a
+/// minimum of 85° passes, and moved to 95° it fails at the 10 kΩ load, with
+/// no new run.
+#[test]
+fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
+    use rspice_results::verification::RowStatus;
+
+    let mut engineer = Engineer::new_project("margin limit");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["200", "1000", "10000"]);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
+    limit_output(e, "pm", "85");
+    let model = &e.replay.app.state.model;
+    let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
+    let data = model
+        .workspace
+        .content
+        .plan_data(plan)
+        .expect("the plan's data");
+    let pm = data
+        .saved_outputs
+        .iter()
+        .find(|output| output.name == "pm")
+        .expect("the pm output")
+        .id;
+    assert!(
+        data.specification_definitions
+            .iter()
+            .any(|definition| definition.measurement == "pm" && definition.output == Some(pm)),
+        "the specification limits pm"
+    );
+
+    e.run();
+    assert_eq!(judged(e, "pm"), (Some(RowStatus::Pass), 3));
+
+    e.press("Verify", Role::Button);
+    e.field("Minimum", "95");
+    let (status, points) = judged(e, "pm");
+    assert_eq!((status, points), (Some(RowStatus::Fail), 3));
+    let worst = worst_margin(e, "pm");
+    let expected = 180.0 - (9999.0_f64).sqrt().atan().to_degrees();
+    assert!(
+        (worst - expected).abs() < 0.05,
+        "the worst point is the 10 kΩ load's {expected}°, not {worst}°"
+    );
+}
+
+/// A point whose output has no value fails the limit on it, and Verify says
+/// why. With a 50 Ω load the amplifier's loop gain is 0.5 at every
+/// frequency, so its phase margin is undefined there: that point fails, with
+/// the measure's own reason, while the 1 kΩ point's 95.74° holds.
+#[test]
+fn a_point_with_no_value_fails_its_limit_and_says_why() {
+    use rspice_results::verification::{CellStatus, RowStatus};
+
+    let mut engineer = Engineer::new_project("no crossing");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["50", "1000"]);
+    add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
+    limit_output(e, "pm", "85");
+
+    e.run();
+    assert_eq!(judged(e, "pm"), (Some(RowStatus::Error), 1));
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    let row = sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement == "pm")
+        .expect("the pm row");
+    let why = row.failure.as_deref().unwrap_or_default();
+    assert!(
+        why.contains("crosses 0 dB"),
+        "the row says why the point has no value: {why:?}"
+    );
+    let failed = row
+        .cells
+        .iter()
+        .filter(|cell| cell.status == CellStatus::Error)
+        .collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1, "only the 50 Ω point fails");
+    assert_eq!(
+        failed[0].failure.as_deref(),
+        Some(why),
+        "and its cell says so"
+    );
+}
+
+/// The status Verify gives the specification of `measurement`, and how many
+/// points judged it.
+fn judged(
+    e: &mut Engineer,
+    measurement: &str,
+) -> (Option<rspice_results::verification::RowStatus>, usize) {
+    e.step(Vec::new());
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    let row = sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement == measurement)
+        .unwrap_or_else(|| panic!("no row for {measurement}"));
+    let points = row.cells.iter().filter(|cell| cell.value.is_some()).count();
+    (row.status, points)
+}
+
+/// The worst value Verify found for `measurement`.
+fn worst_margin(e: &Engineer, measurement: &str) -> f64 {
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement == measurement)
+        .and_then(|row| row.worst.as_ref()?.value)
+        .expect("a worst value")
+}
+
+/// An output is read only from the analyses that hold what its expression
+/// measures. `bandwidth` reads a frequency sweep, so with Analyses left at
+/// all compatible analyses, beside a transient, the output has a value at
+/// the AC points alone and a limit on it is judged from them. The one-pole
+/// amplifier's -3 dB frequency is `fp·sqrt(10^0.3 - 1)`, `fp = 1/(2π·rl·1 nF)`:
+/// 15.88 kHz at the 10 kΩ load, the lowest of the three. The limit reads in
+/// the output's hertz, and its inspector names the output with no measurement
+/// beside it. With the AC analysis turned off, Check says on the
+/// specification which analysis it needs.
+#[test]
+fn a_limit_on_a_bandwidth_is_judged_from_the_ac_points_alone() {
+    use rspice_app_state::simulation::plan::AnalysisKind;
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_results::verification::RowStatus;
+
+    let mut engineer = Engineer::new_project("bandwidth limit");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["200", "1000", "10000"]);
+    add_analysis(e, AnalysisKind::Transient);
+    add_expression(e, "bw", "bandwidth(V(out)/V(in))", true);
+    limit_output(e, "bw", "10k");
+    let shown = e.step(Vec::new()).to_vec();
+    assert!(
+        !shown
+            .iter()
+            .any(|control| control.label == "Measurement" && control.role == Role::TextInput),
+        "a limit on an output shows the output, not a measurement name"
+    );
+    assert_eq!(
+        shown
+            .iter()
+            .find(|control| control.label == "Unit" && control.role == Role::TextInput)
+            .map(|control| control.value.as_str()),
+        Some("Hz"),
+        "the limit reads in the output's unit"
+    );
+
+    let run = e.run();
+    for analysis in &run.analyses {
+        let bw = analysis
+            .saved_output_receipts
+            .iter()
+            .find(|receipt| receipt.name == "bw");
+        match analysis.analysis_type {
+            AnalysisType::Ac => assert!(
+                bw.and_then(|receipt| receipt.value()).is_some(),
+                "every AC point gives bw a value: {bw:?}"
+            ),
+            AnalysisType::Transient => {
+                assert!(bw.is_none(), "a transient gives bw no value: {bw:?}");
+            }
+            other => panic!("the plan runs AC and transient only, not {other:?}"),
+        }
+    }
+    assert_eq!(judged(e, "bw"), (Some(RowStatus::Pass), 3));
+    let pole = 1.0 / (2.0 * std::f64::consts::PI * 1.0e4 * 1.0e-9);
+    let expected = pole * (10.0_f64.powf(0.3) - 1.0).sqrt();
+    let worst = worst_margin(e, "bw");
+    assert!(
+        ((worst - expected) / expected).abs() < 0.005,
+        "the lowest bandwidth is the 10 kΩ load's {expected} Hz, not {worst} Hz"
+    );
+
+    let plan = e
+        .replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let ac = plan
+        .instances()
+        .iter()
+        .filter(|instance| instance.kind() == AnalysisKind::Ac)
+        .map(|instance| instance.id())
+        .collect::<Vec<_>>();
+    for id in ac {
+        plan.set_enabled(id, false).expect("an analysis disables");
+    }
+    let report = rspice_app_runs::workbench::preflight::collect_report(&e.replay.app.state);
+    let blocker = report
+        .blockers
+        .iter()
+        .find(|issue| issue.check == "Specification measurement")
+        .unwrap_or_else(|| panic!("a limit no analysis can judge blocks: {report:?}"));
+    assert_eq!(blocker.observed, "bw needs an AC analysis");
+}
+
+/// A specification limiting the plan's output `output`, from Verify: Add
+/// specification > the output, at least `minimum`.
+fn limit_output(e: &mut Engineer, output: &str, minimum: &str) {
+    e.press("Verify", Role::Button);
+    e.press("Add specification", Role::Button);
+    e.press(output, Role::Button);
+    e.press("Comparison", Role::ComboBox);
+    e.press("At least", Role::Button);
+    e.field("Minimum", minimum);
+}
+
+/// An enabled analysis of `kind`, its defaults, added to the plan.
+fn add_analysis(e: &mut Engineer, kind: rspice_app_state::simulation::plan::AnalysisKind) {
+    use rspice_app_state::product::AnalysisInstanceId;
+    use rspice_app_state::simulation::plan::AnalysisDraft;
+
+    let plan = e
+        .replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a new project owns a stable plan");
+    let position = plan.instances().len();
+    plan.insert_draft_with_id(
+        AnalysisInstanceId::new(),
+        AnalysisDraft::for_kind(kind),
+        true,
+        position,
+    )
+    .expect("the analysis has no prerequisites");
+}
+
+/// The controls Verify publishes while `measurement`'s specification is
+/// selected.
+fn inspecting(e: &mut Engineer, measurement: &str) -> Vec<crate::feature_tests::replay::Control> {
+    e.press("Verify", Role::Button);
+    e.replay.app.state.simulate.selected_specification = Some(measurement.to_owned());
+    e.step(Vec::new());
+    e.step(Vec::new()).to_vec()
+}
+
+/// No route writes a specification a `.MEAS` card of its own: Add
+/// specification offers outputs and the run's measurements, never a new
+/// measurement, and the inspector names no measurement, no source and no card,
+/// for a limit on an output or on a measurement an imported card defines.
+#[test]
+fn no_route_writes_a_specification_a_measurement_card_of_its_own() {
+    let mut engineer = Engineer::new_project("no card");
+    let e = &mut engineer;
+    divider(e);
+    add_expression(e, "gain", "db(V(out)/V(in))", true);
+    e.plan_measurement("vmid", ".MEAS TRAN vmid AVG V(out)");
+
+    e.press("Verify", Role::Button);
+    e.press("Add specification", Role::Button);
+    let offered = e.step(Vec::new()).to_vec();
+    assert!(
+        offered.iter().any(|control| control.label == "gain"),
+        "the plan's output is offered: {offered:?}"
+    );
+    assert!(
+        !offered
+            .iter()
+            .any(|control| control.label.starts_with("New measurement")),
+        "{offered:?}"
+    );
+    e.escape();
+
+    limit_output(e, "gain", "-10");
+    for measurement in ["gain", "vmid"] {
+        let shown = inspecting(e, measurement);
+        assert!(
+            shown.iter().any(|control| control.label == "Comparison"),
+            "{measurement}'s inspector is open: {shown:?}"
+        );
+        for gone in ["Measurement", "Source", "Card", "Expression"] {
+            assert!(
+                !shown.iter().any(|control| control.label == gone),
+                "{measurement} shows no {gone}: {shown:?}"
+            );
+        }
+        assert!(
+            !shown
+                .iter()
+                .any(|control| control.label.starts_with("Build measurement card")),
+            "{shown:?}"
+        );
+    }
+}
+
+/// A specification's requirement key is its internal id: no route shows or
+/// edits it, and the plan keeps it through an edit in the inspector.
+#[test]
+fn no_route_shows_a_specifications_requirement_key() {
+    let mut engineer = Engineer::new_project("no key");
+    let e = &mut engineer;
+    divider(e);
+    add_expression(e, "gain", "db(V(out)/V(in))", true);
+    limit_output(e, "gain", "-10");
+    let key = |e: &Engineer| {
+        let model = &e.replay.app.state.model;
+        let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
+        model
+            .workspace
+            .content
+            .plan_data(plan)
+            .and_then(|data| {
+                data.specification_definitions
+                    .iter()
+                    .find(|definition| definition.measurement == "gain")
+                    .map(|definition| definition.requirement_key.clone())
+            })
+            .expect("the plan holds gain's specification")
+    };
+    let before = key(e);
+    let shown = inspecting(e, "gain");
+    assert!(
+        shown.iter().any(|control| control.label == "Comparison"),
+        "gain's inspector is open: {shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|control| control.label == "Key" || control.label.contains(&before)),
+        "{shown:?}"
+    );
+    e.field("Minimum", "-20");
+    let after = key(e);
+    assert_eq!(after, before);
+}
+
+/// An imported `.MEAS` card still measures the design and its limit still
+/// judges it: the divider's output averages 0.5 V, so at least 0.4 V passes,
+/// and moved to 0.6 V in the inspector it fails, with no new run.
+#[test]
+fn an_imported_measurement_card_still_measures_and_is_judged() {
+    use rspice_results::verification::RowStatus;
+
+    let mut engineer = Engineer::new_project("imported card");
+    let e = &mut engineer;
+    divider(e);
+    e.plan_measurement("vmid", ".MEAS TRAN vmid AVG V(out)");
+    inspecting(e, "vmid");
+    e.press("Comparison", Role::ComboBox);
+    e.press("At least", Role::Button);
+    e.field("Minimum", "0.4");
+
+    e.run();
+    assert_eq!(judged(e, "vmid"), (Some(RowStatus::Pass), 1));
+    let vmid = worst_margin(e, "vmid");
+    assert!((vmid - 0.5).abs() < 1e-9, "vmid is half of 1 V: {vmid}");
+
+    e.press("Verify", Role::Button);
+    e.field("Minimum", "0.6");
+    assert_eq!(judged(e, "vmid"), (Some(RowStatus::Fail), 1));
 }

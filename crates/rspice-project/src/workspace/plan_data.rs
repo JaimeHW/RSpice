@@ -817,11 +817,8 @@ impl ProjectWorkspace {
                 .map_err(|analysis_id| {
                     SimulationConfigurationError::MissingClonedAnalysisMapping { analysis_id }
                 })?;
-            let capture_groups = cloned_capture_groups(
-                &source.capture_groups,
-                &source.saved_outputs,
-                &saved_outputs,
-            );
+            let output_map = cloned_output_map(&source.saved_outputs, &saved_outputs);
+            let capture_groups = cloned_capture_groups(&source.capture_groups, &output_map);
             let definitions = if source.specification_definitions.is_empty() {
                 source
                     .specs
@@ -837,7 +834,7 @@ impl ProjectWorkspace {
                     .iter()
                     .enumerate()
                     .map(|(index, definition)| {
-                        definition.cloned_for_new_plan(cloned_plan_id, index, &remap)
+                        definition.cloned_for_new_plan(cloned_plan_id, index, &remap, &output_map)
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|analysis_id| {
@@ -927,6 +924,7 @@ impl ProjectWorkspace {
                 .map_err(|analysis_id| {
                     SimulationConfigurationError::MissingClonedAnalysisMapping { analysis_id }
                 })?;
+        let output_map = cloned_output_map(&source.saved_outputs, &saved_outputs);
         let specification_definitions = if source.specification_definitions.is_empty() {
             source
                 .specs
@@ -942,7 +940,7 @@ impl ProjectWorkspace {
                 .iter()
                 .enumerate()
                 .map(|(index, definition)| {
-                    definition.cloned_for_new_plan(cloned_plan_id, index, &remap)
+                    definition.cloned_for_new_plan(cloned_plan_id, index, &remap, &output_map)
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|analysis_id| {
@@ -958,11 +956,7 @@ impl ProjectWorkspace {
                 .map_err(|analysis_id| {
                     SimulationConfigurationError::MissingClonedAnalysisMapping { analysis_id }
                 })?;
-        let capture_groups = cloned_capture_groups(
-            &source.capture_groups,
-            &source.saved_outputs,
-            &saved_outputs,
-        );
+        let capture_groups = cloned_capture_groups(&source.capture_groups, &output_map);
         self.simulation_plan_payloads
             .push(SimulationPlanPayloadRecord {
                 plan_id: cloned_plan_id,
@@ -982,24 +976,29 @@ impl ProjectWorkspace {
     }
 }
 
-/// Rebind a plan's capture groups onto the cloned copies of its outputs.
+/// Each source output's identity paired with its cloned copy's, for what in a
+/// clone names an output: capture groups and specifications.
 ///
 /// The mapping is built by position, which is exact because both clone paths
-/// produce the cloned outputs by mapping the source slice in order. It is built
-/// here rather than returned by the cloning itself because it exists only for
-/// this rebinding: nothing else in a clone refers to an output by identity.
-fn cloned_capture_groups(
-    groups: &[CaptureGroup],
+/// produce the cloned outputs by mapping the source slice in order.
+fn cloned_output_map(
     source_outputs: &[SavedOutput],
     cloned_outputs: &[SavedOutput],
-) -> Vec<CaptureGroup> {
-    let output_map: HashMap<SavedOutputId, SavedOutputId> = source_outputs
+) -> HashMap<SavedOutputId, SavedOutputId> {
+    source_outputs
         .iter()
         .zip(cloned_outputs)
         .map(|(source, cloned)| (source.id, cloned.id))
-        .collect();
+        .collect()
+}
+
+/// Rebind a plan's capture groups onto the cloned copies of its outputs.
+fn cloned_capture_groups(
+    groups: &[CaptureGroup],
+    output_map: &HashMap<SavedOutputId, SavedOutputId>,
+) -> Vec<CaptureGroup> {
     groups
         .iter()
-        .map(|group| group.cloned_for_new_plan(&output_map))
+        .map(|group| group.cloned_for_new_plan(output_map))
         .collect()
 }

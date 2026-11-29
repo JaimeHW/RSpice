@@ -169,7 +169,7 @@ pub(super) fn resolve<W: OutputWaveform>(
     analysis: &AnalysisResult<W>,
     source: &[W],
     bindings: &SavedOutputSourceBindings,
-) -> Result<W, String> {
+) -> Result<Resolved<W>, String> {
     let op_axis = W::from_retained(RetainedWaveform::new("OP axis", vec![0.0], vec![0.0]));
     let axis = match &bindings.axis {
         SavedOutputAxis::OperatingPoint if analysis.dc_op.is_some() => Some(&op_axis),
@@ -192,9 +192,10 @@ pub(super) fn resolve<W: OutputWaveform>(
             axis,
             analysis.analysis_type.uses_complex_bode_projection(),
             |signal| context.resolve(signal),
-        ),
+        )
+        .map(|waveform| (waveform, None)),
         SavedOutputKind::DerivedExpression => {
-            let mut waveform = resolve_derived_with(
+            let (mut waveform, scalar) = resolve_derived_with(
                 contract.source_expression(),
                 contract.name(),
                 &context,
@@ -208,7 +209,7 @@ pub(super) fn resolve<W: OutputWaveform>(
             {
                 waveform.as_mut().unit = source.as_ref().unit.clone();
             }
-            Ok(waveform)
+            Ok((waveform, scalar))
         }
         _ => Err("source bindings require a voltage/current or derived output".to_owned()),
     }

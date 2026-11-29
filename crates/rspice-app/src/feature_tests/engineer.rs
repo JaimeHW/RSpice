@@ -513,28 +513,37 @@ impl Engineer {
         );
     }
 
-    /// A measurement the plan defines with its own `.MEAS` card, from Verify:
-    /// Add specification > New measurement…, named `name`, its source set
-    /// to be defined when the plan runs, and `card` written in.
+    /// A measurement the plan defines with a `.MEAS` card of its own, as an
+    /// imported schematic's `.meas` directive brings one: tracked, named
+    /// `name`, measured by `card` when the plan runs. No view writes a card.
     pub(super) fn plan_measurement(&mut self, name: &str, card: &str) {
-        self.press("Verify", Role::Button);
-        self.press("Add specification", Role::Button);
-        self.press("New measurement\u{2026}", Role::Button);
-        self.field("Name", name);
-        self.field("Measurement", name);
-        self.press("Source", Role::ComboBox);
-        self.press("Defined when the plan runs", Role::Button);
-        self.field("Card", card);
-        let model = &self.replay.app.state.model;
+        use rspice_results::specification::{SpecEntry, SpecPointScope, SpecificationDefinition};
+
+        let model = &mut self.replay.app.state.model;
         let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
-        let defined = model.workspace.content.plan_data(plan).is_some_and(|data| {
-            data.specification_definitions.iter().any(|definition| {
-                definition.measurement == name
-                    && definition.define_measurement
-                    && definition.expression == card
-            })
+        let mut definition = SpecificationDefinition::new_from_projection(&SpecEntry {
+            measurement: name.to_owned(),
+            expression: card.to_owned(),
+            min: None,
+            max: None,
+            unit: String::new(),
+            scope: SpecPointScope::AllPoints,
         });
-        assert!(defined, "the plan defines {name} as {card}");
+        definition.define_measurement = true;
+        definition
+            .validate()
+            .unwrap_or_else(|error| panic!("{card} is a card the plan can run: {error}"));
+        let mut definitions = model
+            .workspace
+            .content
+            .plan_data(plan)
+            .map(|data| data.specification_definitions.clone())
+            .unwrap_or_default();
+        definitions.push(definition);
+        model
+            .workspace
+            .content
+            .replace_active_specification_definitions(plan, definitions);
     }
 
     /// The design variable `name` given `value` on Variables: Add

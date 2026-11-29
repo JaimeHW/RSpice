@@ -65,9 +65,6 @@ fn dc_project_round_trip_preserves_coordinates_units_selection_and_immutable_own
 #[test]
 fn filtered_dc_curves_and_derived_aliases_keep_exact_projection_evidence() {
     use crate::simulation::output_contract::retain_plan_saved_outputs;
-    use rspice_results::saved_output::SavedOutputKind;
-    use rspice_results::saved_output::SavedOutputPolicy;
-    use rspice_results::saved_output::SavedOutputStreaming;
     use rspice_simulation::output_contract::PreparedSavedOutput;
     use rspice_simulation_contract::analysis_spec::AnalysisSpec;
     use rspice_simulation_contract::saved_output::SavedOutput;
@@ -101,12 +98,9 @@ fn filtered_dc_curves_and_derived_aliases_keep_exact_projection_evidence() {
         modes: Default::default(),
     };
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "Input alias",
         "V(IN)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
     )
     .unwrap();
     let contract = PreparedSavedOutput::prepare(

@@ -63,68 +63,40 @@ impl SavedOutputKind {
             Self::RfPortQuantity => "RF port quantity",
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SavedOutputPolicy {
-    EveryAcceptedPoint,
-    SelectedAndFinalPoints,
-    OnDemandFromRetainedState,
-    FailureDiagnosticsOnly,
-}
-
-impl SavedOutputPolicy {
-    /// The byte this value encodes as in result digests and run snapshots.
-    pub const fn digest_tag(self) -> u8 {
-        match self {
-            Self::EveryAcceptedPoint => 0,
-            Self::SelectedAndFinalPoints => 1,
-            Self::OnDemandFromRetainedState => 2,
-            Self::FailureDiagnosticsOnly => 3,
+    /// The kind `expression` is, read from how it is written, never chosen: a
+    /// node voltage, a branch current or a terminal current (`V(out)`,
+    /// `V(a, b)`, `I(V1)`, `@m1[id]`); any other device operating-point
+    /// quantity (`@m1[gm]`); an S-parameter (`S(2,1)`); one noise
+    /// contributor (`noise(r1)`). Anything else is an expression in the
+    /// calculator's language, whether it is a waveform or a single number.
+    #[must_use]
+    pub fn of_expression(expression: &str) -> Self {
+        let expression = expression.trim();
+        if rspice_vocabulary::raw_probe::validate_raw_probe(expression).is_ok() {
+            return Self::RawVoltageOrCurrent;
         }
-    }
-
-    pub const ALL: [Self; 4] = [
-        Self::EveryAcceptedPoint,
-        Self::SelectedAndFinalPoints,
-        Self::OnDemandFromRetainedState,
-        Self::FailureDiagnosticsOnly,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::EveryAcceptedPoint => "Every accepted point",
-            Self::SelectedAndFinalPoints => "Selected + final points",
-            Self::OnDemandFromRetainedState => "On demand from retained state",
-            Self::FailureDiagnosticsOnly => "Failure diagnostics only",
+        if expression.starts_with('@') {
+            return Self::DeviceOperatingPointQuantity;
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SavedOutputStreaming {
-    LivePlotAdaptiveDisplayDecimation,
-    StoreOnly,
-}
-
-impl SavedOutputStreaming {
-    /// The byte this value encodes as in result digests and run snapshots.
-    pub const fn digest_tag(self) -> u8 {
-        match self {
-            Self::LivePlotAdaptiveDisplayDecimation => 0,
-            Self::StoreOnly => 1,
+        let argument_of = |function: &str| {
+            let open = expression.find('(')?;
+            (expression[..open].trim().eq_ignore_ascii_case(function) && expression.ends_with(')'))
+                .then(|| expression[open + 1..expression.len() - 1].trim())
+        };
+        if let Some(ports) = argument_of("S")
+            && let [output, input] = ports.split(',').map(str::trim).collect::<Vec<_>>()[..]
+            && output.parse::<usize>().is_ok()
+            && input.parse::<usize>().is_ok()
+        {
+            return Self::RfPortQuantity;
         }
-    }
-
-    pub const ALL: [Self; 2] = [Self::LivePlotAdaptiveDisplayDecimation, Self::StoreOnly];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::LivePlotAdaptiveDisplayDecimation => "Live plot · adaptive display decimation",
-            Self::StoreOnly => "Store only",
+        if let Some(contributor) = argument_of("noise")
+            && rspice_vocabulary::raw_probe::parse_probe_target(contributor).is_ok()
+        {
+            return Self::NoiseContributor;
         }
+        Self::DerivedExpression
     }
 }
 
@@ -179,12 +151,12 @@ pub enum SavedOutputMaterializationStatus {
     /// One authored output evaluated independently for every retained DC
     /// member. Indices refer to this analysis' exact DC sweep evidence.
     MaterializedDcFamily { members: Vec<SavedOutputDcMember> },
+    /// The expression evaluated to one number on this analysis, kept here in
+    /// full precision. Nothing is drawn for it: one number is not a trace.
+    Evaluated { value: ScalarOutputValue },
     /// The exact recipe is retained and can be evaluated against the source
     /// data in this same immutable analysis result.
     Deferred,
-    /// A failure-only contract was intentionally inactive on a successful
-    /// analysis.
-    SuppressedOnSuccess,
     /// The contract applied, but its required source evidence was absent.
     Unavailable { reason: String },
 }
@@ -219,6 +191,34 @@ impl SavedOutputMaterializationStatus {
     }
 }
 
+/// The one number an output's expression evaluated to on one analysis at one
+/// point of the run: a phase margin, a delay, a peak. Kept at full precision,
+/// and equal to another only when it is bit for bit the same number.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ScalarOutputValue(f64);
+
+impl ScalarOutputValue {
+    /// `value`, when it is a number a run can keep: a finite one.
+    #[must_use]
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
+    }
+
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for ScalarOutputValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for ScalarOutputValue {}
+
 /// Immutable provenance for a single saved output in one retained analysis.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -235,8 +235,9 @@ pub struct SavedOutputReceipt {
     )]
     pub complex_policy: ComplexExpressionPolicy,
     pub output_kind: SavedOutputKind,
-    pub save_policy: SavedOutputPolicy,
-    pub streaming: SavedOutputStreaming,
+    /// Stored at every point the analysis keeps, or left as a recipe the
+    /// run's retained data evaluates on demand.
+    pub save: bool,
     #[serde(default)]
     pub display_intent: SavedOutputDisplayIntent,
     /// Absent only for historical receipts whose physical bindings are unknown.
@@ -247,4 +248,50 @@ pub struct SavedOutputReceipt {
     )]
     pub source_bindings: Option<SavedOutputSourceBindings>,
     pub status: SavedOutputMaterializationStatus,
+}
+
+impl SavedOutputReceipt {
+    /// The one number the output's expression evaluated to on this analysis,
+    /// when it evaluated to one.
+    #[must_use]
+    pub const fn value(&self) -> Option<ScalarOutputValue> {
+        match self.status {
+            SavedOutputMaterializationStatus::Evaluated { value } => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SavedOutputKind::{self, *};
+
+    #[test]
+    fn an_output_is_the_kind_its_expression_is_written_as() {
+        for (expression, kind) in [
+            ("V(out)", RawVoltageOrCurrent),
+            (" V(a, b) ", RawVoltageOrCurrent),
+            ("V(/X1/n)", RawVoltageOrCurrent),
+            ("I(V1)", RawVoltageOrCurrent),
+            ("@m1[id]", RawVoltageOrCurrent),
+            ("@x1.m1[gm]", DeviceOperatingPointQuantity),
+            ("@m1", DeviceOperatingPointQuantity),
+            ("S(2,1)", RfPortQuantity),
+            ("s(1, 1)", RfPortQuantity),
+            ("noise(x1.rload)", NoiseContributor),
+            ("db(V(out)/V(in))", DerivedExpression),
+            ("phaseMargin(V(out)/V(in))", DerivedExpression),
+            ("V(out)*2", DerivedExpression),
+            ("S(2,1)*S(1,2)", DerivedExpression),
+            ("S(a,1)", DerivedExpression),
+            ("noise(r1)+noise(r2)", DerivedExpression),
+            ("onoise", DerivedExpression),
+        ] {
+            assert_eq!(
+                SavedOutputKind::of_expression(expression),
+                kind,
+                "{expression}"
+            );
+        }
+    }
 }

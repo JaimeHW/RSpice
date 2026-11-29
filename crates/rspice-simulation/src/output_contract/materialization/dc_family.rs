@@ -106,7 +106,8 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
                     contract.name(),
                     &context,
                     self.axes.get(&member).copied(),
-                ),
+                )
+                .map(|(waveform, _)| waveform),
                 _ => Err("this output kind has no DC member source".to_owned()),
             };
             let mut output =

@@ -798,8 +798,7 @@ fn deferred_output_app() -> RSpiceApp {
         source_expression: "V(out)".to_owned(),
         complex_policy: rspice_app_state::state::ComplexExpressionPolicy::Magnitude,
         output_kind: rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
-        save_policy: rspice_app_state::state::SavedOutputPolicy::OnDemandFromRetainedState,
-        streaming: rspice_app_state::state::SavedOutputStreaming::StoreOnly,
+        save: false,
         display_intent: rspice_app_state::state::SavedOutputDisplayIntent::Plot,
         status: SavedOutputMaterializationStatus::Deferred,
     });

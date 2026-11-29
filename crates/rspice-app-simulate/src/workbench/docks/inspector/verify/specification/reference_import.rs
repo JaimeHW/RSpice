@@ -187,13 +187,18 @@ mod tests {
         let mut copy = live.clone();
         assert!(!copy.reference_exchange_pending());
 
-        let mut authored = SpecDraft::default();
-        authored.measurement = "gain".to_owned();
-        let definition = authored
-            .parse()
-            .expect("a tracked measurement parses")
-            .expect("a named measurement is a definition");
-        authored = SpecDraft::from_definition(&definition);
+        let definition =
+            rspice_results::specification::SpecificationDefinition::new_from_projection(
+                &rspice_results::specification::SpecEntry {
+                    measurement: "gain".to_owned(),
+                    expression: String::new(),
+                    min: None,
+                    max: None,
+                    unit: String::new(),
+                    scope: rspice_results::specification::SpecPointScope::AllPoints,
+                },
+            );
+        let mut authored = SpecDraft::from_definition(&definition);
         authored.adopt_reference_exchange(&mut live);
         assert!(!authored.reference_exchange_pending());
         assert!(live.reference_exchange_pending());

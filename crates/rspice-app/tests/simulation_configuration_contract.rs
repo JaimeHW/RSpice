@@ -1,7 +1,7 @@
 use rspice_app::{
     AnalysisInstanceId, DesignVariable, DesignVariableQuantity, DesignVariableRange,
-    ProjectWorkspace, SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-    SavedOutputStreaming, SimulationPlanId, SimulationPlanPayload, SimulationPlanPayloadRecord,
+    ProjectWorkspace, SavedOutput, SavedOutputCompatibility, SimulationPlanId,
+    SimulationPlanPayload, SimulationPlanPayloadRecord,
 };
 use rspice_simulation::netlist_gen::design_variable_parameter_lines;
 
@@ -25,15 +25,7 @@ fn raw_output(
     expression: &str,
     compatible_analyses: SavedOutputCompatibility,
 ) -> SavedOutput {
-    SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
-        name,
-        expression,
-        compatible_analyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
-    )
-    .unwrap()
+    SavedOutput::new(name, expression, compatible_analyses).unwrap()
 }
 
 #[test]
@@ -69,7 +61,7 @@ fn plan_payload_round_trip_preserves_nested_ownership() {
             saved_outputs: vec![raw_output(
                 "VOUT",
                 "V(out)",
-                SavedOutputCompatibility::OpTranAc,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
             )],
             ..SimulationPlanPayload::default()
         },
@@ -96,9 +88,7 @@ fn cloning_refreshes_row_identity_and_remaps_analysis_ownership() {
     let output = raw_output(
         "VOUT",
         "V(out)",
-        SavedOutputCompatibility::SelectedAnalysis {
-            analysis_id: source_analysis,
-        },
+        SavedOutputCompatibility::only(source_analysis),
     );
     let variable_id = variable.id;
     let output_id = output.id;
@@ -127,7 +117,7 @@ fn cloning_refreshes_row_identity_and_remaps_analysis_ownership() {
     assert_ne!(cloned.saved_outputs[0].id, output_id);
     assert!(matches!(
         cloned.saved_outputs[0].compatible_analyses,
-        SavedOutputCompatibility::SelectedAnalysis { analysis_id }
-            if analysis_id == cloned_analysis
+        SavedOutputCompatibility::Chosen { ref analyses }
+            if *analyses == [cloned_analysis]
     ));
 }

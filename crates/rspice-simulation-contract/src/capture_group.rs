@@ -36,20 +36,18 @@
 //!    its execution byte-for-byte unchanged: no groups means one fallback group
 //!    holding everything, overriding nothing.
 //!
-//! # Overrides are per axis
+//! # The override is optional
 //!
-//! `points` and `streaming` are each `Option`. `None` means the output's own
-//! value survives. A group that could only override both at once would force
-//! an engineer to restate one decision to change the other, and
-//! the fallback group would need special-casing in the projection instead of
-//! simply being a group that overrides nothing.
+//! `save` is an `Option`. `None` means each output's own Save tick survives,
+//! so the fallback group needs no special-casing in the projection: it is
+//! simply a group that overrides nothing.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::saved_output::{SavedOutput, SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming};
+use crate::saved_output::{SavedOutput, SavedOutputKind};
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 use rspice_vocabulary::product::{
     CaptureGroupId, ObjectRevision, RevisionError, SavedOutputId, SimulationPlanId,
@@ -212,7 +210,7 @@ impl CaptureGroupRule {
     #[must_use]
     pub fn matches(&self, output: &SavedOutput) -> bool {
         if let Some(kind) = self.kind
-            && output.kind != kind
+            && output.kind() != kind
         {
             return false;
         }
@@ -271,11 +269,10 @@ pub struct CaptureGroup {
     /// Outputs named directly, which outrank every rule in every group.
     #[serde(default)]
     pub members: Vec<SavedOutputId>,
-    /// `None` on any axis leaves the output's own value in force.
+    /// Whether members are stored at every point or evaluated on demand.
+    /// `None` leaves each member's own Save tick in force.
     #[serde(default)]
-    pub points: Option<SavedOutputPolicy>,
-    #[serde(default)]
-    pub streaming: Option<SavedOutputStreaming>,
+    pub save: Option<bool>,
 }
 
 impl CaptureGroup {
@@ -286,8 +283,7 @@ impl CaptureGroup {
             name: normalize_name(&name.into())?,
             rules: Vec::new(),
             members: Vec::new(),
-            points: None,
-            streaming: None,
+            save: None,
         };
         group.validate()?;
         Ok(group)
@@ -313,8 +309,7 @@ impl CaptureGroup {
             name: UNGROUPED_NAME.to_owned(),
             rules: Vec::new(),
             members: Vec::new(),
-            points: None,
-            streaming: None,
+            save: None,
         }
     }
 
@@ -338,11 +333,8 @@ impl CaptureGroup {
     /// Every axis the group leaves unset is left exactly as the output records
     /// it, which is what makes the fallback group a no-op rather than a policy.
     pub fn apply(&self, output: &mut SavedOutput) {
-        if let Some(points) = self.points {
-            output.save_policy = points;
-        }
-        if let Some(streaming) = self.streaming {
-            output.streaming = streaming;
+        if let Some(save) = self.save {
+            output.save = save;
         }
     }
 
@@ -351,18 +343,12 @@ impl CaptureGroup {
     /// it does not impose.
     #[must_use]
     pub fn policy_summary(&self) -> String {
-        let mut parts = Vec::new();
-        if let Some(points) = self.points {
-            parts.push(points.label().to_owned());
+        match self.save {
+            Some(true) => "every point",
+            Some(false) => "on demand",
+            None => "per output",
         }
-        if let Some(streaming) = self.streaming {
-            parts.push(streaming.label().to_owned());
-        }
-        if parts.is_empty() {
-            "per output".to_owned()
-        } else {
-            parts.join(" · ")
-        }
+        .to_owned()
     }
 
     /// Rebind this group onto a cloned plan's output identities.
@@ -383,8 +369,7 @@ impl CaptureGroup {
                 .iter()
                 .filter_map(|member| output_map.get(member).copied())
                 .collect(),
-            points: self.points,
-            streaming: self.streaming,
+            save: self.save,
         }
     }
 }
@@ -568,14 +553,11 @@ mod tests {
     use super::*;
     use crate::saved_output::SavedOutputCompatibility;
 
-    fn output(name: &str, expression: &str, kind: SavedOutputKind) -> SavedOutput {
+    fn output(name: &str, expression: &str) -> SavedOutput {
         SavedOutput::new(
-            kind,
             name,
             expression,
-            SavedOutputCompatibility::OpTranAc,
-            SavedOutputPolicy::SelectedAndFinalPoints,
-            SavedOutputStreaming::StoreOnly,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
         )
         .expect("test output is valid")
     }
@@ -593,39 +575,23 @@ mod tests {
         let group = scoped("Core", "/x1");
         for expression in ["V(/X1/n)", "V(x1.n)", "V(x1:n)", "I(x1.r1)"] {
             assert!(
-                group.rules[0].matches(&output(
-                    "probe",
-                    expression,
-                    SavedOutputKind::RawVoltageOrCurrent
-                )),
+                group.rules[0].matches(&output("probe", expression)),
                 "{expression} sits inside /x1"
             );
         }
         assert!(
-            !group.rules[0].matches(&output(
-                "probe",
-                "V(x2.n)",
-                SavedOutputKind::RawVoltageOrCurrent
-            )),
+            !group.rules[0].matches(&output("probe", "V(x2.n)")),
             "a sibling instance is not inside /x1"
         );
         assert!(
-            group.rules[0].matches(&output(
-                "deep",
-                "@x1.m1[gm]",
-                SavedOutputKind::DeviceOperatingPointQuantity
-            )),
+            group.rules[0].matches(&output("deep", "@x1.m1[gm]")),
             "a device quantity carries the same scope grammar"
         );
     }
 
     #[test]
     fn an_explicit_member_outranks_every_rule_in_every_group() {
-        let outputs = vec![output(
-            "core_out",
-            "V(x1.n)",
-            SavedOutputKind::RawVoltageOrCurrent,
-        )];
+        let outputs = vec![output("core_out", "V(x1.n)")];
         let mut rules = scoped("Core", "/x1");
         let mut named = CaptureGroup::new("Watchlist").expect("group");
         named.members.push(outputs[0].id);
@@ -641,11 +607,7 @@ mod tests {
 
     #[test]
     fn among_rules_the_first_authored_group_takes_the_output() {
-        let outputs = vec![output(
-            "core_out",
-            "V(x1.n)",
-            SavedOutputKind::RawVoltageOrCurrent,
-        )];
+        let outputs = vec![output("core_out", "V(x1.n)")];
         let first = scoped("First", "/x1");
         let second = scoped("Second", "/x1");
         let forward = CaptureGroupMembership::resolve(&[first.clone(), second.clone()], &outputs);
@@ -661,11 +623,7 @@ mod tests {
 
     #[test]
     fn an_output_no_group_claims_belongs_to_the_fallback_group() {
-        let outputs = vec![output(
-            "elsewhere",
-            "V(x9.n)",
-            SavedOutputKind::RawVoltageOrCurrent,
-        )];
+        let outputs = vec![output("elsewhere", "V(x9.n)")];
         let membership = CaptureGroupMembership::resolve(&[scoped("Core", "/x1")], &outputs);
 
         assert_eq!(membership.owner(0), CaptureGroup::ungrouped_id());
@@ -678,7 +636,7 @@ mod tests {
 
     #[test]
     fn the_fallback_group_overrides_nothing_it_holds() {
-        let mut kept = output("keep", "V(n)", SavedOutputKind::RawVoltageOrCurrent);
+        let mut kept = output("keep", "V(n)");
         let before = kept.clone();
         CaptureGroup::ungrouped().apply(&mut kept);
 
@@ -708,8 +666,8 @@ mod tests {
 
     #[test]
     fn the_diff_names_what_moved_rather_than_what_shifted() {
-        let first = output("a", "V(x1.n)", SavedOutputKind::RawVoltageOrCurrent);
-        let second = output("b", "V(x2.n)", SavedOutputKind::RawVoltageOrCurrent);
+        let first = output("a", "V(x1.n)");
+        let second = output("b", "V(x2.n)");
         let core = scoped("Core", "/x1");
         let groups = vec![core.clone()];
         let before_outputs = vec![first.clone(), second.clone()];
@@ -739,10 +697,7 @@ mod tests {
 
     #[test]
     fn widening_a_rule_moves_the_outputs_it_now_claims() {
-        let outputs = vec![
-            output("a", "V(x1.n)", SavedOutputKind::RawVoltageOrCurrent),
-            output("b", "V(x2.n)", SavedOutputKind::RawVoltageOrCurrent),
-        ];
+        let outputs = vec![output("a", "V(x1.n)"), output("b", "V(x2.n)")];
         let narrow = vec![scoped("Core", "/x1")];
         // The same group, widened — not a second group by the same name, which
         // would move both outputs and for a different reason.

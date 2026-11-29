@@ -32,10 +32,9 @@ use rspice_app_state::state::{
     CrossSheetPortAnchor, CrossSheetPortDefinition, CrossSheetPortDirection,
     CrossSheetPortEndpoint, CrossSheetSignalType, InstancePath, Library, LibraryCellInstance,
     MoveBoundaryResolution, MoveSelectionRequest, PendingPortPlacement, Point, PortDirectionType,
-    PortDiscipline, PortSpec, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
-    SavedOutputPolicy, SavedOutputStreaming, SchematicState, SheetDefinition, SheetId,
-    SheetPortPolicy, SymbolDocument, SymbolEditorMetadata, SymbolShape, UnresolvedBindingPolicy,
-    View, ViewType,
+    PortDiscipline, PortSpec, SavedOutput, SavedOutputCompatibility, SchematicState,
+    SheetDefinition, SheetId, SheetPortPolicy, SymbolDocument, SymbolEditorMetadata, SymbolShape,
+    UnresolvedBindingPolicy, View, ViewType,
 };
 use rspice_design::symbol::{SymbolTextAlign, SymbolTextSize};
 
@@ -628,12 +627,9 @@ fn install_saved_output(state: &mut AppState) -> SimulationPlanId {
         .expect("the bootstrapped session owns a stable plan")
         .id();
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         TOP_OUTPUT_NET,
         SAVED_OUTPUT_EXPRESSION,
-        SavedOutputCompatibility::OpTranAc,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
+        SavedOutputCompatibility::AllCompatibleAnalyses,
     )
     .expect("a raw node probe is a valid saved output");
     state

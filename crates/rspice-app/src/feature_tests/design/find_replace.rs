@@ -39,16 +39,12 @@ fn replace_all_renames_an_instance_as_the_rename_form_does() {
                 plan_id,
                 payload: rspice_app_state::state::SimulationPlanPayload {
                     saved_outputs: vec![
-                        rspice_app_state::state::SavedOutput::new(
-                            rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
-                            "load current",
-                            "I(R1)",
-                            rspice_app_state::state::SavedOutputCompatibility::OpTranAc,
-                            rspice_app_state::state::SavedOutputPolicy::EveryAcceptedPoint,
-                            rspice_app_state::state::SavedOutputStreaming::StoreOnly,
-                        )
-                        .expect("a raw current is a saved output"),
-                    ],
+                    rspice_app_state::state::SavedOutput::new(
+                        "load current",
+                        "I(R1)",
+                        rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,)
+                    .expect("a raw current is a saved output"),
+                ],
                     ..Default::default()
                 },
             });

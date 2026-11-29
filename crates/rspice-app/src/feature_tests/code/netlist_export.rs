@@ -161,23 +161,3 @@ fn a_spice_export_moved_whole_runs_as_the_application_runs_the_design() {
         );
     }
 }
-
-/// The output grid of the deck's `.tran` card: its step, from zero to its stop.
-pub(crate) fn output_grid(
-    deck: &str,
-) -> rspice_simulation::output_contract::TransientSelectionGrid {
-    let card = deck
-        .lines()
-        .find(|line| line.to_ascii_lowercase().starts_with(".tran "))
-        .unwrap_or_else(|| panic!("the deck carries a transient:\n{deck}"));
-    let values = card
-        .split_whitespace()
-        .skip(1)
-        .map(|value| value.parse::<f64>().unwrap_or_else(|_| panic!("{card}")))
-        .collect::<Vec<_>>();
-    rspice_simulation::output_contract::TransientSelectionGrid {
-        start: 0.0,
-        step: values[0],
-        stop: values[1],
-    }
-}

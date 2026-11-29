@@ -36,6 +36,7 @@ mod grouped;
 
 use grouped::points_table;
 pub(crate) use grouped::specification_facts;
+pub(super) use grouped::{MARK_COLUMN_W, failure_wash, limit_runs, reading, reading_cell};
 
 /// The transposed arrangement's table: a specification a row.
 const SPECIFICATIONS_ID: &str = "verify.corners";
@@ -268,7 +269,7 @@ pub(crate) fn limit_text(row: &Row) -> String {
 }
 
 /// What a tracked specification's empty limit says on hover.
-const TRACKED_HINT: &str = "Tracked: recorded, not judged.";
+pub(super) const TRACKED_HINT: &str = "Tracked: recorded, not judged.";
 
 /// A limit's cell: its words in mono, the guard band on hover when it has
 /// one, nothing for a specification that only tracks its value.
@@ -282,7 +283,7 @@ fn limit_cell(row: &Row) -> Cell {
 
 /// `cell`, a limit's, saying on hover that the limit is tightened by its
 /// guard band when it has one.
-fn with_guard_band(row: &Row, cell: Cell) -> Cell {
+pub(super) fn with_guard_band(row: &Row, cell: Cell) -> Cell {
     if row.guard_band > 0.0 {
         cell.hint(format!(
             "Judged against the limit tightened by its guard band of {}.",
@@ -365,7 +366,11 @@ pub(super) fn value_cell(row: &Row, cell: &SheetCell) -> Cell {
             value.map_or_else(|| "Error".to_owned(), |value| format_value(value, unit)),
             Problem::Failure,
         )
-        .hint("The measurement failed at this point.")
+        .hint(
+            cell.failure
+                .as_deref()
+                .unwrap_or("The measurement failed at this point."),
+        )
         .sort_by(SortKey::Missing),
         (CellStatus::Excluded, _) => {
             let mut cell = Cell::absent().hint("Outside this specification's scope.");
@@ -533,7 +538,11 @@ pub(crate) fn selected_point(
 
 /// The same cell selected in the other arrangement, once the reader turns the
 /// table: a point with no specification has no cell in the transposed one.
-fn turned_selection(sheet: &Sheet, selected: SelectedPoint, transposed: bool) -> Option<Selection> {
+pub(super) fn turned_selection(
+    sheet: &Sheet,
+    selected: SelectedPoint,
+    transposed: bool,
+) -> Option<Selection> {
     if !transposed {
         Some(Selection {
             row: selected.point,

@@ -16,9 +16,8 @@ use rspice_app_state::product::{ObjectRevision, SimulationPlanId};
 use rspice_app_state::state::{
     AnnotationObject, AnnotationPosition, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
     ConfigurationSetDefinition, ConfigurationSetId, Point, ProtectedReferencePolicy, RenumberOrder,
-    RenumberRequest, RenumberScope, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
-    SavedOutputPolicy, SavedOutputStreaming, SchematicObjectKey, SchematicProbe,
-    UnresolvedBindingPolicy,
+    RenumberRequest, RenumberScope, SavedOutput, SavedOutputCompatibility, SchematicObjectKey,
+    SchematicProbe, UnresolvedBindingPolicy,
 };
 
 struct Fixture {
@@ -69,12 +68,9 @@ fn fixture(names: &[&str]) -> Fixture {
             .params = format!("vref={name}");
         dependents.push(dependent);
         let output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             format!("current {index}"),
             format!("I({name})"),
-            SavedOutputCompatibility::OpTranAc,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
         )
         .unwrap();
         let mut probe = SchematicProbe::new(

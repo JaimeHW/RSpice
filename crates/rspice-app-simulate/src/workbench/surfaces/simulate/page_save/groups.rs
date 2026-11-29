@@ -337,13 +337,6 @@ fn stage_group_removal(
     if held.is_empty() {
         return Some(GroupCommand::Remove(id));
     }
-    let overrides = [
-        group.points.map(|points| points.label()),
-        group.streaming.map(|streaming| streaming.label()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
     let consequences = vec![
         PlanRemovalConsequence::stated(
             "Outputs it holds",
@@ -355,10 +348,10 @@ fn stage_group_removal(
         ),
         PlanRemovalConsequence::stated(
             "Overrides it applies",
-            if overrides.is_empty() {
-                "none".to_owned()
+            if group.save.is_some() {
+                group.policy_summary()
             } else {
-                overrides.join(" · ")
+                "none".to_owned()
             },
         ),
         PlanRemovalConsequence::stated("Rules it resolves by", group.rules.len().to_string())

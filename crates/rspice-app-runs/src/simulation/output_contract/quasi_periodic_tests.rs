@@ -1,5 +1,5 @@
 //! Saved selections and deferred calculations use the complete quasi-periodic payload.
-use super::fixtures::output;
+use super::fixtures::{output, spelled};
 use super::*;
 use crate::simulation::{execution::SavePolicy, plan::QpssDraft};
 use crate::state::{AnalysisResultPayload, AnalysisType, OutputSelectionMode};
@@ -89,17 +89,9 @@ fn quasi_periodic_saved_outputs_select_physical_qpss_and_qpac_sources_without_lo
             })
             .unwrap();
         let id = AnalysisInstanceId::new();
-        let raw = output(
-            SavedOutputKind::RawVoltageOrCurrent,
-            "Saved output",
-            "V(out)",
-        );
-        let mut derived = output(
-            SavedOutputKind::DerivedExpression,
-            "Deferred magnitude",
-            "mag(V(out))",
-        );
-        derived.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+        let raw = output("Saved output", "V(out)");
+        let mut derived = output("Deferred magnitude", "mag(V(out))");
+        derived.save = false;
         let contracts = [prepared(&raw, &spec, id), prepared(&derived, &spec, id)];
         for mode in [
             OutputSelectionMode::SaveAll,
@@ -158,23 +150,15 @@ fn quasi_periodic_saved_outputs_bind_qpxf_quoted_transfers_and_delay_after_reloa
         .find(|w| w.complex.is_some() && w.unit.as_deref() == Some("Ω"))
         .unwrap();
     let name = &transfer.complex.as_ref().unwrap().source_name;
-    let mut selected = output(
-        SavedOutputKind::DerivedExpression,
-        "Saved transimpedance",
-        &format!("{name:?}"),
-    );
+    let mut selected = output("Saved transimpedance", &format!("{name:?}"));
     selected.complex_policy = crate::state::ComplexExpressionPolicy::Rectangular;
     let delay = original
         .waveforms
         .iter()
         .find(|w| w.unit.as_deref() == Some("s"))
         .unwrap();
-    let mut deferred = output(
-        SavedOutputKind::DerivedExpression,
-        "Saved delay",
-        &format!("{:?}", delay.name),
-    );
-    deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    let mut deferred = output("Saved delay", &format!("{:?}", delay.name));
+    deferred.save = false;
     let contracts = [
         prepared(&selected, &spec, id),
         prepared(&deferred, &spec, id),
@@ -209,20 +193,16 @@ fn quasi_periodic_saved_outputs_bind_qpxf_quoted_transfers_and_delay_after_reloa
     assert_eq!(saved.x, delay.x);
     assert_eq!(saved.unit.as_deref(), Some("s"));
     assert_eq!(retained.result_payload, original.result_payload);
-    let raw = output(
-        SavedOutputKind::RawVoltageOrCurrent,
-        "False voltage",
-        "V(out)",
-    );
+    let raw = output("False voltage", "V(out)");
     assert!(
         PreparedSavedOutput::prepare(&raw, id, &spec)
             .unwrap()
             .is_none()
     );
     // A saved expression cannot impersonate a new source, even after a reload.
-    let forged = output(SavedOutputKind::DerivedExpression, "V(absent)", "1");
-    let mut absent = output(SavedOutputKind::DerivedExpression, "Missing", "V(absent)");
-    absent.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    let forged = output("V(absent)", "1");
+    let mut absent = output("Missing", &spelled("V(absent)", true));
+    absent.save = false;
     let mut retained = original.clone();
     apply_saved_output_policy(
         &mut retained,
@@ -257,17 +237,9 @@ fn qpnoise_result_saved_output_selection_and_deferred_reload_keep_complete_noise
         .iter()
         .find(|w| w.name.starts_with("PSD(") && w.name.contains("source"))
         .unwrap();
-    let selected = output(
-        SavedOutputKind::DerivedExpression,
-        "Selected noise",
-        &format!("{:?}", spectrum.name),
-    );
-    let mut deferred = output(
-        SavedOutputKind::NoiseContributor,
-        "Deferred mechanism",
-        &format!("{:?}", contributor.name),
-    );
-    deferred.save_policy = SavedOutputPolicy::OnDemandFromRetainedState;
+    let selected = output("Selected noise", &format!("{:?}", spectrum.name));
+    let mut deferred = output("Deferred mechanism", &format!("{:?}", contributor.name));
+    deferred.save = false;
     let id = AnalysisInstanceId::new();
     let contracts = [
         prepared(&selected, &spec, id),

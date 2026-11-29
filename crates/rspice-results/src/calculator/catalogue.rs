@@ -41,6 +41,23 @@ impl MeasureGroup {
             MeasureGroup::Spectrum => "Spectrum",
         }
     }
+
+    /// The axis the group's measurements read: elapsed time for edges,
+    /// timing, step response and spectra (the time measurements read their
+    /// x-axis as elapsed time, and a spectrum is taken of a time waveform), a
+    /// swept frequency for frequency response, and any axis for levels and
+    /// statistics.
+    #[must_use]
+    pub const fn domain(self) -> Option<super::domain::WaveformDomain> {
+        use super::domain::WaveformDomain;
+        match self {
+            MeasureGroup::Levels | MeasureGroup::Statistics => None,
+            MeasureGroup::Timing | MeasureGroup::StepResponse | MeasureGroup::Spectrum => {
+                Some(WaveformDomain::Time)
+            }
+            MeasureGroup::FrequencyResponse => Some(WaveformDomain::Frequency),
+        }
+    }
 }
 
 /// What an argument holds.

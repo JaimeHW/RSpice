@@ -15,18 +15,14 @@ mod tests {
     use crate::state::workspace::SimulationConfigurationError;
     use crate::state::{
         InstancePath, ProjectWorkspace, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
-        SavedOutputPolicy, SavedOutputStreaming, SimulationPlanPayload,
-        SimulationPlanPayloadRecord,
+        SimulationPlanPayload, SimulationPlanPayloadRecord,
     };
 
     fn capture_output(name: &str, expression: &str) -> SavedOutput {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             name,
             expression,
-            SavedOutputCompatibility::OpTranAc,
-            SavedOutputPolicy::SelectedAndFinalPoints,
-            SavedOutputStreaming::StoreOnly,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
         )
         .expect("saved output")
     }
@@ -54,7 +50,7 @@ mod tests {
         group.rules.push(CaptureGroupRule::for_scope(
             InstancePath::parse("/x1").expect("scope"),
         ));
-        group.points = Some(SavedOutputPolicy::EveryAcceptedPoint);
+        group.save = Some(true);
         workspace
             .content
             .add_capture_group(plan_id, group.clone())
@@ -77,10 +73,7 @@ mod tests {
         assert_eq!(restored.capture_groups.len(), 1);
         assert_eq!(restored.capture_groups[0].id, group.id);
         assert_eq!(restored.capture_groups[0].name, "Core rails");
-        assert_eq!(
-            restored.capture_groups[0].points,
-            Some(SavedOutputPolicy::EveryAcceptedPoint)
-        );
+        assert_eq!(restored.capture_groups[0].save, Some(true));
         assert_eq!(
             restored.capture_groups[0].rules[0]
                 .scope
@@ -122,11 +115,7 @@ mod tests {
                 "{} belongs to the fallback group",
                 output.name
             );
-            assert_eq!(
-                output.save_policy,
-                SavedOutputPolicy::SelectedAndFinalPoints,
-                "and keeps the contract the project stored"
-            );
+            assert!(output.save, "and keeps the contract the project stored");
         }
     }
 

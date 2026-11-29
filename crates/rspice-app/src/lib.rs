@@ -86,6 +86,6 @@ pub use rspice_app_state::product::{AnalysisInstanceId, SimulationPlanId};
 /// The persisted project model the configuration contract exercises.
 pub use rspice_app_state::state::{
     CellViewRef, DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace,
-    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-    SavedOutputStreaming, SimulationPlanPayload, SimulationPlanPayloadRecord,
+    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SimulationPlanPayload,
+    SimulationPlanPayloadRecord,
 };

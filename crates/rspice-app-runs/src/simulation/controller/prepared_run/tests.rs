@@ -435,12 +435,9 @@ fn prepared_snapshot_authenticates_plan_owned_saved_outputs() {
         .expect("stable plan")
         .id();
     let output = crate::state::SavedOutput::new(
-        crate::state::SavedOutputKind::RawVoltageOrCurrent,
         "output_voltage",
         "V(1)",
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-        crate::state::SavedOutputPolicy::SelectedAndFinalPoints,
-        crate::state::SavedOutputStreaming::StoreOnly,
     )
     .expect("valid output");
     state
@@ -586,12 +583,20 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
         "Plan-owned save and streaming policy"
     );
 
-    let plan_id = state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("stable plan")
-        .id();
+    // An AC sweep's points are known before it runs, so every point of an
+    // output on it is a proven size; a transient's are not, and the store
+    // stops that run where it reaches the budget instead.
+    let (plan_id, ac) = {
+        let plan = state
+            .model
+            .sim_setup
+            .stable_analysis_plan_mut()
+            .expect("stable plan");
+        let (ac, _) = plan
+            .insert(crate::simulation::plan::AnalysisKind::Ac)
+            .expect("the plan takes an AC analysis");
+        (plan.id(), ac)
+    };
     state
         .model
         .workspace
@@ -599,12 +604,9 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
         .add_saved_output(
             plan_id,
             crate::state::SavedOutput::new(
-                crate::state::SavedOutputKind::RawVoltageOrCurrent,
                 "output_voltage",
                 "V(1)",
-                crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-                crate::state::SavedOutputPolicy::SelectedAndFinalPoints,
-                crate::state::SavedOutputStreaming::StoreOnly,
+                crate::state::SavedOutputCompatibility::only(ac),
             )
             .expect("valid output"),
         )
@@ -633,14 +635,12 @@ fn deferred_outputs_share_one_sealed_engine_source_budget_per_analysis() {
             .add_saved_output(
                 plan_id,
                 crate::state::SavedOutput::new(
-                    crate::state::SavedOutputKind::RawVoltageOrCurrent,
                     name,
                     "V(1)",
                     crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-                    crate::state::SavedOutputPolicy::OnDemandFromRetainedState,
-                    crate::state::SavedOutputStreaming::StoreOnly,
                 )
-                .expect("valid deferred output"),
+                .expect("valid deferred output")
+                .with_save(false),
             )
             .expect("plan owns deferred output");
     }

@@ -23,8 +23,6 @@ use rspice_app_state::workbench::app_state::model::{
 };
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::run::SimulationRunLifecycle;
-use rspice_simulation::output_contract::TransientSelectionGrid;
-use rspice_simulation::output_contract::materialization::resample_selected_and_final;
 
 const LIBRARY: &str = "hdl";
 
@@ -482,7 +480,7 @@ struct Twin {
 /// rebuilt by [`manual_twin`], through the manual-deck route; assert both
 /// runs commit the same events and publish the same traces, and hand back
 /// what the design run gave and the twin deck.
-fn run_against_twin(state: RunTestHost, modules: &[(&str, &str, &str)], stop: f64) -> Twin {
+fn run_against_twin(state: RunTestHost, modules: &[(&str, &str, &str)]) -> Twin {
     let mut controller = SimulationController::new();
     controller
         .preflight_run_set(&state)
@@ -543,10 +541,8 @@ fn run_against_twin(state: RunTestHost, modules: &[(&str, &str, &str)], stop: f6
     let declared = buses(&designed);
     assert_eq!(declared, buses(&manual), "the same buses");
 
-    // A design run names a node's trace `V(OUT)` and samples it on the
-    // transient's output grid; a manual deck's run names the node itself and
-    // keeps every solver point. The same node sampled on the same grid is
-    // the same trace.
+    // A design run names a node's trace `V(OUT)`; a manual deck's run names
+    // the node itself. Both keep every point the solver accepted.
     fn traces(run: &crate::state::SimulationRun) -> Vec<(String, &RetainedTrace)> {
         run.analyses[0]
             .waveforms
@@ -561,11 +557,6 @@ fn run_against_twin(state: RunTestHost, modules: &[(&str, &str, &str)], stop: f6
             })
             .collect()
     }
-    let grid = TransientSelectionGrid {
-        start: 0.0,
-        step: 0.1e-9,
-        stop,
-    };
     let manual = traces(&manual);
     let designed = traces(&designed)
         .into_iter()
@@ -574,14 +565,10 @@ fn run_against_twin(state: RunTestHost, modules: &[(&str, &str, &str)], stop: f6
                 .iter()
                 .find(|(manual_node, _)| *manual_node == node)
                 .unwrap_or_else(|| panic!("the deck run publishes {node}:\n{deck}"));
-            // A run that kept every solver point is compared point for point.
-            let sampled = if wave.x == manual_wave.x {
-                (*manual_wave).clone()
-            } else {
-                resample_selected_and_final(*manual_wave, grid).expect("resample")
-            };
-            assert_eq!(wave.x, sampled.x, "{node}: the same time grid");
-            assert_eq!(wave.y, sampled.y, "{node}: the same samples");
+            // Both routes keep every point the solver accepted, so they are
+            // compared point for point.
+            assert_eq!(wave.x, manual_wave.x, "{node}: the same time grid");
+            assert_eq!(wave.y, manual_wave.y, "{node}: the same samples");
             Trace {
                 node,
                 x: wave.x.read_whole().unwrap().to_vec(),
@@ -607,7 +594,6 @@ fn verilog_and_verilog_ams_views_run_as_their_hdl_deck_twin() {
     let twin = run_against_twin(
         design(),
         &[("blink", "blink.v", BLINK), ("level", "level.vams", LEVEL)],
-        50e-9,
     );
     // `blink`'s register toggles on the event kernel: ten edges in 50 ns.
     let edges = twin
@@ -643,7 +629,6 @@ fn a_bus_between_discrete_vector_pins_runs_as_its_deck_twin() {
     } = run_against_twin(
         bus_design(),
         &[("count", "count.v", COUNT), ("moded", "moded.vams", MODED)],
-        25e-9,
     );
     let cards = deck
         .lines()
@@ -739,7 +724,6 @@ fn a_bus_joins_the_vector_pins_it_meets_by_width_whatever_its_name() {
         } = run_against_twin(
             bus_design_declared(declaration),
             &[("count", "count.v", COUNT), ("moded", "moded.vams", MODED)],
-            25e-9,
         );
         let cards = deck
             .lines()

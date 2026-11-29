@@ -519,12 +519,9 @@ fn reused_master_property_edits_and_bound_outputs_survive_native_reopen() {
     for (step, name) in ["V9", "V42", "V9"].into_iter().enumerate() {
         if step < 2 {
             let output = SavedOutput::new(
-                SavedOutputKind::RawVoltageOrCurrent,
                 format!("Later reference {step}"),
                 format!("I(/X1/{name})"),
-                SavedOutputCompatibility::OpTranAc,
-                SavedOutputPolicy::EveryAcceptedPoint,
-                SavedOutputStreaming::StoreOnly,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
             )
             .unwrap();
             late_outputs.push(output.id);

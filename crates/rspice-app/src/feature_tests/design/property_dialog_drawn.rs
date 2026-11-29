@@ -83,12 +83,9 @@ fn state_with_resistor() -> AppState {
 fn add_current_output(state: &mut AppState) -> rspice_app_state::product::SimulationPlanId {
     let plan = state.model.sim_setup.stable_analysis_plan().unwrap().id();
     let output = rspice_app_state::state::SavedOutput::new(
-        rspice_app_state::state::SavedOutputKind::RawVoltageOrCurrent,
         "resistor current",
         "I(R1)",
-        rspice_app_state::state::SavedOutputCompatibility::OpTranAc,
-        rspice_app_state::state::SavedOutputPolicy::EveryAcceptedPoint,
-        rspice_app_state::state::SavedOutputStreaming::StoreOnly,
+        rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
     )
     .unwrap();
     state

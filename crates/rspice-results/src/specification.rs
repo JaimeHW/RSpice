@@ -7,7 +7,7 @@ pub use prepared::{PreparedSpecification, PreparedSpecificationPolicy};
 
 use crate::provenance::AnalysisResultPvtPoint;
 use rspice_vocabulary::product::{
-    AnalysisInstanceId, ContentDigest, SimulationPlanId, SpecificationId,
+    AnalysisInstanceId, ContentDigest, SavedOutputId, SimulationPlanId, SpecificationId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -291,6 +291,10 @@ pub struct SpecificationDefinition {
     pub requirement_key: String,
     pub requirement_name: String,
     pub measurement: String,
+    /// The plan output whose value the specification limits. The check then
+    /// reads the number the run kept for that output, never a measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<SavedOutputId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub expression: String,
     /// Explicitly author a measurement in generated simulation plans. Older
@@ -331,6 +335,7 @@ impl SpecificationDefinition {
             requirement_key: format!("LEGACY-{:04}", index + 1),
             requirement_name: entry.measurement.clone(),
             measurement: entry.measurement.clone(),
+            output: None,
             expression: entry.expression.clone(),
             define_measurement: false,
             measurement_reference: None,
@@ -356,6 +361,7 @@ impl SpecificationDefinition {
             requirement_key: format!("SPEC-{}", &compact_id[..8]),
             requirement_name: entry.measurement.clone(),
             measurement: entry.measurement.clone(),
+            output: None,
             expression: entry.expression.clone(),
             define_measurement: false,
             measurement_reference: None,
@@ -402,14 +408,22 @@ impl SpecificationDefinition {
         }
     }
 
+    /// The specification as the cloned plan holds it: its analysis and its
+    /// output are the clone's copies of them. An output already gone from the
+    /// source plan is named as it was, so the clone judges it as unmeasured
+    /// too.
     pub fn cloned_for_new_plan(
         &self,
         plan_id: SimulationPlanId,
         index: usize,
         analysis_identity_map: &HashMap<AnalysisInstanceId, AnalysisInstanceId>,
+        output_identity_map: &HashMap<SavedOutputId, SavedOutputId>,
     ) -> Result<Self, AnalysisInstanceId> {
         let mut cloned = self.clone();
         cloned.id = Self::migrated_id(plan_id, index, &self.measurement);
+        cloned.output = self
+            .output
+            .map(|output| output_identity_map.get(&output).copied().unwrap_or(output));
         if let Some(analysis_id) = self.producing_analysis {
             cloned.producing_analysis = Some(
                 analysis_identity_map
@@ -428,6 +442,11 @@ impl SpecificationDefinition {
             .map_err(|error| format!("measurement name is invalid: {error}"))?;
         if !self.expression.trim().is_empty() {
             validate_single_line_expression("measurement expression", &self.expression)?;
+        }
+        if self.output.is_some() && self.define_measurement {
+            return Err(
+                "a specification limits an output or a measurement it defines, not both".to_owned(),
+            );
         }
         self.measurement_statement()?;
         if let Some(reference) = &self.measurement_reference {
@@ -483,6 +502,7 @@ impl SpecificationDefinition {
             && self.requirement_key == other.requirement_key
             && self.requirement_name == other.requirement_name
             && self.measurement == other.measurement
+            && self.output == other.output
             && self.expression == other.expression
             && self.define_measurement == other.define_measurement
             && self.measurement_reference == other.measurement_reference

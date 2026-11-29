@@ -921,12 +921,9 @@ mod tests {
     /// One plan-owned record for the retired plan to keep.
     fn retained_output() -> crate::state::SavedOutput {
         crate::state::SavedOutput::new(
-            crate::state::SavedOutputKind::RawVoltageOrCurrent,
             "vout".to_owned(),
             "V(out)".to_owned(),
             crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-            crate::state::SavedOutputPolicy::EveryAcceptedPoint,
-            crate::state::SavedOutputStreaming::StoreOnly,
         )
         .expect("a raw node output is valid")
     }

@@ -78,7 +78,7 @@ pub(crate) fn spell_output_as_the_deck(
             .then(|| "0".to_owned())
     };
     if let Ok(Some(spelled)) = rspice_results::saved_output::respell_saved_output_nodes(
-        output.kind,
+        output.kind(),
         &output.source_expression,
         deck_node,
     ) {

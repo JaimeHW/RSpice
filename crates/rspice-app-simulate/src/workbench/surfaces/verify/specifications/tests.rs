@@ -5,6 +5,8 @@
 use rspice_results::specification::{PreparedSpecification, PreparedSpecificationPolicy};
 use rspice_results::verification::RowStatus;
 
+use super::super::corners::reading_words;
+use super::super::format_value;
 use super::super::raster::{limit, page_input, page_pass, seed_corner, set_limits};
 use super::*;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId};
@@ -183,18 +185,19 @@ fn the_table_the_toolbar_and_the_navigator_state_the_sheet() {
     assert!(sheet.is_judged());
     assert_eq!(counts_line(&sheet), "4 specifications \u{b7} 1 fails");
 
-    let view = sheet_view(&harness.model, None);
+    let view = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT);
     assert_eq!(
         view.columns,
         [
+            Col::Mark,
             Col::Specification,
             Col::Limit,
             Col::Worst,
-            Col::At,
             Col::Margin,
-            Col::Status
+            Col::At
         ],
-        "seven points name where the worst was; no trials, no yield, and no point the run marks nominal"
+        "seven points name where the worst was, read last; no trials, no yield, and no point the \
+         run marks nominal"
     );
     let cell = |measurement: &str, col: Col| {
         let row = view
@@ -206,11 +209,7 @@ fn the_table_the_toolbar_and_the_navigator_state_the_sheet() {
     };
     for row in &sheet.rows {
         let measurement = row.measurement.as_str();
-        assert_eq!(
-            cell(measurement, Col::Status),
-            row.status.map_or("\u{2014}", status_word),
-            "{measurement}"
-        );
+        assert_eq!(cell(measurement, Col::Mark), "", "a mark has no words");
         let worst = row.worst.as_ref().expect("every row has a worst value");
         assert_eq!(
             cell(measurement, Col::Worst),
@@ -221,8 +220,8 @@ fn the_table_the_toolbar_and_the_navigator_state_the_sheet() {
             sheet.worst_at(worst).expect("a named point")
         );
     }
-    assert_eq!(cell("gain", Col::Status), "Fail");
-    assert_eq!(cell("bw", Col::Status), "Pass");
+    assert_eq!(row_status(&harness, "gain"), Some(RowStatus::Fail));
+    assert_eq!(row_status(&harness, "bw"), Some(RowStatus::Pass));
     assert_eq!(cell("gain", Col::Limit), "\u{2265} 40 dB");
     assert_eq!(cell("idd", Col::Limit), "\u{2264} 1.2 mA");
     assert_eq!(cell("bw", Col::Limit), "\u{2265} 10 MHz");
@@ -274,10 +273,12 @@ fn without_a_run_the_rows_stay_and_the_summary_says_why() {
     );
     harness.model.simulation.clear_runs();
     refresh(&mut harness);
-    let view = sheet_view(&harness.model, None);
+    let view = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT);
     assert_eq!(view.rows.len(), 1);
-    let status = view.column(Col::Status).expect("a status column");
-    assert_eq!(view.rows[0].cells[status].text, "\u{2014}");
+    let mark = view.column(Col::Mark).expect("a mark column");
+    assert_eq!(view.rows[0].cells[mark].text, "");
+    let worst = view.column(Col::Worst).expect("a worst column");
+    assert_eq!(view.rows[0].cells[worst].text, "\u{2014}");
     let summary = view.summary.expect("a summary").text;
     assert!(
         summary == "1 specification \u{b7} not judged until the plan runs",
@@ -300,7 +301,7 @@ fn a_limit_typed_after_the_run_rejudges_it_without_running_again() {
     assert_eq!(sheet(&harness).summary.limits, LimitsSinceRun::Unchanged);
 
     let before = revision(&harness);
-    let view = sheet_view(&harness.model, Some("gain"));
+    let view = sheet_view(&harness.model, Some("gain"), egui::Color32::TRANSPARENT);
     let row = &view.rows[view.row("gain").expect("the gain row")];
     let typed = SpecificationCellDraft {
         measurement: "gain".to_owned(),
@@ -319,7 +320,7 @@ fn a_limit_typed_after_the_run_rejudges_it_without_running_again() {
     assert_eq!(row_status(&harness, "gain"), Some(RowStatus::Pass));
     assert_eq!(sheet(&harness).summary.limits, LimitsSinceRun::Edited);
     assert_eq!(harness.model.simulation.retained.runs.len(), 1);
-    let summary = sheet_view(&harness.model, None)
+    let summary = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT)
         .summary
         .expect("a summary")
         .text;
@@ -339,7 +340,7 @@ fn a_limit_that_says_no_direction_is_refused() {
     set_limits(&mut harness.model, vec![limit("gain", None, None, "dB")]);
     refresh(&mut harness);
     let before = revision(&harness);
-    let view = sheet_view(&harness.model, Some("gain"));
+    let view = sheet_view(&harness.model, Some("gain"), egui::Color32::TRANSPARENT);
     let typed = SpecificationCellDraft {
         measurement: "gain".to_owned(),
         cell: SpecificationCell::Limit,
@@ -428,7 +429,7 @@ fn a_margin_carries_the_resolution_of_its_worst_value() {
     let mut harness = SimulateTestHost::harness();
     seed_corner(&mut harness.model);
     refresh(&mut harness);
-    let view = sheet_view(&harness.model, None);
+    let view = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT);
     let cell = |measurement: &str, col: Col| {
         let row = view.row(measurement).expect("a row");
         view.rows[row].cells[view.column(col).expect("a shown column")]
@@ -453,6 +454,39 @@ fn a_margin_carries_the_resolution_of_its_worst_value() {
     assert_eq!(difference_text(-2.4e-9, 1.0e-6, "s"), "\u{2212}2 ns");
 }
 
+/// The worst value says on hover what Corners' value does: in full, how far
+/// over or inside its limit it is, inside as a share of the limit, and near
+/// its limit where it is.
+#[test]
+fn the_worst_value_states_its_limit_and_its_margin_on_hover() {
+    let mut harness = SimulateTestHost::harness();
+    seed_corner(&mut harness.model);
+    refresh(&mut harness);
+    let sheet = sheet(&harness);
+    let words = |measurement: &str| {
+        let row = sheet
+            .rows
+            .iter()
+            .find(|row| row.measurement == measurement)
+            .expect("a row");
+        // The Worst cell is Corners' reading of this cell, its hover these
+        // words.
+        reading_words(row, &worst_reading(row)?)
+    };
+    assert_eq!(
+        words("gain").as_deref(),
+        Some("39.4 dB: 0.6 dB over \u{2265} 40 dB")
+    );
+    assert_eq!(
+        words("bw").as_deref(),
+        Some("11.9 MHz: 1.9 MHz inside \u{2265} 10 MHz (19 %)")
+    );
+    assert_eq!(
+        words("idd").as_deref(),
+        Some("1.16 mA: 40 \u{b5}A inside \u{2264} 1.2 mA (3.3 %), near its limit")
+    );
+}
+
 /// A level in decibels, a percentage and an angle take no SI prefix: six
 /// tenths of a decibel is `−0.6 dB`, never `−600 mdB`.
 #[test]
@@ -475,7 +509,7 @@ fn a_name_typed_into_its_cell_renames_the_specification_not_its_measurement() {
     );
     refresh(&mut harness);
     let before = revision(&harness);
-    let view = sheet_view(&harness.model, Some("gain"));
+    let view = sheet_view(&harness.model, Some("gain"), egui::Color32::TRANSPARENT);
     let typed = SpecificationCellDraft {
         measurement: "gain".to_owned(),
         cell: SpecificationCell::Name,
@@ -488,12 +522,13 @@ fn a_name_typed_into_its_cell_renames_the_specification_not_its_measurement() {
     let definition = &definitions(&harness)[0];
     assert_eq!(definition.requirement_name, "Open-loop gain");
     assert_eq!(definition.measurement, "gain");
-    let view = sheet_view(&harness.model, None);
-    assert_eq!(view.rows[0].cells[0].text, "Open-loop gain");
+    let view = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT);
+    let name = view.column(Col::Specification).expect("a name column");
+    assert_eq!(view.rows[0].cells[name].text, "Open-loop gain");
 }
 
 /// Add offers the run's measurements no specification names, and adds the
-/// one picked tracked and selected; New measurement adds a fresh name.
+/// one picked tracked and selected.
 #[test]
 fn adding_offers_the_run_measurements_no_specification_names() {
     let mut harness = SimulateTestHost::harness();
@@ -517,15 +552,6 @@ fn adding_offers_the_run_measurements_no_specification_names() {
     assert_eq!(harness.state.selected_specification.as_deref(), Some("bw"));
     assert!(unnamed_measurements(&harness.model).is_empty());
     assert_eq!(row_status(&harness, "bw"), Some(RowStatus::Tracked));
-
-    assert_eq!(new_measurement_name(&harness.model), "meas1");
-    add_specification(&mut harness.cx(), "meas1", "");
-    assert_eq!(definitions(&harness).len(), 3);
-    assert_eq!(
-        harness.state.selected_specification.as_deref(),
-        Some("meas1")
-    );
-    assert_eq!(new_measurement_name(&harness.model), "meas2");
 }
 
 #[test]
@@ -612,13 +638,295 @@ fn the_csv_is_the_sheet_as_shown() {
     let mut harness = SimulateTestHost::harness();
     seed_corner(&mut harness.model);
     refresh(&mut harness);
-    let view = sheet_view(&harness.model, None);
+    let view = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT);
     let text = sheet_csv(&view, "");
     let lines = text.lines().collect::<Vec<_>>();
-    assert_eq!(lines[0], "Specification,Limit,Worst,At,Margin,Status");
+    assert_eq!(lines[0], "Status,Specification,Limit,Worst,Margin,At");
     assert_eq!(lines.len(), 5);
-    assert!(lines[1].starts_with("gain,\u{2265} 40 dB,"), "{}", lines[1]);
-    assert!(lines[1].ends_with(",Fail"), "{}", lines[1]);
+    assert!(
+        lines[1].starts_with("Fail,gain,\u{2265} 40 dB,"),
+        "the mark is spelled as a status: {}",
+        lines[1]
+    );
     let filtered = sheet_csv(&view, "idd");
     assert_eq!(filtered.lines().count(), 2);
+}
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    ctx
+}
+
+/// One pass of the Verify surface over `events`, on a context kept across
+/// passes so a selection, the keyboard and an open menu carry over.
+fn frame(
+    ctx: &egui::Context,
+    harness: &mut Harness,
+    events: Vec<egui::Event>,
+) -> (egui::FullOutput, super::super::raster::PageGeometry) {
+    harness.wb.activate(Workspace::Verify);
+    page_pass(ctx, page_input(events), |ui| {
+        super::super::show(ui, &mut harness.cx());
+    })
+}
+
+/// The surface laid out until it settles.
+fn settled(
+    ctx: &egui::Context,
+    harness: &mut Harness,
+) -> (egui::FullOutput, super::super::raster::PageGeometry) {
+    let _ = frame(ctx, harness, Vec::new());
+    let _ = frame(ctx, harness, Vec::new());
+    frame(ctx, harness, Vec::new())
+}
+
+/// A press and release of `button` at `at`.
+fn press(at: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
+    let edge = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(at), edge(true), edge(false)]
+}
+
+fn key(key: Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// The centre of the run of words `words` the pass painted.
+fn painted_at(output: &egui::FullOutput, words: &str) -> Option<egui::Pos2> {
+    fn walk(shape: &egui::Shape, words: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == words => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| walk(shape, words)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| walk(&clipped.shape, words))
+}
+
+/// The corner sweep's four specifications on Verify > Specifications.
+fn corner_harness() -> Harness {
+    let mut harness = SimulateTestHost::harness();
+    seed_corner(&mut harness.model);
+    refresh(&mut harness);
+    harness.state.verification_page = VerificationPage::Specifications;
+    harness
+}
+
+/// A point inside the first row, on its last column, which opens no cell.
+fn first_row(ctx: &egui::Context, harness: &mut Harness) -> egui::Pos2 {
+    let (_, geometry) = settled(ctx, harness);
+    let row = geometry.all("table.row")[0];
+    egui::pos2(row.right() - 24.0, row.center().y)
+}
+
+/// The first row's menu, open and settled.
+fn first_rows_menu(ctx: &egui::Context, harness: &mut Harness) -> egui::FullOutput {
+    harness.state.verification_page = VerificationPage::Specifications;
+    let at = first_row(ctx, harness);
+    let _ = frame(ctx, harness, press(at, egui::PointerButton::Secondary));
+    let _ = frame(ctx, harness, Vec::new());
+    frame(ctx, harness, Vec::new()).0
+}
+
+/// Take `item` from the first row's menu.
+fn take_from_menu(ctx: &egui::Context, harness: &mut Harness, item: &str) {
+    let output = first_rows_menu(ctx, harness);
+    let at = painted_at(&output, item).unwrap_or_else(|| panic!("the menu offers {item}"));
+    let _ = frame(ctx, harness, press(at, egui::PointerButton::Primary));
+}
+
+/// The analysis behind the gain row's worst value, and the place of the row
+/// and of the point it fell at.
+fn gains_worst(harness: &Harness) -> (super::super::corners::Evidence, usize, usize) {
+    let sheet = sheet(harness);
+    let row = sheet
+        .rows
+        .iter()
+        .position(|row| row.measurement == "gain")
+        .expect("a gain row");
+    let point = sheet.rows[row]
+        .worst
+        .as_ref()
+        .and_then(|worst| worst.point)
+        .expect("a point holds gain's worst");
+    let run = harness.model.simulation.active_run().expect("a run");
+    let evidence = evidence_at(run, sheet, row, point).expect("an analysis gave it");
+    (evidence, row, point)
+}
+
+/// A row's menu offers the four things a specification's row does: Show in
+/// Corners selects its column at its worst point, Open worst point in Results
+/// opens the analysis behind its worst value, Duplicate copies only a limit
+/// on an output, and Delete deletes it.
+#[test]
+fn a_rows_menu_shows_corners_opens_the_worst_point_duplicates_and_deletes() {
+    let ctx = context();
+    let mut harness = corner_harness();
+    assert_eq!(
+        sheet_view(&harness.model, None, egui::Color32::TRANSPARENT).rows[0].measurement,
+        "gain"
+    );
+    let output = first_rows_menu(&ctx, &mut harness);
+    for item in [
+        "Show in Corners",
+        "Open worst point in Results",
+        "Duplicate",
+        "Delete",
+    ] {
+        assert!(painted_at(&output, item).is_some(), "{item}");
+    }
+
+    let (evidence, row, point) = gains_worst(&harness);
+    take_from_menu(&ctx, &mut harness, "Show in Corners");
+    assert_eq!(harness.state.verification_page, VerificationPage::Corners);
+    let selection = harness
+        .state
+        .verification
+        .corners_table
+        .selection
+        .clone()
+        .expect("a cell selected in Corners");
+    assert_eq!(selection.key, Some(RowKey::Number(point as u64)));
+    assert_eq!(
+        selection.column,
+        Some(super::super::corners::point_leading(sheet(&harness)) + row)
+    );
+
+    take_from_menu(&ctx, &mut harness, "Open worst point in Results");
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(harness.wb.workspace, Workspace::Results);
+
+    // The run writes gain under that name only, so a copy would measure
+    // nothing: Duplicate does nothing here.
+    take_from_menu(&ctx, &mut harness, "Duplicate");
+    assert_eq!(definitions(&harness).len(), 4);
+
+    take_from_menu(&ctx, &mut harness, "Delete");
+    let left = definitions(&harness);
+    assert_eq!(left.len(), 3);
+    assert!(
+        left.iter()
+            .all(|definition| definition.measurement != "gain")
+    );
+}
+
+/// A limit on a plan output duplicates as one plan change: the same output
+/// and limit under a fresh identity, requirement key, measurement name and a
+/// numbered name, selected; one undo takes the copy away.
+#[test]
+fn duplicating_a_limit_on_an_output_copies_it_and_selects_the_copy() {
+    use crate::state::{SavedOutput, SavedOutputCompatibility};
+
+    let ctx = context();
+    let mut harness = corner_harness();
+    let plan = plan_id(&harness);
+    let output = SavedOutput::new(
+        "gain",
+        "db(V(out)/V(in))",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .expect("a valid output");
+    let output_id = output.id;
+    harness
+        .model
+        .workspace
+        .content
+        .add_saved_output(plan, output)
+        .expect("the plan accepts the output");
+    let mut limited = definitions(&harness);
+    let gain = limited
+        .iter_mut()
+        .find(|definition| definition.measurement == "gain")
+        .expect("a gain specification");
+    gain.output = Some(output_id);
+    gain.requirement_name = "Open-loop gain".to_owned();
+    let original = gain.clone();
+    harness
+        .model
+        .workspace
+        .content
+        .replace_active_specification_definitions(plan, limited);
+    refresh(&mut harness);
+
+    let before = revision(&harness);
+    take_from_menu(&ctx, &mut harness, "Duplicate");
+    assert_eq!(revision(&harness), before.next().expect("a next revision"));
+    let after = definitions(&harness);
+    assert_eq!(after.len(), 5);
+    let copy = after
+        .iter()
+        .find(|definition| definition.measurement == "gain_2")
+        .expect("the copy, under a measurement name of its own");
+    assert_eq!(copy.output, Some(output_id));
+    assert_eq!(copy.comparison, original.comparison);
+    assert_eq!(copy.unit, original.unit);
+    assert_eq!(copy.requirement_name, "Open-loop gain 2");
+    assert_ne!(copy.id, original.id);
+    assert_ne!(copy.requirement_key, original.requirement_key);
+    assert_eq!(
+        harness.state.selected_specification.as_deref(),
+        Some("gain_2")
+    );
+
+    assert!(harness.model.can_undo_simulation_setup());
+    let _ = harness.model.undo_simulation_setup();
+    assert_eq!(definitions(&harness).len(), 4);
+}
+
+/// Enter opens the selected row's worst point in Results, as its menu does;
+/// Delete deletes the row as one plan change, which one undo puts back.
+#[test]
+fn enter_opens_the_worst_point_and_delete_deletes_the_row() {
+    let ctx = context();
+    let mut harness = corner_harness();
+    let (evidence, ..) = gains_worst(&harness);
+    let at = first_row(&ctx, &mut harness);
+    let _ = frame(&ctx, &mut harness, press(at, egui::PointerButton::Primary));
+    assert_eq!(
+        harness.state.selected_specification.as_deref(),
+        Some("gain")
+    );
+    let _ = frame(&ctx, &mut harness, vec![key(Key::Enter)]);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(harness.wb.workspace, Workspace::Results);
+
+    let at = first_row(&ctx, &mut harness);
+    let _ = frame(&ctx, &mut harness, press(at, egui::PointerButton::Primary));
+    let before = revision(&harness);
+    let _ = frame(&ctx, &mut harness, vec![key(Key::Delete)]);
+    assert_eq!(revision(&harness), before.next().expect("a next revision"));
+    assert!(
+        definitions(&harness)
+            .iter()
+            .all(|definition| definition.measurement != "gain")
+    );
+    assert!(harness.model.can_undo_simulation_setup());
+    let _ = harness.model.undo_simulation_setup();
+    assert!(
+        definitions(&harness)
+            .iter()
+            .any(|definition| definition.measurement == "gain")
+    );
 }

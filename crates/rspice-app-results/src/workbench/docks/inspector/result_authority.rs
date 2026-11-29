@@ -202,6 +202,10 @@ fn saved_output_status(status: &SavedOutputMaterializationStatus) -> (String, Op
                 members.len()
             )),
         ),
+        SavedOutputMaterializationStatus::Evaluated { value } => (
+            rspice_results::verification::format_value(value.value(), ""),
+            Some("The expression reads one number, so nothing is drawn for it.".to_owned()),
+        ),
         SavedOutputMaterializationStatus::Deferred => (
             "Not computed".to_owned(),
             Some(
@@ -209,10 +213,6 @@ fn saved_output_status(status: &SavedOutputMaterializationStatus) -> (String, Op
                  this run's data."
                     .to_owned(),
             ),
-        ),
-        SavedOutputMaterializationStatus::SuppressedOnSuccess => (
-            "Suppressed".to_owned(),
-            Some("A failure-only output, inactive because the analysis succeeded.".to_owned()),
         ),
         SavedOutputMaterializationStatus::Unavailable { reason } => {
             ("Unavailable".to_owned(), Some(reason.clone()))

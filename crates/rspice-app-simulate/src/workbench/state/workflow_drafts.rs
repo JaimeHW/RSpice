@@ -329,8 +329,9 @@ pub struct CaptureGroupDraft {
     /// explicitly named members, which are a decision made elsewhere and are
     /// carried through untouched.
     pub rules: Vec<CaptureGroupRuleDraft>,
-    pub points: Option<usize>,
-    pub streaming: Option<usize>,
+    /// The Save tick imposed on members, as an index into the dialog's
+    /// choices; `None` leaves each member's own.
+    pub save: Option<usize>,
     pub validation_error: Option<String>,
 }
 
@@ -371,19 +372,35 @@ pub struct DesignVariableDraft {
     pub tunable: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SavedOutputDraft {
-    pub kind: usize,
     /// Names a signal in the user's own design, so a new draft opens empty
     /// rather than pre-filled with a node nothing here has seen. Which is what
     /// `String::default` already is, so the whole impl is derived.
     pub name: String,
     /// The same, for the expression the output evaluates.
     pub expression: String,
-    pub compatible_analyses: usize,
-    pub save_policy: usize,
-    pub streaming: usize,
+    /// Every compatible analysis, or the chosen set.
+    pub compatible_analyses: crate::state::SavedOutputCompatibility,
+    /// Plotted, or kept for the data browser.
+    pub plot: bool,
+    /// Stored at every point, or evaluated on demand.
+    pub save: bool,
     pub validation_error: Option<String>,
+}
+
+/// A new output plots and is stored at every point, as the record does.
+impl Default for SavedOutputDraft {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            expression: String::new(),
+            compatible_analyses: crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
+            plot: true,
+            save: true,
+            validation_error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

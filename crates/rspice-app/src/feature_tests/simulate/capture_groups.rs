@@ -219,8 +219,6 @@ fn the_capture_ledger_total_is_the_sum_of_its_rows_and_counts_each_output_once()
 /// asserting what the dispatched contracts carry.
 #[test]
 fn a_capture_group_override_reaches_the_effective_output_the_run_will_use() {
-    use rspice_app_state::state::SavedOutputPolicy;
-
     let mut app = RSpiceApp::test_instance();
     seed_capture_group(&mut app.state.model);
     let payload = app
@@ -249,14 +247,12 @@ fn a_capture_group_override_reaches_the_effective_output_the_run_will_use() {
         .iter()
         .find(|output| output.name == "edge_n")
         .expect("the ungrouped output survives selection");
-    assert_eq!(
-        core.save_policy,
-        SavedOutputPolicy::EveryAcceptedPoint,
+    assert!(
+        !core.save,
         "the owning group's override is what the run receives"
     );
-    assert_eq!(
-        edge.save_policy,
-        SavedOutputPolicy::SelectedAndFinalPoints,
+    assert!(
+        edge.save,
         "and an output no group claims keeps its own contract"
     );
 }
@@ -320,10 +316,12 @@ fn the_outputs_page_states_which_capture_group_holds_the_selected_output() {
 /// under a comment on the first claiming "nothing here is a second forecast".
 ///
 /// Both halves are exercised: the group in this fixture rewrites its member's
-/// point policy, and the run set narrows one analysis to the nominal point.
+/// Save, and the run set narrows one analysis to the nominal point. That
+/// analysis is an AC sweep, whose points are known before it runs; every
+/// point of a transient is a size only the run decides.
 #[test]
 fn the_registry_size_and_the_ledger_row_price_one_output_once() {
-    use rspice_app_state::simulation::plan::{AnalysisInstance, AnalysisKind};
+    use rspice_app_state::simulation::plan::AnalysisKind;
     use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
     use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
@@ -339,15 +337,11 @@ fn the_registry_size_and_the_ledger_row_price_one_output_once() {
         .state
         .model
         .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| {
-            plan.instances()
-                .iter()
-                .find(|instance| instance.kind() == AnalysisKind::Transient)
-                .map(AnalysisInstance::id)
-        })
-        .expect("the test plan runs a transient");
+        .stable_analysis_plan_mut()
+        .expect("the test instance owns a stable plan")
+        .insert(AnalysisKind::Ac)
+        .expect("the plan takes an AC analysis")
+        .0;
     if let Some(plan) = app.state.model.sim_setup.analysis_plan.as_mut() {
         let _ = plan.set_run_at(nominal_only, AnalysisRunAt::NominalPoint);
     }

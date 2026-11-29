@@ -12,9 +12,9 @@ use crate::state::command_catalog::CommandKey;
 use crate::state::workspace::SimulationPlanPayload;
 use crate::state::{
     CaptureGroup, CaptureGroupMembership, ComplexExpressionPolicy, SavedOutput,
-    SavedOutputCompatibility, SavedOutputPolicy, SavedOutputStreaming, UNGROUPED_NAME,
+    SavedOutputCompatibility, UNGROUPED_NAME,
 };
-use crate::ui::widgets::{Button, mono_input, select};
+use crate::ui::widgets::{Button, mono_input, select, select_with_details};
 use crate::workbench::app::{PlanRemovalConsequence, PlanRemovalTarget, PlanRemovalTone};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::command_registry::ids;
@@ -33,9 +33,11 @@ use super::page_kit::{
 };
 use super::workflows::{commit_plan_change, unique_copy_name};
 
-const REGISTRY_COLUMNS: [f32; 9] = [0.14, 0.09, 0.17, 0.11, 0.12, 0.06, 0.12, 0.08, 0.11];
+const REGISTRY_COLUMNS: [f32; 9] = [0.14, 0.09, 0.23, 0.11, 0.12, 0.06, 0.06, 0.08, 0.11];
 /// The registry column holding each output's Plot switch.
 const PLOT_COLUMN: usize = 5;
+/// The registry column holding each output's Save switch.
+const SAVE_COLUMN: usize = 6;
 
 /// What one registry row states beyond the output's own fields.
 ///
@@ -425,11 +427,11 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                 &query,
                 &[
                     output.name.as_str(),
-                    output.kind.label(),
+                    output.kind().label(),
                     output.source_expression.as_str(),
                     group.as_str(),
                     consumers.as_str(),
-                    output.save_policy.label(),
+                    output.status_label(),
                     status.as_str(),
                 ],
             );
@@ -463,6 +465,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
         .map(|output| (output.id, output.name.clone()));
     let mut pick = None;
     let mut plot = None;
+    let mut saved = None;
     let mut remove = false;
     let mut duplicate = false;
     card_with_head(
@@ -502,7 +505,7 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                     "Capture group",
                     "Consumers",
                     "Plot",
-                    "Save policy",
+                    "Save",
                     "Est. size",
                     "Status",
                 ],
@@ -540,12 +543,12 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                     &REGISTRY_COLUMNS,
                     &[
                         (output.name.as_str(), Tone::Text),
-                        (output.kind.label(), Tone::Neutral),
+                        (output.kind().label(), Tone::Neutral),
                         (output.source_expression.as_str(), Tone::Neutral),
                         (row.group.as_str(), Tone::Neutral),
                         (row.consumers.as_str(), Tone::Neutral),
                         ("", Tone::Neutral),
-                        (output.save_policy.label(), Tone::Neutral),
+                        ("", Tone::Neutral),
                         (row.size.as_str(), row.size_tone),
                         (row.status.as_str(), row.status_tone),
                     ],
@@ -570,6 +573,21 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
                         .changed()
                     {
                         plot = Some((output.id, output.name.clone(), on));
+                    }
+                }
+                if let Some(cell) = column_rects(response.rect, &REGISTRY_COLUMNS).get(SAVE_COLUMN)
+                {
+                    let mut cell = cell_ui(ui, cell.shrink2(egui::vec2(CARD_PAD_X * 0.8, 0.0)));
+                    let mut on = output.save;
+                    if switch_cell(&mut cell, &format!("Save {}", output.name), &mut on)
+                        .on_hover_text(if on {
+                            "Stored at every point the analysis keeps"
+                        } else {
+                            "Kept as a recipe and evaluated on demand from the run's data"
+                        })
+                        .changed()
+                    {
+                        saved = Some((output.id, output.name.clone(), on));
                     }
                 }
             }
@@ -663,6 +681,14 @@ fn registry(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, check: &OutputCheck) 
         {
             cx.state.selected_saved_output = None;
         }
+    }
+    if let Some((output_id, name, on)) = saved {
+        let detail = if on {
+            format!("Saved output {name} is stored at every point.")
+        } else {
+            format!("Saved output {name} is evaluated on demand.")
+        };
+        replace_output(cx, output_id, &detail, move |output| output.save = on);
     }
     if let Some((output_id, name, on)) = plot {
         let (intent, detail) = if on {
@@ -758,7 +784,7 @@ fn removal_consequences(
         )
     });
     consequences.push(
-        PlanRemovalConsequence::stated("Kind", output.kind.label())
+        PlanRemovalConsequence::stated("Kind", output.kind().label())
             .explained(PlanRemovalTone::Aside, "Results already captured are kept."),
     );
     Some(consequences)
@@ -949,24 +975,14 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                 card_note(
                     ui,
                     "Select a row above to see the complete contract: which analyses it applies \
-                     to, how it is stored, and whether it is streamed while the solve runs.",
+                     to, whether it plots and whether every point is saved.",
                 );
             },
         );
         return;
     };
     let title = format!("Selected output · {}", output.name);
-    let scopes = compatibility_options(cx.model);
-    let policies: Vec<String> = SavedOutputPolicy::ALL
-        .iter()
-        .map(|policy| policy.label().to_owned())
-        .collect();
-    let streamings: Vec<String> = SavedOutputStreaming::ALL
-        .iter()
-        .map(|streaming| streaming.label().to_owned())
-        .collect();
-    let current_scope = scope_label(&output.compatible_analyses, &scopes);
-    let scope_labels: Vec<String> = scopes.iter().map(|(label, _)| label.clone()).collect();
+    let analyses = AnalysesSelect::of(cx.model, &output.compatible_analyses);
     // Which group this output ends up in, and whether it got there by being
     // named or by matching a rule. The two read differently on purpose: an
     // engineer needs to know whether moving a rule would move this output.
@@ -1035,7 +1051,7 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
     card(
         ui,
         &title,
-        Some((output.kind.label(), Tone::Neutral)),
+        Some((output.kind().label(), Tone::Neutral)),
         |ui| {
             card_body(ui, |ui| {
                 // A mistyped node name is the most common thing wrong with a
@@ -1058,44 +1074,48 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                 field_pair(
                     ui,
                     ("Applies to", &mut |ui: &mut Ui, width: f32| {
-                        if let Some(index) = select(
+                        if let Some(scope) = select_with_details(
                             ui,
                             "simulation.outputs.scope",
                             "Applies to",
-                            &current_scope,
-                            &scope_labels,
+                            &analyses.current,
+                            &analyses.labels,
+                            &analyses.details,
                             width,
-                        ) {
-                            edit.set(Some(OutputEdit::Scope(scopes[index].1.clone())));
+                        )
+                        .picked
+                        .and_then(|index| analyses.picked(index))
+                        {
+                            edit.set(Some(OutputEdit::Scope(scope)));
                         }
                     }),
-                    Some(("Save policy", &mut |ui: &mut Ui, width: f32| {
-                        if let Some(index) = select(
-                            ui,
-                            "simulation.outputs.policy",
-                            "Save policy",
-                            output.save_policy.label(),
-                            &policies,
-                            width,
-                        ) {
-                            edit.set(Some(OutputEdit::Policy(SavedOutputPolicy::ALL[index])));
+                    Some(("Save", &mut |ui: &mut Ui, _width: f32| {
+                        let mut save = output.save;
+                        if switch_cell(ui, &format!("Save {}", output.name), &mut save)
+                            .on_hover_text(if save {
+                                "Stored at every point the analysis keeps"
+                            } else {
+                                "Kept as a recipe and evaluated on demand from the run's data"
+                            })
+                            .changed()
+                        {
+                            edit.set(Some(OutputEdit::Save(save)));
                         }
                     })),
                 );
                 field_pair(
                     ui,
-                    ("Streaming", &mut |ui: &mut Ui, width: f32| {
-                        if let Some(index) = select(
-                            ui,
-                            "simulation.outputs.streaming",
-                            "Streaming",
-                            output.streaming.label(),
-                            &streamings,
-                            width,
-                        ) {
-                            edit.set(Some(OutputEdit::Streaming(
-                                SavedOutputStreaming::ALL[index],
-                            )));
+                    ("Plot", &mut |ui: &mut Ui, _width: f32| {
+                        let mut plot = output.display_intent == SavedOutputDisplayIntent::Plot;
+                        if switch_cell(ui, &format!("Plot {}", output.name), &mut plot)
+                            .on_hover_text(if plot {
+                                "Plotted when a run ends, and drawn while it runs"
+                            } else {
+                                "Kept for the data browser, not plotted"
+                            })
+                            .changed()
+                        {
+                            edit.set(Some(OutputEdit::Plot(plot)));
                         }
                     }),
                     Some(("Capture group", &mut |ui: &mut Ui, width: f32| {
@@ -1116,13 +1136,13 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
                         }
                     })),
                 );
-                if output.kind == crate::state::SavedOutputKind::RawVoltageOrCurrent {
+                if output.kind() == crate::state::SavedOutputKind::RawVoltageOrCurrent {
                     card_note(
                         ui,
                         "Use V(node), V(node+, node-), I(device), or a retained terminal current such as @M1[ig] or @Q1[ic]. HB currents include displacement current and use peak-amplitude phasors. Positive terminal current enters the device.",
                     );
                 }
-                if output.kind == crate::state::SavedOutputKind::DerivedExpression {
+                if output.kind() == crate::state::SavedOutputKind::DerivedExpression {
                     card_note(
                         ui,
                         "Quote a curve's full name to select a typed result such as a QPXF transfer or group-delay segment. Use mag(...), phase(...) or real(...) for projections. QPAC V(...) and I(...) probes use the analysis's selected output tuple.",
@@ -1237,7 +1257,7 @@ fn selected_record(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, payload: &Simu
             });
         }
     } else if let Some(edit) = edit.take() {
-        let detail = edit.detail(&output.name, &scopes);
+        let detail = edit.detail(&output.name, cx.model);
         replace_output(cx, output.id, &detail, |target| edit.apply(target));
     } else if released.get() {
         let renamed = name.trim() != output.name;
@@ -1361,18 +1381,17 @@ pub fn materialized_traces(
                     }
                 }
             }
+            crate::state::SavedOutputMaterializationStatus::Evaluated { value } => {
+                refusal.get_or_insert(format!(
+                    "This output reads one number, {}, so there is no trace to open.",
+                    rspice_results::verification::format_value(value.value(), "")
+                ));
+            }
             crate::state::SavedOutputMaterializationStatus::Deferred => {
                 refusal.get_or_insert(
                     "This output is deferred in the retained dataset: it is evaluated on demand \
                      rather than stored, so there is no trace to open. Materialize it from the \
                      dataset manifest first."
-                        .to_owned(),
-                );
-            }
-            crate::state::SavedOutputMaterializationStatus::SuppressedOnSuccess => {
-                refusal.get_or_insert(
-                    "This failure-only contract was inactive on a successful analysis, so no \
-                     trace was stored."
                         .to_owned(),
                 );
             }
@@ -1538,8 +1557,8 @@ const CAPTURE_BY_RULE: &str = "By rule";
 enum OutputEdit {
     ComplexPolicy(ComplexExpressionPolicy),
     Scope(SavedOutputCompatibility),
-    Policy(SavedOutputPolicy),
-    Streaming(SavedOutputStreaming),
+    Save(bool),
+    Plot(bool),
 }
 
 impl OutputEdit {
@@ -1547,88 +1566,120 @@ impl OutputEdit {
         match self {
             Self::ComplexPolicy(policy) => target.complex_policy = policy,
             Self::Scope(scope) => target.compatible_analyses = scope,
-            Self::Policy(policy) => target.save_policy = policy,
-            Self::Streaming(streaming) => target.streaming = streaming,
+            Self::Save(save) => target.save = save,
+            Self::Plot(plot) => {
+                target.display_intent = if plot {
+                    SavedOutputDisplayIntent::Plot
+                } else {
+                    SavedOutputDisplayIntent::DataBrowserOnly
+                };
+            }
         }
     }
 
-    fn detail(&self, name: &str, scopes: &[(String, SavedOutputCompatibility)]) -> String {
+    fn detail(&self, name: &str, model: &Model) -> String {
         match self {
             Self::ComplexPolicy(policy) => {
                 format!("Set saved output {name} to {}.", policy.label())
             }
             Self::Scope(scope) => format!(
                 "Scoped saved output {name} to {}.",
-                scope_label(scope, scopes)
+                AnalysesSelect::of(model, scope).current
             ),
-            Self::Policy(policy) => format!(
-                "Set saved output {name} to capture {}.",
-                policy.label().to_lowercase()
-            ),
-            Self::Streaming(streaming) => format!(
-                "Set saved output {name} to {}.",
-                streaming.label().to_lowercase()
-            ),
+            Self::Save(true) => format!("Saved output {name} is stored at every point."),
+            Self::Save(false) => format!("Saved output {name} is evaluated on demand."),
+            Self::Plot(true) => format!("Saved output {name} is plotted."),
+            Self::Plot(false) => {
+                format!("Saved output {name} is kept for the data browser, not plotted.")
+            }
         }
     }
 }
 
-/// The scopes an output may apply to: the two fixed contracts, then one entry
-/// per analysis the plan actually owns.
+/// An output's Analyses select, in the Add output dialog and on its card:
+/// every analysis that can give it a value, then each of the plan's analyses,
+/// which a pick adds to the chosen set or takes out of it. One select authors
+/// "all" or a set of any number, so no fixed set needs a choice of its own.
 ///
 /// Each analysis is offered under the name it is shown by everywhere else —
 /// `SimulationPlan::instance_list_label`, which adds an execution position only
 /// to the instances naming deliberately leaves sharing one label.
-fn compatibility_options(model: &Model) -> Vec<(String, SavedOutputCompatibility)> {
-    let mut options = vec![
-        (
-            SavedOutputCompatibility::AllCompatibleAnalyses
-                .label()
-                .to_owned(),
-            SavedOutputCompatibility::AllCompatibleAnalyses,
-        ),
-        (
-            SavedOutputCompatibility::OpTranAc.label().to_owned(),
-            SavedOutputCompatibility::OpTranAc,
-        ),
-    ];
-    if let Ok(plan) = model.sim_setup.stable_analysis_plan() {
-        options.extend(
-            plan.instances()
-                .iter()
-                .enumerate()
-                .map(|(index, instance)| {
-                    (
-                        format!(
-                            "Only {}",
-                            plan.instance_list_label(index)
-                                .unwrap_or_else(|| instance.display_name().to_owned())
-                        ),
-                        SavedOutputCompatibility::SelectedAnalysis {
-                            analysis_id: instance.id(),
-                        },
-                    )
-                }),
-        );
-    }
-    options
+pub(crate) struct AnalysesSelect {
+    /// What the well reads: every compatible analysis, or the chosen ones.
+    pub current: String,
+    pub labels: Vec<String>,
+    /// "chosen" beside each analysis in the set; nothing beside the rest.
+    pub details: Vec<String>,
+    picks: Vec<Option<crate::product::AnalysisInstanceId>>,
+    scope: SavedOutputCompatibility,
 }
 
-/// The label for a stored scope, resolved against the offered options.
-///
-/// An analysis-scoped output whose analysis no longer exists says so rather
-/// than falling back to a scope the record does not hold.
-fn scope_label(
-    scope: &SavedOutputCompatibility,
-    options: &[(String, SavedOutputCompatibility)],
-) -> String {
-    options
-        .iter()
-        .find(|(_, candidate)| candidate == scope)
-        .map_or_else(
-            || "Selected analysis · no longer in the plan".to_owned(),
-            |(label, _)| label.clone(),
-        )
+impl AnalysesSelect {
+    pub(crate) fn of(model: &Model, scope: &SavedOutputCompatibility) -> Self {
+        let all = SavedOutputCompatibility::AllCompatibleAnalyses;
+        let mut labels = vec![all.label().to_owned()];
+        let mut details = vec![String::new()];
+        let mut picks = vec![None];
+        let mut names = std::collections::HashMap::new();
+        if let Ok(plan) = model.sim_setup.stable_analysis_plan() {
+            for (index, instance) in plan.instances().iter().enumerate() {
+                let label = plan
+                    .instance_list_label(index)
+                    .unwrap_or_else(|| instance.display_name().to_owned());
+                names.insert(instance.id(), label.clone());
+                details.push(if scope.chooses(instance.id()) {
+                    "chosen".to_owned()
+                } else {
+                    String::new()
+                });
+                labels.push(label);
+                picks.push(Some(instance.id()));
+            }
+        }
+        let current = match scope {
+            SavedOutputCompatibility::AllCompatibleAnalyses => all.label().to_owned(),
+            SavedOutputCompatibility::Chosen { analyses } => analyses
+                .iter()
+                .map(|id| {
+                    names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| "an analysis no longer in the plan".to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        Self {
+            current,
+            labels,
+            details,
+            picks,
+            scope: scope.clone(),
+        }
+    }
+
+    /// The analyses after option `index` is picked: every compatible one, or
+    /// the set with that analysis added or taken out. Taking out the last one
+    /// leaves every compatible analysis rather than none.
+    pub(crate) fn picked(&self, index: usize) -> Option<SavedOutputCompatibility> {
+        let Some(id) = *self.picks.get(index)? else {
+            return Some(SavedOutputCompatibility::AllCompatibleAnalyses);
+        };
+        let mut analyses = match &self.scope {
+            SavedOutputCompatibility::AllCompatibleAnalyses => Vec::new(),
+            SavedOutputCompatibility::Chosen { analyses } => analyses.clone(),
+        };
+        if let Some(position) = analyses.iter().position(|chosen| *chosen == id) {
+            analyses.remove(position);
+        } else {
+            analyses.push(id);
+        }
+        Some(if analyses.is_empty() {
+            SavedOutputCompatibility::AllCompatibleAnalyses
+        } else {
+            SavedOutputCompatibility::Chosen { analyses }
+        })
+    }
 }
 
 /// Replace one saved output as a single plan-configuration transaction.
@@ -1758,7 +1809,7 @@ pub(super) fn capture_count(ledger: &capture_ledger::CaptureLedger) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tone, compatibility_options, output_registry_summary};
+    use super::{AnalysesSelect, Tone, output_registry_summary};
     use crate::simulation::plan::AnalysisKind;
     use crate::state::SavedOutputCompatibility;
     use crate::workbench::simulate::test_host::SimulateTestHost;
@@ -1794,22 +1845,18 @@ mod tests {
             (first, second, named)
         };
 
-        let options = compatibility_options(&state.model);
+        let all = SavedOutputCompatibility::AllCompatibleAnalyses;
+        let picker = AnalysesSelect::of(&state.model, &all);
         let label_of = |wanted| {
-            options
+            let index = picker
+                .picks
                 .iter()
-                .find(|(_, scope)| {
-                    matches!(
-                        scope,
-                        SavedOutputCompatibility::SelectedAnalysis { analysis_id }
-                            if *analysis_id == wanted
-                    )
-                })
-                .map(|(label, _)| label.clone())
-                .expect("every instance in the plan earns an option")
+                .position(|pick| *pick == Some(wanted))
+                .expect("every instance in the plan earns an option");
+            picker.labels[index].clone()
         };
 
-        assert_eq!(label_of(named), "Only Loop gain");
+        assert_eq!(label_of(named), "Loop gain");
         assert_ne!(
             label_of(first),
             label_of(second),
@@ -1817,10 +1864,78 @@ mod tests {
         );
         for label in [label_of(first), label_of(second)] {
             assert!(
-                label.starts_with("Only #") && label.ends_with(AnalysisKind::Transient.label()),
+                label.starts_with('#') && label.ends_with(AnalysisKind::Transient.label()),
                 "an ambiguous instance keeps its plan position: {label}"
             );
         }
+    }
+
+    /// Analyses are every compatible one or a chosen set of any number, and
+    /// the one select authors both: a pick adds an analysis to the set or
+    /// takes it out, and the well names what the set holds.
+    #[test]
+    fn the_analyses_picker_builds_a_set_of_any_number() {
+        let mut state = SimulateTestHost::default();
+        let (tran, ac, stb) = {
+            let plan = state
+                .model
+                .sim_setup
+                .stable_analysis_plan_mut()
+                .expect("the test instance carries a stable plan");
+            let mut add = |kind, name| {
+                let (id, _) = plan.insert(kind).expect("the analysis inserts");
+                plan.set_instance_name(id, name).expect("the name is free");
+                id
+            };
+            (
+                add(AnalysisKind::Transient, "tran1"),
+                add(AnalysisKind::Ac, "ac1"),
+                add(AnalysisKind::Stb, "stb1"),
+            )
+        };
+        let pick = |scope: &SavedOutputCompatibility, name: &str| {
+            let picker = AnalysesSelect::of(&state.model, scope);
+            let index = picker
+                .labels
+                .iter()
+                .position(|label| label == name)
+                .expect("the analysis is offered");
+            picker.picked(index).expect("the option exists")
+        };
+        let all = SavedOutputCompatibility::AllCompatibleAnalyses;
+
+        let one = pick(&all, "ac1");
+        assert_eq!(one, SavedOutputCompatibility::only(ac));
+        let two = pick(&one, "stb1");
+        assert_eq!(
+            two,
+            SavedOutputCompatibility::Chosen {
+                analyses: vec![ac, stb]
+            }
+        );
+        let picker = AnalysesSelect::of(&state.model, &two);
+        assert_eq!(picker.current, "ac1, stb1");
+        let chosen = |name: &str| {
+            let index = picker
+                .labels
+                .iter()
+                .position(|label| label == name)
+                .unwrap();
+            picker.details[index].clone()
+        };
+        assert_eq!(
+            [chosen("tran1"), chosen("ac1"), chosen("stb1")],
+            ["", "chosen", "chosen"]
+        );
+        assert!(!two.chooses(tran));
+
+        assert_eq!(pick(&two, "ac1"), SavedOutputCompatibility::only(stb));
+        assert_eq!(
+            pick(&SavedOutputCompatibility::only(stb), "stb1"),
+            all,
+            "taking out the last analysis leaves every compatible one, not none"
+        );
+        assert_eq!(pick(&two, all.label()), all);
     }
 
     #[test]

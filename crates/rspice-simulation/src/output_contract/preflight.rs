@@ -148,15 +148,14 @@ pub fn preflight_saved_output<'a>(
     }
     let (storage_estimate, bytes_by_analysis, streamed_analysis_ids) =
         storage_estimate(&contracts, &analyses);
-    let retained_engine_source_analysis_ids =
-        if output.save_policy == SavedOutputPolicy::OnDemandFromRetainedState {
-            contracts
-                .iter()
-                .map(PreparedSavedOutput::analysis_id)
-                .collect()
-        } else {
-            Vec::new()
-        };
+    let retained_engine_source_analysis_ids = if !output.save {
+        contracts
+            .iter()
+            .map(PreparedSavedOutput::analysis_id)
+            .collect()
+    } else {
+        Vec::new()
+    };
     SavedOutputPreflightReport {
         semantic_status,
         storage_estimate,
@@ -172,7 +171,7 @@ fn semantic_status(
     contracts: &[PreparedSavedOutput],
     analyses: &[(AnalysisInstanceId, &AnalysisSpec)],
 ) -> SavedOutputSemanticStatus {
-    if output.kind == SavedOutputKind::RfPortQuantity {
+    if output.kind() == SavedOutputKind::RfPortQuantity {
         let mut requires_elaboration = false;
         for contract in contracts {
             let Some((_, spec)) = analyses
@@ -202,7 +201,7 @@ fn semantic_status(
         };
     }
 
-    let reason = match output.kind {
+    let reason = match output.kind() {
         SavedOutputKind::RawVoltageOrCurrent => {
             "probe grammar and analysis ownership are valid; node/branch existence is bound to the sealed executable netlist"
         }
@@ -244,23 +243,13 @@ fn storage_estimate(
     let mut streamed = Vec::new();
     let mut total = 0_u64;
     for contract in contracts {
-        if contract.policy == SavedOutputPolicy::OnDemandFromRetainedState {
+        if !contract.save {
             continue;
         }
         if contract.kind == SavedOutputKind::DerivedExpression {
             return (
                 indeterminate(format!(
                     "'{}' storage depends on the evaluated sample domain and real or complex result",
-                    contract.name
-                )),
-                Vec::new(),
-                Vec::new(),
-            );
-        }
-        if contract.policy == SavedOutputPolicy::FailureDiagnosticsOnly {
-            return (
-                indeterminate(format!(
-                    "'{}' is retained only on failure, so its storage depends on the partial dataset available at the failure boundary",
                     contract.name
                 )),
                 Vec::new(),
@@ -345,16 +334,6 @@ fn deterministic_sample_count(
 ) -> Result<u64, String> {
     if contract.kind == SavedOutputKind::DeviceOperatingPointQuantity {
         return Ok(1);
-    }
-    if let Some(grid) = contract.selection_grid {
-        let intervals = ((grid.stop - grid.start) / grid.step).ceil();
-        if !intervals.is_finite() || intervals < 0.0 || intervals >= u64::MAX as f64 {
-            return Err(format!(
-                "'{}' selected-point grid exceeds the supported estimate range",
-                contract.name
-            ));
-        }
-        return Ok(intervals as u64 + 1);
     }
     let count = match spec {
         AnalysisSpec::DcOp { .. } => Some(1_usize),
@@ -531,14 +510,11 @@ fn stores_complex_components(kind: SavedOutputKind, run_type: AnalysisRunType) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn output(policy: SavedOutputPolicy) -> SavedOutput {
+    fn output() -> SavedOutput {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "output_voltage",
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            policy,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("valid output")
     }
@@ -555,7 +531,7 @@ mod tests {
 
     #[test]
     fn preflight_estimates_frequency_storage_from_runtime_grids() {
-        let output = output(SavedOutputPolicy::EveryAcceptedPoint);
+        let output = output();
         let analysis_id = AnalysisInstanceId::new();
         for (start_freq, stop_freq, points_per_unit, sweep, expected_count) in [
             (1.0, 1000.0, 10, FrequencySweep::Decade, 31),
@@ -588,7 +564,7 @@ mod tests {
     /// analysis fixes it is still priced at that grid.
     #[test]
     fn an_automatic_node_voltage_streams_on_a_transient() {
-        let automatic = output(SavedOutputPolicy::EveryAcceptedPoint)
+        let automatic = output()
             .with_origin(rspice_simulation_contract::saved_output::SavedOutputOrigin::Automatic);
         let (transient, ac) = (AnalysisInstanceId::new(), AnalysisInstanceId::new());
         let report = preflight_saved_output(&automatic, [(transient, &transient_spec())]);
@@ -618,7 +594,7 @@ mod tests {
     /// nothing to refuse it on.
     #[test]
     fn an_output_at_every_accepted_point_streams_on_a_transient() {
-        let output = output(SavedOutputPolicy::EveryAcceptedPoint);
+        let output = output();
         let (analysis, spec) = (AnalysisInstanceId::new(), transient_spec());
         let report = preflight_saved_output(&output, [(analysis, &spec)]);
         assert_eq!(
@@ -626,21 +602,6 @@ mod tests {
             &SavedOutputStorageEstimate::ExactBytes(0)
         );
         assert_eq!(report.streamed_analysis_ids(), [analysis]);
-    }
-
-    #[test]
-    fn preflight_exactly_bounds_default_schematic_probe_grid() {
-        let output = output(SavedOutputPolicy::SelectedAndFinalPoints);
-        let spec = transient_spec();
-        let report = preflight_saved_output(&output, [(AnalysisInstanceId::new(), &spec)]);
-
-        // 0 through 1 at 0.25 is five retained samples, each an f64 x/y
-        // pair. A display-decimated output keeps no drawing copy: its views
-        // read the store's tiles.
-        assert_eq!(
-            report.storage_estimate(),
-            &SavedOutputStorageEstimate::ExactBytes(5 * 2 * 8)
-        );
     }
 
     #[test]

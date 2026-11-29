@@ -21,9 +21,7 @@ use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
-use crate::state::{
-    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming,
-};
+use crate::state::{SavedOutput, SavedOutputCompatibility, SavedOutputKind};
 use crate::ui::widgets::IconButton;
 use crate::workbench::state::{CaptureGroupDraft, CaptureGroupRuleDraft};
 

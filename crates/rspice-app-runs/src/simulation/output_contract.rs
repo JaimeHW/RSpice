@@ -10,15 +10,11 @@ use crate::simulation::config::NoiseSweepType;
 #[cfg(test)]
 use crate::simulation::multi_run::{AnalysisSpec, FrequencySweep};
 #[cfg(test)]
-use crate::state::{
-    SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputMaterializationStatus,
-    SavedOutputPolicy, SavedOutputStreaming,
-};
+use crate::state::{SavedOutput, SavedOutputCompatibility, SavedOutputMaterializationStatus};
 #[cfg(test)]
 use rspice_simulation::output_contract::{
-    SavedOutputSemanticStatus, SavedOutputStorageEstimate, TransientSelectionGrid,
-    compile_saved_output_contracts, preflight_saved_output,
-    retained_engine_source_upper_bound_bytes,
+    SavedOutputSemanticStatus, SavedOutputStorageEstimate, compile_saved_output_contracts,
+    preflight_saved_output, retained_engine_source_upper_bound_bytes,
 };
 #[cfg(test)]
 use std::sync::Arc;
@@ -72,14 +68,6 @@ fn resolve_raw_probe(
 }
 
 #[cfg(test)]
-fn resample_selected_and_final(
-    waveform: &RetainedTrace,
-    grid: TransientSelectionGrid,
-) -> Result<RetainedTrace, String> {
-    materialization::resample_selected_and_final(waveform, grid)
-}
-
-#[cfg(test)]
 pub(crate) mod binding_tests;
 #[cfg(test)]
 mod complex_tests;
@@ -130,16 +118,16 @@ mod tests {
         }
     }
 
-    fn output(policy: SavedOutputPolicy) -> SavedOutput {
+    /// `V(out)`, stored at every point or, when not `save`d, evaluated on
+    /// demand.
+    fn output(save: bool) -> SavedOutput {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "output_voltage",
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            policy,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("valid output")
+        .with_save(save)
     }
 
     fn transient_spec() -> AnalysisSpec {
@@ -155,7 +143,7 @@ mod tests {
     #[test]
     fn every_accepted_materializes_exact_source_and_receipt() {
         let contract = PreparedSavedOutput::prepare(
-            &output(SavedOutputPolicy::EveryAcceptedPoint),
+            &output(true),
             AnalysisInstanceId::new(),
             &transient_spec(),
         )
@@ -185,40 +173,50 @@ mod tests {
         ));
     }
 
+    /// An output whose expression reads one number keeps that number on its
+    /// record and draws nothing: no flat trace beside its source, none in the
+    /// live preview, whether it is saved or evaluated on demand.
     #[test]
-    fn selected_and_final_uses_configured_grid_and_exact_final() {
-        let contract = PreparedSavedOutput::prepare(
-            &output(SavedOutputPolicy::SelectedAndFinalPoints),
-            AnalysisInstanceId::new(),
-            &transient_spec(),
-        )
-        .expect("prepare")
-        .expect("applies");
-        let mut analysis =
-            AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
-                RetainedTrace::new(
-                    "out",
-                    vec![0.0, 0.1, 0.4, 0.8, 1.0],
-                    vec![0.0, 1.0, 4.0, 8.0, 10.0],
-                    "#fff",
-                ),
-            ]);
-        materialize_saved_outputs(&mut analysis, &[contract]);
-        assert_eq!(
-            analysis.waveforms[1].x.in_memory().unwrap(),
-            &[0.0, 0.25, 0.5, 0.75, 1.0]
-        );
-        for (actual, expected) in analysis.waveforms[1]
-            .y
-            .in_memory()
-            .unwrap()
-            .iter()
-            .zip([0.0_f64, 2.5, 5.0, 7.5, 10.0])
-        {
-            let tolerance = 4.0 * f64::EPSILON * expected.abs().max(1.0);
+    fn an_output_that_reads_one_number_draws_no_trace() {
+        for save in [true, false] {
+            let output = SavedOutput::new(
+                "peak",
+                "max(V(out))",
+                SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("valid output")
+            .with_save(save);
+            let contract =
+                PreparedSavedOutput::prepare(&output, AnalysisInstanceId::new(), &transient_spec())
+                    .expect("prepare")
+                    .expect("applies");
+            let mut analysis =
+                AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+                    RetainedTrace::new("out", vec![0.0, 0.5, 1.0], vec![0.0, 4.0, 2.0], "#fff"),
+                ]);
             assert!(
-                (actual - expected).abs() <= tolerance,
-                "interpolated {actual:.17e} differs from {expected:.17e} by more than {tolerance:.3e}"
+                materialize_live_saved_outputs(&analysis, std::slice::from_ref(&contract))
+                    .is_empty(),
+                "save = {save}: the live preview draws nothing for one number"
+            );
+            materialize_saved_outputs(&mut analysis, &[contract]);
+            assert_eq!(
+                analysis
+                    .waveforms
+                    .iter()
+                    .map(|waveform| waveform.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["out"],
+                "save = {save}: nothing is drawn beside the source"
+            );
+            let receipt = &analysis.saved_output_receipts[0];
+            assert_eq!(
+                receipt.status,
+                SavedOutputMaterializationStatus::Evaluated {
+                    value: rspice_results::saved_output::ScalarOutputValue::new(4.0)
+                        .expect("a finite number"),
+                },
+                "save = {save}: the record keeps the number"
             );
         }
     }
@@ -226,7 +224,7 @@ mod tests {
     #[test]
     fn on_demand_is_deferred_then_materializes_from_retained_source() {
         let contract = PreparedSavedOutput::prepare(
-            &output(SavedOutputPolicy::OnDemandFromRetainedState),
+            &output(false),
             AnalysisInstanceId::new(),
             &transient_spec(),
         )
@@ -249,7 +247,7 @@ mod tests {
     #[test]
     fn deferred_materialization_is_atomic_when_the_output_name_collides() {
         let contract = PreparedSavedOutput::prepare(
-            &output(SavedOutputPolicy::OnDemandFromRetainedState),
+            &output(false),
             AnalysisInstanceId::new(),
             &transient_spec(),
         )
@@ -277,12 +275,9 @@ mod tests {
     #[test]
     fn live_output_projection_draws_the_history_as_given_and_does_not_mutate_source_precision() {
         let live_output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "output_voltage",
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
         )
         .expect("valid live output");
         let contract = PreparedSavedOutput::prepare(
@@ -311,39 +306,9 @@ mod tests {
     }
 
     #[test]
-    fn failure_only_is_suppressed_on_success_and_materializes_partial_failure_data() {
-        let contract = PreparedSavedOutput::prepare(
-            &output(SavedOutputPolicy::FailureDiagnosticsOnly),
-            AnalysisInstanceId::new(),
-            &transient_spec(),
-        )
-        .expect("prepare")
-        .expect("applies");
-        let source = RetainedTrace::new("out", vec![0.0, 0.1], vec![0.0, 1.0], "#fff");
-        let mut success = AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
-            .with_waveforms(vec![source.clone()]);
-        materialize_saved_outputs(&mut success, std::slice::from_ref(&contract));
-        assert_eq!(
-            success.saved_output_receipts[0].status,
-            SavedOutputMaterializationStatus::SuppressedOnSuccess
-        );
-
-        let mut failed = AnalysisResult::failed(1, AnalysisType::Transient, "TRAN", "failed")
-            .with_waveforms(vec![source]);
-        materialize_saved_outputs(&mut failed, &[contract]);
-        assert!(matches!(
-            failed.saved_output_receipts[0].status,
-            SavedOutputMaterializationStatus::Materialized {
-                sample_count: 2,
-                ..
-            }
-        ));
-    }
-
-    #[test]
     fn plan_retention_discards_unselected_engine_waveforms() {
         let contract = PreparedSavedOutput::prepare(
-            &output(SavedOutputPolicy::EveryAcceptedPoint),
+            &output(true),
             AnalysisInstanceId::new(),
             &transient_spec(),
         )
@@ -367,7 +332,7 @@ mod tests {
 
     #[test]
     fn retained_output_keeps_save_and_initial_display_intent_separate() {
-        let saved = output(SavedOutputPolicy::EveryAcceptedPoint)
+        let saved = output(true)
             .with_display_intent(crate::state::SavedOutputDisplayIntent::DataBrowserOnly);
         let contract =
             PreparedSavedOutput::prepare(&saved, AnalysisInstanceId::new(), &transient_spec())
@@ -403,7 +368,7 @@ mod tests {
 
     #[test]
     fn on_demand_retention_keeps_source_and_reports_plan_level_source_ownership() {
-        let deferred = output(SavedOutputPolicy::OnDemandFromRetainedState);
+        let deferred = output(false);
         let analysis_id = AnalysisInstanceId::new();
         let contract = PreparedSavedOutput::prepare(&deferred, analysis_id, &transient_spec())
             .expect("prepare")
@@ -435,12 +400,9 @@ mod tests {
     #[test]
     fn sp_port_bounds_and_multi_digit_indices_bind_to_the_retained_circuit() {
         let output = SavedOutput::new(
-            SavedOutputKind::RfPortQuantity,
             "forward_gain",
             "S(10,1)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("syntactically valid output");
         let spec = AnalysisSpec::SParameter {
@@ -500,5 +462,42 @@ mod tests {
             missing.saved_output_receipts[0].status,
             SavedOutputMaterializationStatus::Unavailable { .. }
         ));
+    }
+
+    #[test]
+    fn an_output_chosen_for_two_analyses_is_evaluated_on_both_and_no_other() {
+        let stb = AnalysisSpec::Stb {
+            probe_node: "loop".to_owned(),
+            start_freq: 1.0,
+            stop_freq: 1.0e6,
+            sweep: FrequencySweep::Decade,
+            points_per_decade: 10,
+            compute_nyquist: false,
+        };
+        let ac = super::fixtures::ac();
+        let tran = transient_spec();
+        let (ac1, stb1, tran1) = (
+            AnalysisInstanceId::new(),
+            AnalysisInstanceId::new(),
+            AnalysisInstanceId::new(),
+        );
+        for expression in ["2*V(out)", "bandwidth(V(out))"] {
+            let mut output = SavedOutput::new(
+                "loop_output",
+                expression,
+                SavedOutputCompatibility::Chosen {
+                    analyses: vec![ac1, stb1],
+                },
+            )
+            .expect("valid output");
+            output.origin = crate::state::SavedOutputOrigin::Plan;
+            let evaluated_on =
+                compile_saved_output_contracts(&output, [(ac1, &ac), (stb1, &stb), (tran1, &tran)])
+                    .unwrap()
+                    .iter()
+                    .map(PreparedSavedOutput::analysis_id)
+                    .collect::<Vec<_>>();
+            assert_eq!(evaluated_on, [ac1, stb1], "{expression}");
+        }
     }
 }

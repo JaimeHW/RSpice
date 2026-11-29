@@ -49,6 +49,9 @@ pub struct Cell {
     /// How many values answered at this point: more than one where analyses
     /// or Monte Carlo trials share it.
     pub evidence_count: usize,
+    /// Why the worst of them holds no value, when it holds none and its
+    /// producer said: `phaseMargin finds no frequency … crosses 0 dB`.
+    pub failure: Option<String>,
 }
 
 /// What a specification's row says of the run.
@@ -106,6 +109,9 @@ pub struct Row {
     pub verdict: Option<SpecificationVerdict>,
     /// The Monte Carlo trials that answered it, when any did.
     pub statistics: Option<Statistics>,
+    /// Why its worst point holds no value, when it holds none and its
+    /// producer said.
+    pub failure: Option<String>,
 }
 
 impl Row {
@@ -382,6 +388,7 @@ fn row<W: AsRef<RetainedWaveform>>(
                     value: None,
                     signed_margin: None,
                     evidence_count: 0,
+                    failure: None,
                 };
             }
             let status = status_of(&mut evidence);
@@ -391,12 +398,14 @@ fn row<W: AsRef<RetainedWaveform>>(
                 value: worst.value,
                 signed_margin: worst.signed_margin,
                 evidence_count: evidence.len(),
+                failure: worst.failure.clone(),
             }
         })
         .collect::<Vec<_>>();
 
     let mut ordered = candidates.iter().collect::<Vec<_>>();
     let verdict = verdict_over(specification, &mut ordered);
+    let failure = ordered.first().and_then(|worst| worst.failure.clone());
     let worst = ordered.first().map(|worst| Worst {
         value: worst.value,
         signed_margin: worst.signed_margin,
@@ -472,6 +481,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         status,
         verdict: judged.then_some(verdict),
         statistics,
+        failure,
     }
 }
 

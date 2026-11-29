@@ -44,19 +44,15 @@ pub fn group_draft(group: &crate::state::CaptureGroup) -> CaptureGroupDraft {
         group: Some(group.id),
         name: group.name.clone(),
         rules,
-        points: group.points.and_then(|points| {
-            SavedOutputPolicy::ALL
-                .iter()
-                .position(|candidate| *candidate == points)
-        }),
-        streaming: group.streaming.and_then(|streaming| {
-            SavedOutputStreaming::ALL
-                .iter()
-                .position(|candidate| *candidate == streaming)
-        }),
+        save: group
+            .save
+            .and_then(|save| SAVE_CHOICES.iter().position(|(_, value)| *value == save)),
         validation_error: None,
     }
 }
+
+/// What a group can impose on its members' Save tick, beside leaving it.
+const SAVE_CHOICES: [(&str, bool); 2] = [("Every point", true), ("On demand", false)];
 
 /// An optional choice as one select: the inherit option, then the real ones.
 ///
@@ -97,13 +93,9 @@ pub(super) fn capture_group_dialog(
         .iter()
         .map(|kind| kind.label())
         .collect::<Vec<_>>();
-    let points_options = SavedOutputPolicy::ALL
+    let save_options = SAVE_CHOICES
         .iter()
-        .map(|policy| policy.label())
-        .collect::<Vec<_>>();
-    let streaming_options = SavedOutputStreaming::ALL
-        .iter()
-        .map(|streaming| streaming.label())
+        .map(|(label, _)| *label)
         .collect::<Vec<_>>();
     let choice = Dialog::new(
         if editing {
@@ -202,27 +194,14 @@ pub(super) fn capture_group_dialog(
                 workflow_section_heading(ui, "Capture policy for members");
                 optional_choice_field(
                     ui,
-                    "capture-group-points",
-                    "Points",
-                    &mut draft.points,
+                    "capture-group-save",
+                    "Save",
+                    &mut draft.save,
                     INHERIT_CHOICE,
-                    &points_options,
-                );
-                optional_choice_field(
-                    ui,
-                    "capture-group-streaming",
-                    "Streaming",
-                    &mut draft.streaming,
-                    INHERIT_CHOICE,
-                    &streaming_options,
+                    &save_options,
                 );
                 ui.add_space(8.0);
-                property_row_wrapped(
-                    ui,
-                    "Unset axes",
-                    "keep each member's own choice, so a group can change one decision without \
-                     restating the other",
-                );
+                property_row_wrapped(ui, "Unset", "keeps each member's own Save tick");
                 property_row_wrapped(
                     ui,
                     "Resolution order",
@@ -263,12 +242,9 @@ fn capture_group_from_draft(
         rule.validate()?;
         group.rules.push(rule);
     }
-    group.points = draft
-        .points
-        .and_then(|index| SavedOutputPolicy::ALL.get(index).copied());
-    group.streaming = draft
-        .streaming
-        .and_then(|index| SavedOutputStreaming::ALL.get(index).copied());
+    group.save = draft
+        .save
+        .and_then(|index| SAVE_CHOICES.get(index).map(|(_, save)| *save));
     // Editing keeps the record's identity and the outputs the group names
     // directly: those are membership decisions made elsewhere, and dropping
     // them here would delete work the form never showed. The rules are not in

@@ -210,26 +210,22 @@ fn the_exported_deck_runs_with_the_converter_edge_the_application_ran() {
         "{deck}"
     );
 
-    let mut run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
+    let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
         &deck,
         &path,
         rspice_results::run::SimulationRunLifecycle::Completed,
     );
     let _ = std::fs::remove_dir_all(&moved);
-    // The deck route keeps every solver point; the application's run samples
-    // on the transient's 1 ns output grid. The same solve sampled on that
-    // grid is the same trace.
-    let current = run.analyses[0]
+    // The deck route and the application's run each keep every point the
+    // solver accepted, so the same solve is the same trace.
+    let sampled = run.analyses[0]
         .waveforms
-        .iter_mut()
+        .iter()
         .find(|wave| wave.name.eq_ignore_ascii_case("I(V1)"))
-        .expect("the deck route keeps the drive current");
-    *current = rspice_simulation::output_contract::materialization::resample_selected_and_final(
-        &*current,
-        crate::feature_tests::code::netlist_export::output_grid(&deck),
-    )
-    .expect("the exported trace samples on the output grid");
-    let sampled = current.y.samples(..).collect::<Vec<f64>>();
+        .expect("the deck route keeps the drive current")
+        .y
+        .samples(..)
+        .collect::<Vec<f64>>();
     let ran = page
         .app
         .state

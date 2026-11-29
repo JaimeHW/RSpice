@@ -1,15 +1,16 @@
 //! Saved-output records, and the field validators the project model shares.
 //!
-//! A saved output names a signal, how precisely to keep it, whether it may
-//! stream, and what makes a retained result compatible with the request.
-//! Shared lexical validation comes from `rspice-vocabulary`, independently
-//! of a live project workspace.
+//! A saved output is a name, an expression in the calculator's language, the
+//! analyses it applies to, whether it plots and what of it is saved. Its kind
+//! is read from its expression, never chosen. Shared lexical validation comes
+//! from `rspice-vocabulary`, independently of a live project workspace.
 
 use rspice_vocabulary::text_validation::{validate_bounded_text, validate_parameter_name};
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use rspice_results::calculator::domain::{ExpressionDomain, WaveformDomain};
 use rspice_results::calculator::parser::Parser;
 use rspice_vocabulary::product::{AnalysisInstanceId, ObjectRevision, SavedOutputId};
 
@@ -17,9 +18,8 @@ pub use crate::output_policy::OutputSelectionMode;
 
 use rspice_results::saved_output::parse_probe_target;
 pub use rspice_results::saved_output::{
-    ComplexExpressionPolicy, SavedOutputDisplayIntent, SavedOutputKind, SavedOutputPolicy,
-    SavedOutputStreaming, device_current_probe, raw_probe_unit, saved_output_references,
-    validate_raw_probe,
+    ComplexExpressionPolicy, SavedOutputDisplayIntent, SavedOutputKind, device_current_probe,
+    raw_probe_unit, saved_output_references, validate_raw_probe,
 };
 
 /// Authored authority for a saved output. Probe-owned rows remain in the plan
@@ -35,25 +35,44 @@ pub enum SavedOutputOrigin {
     Automatic,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The analyses an output applies to: every analysis of the test that can
+/// give it a value, or a chosen set of them, any number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedOutputCompatibility {
-    OpTranAc,
+    #[default]
     AllCompatibleAnalyses,
-    SelectedAnalysis { analysis_id: AnalysisInstanceId },
+    Chosen {
+        analyses: Vec<AnalysisInstanceId>,
+    },
 }
 
 impl SavedOutputCompatibility {
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Self::OpTranAc => "OP + TRAN + AC",
-            Self::AllCompatibleAnalyses => "All compatible analyses",
-            Self::SelectedAnalysis { .. } => "Selected analysis only",
+    /// The output applies to `analysis` alone.
+    #[must_use]
+    pub fn only(analysis: AnalysisInstanceId) -> Self {
+        Self::Chosen {
+            analyses: vec![analysis],
         }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::AllCompatibleAnalyses => "All compatible analyses",
+            Self::Chosen { analyses } if analyses.len() == 1 => "Selected analysis only",
+            Self::Chosen { .. } => "Chosen analyses",
+        }
+    }
+
+    /// Whether `analysis` is one the output was chosen for; `false` for an
+    /// output that applies to every compatible analysis.
+    #[must_use]
+    pub fn chooses(&self, analysis: AnalysisInstanceId) -> bool {
+        matches!(self, Self::Chosen { analyses } if analyses.contains(&analysis))
     }
 }
 
-/// Persisted waveform/data contract owned by the simulation plan.
+/// One output of a test, owned by its plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedOutput {
@@ -64,7 +83,6 @@ pub struct SavedOutput {
     pub origin: SavedOutputOrigin,
     #[serde(default)]
     pub display_intent: SavedOutputDisplayIntent,
-    pub kind: SavedOutputKind,
     pub name: String,
     pub source_expression: String,
     #[serde(
@@ -73,38 +91,75 @@ pub struct SavedOutput {
     )]
     pub complex_policy: ComplexExpressionPolicy,
     pub compatible_analyses: SavedOutputCompatibility,
-    pub save_policy: SavedOutputPolicy,
-    pub streaming: SavedOutputStreaming,
+    /// Stored at every point the analysis keeps, or, unticked, left as a
+    /// recipe the run's retained data evaluates on demand.
+    #[serde(default = "saved_at_every_point")]
+    pub save: bool,
+}
+
+const fn saved_at_every_point() -> bool {
+    true
 }
 
 impl SavedOutput {
     pub fn new(
-        kind: SavedOutputKind,
         name: impl Into<String>,
         source_expression: impl Into<String>,
         compatible_analyses: SavedOutputCompatibility,
-        save_policy: SavedOutputPolicy,
-        streaming: SavedOutputStreaming,
     ) -> Result<Self, String> {
         let output = Self {
             id: SavedOutputId::new(),
             revision: ObjectRevision::INITIAL,
             origin: SavedOutputOrigin::Plan,
             display_intent: SavedOutputDisplayIntent::Plot,
-            kind,
             name: name.into(),
             source_expression: source_expression.into(),
-            complex_policy: if kind == SavedOutputKind::DerivedExpression {
-                ComplexExpressionPolicy::Rectangular
-            } else {
-                ComplexExpressionPolicy::Magnitude
-            },
+            complex_policy: ComplexExpressionPolicy::Rectangular,
             compatible_analyses,
-            save_policy,
-            streaming,
+            save: true,
         };
         output.validate()?;
         Ok(output)
+    }
+
+    /// What the output is, read from its expression.
+    #[must_use]
+    pub fn kind(&self) -> SavedOutputKind {
+        SavedOutputKind::of_expression(&self.source_expression)
+    }
+
+    /// What the output's expression needs of an analysis to be read from it:
+    /// `bandwidth(V(out)/V(in))` a frequency sweep, `rise(V(out))` a time
+    /// axis, anything without a measurement nothing. An analysis that does
+    /// not hold it gives the output no value: the output does not apply
+    /// there.
+    #[must_use]
+    pub fn expression_domain(&self) -> ExpressionDomain {
+        expression_domain(self.kind(), &self.source_expression)
+    }
+
+    /// The unit the output's value reads in, from its expression alone: `Hz`
+    /// for `bandwidth(V(out)/V(in))`, `V` for `V(out)` or `max(V(out))`, `s`
+    /// for a rise time; empty for a ratio, a plain number, or where nothing
+    /// states one.
+    #[must_use]
+    pub fn value_unit(&self) -> String {
+        value_unit(
+            self.kind(),
+            &self.source_expression,
+            self.expression_domain(),
+        )
+    }
+
+    /// How a complex signal reads in the output: as the output says for an
+    /// expression, and as the probe's own magnitude for every other kind.
+    #[must_use]
+    pub fn complex_policy_in_effect(&self) -> ComplexExpressionPolicy {
+        if self.kind() == SavedOutputKind::DerivedExpression {
+            self.complex_policy
+        } else {
+            ComplexExpressionPolicy::Magnitude
+        }
     }
 
     #[must_use]
@@ -119,12 +174,14 @@ impl SavedOutput {
         self
     }
 
+    /// The output stored at every point, or left to be evaluated on demand.
+    #[must_use]
+    pub fn with_save(mut self, save: bool) -> Self {
+        self.save = save;
+        self
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.kind != SavedOutputKind::DerivedExpression
-            && !self.complex_policy.reads_magnitudes()
-        {
-            return Err("complex expression policy applies only to derived expressions".to_owned());
-        }
         validate_bounded_text("name", &self.name, 256, false)?;
         validate_bounded_text(
             "source or expression",
@@ -132,14 +189,14 @@ impl SavedOutput {
             8_192,
             false,
         )?;
-        validate_saved_output_expression(self.kind, &self.source_expression)
+        validate_saved_output_expression(self.kind(), &self.source_expression)
     }
 
     /// Unit preview derived from the output schema without inspecting a
     /// mutable result dataset. Derived expressions remain explicit until the
     /// calculator's dimensional resolver evaluates their dependencies.
     pub fn inferred_unit(&self) -> &'static str {
-        match self.kind {
+        match self.kind() {
             SavedOutputKind::RawVoltageOrCurrent => match raw_probe_unit(&self.source_expression) {
                 Some("V") => "volts",
                 Some("A") => "amperes",
@@ -153,11 +210,10 @@ impl SavedOutput {
     }
 
     pub const fn status_label(&self) -> &'static str {
-        match self.save_policy {
-            SavedOutputPolicy::EveryAcceptedPoint => "full capture",
-            SavedOutputPolicy::SelectedAndFinalPoints => "selected + final",
-            SavedOutputPolicy::OnDemandFromRetainedState => "retained-state derivation",
-            SavedOutputPolicy::FailureDiagnosticsOnly => "failure diagnostics",
+        if self.save {
+            "every point"
+        } else {
+            "on demand"
         }
     }
 
@@ -168,13 +224,13 @@ impl SavedOutput {
         let mut cloned = self.clone();
         cloned.id = SavedOutputId::new();
         cloned.revision = ObjectRevision::INITIAL;
-        if let SavedOutputCompatibility::SelectedAnalysis { analysis_id } =
-            &mut cloned.compatible_analyses
-        {
-            *analysis_id = analysis_identity_map
-                .get(analysis_id)
-                .copied()
-                .ok_or(*analysis_id)?;
+        if let SavedOutputCompatibility::Chosen { analyses } = &mut cloned.compatible_analyses {
+            for analysis_id in analyses {
+                *analysis_id = analysis_identity_map
+                    .get(analysis_id)
+                    .copied()
+                    .ok_or(*analysis_id)?;
+            }
         }
         Ok(cloned)
     }
@@ -186,23 +242,69 @@ fn validate_saved_output_expression(kind: SavedOutputKind, expression: &str) -> 
         SavedOutputKind::RawVoltageOrCurrent => validate_raw_probe(expression),
         SavedOutputKind::DerivedExpression => parse_calculator_expression(expression),
         SavedOutputKind::DeviceOperatingPointQuantity => validate_device_op_probe(expression),
-        SavedOutputKind::NoiseContributor => {
-            if parse_probe_target(expression).is_ok() {
-                Ok(())
+        // An expression reads as either only when it is written as one.
+        SavedOutputKind::NoiseContributor | SavedOutputKind::RfPortQuantity => Ok(()),
+    }
+}
+
+/// The axis an output's expression needs of the analyses it is read from:
+/// any, for a probe or an expression without a measurement.
+fn expression_domain(kind: SavedOutputKind, expression: &str) -> ExpressionDomain {
+    if kind != SavedOutputKind::DerivedExpression {
+        return ExpressionDomain::Any;
+    }
+    Parser::new(
+        expression.trim(),
+        crate::spice_value::parse_spice_value_checked,
+    )
+    .try_parse()
+    .map_or(ExpressionDomain::Any, |parsed| {
+        ExpressionDomain::of(&parsed)
+    })
+}
+
+/// What [`SavedOutput::value_unit`] reads: a voltage in volts and a current
+/// in amperes, over the axis the expression's measurements read.
+fn value_unit(kind: SavedOutputKind, expression: &str, domain: ExpressionDomain) -> String {
+    struct Units(&'static str);
+    impl rspice_results::calculator::evaluator::UnitContext for Units {
+        fn signal_unit(&self, signal: &str, _dataset: Option<&str>) -> Option<String> {
+            let quantity = signal.split('(').next()?.trim();
+            if quantity.eq_ignore_ascii_case("V") {
+                Some("V".to_owned())
+            } else if quantity.eq_ignore_ascii_case("I") {
+                Some("A".to_owned())
             } else {
-                parse_calculator_expression(expression)
+                None
             }
         }
-        SavedOutputKind::RfPortQuantity => {
-            if !expression
-                .get(..2)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("S("))
-            {
-                return Err("RF port quantity must use S(port, port) syntax".to_owned());
-            }
-            parse_calculator_expression(expression)
+
+        fn x_unit(&self) -> String {
+            self.0.to_owned()
         }
     }
+    if !matches!(
+        kind,
+        SavedOutputKind::RawVoltageOrCurrent | SavedOutputKind::DerivedExpression
+    ) {
+        return String::new();
+    }
+    let axis = match domain {
+        ExpressionDomain::Only(WaveformDomain::Frequency) => "Hz",
+        ExpressionDomain::Only(WaveformDomain::Time) => "s",
+        ExpressionDomain::Any | ExpressionDomain::Both => "",
+    };
+    Parser::new(
+        expression.trim(),
+        crate::spice_value::parse_spice_value_checked,
+    )
+    .try_parse()
+    .ok()
+    .and_then(|parsed| {
+        rspice_results::calculator::evaluator::infer_unit(&parsed, &Units(axis)).ok()
+    })
+    .map(|unit| unit.label())
+    .unwrap_or_default()
 }
 
 fn parse_calculator_expression(expression: &str) -> Result<(), String> {
@@ -233,9 +335,9 @@ mod tests {
 
     #[test]
     fn complex_policy_keeps_its_wire_format() {
-        let raw = raw_output("V(out)").unwrap();
-        let mut json = serde_json::to_value(&raw).unwrap();
-        json["kind"] = "derived_expression".into();
+        let mut derived = raw_output("V(out)*2").unwrap();
+        derived.complex_policy = ComplexExpressionPolicy::Magnitude;
+        let mut json = serde_json::to_value(&derived).unwrap();
         assert!(json.get("complex_policy").is_none());
         let first: SavedOutput = serde_json::from_value(json.clone()).unwrap();
         assert!(first.complex_policy.reads_magnitudes());
@@ -256,12 +358,9 @@ mod tests {
 
     fn raw_output(expression: &str) -> Result<SavedOutput, String> {
         SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             "probe",
             expression,
-            SavedOutputCompatibility::OpTranAc,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
         )
     }
 
@@ -283,7 +382,8 @@ mod tests {
         }
         for expression in ["V(/X1/)", "V(//n)", "V()", "V(a b)", "V(/X1/x2.n)"] {
             assert!(
-                raw_output(expression).is_err(),
+                validate_saved_output_expression(SavedOutputKind::RawVoltageOrCurrent, expression)
+                    .is_err(),
                 "{expression} must be rejected"
             );
         }
@@ -329,10 +429,11 @@ mod tests {
                 "{expression} must be rejected"
             );
         }
-        for expression in ["onoise", "x1.rload", "/X1/Rload", "V(x1.n) * 2"] {
+        for expression in ["noise(x1.rload)", "noise(/X1/Rload)"] {
+            let output = raw_output(expression).expect("a noise contributor");
             assert_eq!(
-                validate_saved_output_expression(SavedOutputKind::NoiseContributor, expression),
-                Ok(()),
+                output.kind(),
+                SavedOutputKind::NoiseContributor,
                 "{expression}"
             );
         }
@@ -342,12 +443,9 @@ mod tests {
     fn loading_a_project_keeps_the_expression_the_project_stored() {
         let stored = r#"{
             "id": "6f1c2a4e-3b7d-4c59-9e21-8a0f5d3b7c11",
-            "kind": "raw_voltage_or_current",
             "name": "probe",
             "source_expression": "V(x1.n)",
-            "compatible_analyses": { "kind": "op_tran_ac" },
-            "save_policy": "every_accepted_point",
-            "streaming": "store_only"
+            "compatible_analyses": { "kind": "all_compatible_analyses" }
         }"#;
         let output: SavedOutput = serde_json::from_str(stored).expect("a stored output loads");
         assert_eq!(
@@ -355,5 +453,28 @@ mod tests {
             "a read resolves the target; it does not rewrite what the project persisted"
         );
         assert_eq!(output.validate(), Ok(()));
+    }
+
+    /// An output's value reads in the unit its expression measures, which a
+    /// limit on it takes: a bandwidth in hertz, a peak voltage in volts, a
+    /// rise time in seconds, a ratio in nothing.
+    #[test]
+    fn an_output_value_reads_in_the_unit_its_expression_measures() {
+        for (expression, unit) in [
+            ("bandwidth(V(out)/V(in))", "Hz"),
+            ("max(V(out))", "V"),
+            ("rise(V(out), 10, 90)", "s"),
+            ("V(out)", "V"),
+            ("I(V1)", "A"),
+            ("V(out)/V(in)", ""),
+        ] {
+            let output = SavedOutput::new(
+                "value",
+                expression,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("a valid output");
+            assert_eq!(output.value_unit(), unit, "{expression}");
+        }
     }
 }

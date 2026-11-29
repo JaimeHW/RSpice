@@ -21,9 +21,7 @@ use rspice_design::library::{LibraryCatalog, ViewType};
 use rspice_design::projection::DesignProjection;
 use rspice_design::schematic::probe::SchematicProbe;
 use rspice_design_model::port::PortDirection;
-use rspice_results::saved_output::{
-    SavedOutputDisplayIntent, SavedOutputKind, SavedOutputPolicy, SavedOutputStreaming,
-};
+use rspice_results::saved_output::SavedOutputDisplayIntent;
 use rspice_simulation_contract::capture_group::{CaptureGroup, CaptureGroupMembership};
 use rspice_simulation_contract::output_policy::OutputSelectionMode;
 use rspice_simulation_contract::saved_output::{
@@ -371,12 +369,9 @@ fn effective_plan_saved_outputs(
             }
         }
         let mut output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             output_name,
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::SelectedAndFinalPoints,
-            SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
         )
         .map_err(|error| {
             PreparationError::new(
@@ -466,12 +461,9 @@ fn plotted_design_nets(
     {
         let probe = format!("V({})", candidate.name);
         let mut output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             probe.clone(),
             probe.clone(),
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
         )
         .map_err(|error| {
             PreparationError::new(

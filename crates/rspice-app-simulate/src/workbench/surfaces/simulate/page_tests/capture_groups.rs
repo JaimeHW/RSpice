@@ -15,21 +15,15 @@ use crate::workbench::simulate::test_host::SimulateTestHost;
 /// evidence that it did.
 #[test]
 fn adding_an_output_inside_a_rule_receipts_the_group_it_joined() {
-    use crate::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputStreaming,
-    };
+    use crate::state::{SavedOutput, SavedOutputCompatibility};
 
     let mut harness = SimulateTestHost::harness();
     seed_capture_group(&mut harness.model);
     let id = plan_id(&harness.model);
     let arriving = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "core_m",
         "V(x1.m)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("valid saved output");
 

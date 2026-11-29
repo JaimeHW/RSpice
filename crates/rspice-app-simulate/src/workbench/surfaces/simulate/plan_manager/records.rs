@@ -645,12 +645,9 @@ mod tests {
             .saved_outputs
             .push(
                 crate::state::SavedOutput::new(
-                    crate::state::SavedOutputKind::RawVoltageOrCurrent,
                     "vout".to_owned(),
                     "V(out)".to_owned(),
                     crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-                    crate::state::SavedOutputPolicy::EveryAcceptedPoint,
-                    crate::state::SavedOutputStreaming::StoreOnly,
                 )
                 .expect("a raw node output is valid"),
             );

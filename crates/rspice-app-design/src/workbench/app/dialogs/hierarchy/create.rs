@@ -741,10 +741,7 @@ fn reject_child_netlist_errors(errors: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{
-        ComponentType, Point, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
-        SavedOutputPolicy, SavedOutputStreaming,
-    };
+    use crate::state::{ComponentType, Point, SavedOutput, SavedOutputCompatibility};
     use crate::workbench::design::test_host::DesignTestHost;
 
     fn two_selected_resistors() -> DesignTestHost {
@@ -1070,12 +1067,9 @@ mod tests {
             .saved_outputs
             .push(
                 SavedOutput::new(
-                    SavedOutputKind::RawVoltageOrCurrent,
                     "branch_current",
                     format!("I({selected_name})"),
-                    SavedOutputCompatibility::OpTranAc,
-                    SavedOutputPolicy::EveryAcceptedPoint,
-                    SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
+                    SavedOutputCompatibility::AllCompatibleAnalyses,
                 )
                 .expect("saved output"),
             );

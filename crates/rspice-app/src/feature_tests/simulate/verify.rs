@@ -645,3 +645,65 @@ fn the_filter_field_names_the_rows_of_the_open_view() {
     assert!(!simulate.container_draws_search);
     assert_eq!(simulate.placeholder, "");
 }
+
+/// A netlist test keeps its `.MEAS` lines: the deck's measurement is taken
+/// through the real run and kept on the run, as Results reads it. The deck
+/// divides 1 V across two equal resistors, so `vout` is 0.5 V. A netlist run
+/// belongs to no plan, so the plan's limits say so rather than judge it.
+#[test]
+fn a_netlist_tests_measurement_is_kept_on_its_run() {
+    use rspice_results::specification::{SpecEntry, SpecPointScope};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let run = rspice_app_runs::simulation::controller::test_execution::run_manual_deck_in(
+        &mut app.state,
+        "* divider\n\
+         vin in 0 dc 1\n\
+         r1 in out 1k\n\
+         r2 out 0 1k\n\
+         .tran 1n 10n\n\
+         .meas tran vout max v(out)\n\
+         .end\n",
+    );
+    assert!(
+        matches!(
+            run.lifecycle,
+            rspice_results::run::SimulationRunLifecycle::Completed
+        ),
+        "the deck runs: {:?}",
+        run.lifecycle
+    );
+    let vout = run
+        .analyses
+        .iter()
+        .flat_map(|analysis| analysis.scalar_evidence("vout"))
+        .find_map(|evidence| evidence.value)
+        .expect("the deck measured vout");
+    assert!((vout - 0.5).abs() < 1e-9, "vout is half of 1 V: {vout}");
+
+    let model = &mut app.state.model;
+    let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
+    model.workspace.content.replace_active_specs(
+        plan,
+        vec![SpecEntry {
+            measurement: "vout".to_owned(),
+            expression: String::new(),
+            min: Some(0.4),
+            max: None,
+            unit: "V".to_owned(),
+            scope: SpecPointScope::AllPoints,
+        }],
+    );
+    model
+        .simulation
+        .refresh_verification(&model.sim_setup, &model.workspace.content);
+    let sheet = model
+        .simulation
+        .verification_sheet()
+        .expect("the run is read");
+    assert_eq!(
+        sheet.summary.evidence.refusal(),
+        Some("active dataset is a manual deck, owned by no plan")
+    );
+}

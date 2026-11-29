@@ -80,11 +80,9 @@ fn save_all_plots_the_roots_output_ports_with_stable_ids() {
     );
     assert!(
         first.iter().all(|output| {
-            output.save_policy == SavedOutputPolicy::EveryAcceptedPoint
-                && output.display_intent == SavedOutputDisplayIntent::Plot
-                && output.streaming == SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
+            output.save && output.display_intent == SavedOutputDisplayIntent::Plot
         }),
-        "each keeps every point, plots, and streams while the run goes"
+        "each keeps every point and plots, so it streams while the run goes"
     );
 }
 
@@ -243,12 +241,9 @@ fn save_all_plots_the_root_and_leaves_every_level_to_the_engine() {
 fn probe_owned_output_is_effective_only_while_enabled_marker_references_it() {
     let plan_id = SimulationPlanId::new();
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "V(out)",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
     )
     .expect("probe output")
     .with_origin(SavedOutputOrigin::SchematicProbe);
@@ -402,20 +397,15 @@ fn a_name_the_design_lacks_is_said_and_one_it_holds_is_not() {
     );
     block.devices = std::sync::Arc::new(vec![device("R1", "R1")]);
     occurrences.push(block);
-    let unknown = |kind: SavedOutputKind, expression: &str| {
+    let unknown = |expression: &str| {
         let output = SavedOutput::new(
-            kind,
             "probe",
             expression,
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("a valid output");
         unknown_signal(&output, &occurrences, "ota2s")
     };
-    let raw = SavedOutputKind::RawVoltageOrCurrent;
-    let expression = SavedOutputKind::DerivedExpression;
 
     for held in [
         "V(out)",
@@ -426,27 +416,21 @@ fn a_name_the_design_lacks_is_said_and_one_it_holds_is_not() {
         "I(RC4)",
         "I(x1.r1)",
     ] {
-        assert_eq!(unknown(raw, held), None, "{held} is the design's");
+        assert_eq!(unknown(held), None, "{held} is the design's");
     }
-    assert_eq!(unknown(expression, "db(V(out)/V(in))"), None);
+    assert_eq!(unknown("db(V(out)/V(in))"), None);
+    assert_eq!(unknown("V(outt)").as_deref(), Some("No net outt in ota2s"));
     assert_eq!(
-        unknown(raw, "V(outt)").as_deref(),
-        Some("No net outt in ota2s")
-    );
-    assert_eq!(
-        unknown(raw, "V(x1.n2)").as_deref(),
+        unknown("V(x1.n2)").as_deref(),
         Some("No net x1.n2 in ota2s")
     );
+    assert_eq!(unknown("I(R9)").as_deref(), Some("No part R9 in ota2s"));
     assert_eq!(
-        unknown(raw, "I(R9)").as_deref(),
-        Some("No part R9 in ota2s")
-    );
-    assert_eq!(
-        unknown(expression, "db(V(outt)/V(in))").as_deref(),
+        unknown("db(V(outt)/V(in))").as_deref(),
         Some("No net outt in ota2s")
     );
     assert!(
-        unknown(raw, "V(x9.n1)").is_some_and(|reason| reason.starts_with("No instance ")),
+        unknown("V(x9.n1)").is_some_and(|reason| reason.starts_with("No instance ")),
         "an instance the design lacks is said"
     );
 }

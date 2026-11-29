@@ -81,15 +81,7 @@ fn raw_output(
     expression: &str,
     compatibility: SavedOutputCompatibility,
 ) -> SavedOutput {
-    SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
-        name,
-        expression,
-        compatibility,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
-    )
-    .expect("fixture output is valid")
+    SavedOutput::new(name, expression, compatibility).expect("fixture output is valid")
 }
 
 fn scalar_spec(measurement: &str, minimum: f64) -> SpecEntry {
@@ -510,34 +502,37 @@ fn bulk_design_variable_add_rejects_a_name_the_plan_already_owns() {
 }
 
 #[test]
-fn saved_output_validation_is_kind_specific() {
+fn an_output_is_the_kind_its_expression_reads() {
+    let raw = raw_output(
+        "VOUT",
+        "V(out)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    );
+    assert!(raw.validate().is_ok());
+    assert_eq!(
+        raw.kind(),
+        crate::state::SavedOutputKind::RawVoltageOrCurrent
+    );
+    let unreadable = SavedOutput::new(
+        "gain",
+        "V(out) /",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    );
     assert!(
-        raw_output(
-            "VOUT",
-            "V(out)",
-            SavedOutputCompatibility::AllCompatibleAnalyses
-        )
-        .validate()
-        .is_ok()
+        unreadable.is_err(),
+        "an expression the calculator cannot read is refused"
     );
-    let invalid = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
-        "gain",
-        "V(out) / V(in)",
-        SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::EveryAcceptedPoint,
-        SavedOutputStreaming::StoreOnly,
-    );
-    assert!(invalid.unwrap_err().contains("raw output"));
     let derived = SavedOutput::new(
-        SavedOutputKind::DerivedExpression,
         "gain",
         "V(out) / V(in)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::OnDemandFromRetainedState,
-        SavedOutputStreaming::StoreOnly,
     )
-    .expect("calculator expression is valid");
+    .expect("calculator expression is valid")
+    .with_save(false);
+    assert_eq!(
+        derived.kind(),
+        crate::state::SavedOutputKind::DerivedExpression
+    );
     assert_eq!(derived.inferred_unit(), "resolved from expression");
 }
 
@@ -552,9 +547,7 @@ fn plan_payload_clone_refreshes_row_ids_and_analysis_references() {
     let output = raw_output(
         "VOUT",
         "V(out)",
-        SavedOutputCompatibility::SelectedAnalysis {
-            analysis_id: source_analysis,
-        },
+        SavedOutputCompatibility::only(source_analysis),
     );
     let variable_id = variable.id;
     let output_id = output.id;
@@ -616,8 +609,8 @@ fn plan_payload_clone_refreshes_row_ids_and_analysis_references() {
     );
     assert!(matches!(
         cloned.saved_outputs[0].compatible_analyses,
-        SavedOutputCompatibility::SelectedAnalysis { analysis_id }
-            if analysis_id == cloned_analysis
+        SavedOutputCompatibility::Chosen { ref analyses }
+            if *analyses == [cloned_analysis]
     ));
 
     workspace
@@ -2135,12 +2128,9 @@ fn a_narrowed_scope_admits_only_evidence_attributed_to_a_point() {
 #[test]
 fn legacy_saved_output_migrates_to_plan_owned_plot_intent() {
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         "V(out)",
         "V(out)",
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::StoreOnly,
     )
     .expect("saved output");
     let expected_id = output.id;
@@ -2215,5 +2205,52 @@ fn an_active_view_nothing_records_falls_back_to_the_top_schematic() {
             .schematic_buffers
             .contains_key(&gone.key()),
         "the missing view is given no schematic buffer"
+    );
+}
+
+/// A cloned plan's specification limits the clone's copy of its output, not
+/// the source plan's.
+#[test]
+fn a_cloned_specification_limits_the_cloned_output() {
+    use rspice_results::specification::{SpecEntry, SpecPointScope, SpecificationDefinition};
+
+    let source_plan_id = SimulationPlanId::new();
+    let cloned_plan_id = SimulationPlanId::new();
+    let mut workspace = ProjectWorkspace::default();
+    let output = raw_output(
+        "VOUT",
+        "V(out)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    );
+    let mut definition = SpecificationDefinition::new_from_projection(&SpecEntry {
+        measurement: "vout".to_owned(),
+        expression: String::new(),
+        min: Some(0.4),
+        max: None,
+        unit: "V".to_owned(),
+        scope: SpecPointScope::AllPoints,
+    });
+    definition.output = Some(output.id);
+    workspace
+        .content
+        .simulation_plan_payloads
+        .push(SimulationPlanPayloadRecord {
+            plan_id: source_plan_id,
+            payload: SimulationPlanPayload {
+                saved_outputs: vec![output],
+                specs: vec![definition.projected_entry()],
+                specification_definitions: vec![definition],
+                ..SimulationPlanPayload::default()
+            },
+        });
+
+    workspace
+        .content
+        .clone_plan_data(source_plan_id, cloned_plan_id, true, false, &[])
+        .unwrap();
+    let cloned = workspace.content.plan_data(cloned_plan_id).unwrap();
+    assert_eq!(
+        cloned.specification_definitions[0].output,
+        Some(cloned.saved_outputs[0].id)
     );
 }

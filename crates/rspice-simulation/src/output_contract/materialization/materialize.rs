@@ -10,13 +10,23 @@ use rspice_results::saved_output::SavedOutputDcMember;
 
 enum ResolvedOutput<W> {
     Single(W),
+    /// The one number the expression evaluates to, which draws nothing.
+    Value(ScalarOutputValue),
     DcFamily(Vec<W>),
 }
 
 impl<W: OutputWaveform> ResolvedOutput<W> {
+    /// An output's samples, or the number they hold when its expression
+    /// evaluates to one: then the number alone, since a number is not a
+    /// trace.
+    fn single((waveform, value): super::Resolved<W>) -> Self {
+        value.map_or(Self::Single(waveform), Self::Value)
+    }
+
     fn waveforms_mut(&mut self) -> &mut [W] {
         match self {
             Self::Single(waveform) => std::slice::from_mut(waveform),
+            Self::Value(_) => &mut [],
             Self::DcFamily(waveforms) => waveforms,
         }
     }
@@ -27,6 +37,7 @@ impl<W: OutputWaveform> ResolvedOutput<W> {
                 waveform_name: waveform.as_ref().name.clone(),
                 sample_count: waveform.as_ref().x.len() as u64,
             },
+            Self::Value(value) => SavedOutputMaterializationStatus::Evaluated { value: *value },
             Self::DcFamily(waveforms) => SavedOutputMaterializationStatus::MaterializedDcFamily {
                 members: waveforms
                     .iter()
@@ -44,6 +55,7 @@ impl<W: OutputWaveform> ResolvedOutput<W> {
     fn into_waveforms(self) -> impl Iterator<Item = W> {
         let (single, family) = match self {
             Self::Single(waveform) => (Some(waveform), Vec::new()),
+            Self::Value(_) => (None, Vec::new()),
             Self::DcFamily(waveforms) => (None, waveforms),
         };
         single.into_iter().chain(family)
@@ -67,9 +79,9 @@ fn resolve_output<W: OutputWaveform>(
             )
             .map(ResolvedOutput::DcFamily)
     } else if let Some(bindings) = bindings {
-        super::bindings::resolve(contract, analysis, source, bindings).map(ResolvedOutput::Single)
+        super::bindings::resolve(contract, analysis, source, bindings).map(ResolvedOutput::single)
     } else {
-        resolve_contract_waveform(contract, analysis, source).map(ResolvedOutput::Single)
+        resolve_contract_waveform(contract, analysis, source).map(ResolvedOutput::single)
     }
 }
 
@@ -91,11 +103,6 @@ fn prepare_output<W: OutputWaveform>(
 ) -> Result<ResolvedOutput<W>, String> {
     let mut output = resolve_output(contract, analysis, source, family, bindings)?;
     for waveform in output.waveforms_mut() {
-        if contract.policy() == SavedOutputPolicy::SelectedAndFinalPoints
-            && let Some(grid) = contract.selection_grid()
-        {
-            *waveform = resample_selected_and_final(waveform, grid)?;
-        }
         if let Some(existing) = destinations
             .get(&waveform.as_ref().name)
             .map(|index| &analysis.waveforms[*index])
@@ -226,15 +233,28 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
     let mut destinations = destinations(analysis);
     for contract in contracts {
         let captured = bindings::capture(contract, analysis, &source, family.as_ref());
+        let bound = captured.as_ref().ok().and_then(Option::as_ref);
         let status = if let Err(reason) = &captured {
             SavedOutputMaterializationStatus::Unavailable {
                 reason: reason.clone(),
             }
-        } else if contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState {
-            SavedOutputMaterializationStatus::Deferred
-        } else if contract.policy() == SavedOutputPolicy::FailureDiagnosticsOnly && analysis.success
-        {
-            SavedOutputMaterializationStatus::SuppressedOnSuccess
+        } else if !contract.save() {
+            // An expression is evaluated now even when the output waits to be
+            // asked for: one that reads one number keeps it, so Verify can
+            // judge it after every task, and one that gives nothing says why,
+            // since asking later cannot do better on the same data. Samples
+            // wait.
+            let evaluated = (contract.kind() == SavedOutputKind::DerivedExpression)
+                .then(|| resolve_output(contract, analysis, &source, family.as_ref(), bound));
+            match evaluated {
+                Some(Ok(ResolvedOutput::Value(value))) => {
+                    SavedOutputMaterializationStatus::Evaluated { value }
+                }
+                Some(Err(reason)) => SavedOutputMaterializationStatus::Unavailable { reason },
+                Some(Ok(ResolvedOutput::Single(_) | ResolvedOutput::DcFamily(_))) | None => {
+                    SavedOutputMaterializationStatus::Deferred
+                }
+            }
         } else {
             match prepare_output(
                 contract,
@@ -242,7 +262,7 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
                 &source,
                 preserve_engine,
                 family.as_ref(),
-                captured.as_ref().ok().and_then(Option::as_ref),
+                bound,
                 &destinations,
             ) {
                 Ok(output) => adopt_output(analysis, output, &mut destinations),
@@ -336,9 +356,7 @@ pub fn retain_plan_saved_outputs<W: OutputWaveform>(
                 | rspice_results::analysis_payload::AnalysisResultPayload::Qpxf { .. }
                 | rspice_results::analysis_payload::AnalysisResultPayload::Qpnoise { .. }
         )
-    ) && contracts
-        .iter()
-        .any(|contract| contract.policy() == SavedOutputPolicy::OnDemandFromRetainedState)
+    ) && contracts.iter().any(|contract| !contract.save())
     {
         // Source curves remain available for deferred evaluation, but are not
         // authored plot outputs in an explicit-only plan.
@@ -366,11 +384,7 @@ pub fn materialize_live_saved_outputs<W: OutputWaveform>(
 ) -> Vec<W> {
     let mut live = contracts
         .iter()
-        .filter(|contract| {
-            contract.streaming() == SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation
-                && contract.display_intent()
-                    == rspice_results::saved_output::SavedOutputDisplayIntent::Plot
-        })
+        .filter(|contract| contract.streams_live())
         .peekable();
     if live.peek().is_none() {
         return Vec::new();

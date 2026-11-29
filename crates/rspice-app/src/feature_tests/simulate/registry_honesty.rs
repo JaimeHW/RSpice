@@ -233,21 +233,15 @@ impl Registry {
 /// fields: its name and expression are one transaction and share one outcome.
 #[test]
 fn a_refused_saved_output_edit_stays_on_the_fields_that_were_typed_into() {
-    use rspice_app_state::state::{
-        SavedOutput, SavedOutputCompatibility, SavedOutputKind, SavedOutputPolicy,
-        SavedOutputStreaming,
-    };
+    use rspice_app_state::state::{SavedOutput, SavedOutputCompatibility};
 
     let mut app = RSpiceApp::test_instance();
     let id = plan_id(&app.state.model);
     for name in ["vout", "vin"] {
         let output = SavedOutput::new(
-            SavedOutputKind::RawVoltageOrCurrent,
             name,
             "V(out)",
             SavedOutputCompatibility::AllCompatibleAnalyses,
-            SavedOutputPolicy::EveryAcceptedPoint,
-            SavedOutputStreaming::StoreOnly,
         )
         .expect("a valid saved output");
         app.state

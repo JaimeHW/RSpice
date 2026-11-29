@@ -9,8 +9,7 @@ use egui::{Response, Ui};
 
 use crate::state::{
     ComponentType, OccurrenceProbeSpelling, Point, SavedOutput, SavedOutputCompatibility,
-    SavedOutputKind, SavedOutputOrigin, SavedOutputPolicy, SavedOutputStreaming,
-    SchematicNetHighlighting, SchematicProbe, Tool, ViewType,
+    SavedOutputKind, SavedOutputOrigin, SchematicNetHighlighting, SchematicProbe, Tool, ViewType,
 };
 use crate::workbench::app_state::Model;
 use rspice_design::connectivity::summary::{DesignNet, projection_nets};
@@ -1365,7 +1364,7 @@ fn ensure_plan_probe_output(
                 .saved_outputs
                 .iter()
                 .find(|output| {
-                    output.kind == SavedOutputKind::RawVoltageOrCurrent
+                    output.kind() == SavedOutputKind::RawVoltageOrCurrent
                         && normalized_probe_expression(&output.source_expression) == expression_key
                 })
                 .cloned()
@@ -1406,16 +1405,9 @@ fn ensure_plan_probe_output(
         spelling.display().trim(),
     );
     let output = SavedOutput::new(
-        SavedOutputKind::RawVoltageOrCurrent,
         output_name,
         expression,
         SavedOutputCompatibility::AllCompatibleAnalyses,
-        // A schematic probe is the ordinary design-to-results path. It must
-        // compile into a storage-bounded request for every default analysis.
-        // Transient preparation maps this policy onto the configured output
-        // grid and retains the exact final point.
-        SavedOutputPolicy::SelectedAndFinalPoints,
-        SavedOutputStreaming::LivePlotAdaptiveDisplayDecimation,
     )?
     .with_origin(origin);
     let preflight =
@@ -1896,7 +1888,7 @@ fn current_probe_output_binding(
         .saved_outputs
         .iter()
         .find_map(|output| {
-            (output.kind == SavedOutputKind::RawVoltageOrCurrent
+            (output.kind() == SavedOutputKind::RawVoltageOrCurrent
                 && normalized_probe_expression(&output.source_expression) == expression_key)
                 .then_some(output.id)
         })?;

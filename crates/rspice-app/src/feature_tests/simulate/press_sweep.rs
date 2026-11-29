@@ -557,9 +557,9 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Results workspace", 0),
     ("analysis options · Operating point", 12),
     ("plan manager", 11),
-    ("saved output", 8),
+    ("saved output", 7),
     ("clone plan", 8),
-    ("capture group", 6),
+    ("capture group", 5),
     ("design variable import", 12),
 ];
 
@@ -691,7 +691,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 ///
 /// The Create design variable dialog went with its eight controls: a
 /// variable is added in a row of the Variables table (234).
-const PRESSED_FLOOR: usize = 234;
+///
+/// The saved output dialog's kind, save policy and streaming selects became
+/// its Plot and Save switches, and the capture group's points and streaming
+/// one Save select (232).
+const PRESSED_FLOOR: usize = 232;
 
 /// Controls that are wired to nothing.
 ///
