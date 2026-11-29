@@ -8,13 +8,13 @@ use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
 use crate::workbench::state::Workspace;
 
 use super::drafts;
-use super::workflows::{commit_plan_change, unique_copy_name};
+use super::workflows::commit_plan_change;
 
 /// The longest name a test gives an output, in bytes.
 const NAME_LIMIT: usize = 256;
 
-/// Add `expression` to the open test's outputs, named by the expression, as
-/// one step of Undo, and select its row on the Outputs page; or select the
+/// Add `expression` to the open test's outputs, named by what it reads
+/// ([`default_name`]), as one step of Undo, and select its row on the Outputs page; or select the
 /// output that already reads it and say so. The status bar names the test
 /// either way.
 pub(crate) fn add_to_outputs(cx: &mut Cx<'_, SimulateFeature>, expression: &str) {
@@ -53,13 +53,7 @@ pub(crate) fn add_to_outputs(cx: &mut Cx<'_, SimulateFeature>, expression: &str)
             .iter()
             .any(|output| output.name.eq_ignore_ascii_case(candidate))
     };
-    let base = clipped(expression, NAME_LIMIT);
-    let name = if taken(base) {
-        // Room for the `_copy_12` that tells it apart.
-        unique_copy_name(clipped(base, NAME_LIMIT - 12), taken)
-    } else {
-        base.to_owned()
-    };
+    let name = default_name(expression, taken);
     let output = match SavedOutput::new(
         name.clone(),
         expression.to_owned(),
@@ -101,6 +95,63 @@ fn show_row(cx: &mut Cx<'_, SimulateFeature>, name: String) {
     if cx.wb.workspace == Workspace::Simulate && drafts::commit_open_drafts(cx).is_ok() {
         cx.state.simulation_page = SimulationPage::Outputs;
     }
+}
+
+/// The name a new output reading `expression` takes: a call's function name
+/// (`phaseMargin`, `max`, `bandwidth`), a bare signal as it is written
+/// (`V(vdd)`), and `expr` for anything else, never the whole expression;
+/// with `_2`, `_3` after it where `taken` says the test has it already.
+fn default_name(expression: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = match call(expression) {
+        Some(function) if is_signal(function) => clipped(expression, NAME_LIMIT),
+        Some(function) => function,
+        None => "expr",
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    // Room for the `_12` that tells it apart.
+    let stem = clipped(base, NAME_LIMIT - 12);
+    (2_u32..)
+        .map(|count| format!("{stem}_{count}"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_else(|| stem.to_owned())
+}
+
+/// The function `expression` is one call of, `name(...)` with nothing after
+/// the parenthesis that closes it; `None` for anything else.
+fn call(expression: &str) -> Option<&str> {
+    let open = expression.find('(')?;
+    let name = expression[..open].trim_end();
+    let mut characters = name.chars();
+    if !characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        || !characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut quoted = false;
+    for (index, character) in expression[open..].char_indices() {
+        match character {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return (open + index + 1 == expression.len()).then_some(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `function` reads a signal, as `V(out)` and `I(V1)` do.
+fn is_signal(function: &str) -> bool {
+    function.eq_ignore_ascii_case("v") || function.eq_ignore_ascii_case("i")
 }
 
 /// Whether two expressions read the same: letter case and spaces outside
@@ -146,7 +197,7 @@ fn sentence(message: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clipped, same_expression};
+    use super::{clipped, default_name, same_expression};
 
     #[test]
     fn expressions_compare_without_case_or_spaces_outside_quotes() {
@@ -159,6 +210,30 @@ mod tests {
             "cross(V(out), \"ab\")"
         ));
         assert!(!same_expression("V(out)", "V(out2)"));
+    }
+
+    #[test]
+    fn a_new_output_is_named_by_its_function_or_its_signal() {
+        let none = |_: &str| false;
+        assert_eq!(
+            default_name("phaseMargin(100*V(out)/V(in))", none),
+            "phaseMargin"
+        );
+        assert_eq!(default_name("max(db(V(out)/V(in)))", none), "max");
+        assert_eq!(default_name("V(vdd)", none), "V(vdd)");
+        assert_eq!(default_name("i(V1)", none), "i(V1)");
+        assert_eq!(default_name("V(out)-V(in)", none), "expr");
+        assert_eq!(default_name("bandwidth(V(out))*2", none), "expr");
+        assert_eq!(default_name("cross(V(out), \")\")", none), "cross");
+        let taken = |name: &str| {
+            ["Bandwidth", "bandwidth_2"]
+                .iter()
+                .any(|held| held.eq_ignore_ascii_case(name))
+        };
+        assert_eq!(
+            default_name("bandwidth(V(out)/V(in))", taken),
+            "bandwidth_3"
+        );
     }
 
     #[test]

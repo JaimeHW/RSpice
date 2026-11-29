@@ -14,6 +14,8 @@ use crate::feature_tests::engineer::{Engineer, output_value};
 
 /// The amplifier's phase margin, as a catalogue call.
 const PHASE_MARGIN: &str = "phaseMargin(V(out)/V(in))";
+/// What an output reading it is named: the function it calls.
+const MARGIN_NAME: &str = "phaseMargin";
 
 /// The single pole's margin with a 1 kΩ load: `a0 = 10`, so
 /// `180° - atan(sqrt(99))`.
@@ -99,7 +101,7 @@ fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
         "the run reads {margin}°, not the single pole's {expected}°"
     );
     let mut added = before.clone();
-    added.push((PHASE_MARGIN.to_owned(), PHASE_MARGIN.to_owned()));
+    added.push((MARGIN_NAME.to_owned(), PHASE_MARGIN.to_owned()));
     assert_eq!(outputs(e), added, "the test gains the measurement");
     assert!(
         e.replay
@@ -115,7 +117,7 @@ fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
     );
     assert_eq!(
         status(e),
-        format!("Added {PHASE_MARGIN} to the outputs of {}.", test_name(e))
+        format!("Added {MARGIN_NAME} to the outputs of {}.", test_name(e))
     );
     // Results lists it where it listed a measurement, under the test.
     let workbench = &mut e.replay.app.state.workbench;
@@ -159,7 +161,7 @@ fn an_added_output_leaves_its_run_current_and_a_save_tick_does_not() {
     e.setup_page("Outputs");
     // Its row's tick, with no output selected to show it twice.
     e.replay.app.state.simulate.selected_saved_output = None;
-    e.press(&format!("Save {PHASE_MARGIN}"), Role::CheckBox);
+    e.press(&format!("Save {MARGIN_NAME}"), Role::CheckBox);
     e.step(Vec::new());
     assert!(
         results_say_out_of_date(e),
@@ -192,7 +194,7 @@ fn the_docks_add_measurement_adds_to_the_open_test_with_no_run() {
     assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
     assert!(app.state.results.result_document_dialog.is_none());
     let mut added = before.clone();
-    added.push((PHASE_MARGIN.to_owned(), PHASE_MARGIN.to_owned()));
+    added.push((MARGIN_NAME.to_owned(), PHASE_MARGIN.to_owned()));
     assert_eq!(outputs(e), added);
     assert_eq!(
         e.replay.app.state.simulate.simulation_page,
@@ -200,11 +202,11 @@ fn the_docks_add_measurement_adds_to_the_open_test_with_no_run() {
     );
     assert_eq!(
         e.replay.app.state.simulate.selected_saved_output.as_deref(),
-        Some(PHASE_MARGIN)
+        Some(MARGIN_NAME)
     );
     assert_eq!(
         status(e),
-        format!("Added {PHASE_MARGIN} to the outputs of {}.", test_name(e))
+        format!("Added {MARGIN_NAME} to the outputs of {}.", test_name(e))
     );
     undo_once_restores(e, &before);
 
@@ -238,7 +240,7 @@ fn the_calculator_adds_its_expression_and_a_second_add_selects_it() {
     e.step(Vec::new());
 
     let mut added = before.clone();
-    added.push((PHASE_MARGIN.to_owned(), PHASE_MARGIN.to_owned()));
+    added.push((MARGIN_NAME.to_owned(), PHASE_MARGIN.to_owned()));
     assert_eq!(outputs(e), added);
     let margin = output_value(&e.replay.app, PHASE_MARGIN)
         .expect("the output")
@@ -254,7 +256,7 @@ fn the_calculator_adds_its_expression_and_a_second_add_selects_it() {
     assert_eq!(outputs(e), added, "nothing is added twice");
     assert_eq!(
         e.replay.app.state.simulate.selected_saved_output.as_deref(),
-        Some(PHASE_MARGIN),
+        Some(MARGIN_NAME),
         "the output that reads it is selected"
     );
     assert_eq!(
