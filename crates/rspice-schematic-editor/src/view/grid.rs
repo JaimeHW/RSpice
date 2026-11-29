@@ -60,13 +60,19 @@ thread_local! {
     static GRID_MESH: RefCell<Option<CachedGrid>> = const { RefCell::new(None) };
 }
 
-/// Draw the schematic grid in the workbench's active style, clipped to the
-/// authored drawing area while retaining the world-origin lattice phase.
+/// Draw the schematic grid in the workbench's active style and `color`,
+/// clipped to the authored drawing area while retaining the world-origin
+/// lattice phase. The caller picks the ink for the ground it is painted on.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the camera, the clip, the style and the ink are each the caller's"
+)]
 pub fn draw_grid(
     painter: &Painter,
     canvas_bounds: Rect,
     clip_bounds: Rect,
     style: GridStyle,
+    color: Color32,
     grid_size: i32,
     pan: (f64, f64),
     zoom: f64,
@@ -88,12 +94,9 @@ pub fn draw_grid(
         return;
     }
 
-    // Dots and rules share the authored canvas-grid token. The style changes
-    // geometry only; silently dimming one mode makes the same visibility
-    // preference produce two different contrast contracts.
-    let color = rspice_ui_kit::tokens::Tokens::get(painter.ctx())
-        .color
-        .canvas_grid;
+    // Dots and rules share one ink. The style changes geometry only;
+    // silently dimming one mode makes the same visibility preference produce
+    // two different contrast contracts.
 
     // Lattice extent: cover the bounds plus one period on each side; the
     // painter's clip rect trims the overhang.

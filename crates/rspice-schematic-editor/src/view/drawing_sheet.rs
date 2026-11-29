@@ -397,6 +397,8 @@ pub struct DrawingSheetPalette {
     pub block_ink: Color32,
     pub block_label: Color32,
     pub overflow: Color32,
+    /// The grid's ink on the paper.
+    pub grid: Color32,
     /// The paper an owner's logo stands on where the block is too dark to
     /// show it as it prints; `None` where the block is the paper's own tone.
     pub logo_plate: Option<Color32>,
@@ -417,15 +419,17 @@ impl DrawingSheetPalette {
                 block_ink: Color32::from_rgb(0x1f, 0x25, 0x28),
                 block_label: Color32::from_rgb(0x67, 0x6e, 0x72),
                 overflow: tokens.color.warn,
+                grid: paper_grid(tokens, Color32::WHITE),
                 logo_plate: None,
             }
         } else {
             // The paper stands clear of the desk by its own fill, not by its
             // edge line alone: a sheet is a body on the desk, as a page is in
             // KiCad's and Altium's dark themes.
+            let paper = Color32::from_rgb(0x14, 0x1c, 0x22);
             Self {
                 desk: Color32::from_rgb(0x04, 0x07, 0x0a),
-                paper: Color32::from_rgb(0x14, 0x1c, 0x22),
+                paper,
                 edge: Color32::from_rgb(0x5c, 0x69, 0x71),
                 shadow: Color32::from_black_alpha(160),
                 border: Color32::from_rgb(0x6f, 0x7f, 0x89),
@@ -435,12 +439,34 @@ impl DrawingSheetPalette {
                 block_ink: Color32::from_rgb(0xc5, 0xcd, 0xd2),
                 block_label: Color32::from_rgb(0x7f, 0x89, 0x8f),
                 overflow: tokens.color.warn,
+                grid: paper_grid(tokens, paper),
                 // A paper tone held below white, so the plate previews the
                 // printed page without glaring off the dark sheet.
                 logo_plate: Some(Color32::from_rgb(0xe3, 0xe7, 0xe9)),
             }
         }
     }
+}
+
+/// How much further above the paper the grid stands than the canvas grid
+/// stands above the bare canvas: a dot is one device pixel where a plot's
+/// rule is a line, so it needs the larger step to read as plainly.
+const PAPER_GRID_LIFT: f32 = 1.6;
+
+/// The grid's ink on `paper`: the canvas grid's step off the bare canvas,
+/// taken from the paper instead and lifted by [`PAPER_GRID_LIFT`]. It follows
+/// the canvas contrast preference, which moves that step.
+fn paper_grid(tokens: &Tokens, paper: Color32) -> Color32 {
+    let (canvas, grid) = (tokens.color.canvas_bg, tokens.color.canvas_grid);
+    let channel = |paper: u8, canvas: u8, grid: u8| {
+        let step = (f32::from(grid) - f32::from(canvas)) * PAPER_GRID_LIFT;
+        (f32::from(paper) + step).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(
+        channel(paper.r(), canvas.r(), grid.r()),
+        channel(paper.g(), canvas.g(), grid.g()),
+        channel(paper.b(), canvas.b(), grid.b()),
+    )
 }
 
 /// Local display inputs; authored sheet geometry remains in the design model.
@@ -498,6 +524,7 @@ pub fn draw_base(
             viewport.bounds,
             drawing_area.intersect(available),
             input.grid,
+            palette.grid,
             input.grid_size,
             (f64::from(viewport.offset.x), f64::from(viewport.offset.y)),
             f64::from(viewport.zoom),
