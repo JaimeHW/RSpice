@@ -2331,7 +2331,9 @@ impl SimulationController {
         task: &crate::simulation::execution::AuthorizedTaskDispatch,
         label: &str,
     ) {
-        let clock = *self.task_clock.get_or_insert_with(crate::time_compat::Instant::now);
+        let clock = *self
+            .task_clock
+            .get_or_insert_with(crate::time_compat::Instant::now);
         let finished = self.current_analysis_idx.saturating_sub(1);
         let analysis = state
             .model()
