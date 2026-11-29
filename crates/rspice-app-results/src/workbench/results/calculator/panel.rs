@@ -44,6 +44,10 @@ const OUTCOME_ROW_H: f32 = 18.0;
 ///
 /// The tool was 372 pt wide around a 244 pt rail, which left the function
 /// pane 128 pt: every template and its description overlapped.
+#[allow(
+    dead_code,
+    reason = "the window's old body, kept until a calculator design is chosen"
+)]
 pub(super) fn body_width(ctx: &egui::Context) -> f32 {
     let measure = |text: &str, font: egui::FontId| {
         ctx.fonts_mut(|fonts| {
@@ -199,6 +203,10 @@ impl CalculatorPanel {
 
     /// The dialog body. The footer (Evaluate / Plot result / Clear) is the
     /// caller's — it owns the dialog and the cross-state plot action.
+    #[allow(
+        dead_code,
+        reason = "the window's old body, kept until a calculator design is chosen"
+    )]
     pub fn show_body(&mut self, ui: &mut Ui, simulation: &SimulationState) {
         let t = Tokens::get(ui.ctx());
         let c = t.color;
@@ -317,7 +325,7 @@ impl CalculatorPanel {
     // panes
     // -----------------------------------------------------------------
 
-    fn signals_pane(
+    pub(super) fn signals_pane(
         &mut self,
         ui: &mut Ui,
         simulation: &SimulationState,
@@ -326,18 +334,25 @@ impl CalculatorPanel {
         let t = Tokens::get(ui.ctx());
         let c = t.color;
 
-        pane_header(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.signal_filter)
-                    .font(theme::field_sans())
-                    .hint_text("Filter signals…")
-                    .desired_width(ui.available_width()),
+        // The filter stands as the catalogue's search does beside it: the
+        // same field, at the same height and inset.
+        let width = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.add_space(ROW_INSET);
+            rspice_ui_kit::widgets::search_field(
+                ui,
+                egui::Id::new("rspice.calculator.signal-filter"),
+                "Filter signals",
+                "Filter signals",
+                width - 2.0 * ROW_INSET,
+                &mut self.signal_filter,
             );
         });
+        ui.add_space(6.0);
 
         egui::ScrollArea::vertical()
             .id_salt("rspice.calc.signals")
-            .max_height(PANE_HEIGHT - pane_header_height(ui.ctx()) - PANE_FOOTER_H)
+            .max_height(ui.available_height())
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -400,8 +415,6 @@ impl CalculatorPanel {
                     });
                 }
             });
-
-        pane_footer(ui, "click inserts at the caret");
     }
 
     fn functions_pane(
@@ -475,7 +488,7 @@ impl CalculatorPanel {
     }
 
     /// ↑/↓ recall while the editor has focus.
-    fn handle_history_keys(&mut self, ui: &Ui, response: &egui::Response) {
+    pub(super) fn handle_history_keys(&mut self, ui: &Ui, response: &egui::Response) {
         if !response.has_focus() || self.history.is_empty() {
             return;
         }

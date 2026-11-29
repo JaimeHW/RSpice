@@ -138,19 +138,7 @@ pub fn show(
                     &preview.signals,
                 );
             }
-            if let Some(spec) = draft.function {
-                rows.derived_line(spec.description);
-                // One field per argument, even for a draft a host built with
-                // fewer: a trailing optional argument is an empty field.
-                draft.arguments.resize(spec.arguments.len(), String::new());
-                let mut edited = false;
-                for (index, argument) in spec.arguments.iter().enumerate() {
-                    edited |= argument_row(rows, spec, index, argument, draft, preview);
-                }
-                if edited && let Ok(call) = spec.call(&draft.arguments) {
-                    draft.expression = call;
-                }
-            }
+            function_rows(rows, draft, preview);
             if rows
                 .text("Expression", field, &mut draft.expression, "rms(V(out))")
                 .changed()
@@ -175,6 +163,45 @@ pub fn show(
             }
             Some(field)
         })
+}
+
+/// The rows of `draft`'s catalogued function: what it measures, then its
+/// argument rows.
+fn function_rows(
+    rows: &mut FormRows<'_>,
+    draft: &mut MeasurementDraft,
+    preview: &MeasurementPreview,
+) -> bool {
+    let Some(spec) = draft.function else {
+        return false;
+    };
+    rows.derived_line(spec.description);
+    argument_rows(rows, draft, preview)
+}
+
+/// One typed row per argument of `draft`'s catalogued function, with its
+/// default, its unit and its choices. A change that leaves the call whole
+/// writes it into the draft's expression. Returns whether the reader changed
+/// an argument.
+pub fn argument_rows(
+    rows: &mut FormRows<'_>,
+    draft: &mut MeasurementDraft,
+    preview: &MeasurementPreview,
+) -> bool {
+    let Some(spec) = draft.function else {
+        return false;
+    };
+    // One field per argument, even for a draft a host built with fewer: a
+    // trailing optional argument is an empty field.
+    draft.arguments.resize(spec.arguments.len(), String::new());
+    let mut edited = false;
+    for (index, argument) in spec.arguments.iter().enumerate() {
+        edited |= argument_row(rows, spec, index, argument, draft, preview);
+    }
+    if edited && let Ok(call) = spec.call(&draft.arguments) {
+        draft.expression = call;
+    }
+    edited
 }
 
 /// While the reader picks a trace for the argument at `index`: the form

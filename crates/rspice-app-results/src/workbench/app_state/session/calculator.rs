@@ -94,6 +94,60 @@ pub struct CalculatorPanel {
     pub(in crate::workbench) category: FunctionCategory,
     /// Signal list filter.
     pub(in crate::workbench) signal_filter: String,
+    /// The function search's words.
+    pub(in crate::workbench) search: String,
+    /// The catalogued measurement whose argument form is open, and its
+    /// fields as typed.
+    pub(in crate::workbench) form: Option<FunctionForm>,
+    /// Where in the expression a syntax error stands, by character.
+    pub(in crate::workbench) error_at: Option<usize>,
+    /// One value per member of the family the expression was evaluated
+    /// over, when the analysis belongs to one.
+    pub(in crate::workbench) members: Option<MemberResults>,
+    /// Expressions kept under a name, the first kept first.
+    pub(in crate::workbench) kept: Vec<(String, String)>,
+    /// Where a waveform result is plotted.
+    pub(in crate::workbench) plot_into: PlotInto,
+}
+
+/// A catalogued measurement's argument form: one field per argument.
+#[derive(Debug, Clone)]
+pub(in crate::workbench) struct FunctionForm {
+    pub(in crate::workbench) spec: &'static crate::analysis::calculator::catalogue::MeasureSpec,
+    pub(in crate::workbench) arguments: Vec<String>,
+}
+
+/// What the expression gave on each member of a family.
+#[derive(Debug, Clone, Default)]
+pub(in crate::workbench) struct MemberResults {
+    /// The members' kind, in the plural: corners, points, trials.
+    pub(in crate::workbench) noun: String,
+    /// Each member's name and value, or why it has none, in family order.
+    pub(in crate::workbench) rows: Vec<(String, Result<f64, String>)>,
+}
+
+/// Where a waveform result is plotted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::workbench) enum PlotInto {
+    /// The pane of its unit, a new pane when the strip has none.
+    #[default]
+    Pane,
+    /// The active pane, whatever its unit.
+    ActivePane,
+    /// A strip of its own under the others.
+    NewStrip,
+}
+
+impl PlotInto {
+    pub(in crate::workbench) const ALL: [Self; 3] = [Self::Pane, Self::ActivePane, Self::NewStrip];
+
+    pub(in crate::workbench) fn label(self) -> &'static str {
+        match self {
+            Self::Pane => "Into the pane of its unit",
+            Self::ActivePane => "Into the active pane",
+            Self::NewStrip => "Into a new strip",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
@@ -110,6 +164,10 @@ impl CalculatorPanel {
     }
 
     /// Footer hint for the dialog: what the expression evaluates against.
+    #[allow(
+        dead_code,
+        reason = "the window's old footer, kept until a calculator design is chosen"
+    )]
     pub fn context_hint(&self, simulation: &SimulationState) -> String {
         match simulation.active_run() {
             Some(run) => format!("Evaluates against run #{}", run.id),
@@ -125,6 +183,8 @@ impl CalculatorPanel {
     /// recall history — a wrong answer indistinguishable from a right one.
     pub fn evaluate(&mut self, simulation: &SimulationState, cursors: CursorPair) {
         let text = self.expression.trim();
+        self.error_at = None;
+        self.members = None;
         if text.is_empty() {
             self.outcome = None;
             return;
@@ -132,10 +192,14 @@ impl CalculatorPanel {
         let expr = match parser::try_parse(text) {
             Ok(expr) => expr,
             Err(error) => {
+                // Where the error stands, in the expression as typed.
+                let lead = self.expression.len() - self.expression.trim_start().len();
+                self.error_at = Some(self.expression[..lead].chars().count() + error.position());
                 self.outcome = Some(Err(format!("syntax error: {error}")));
                 return;
             }
         };
+        self.members = family_values(simulation, &expr);
         let ctx = SimulationContext::new(simulation).with_cursors(cursors.a, cursors.b);
         self.outcome = Some(match evaluator::evaluate(&expr, &ctx) {
             Ok(CalcValue::Real(RealValue::Scalar(value))) => Ok(CalcResult {
@@ -186,7 +250,68 @@ impl CalculatorPanel {
         self.expression.clear();
         self.outcome = None;
         self.history_at = None;
+        self.error_at = None;
+        self.members = None;
     }
+}
+
+/// `expr` evaluated once on every member of the family the active analysis
+/// belongs to; `None` for a lone analysis, or an expression no member reduces
+/// to a number.
+fn family_values(
+    simulation: &SimulationState,
+    expr: &crate::analysis::calculator::ast::CalculatorExpr,
+) -> Option<MemberResults> {
+    use rspice_results::family_measurements;
+    let run = simulation.active_run()?;
+    let analysis = simulation.active_analysis()?;
+    let mut members =
+        family_measurements::family_members(
+            analysis,
+            run.analyses.iter().map(
+                |sibling| -> &rspice_results::analysis_result::AnalysisResult<
+                    crate::state::RetainedTrace,
+                > { sibling },
+            ),
+        )?;
+    // A member is named as the legend names its curves, so a row of the
+    // table and a chip of the plot read alike: "temp=-40 °C, rload=1k",
+    // where a corner's own label names only the corner.
+    let legend = simulation
+        .view
+        .active_analysis_idx
+        .and_then(|index| rspice_results_ui::waves::family_of(&run.analyses, index));
+    if let Some(legend) = &legend {
+        for member in &mut members {
+            let family_measurements::MemberSource::Waveforms(waveforms) = member.source else {
+                continue;
+            };
+            if let Some((_, label)) = legend.members.iter().find(|(at, _)| {
+                run.analyses
+                    .get(*at)
+                    .is_some_and(|sibling| std::ptr::eq(sibling.waveforms.as_slice(), waveforms))
+            }) {
+                label.clone_into(&mut member.label);
+            }
+        }
+    }
+    let measured = family_measurements::evaluate_members(expr, &members);
+    if measured.values().is_empty() {
+        return None;
+    }
+    // "6 corners" names the members "corners".
+    let noun = legend
+        .map(|legend| legend.count())
+        .and_then(|count| count.split_once(' ').map(|(_, noun)| noun.to_owned()))
+        .unwrap_or_else(|| "members".to_owned());
+    Some(MemberResults {
+        noun,
+        rows: measured
+            .members
+            .into_iter()
+            .map(|member| (member.label, member.value))
+            .collect(),
+    })
 }
 
 #[cfg(test)]

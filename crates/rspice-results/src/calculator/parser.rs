@@ -26,6 +26,16 @@ impl ParseError {
             message: message.into(),
         }
     }
+
+    /// The character the parser stopped at, counted from 0.
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// What is wrong there, without where.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 impl std::fmt::Display for ParseError {

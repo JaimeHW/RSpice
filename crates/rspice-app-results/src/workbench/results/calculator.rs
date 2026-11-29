@@ -5,6 +5,7 @@
 //! expression. A modal dialog forbids exactly that, so the calculator is a
 //! floating tool that never blocks the workspace beneath it.
 
+mod composer;
 mod panel;
 
 use egui::{Context, Ui};
@@ -12,7 +13,7 @@ use egui::{Context, Ui};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Button, IconButton};
+use crate::ui::widgets::IconButton;
 use crate::workbench::app_state::session::calculator::CalculatorPanel;
 use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::framework::feature::Cx;
@@ -27,6 +28,10 @@ const EDGE: i8 = 12;
 const FOOTER_VERTICAL: i8 = 10;
 /// Inset from the workspace's lower-right corner on first open.
 const TOOL_MARGIN: f32 = 12.0;
+/// The window's body: the catalogue beside the form or the result.
+const WINDOW_BODY: f32 = 860.0;
+const WINDOW_CATALOGUE: f32 = 360.0;
+const WINDOW_PANES: f32 = 320.0;
 
 /// Show the calculator when it is open. Modeless: the workspace behind it
 /// stays live, so cursors can be placed and traces read while an expression
@@ -44,7 +49,7 @@ pub(super) fn show(cx: &mut Cx<'_, ResultsFeature>, ctx: &Context) {
     }
     let t = Tokens::get(ctx);
     let workspace = workspace_rect(ctx, cx.wb, cx.platform.project_lifecycle.is_open());
-    let body_width = panel::body_width(ctx);
+    let body_width = WINDOW_BODY;
     let id = egui::Id::new("workbench.calculator-tool");
     // Esc closes the tool while the reader is in it, as it closes a dialog.
     // Read before the frame's widgets run: the expression field gives up
@@ -145,24 +150,49 @@ fn header(ui: &mut Ui, t: &Tokens) -> bool {
 
 fn body(ui: &mut Ui, cx: &mut Cx<'_, ResultsFeature>, body_width: f32) {
     let t = Tokens::get(ui.ctx());
+    let cursors = cx.state.results.session.cursors;
 
     egui::Frame::new()
         .inner_margin(egui::Margin::same(EDGE))
         .show(ui, |ui| {
             ui.set_width(body_width);
             let (panel, simulation) = (&mut cx.state.calculator_panel, &cx.model.simulation);
-            panel.show_body(ui, simulation);
+            panel.expression_line(ui, body_width, simulation, cursors);
         });
+    rule(ui, &t);
+    // The catalogue beside the open form, else the value per member over
+    // the history.
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let (panel, simulation) = (&mut cx.state.calculator_panel, &cx.model.simulation);
+        column(ui, egui::vec2(WINDOW_CATALOGUE, WINDOW_PANES), |ui| {
+            ui.add_space(8.0);
+            panel.catalogue(ui, WINDOW_PANES - 44.0);
+        });
+        separator(ui, WINDOW_PANES, &t);
+        column(
+            ui,
+            egui::vec2(
+                body_width + 2.0 * f32::from(EDGE) - WINDOW_CATALOGUE - 1.0,
+                WINDOW_PANES,
+            ),
+            |ui| {
+                ui.set_min_height(WINDOW_PANES);
+                // The history table stands flush under the rule; the form
+                // and the fact band over the values keep a gap there.
+                if panel.form.is_some() || panel.members.is_some() {
+                    ui.add_space(8.0);
+                }
+                if !panel.form(ui, simulation) && !panel.member_table(ui, simulation) {
+                    panel.history_list(ui, WINDOW_PANES);
+                }
+            },
+        );
+    });
 
-    // The footer names the dataset the expression evaluates against, so a
-    // number can never be read against the wrong run, and says why Plot is
-    // unavailable while it is.
-    let expression_empty = cx.state.calculator_panel.expression.trim().is_empty();
-    let hint = if expression_empty {
-        "Enter an expression to evaluate or plot".to_owned()
-    } else {
-        cx.state.calculator_panel.context_hint(&cx.model.simulation)
-    };
+    // The footer names the run the expression evaluates against, so a
+    // number can never be read against the wrong one.
+    let hint = cx.state.calculator_panel.against(&cx.model.simulation);
     ui.painter().hline(
         ui.max_rect().x_range(),
         ui.cursor().top(),
@@ -179,34 +209,103 @@ fn body(ui: &mut Ui, cx: &mut Cx<'_, ResultsFeature>, body_width: f32) {
                         .font(theme::sans(tokens::FS_1, FontWeight::Regular))
                         .color(t.color.text_dim),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if Button::new("Plot")
-                        .accent()
-                        .enabled(!expression_empty)
-                        .show(ui)
-                        .clicked()
-                    {
-                        // The panel stands beside the parts it plots into.
-                        let mut panel = std::mem::take(&mut cx.state.calculator_panel);
-                        plot_expression(&mut panel, &mut super::results_parts(cx));
-                        cx.state.calculator_panel = panel;
-                    }
-                    if Button::new("Evaluate")
-                        .enabled(!expression_empty)
-                        .show(ui)
-                        .clicked()
-                    {
-                        let cursors = cx.state.results.session.cursors;
-                        let (panel, simulation) =
-                            (&mut cx.state.calculator_panel, &cx.model.simulation);
-                        panel.evaluate(simulation, cursors);
-                    }
-                    if Button::new("Clear").ghost().show(ui).clicked() {
-                        cx.state.calculator_panel.clear();
-                    }
-                });
+                let (panel, simulation) = (&mut cx.state.calculator_panel, &cx.model.simulation);
+                let asks = panel.verbs(ui, simulation, cursors);
+                if asks.plot {
+                    // The panel stands beside the parts it plots into.
+                    let mut panel = std::mem::take(&mut cx.state.calculator_panel);
+                    plot_expression(&mut panel, &mut super::results_parts(cx));
+                    cx.state.calculator_panel = panel;
+                }
             });
         });
+}
+
+/// A column `size` big whose parts stand top to bottom.
+fn column(ui: &mut Ui, size: egui::Vec2, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_min_size(size);
+        add(ui);
+    });
+}
+
+/// A hairline across the window.
+fn rule(ui: &mut Ui, t: &Tokens) {
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        ui.cursor().top(),
+        egui::Stroke::new(1.0, t.color.border),
+    );
+}
+
+/// A hairline down between two panes, `height` tall.
+fn separator(ui: &mut Ui, height: f32, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, height), egui::Sense::hover());
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        egui::Stroke::new(1.0, t.color.border),
+    );
+}
+
+/// The calculator as the Results dock's page: the expression and the verbs
+/// on the page's bar, then the catalogue, the open form or the history, and
+/// the value per member, side by side the page's height.
+pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>) {
+    use rspice_app_workbench::workbench::docks::console;
+    let t = Tokens::get(ui.ctx());
+    let cursors = state.results.session.cursors;
+    let mut asks = composer::Asks::default();
+    console::toolbar(ui, |ui| {
+        ui.horizontal(|ui| {
+            let simulation = &state.model.simulation;
+            let verbs = 440.0;
+            let width = (ui.available_width() - verbs).max(320.0);
+            panel.expression_line(ui, width, simulation, cursors);
+            asks = panel.verbs(ui, simulation, cursors);
+        });
+    });
+    if asks.plot {
+        plot_expression(panel, state);
+    }
+    let simulation = &state.model.simulation;
+    let height = ui.available_height();
+    let page = ui.available_width();
+    let catalogue = (page * 0.28).clamp(260.0, 400.0);
+    let form = (page * 0.36).clamp(340.0, 520.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        column(ui, egui::vec2(catalogue, height), |ui| {
+            ui.add_space(8.0);
+            panel.catalogue(ui, height - 44.0);
+        });
+        separator(ui, height, &t);
+        column(ui, egui::vec2(form, height), |ui| {
+            ui.add_space(8.0);
+            if !panel.form(ui, simulation) {
+                panel.signals(ui, simulation);
+            }
+        });
+        separator(ui, height, &t);
+        ui.vertical(|ui| {
+            ui.set_min_height(height);
+            ui.add_space(8.0);
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(10, 0))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(panel.against(simulation)).color(t.color.text_dim),
+                        )
+                        .wrap(),
+                    );
+                });
+            ui.add_space(6.0);
+            if !panel.member_table(ui, simulation) {
+                panel.history_list(ui, height - 48.0);
+            }
+        });
+    });
 }
 
 /// Hand the expression to the waves strips as an expression trace on the
