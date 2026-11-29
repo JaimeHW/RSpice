@@ -14,19 +14,48 @@ pub(crate) const VALUE_WELL_WIDTH: f32 = 140.0;
 /// wells and the gap between them, so a picker beside a value fills it.
 pub(crate) const NAME_WELL_WIDTH: f32 = 2.0 * VALUE_WELL_WIDTH + tokens::FORM_ROW_GAP;
 
+/// The memory key under which a form's wells are asked to fill their rows.
+const WELLS_FILL: &str = "workbench.simulate.form.wells-fill";
+
+/// Draw `add` with every well reaching its row's right edge, rather than
+/// standing at the page's widths: for a form in a dock, as narrow as Design's
+/// Setup tab, whose rows end where the dock's tables end.
+pub(crate) fn filling_wells<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = egui::Id::new(WELLS_FILL);
+    ui.data_mut(|data| data.insert_temp(id, true));
+    let inner = add(ui);
+    ui.data_mut(|data| data.remove::<bool>(id));
+    inner
+}
+
+/// Whether the form being drawn asked its wells to fill their rows.
+fn wells_fill(ui: &Ui) -> bool {
+    ui.data(|data| data.get_temp::<bool>(egui::Id::new(WELLS_FILL)))
+        .unwrap_or(false)
+}
+
 /// How wide a value's well stands in the row `ui` lays out.
 pub(crate) fn value_width(ui: &Ui) -> f32 {
+    if wells_fill(ui) {
+        return ui.available_width();
+    }
     VALUE_WELL_WIDTH.min(ui.available_width())
 }
 
 /// How wide a name's well stands in the row `ui` lays out.
 pub(crate) fn name_width(ui: &Ui) -> f32 {
+    if wells_fill(ui) {
+        return ui.available_width();
+    }
     NAME_WELL_WIDTH.min(ui.available_width())
 }
 
 /// How wide a chooser of `options` stands: as its longest choice needs, never
 /// narrower than a value's well nor wider than a name's.
 pub(crate) fn choice_width(ui: &Ui, options: &[String]) -> f32 {
+    if wells_fill(ui) {
+        return ui.available_width();
+    }
     crate::ui::widgets::select_width(ui, options)
         .clamp(VALUE_WELL_WIDTH, NAME_WELL_WIDTH)
         .min(ui.available_width())

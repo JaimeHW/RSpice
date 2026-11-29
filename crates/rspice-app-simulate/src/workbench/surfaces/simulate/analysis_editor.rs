@@ -1008,7 +1008,8 @@ pub(crate) fn inline_form(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, id: Ana
         egui::UiBuilder::new().id(egui::Id::new(("setup-analysis-form", kind))),
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            match &mut draft {
+            // The wells reach the dock's edge, as the tables around them do.
+            analysis_form::filling_wells(ui, |ui| match &mut draft {
                 AnalysisDraft::Transient(setup) => analysis_form::transient_window(
                     ui,
                     setup,
@@ -1016,7 +1017,7 @@ pub(crate) fn inline_form(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, id: Ana
                     cx.wb.number_locale,
                 ),
                 draft => context.form(ui, cx.model, cx.wb, draft, envelope_sources.as_deref()),
-            }
+            });
             ui.add_space(tokens::FORM_ROW_GAP);
             all_options = Button::new(&all_options_label(kind))
                 .compact()
