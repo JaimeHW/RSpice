@@ -892,9 +892,9 @@ fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() 
     );
 }
 
-/// The Summary rows pin each specification's limit, its worst value behind
-/// the point it fell at, then its least and its greatest value across the
-/// run.
+/// The Summary rows pin each specification's limit, its worst value, then
+/// its least and its greatest value across the run; the worst names its
+/// point on hover.
 #[test]
 fn the_summary_rows_state_each_limit_worst_min_and_max() {
     let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
@@ -912,12 +912,11 @@ fn the_summary_rows_state_each_limit_worst_min_and_max() {
     for (index, row) in sheet.rows.iter().enumerate() {
         let column = 1 + axes + index;
         let worst = row.worst.as_ref().expect("each specification has a worst");
-        let point = &sheet.points[worst.point.expect("the worst fell at a point")];
         let value = worst.value.expect("the worst has a value");
         assert_eq!(rows[0][column].text, limit_text(row), "{}", row.name);
         assert_eq!(
             rows[1][column].text,
-            format!("{}  {}", point_name(point), format_value(value, &row.unit)),
+            format_value(value, &row.unit),
             "{}",
             row.name
         );
@@ -927,12 +926,10 @@ fn the_summary_rows_state_each_limit_worst_min_and_max() {
     }
     let gain = &sheet.rows[0];
     assert_eq!(gain.name, "gain");
-    assert!(
-        rows[1][1 + axes]
-            .text
-            .starts_with("SS 1.62 V 125 \u{00b0}C  "),
-        "gain's worst is the point that fails it: {}",
-        rows[1][1 + axes].text
+    assert_eq!(
+        grouped::worst_point(sheet, gain).as_deref(),
+        Some("SS 1.62 V 125 \u{00b0}C"),
+        "gain's worst is the point that fails it"
     );
 }
 

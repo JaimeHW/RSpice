@@ -6,8 +6,9 @@
 //! meter of how much of its limit it uses, washed red where it fails. One
 //! rule, the frozen edge, divides what a point is from what it gave. A
 //! specification's head names it, its limit on hover. Under the rows the
-//! Summary band pins each specification's limit, its worst value with the
-//! point it fell at, then its least and its greatest.
+//! Summary band pins each specification's limit, its worst value, red where
+//! it fails and the point it fell at on hover, then its least and its
+//! greatest.
 
 use super::*;
 use crate::ui::widgets::Outcome;
@@ -189,14 +190,14 @@ fn limit_summary(row: &Row) -> Cell {
 }
 
 /// The point whose cell holds a row's worst value, by its name.
-fn worst_point(sheet: &Sheet, row: &Row) -> Option<String> {
+pub(super) fn worst_point(sheet: &Sheet, row: &Row) -> Option<String> {
     let point = row.worst.as_ref()?.point?;
     sheet.points.get(point).map(point_name)
 }
 
 /// The Summary rows: each specification's limit, its worst value with the
-/// point it fell at, then its least and its greatest, a row each; `axes`
-/// columns stand between the mark and the first specification.
+/// point it fell at on hover, then its least and its greatest, a row each;
+/// `axes` columns stand between the mark and the first specification.
 pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
     let lead = |label: &str| {
         let mut cells = vec![Cell::empty(), Cell::text(label)];
@@ -215,12 +216,11 @@ pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
         });
         worst.push(match row.worst.as_ref().and_then(|worst| worst.value) {
             Some(value) => {
-                let mut runs = Vec::new();
-                if let Some(name) = worst_point(sheet, row) {
-                    runs.push(TextRun::Muted(format!("{name}  ")));
+                let cell = toned(reading(value, &row.unit), tone_of(status));
+                match worst_point(sheet, row) {
+                    Some(name) => cell.hint(format!("Worst at {name}")),
+                    None => cell,
                 }
-                runs.extend(reading(value, &row.unit));
-                toned(runs, tone_of(status))
             }
             None => Cell::empty(),
         });
