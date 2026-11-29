@@ -263,14 +263,22 @@ pub(crate) fn limit_text(row: &Row) -> String {
     rspice_results::verification::limit_text(&row.comparison, &row.unit).unwrap_or_default()
 }
 
+/// What a tracked specification's empty limit says on hover.
+const TRACKED_HINT: &str = "Tracked: recorded, not judged.";
+
 /// A limit's cell: its words in mono, the guard band on hover when it has
 /// one, nothing for a specification that only tracks its value.
 fn limit_cell(row: &Row) -> Cell {
     let text = limit_text(row);
     if text.is_empty() {
-        return Cell::empty().hint("Tracked: recorded, not judged.");
+        return Cell::empty().hint(TRACKED_HINT);
     }
-    let cell = Cell::number(text);
+    with_guard_band(row, Cell::number(text))
+}
+
+/// `cell`, a limit's, saying on hover that the limit is tightened by its
+/// guard band when it has one.
+fn with_guard_band(row: &Row, cell: Cell) -> Cell {
     if row.guard_band > 0.0 {
         cell.hint(format!(
             "Judged against the limit tightened by its guard band of {}.",

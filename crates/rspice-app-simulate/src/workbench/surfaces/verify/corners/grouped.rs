@@ -4,10 +4,10 @@
 //! A row leads with its point's mark, then its coordinates, then each
 //! specification's value: the number bright and its unit muted, over a
 //! meter of how much of its limit it uses, washed red where it fails. One
-//! rule, the frozen edge, divides what a point is from what it gave. Every
-//! head is one line, a specification's naming it and then, muted, its limit.
-//! Under the rows the Summary band pins each specification's worst value
-//! with the point it fell at, then its least and its greatest.
+//! rule, the frozen edge, divides what a point is from what it gave. A
+//! specification's head names it, its limit on hover. Under the rows the
+//! Summary band pins each specification's limit, its worst value with the
+//! point it fell at, then its least and its greatest.
 
 use super::*;
 use crate::ui::widgets::Outcome;
@@ -151,25 +151,64 @@ fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Color32) -> Cell {
     }
 }
 
+/// A limit's words as runs: its numbers bright and the words around them
+/// muted, so `≤ 5 mA` reads as a muted `≤`, a bright `5` and a muted unit.
+fn limit_runs(text: &str) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let mut muted = String::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            muted.push(' ');
+        }
+        let number = word
+            .trim_start_matches(['-', '\u{2212}'])
+            .starts_with(|letter: char| letter.is_ascii_digit());
+        if number {
+            if !muted.is_empty() {
+                runs.push(TextRun::Muted(std::mem::take(&mut muted)));
+            }
+            runs.push(TextRun::Value(word.to_owned()));
+        } else {
+            muted.push_str(word);
+        }
+    }
+    if !muted.is_empty() {
+        runs.push(TextRun::Muted(muted));
+    }
+    runs
+}
+
+/// A specification's limit as the Summary states it, its guard band on
+/// hover; nothing for a specification that only tracks its value.
+fn limit_summary(row: &Row) -> Cell {
+    let text = limit_text(row);
+    if text.is_empty() {
+        return Cell::empty().hint(TRACKED_HINT);
+    }
+    with_guard_band(row, Cell::runs(limit_runs(&text)))
+}
+
 /// The point whose cell holds a row's worst value, by its name.
 fn worst_point(sheet: &Sheet, row: &Row) -> Option<String> {
     let point = row.worst.as_ref()?.point?;
     sheet.points.get(point).map(point_name)
 }
 
-/// The Summary rows: each specification's worst value with the point it
-/// fell at, then its least and its greatest, a row each; `axes` columns
-/// stand between the mark and the first specification.
+/// The Summary rows: each specification's limit, its worst value with the
+/// point it fell at, then its least and its greatest, a row each; `axes`
+/// columns stand between the mark and the first specification.
 pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
     let lead = |label: &str| {
         let mut cells = vec![Cell::empty(), Cell::text(label)];
         cells.extend((1..axes).map(|_| Cell::empty()));
         cells
     };
+    let mut limit = lead("Limit");
     let mut worst = lead("Worst");
     let mut least = lead("Min");
     let mut most = lead("Max");
     for row in &sheet.rows {
+        limit.push(limit_summary(row));
         let status = row.worst.as_ref().and_then(|worst| {
             let point = worst.point?;
             judged_status(row, row.cells.get(point)?)
@@ -189,10 +228,10 @@ pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
         least.push(low.map_or_else(Cell::empty, |low| Cell::runs(reading(low, &row.unit))));
         most.push(high.map_or_else(Cell::empty, |high| Cell::runs(reading(high, &row.unit))));
     }
-    for cells in [&mut worst, &mut least, &mut most] {
+    for cells in [&mut limit, &mut worst, &mut least, &mut most] {
         cells.push(Cell::empty());
     }
-    vec![worst, least, most]
+    vec![limit, worst, least, most]
 }
 
 /// The turned table over `shown` points, then its Summary rows: the columns
@@ -255,9 +294,11 @@ pub(super) fn transposed_table(
         }));
     }
     columns.extend(sheet.rows.iter().enumerate().map(|(index, row)| {
-        let limit = limit_text(row);
-        let head = Column::number(&row.name, 0.0).note(&limit).head_words();
-        Column::number(&row.name, fit(ui, &head, leading + index)).note(limit)
+        let column = Column::number(&row.name, fit(ui, &row.name, leading + index));
+        match limit_text(row) {
+            limit if limit.is_empty() => column,
+            limit => column.tooltip(format!("Limit {limit}")),
+        }
     }));
     columns.push(Column::name("", 0.0).unsortable());
     let keys = order

@@ -306,10 +306,10 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
     assert_eq!(rows(&mut harness, false, true), (1, 2));
     assert_eq!(
         rows(&mut harness, true, false),
-        (18 + 3, 0),
-        "a point per row, then the Summary's three, and no band over the specifications"
+        (18 + 4, 0),
+        "a point per row, then the Summary's four, and no band over the specifications"
     );
-    assert_eq!(rows(&mut harness, true, true), (1 + 3, 0));
+    assert_eq!(rows(&mut harness, true, true), (1 + 4, 0));
 }
 
 /// The toolbar's Transpose turns the table and keeps the selected cell: the
@@ -892,10 +892,11 @@ fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() 
     );
 }
 
-/// The Summary rows pin each specification's worst value behind the point
-/// it fell at, then its least and its greatest value across the run.
+/// The Summary rows pin each specification's limit, its worst value behind
+/// the point it fell at, then its least and its greatest value across the
+/// run.
 #[test]
-fn the_summary_rows_state_each_worst_with_its_point_then_min_and_max() {
+fn the_summary_rows_state_each_limit_worst_min_and_max() {
     let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
     let sheet = sheet(&harness);
     let axes = transposed_axes(sheet).len().max(1);
@@ -904,7 +905,7 @@ fn the_summary_rows_state_each_worst_with_its_point_then_min_and_max() {
         .iter()
         .map(|cells| cells[1].text.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(labels, ["Worst", "Min", "Max"]);
+    assert_eq!(labels, ["Limit", "Worst", "Min", "Max"]);
     for cells in &rows {
         assert_eq!(cells.len(), 1 + axes + sheet.rows.len() + 1);
     }
@@ -913,24 +914,25 @@ fn the_summary_rows_state_each_worst_with_its_point_then_min_and_max() {
         let worst = row.worst.as_ref().expect("each specification has a worst");
         let point = &sheet.points[worst.point.expect("the worst fell at a point")];
         let value = worst.value.expect("the worst has a value");
+        assert_eq!(rows[0][column].text, limit_text(row), "{}", row.name);
         assert_eq!(
-            rows[0][column].text,
+            rows[1][column].text,
             format!("{}  {}", point_name(point), format_value(value, &row.unit)),
             "{}",
             row.name
         );
         let (low, high) = extremes(row).expect("every point measured");
-        assert_eq!(rows[1][column].text, format_value(low, &row.unit));
-        assert_eq!(rows[2][column].text, format_value(high, &row.unit));
+        assert_eq!(rows[2][column].text, format_value(low, &row.unit));
+        assert_eq!(rows[3][column].text, format_value(high, &row.unit));
     }
     let gain = &sheet.rows[0];
     assert_eq!(gain.name, "gain");
     assert!(
-        rows[0][1 + axes]
+        rows[1][1 + axes]
             .text
             .starts_with("SS 1.62 V 125 \u{00b0}C  "),
         "gain's worst is the point that fails it: {}",
-        rows[0][1 + axes].text
+        rows[1][1 + axes].text
     );
 }
 
