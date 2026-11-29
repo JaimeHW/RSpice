@@ -32,6 +32,7 @@ use crate::state::{
     PreparedPreflightContract,
 };
 use rspice_app_state::workbench::app_state::design_checks::CheckScope;
+use rspice_app_state::workbench::app_state::design_names::DesignNames;
 use rspice_app_state::workbench::app_state::model::Model;
 
 use super::app_state::run_preflight::PreflightCheck;
@@ -832,6 +833,20 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
         Ok(plan) => {
+            let design_names = state.model().design_names();
+            let variables: Vec<String> = state
+                .model()
+                .workspace
+                .content
+                .plan_data(plan.id())
+                .map(|payload| {
+                    payload
+                        .design_variables
+                        .iter()
+                        .map(|variable| variable.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
             for issue in plan.validation_issues() {
                 let (headline, required) = plan_issue_change(plan, &issue);
                 blockers.push(PreflightIssue {
@@ -868,6 +883,33 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                             )
                         ),
                         required,
+                        remediation: PreflightRemediation::SimulationPlan {
+                            analysis: Some(instance.id()),
+                        },
+                    });
+                }
+                // A name the analysis gives to a net, a part, a source or a
+                // probe the design does not hold fails the run; it is refused
+                // here, by field, in the words the field itself shows.
+                for stale in stale_design_names(&design_names, instance.draft(), &variables) {
+                    blockers.push(PreflightIssue {
+                        check: "Analyses".to_owned(),
+                        headline: Some(stale.reason.clone()),
+                        observed: format!(
+                            "{}, {}: {}.",
+                            rspice_simulation_contract::plan_dependency::analysis_title(
+                                plan,
+                                instance.id()
+                            ),
+                            stale.label,
+                            stale.reason
+                        ),
+                        required: format!(
+                            "Change {} to name {} in {}, or pick one on the schematic",
+                            stale.label,
+                            stale.thing,
+                            design_names.design()
+                        ),
                         remediation: PreflightRemediation::SimulationPlan {
                             analysis: Some(instance.id()),
                         },
@@ -1290,6 +1332,47 @@ pub fn preparation_remediation(
 /// "Transient stop time does not read" / "Write a number with a unit, like
 /// 5m"; "Stability has no probe" / "Choose the loop's probe to run". An error
 /// of a shape not read here keeps its own sentence in the chip.
+/// One field of an analysis naming something the design does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StaleDesignName {
+    /// The field, as its form labels it.
+    pub label: &'static str,
+    /// What is missing from where: "No net vref in ota2s".
+    pub reason: String,
+    /// What the field names, with its article: "a net".
+    pub thing: &'static str,
+}
+
+/// Every field of `draft` that its mode reads and that names something
+/// `names` does not hold.
+pub(crate) fn stale_design_names(
+    names: &DesignNames,
+    draft: &rspice_simulation_contract::analysis_draft::AnalysisDraft,
+    variables: &[String],
+) -> Vec<StaleDesignName> {
+    use rspice_simulation_contract::design_names::DesignNameKind;
+    draft
+        .read_design_names()
+        .into_iter()
+        .filter_map(|field| {
+            let reason = names.stale(field.kind, field.list, &field.value, variables)?;
+            let thing = match field.kind {
+                DesignNameKind::Net => "a net",
+                DesignNameKind::Signal => "a net or part",
+                DesignNameKind::Source => "a source",
+                DesignNameKind::Instance => "a part",
+                DesignNameKind::Probe => "a loop probe",
+                DesignNameKind::Swept => "a source or design variable",
+            };
+            Some(StaleDesignName {
+                label: field.label,
+                reason,
+                thing,
+            })
+        })
+        .collect()
+}
+
 fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
     let error = error.trim().trim_end_matches('.');
     let missing = match error {
