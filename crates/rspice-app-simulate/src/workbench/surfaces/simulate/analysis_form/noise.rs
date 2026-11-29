@@ -178,15 +178,16 @@ pub(super) fn fields(
     {
         setup.contribution_detail = detail;
     }
-    // A density at one frequency has no band to integrate over.
-    let mut integration = setup.integration_mode.selection_index();
-    if super::choice_row_enabled(
-        ui,
-        NOISE_FIELD_LABELS[7],
-        &NOISE_INTEGRATION_CHOICES,
-        &mut integration,
-        over_frequency,
-    ) && let Some(mode) = NoiseIntegrationMode::from_selection_index(integration)
+    // A density at one frequency has no band to integrate over, so a sweep
+    // over a variable offers no integration to choose.
+    if over_frequency
+        && let Some(selection) = noise_enum_choice_row(
+            ui,
+            NOISE_FIELD_LABELS[7],
+            &NOISE_INTEGRATION_CHOICES,
+            setup.integration_mode.selection_index(),
+        )
+        && let Some(mode) = NoiseIntegrationMode::from_selection_index(selection)
     {
         setup.integration_mode = mode;
     }

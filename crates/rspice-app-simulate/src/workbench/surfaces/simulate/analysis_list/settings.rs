@@ -7,6 +7,7 @@ use crate::quantity::parse_engineering_value;
 use crate::simulation::plan::AnalysisDraft;
 use crate::ui::widgets::table::TextRun;
 use rspice_simulation_contract::config::{NoiseSweepType, OpSaveDevice, OpTemperatureMode};
+use rspice_simulation_contract::small_signal_sweep::VariableSweep;
 use rspice_simulation_contract::stb_draft::StbLoop;
 
 /// Between one argument and the next.
@@ -98,6 +99,23 @@ impl Runs {
             self.next().density(points, sweep);
         }
         self
+    }
+
+    /// A sweep over the temperature or a test variable at one frequency:
+    /// what it steps and across what, its density, and the frequency, as
+    /// `rser 100 – 100 k · 10/dec · at 10 kHz`.
+    fn over(&mut self, sweep: &VariableSweep) -> &mut Self {
+        let (name, unit) = if sweep.is_temperature() {
+            ("temperature", "\u{00b0}C")
+        } else {
+            (sweep.variable.trim(), "")
+        };
+        self.next().value(name).muted(" ");
+        self.range(&sweep.start, &sweep.stop, unit);
+        if !sweep.points.trim().is_empty() {
+            self.next().density(&sweep.points, sweep.spacing);
+        }
+        self.labelled("at", &sweep.frequency, "Hz")
     }
 
     /// `label value`, as `step 1 ns`: the label muted, the value bright.
@@ -201,9 +219,14 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                 runs.next().value("initial conditions");
             }
         }
-        AnalysisDraft::Ac(ac) => {
-            runs.sweep(&ac.fstart, &ac.fstop, &ac.points, ac.sweep);
-        }
+        AnalysisDraft::Ac(ac) => match &ac.over {
+            Some(sweep) => {
+                runs.over(sweep);
+            }
+            None => {
+                runs.sweep(&ac.fstart, &ac.fstop, &ac.points, ac.sweep);
+            }
+        },
         AnalysisDraft::DcSweep(dc) => {
             let unit = swept_unit(&dc.source);
             runs.next().value(dc.source.trim()).muted(" ");
@@ -218,6 +241,10 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
         }
         AnalysisDraft::Noise(noise) => {
             runs.signal_path(&noise.output, &noise.input);
+            if let Some(sweep) = &noise.over {
+                runs.over(sweep);
+                return runs.0;
+            }
             match noise.sweep {
                 NoiseSweepType::ExplicitFrequencyList => {
                     runs.named("at", &noise.explicit_frequencies);
@@ -536,6 +563,36 @@ mod tests {
         assert_eq!(
             text(&settings_runs(&draft, 27.0)),
             "probe VDLOOP1 \u{b7} common-mode loop \u{b7} 1 Hz \u{2013} 1 GHz \u{b7} 10/dec"
+        );
+    }
+
+    #[test]
+    fn a_sweep_over_a_variable_states_what_it_steps_and_the_one_frequency() {
+        let ac = AnalysisDraft::Ac(rspice_simulation_contract::drafts::AcSetup {
+            over: Some(VariableSweep {
+                start: "100".to_owned(),
+                stop: "100k".to_owned(),
+                points: "10".to_owned(),
+                spacing: 0,
+                frequency: "10k".to_owned(),
+                ..VariableSweep::of_variable("rser")
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            text(&settings_runs(&ac, 27.0)),
+            "rser 100 \u{2013} 100 k \u{b7} 10/dec \u{b7} at 10 kHz"
+        );
+        let noise = AnalysisDraft::Noise(rspice_simulation_contract::drafts::NoiseDraft {
+            output: "out".to_owned(),
+            input: "VIN".to_owned(),
+            over: Some(VariableSweep::temperature()),
+            ..Default::default()
+        });
+        assert_eq!(
+            text(&settings_runs(&noise, 27.0)),
+            "out from VIN \u{b7} temperature -40 \u{00b0}C \u{2013} 125 \u{00b0}C \u{b7} 12 points \
+             \u{b7} at 1 kHz"
         );
     }
 
