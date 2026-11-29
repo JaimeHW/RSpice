@@ -130,6 +130,15 @@ pub trait ConsoleHost: ProblemsHost + ListingSource {
     /// Draw the Cursors page.
     fn cursors_page(&mut self, _ui: &mut egui::Ui) {}
 
+    /// Whether the dock offers its Calculator page: while Results is in
+    /// front.
+    fn offers_calculator(&self) -> bool {
+        false
+    }
+
+    /// Draw the Calculator page.
+    fn calculator_page(&mut self, _ui: &mut egui::Ui) {}
+
     /// The state of the result the Plot page draws, when it is one the
     /// reader should notice, for the page's tab to carry.
     fn plot_status(&mut self) -> Option<rspice_results_ui::operational::ResultOperationalStatus> {

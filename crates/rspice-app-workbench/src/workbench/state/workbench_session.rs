@@ -282,6 +282,9 @@ pub enum ConsolePage {
     /// What the cursors and markers of the shown sheet read. Its tab shows
     /// while Results shows a sheet that has them.
     Cursors,
+    /// The waveform calculator over the shown result. Its tab shows while
+    /// Results is in front.
+    Calculator,
     TaskLog,
     /// What Find references found. Its tab shows only while there is a list.
     References,
@@ -304,6 +307,7 @@ impl ConsolePage {
             Self::Problems => "Problems",
             Self::Measurements => "Measurements",
             Self::Cursors => "Cursors",
+            Self::Calculator => "Calculator",
             Self::TaskLog => "Task log",
             Self::References => "References",
         }

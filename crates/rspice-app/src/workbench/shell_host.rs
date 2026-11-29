@@ -1029,6 +1029,21 @@ impl ConsoleHost for AppState {
         );
     }
 
+    fn offers_calculator(&self) -> bool {
+        self.workbench.workspace == rspice_app_state::workbench::workspace::Workspace::Results
+    }
+
+    fn calculator_page(&mut self, ui: &mut egui::Ui) {
+        // The panel stands beside the parts it reads and plots into.
+        let mut panel = std::mem::take(&mut self.results.calculator_panel);
+        rspice_app_results::workbench::results::calculator::dock_page(
+            ui,
+            &mut panel,
+            &mut self.results_parts(),
+        );
+        self.results.calculator_panel = panel;
+    }
+
     fn plot_status(&mut self) -> Option<rspice_results_ui::operational::ResultOperationalStatus> {
         rspice_app_results::workbench::documents::result_document::plot_page_status(
             &mut self.results_parts(),

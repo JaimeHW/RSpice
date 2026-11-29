@@ -199,6 +199,7 @@ impl ShellCommand {
                 | ConsolePage::Problems
                 | ConsolePage::Measurements
                 | ConsolePage::Cursors
+                | ConsolePage::Calculator
                 | ConsolePage::TaskLog
                 | ConsolePage::References => {}
             },

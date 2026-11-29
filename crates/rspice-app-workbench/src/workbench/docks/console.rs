@@ -116,6 +116,7 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             }
             ConsolePage::Measurements => measurements(ui, app),
             ConsolePage::Cursors => app.session_mut().cursors_page(ui),
+            ConsolePage::Calculator => app.session_mut().calculator_page(ui),
             ConsolePage::TaskLog => task_log(ui, app),
             ConsolePage::References => references::references(ui, app),
         },
@@ -142,6 +143,7 @@ fn shown_page(app: &impl WorkbenchHost) -> ConsolePage {
     match app.workbench().console_page {
         ConsolePage::Plot if !plot_offered(app) => ConsolePage::Console,
         ConsolePage::Cursors if !app.session().offers_cursors() => ConsolePage::Console,
+        ConsolePage::Calculator if !app.session().offers_calculator() => ConsolePage::Console,
         page => page,
     }
 }
@@ -326,13 +328,15 @@ pub fn console_tabs(
         None
     };
     let cursors = app.session().offers_cursors();
+    let calculator = app.session().offers_calculator();
     let pages = plot
         .then_some(ConsolePage::Plot)
         .into_iter()
         .chain(ConsolePage::ALL.into_iter().flat_map(|page| {
-            std::iter::once(page).chain(
-                (page == ConsolePage::Measurements && cursors).then_some(ConsolePage::Cursors),
-            )
+            let measured = page == ConsolePage::Measurements;
+            std::iter::once(page)
+                .chain((measured && cursors).then_some(ConsolePage::Cursors))
+                .chain((measured && calculator).then_some(ConsolePage::Calculator))
         }))
         .chain(
             app.workbench()
@@ -356,7 +360,10 @@ pub fn console_tabs(
                     .measurements_count()
                     .unwrap_or_else(|| active_measurement_count(&app.model().simulation)),
                 ConsolePage::TaskLog => app.model().simulation.retained.runs.len(),
-                ConsolePage::Plot | ConsolePage::Console | ConsolePage::Cursors => 0,
+                ConsolePage::Plot
+                | ConsolePage::Console
+                | ConsolePage::Cursors
+                | ConsolePage::Calculator => 0,
                 ConsolePage::References => app
                     .workbench()
                     .source_references
