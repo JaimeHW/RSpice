@@ -220,6 +220,9 @@ impl<'a> LiveInputs<'a> {
             compilation,
             design_checks,
             added_lines,
+            // What the project keeps of its runs bounds what a run may
+            // write, not what it computes: a run is not stale for it.
+            retention: _,
         } = super::prepared_run::run_preparation_inputs(state);
         // A run set reads the selection, the runs and the project's revision
         // through its operating points and checkpoints, and holds what they

@@ -96,7 +96,7 @@ pub fn validate_plan_saved_output_budget<'a>(
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
-                "Saved outputs need at least {}, more than this plan's {} storage budget",
+                "Saved outputs need at least {}, more than a run's {} storage budget",
                 rspice_simulation_contract::run_set::format_bytes(forecast),
                 rspice_simulation_contract::run_set::format_bytes(policy.maximum_storage_bytes)
             ),

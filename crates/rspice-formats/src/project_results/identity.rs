@@ -23,6 +23,8 @@ pub struct ProjectResultsIdentity<'a> {
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     next_run_id: u64,
     retained_dataset_limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk_per_run_bytes: Option<u64>,
     active_run_stable_id: Option<RunId>,
     active_dataset_id: Option<DatasetId>,
     active_analysis_sequence: Option<u64>,
@@ -75,6 +77,7 @@ impl ProjectSimulationResultsData {
             imported_transient_checkpoints: &self.imported_transient_checkpoints,
             next_run_id: self.next_run_id,
             retained_dataset_limit: self.retained_dataset_limit,
+            disk_per_run_bytes: self.disk_per_run_bytes,
             active_run_stable_id: self.active_run_stable_id,
             active_dataset_id: self.active_dataset_id,
             active_analysis_sequence: self.active_analysis_sequence,

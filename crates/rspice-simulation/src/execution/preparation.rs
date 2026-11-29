@@ -77,6 +77,9 @@ pub struct RunPreparationInputs<'a, R, A> {
     /// The project's Added lines; the configured root's block ends every
     /// deck of the run.
     pub added_lines: &'a [rspice_design::added_lines::AddedLines],
+    /// What the project keeps of its runs, which the run is prepared under
+    /// in place of its plan's own counts. `None` keeps the plan's.
+    pub retention: Option<rspice_simulation_contract::output_policy::RunRetention>,
 }
 
 impl<R, A> RunPreparationInputs<'_, R, A> {
@@ -85,6 +88,16 @@ impl<R, A> RunPreparationInputs<'_, R, A> {
     /// the worker ceiling the reader chose applied over them.
     fn execution_limits(&self) -> rspice_core::ResourceLimits {
         execution_limits_for(self.max_parallel_workers, self.machine_memory)
+    }
+
+    /// The plan's save policy under the project's retention: what the run
+    /// saves is the plan's, how many runs are kept and the disk one may take
+    /// are the project's.
+    fn save_policy(&self) -> rspice_simulation_contract::output_policy::SimulationSavePolicy {
+        self.analysis
+            .sim_setup
+            .save_policy
+            .retained_under(self.retention)
     }
 
     /// `executable_netlist` parsed and flattened once, under this run's
@@ -369,7 +382,7 @@ where
             inputs.analysis.sim_setup.reference_pvt,
             tasks.iter().map(|task| (task.instance_id(), task.run_at())),
         ),
-        &inputs.analysis.sim_setup.save_policy,
+        &inputs.save_policy(),
     )?;
     let tasks = attach_saved_output_contracts(tasks, &effective_saved_outputs)?;
     if tasks.is_empty() {
@@ -656,24 +669,15 @@ where
             run_set: Some(prepared_run_set),
             tasks,
             executable_netlist: netlist,
-            save_policy: SavePolicy::PlanOwned {
-                output_selection_mode: inputs.analysis.sim_setup.save_policy.output_selection_mode,
-                retained_dataset_limit: inputs
-                    .analysis
-                    .sim_setup
-                    .save_policy
-                    .retained_dataset_limit,
-                maximum_storage_bytes: inputs.analysis.sim_setup.save_policy.maximum_storage_bytes,
-                live_streaming_enabled: inputs
-                    .analysis
-                    .sim_setup
-                    .save_policy
-                    .live_streaming_enabled,
-                retain_failure_diagnostics: inputs
-                    .analysis
-                    .sim_setup
-                    .save_policy
-                    .retain_failure_diagnostics,
+            save_policy: {
+                let policy = inputs.save_policy();
+                SavePolicy::PlanOwned {
+                    output_selection_mode: policy.output_selection_mode,
+                    retained_dataset_limit: policy.retained_dataset_limit,
+                    maximum_storage_bytes: policy.maximum_storage_bytes,
+                    live_streaming_enabled: policy.live_streaming_enabled,
+                    retain_failure_diagnostics: policy.retain_failure_diagnostics,
+                }
             },
             model_identities,
             project_model_sources,
@@ -1571,6 +1575,7 @@ mod tests {
                 compilation: None,
                 design_checks: rspice_design::drc::DrcConfig::default(),
                 added_lines: &[],
+                retention: None,
             }
         }
     }

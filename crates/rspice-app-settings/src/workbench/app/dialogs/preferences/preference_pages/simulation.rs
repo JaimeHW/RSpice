@@ -1,21 +1,18 @@
 //! The Simulation page: what a new plan starts from, how much of the machine
-//! one run may use, how many of a run's tasks solve at once, how many runs a
-//! plan keeps, and how an imported deck is read.
+//! one run may use, how many of a run's tasks solve at once, and what a
+//! project keeps of its runs unless it says otherwise.
 
 use egui::Ui;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::select;
 use crate::workbench::{ChoicePreference, ScalarPreference};
+use rspice_app_state::workbench::preferences::{MOST_RUNS_KEPT, mib_text, parse_mib};
 
 use super::super::preferences_shell::{
     control_width, searchable_row, section_heading, value_column,
 };
-use super::{PreferencesDialogs, choice_row, solver_threads_row};
-
-/// The retention counts offered, smallest first. The shipped one is 20.
-const RUNS_KEPT: [u32; 5] = [5, 10, 20, 50, 100];
+use super::{NUMERIC_FIELD_WIDTH, PreferencesDialogs, choice_row, solver_threads_row};
 
 pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     section_heading(ui, "Solver");
@@ -32,6 +29,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     section_heading(ui, "Runs");
     simultaneous_tasks_row(ui, state);
     runs_kept_row(ui, state);
+    disk_per_run_row(ui, state);
 }
 
 /// The cores of the machine the app runs on; one in a browser, which asks
@@ -114,35 +112,77 @@ fn simultaneous_tasks_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     );
 }
 
-/// How many runs a new plan keeps before it discards the oldest.
+/// How many runs a plan keeps before it drops the oldest, in a project that
+/// sets no count of its own.
 fn runs_kept_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
-    let labels = RUNS_KEPT.map(|count| format!("{count} runs")).to_vec();
     searchable_row(
         ui,
         "Runs kept",
-        "Runs a new plan keeps before it drops the oldest. Baselines are always kept.",
+        "Runs a plan keeps before it drops the oldest, unless the project sets its own on \
+         the Results run list. Baselines are always kept.",
         &["history", "retention", "datasets"],
         |ui| {
             value_column(ui, |ui| {
-                // Shown as the count it is, so a stored count between two
-                // of the offered ones is not misreported as its neighbour.
-                let current = format!(
-                    "{} runs",
-                    state.model.preferences.scalar(ScalarPreference::RunsKept)
+                let mut value = state.model.preferences.scalar(ScalarPreference::RunsKept);
+                let response = ui.add_sized(
+                    [
+                        NUMERIC_FIELD_WIDTH.min(control_width(ui)),
+                        Tokens::get(ui.ctx()).metrics.ctl_h,
+                    ],
+                    egui::DragValue::new(&mut value)
+                        .range(1..=MOST_RUNS_KEPT)
+                        .speed(0.25),
                 );
-                if let Some(selected) = select(
-                    ui,
-                    "preferences.simulation.runs-kept",
-                    "Runs kept",
-                    &current,
-                    &labels,
-                    control_width(ui),
-                ) {
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Runs kept")
+                });
+                if response.changed() {
                     state
                         .model
                         .preferences
-                        .set_scalar(ScalarPreference::RunsKept, RUNS_KEPT[selected])
-                        .expect("every offered count is inside the preference domain");
+                        .set_scalar(ScalarPreference::RunsKept, value)
+                        .expect("the field holds the count inside the preference domain");
+                }
+            });
+        },
+    );
+}
+
+/// The disk one run's saved outputs may take, in a project that sets no
+/// figure of its own.
+fn disk_per_run_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
+    searchable_row(
+        ui,
+        "Disk per run",
+        "The disk one run's saved outputs may take, unless the project sets its own on the \
+         Results run list.",
+        &["storage", "budget", "space", "size"],
+        |ui| {
+            value_column(ui, |ui| {
+                let mut mib = state
+                    .model
+                    .preferences
+                    .scalar(ScalarPreference::DiskPerRunMib);
+                let response = ui.add_sized(
+                    [
+                        NUMERIC_FIELD_WIDTH.min(control_width(ui)),
+                        Tokens::get(ui.ctx()).metrics.ctl_h,
+                    ],
+                    egui::DragValue::new(&mut mib)
+                        .range(1..=u32::MAX)
+                        .speed(16.0)
+                        .custom_formatter(|mib, _| mib_text(mib))
+                        .custom_parser(parse_mib),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Disk per run")
+                });
+                if response.changed() {
+                    state
+                        .model
+                        .preferences
+                        .set_scalar(ScalarPreference::DiskPerRunMib, mib)
+                        .expect("the field holds the size inside the preference domain");
                 }
             });
         },

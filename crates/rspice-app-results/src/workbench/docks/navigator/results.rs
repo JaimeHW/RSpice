@@ -680,7 +680,7 @@ pub(in crate::workbench) fn results(
     if tab == ResultsBrowserTab::Datasets {
         // The bar first, at the foot of the dock, so the rows take what it
         // leaves.
-        super::results_storage::show(ui, state.model);
+        super::results_storage::show(ui, &mut *state.model);
         super::results_datasets::show_datasets(
             ui,
             state,

@@ -573,7 +573,7 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
 
     state.model.sim_setup.save_policy.live_streaming_enabled = false;
     state.model.sim_setup.save_policy.retain_failure_diagnostics = false;
-    state.model.sim_setup.save_policy.retained_dataset_limit = 5;
+    state.model.simulation.retained.retained_dataset_limit = Some(5);
     let changed =
         SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
             .expect("changed save policy prepares");
@@ -611,7 +611,7 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
             .expect("valid output"),
         )
         .expect("plan owns output");
-    state.model.sim_setup.save_policy.maximum_storage_bytes = 1;
+    state.model.simulation.retained.disk_per_run_bytes = Some(1);
     let error =
         SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
             .expect_err("one-byte plan budget must refuse retained output");
@@ -646,14 +646,14 @@ fn deferred_outputs_share_one_sealed_engine_source_budget_per_analysis() {
     }
     let one_source =
         rspice_simulation::output_contract::retained_engine_source_upper_bound_bytes(1);
-    state.model.sim_setup.save_policy.maximum_storage_bytes = one_source;
+    state.model.simulation.retained.disk_per_run_bytes = Some(one_source);
 
     SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
         .expect("two deferred outputs share the same prepared analysis source state");
 
     // The shared source is a ceiling, not what the run writes: below it the
     // run still prepares, and the store holds it to the budget as it writes.
-    state.model.sim_setup.save_policy.maximum_storage_bytes = one_source - 1;
+    state.model.simulation.retained.disk_per_run_bytes = Some(one_source - 1);
     SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
         .expect("a ceiling over the budget does not refuse the run");
 }
@@ -2092,4 +2092,49 @@ fn dispatch_refuses_a_run_whose_added_lines_changed_after_its_check() {
             crate::simulation::controller::run_inputs::DESIGN_CHANGED_SINCE_CHECK
         )
     );
+}
+
+/// A run is prepared under what the project keeps of its runs: its own
+/// counts where it sets them, else the ones Preferences set, whatever the
+/// plan's policy says; the frozen preparation a press hands the worker reads
+/// the same.
+#[test]
+fn a_run_is_prepared_under_the_projects_retention_else_the_preferences() {
+    use rspice_app_state::workbench::preferences::ScalarPreference;
+    let mut state = runnable_state();
+    state.model.sim_setup.save_policy.retained_dataset_limit = 3;
+    state.model.sim_setup.save_policy.maximum_storage_bytes = 3 << 30;
+    state
+        .model
+        .preferences
+        .set_scalar(ScalarPreference::RunsKept, 9)
+        .expect("nine runs is inside the preference domain");
+    state
+        .model
+        .preferences
+        .set_scalar(ScalarPreference::DiskPerRunMib, 64)
+        .expect("64 MiB is inside the preference domain");
+    let prepared = |state: &RunTestHost| {
+        let live = SimulationController::build_prepared_snapshot(
+            state,
+            SimulationRunIntent::SimulateRunSet,
+        )
+        .expect("the plan prepares")
+        .save_policy();
+        let (frozen, _) = FrozenRunPreparation::freeze(state)
+            .expect("the plan freezes")
+            .prepare(&rspice_core::NoAbort, &|_| {})
+            .expect("the frozen plan prepares");
+        assert_eq!(
+            frozen.save_policy(),
+            live,
+            "the worker prepares what the press would"
+        );
+        (live.retained_dataset_limit(), live.maximum_storage_bytes())
+    };
+    assert_eq!(prepared(&state), (Some(9), Some(64 << 20)));
+
+    state.model.simulation.retained.retained_dataset_limit = Some(7);
+    state.model.simulation.retained.disk_per_run_bytes = Some(5 << 20);
+    assert_eq!(prepared(&state), (Some(7), Some(5 << 20)));
 }

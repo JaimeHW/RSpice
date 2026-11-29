@@ -377,7 +377,7 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         net: "out".to_owned(),
         value: "vstart".to_owned(),
     }];
-    app.state.model.sim_setup.save_policy.maximum_storage_bytes = BUDGET;
+    app.state.model.simulation.retained.disk_per_run_bytes = Some(BUDGET);
 
     app.invalidate_simulation_preflight();
     start(&mut app.state, &mut app.simulation_controller, false);
@@ -422,7 +422,7 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
     let message = storage_stop_message(stop);
     assert!(
         message.starts_with("Stopped at t = ")
-            && message.contains(": results reached the plan's 1.00 MiB storage budget; ")
+            && message.contains(": results reached the run's 1.00 MiB storage budget; ")
             && message.ends_with(&format!(" written, Run Set point {point}")),
         "{message}"
     );
@@ -432,7 +432,7 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         .iter()
         .filter(|line| {
             line.message
-                .ends_with("not run: the run reached its plan's storage budget")
+                .ends_with("not run: the run reached its storage budget")
         })
         .count();
     assert_eq!(unstarted, 1, "{:#?}", run.log.lines());

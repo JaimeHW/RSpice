@@ -1,8 +1,10 @@
-//! The run list's foot bar: what the project's runs take on disk and in
-//! memory, stated under the rows they are.
+//! The run list's foot bar: what the project keeps of its runs, and what
+//! they take on disk and in memory, under the rows they are.
 
 use egui::Ui;
 use rspice_app_state::time_compat::Instant;
+use rspice_app_state::workbench::preferences::{mib_text, parse_mib};
+use rspice_simulation_contract::output_policy::RunRetention;
 use rspice_simulation_contract::run_set::format_bytes;
 
 use crate::ui::theme::{self, FontWeight};
@@ -63,9 +65,61 @@ pub(super) fn storage_statement(model: &Model) -> String {
     }
 }
 
-/// The bar at the foot of the run list, under its rows: the storage
-/// statement, counted again once a second.
-pub(super) fn show(ui: &mut Ui, model: &Model) {
+const MIB: u64 = 1024 * 1024;
+
+/// "Keep [20] runs of up to [10.00 GiB] each": the project's retention. It
+/// reads what Preferences set until it is changed here; from then on the
+/// figure is the project's, saved with its results.
+fn retention_row(ui: &mut Ui, model: &mut Model) {
+    let t = Tokens::get(ui.ctx());
+    let font = theme::sans(tokens::FS_MICRO, FontWeight::Regular);
+    let retention = model.run_retention();
+    let mut runs = retention.runs_kept;
+    let mut mib = (retention.disk_per_run_bytes / MIB).max(1);
+    let words = |ui: &mut Ui, text: &str| {
+        ui.label(
+            egui::RichText::new(text)
+                .font(font.clone())
+                .color(t.color.text_dim),
+        );
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().override_font_id = Some(font.clone());
+        ui.spacing_mut().item_spacing.x = 4.0;
+        words(ui, "Keep");
+        let response = ui.add(
+            egui::DragValue::new(&mut runs)
+                .range(1..=RunRetention::MOST_RUNS_KEPT)
+                .speed(0.25),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Runs kept")
+        });
+        if response.changed() {
+            model.simulation.retained.retained_dataset_limit = Some(runs);
+        }
+        words(ui, "runs of up to");
+        let response = ui.add(
+            egui::DragValue::new(&mut mib)
+                .range(1..=u64::MAX / MIB)
+                .speed(16.0)
+                .custom_formatter(|mib, _| mib_text(mib))
+                .custom_parser(parse_mib),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Disk per run")
+        });
+        if response.changed() {
+            model.simulation.retained.disk_per_run_bytes = Some(mib * MIB);
+        }
+        words(ui, "each");
+    });
+}
+
+/// The bar at the foot of the run list, under its rows: what the project
+/// keeps of its runs, and the storage statement, counted again once a
+/// second.
+pub(super) fn show(ui: &mut Ui, model: &mut Model) {
     let t = Tokens::get(ui.ctx());
     let id = egui::Id::new("workbench.results.run-list.storage");
     let held = ui
@@ -101,6 +155,8 @@ pub(super) fn show(ui: &mut Ui, model: &Model) {
                 rect.top() + 0.5,
                 egui::Stroke::new(1.0, t.color.border),
             );
+            retention_row(ui, model);
+            ui.add_space(2.0);
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(statement)

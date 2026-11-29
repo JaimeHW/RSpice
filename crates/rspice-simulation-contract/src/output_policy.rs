@@ -161,4 +161,41 @@ impl SimulationSavePolicy {
         }
         Ok(())
     }
+
+    /// This policy with `retention`'s counts in place of the plan's own:
+    /// how many runs are kept, and the disk one may take, are the
+    /// project's to say. `None` keeps the plan's, as a study document
+    /// states them.
+    #[must_use]
+    pub fn retained_under(self, retention: Option<RunRetention>) -> Self {
+        let Some(retention) = retention else {
+            return self;
+        };
+        Self {
+            retained_dataset_limit: retention.runs_kept.clamp(1, RunRetention::MOST_RUNS_KEPT),
+            maximum_storage_bytes: retention.disk_per_run_bytes.max(1),
+            ..self
+        }
+    }
+}
+
+/// What a project keeps of its runs: how many each plan keeps, and the disk
+/// one run's saved outputs may take. Preferences give the default and the
+/// Results run list sets the project's own; a run is prepared under it,
+/// whatever its plan's [`SimulationSavePolicy`] counts say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRetention {
+    /// Runs a plan keeps before the oldest is dropped. Baselines are always
+    /// kept.
+    pub runs_kept: usize,
+    /// The disk one run's saved outputs may take. A run whose outputs are
+    /// known to need more is refused before it starts; one that reaches it
+    /// as it writes is stopped there.
+    pub disk_per_run_bytes: u64,
+}
+
+impl RunRetention {
+    /// The most runs a plan may keep, as [`SimulationSavePolicy::validate`]
+    /// bounds them.
+    pub const MOST_RUNS_KEPT: usize = 10_000;
 }

@@ -1235,6 +1235,11 @@ impl PreparedRunSnapshot {
         self.simulation_plan_id
     }
 
+    /// The save and retention policy this snapshot authenticates.
+    pub const fn save_policy(&self) -> SavePolicy {
+        self.save_policy
+    }
+
     #[cfg(test)]
     pub(crate) fn new(parts: SnapshotParts) -> Result<Self, PreparationError> {
         Self::new_with_preparation_policy(

@@ -216,6 +216,10 @@ pub struct RetainedSimulationState {
     /// the difference between a retention policy and data loss.
     pub retained_dataset_limit: Option<usize>,
 
+    /// The disk one run's saved outputs may take, as the project sets it on
+    /// the Results run list. `None` means "Disk per run" in Preferences.
+    pub disk_per_run_bytes: Option<u64>,
+
     /// What a project that names no limit keeps: "Runs kept" in Preferences.
     /// Set from there at each dispatch and never saved with the project;
     /// `None` until the first dispatch, which reads as the shipped default.

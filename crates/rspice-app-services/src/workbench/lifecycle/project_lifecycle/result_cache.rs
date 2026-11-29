@@ -56,6 +56,7 @@ struct ResultKey {
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     next_run_id: u64,
     retained_dataset_limit: Option<usize>,
+    disk_per_run_bytes: Option<u64>,
     active_run_idx: Option<usize>,
     active_analysis_idx: Option<usize>,
     overlay_dataset_ids: Vec<DatasetId>,
@@ -70,6 +71,7 @@ impl ResultKey {
             imported_transient_checkpoints: state.retained.imported_transient_checkpoints.clone(),
             next_run_id: state.retained.next_run_id,
             retained_dataset_limit: state.retained.retained_dataset_limit,
+            disk_per_run_bytes: state.retained.disk_per_run_bytes,
             active_run_idx: state.view.active_run_idx,
             active_analysis_idx: state.view.active_analysis_idx,
             overlay_dataset_ids: state.view.overlay_dataset_ids.clone(),
@@ -87,6 +89,7 @@ impl ResultKey {
                     imported_transient_checkpoints,
                     next_run_id,
                     retained_dataset_limit,
+                    disk_per_run_bytes,
                     // Runtime: Preferences supplies it at each dispatch.
                     preferred_dataset_limit: _,
                     // Derived: each frame judges it from the runs and the
@@ -151,6 +154,7 @@ impl ResultKey {
                 .shares_content_with(imported_transient_checkpoints)
             && self.next_run_id == *next_run_id
             && self.retained_dataset_limit == *retained_dataset_limit
+            && self.disk_per_run_bytes == *disk_per_run_bytes
             && self.active_run_idx == *active_run_idx
             && self.active_analysis_idx == *active_analysis_idx
             && self.overlay_dataset_ids == *overlay_dataset_ids

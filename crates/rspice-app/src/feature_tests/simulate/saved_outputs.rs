@@ -401,10 +401,11 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
     );
 }
 
-/// Lowering "Datasets kept" below the runs a plan holds deletes none of them;
-/// the next run brings the plan to the new limit, keeping the newest.
+/// Lowering the runs a project keeps below the runs a plan holds deletes none
+/// of them; the next run brings the plan to the new count, keeping the
+/// newest.
 #[test]
-fn lowering_datasets_kept_deletes_no_run_until_the_next_run() {
+fn lowering_runs_kept_deletes_no_run_until_the_next_run() {
     let mut engineer = Engineer::new_project("kept");
     let e = &mut engineer;
     divider(e);
@@ -426,10 +427,7 @@ fn lowering_datasets_kept_deletes_no_run_until_the_next_run() {
             })
             .map(|run| run.id)
             .collect();
-        (
-            sequences,
-            model.sim_setup.save_policy.retained_dataset_limit,
-        )
+        (sequences, model.run_retention().runs_kept)
     };
     let (held, limit) = state(e);
     assert_eq!((held.len(), limit), (8, 20));
@@ -438,9 +436,9 @@ fn lowering_datasets_kept_deletes_no_run_until_the_next_run() {
         .app
         .state
         .model
-        .sim_setup
-        .save_policy
-        .retained_dataset_limit = 5;
+        .simulation
+        .retained
+        .retained_dataset_limit = Some(5);
     e.painted();
     assert_eq!(
         state(e),

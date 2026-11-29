@@ -335,6 +335,21 @@ impl Model {
             .collect()
     }
 
+    /// What the project keeps of its runs: the counts it sets on the
+    /// Results run list, else the ones Preferences set.
+    #[must_use]
+    pub fn run_retention(&self) -> rspice_simulation_contract::output_policy::RunRetention {
+        let retained = &self.simulation.retained;
+        rspice_simulation_contract::output_policy::RunRetention {
+            runs_kept: retained
+                .retained_dataset_limit
+                .unwrap_or_else(|| self.preferences.runs_kept()),
+            disk_per_run_bytes: retained
+                .disk_per_run_bytes
+                .unwrap_or_else(|| self.preferences.disk_per_run_bytes()),
+        }
+    }
+
     /// Restate which runs the saved result documents read, so that pruning
     /// keeps them. Called before anything that may prune.
     pub fn hold_document_datasets(&mut self) {

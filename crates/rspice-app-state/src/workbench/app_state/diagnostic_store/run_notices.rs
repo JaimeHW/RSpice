@@ -880,7 +880,7 @@ pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
             .map(|point| format!(", Run Set point {point}"))
             .unwrap_or_default();
         return format!(
-            "Stopped{at}: results reached the plan's {} storage budget; {} written{point}",
+            "Stopped{at}: results reached the run's {} storage budget; {} written{point}",
             format_bytes(budget.budget),
             format_bytes(budget.written)
         );

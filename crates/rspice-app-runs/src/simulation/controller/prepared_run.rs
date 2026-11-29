@@ -127,6 +127,7 @@ fn run_preparation_inputs_reading<'a>(
         compilation,
         design_checks: model.configured_root_design_check_config(),
         added_lines: &model.workspace.content.added_lines,
+        retention: Some(model.run_retention()),
     }
 }
 
@@ -175,6 +176,7 @@ struct FrozenRunInputs {
     compilation: Option<rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
     design_checks: rspice_design::drc::DrcConfig,
     added_lines: Vec<rspice_design::added_lines::AddedLines>,
+    retention: rspice_simulation_contract::output_policy::RunRetention,
     /// The data-file host, which the worker reads as it is when it reads,
     /// recording what it answered so dispatch can ask again.
     source_files: super::run_inputs::RecordingSourceFiles,
@@ -310,6 +312,7 @@ impl FrozenRunInputs {
             compilation: state.veriloga_compilation().cloned(),
             design_checks: model.configured_root_design_check_config(),
             added_lines: model.workspace.content.added_lines.clone(),
+            retention: model.run_retention(),
             source_files: Default::default(),
         }
     }
@@ -358,6 +361,7 @@ impl FrozenRunInputs {
             compilation: self.compilation.as_ref(),
             design_checks: self.design_checks.clone(),
             added_lines: &self.added_lines,
+            retention: Some(self.retention),
         }
     }
 }

@@ -126,6 +126,7 @@ fn prepared_manual_snapshot(
         compilation: None,
         design_checks: Default::default(),
         added_lines: &[],
+        retention: None,
     };
     build_prepared_manual_deck(
         &inputs,

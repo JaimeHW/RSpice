@@ -868,16 +868,20 @@ pub enum ScalarPreference {
     /// The disk space, in MiB, a project's automatic checkpoints are kept
     /// inside, oldest dropped first.
     CheckpointBudgetMib,
+    /// The disk, in MiB, one run's saved outputs may take in a project
+    /// that sets no figure of its own.
+    DiskPerRunMib,
 }
 
 impl ScalarPreference {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::LocalParallelSlots,
         Self::DisplayedSignificantDigits,
         Self::SimultaneousTasks,
         Self::RunsKept,
         Self::RecentFilesListed,
         Self::CheckpointBudgetMib,
+        Self::DiskPerRunMib,
     ];
 
     const fn stable_id(self) -> &'static str {
@@ -888,6 +892,7 @@ impl ScalarPreference {
             Self::RunsKept => "runs-kept",
             Self::RecentFilesListed => "recent-files-listed",
             Self::CheckpointBudgetMib => "recovery.checkpoint-budget-mib",
+            Self::DiskPerRunMib => "disk-per-run-mib",
         }
     }
 
@@ -907,6 +912,8 @@ impl ScalarPreference {
             // The conventional depth of an EDA File menu.
             Self::RecentFilesListed => 8,
             Self::CheckpointBudgetMib => 512,
+            // 10 GiB, what a plan's own budget has always defaulted to.
+            Self::DiskPerRunMib => 10 * 1024,
         }
     }
 
@@ -917,13 +924,38 @@ impl ScalarPreference {
             // Any count: the pool never runs more than the machine's cores
             // and memory allow, whatever the cap says.
             Self::SimultaneousTasks => (0, u32::MAX),
-            Self::RunsKept => (1, 100),
+            Self::RunsKept => (1, MOST_RUNS_KEPT),
             Self::RecentFilesListed => (1, 50),
             // From one MiB to what a u32 count of MiB can say: the budget
             // governs only automatic checkpoints, so no figure loses work.
             Self::CheckpointBudgetMib => (1, u32::MAX),
+            Self::DiskPerRunMib => (1, u32::MAX),
         }
     }
+}
+
+/// The most runs a plan may keep, as a plan's save policy bounds them.
+pub const MOST_RUNS_KEPT: u32 = 10_000;
+
+const MIB: u64 = 1024 * 1024;
+
+/// A size held as a count of MiB, stated as the surfaces state a size:
+/// "10.00 GiB".
+#[must_use]
+pub fn mib_text(mib: f64) -> String {
+    rspice_simulation_contract::run_set::format_bytes((mib.max(0.0).round() as u64) * MIB)
+}
+
+/// A size typed into a field that holds MiB: "512 MiB", "2 GiB", "1.5 GB".
+/// A bare number is GiB, the unit a run's disk is stated in.
+#[must_use]
+pub fn parse_mib(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let bytes = match trimmed.replace([',', '_'], "").parse::<f64>() {
+        Ok(gib) => gib * (1024 * MIB) as f64,
+        Err(_) => rspice_simulation_contract::run_set::parse_bytes(trimmed).ok()? as f64,
+    };
+    (bytes.is_finite() && bytes >= 0.0).then(|| bytes / MIB as f64)
 }
 
 /// The spaces offered for a project's automatic checkpoints, in MiB,
@@ -1505,6 +1537,13 @@ impl UserPreferences {
     #[must_use]
     pub fn runs_kept(&self) -> usize {
         self.scalar(ScalarPreference::RunsKept) as usize
+    }
+
+    /// The disk one run's saved outputs may take in a project that sets no
+    /// figure of its own.
+    #[must_use]
+    pub fn disk_per_run_bytes(&self) -> u64 {
+        u64::from(self.scalar(ScalarPreference::DiskPerRunMib)) * MIB
     }
 
     /// How the schematic and symbol canvases answer the wheel and the pan

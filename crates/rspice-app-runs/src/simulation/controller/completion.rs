@@ -658,7 +658,7 @@ impl SimulationController {
                 state.model_mut(),
                 LogSeverity::Error,
                 format!(
-                    "{unstarted} {} not run: the run reached its plan's storage budget",
+                    "{unstarted} {} not run: the run reached its storage budget",
                     if unstarted == 1 {
                         "analysis was"
                     } else {
