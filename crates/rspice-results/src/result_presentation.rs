@@ -268,7 +268,10 @@ impl ResultViewer {
             // A steady state opens on its waveforms; its stability, where
             // the run computed it, is a sheet beside them.
             A::Pss => &[V::Waves, V::Floquet, V::Events, V::Table],
-            A::Noise | A::Hbnoise | A::Qpnoise => &[V::NoiseContrib, V::PhaseNoise, V::Table],
+            // A noise swept over a variable at one frequency has no spectrum
+            // to draw; its densities are curves against that variable.
+            A::Noise => &[V::NoiseContrib, V::PhaseNoise, V::Waves, V::Table],
+            A::Hbnoise | A::Qpnoise => &[V::NoiseContrib, V::PhaseNoise, V::Table],
             A::Pnoise => &[V::PhaseNoise, V::NoiseContrib, V::Table],
             A::PoleZero => &[V::PoleZero, V::Table],
             // At DC the scalar sheet; swept, one curve per source on Bode.

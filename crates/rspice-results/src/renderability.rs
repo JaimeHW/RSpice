@@ -533,8 +533,15 @@ pub fn viewer_can_render(
     mut structural: impl FnMut(StructuralGate) -> bool,
 ) -> bool {
     match viewer {
+        // Curves against time, or against the variable an AC or noise swept
+        // at one frequency.
         ResultViewer::Waves => {
-            analysis.analysis_type.is_time_domain() && !analysis.waveforms.is_empty()
+            (analysis.analysis_type.is_time_domain()
+                || matches!(
+                    analysis.result_payload,
+                    Some(AnalysisResultPayload::SweptVariable { .. })
+                ))
+                && !analysis.waveforms.is_empty()
         }
         ResultViewer::DcSweep => {
             analysis.analysis_type == AnalysisType::DcSweep && !analysis.waveforms.is_empty()
