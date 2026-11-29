@@ -49,8 +49,7 @@ impl LateOutputs {
             self.run = identity;
         }
         let before = self.read.len();
-        self.read
-            .retain(|held| outputs.iter().any(|output| *output == held.output));
+        self.read.retain(|held| outputs.contains(&held.output));
         changed |= self.read.len() != before;
         if let Some(run) = run {
             for output in outputs {
