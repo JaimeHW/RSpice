@@ -227,21 +227,34 @@ impl NameList {
         } else {
             t.metrics.row_h
         };
-        let room = (ui.ctx().content_rect().bottom() - anchor.bottom() - LIST_MARGIN)
+        let room = (ui.ctx().content_rect().bottom()
+            - anchor.bottom()
+            - tokens::FORM_ROW_GAP
+            - LIST_MARGIN)
             .max(row_h * LIST_MIN_ROWS);
+        // The list's outer edges are the well's: its frame's margin and
+        // stroke come out of the rows' width.
+        let frame = egui::Frame::popup(ui.style());
+        let edge = f32::from(frame.inner_margin.left) + frame.stroke.width;
+        let width =
+            (anchor.width() - frame.inner_margin.sum().x - 2.0 * frame.stroke.width).max(0.0);
+        // The rows' text stands where the well's does.
+        let inset = (tokens::FIELD_TEXT_INSET - edge).max(0.0);
         let mut picked = None;
         let mut drawn = Vec::new();
         egui::Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
             .open(true)
             .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
             .align(egui::RectAlign::BOTTOM_START)
-            .width(anchor.width())
+            // A form row's gap from the well it opens from: nothing touches.
+            .gap(tokens::FORM_ROW_GAP)
+            .width(width)
             .layout(Layout::top_down_justified(Align::LEFT))
             .show(|ui| {
-                ui.set_min_width(anchor.width());
+                ui.set_min_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if shown.is_empty() {
-                    empty_row(ui, empty, row_h);
+                    empty_row(ui, empty, row_h, inset);
                     return;
                 }
                 let height = (shown.len() as f32 * row_h).min(room);
@@ -270,7 +283,8 @@ impl NameList {
                 let highlight = self.highlight;
                 let output = area.show_rows(ui, row_h, shown.len(), |ui, range| {
                     for at in range {
-                        let (rect, clicked) = name_row(ui, shown[at], highlight == Some(at), row_h);
+                        let (rect, clicked) =
+                            name_row(ui, shown[at], highlight == Some(at), row_h, inset);
                         if clicked {
                             picked = Some(shown[at].clone());
                         }
@@ -425,12 +439,16 @@ fn well(
         response
     });
     if let Some(reason) = spec.stale {
-        ui.painter().rect_stroke(
-            response.rect,
-            t.radius,
-            Stroke::new(1.0, c.err),
-            egui::StrokeKind::Inside,
-        );
+        // While the reader types, the list says whether anything matches;
+        // the mark waits for the name to be left.
+        if !response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect,
+                t.radius,
+                Stroke::new(1.0, c.err),
+                egui::StrokeKind::Inside,
+            );
+        }
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_description(reason.to_owned());
             node.set_invalid(egui::accesskit::Invalid::True);
@@ -472,13 +490,13 @@ fn well(
     response
 }
 
-fn empty_row(ui: &mut Ui, text: &str, row_h: f32) {
+fn empty_row(ui: &mut Ui, text: &str, row_h: f32, inset: f32) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), text));
     ui.painter().text(
-        egui::pos2(rect.left() + tokens::FIELD_TEXT_INSET, rect.center().y),
+        egui::pos2(rect.left() + inset, rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
         theme::sans(tokens::FS_0, FontWeight::Regular),
@@ -488,7 +506,7 @@ fn empty_row(ui: &mut Ui, text: &str, row_h: f32) {
 
 /// One name in the list, its address muted and its leaf in full ink. Where
 /// it stands, and whether it was clicked.
-fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32) -> (egui::Rect, bool) {
+fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32, inset: f32) -> (egui::Rect, bool) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let (rect, response) =
@@ -503,9 +521,9 @@ fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32) -> (egui::Rect, bool
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if lit {
-            painter.rect_filled(rect, 0.0, c.accent_dim);
+            painter.rect_filled(rect, t.radius, c.accent_dim);
         } else if response.hovered() {
-            painter.rect_filled(rect, 0.0, c.bg_hover);
+            painter.rect_filled(rect, t.radius, c.bg_hover);
         }
         let font = theme::field_mono();
         let leaf = leaf_range(name);
@@ -520,10 +538,7 @@ fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32) -> (egui::Rect, bool
         part(&name[leaf.end..], c.text_dim);
         let galley = painter.layout_job(job);
         painter.galley(
-            egui::pos2(
-                rect.left() + tokens::FIELD_TEXT_INSET,
-                rect.center().y - galley.size().y * 0.5,
-            ),
+            egui::pos2(rect.left() + inset, rect.center().y - galley.size().y * 0.5),
             galley,
             c.text,
         );
