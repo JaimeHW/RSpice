@@ -195,6 +195,8 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
             format!("Design checks could not run: {error}"),
         );
     }
+    // The model files are judged as they are on disk at the press.
+    state.model_mut().scan_source_drift();
     let mut report = collect(state);
     if report.blockers.is_empty() {
         // The run is prepared, and the engine builds the decks it dispatches,
@@ -667,6 +669,7 @@ fn ensure_configured_design_check(state: &mut impl RunHost) -> Result<(), String
 pub fn collect_report(state: &(impl RunHost + Clone)) -> PreflightReport {
     let mut state = state.clone();
     let _ = ensure_configured_design_check(&mut state);
+    state.model_mut().scan_source_drift();
     collect(&state)
 }
 
@@ -993,13 +996,18 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         }
     }
 
+    let files_stop_the_run = model_file_findings(state.model(), &mut blockers, &mut advisories);
+
     // An unmet demand already owns the missing reference section and carries the
-    // only remediation that resolves it; a second row would contradict it.
-    if (state
-        .model()
-        .technology_inputs()
-        .project_technology_in_effect()
-        || demand.is_empty())
+    // only remediation that resolves it; a second row would contradict it. A
+    // model file that stops the run has said why on its own row, and the
+    // sources it leaves unsealed would only say it again.
+    if !files_stop_the_run
+        && (state
+            .model()
+            .technology_inputs()
+            .project_technology_in_effect()
+            || demand.is_empty())
         && let Err(error) = state.model().run_reference_model_cards()
     {
         let process = state.model().sim_setup.reference_pvt.process;
@@ -1016,9 +1024,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             .libraries_declaring_process(process)
             .into_iter()
             .filter(|library| {
-                bindings
-                    .iter()
-                    .any(|binding| binding.library_name.eq_ignore_ascii_case(library))
+                bindings.iter().any(|binding| {
+                    binding.enabled && binding.library_name.eq_ignore_ascii_case(library)
+                })
             })
             .collect::<Vec<_>>();
         let (required, remediation) = match providers.as_slice() {
@@ -1065,6 +1073,61 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         advisories,
         prepared: None,
     }
+}
+
+/// Each model file the test lists that does not read as it was added, in the
+/// words its row on the Models page says, opening that row. A ticked file
+/// stops the run; an unticked one is left out of it, so it is only said.
+/// Returns whether any stops the run.
+fn model_file_findings(
+    model: &Model,
+    blockers: &mut Vec<PreflightIssue>,
+    advisories: &mut Vec<PreflightAdvisory>,
+) -> bool {
+    use rspice_app_state::workbench::app_state::model::PlanModelProblem;
+
+    let mut stops = false;
+    for binding in &model.sim_setup.model_bindings {
+        let Some(problem) = model.plan_model_problem(binding) else {
+            continue;
+        };
+        let file = model.plan_model_file(binding);
+        let remediation = PreflightRemediation::PlanModels {
+            library: Some(binding.library_name.clone()),
+        };
+        if !binding.enabled {
+            advisories.push(PreflightAdvisory {
+                message: format!(
+                    "{file}: {}. Its row is unticked, so the run leaves it out.",
+                    problem.words()
+                ),
+                remediation: Some(remediation),
+                about: ("model file", binding.library_name.to_ascii_lowercase()),
+            });
+            continue;
+        }
+        let required = match problem {
+            PlanModelProblem::FileNotFound | PlanModelProblem::IncludeNotFound(_) => {
+                "Point the row at the file with Locate file\u{2026}, or untick the row"
+            }
+            PlanModelProblem::Changed => {
+                "Read the file again with Locate file\u{2026}, or untick the row"
+            }
+            // A ticked file's section is the reference section's check: the
+            // run's process names the section it reads, and that check says
+            // which library declares it.
+            PlanModelProblem::SectionMissing(_) => continue,
+        };
+        stops = true;
+        blockers.push(PreflightIssue {
+            check: "Models".to_owned(),
+            headline: None,
+            observed: format!("{file}: {}", problem.words()),
+            required: required.to_owned(),
+            remediation,
+        });
+    }
+    stops
 }
 
 /// Each saved output that names a node or part the design does not hold,
