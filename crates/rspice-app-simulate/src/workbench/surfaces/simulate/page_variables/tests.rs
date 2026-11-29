@@ -657,3 +657,53 @@ fn the_filter_typed_in_the_bar_reaches_the_table() {
         "the buttons are still applied after the table"
     );
 }
+
+#[test]
+fn rows_copied_here_paste_into_another_test_as_one_step_and_a_name_it_has_takes_the_value() {
+    let (mut source, source_plan) = seeded(&[("W1", "4u"), ("VDD", "1.8")]);
+    let page = &mut source.state.variables;
+    assert!(
+        page.view
+            .refresh(source_plan, variables(&source.model, source_plan), 4, None)
+    );
+    page.table.select(0, None);
+    page.table.others.push(Selection {
+        row: 1,
+        key: None,
+        column: None,
+    });
+    let copied = copied_rows(&page.view, &page.table, 1);
+    let lines = copied.lines().collect::<Vec<_>>();
+    assert_eq!(
+        lines[0],
+        "Name\tValue\tResolved\tUses\tMin\tMax\tTunable\tDescription"
+    );
+    assert!(lines[1].starts_with("W1\t4u\t"), "{copied}");
+    assert!(lines[2].starts_with("VDD\t1.8\t"), "{copied}");
+
+    let (mut other, plan_id) = seeded(&[("W1", "2u")]);
+    paste_rows(&mut other.cx(), plan_id, &copied);
+    assert_eq!(names(&other, plan_id), ["W1", "VDD"]);
+    assert_eq!(
+        stored(&other, "W1").expression,
+        "4u",
+        "a name it has takes the value"
+    );
+    assert_eq!(stored(&other, "VDD").expression, "1.8");
+
+    other.model.undo_simulation_setup();
+    assert_eq!(
+        names(&other, plan_id),
+        ["W1"],
+        "the paste is one step of Undo"
+    );
+    assert_eq!(stored(&other, "W1").expression, "2u");
+}
+
+#[test]
+fn pasted_text_without_name_and_value_heads_changes_nothing() {
+    let (mut harness, plan_id) = seeded(&[("W1", "2u")]);
+    paste_rows(&mut harness.cx(), plan_id, "just some words\nand more");
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+    assert_eq!(stored(&harness, "W1").expression, "2u");
+}

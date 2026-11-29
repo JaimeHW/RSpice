@@ -12,6 +12,9 @@
 //! Add variable appends a row with its name open; the row is a variable once
 //! its value is typed. A name the design uses that no variable defines waits
 //! as a row of its own, with the cross, until a value is typed into it. Sweep puts a variable on an axis of Corners & sweeps.
+//! Ctrl+C copies the selected rows as tab-separated text under their heads,
+//! and Ctrl+V pastes such rows, from this test or another, as one step: a name
+//! the test has takes the pasted value. Both are in the row menu too.
 //! Import… adds the variables a CSV sheet lists; Export… writes every variable
 //! to one.
 
@@ -139,6 +142,10 @@ pub struct VariablesPage {
     half_range: Option<HalfRange>,
     /// The row whose menu is up, and where.
     menu: Option<(Row, egui::Pos2)>,
+    /// The frame the row menu's Paste asked for the clipboard on: the text
+    /// arrives as a paste a frame or two later, which the table takes then
+    /// whether or not it has the keyboard.
+    paste_asked: Option<u64>,
     /// The row Add variable appended, while it is no variable yet.
     adding: Option<NewRow>,
     /// Scroll the selected row into view on the next frame.
@@ -887,6 +894,7 @@ enum Act {
     Tunable(Vec<DesignVariableId>, bool),
     Delete(Vec<Row>),
     Menu(Row, egui::Pos2),
+    Paste(String),
 }
 
 fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
@@ -899,6 +907,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         adding,
         reveal,
         view,
+        paste_asked,
         ..
     } = &mut cx.state.variables;
     let count = view.rows.len() + usize::from(adding.is_some());
@@ -992,6 +1001,31 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     {
         acts.push(Act::Menu(row, request.position));
     }
+    // A paste goes to an open cell's own field; else to the table when it has
+    // the keyboard, or when the row menu's Paste asked for the clipboard.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let asked = paste_asked.is_some_and(|asked| frame <= asked + 2);
+    if !asked {
+        *paste_asked = None;
+    }
+    if open.is_none() && (response.focused || asked) {
+        let pasted = ui.input_mut(|input| {
+            let text = input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            });
+            if text.is_some() {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
+            }
+            text
+        });
+        if let Some(text) = pasted {
+            *paste_asked = None;
+            acts.push(Act::Paste(text));
+        }
+    }
 
     for act in acts {
         match act {
@@ -1021,6 +1055,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
                     .collect::<Vec<_>>();
                 delete(cx, plan_id, &ids);
             }
+            Act::Paste(text) => paste_rows(cx, plan_id, &text),
             Act::Menu(row, position) => {
                 cx.state.variables.menu = Some((row, position));
                 ui.ctx().request_repaint();
@@ -1848,6 +1883,8 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         Sweep,
         Tunable(bool),
         Find,
+        Copy,
+        Paste,
         Duplicate,
         Delete,
     }
@@ -1907,13 +1944,26 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
             }
             ui.separator();
         }
-        if used && ui.button("Find in design").clicked() {
-            chosen = Some(Choice::Find);
+        if used {
+            if ui.button("Find in design").clicked() {
+                chosen = Some(Choice::Find);
+            }
+            ui.separator();
+        }
+        if ui
+            .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+            .clicked()
+        {
+            chosen = Some(Choice::Copy);
+        }
+        if ui
+            .add(egui::Button::new("Paste").shortcut_text("Ctrl+V"))
+            .clicked()
+        {
+            chosen = Some(Choice::Paste);
         }
         if stored.is_some() {
-            if used {
-                ui.separator();
-            }
+            ui.separator();
             if ui.button("Duplicate").clicked() {
                 chosen = Some(Choice::Duplicate);
             }
@@ -1933,9 +1983,235 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         (Some(Choice::Sweep), Some(id)) => sweep_variable(cx, plan_id, id),
         (Some(Choice::Tunable(on)), Some(_)) => set_tunable(cx, plan_id, &reached, on),
         (Some(Choice::Find), _) => find_in_design(cx, &name),
+        (Some(Choice::Copy), _) => {
+            let page = &cx.state.variables;
+            if let Some(index) = page.view.index(row, page.adding.is_some()) {
+                ui.ctx()
+                    .copy_text(copied_rows(&page.view, &page.table, index));
+            }
+        }
+        (Some(Choice::Paste), _) => {
+            cx.state.variables.paste_asked = Some(ui.ctx().cumulative_frame_nr());
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
         (Some(Choice::Duplicate), Some(id)) => duplicate(cx, plan_id, id),
         (Some(Choice::Delete), Some(_)) => delete(cx, plan_id, &reached),
         _ => {}
+    }
+}
+
+/// The rows an act on row `row` reaches (every selected row when it is one
+/// of them) as the table's own Ctrl+C writes them: the named heads, then each
+/// row's words, tab-separated, with nothing for a value the row does not hold.
+fn copied_rows(view: &View, table: &TableState, row: usize) -> String {
+    let mut rows = if table.is_selected(row) {
+        table.selected_rows()
+    } else {
+        vec![row]
+    };
+    rows.sort_unstable();
+    let named = Col::ALL
+        .into_iter()
+        .filter(|col| !col.head().is_empty())
+        .collect::<Vec<_>>();
+    let heads = named.iter().map(|col| col.head()).collect::<Vec<_>>();
+    std::iter::once(heads.join("\t"))
+        .chain(
+            rows.iter()
+                .filter_map(|row| view.rows.get(*row))
+                .map(|cells| {
+                    named
+                        .iter()
+                        .map(|col| {
+                            let text = cells.get(col.index()).map_or("", |cell| cell.text.as_str());
+                            // The table writes nothing for a value a row does not hold,
+                            // nor for a muted count of none.
+                            match (*col, text) {
+                                (_, "\u{2014}") | (Col::Uses, "0") => "",
+                                _ => text,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                }),
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One row of pasted text: what each column the paste names holds.
+#[derive(Debug, Default)]
+struct PastedRow {
+    name: String,
+    value: String,
+    minimum: String,
+    maximum: String,
+    tunable: bool,
+    description: String,
+}
+
+/// The rows of `text`, tab-separated under a first line that names its
+/// columns, as a copy of this table writes it (Name and Value at least; any
+/// others the table has are read, and the rest ignored).
+fn read_pasted(text: &str) -> Result<Vec<PastedRow>, String> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let heads = lines
+        .next()
+        .unwrap_or_default()
+        .split('\t')
+        .map(|head| head.trim().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let at = |head: &str| heads.iter().position(|named| named == head);
+    let (Some(name), Some(value)) = (at("name"), at("value")) else {
+        return Err(
+            "Nothing was pasted: the text names no Name and Value columns. Copy rows from a \
+             Variables table, or a sheet headed Name and Value."
+                .to_owned(),
+        );
+    };
+    let (minimum, maximum, tunable, description) =
+        (at("min"), at("max"), at("tunable"), at("description"));
+    Ok(lines
+        .map(|line| {
+            let fields = line.split('\t').map(str::trim).collect::<Vec<_>>();
+            let field = |at: Option<usize>| {
+                at.and_then(|at| fields.get(at))
+                    .copied()
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            PastedRow {
+                name: field(Some(name)),
+                value: field(Some(value)),
+                minimum: field(minimum),
+                maximum: field(maximum),
+                tunable: matches!(
+                    field(tunable).to_ascii_lowercase().as_str(),
+                    "yes" | "true" | "1" | "x" | "\u{2713}"
+                ),
+                description: field(description),
+            }
+        })
+        .filter(|row| !row.name.is_empty())
+        .collect())
+}
+
+/// Paste the rows of `text` into the test, as one step of Undo: a name the
+/// test has takes the pasted value, and any other is added with what its row
+/// gives. What was pasted, and what was not and why, is said on the status
+/// bar.
+fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, text: &str) {
+    enum Edit {
+        Add(DesignVariable),
+        Replace(DesignVariable),
+    }
+    let rows = match read_pasted(text) {
+        Ok(rows) => rows,
+        Err(why) => {
+            cx.wb.prompt(why);
+            return;
+        }
+    };
+    let list = variables(cx.model, plan_id);
+    let mut edits = Vec::new();
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    let mut refused = Vec::new();
+    for row in rows {
+        let name = row.name;
+        if let Err(reason) = validate_parameter_name(&name) {
+            refused.push(format!("{name} was not pasted: {}", sentence(&reason)));
+            continue;
+        }
+        if row.value.is_empty() {
+            refused.push(format!("{name} was not pasted: it has no value."));
+            continue;
+        }
+        if added
+            .iter()
+            .chain(&changed)
+            .any(|seen: &String| seen.eq_ignore_ascii_case(&name))
+        {
+            refused.push(format!("{name} was not pasted twice."));
+            continue;
+        }
+        if let Some(stored) = list
+            .iter()
+            .find(|variable| variable.name.eq_ignore_ascii_case(&name))
+        {
+            let mut variable = stored.clone();
+            if let Some(quantity) = quantity_written(&row.value) {
+                variable.quantity = quantity;
+            }
+            variable.expression = row.value;
+            changed.push(stored.name.clone());
+            edits.push(Edit::Replace(variable));
+            continue;
+        }
+        let range =
+            (!row.minimum.is_empty() && !row.maximum.is_empty()).then_some(DesignVariableRange {
+                minimum: row.minimum,
+                maximum: row.maximum,
+            });
+        let quantity =
+            quantity_written(&row.value).unwrap_or(DesignVariableQuantity::Dimensionless);
+        match DesignVariable::new(
+            name.clone(),
+            row.value,
+            quantity,
+            row.description,
+            range,
+            row.tunable,
+        ) {
+            Ok(variable) => {
+                added.push(name);
+                edits.push(Edit::Add(variable));
+            }
+            Err(reason) => refused.push(format!("{name} was not pasted: {}", sentence(&reason))),
+        }
+    }
+    let mut said = Vec::new();
+    if !added.is_empty() {
+        said.push(format!("added {}", and_list(&added)));
+    }
+    if !changed.is_empty() {
+        let verb = if changed.len() == 1 { "takes" } else { "take" };
+        said.push(format!("{} {verb} the pasted value", and_list(&changed)));
+    }
+    let mut report = if said.is_empty() {
+        String::from("Nothing was pasted.")
+    } else {
+        let count = added.len() + changed.len();
+        let noun = if count == 1 { "variable" } else { "variables" };
+        let detail = format!("Pasted {count} {noun}: {}.", said.join("; "));
+        if let Err(reason) = commit(cx, plan_id, &detail, move |workspace, plan_id| {
+            edits.into_iter().try_for_each(|edit| match edit {
+                Edit::Add(variable) => workspace.content.add_design_variable(plan_id, variable),
+                Edit::Replace(variable) => workspace
+                    .content
+                    .replace_design_variable(plan_id, variable.id, variable)
+                    .map(|_| ()),
+            })
+        }) {
+            format!("Nothing was pasted: {reason}")
+        } else {
+            detail
+        }
+    };
+    for line in refused {
+        report.push(' ');
+        report.push_str(&line);
+    }
+    cx.wb.prompt(report);
+}
+
+/// `A`, `A and B`, `A, B and C`.
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
