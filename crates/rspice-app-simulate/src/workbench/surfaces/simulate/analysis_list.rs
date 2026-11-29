@@ -279,24 +279,42 @@ fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
             );
         }
     }
+    // Tasks run one after another, so while the run goes its first unfinished
+    // task is the one running and every later unfinished task waits, as the
+    // Runs tab reads it. An analysis with points done and points to come is
+    // waiting, not running.
+    let mut waiting = vec![false; ids.len()];
+    if executing {
+        let finished = |task: &rspice_results::run_receipt::PreparedRunTaskReceipt| {
+            run.analyses.iter().any(|result| {
+                !result.is_live_partial()
+                    && result.provenance.as_ref().is_some_and(|provenance| {
+                        provenance.source_instance_id() == task.instance_id()
+                    })
+            })
+        };
+        let mut running_seen = false;
+        for task in receipt.tasks().iter().filter(|task| !finished(task)) {
+            let Some(at) = ids.iter().position(|id| *id == authored(task)) else {
+                continue;
+            };
+            if running_seen {
+                waiting[at] = true;
+            } else {
+                running_seen = true;
+                running[at] = true;
+            }
+        }
+    }
     ids.iter()
         .enumerate()
         .map(|(at, id)| {
-            let tasks = receipt
-                .tasks()
-                .iter()
-                .filter(|task| authored(task) == *id)
-                .count();
             let state = if running[at] {
                 LastRun::Running
             } else if let Some(message) = failure[at].clone() {
                 LastRun::Failed(message)
-            } else if executing && seen[at] < tasks {
-                if seen[at] == 0 {
-                    LastRun::Queued
-                } else {
-                    LastRun::Running
-                }
+            } else if waiting[at] {
+                LastRun::Queued
             } else if seen[at] > 0 {
                 LastRun::Passed(elapsed[at])
             } else {

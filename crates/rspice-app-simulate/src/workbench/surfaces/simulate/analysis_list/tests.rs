@@ -107,3 +107,83 @@ fn runs_at_and_last_run_read_the_plan_and_the_newest_run() {
         row(&after, op).last_run
     );
 }
+
+/// Tasks run one at a time, so while a run goes one analysis at most is
+/// running: one with points done and points still to come waits.
+#[test]
+fn a_run_under_way_shows_one_analysis_running() {
+    use crate::simulation::controller::SimulationController;
+    use crate::simulation::controller::test_execution::{
+        MockExportWorkflowIo, pvt::run_set_divider,
+    };
+    use rspice_app_state::state::SimulationRunIntent;
+    use rspice_app_state::time_compat::Instant;
+    use rspice_simulation_contract::drafts::TranSetup;
+
+    let mut host = run_set_divider(
+        AnalysisDraft::Transient(TranSetup {
+            stop: "100n".into(),
+            step: "1n".into(),
+            ..Default::default()
+        }),
+        &["27", "125"],
+    );
+    let plan = host.model.sim_setup.analysis_plan.as_mut().unwrap();
+    plan.insert(AnalysisKind::OperatingPoint)
+        .expect("OP inserts");
+    host.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    host.sync_active_schematic_to_workspace();
+    let export_io = MockExportWorkflowIo::default();
+    let mut controller = SimulationController::new();
+    controller
+        .preflight_run_set(&host)
+        .expect("prepare the fixture plan");
+    host.model.simulation.execution.trigger_simulation = true;
+    controller.update(&mut host, &export_io);
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    let ended = |host: &crate::simulation::controller::test_host::RunTestHost| {
+        host.model
+            .simulation
+            .retained
+            .runs
+            .first()
+            .is_some_and(|run| run.lifecycle.is_terminal())
+    };
+    let mut under_way = Vec::new();
+    while !ended(&host) {
+        assert!(Instant::now() < deadline, "fixture batch timed out");
+        let done = host
+            .model
+            .simulation
+            .retained
+            .runs
+            .first()
+            .map_or(0, |run| {
+                run.analyses
+                    .iter()
+                    .filter(|result| !result.is_live_partial())
+                    .count()
+            });
+        if done > 0 {
+            under_way.push(
+                rows(&host.model)
+                    .into_iter()
+                    .map(|row| row.last_run)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        controller.update(&mut host, &export_io);
+    }
+    assert!(
+        !under_way.is_empty(),
+        "the run was seen after its first task"
+    );
+    for states in &under_way {
+        let running = states
+            .iter()
+            .filter(|state| **state == LastRun::Running)
+            .count();
+        assert!(running <= 1, "one task runs at a time: {states:?}");
+    }
+}
