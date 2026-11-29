@@ -171,8 +171,8 @@ impl ConductorInk {
     }
 
     /// A plotted net draws heavy, and the trace the reader is on heavier
-    /// still; selection and a highlight raise the stroke; a class colour is
-    /// a colour, not emphasis.
+    /// still; selection and a highlight are their colour at the plain
+    /// weight; a class colour is a colour, not emphasis.
     pub const fn emphasis(self) -> Emphasis {
         match self {
             Self::Plain | Self::Class(_) => Emphasis::Plain,

@@ -42,6 +42,9 @@ pub enum StrokeRole {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emphasis {
     Plain,
+    /// Selected or highlighted. Its colour sets it apart, at the plain
+    /// weight: a heavier stroke cannot stand centred on the plain pins and
+    /// wires it meets, and read as a smear at a sheet's zoom.
     Raised,
     /// The net is on the plot. Its weight, not only its trace colour, sets
     /// it apart from the wires: a hue alone can sit near the wire ink.
@@ -62,8 +65,8 @@ struct StrokeLimits {
     ceiling_pt: f32,
 }
 
-/// What a raised stroke adds, in points.
-const RAISED_ADD_PT: f32 = 1.0;
+/// What the lit plotted trace adds over a plotted one, in points.
+const LIT_ADD_PT: f32 = 1.0;
 /// A plotted net draws at this multiple of its plain weight.
 const PLOTTED_SCALE: f32 = 2.0;
 /// Below this a stroke is rounded to whole device pixels.
@@ -114,22 +117,20 @@ pub fn stroke_pt(role: StrokeRole, zoom: f32, ppp: f32, emphasis: Emphasis) -> f
     let floor = floor_dpx(limits.floor_pt, ppp);
     let ceiling = (limits.ceiling_pt * ppp).max(floor);
     let plain = (limits.nominal_wu * zoom.max(0.0) * ppp).clamp(floor, ceiling);
-    let raise = RAISED_ADD_PT * ppp;
+    let raise = LIT_ADD_PT * ppp;
     let width = match emphasis {
-        Emphasis::Plain => plain,
-        Emphasis::Raised => plain + raise,
+        Emphasis::Plain | Emphasis::Raised => plain,
         Emphasis::Plotted => plain * PLOTTED_SCALE,
         Emphasis::PlottedLit => plain * PLOTTED_SCALE + raise,
     };
     if width >= CRISP_BELOW_DPX {
         return width / ppp;
     }
-    // Whole device pixels, and an emphasised stroke keeps the plain stroke's
+    // Whole device pixels, and a plotted stroke keeps the plain stroke's
     // parity. Pixel snapping centres an odd width on a pixel and an even one
-    // on a pixel edge, so a two-pixel highlight over a one-pixel wire sat
-    // half a pixel off the pin leads it meets. An emphasis therefore grows
-    // by whole pairs of pixels, and the lit trace stays a pair above the
-    // plotted one.
+    // on a pixel edge, so a two-pixel stroke over a one-pixel wire sits half
+    // a pixel off the pin leads it meets. A plotted net therefore grows by
+    // whole pairs of pixels, and the lit trace stays a pair above it.
     let plain_px = plain.round().max(floor);
     let same_parity = |px: f32| {
         let px = px.round().max(floor);
@@ -141,8 +142,7 @@ pub fn stroke_pt(role: StrokeRole, zoom: f32, ppp: f32, emphasis: Emphasis) -> f
     };
     let pair_step = same_parity(plain_px + raise) - plain_px;
     let width = match emphasis {
-        Emphasis::Plain => plain_px,
-        Emphasis::Raised => plain_px + pair_step,
+        Emphasis::Plain | Emphasis::Raised => plain_px,
         Emphasis::Plotted => same_parity(plain * PLOTTED_SCALE),
         Emphasis::PlottedLit => same_parity(plain * PLOTTED_SCALE) + pair_step,
     };
