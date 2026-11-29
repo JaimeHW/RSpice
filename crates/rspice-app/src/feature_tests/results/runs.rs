@@ -1004,18 +1004,23 @@ fn a_signals_new_result_document_opens_on_its_run_and_analysis_with_it_ticked() 
         ((signal.x0 + signal.x1) * 0.5) as f32,
         ((signal.y0 + signal.y1) * 0.5) as f32,
     ));
-    // The sheet bar offers the same words; the menu's entry is the one
-    // drawn under the signal.
+    // The sheet bar offers the same words; the menu's entry is the one in
+    // the column of the menu's own Send to calculator, wherever the window
+    // let the menu open.
     let nodes = desk.nodes();
-    let (entry, _) = nodes
-        .iter()
-        .filter(|(_, node)| {
-            node.role() == Role::Button && node.label() == Some("New result document…")
+    let button = |label: &str| {
+        let label = label.to_owned();
+        nodes.iter().filter(move |(_, node)| {
+            node.role() == Role::Button && node.label() == Some(label.as_str())
         })
-        .filter(|(_, node)| node.bounds().is_some_and(|bounds| bounds.y0 >= signal.y0))
-        .min_by(|(_, above), (_, below)| {
-            let top = |node: &Node| node.bounds().map_or(f64::MAX, |bounds| bounds.y0);
-            top(above).total_cmp(&top(below))
+    };
+    let menu = button("Send to calculator")
+        .find_map(|(_, node)| node.bounds())
+        .expect("the signal's menu opens");
+    let (entry, _) = button("New result document…")
+        .find(|(_, node)| {
+            node.bounds()
+                .is_some_and(|bounds| (bounds.x0 - menu.x0).abs() < 0.5)
         })
         .expect("the signal's menu offers New result document…");
     desk.click(*entry);
