@@ -281,6 +281,17 @@ fn show_unit_pane_header(
             true
         }
 
+        fn outputs_target(&self) -> Option<Result<String, String>> {
+            Some(super::super::document_edit::measurement::outputs_target(
+                self.state.results_reads(),
+                self.model.analysis_key.dataset_id(),
+            ))
+        }
+
+        fn add_to_outputs(&mut self, expression: String) {
+            super::super::document_edit::measurement::send_to_outputs(self.state, expression);
+        }
+
         fn offers_pane_menu(&self) -> bool {
             self.state.results.session.persistent_pane_context.is_some()
         }

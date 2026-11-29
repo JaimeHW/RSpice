@@ -176,6 +176,15 @@ pub trait PaneHeaderHost {
     /// Draw the document pane's entries at the head of the row's menu, and
     /// keep what the reader chose for the page to carry out.
     fn pane_menu(&mut self, _ui: &mut Ui) {}
+    /// Where a trace's or an expression's Add to outputs adds it: `Ok` with
+    /// the test that made the strip's run, `Err` with why that run is no
+    /// test's to add to, which greys the entry; `None` offers no entry.
+    fn outputs_target(&self) -> Option<Result<String, String>> {
+        None
+    }
+    /// Add `expression` to the outputs of the test
+    /// [`Self::outputs_target`] names.
+    fn add_to_outputs(&mut self, _expression: String) {}
 }
 
 /// What a trace's menu hands the host to do with the trace.
@@ -1234,6 +1243,7 @@ fn expression_chip(
                 host.add_expression(text);
             }
         });
+        outputs_entry(ui, host, &expression.text);
         ui.separator();
         if ui.button("Remove trace").clicked() {
             output.remove_expression = Some(expression.slot);
@@ -1415,6 +1425,7 @@ fn trace_menu(
             host.trace_command(trace, command);
             ui.close();
         }
+        outputs_entry(ui, host, signal_expression(&trace.source_waveform_name));
     }
     rspice_ui_kit::widgets::menu_button(ui, "Digital", |ui| {
         if let Some(text) =
@@ -1438,6 +1449,37 @@ fn trace_menu(
             ui.close();
         }
     }
+}
+
+/// A menu's Add to outputs for `expression`, where the host offers it:
+/// greyed, saying why, over a run no test made.
+fn outputs_entry(ui: &mut Ui, host: &mut impl PaneHeaderHost, expression: &str) {
+    let Some(target) = host.outputs_target() else {
+        return;
+    };
+    let entry = ui.add_enabled(target.is_ok(), egui::Button::new("Add to outputs"));
+    match target {
+        Ok(test) => {
+            if entry
+                .on_hover_text(format!("Add {expression} to the outputs of {test}"))
+                .clicked()
+            {
+                host.add_to_outputs(expression.to_owned());
+                ui.close();
+            }
+        }
+        Err(reason) => {
+            entry.on_disabled_hover_text(reason);
+        }
+    }
+}
+
+/// The signal a trace draws, as an expression names it: a magnitude
+/// trace's `|V(out)|` reads `V(out)`.
+fn signal_expression(name: &str) -> &str {
+    name.strip_prefix('|')
+        .and_then(|inner| inner.strip_suffix('|'))
+        .unwrap_or(name)
 }
 
 /// A legend entry's name, which a drag carries onto another strip or

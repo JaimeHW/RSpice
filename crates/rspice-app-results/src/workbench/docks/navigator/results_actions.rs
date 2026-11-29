@@ -5,6 +5,7 @@ use crate::state::command_catalog::CommandKey;
 use crate::workbench::documents::result_document::browser_plot::{
     EVENT_NET_ROW_PREFIX, result_quantity_ticked, set_result_signal_plotted,
 };
+use crate::workbench::documents::result_document::document_edit::measurement;
 use crate::workbench::documents::result_document::{
     AnalysisPresentationKey, ResultsParts, compare_availability, exact_result_artifact_text,
     exact_result_signal_last_sample, exact_result_signal_tsv,
@@ -794,6 +795,23 @@ fn taken_from_signal_rows(
             execute(state, ResultsCommand::SendTraceToCalculator.key());
         }
         ui.close();
+    }
+    let target = measurement::outputs_target(state.results_reads(), key.analysis().dataset_id());
+    let outputs = ui.add_enabled(target.is_ok(), egui::Button::new("Add to outputs"));
+    match target {
+        Ok(test) => {
+            let signal = key.source_name().to_owned();
+            if outputs
+                .on_hover_text(format!("Add {signal} to the outputs of {test}"))
+                .clicked()
+            {
+                measurement::send_to_outputs(state, signal);
+                ui.close();
+            }
+        }
+        Err(reason) => {
+            outputs.on_disabled_hover_text(reason);
+        }
     }
     let spectrum = ui.add_enabled(in_time, egui::Button::new("Spectrum"));
     if !in_time {
