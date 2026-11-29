@@ -234,10 +234,13 @@ fn paint_gauge(
 ) {
     /// The mark's width, and how far it stands past the track each way.
     const MARK_W: f32 = 2.0;
-    const MARK_REACH: f32 = 1.5;
+    const MARK_REACH: f32 = 1.0;
+    /// The track's gap above the row's bottom edge: lower than a meter's,
+    /// so the mark standing above it keeps clear of the words.
+    const GAUGE_LIFT: f32 = METER_LIFT - 1.0;
     let t = Tokens::get(ui.ctx());
     let painter = ui.painter().with_clip_rect(clip);
-    let bottom = cell.bottom() - METER_LIFT;
+    let bottom = cell.bottom() - GAUGE_LIFT;
     let length = METER_W.min(span.span());
     let span = match align {
         Align::Left => egui::Rangef::new(span.min, span.min + length),

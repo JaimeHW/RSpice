@@ -21,8 +21,8 @@ pub fn reads_foreign_answers(page: SimulationPage) -> bool {
     page == SimulationPage::Analyses
 }
 
-/// Render the selected setup page. The analyses route is handled by the
-/// surface itself and never reaches here.
+/// Render the selected setup page. The surface draws the Analyses route and
+/// the Variables page itself, so they never reach here.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
     // Resolving either list walks the design's nets, so only the page that
     // shows them pays for it.
@@ -36,11 +36,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
     // was, whatever was drawn above it.
     ui.push_id(page.label(), |ui| {
         setup_page(ui, |ui| match page {
-            SimulationPage::Analyses => {}
+            SimulationPage::Analyses | SimulationPage::Variables => {}
             SimulationPage::Excitations => {
                 super::page_excitations::show(ui, cx, &excitations, &rf_ports);
             }
-            SimulationPage::Variables => super::page_variables::show(ui, cx),
             SimulationPage::Outputs => super::page_outputs::show(ui, cx),
             SimulationPage::RunSet => super::page_runset::show(ui, cx),
             SimulationPage::Models => super::page_models::show(ui, cx),
