@@ -28,7 +28,7 @@ use crate::workbench::simulate::SimulateFeature;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::run_set::RunSetState;
 
-use super::run_points::{PointTable, tick_table};
+use super::run_points::{PointTable, table_width, tick_table};
 use rspice_simulation_contract::run_set::{self, RunSetPoint};
 
 /// One enabled analysis instance and the points it visits.
@@ -323,8 +323,12 @@ pub(super) fn participation_row(
     let matrix = resolved.point_keys.len();
     let entry = resolved.for_instance(id)?;
     let current = run_at_value(entry, matrix);
-    // The panel's width, which the point table spans.
-    let span = ui.max_rect().x_range();
+    // The panel opens from the editor's left edge, never wider than it.
+    let editor = ui.max_rect().x_range();
+    // Built while the panel is open, once a frame, rather than on every
+    // frame the row is drawn.
+    let built = std::cell::OnceCell::new();
+    let table = || built.get_or_init(|| PointTable::of(run_set));
     // As wide as the longest thing it can say for this run set.
     let says = [
         RUN_AT_CHOICES[0].to_owned(),
@@ -339,8 +343,11 @@ pub(super) fn participation_row(
             "Points",
             &current,
             width,
-            span,
-            |ui, room| point_panel(ui, id, entry, run_set, room),
+            |ui| {
+                let wide = panel_width(ui, table()).min(editor.span());
+                egui::Rangef::new(editor.min, editor.min + wide)
+            },
+            |ui, room| point_panel(ui, id, entry, table(), room),
         )
         .1
         .flatten()
@@ -351,17 +358,28 @@ pub(super) fn participation_row(
     picked
 }
 
+/// How wide the Points row's panel stands: as wide as its widest row, the
+/// modes beside the filter or the point table with every column at its
+/// words' width.
+fn panel_width(ui: &Ui, table: &PointTable) -> f32 {
+    let gap = tokens::FORM_ROW_GAP;
+    // The row's margin on each side, and the gap between the two.
+    let modes = gap * 2.0
+        + crate::ui::widgets::segmented_natural_width(ui, &RUN_AT_CHOICES)
+        + gap * 2.0
+        + FILTER_WIDTH;
+    modes.max(table_width(ui, table))
+}
+
 /// What the Points row opens: the modes and the filter on one line, then
-/// the point table under them, `room` tall at most. The table is built here,
-/// while it is open, rather than on every frame the row is drawn.
+/// the point table under them, `room` tall at most.
 fn point_panel(
     ui: &mut Ui,
     id: AnalysisInstanceId,
     entry: &InstanceParticipation,
-    run_set: &RunSetState,
+    table: &PointTable,
     room: f32,
 ) -> Option<AnalysisRunAt> {
-    let table = PointTable::of(run_set);
     let filter_id = egui::Id::new("analysis-run-at-filter").with(id);
     let mut query = ui
         .data_mut(|data| data.get_temp::<String>(filter_id))
@@ -411,7 +429,7 @@ fn point_panel(
     let changed = tick_table(
         ui,
         "workbench.simulate.run_at_points",
-        &table,
+        table,
         &shown,
         &mut ticked,
         (room - used).max(0.0),

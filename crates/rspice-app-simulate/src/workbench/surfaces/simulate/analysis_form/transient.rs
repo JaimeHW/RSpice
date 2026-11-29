@@ -197,7 +197,7 @@ pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
                     "Resume from",
                     &shown,
                     width,
-                    span,
+                    |_| span,
                     |ui, room| resume_panel(ui, &candidates, &mut chosen, room),
                 )
             });

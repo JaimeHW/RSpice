@@ -40,19 +40,10 @@ pub enum SegmentedWidth {
     Equal,
 }
 
-/// Contiguous option buttons matching the mockup `.segmented` control.
-///
-/// Returns whether the selection changed.
-pub fn segmented(
-    ui: &mut Ui,
-    id_salt: &'static str,
-    options: &[&str],
-    selected: &mut usize,
-    sizing: SegmentedWidth,
-) -> bool {
+/// Each option's width when the group hugs its options.
+fn natural_widths(ui: &Ui, options: &[&str]) -> Vec<f32> {
     let t = Tokens::get(ui.ctx());
-    let height = super::control_height(ui);
-    let natural_widths = options
+    options
         .iter()
         .map(|label| {
             let text_width = ui.fonts_mut(|fonts| {
@@ -67,7 +58,28 @@ pub fn segmented(
             });
             (text_width + SEGMENT_HORIZONTAL_PADDING * 2.0).max(SEGMENT_MIN_WIDTH)
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// How wide a [`SegmentedWidth::Natural`] group of `options` stands, for a
+/// panel sized from the rows it holds.
+pub fn segmented_natural_width(ui: &Ui, options: &[&str]) -> f32 {
+    natural_widths(ui, options).iter().sum()
+}
+
+/// Contiguous option buttons matching the mockup `.segmented` control.
+///
+/// Returns whether the selection changed.
+pub fn segmented(
+    ui: &mut Ui,
+    id_salt: &'static str,
+    options: &[&str],
+    selected: &mut usize,
+    sizing: SegmentedWidth,
+) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let height = super::control_height(ui);
+    let natural_widths = natural_widths(ui, options);
     let desired_width = natural_widths.iter().sum::<f32>();
     let phone = ui.ctx().content_rect().width() <= PHONE_MAX_WIDTH;
     let fill = sizing == SegmentedWidth::Equal;

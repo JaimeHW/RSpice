@@ -117,12 +117,60 @@ fn axis_value(dimension: &RunSetDimension, value: &RunSetValue) -> String {
     }
 }
 
+/// Whether the table has a Corner column: only where the run set names
+/// corners, since without one it would be a column of dashes. Read off
+/// every row, not the rows shown, so a filter does not take it away.
+fn has_corners(table: &PointTable) -> bool {
+    table.rows.iter().any(|row| row.corner.is_some())
+}
+
+/// One row's cells: its box and number, its corner where the table has
+/// that column, and its value on each axis.
+fn row_cells(row: &PointRow, corners: bool, ticked: bool) -> Vec<Cell> {
+    let mut cells = vec![Cell::text(row.number.to_string()).check(ticked)];
+    if corners {
+        cells.push(
+            row.corner
+                .as_deref()
+                .map_or_else(|| Cell::faint("\u{2013}"), Cell::text),
+        );
+    }
+    cells.extend(row.values.iter().map(Cell::text));
+    cells
+}
+
+/// Each column's width: its widest words over every row, with the kit's
+/// padding, whatever a filter shows. A box is as wide ticked as clear.
+fn column_widths(ui: &Ui, table: &PointTable) -> Vec<f32> {
+    let corners = has_corners(table);
+    let laid = table
+        .rows
+        .iter()
+        .map(|row| row_cells(row, corners, false))
+        .collect::<Vec<_>>();
+    let heads = std::iter::once("Point")
+        .chain(corners.then_some("Corner"))
+        .chain(table.axes.iter().map(|axis| axis.name.as_str()));
+    heads
+        .enumerate()
+        .map(|(column, head)| fitted_standard_width(ui, head, laid.iter().map(|row| &row[column])))
+        .collect()
+}
+
+/// How wide the table stands with every column at its words' width: what a
+/// panel that holds it is sized from.
+pub fn table_width(ui: &Ui, table: &PointTable) -> f32 {
+    column_widths(ui, table).iter().sum()
+}
+
 /// The table of the rows `shown`, each with a box ticked while `ticked`
-/// holds its point, `max_height` tall at most before it scrolls. Rows are
-/// selected as in any table, Ctrl+A selecting every row shown, and a box
-/// pressed, or Space, ticks or clears every selected row together, so one
-/// change chooses a whole filtered set. No head holds a box. Changes
-/// `ticked`, which keeps the run set's order. Whether it changed.
+/// holds its point, `max_height` tall at most before it scrolls. Every
+/// column is as wide as its words; wider than that, the axes share what is
+/// over. Rows are selected as in any table, Ctrl+A selecting every row
+/// shown, and a box pressed, or Space, ticks or clears every selected row
+/// together, so one change chooses a whole filtered set. No head holds a
+/// box. Changes `ticked`, which keeps the run set's order. Whether it
+/// changed.
 pub fn tick_table(
     ui: &mut Ui,
     id: &str,
@@ -135,46 +183,24 @@ pub fn tick_table(
     let mut state = ui
         .data_mut(|data| data.get_temp::<TableState>(state_id))
         .unwrap_or_default();
-    // A Corner column only where the run set names corners: without one
-    // it would be a column of dashes. Read off every row, not the rows
-    // shown, so a filter does not take it away.
-    let corners = table.rows.iter().any(|row| row.corner.is_some());
-    let first_axis = if corners { 2 } else { 1 };
-    let cells = |row: &PointRow| {
-        let mut cells = vec![Cell::text(row.number.to_string()).check(ticked.contains(&row.key))];
-        if corners {
-            cells.push(
-                row.corner
-                    .as_deref()
-                    .map_or_else(|| Cell::faint("\u{2013}"), Cell::text),
-            );
-        }
-        cells.extend(row.values.iter().map(Cell::text));
-        cells
-    };
+    let corners = has_corners(table);
     let rows = shown
         .iter()
         .filter_map(|index| table.rows.get(*index))
         .collect::<Vec<_>>();
-    let laid = rows.iter().map(|row| cells(row)).collect::<Vec<_>>();
-    let fitted = |head: &str, column: usize| {
-        fitted_standard_width(ui, head, laid.iter().map(|cells| &cells[column]))
-    };
-    let point_width = fitted("Point", 0);
-    // The corner's name takes the width left over; without corners the
-    // point's number does, which keeps the values at the table's right.
-    let point = if corners {
-        Column::words("Point", point_width)
-    } else {
-        Column::name("Point", point_width)
-    };
-    let mut columns = vec![point.unsortable()];
+    let laid = rows
+        .iter()
+        .map(|row| row_cells(row, corners, ticked.contains(&row.key)))
+        .collect::<Vec<_>>();
+    let widths = column_widths(ui, table);
+    let mut columns = vec![Column::words("Point", widths[0]).unsortable()];
     if corners {
-        columns.push(Column::name("Corner", fitted("Corner", 1)).unsortable());
+        columns.push(Column::words("Corner", widths[1]).unsortable());
     }
+    let first_axis = columns.len();
     for (index, axis) in table.axes.iter().enumerate() {
-        let column =
-            Column::words(axis.name.clone(), fitted(&axis.name, index + first_axis)).unsortable();
+        // The axes share any width the panel has over the columns' own.
+        let column = Column::name(axis.name.clone(), widths[index + first_axis]).unsortable();
         columns.push(if axis.numeric {
             column.align(ColumnAlign::Right)
         } else {

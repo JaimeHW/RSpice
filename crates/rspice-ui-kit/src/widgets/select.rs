@@ -470,19 +470,20 @@ fn paint_well(painter: &egui::Painter, t: &Tokens, rect: egui::Rect, hover: f32)
 /// draws (a mode, a filter and a table, say) rather than a column of
 /// options.
 ///
-/// The popup spans `span`, the width of the panel the well stands in, and
-/// opens above the well when there is more room above it than below, as it
-/// does for a row near a panel's foot. `add` is given the height it may
-/// fill before what it draws has to scroll. The popup stays open while it
-/// is used, and closes on a press outside it or on Escape. Returns the
-/// well's response and what `add` returned, while the popup is open.
+/// The popup spans what `span` answers, asked only while it is open so a
+/// panel measured from what it holds costs nothing while closed. It opens
+/// above the well when there is more room above it than below, as it does
+/// for a row near a panel's foot. `add` is given the height it may fill
+/// before what it draws has to scroll. The popup stays open while it is
+/// used, and closes on a press outside it or on Escape. Returns the well's
+/// response and what `add` returned, while the popup is open.
 pub fn select_panel<R>(
     ui: &mut Ui,
     id_salt: &str,
     accessible_label: &str,
     selected: &str,
     width: f32,
-    span: egui::Rangef,
+    span: impl FnOnce(&Ui) -> egui::Rangef,
     add: impl FnOnce(&mut Ui, f32) -> R,
 ) -> (egui::Response, Option<R>) {
     let t = Tokens::get(ui.ctx());
@@ -534,6 +535,10 @@ pub fn select_panel<R>(
         node.set_value(selected);
         node.set_expanded(open);
     });
+    if !open {
+        return (response, None);
+    }
+    let span = span(ui);
     let screen = ui.ctx().content_rect();
     let above = rect.top() - screen.top();
     let below = screen.bottom() - rect.bottom();
