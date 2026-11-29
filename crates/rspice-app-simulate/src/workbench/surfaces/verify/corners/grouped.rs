@@ -1,8 +1,8 @@
 //! The turned Corners table: a point a row, under section bands, the nominal
 //! point first, then the named corners, then the sweep's points.
 //!
-//! A row leads with its point's mark, then its coordinates, then each
-//! specification's value: the number bright and its unit muted, over a
+//! A row leads with its point's mark, where it has something to say, then
+//! its coordinates, then each specification's value: the number bright and its unit muted, over a
 //! meter of how much of its limit it uses, washed red where it fails. A
 //! specification's head names it, its limit on hover. Under the rows the
 //! Summary band pins each specification's limit, its worst value, red where
@@ -59,15 +59,13 @@ pub(super) fn grouping(sheet: &Sheet, shown: &[usize]) -> Grouping {
     Grouping { order, groups }
 }
 
-/// A point's mark, alone in its leading column: the neutral tick of a pass,
-/// the warning of a near miss, the cross of a failure; nothing for a point
-/// with nothing to judge. Sorted by severity.
+/// A point's mark, alone in its leading column: the warning of a near miss,
+/// the cross of a failure, the mark of a failed measurement; nothing for a
+/// pass, which would repeat one tick down the table, nor for a point with
+/// nothing to judge. Sorted by severity, a pass under the marks.
 fn mark_cell(status: Option<CellStatus>) -> Cell {
     match status {
-        Some(CellStatus::Pass) => Cell::empty()
-            .outcome(Outcome::Passed)
-            .hint("Passes")
-            .sort_by(SortKey::Status(0)),
+        Some(CellStatus::Pass) => Cell::empty().sort_by(SortKey::Status(0)),
         Some(CellStatus::Near) => Cell::problem("", Problem::Warning)
             .hint("Passes, near a limit")
             .sort_by(SortKey::Status(1)),
