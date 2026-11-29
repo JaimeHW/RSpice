@@ -7,20 +7,22 @@
 //! variables, so a corner or a sweep that moves one moves where the run
 //! starts. Each cell is edited where it stands; the Add node… row takes a new
 //! net, then its value, and the row is set once both are typed. An open Node
-//! cell lists the design's nets under it, those inside instances by their
-//! address, narrowed to what is typed: a click, or the arrows and Enter, take
-//! one. A net the
-//! design does not have, ground, a net that holds no voltage, an instance's
-//! port, a net already set or a variable the plan does not define is refused
-//! on its cell, which keeps what was typed behind the failure mark with the
-//! reason. A row whose net the design has since lost, or whose value names a
-//! variable the plan no longer defines, carries the same mark and reason.
-//! Delete removes the selected rows; Ctrl+C copies them under their heads and
-//! Ctrl+V pastes such rows, a net the grid has taking the pasted value; the
-//! row menu does the same. The rows are the plan's options, written into the
-//! deck as `.IC` and `.NODESET` cards, so each edit is one step of Undo.
+//! cell lists the design's nets under it in the analysis forms' name list,
+//! those inside instances by their address, narrowed to what is typed: a
+//! click, or the arrows and Enter, take one. The row menu's Pick node on the
+//! schematic sets a row's net, or adds a row, from the next click on the
+//! drawing. A net the design does not have, ground, a net that holds no
+//! voltage, an instance's port, a net already set or a variable the plan does
+//! not define is refused on its cell, which keeps what was typed behind the
+//! failure mark with the reason. A row whose net the design has since lost,
+//! or whose value names a variable the plan no longer defines, carries the
+//! same mark and reason. Delete removes the selected rows; Ctrl+C copies them
+//! under their heads and Ctrl+V pastes such rows, a net the grid has taking
+//! the pasted value; the row menu does the same. The rows are the plan's
+//! options, written into the deck as `.IC` and `.NODESET` cards, so each edit
+//! is one step of Undo.
 
-use egui::{Key, Modifiers, Ui, WidgetInfo, WidgetType, vec2};
+use egui::Ui;
 use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net, startup_value};
 use rspice_simulation::output_contract::selection::OccurrenceNets;
 use rspice_simulation_contract::design_variable::DesignVariable;
@@ -29,8 +31,7 @@ use rspice_simulation_contract::options::{
 };
 use rspice_ui_kit::panels::{panel_body, section_header};
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
@@ -38,6 +39,9 @@ use crate::ui::widgets::table::{
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::state::Workspace;
+use crate::workbench::surfaces::simulate::name_field::{self, NOTHING_MATCHES, NameList};
+use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
 
 use super::commit_options_transaction;
 
@@ -60,18 +64,12 @@ pub(super) struct Grid {
     copy_asked: bool,
     /// The frame the row menu's Paste asked for the clipboard in.
     paste_asked: Option<u64>,
-    /// The nets the open Node cell listed last frame: where each row stood
-    /// and the address it names, so a press on one writes it into the cell
-    /// before the press closes the cell.
-    listed: Vec<(egui::Rect, String)>,
-    /// The listed net the arrows reached, and the words it was reached for:
-    /// typing again narrows the list and lets it go.
-    reached: Option<(usize, String)>,
+    /// The open Node cell's list of the design's nets.
+    list: NameList,
+    /// What the open Node cell held when its list was last lit: typing again
+    /// narrows the list and lights the net typed in full.
+    listed_for: Option<String>,
 }
-
-/// The rows of the open Node cell's net list a reader sees at once; more
-/// scroll.
-const LISTED_ROWS: f32 = 8.0;
 
 /// Where a cell stands: a set row, by its place in the plan's list, or the
 /// Add node… row under them.
@@ -163,6 +161,7 @@ pub(super) fn show(
     nets: Nets<'_>,
     variables: &[DesignVariable],
 ) -> f32 {
+    take_picks(cx, kind, nets, variables);
     // The band and the head reach the column's edges.
     let edges = ui.max_rect().x_range();
     let bottom = panel_body(ui, |ui| {
@@ -324,50 +323,24 @@ fn table(
     let all = addresses(nets);
     if let Some(open) = grid.open.as_mut().filter(|open| open.col == Col::Node) {
         let list = narrowed(&all, &open.text, &rows, open.place);
-        let pressed = ui.input(|input| {
-            input
-                .pointer
-                .primary_pressed()
-                .then(|| input.pointer.interact_pos())
-                .flatten()
-        });
-        if let Some(at) = pressed
-            && let Some((_, address)) = grid.listed.iter().find(|(row, _)| row.contains(at))
-        {
-            open.text.clone_from(address);
-        }
-        if grid
-            .reached
-            .as_ref()
-            .is_some_and(|(_, typed)| *typed != open.text)
-        {
-            grid.reached = None;
-        }
-        let step = ui.input_mut(|input| {
-            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                1
-            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                -1
-            } else {
-                0
+        let shown = list.iter().collect::<Vec<_>>();
+        // A press on a listed net writes it into the cell before the press
+        // closes the cell.
+        if let Some(address) = grid.list.pressed(ui) {
+            open.text = address;
+        } else {
+            if grid.listed_for.as_deref() != Some(open.text.as_str()) {
+                grid.list.open_on(&shown, &open.text);
+                grid.listed_for = Some(open.text.clone());
             }
-        });
-        if step != 0 && !list.is_empty() {
-            let count = list.len() as isize;
-            let at = grid
-                .reached
-                .as_ref()
-                .map_or(if step > 0 { 0 } else { count - 1 }, |(at, _)| {
-                    (*at as isize + step).rem_euclid(count)
-                });
-            grid.reached = Some((at as usize, open.text.clone()));
+            // Escape stays the cell's: it lets the entry go.
+            if let Some(at) = grid.list.keys(ui, shown.len(), false) {
+                open.text.clone_from(shown[at]);
+            }
         }
-        if let Some((at, _)) = &grid.reached
-            && let Some(address) = list.get(*at)
-            && ui.input(|input| input.key_pressed(Key::Enter))
-        {
-            open.text.clone_from(address);
-        }
+    } else {
+        grid.list.close();
+        grid.listed_for = None;
     }
     let editor = grid.open.as_mut().map(|open| CellEditor {
         row: index_of(open.place),
@@ -408,7 +381,7 @@ fn table(
         }
     }
     if let Some(request) = response.context_menu
-        && request.cell.row < rows.len()
+        && request.cell.row <= rows.len()
     {
         acts.push(Act::Menu(request.cell.row, request.position));
     }
@@ -461,7 +434,14 @@ fn table(
             Act::Paste(text) => paste_rows(cx, kind, &text, nets, variables),
         }
     }
-    list_nets(ui, &mut cx.state.options.grids[slot(kind)], &all, &rows);
+    list_nets(
+        ui,
+        kind,
+        &mut cx.state.options.grids[slot(kind)],
+        &all,
+        &rows,
+        nets,
+    );
 }
 
 /// Every net a row can name, as its cell writes it: a net of the simulation
@@ -512,11 +492,20 @@ fn narrowed(all: &[String], typed: &str, rows: &[NodeVoltage], place: Place) -> 
 }
 
 /// List the design's nets under the open Node cell, narrowed to what it
-/// holds, and keep where each row stands for the next frame's press.
-fn list_nets(ui: &Ui, grid: &mut Grid, all: &[String], rows: &[NodeVoltage]) {
-    grid.listed.clear();
-    let Some(open) = grid.open.as_ref().filter(|open| open.col == Col::Node) else {
-        grid.reached = None;
+/// holds, in the analysis forms' name list.
+fn list_nets(
+    ui: &Ui,
+    kind: StartupKind,
+    grid: &mut Grid,
+    all: &[String],
+    rows: &[NodeVoltage],
+    nets: Nets<'_>,
+) {
+    let Some(open) = grid
+        .open
+        .as_ref()
+        .filter(|open| open.col == Col::Node && grid.list.is_open())
+    else {
         return;
     };
     // The cell's field, while it has the keyboard and stands in this grid.
@@ -530,79 +519,70 @@ fn list_nets(ui: &Ui, grid: &mut Grid, all: &[String], rows: &[NodeVoltage]) {
         return;
     };
     let list = narrowed(all, &open.text, rows, open.place);
-    if list.is_empty() {
-        return;
-    }
-    let reached = grid.reached.as_ref().map(|(at, _)| *at);
-    let t = Tokens::get(ui.ctx());
-    let height = t.metrics.ctl_h.max(24.0);
-    let screen = ui.ctx().content_rect();
-    let align = if screen.bottom() - field.bottom() >= height * LISTED_ROWS {
-        egui::RectAlign::BOTTOM_START
-    } else {
-        egui::RectAlign::TOP_START
+    let shown = list.iter().collect::<Vec<_>>();
+    let empty = match nets {
+        Err(reason) => reason.as_str(),
+        Ok(_) if all.is_empty() => "The design has no net to set",
+        Ok(_) => NOTHING_MATCHES,
     };
-    let mut listed = Vec::new();
-    egui::Popup::new(
-        ui.id().with("listed-nets"),
-        ui.ctx().clone(),
+    // A click was taken as it pressed, before the press closed the cell.
+    let _ = grid.list.show(
+        ui,
         field,
-        ui.layer_id(),
-    )
-    .open(true)
-    .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
-    .align(align)
-    .width(field.width())
-    .show(|ui| {
-        ui.set_min_width(field.width());
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let scope = ui.scope(|ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("listed-nets")
-                .max_height(height * LISTED_ROWS)
-                .show_rows(ui, height, list.len(), |ui, range| {
-                    for index in range {
-                        let address = &list[index];
-                        let row = listed_row(ui, address, height, reached == Some(index));
-                        if reached == Some(index) {
-                            row.scroll_to_me(None);
-                        }
-                        listed.push((row.rect, address.clone()));
-                    }
-                });
-        });
-        ui.ctx().accesskit_node_builder(scope.response.id, |node| {
-            node.set_role(egui::accesskit::Role::ListBox);
-            node.set_label("Nets");
-        });
-    });
-    grid.listed = listed;
+        egui::Id::new((table_id(kind), "listed-nets")),
+        &shown,
+        empty,
+    );
 }
 
-/// One net of the open Node cell's list, filled while the pointer is over it
-/// or the arrows reached it.
-fn listed_row(ui: &mut Ui, address: &str, height: f32, reached: bool) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let (row, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
-    response
-        .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, reached, address));
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::ListBoxOption);
-        node.set_selected(reached);
-    });
-    if response.hovered() || reached {
-        ui.painter().rect_filled(row, t.radius, t.color.bg_hover);
+/// Who a pick on the schematic for one of `kind`'s rows answers.
+const fn pick_owner(kind: StartupKind) -> &'static str {
+    table_id(kind)
+}
+
+/// The key a pick for the row at `place` answers under.
+const fn pick_field(place: Place) -> u64 {
+    match place {
+        Place::Row(index) => index as u64,
+        Place::New => u64::MAX,
     }
-    ui.painter().text(
-        egui::pos2(row.left() + tokens::FIELD_TEXT_INSET, row.center().y),
-        egui::Align2::LEFT_CENTER,
-        address,
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        t.color.text,
-    );
-    theme::paint_focus_ring(ui, &response, row);
-    response
+}
+
+/// Set the nets picked on the schematic for `kind`'s rows, each as if typed
+/// into its Node cell: a row's net is replaced, and a pick for the Add node…
+/// row takes its net and opens its value. A pick still armed for the grid
+/// when its page shows again was given up.
+fn take_picks(
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    nets: Nets<'_>,
+    variables: &[DesignVariable],
+) {
+    let owner = pick_owner(kind);
+    if cx.wb.workspace == Workspace::Simulate
+        && cx
+            .wb
+            .schematic_pick
+            .armed()
+            .is_some_and(|pick| pick.owner == owner)
+    {
+        cx.wb.schematic_pick.cancel();
+    }
+    for answer in name_field::take_picked_names(cx.wb, owner) {
+        let place = match usize::try_from(answer.field) {
+            Ok(index) if answer.field != u64::MAX => Place::Row(index),
+            _ => Place::New,
+        };
+        let cell = OpenCell {
+            place,
+            col: Col::Node,
+            text: answer.name,
+            focus: false,
+        };
+        if !close_cell(cx, kind, cell, nets, variables) {
+            break;
+        }
+    }
 }
 
 /// Open `col` at `place` for entry, seeded with what it shows: the refused
@@ -877,18 +857,22 @@ fn paste_rows(
     }
 }
 
-/// The row menu a right-click raised: Copy, Paste and Delete, on the
-/// selected rows when the row is one of them, else on the row alone.
+/// The row menu a right-click raised: Pick node on the schematic for the
+/// row, then Copy, Paste and Delete, on the selected rows when the row is
+/// one of them, else on the row alone. On the Add node… row it picks the new
+/// row's net and pastes.
 fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
     let Some((row, position)) = cx.state.options.grids[slot(kind)].menu else {
         return;
     };
     #[derive(Clone, Copy)]
     enum Choice {
+        Pick,
         Copy,
         Paste,
         Delete,
     }
+    let adding = row >= rows_of(kind, &cx.model.sim_setup.options).len();
     let menu_id = egui::Id::new((table_id(kind), "menu"));
     let mut open = true;
     let mut chosen = None;
@@ -902,9 +886,14 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        if ui
-            .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
-            .clicked()
+        if ui.button("Pick node on the schematic").clicked() {
+            chosen = Some(Choice::Pick);
+        }
+        ui.separator();
+        if !adding
+            && ui
+                .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+                .clicked()
         {
             chosen = Some(Choice::Copy);
         }
@@ -914,12 +903,14 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
         {
             chosen = Some(Choice::Paste);
         }
-        ui.separator();
-        if ui
-            .add(egui::Button::new("Delete").shortcut_text("Del"))
-            .clicked()
-        {
-            chosen = Some(Choice::Delete);
+        if !adding {
+            ui.separator();
+            if ui
+                .add(egui::Button::new("Delete").shortcut_text("Del"))
+                .clicked()
+            {
+                chosen = Some(Choice::Delete);
+            }
         }
     });
     let rows = rows_of(kind, &cx.model.sim_setup.options);
@@ -930,10 +921,27 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
     if !open || chosen.is_some() {
         grid.menu = None;
     }
-    if chosen.is_some() && !grid.table.is_selected(row) {
+    if matches!(chosen, Some(Choice::Copy | Choice::Paste | Choice::Delete))
+        && !adding
+        && !grid.table.is_selected(row)
+    {
         grid.table.select(row, key);
     }
     match chosen {
+        Some(Choice::Pick) => {
+            let place = if adding { Place::New } else { Place::Row(row) };
+            name_field::pick_on_schematic(
+                cx.wb,
+                PickRequest {
+                    kind: PickKind::Net,
+                    owner: pick_owner(kind).to_owned(),
+                    field: pick_field(place),
+                    label: kind.label().to_lowercase(),
+                    repeat: false,
+                    return_to: Workspace::Simulate,
+                },
+            );
+        }
         Some(Choice::Copy) => grid.copy_asked = true,
         Some(Choice::Paste) => {
             grid.paste_asked = Some(ui.ctx().cumulative_frame_nr());

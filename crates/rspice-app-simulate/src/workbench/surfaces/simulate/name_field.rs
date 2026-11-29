@@ -112,9 +112,14 @@ pub(crate) struct NameFieldSpec<'a> {
     pub empty: &'a str,
 }
 
-/// The list's state between frames.
+/// What the list says when nothing it holds matches what is typed.
+pub(crate) const NOTHING_MATCHES: &str = "Nothing matches";
+
+/// A list of names open under a field, kept between frames. Each name field
+/// keeps one, and a grid's name cell keeps one for the cell open in it, so
+/// both filter, walk and take a name the same way.
 #[derive(Debug, Clone, Default)]
-struct ListState {
+pub(crate) struct NameList {
     open: bool,
     highlight: Option<usize>,
     /// The list's scroll, and where the arrows asked it to go.
@@ -123,6 +128,161 @@ struct ListState {
     /// How tall the list's rows showed last frame, which the window may
     /// hold under the height they asked for.
     viewport: f32,
+    /// Where each row the list drew last frame stood, and the name it shows.
+    drawn: Vec<(egui::Rect, String)>,
+}
+
+impl NameList {
+    /// Whether the list is open.
+    pub(crate) const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Open the list over `shown`, with the name `typed` spells in full lit.
+    pub(crate) fn open_on(&mut self, shown: &[&String], typed: &str) {
+        self.open = true;
+        self.highlight = shown
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(typed.trim()));
+        self.scroll_to = self.highlight.map(|at| at as f32);
+    }
+
+    /// Close the list.
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.highlight = None;
+        self.drawn.clear();
+    }
+
+    /// Take the list's keys for a field that holds the keyboard, over
+    /// `count` names shown: Down opens the list and walks down it, Up walks
+    /// back, and Escape closes an open list when `escape` gives the list
+    /// that key. The place of the name Enter took, which closes the list.
+    pub(crate) fn keys(&mut self, ui: &Ui, count: usize, escape: bool) -> Option<usize> {
+        let open = self.open;
+        let (down, up, close, enter) = ui.input_mut(|input| {
+            (
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                open && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                open && escape && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                open && input.key_pressed(egui::Key::Enter),
+            )
+        });
+        let last = count.checked_sub(1);
+        if down {
+            self.open = true;
+            self.highlight = match (self.highlight, last) {
+                (_, None) => None,
+                (None, Some(_)) => Some(0),
+                (Some(at), Some(last)) => Some((at + 1).min(last)),
+            };
+            self.scroll_to = self.highlight.map(|at| at as f32);
+        }
+        if up {
+            self.highlight = self.highlight.map(|at| at.saturating_sub(1));
+            self.scroll_to = self.highlight.map(|at| at as f32);
+        }
+        if close {
+            self.close();
+        }
+        let taken = self.highlight.filter(|at| enter && *at < count);
+        if taken.is_some() {
+            self.close();
+        }
+        taken
+    }
+
+    /// The name a press landed on in the list as it was last drawn. A press
+    /// takes the keyboard from the field before its release picks the row,
+    /// so a field that settles what it holds as it lets go reads the name
+    /// here first.
+    pub(crate) fn pressed(&self, ui: &Ui) -> Option<String> {
+        let at = ui.input(|input| {
+            input
+                .pointer
+                .primary_pressed()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })?;
+        self.drawn
+            .iter()
+            .find(|(row, _)| row.contains(at))
+            .map(|(_, name)| name.clone())
+    }
+
+    /// Draw the open list under `anchor`, as wide as it: every one of
+    /// `shown`, drawn row by row as it scrolls, or `empty` when there is
+    /// none. The name a click took.
+    pub(crate) fn show(
+        &mut self,
+        ui: &Ui,
+        anchor: egui::Rect,
+        id: Id,
+        shown: &[&String],
+        empty: &str,
+    ) -> Option<String> {
+        let t = Tokens::get(ui.ctx());
+        let row_h = if t.metrics.is_touch() {
+            t.metrics.touch_target()
+        } else {
+            t.metrics.row_h
+        };
+        let room = (ui.ctx().content_rect().bottom() - anchor.bottom() - LIST_MARGIN)
+            .max(row_h * LIST_MIN_ROWS);
+        let mut picked = None;
+        let mut drawn = Vec::new();
+        egui::Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
+            .open(true)
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+            .align(egui::RectAlign::BOTTOM_START)
+            .width(anchor.width())
+            .layout(Layout::top_down_justified(Align::LEFT))
+            .show(|ui| {
+                ui.set_min_width(anchor.width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if shown.is_empty() {
+                    empty_row(ui, empty, row_h);
+                    return;
+                }
+                let height = (shown.len() as f32 * row_h).min(room);
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt(id.with("rows"))
+                    .max_height(height)
+                    .auto_shrink([false, true]);
+                if let Some(row) = self.scroll_to.take() {
+                    // Keep the lit row in view, moving the list as little as
+                    // it can.
+                    let view = if self.viewport > 0.0 {
+                        self.viewport.min(height)
+                    } else {
+                        height
+                    };
+                    let top = row * row_h;
+                    let offset = if top < self.offset {
+                        top
+                    } else if top + row_h > self.offset + view {
+                        top + row_h - view
+                    } else {
+                        self.offset
+                    };
+                    area = area.vertical_scroll_offset(offset);
+                }
+                let highlight = self.highlight;
+                let output = area.show_rows(ui, row_h, shown.len(), |ui, range| {
+                    for at in range {
+                        let (rect, clicked) = name_row(ui, shown[at], highlight == Some(at), row_h);
+                        if clicked {
+                            picked = Some(shown[at].clone());
+                        }
+                        drawn.push((rect.intersect(ui.clip_rect()), shown[at].clone()));
+                    }
+                });
+                self.offset = output.state.offset.y;
+                self.viewport = output.inner_rect.height();
+            });
+        self.drawn = drawn;
+        picked
+    }
 }
 
 /// The name the field holds is one of `names`: the whole value, or the last
@@ -144,7 +304,7 @@ fn with_token(value: &str, name: &str, list: bool) -> String {
 }
 
 /// The offered names whose text holds `query` anywhere, ignoring case.
-fn matching<'a>(offered: &'a [String], query: &str) -> Vec<&'a String> {
+pub(crate) fn matching<'a>(offered: &'a [String], query: &str) -> Vec<&'a String> {
     let query = query.to_lowercase();
     offered
         .iter()
@@ -208,8 +368,8 @@ fn well(
     let c = t.color;
     let state_id = well_id.with("list");
     let popup_id = well_id.with("popup");
-    let mut state = ui
-        .data(|data| data.get_temp::<ListState>(state_id))
+    let mut list = ui
+        .data(|data| data.get_temp::<NameList>(state_id))
         .unwrap_or_default();
 
     // A name picked on the schematic for this field.
@@ -222,49 +382,21 @@ fn well(
     });
     if let Some(name) = picked {
         *value = with_token(value, &name, spec.list);
-        state.open = false;
+        list.close();
     }
 
     // The list's keys, taken before the well can read them: the arrows and
     // Escape belong to the list while it is open.
-    let focused = ui.memory(|memory| memory.has_focus(well_id));
-    let shown = matching(spec.offered, last_token(value, spec.list));
-    if focused {
-        let (down, up, escape, enter) = ui.input_mut(|input| {
-            let open = state.open;
-            (
-                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                open && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                open && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-                open && input.key_pressed(egui::Key::Enter),
-            )
-        });
-        let last = shown.len().checked_sub(1);
-        if down {
-            state.open = true;
-            state.highlight = match (state.highlight, last) {
-                (_, None) => None,
-                (None, Some(_)) => Some(0),
-                (Some(at), Some(last)) => Some((at + 1).min(last)),
-            };
-            state.scroll_to = state.highlight.map(|at| at as f32);
-        }
-        if up {
-            state.highlight = state.highlight.map(|at| at.saturating_sub(1));
-            state.scroll_to = state.highlight.map(|at| at as f32);
-        }
-        if escape {
-            state.open = false;
-        }
-        if enter && let Some(name) = state.highlight.and_then(|at| shown.get(at)) {
+    if ui.memory(|memory| memory.has_focus(well_id)) {
+        let shown = matching(spec.offered, last_token(value, spec.list));
+        if let Some(at) = list.keys(ui, shown.len(), true) {
             // Enter also lets the well go, which commits the name.
-            *value = with_token(value, name, spec.list);
-            state.open = false;
+            *value = with_token(value, shown[at], spec.list);
         }
     }
 
     let value_font = theme::field_mono();
-    let list_open = state.open;
+    let list_open = list.is_open();
     let mut response = crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
         let response = ui.add_sized(
             vec2(width, control_height(ui)),
@@ -310,11 +442,7 @@ fn well(
     // on what is typed. The exact match is lit.
     if (response.changed() || response.clicked()) && response.has_focus() {
         let token = last_token(value, spec.list);
-        state.open = true;
-        state.highlight = matching(spec.offered, token)
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(token));
-        state.scroll_to = state.highlight.map(|at| at as f32);
+        list.open_on(&matching(spec.offered, token), token);
     }
     // A press in the list takes the keyboard from the well before the
     // release picks the row, so the list stays while the pointer is on it.
@@ -324,92 +452,24 @@ fn well(
         .zip(ui.ctx().pointer_hover_pos())
         .is_some_and(|(list, pointer)| list.rect.contains(pointer));
     if !response.has_focus() && !pointer_on_list {
-        state.open = false;
+        list.close();
     }
 
-    if state.open {
-        let token = last_token(value, spec.list).to_owned();
-        let shown = matching(spec.offered, &token);
-        if let Some(name) = list(ui, &response, popup_id, spec, &shown, &mut state) {
+    if list.is_open() {
+        let shown = matching(spec.offered, last_token(value, spec.list));
+        let empty = if spec.offered.is_empty() {
+            spec.empty
+        } else {
+            NOTHING_MATCHES
+        };
+        if let Some(name) = list.show(ui, response.rect, popup_id, &shown, empty) {
             *value = with_token(value, &name, spec.list);
-            state.open = false;
+            list.close();
             response.mark_changed();
         }
     }
-    ui.data_mut(|data| data.insert_temp(state_id, state));
+    ui.data_mut(|data| data.insert_temp(state_id, list));
     response
-}
-
-/// The open list under the well. Returns the name a click took.
-fn list(
-    ui: &Ui,
-    well: &Response,
-    popup_id: Id,
-    spec: &NameFieldSpec<'_>,
-    shown: &[&String],
-    state: &mut ListState,
-) -> Option<String> {
-    let t = Tokens::get(ui.ctx());
-    let row_h = if t.metrics.is_touch() {
-        t.metrics.touch_target()
-    } else {
-        t.metrics.row_h
-    };
-    let room = (ui.ctx().content_rect().bottom() - well.rect.bottom() - LIST_MARGIN)
-        .max(row_h * LIST_MIN_ROWS);
-    let mut picked = None;
-    egui::Popup::from_response(well)
-        .id(popup_id)
-        .open(true)
-        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-        .align(egui::RectAlign::BOTTOM_START)
-        .width(well.rect.width())
-        .layout(Layout::top_down_justified(Align::LEFT))
-        .show(|ui| {
-            ui.set_min_width(well.rect.width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if shown.is_empty() {
-                let text = if spec.offered.is_empty() {
-                    spec.empty
-                } else {
-                    "Nothing matches"
-                };
-                empty_row(ui, text, row_h);
-                return;
-            }
-            let height = (shown.len() as f32 * row_h).min(room);
-            let mut area = egui::ScrollArea::vertical()
-                .id_salt(popup_id.with("rows"))
-                .max_height(height)
-                .auto_shrink([false, true]);
-            if let Some(row) = state.scroll_to.take() {
-                // Keep the lit row in view, moving the list as little as it can.
-                let view = if state.viewport > 0.0 {
-                    state.viewport.min(height)
-                } else {
-                    height
-                };
-                let top = row * row_h;
-                let offset = if top < state.offset {
-                    top
-                } else if top + row_h > state.offset + view {
-                    top + row_h - view
-                } else {
-                    state.offset
-                };
-                area = area.vertical_scroll_offset(offset);
-            }
-            let output = area.show_rows(ui, row_h, shown.len(), |ui, range| {
-                for at in range {
-                    if name_row(ui, shown[at], state.highlight == Some(at), row_h) {
-                        picked = Some(shown[at].clone());
-                    }
-                }
-            });
-            state.offset = output.state.offset.y;
-            state.viewport = output.inner_rect.height();
-        });
-    picked
 }
 
 fn empty_row(ui: &mut Ui, text: &str, row_h: f32) {
@@ -426,9 +486,9 @@ fn empty_row(ui: &mut Ui, text: &str, row_h: f32) {
     );
 }
 
-/// One name in the list, its address muted and its leaf in full ink. True
-/// when it was clicked.
-fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32) -> bool {
+/// One name in the list, its address muted and its leaf in full ink. Where
+/// it stands, and whether it was clicked.
+fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32) -> (egui::Rect, bool) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let (rect, response) =
@@ -469,9 +529,10 @@ fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32) -> bool {
         );
     }
     theme::paint_focus_ring(ui, &response, rect);
-    response
+    let clicked = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+        .clicked();
+    (rect, clicked)
 }
 
 /// The square button that picks the field's name on the schematic, lit
