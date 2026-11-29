@@ -72,12 +72,16 @@ pub(crate) fn add_to_outputs(cx: &mut Cx<'_, SimulateFeature>, expression: &str)
         }
     };
     let detail = format!("Added output {name}.");
+    // The step of Undo is named for the page that lists the output, from
+    // whatever page or workspace it was taken.
+    let page = std::mem::replace(&mut cx.state.simulation_page, SimulationPage::Outputs);
     let added = commit_plan_change(cx, plan_id, &detail, move |workspace, plan_id| {
         workspace
             .content
             .add_saved_output(plan_id, output)
             .map_err(|error| sentence(&error.to_string()))
     });
+    cx.state.simulation_page = page;
     if !added {
         return;
     }
