@@ -8,9 +8,12 @@
 //! selected: Space, a box's click, the row menu's Tunable and Delete act on
 //! every selected row as one step.
 //! Add variable appends a row with its name open; the row is a variable once
-//! its value is typed. Sweep puts a variable on an axis of Corners & sweeps.
+//! its value is typed. A name the design uses that no variable defines waits
+//! as a row of its own, with the cross, until a value is typed into it. Sweep puts a variable on an axis of Corners & sweeps.
 //! Import… adds the variables a CSV sheet lists; Export… writes every variable
 //! to one.
+
+use std::sync::Arc;
 
 use egui::Ui;
 use rspice_project::SimulationConfigurationError;
@@ -26,6 +29,7 @@ use rspice_simulation_contract::run_set::{
 use rspice_vocabulary::text_validation::validate_parameter_name;
 
 use crate::product::{DesignVariableId, SimulationPlanId};
+use crate::simulation::design_parameter_uses::{DesignParameterUses, design_parameter_uses};
 use crate::state::{
     DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
 };
@@ -42,6 +46,8 @@ use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_p
 use super::workflows::{commit_plan_change, unique_copy_name};
 
 const TABLE_ID: &str = "workbench.simulate.variables";
+/// What a name the design uses, and the test does not define, says it wants.
+const AWAITING: &str = "Used by the design; give it a value";
 /// The leading mark column's width: the mark and the air around it.
 const MARK_COLUMN_W: f32 = 28.0;
 /// How near a bound, as a share of the range, a value reads as close to it.
@@ -139,11 +145,13 @@ pub(super) struct BarPresses {
     export: bool,
 }
 
-/// Which row a cell is on: a stored variable's, or the new row, which is no
-/// variable until its value is typed.
+/// Which row a cell is on: a stored variable's, a name the design uses that
+/// no variable defines (by its place among those names), or the new row. The
+/// last two are no variable until a value is typed into them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Stored(DesignVariableId),
+    Awaiting(usize),
     New,
 }
 
@@ -186,6 +194,11 @@ struct View {
     /// What the rows were made from: the plan, its variables and the digits
     /// a reading is printed to.
     source: Option<(SimulationPlanId, Vec<DesignVariable>, usize)>,
+    /// What the design names, when it resolves: the rows' other source.
+    uses: Option<Arc<DesignParameterUses>>,
+    /// The names the design uses that no variable defines, in name order,
+    /// each drawn as a row after the variables.
+    awaiting: Vec<String>,
     rows: Vec<Vec<Cell>>,
     /// One key per row, and one more for the new row after them.
     keys: Vec<RowKey>,
@@ -204,26 +217,50 @@ impl View {
         plan_id: SimulationPlanId,
         variables: &[DesignVariable],
         digits: usize,
+        uses: Option<Arc<DesignParameterUses>>,
     ) -> bool {
+        let same_design = match (&self.uses, &uses) {
+            (Some(held), Some(uses)) => Arc::ptr_eq(held, uses),
+            (None, None) => true,
+            _ => false,
+        };
         if let Some((held_plan, held, held_digits)) = &self.source
             && *held_plan == plan_id
             && *held_digits == digits
             && held.as_slice() == variables
+            && same_design
         {
             return false;
         }
         let resolution = resolve_design_variables(variables);
+        self.awaiting = uses.as_deref().map_or_else(Vec::new, |uses| {
+            uses.names()
+                .filter(|name| {
+                    !variables
+                        .iter()
+                        .any(|variable| variable.name.eq_ignore_ascii_case(name))
+                })
+                .map(str::to_owned)
+                .collect()
+        });
         self.rows = variables
             .iter()
             .enumerate()
             .map(|(index, variable)| row_cells(variable, resolution.value(index), digits))
+            .chain(self.awaiting.iter().map(|name| awaiting_cells(name)))
             .collect();
         self.keys = variables
             .iter()
             .map(|variable| RowKey::Text(variable.id.to_string()))
+            .chain(
+                self.awaiting
+                    .iter()
+                    .map(|name| RowKey::Text(format!("design {name}"))),
+            )
             .chain(std::iter::once(RowKey::Text(String::new())))
             .collect();
         self.source = Some((plan_id, variables.to_vec(), digits));
+        self.uses = uses;
         self.widths = None;
         self.revision += 1;
         true
@@ -250,25 +287,49 @@ impl View {
             .position(|variable| variable.id == id)
     }
 
+    /// The row of the variable, or of the name the design uses, called `name`.
     fn row_named(&self, name: &str) -> Option<usize> {
         self.variables()
             .iter()
             .position(|variable| variable.name == name)
+            .or_else(|| {
+                self.awaiting
+                    .iter()
+                    .position(|awaiting| awaiting == name)
+                    .map(|at| self.variables().len() + at)
+            })
     }
 
-    /// Where `row` is drawn: the new row after every stored one.
+    /// The name on the row drawn at `index`, the new row's excepted.
+    fn name_at(&self, index: usize) -> Option<&str> {
+        match self.row_at(index) {
+            Row::Stored(_) => self
+                .variables()
+                .get(index)
+                .map(|variable| variable.name.as_str()),
+            Row::Awaiting(at) => self.awaiting.get(at).map(String::as_str),
+            Row::New => None,
+        }
+    }
+
+    /// Where `row` is drawn: the design's names after the variables, and the
+    /// new row after both.
     fn index(&self, row: Row, adding: bool) -> Option<usize> {
         match row {
             Row::Stored(id) => self.row_of(id),
+            Row::Awaiting(at) => (at < self.awaiting.len()).then(|| self.variables().len() + at),
             Row::New => adding.then_some(self.rows.len()),
         }
     }
 
     /// The row drawn at `index`.
     fn row_at(&self, index: usize) -> Row {
-        self.variables()
-            .get(index)
-            .map_or(Row::New, |variable| Row::Stored(variable.id))
+        let stored = self.variables().len();
+        match self.variables().get(index) {
+            Some(variable) => Row::Stored(variable.id),
+            None if index - stored < self.awaiting.len() => Row::Awaiting(index - stored),
+            None => Row::New,
+        }
     }
 }
 
@@ -280,6 +341,23 @@ fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
         Cell::text(adding.name.clone()).editable(),
         Cell::code(adding.value.clone()).editable(),
         Cell::absent(),
+        Cell::absent(),
+        Cell::absent(),
+        Cell::empty(),
+        Cell::empty(),
+    ]
+}
+
+/// The cells of a name the design uses and no variable defines: the cross,
+/// its name, an empty value to type, and what it wants in Resolved.
+fn awaiting_cells(name: &str) -> Vec<Cell> {
+    vec![
+        Cell::problem("", Problem::Failure)
+            .hint("Not defined by this test")
+            .sort_by(SortKey::Status(4)),
+        Cell::text(name),
+        Cell::code(String::new()).editable(),
+        Cell::text(AWAITING).toned(Tone::Error),
         Cell::absent(),
         Cell::absent(),
         Cell::empty(),
@@ -565,10 +643,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         // A sheet the picker has finished reading opens the import.
         super::variable_import::poll_pending_import(ui.ctx(), cx, plan_id);
         let digits = significant_digits(cx.model);
+        let uses = design_parameter_uses(
+            &cx.model.library_manager,
+            &cx.model.workspace,
+            &cx.model.schematic,
+        );
         cx.state
             .variables
             .view
-            .refresh(plan_id, variables(cx.model, plan_id), digits);
+            .refresh(plan_id, variables(cx.model, plan_id), digits, uses);
     } else {
         cx.state.variables.view.clear();
     }
@@ -815,8 +898,8 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         acts.push(Act::Select(
             table
                 .selected_row()
-                .and_then(|row| view.variables().get(row))
-                .map(|variable| variable.name.clone()),
+                .and_then(|row| view.name_at(row))
+                .map(str::to_owned),
         ));
     }
     match response.edited {
@@ -869,7 +952,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
                     .into_iter()
                     .filter_map(|row| match row {
                         Row::Stored(id) => Some(id),
-                        Row::New => None,
+                        Row::Awaiting(_) | Row::New => None,
                     })
                     .collect::<Vec<_>>();
                 delete(cx, plan_id, &ids);
@@ -912,7 +995,7 @@ fn together(table: &TableState, view: &View, row: usize) -> Vec<DesignVariableId
     rows.into_iter()
         .filter_map(|row| match view.row_at(row) {
             Row::Stored(id) => Some(id),
-            Row::New => None,
+            Row::Awaiting(_) | Row::New => None,
         })
         .collect()
 }
@@ -1016,6 +1099,17 @@ fn open_cell(cx: &mut Cx<'_, SimulateFeature>, row: Row, col: Col) {
         .map(|refused| refused.text.clone());
     let id = match row {
         Row::Stored(id) => id,
+        Row::Awaiting(_) => {
+            if col == Col::Value {
+                cx.state.variables.open = Some(OpenCell {
+                    row,
+                    col,
+                    text: refused.unwrap_or_default(),
+                    focus: true,
+                });
+            }
+            return;
+        }
         Row::New => {
             let Some(adding) = page.adding.as_ref() else {
                 return;
@@ -1121,6 +1215,7 @@ fn close_cell(
 ) -> Result<(), String> {
     let applied = match cell.row {
         Row::Stored(id) => apply_cell(cx, plan_id, id, cell.col, &cell.text),
+        Row::Awaiting(at) => apply_awaiting(cx, plan_id, at, &cell.text),
         Row::New => apply_new(cx, plan_id, cell.col, &cell.text),
     };
     match applied {
@@ -1224,6 +1319,34 @@ fn add_new(
         workspace.content.add_design_variable(plan_id, variable)
     })?;
     let_new_row_go(cx);
+    cx.state.selected_design_variable = Some(name);
+    cx.state.variables.reveal = true;
+    Ok(())
+}
+
+/// Give the design's name at `at` among those no variable defines the value
+/// `text`, which makes it a variable as one step of Undo, and select it.
+/// Nothing typed leaves it waiting.
+fn apply_awaiting(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    at: usize,
+    text: &str,
+) -> Result<(), String> {
+    let text = text.trim();
+    let Some(name) = cx.state.variables.view.awaiting.get(at).cloned() else {
+        return Ok(());
+    };
+    if text.is_empty() {
+        return Ok(());
+    }
+    let quantity = quantity_written(text).unwrap_or(DesignVariableQuantity::Dimensionless);
+    let variable = DesignVariable::new(name.clone(), text, quantity, "", None, false)
+        .map_err(|reason| sentence(&reason))?;
+    let detail = format!("Created design variable {name}.");
+    commit(cx, plan_id, &detail, move |workspace, plan_id| {
+        workspace.content.add_design_variable(plan_id, variable)
+    })?;
     cx.state.selected_design_variable = Some(name);
     cx.state.variables.reveal = true;
     Ok(())
@@ -1799,6 +1922,14 @@ pub(super) fn commit_open_cell(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), S
                 return Ok(());
             }
         },
+        Row::Awaiting(at) => cx
+            .state
+            .variables
+            .view
+            .awaiting
+            .get(at)
+            .cloned()
+            .unwrap_or_default(),
         Row::New => "the new variable".to_owned(),
     };
     Err(format!(

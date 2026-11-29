@@ -241,7 +241,7 @@ fn space_on_a_selected_row_marks_every_selected_row_tunable_as_one_step_of_undo(
     let page = &mut harness.state.variables;
     assert!(
         page.view
-            .refresh(plan_id, variables(&harness.model, plan_id), 4)
+            .refresh(plan_id, variables(&harness.model, plan_id), 4, None)
     );
     // W1 and W3 selected, W1 the lead, as a click then Ctrl+click leave them.
     page.table.select(0, None);
@@ -366,21 +366,21 @@ fn resolved_follows_the_variable_it_names_and_rows_are_made_only_on_change() {
     let resolved = |view: &View, row: usize| view.rows[row][Col::Resolved.index()].text.clone();
 
     let mut view = View::default();
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
     assert_eq!(resolved(&view, 1), "8.000 \u{b5}");
     assert_eq!(resolved(&view, 2), "A and B name each other");
 
     // Nothing changed, so nothing is made again.
     let revision = view.revision;
-    assert!(!view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert!(!view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
     assert_eq!(view.revision, revision);
 
     type_into(&mut harness, "W1", Col::Value, "5u").expect("a value that reads");
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
     assert_eq!(resolved(&view, 1), "10.00 \u{b5}", "W2 moves with W1");
 
     type_into(&mut harness, "W1", Col::Value, "VDD/2").expect("an expression");
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
     assert_eq!(resolved(&view, 0), "VDD is not defined");
 }
 
@@ -392,9 +392,9 @@ fn a_value_its_bounds_exclude_states_the_value_in_the_readers_digits_then_the_bo
     let resolved = |view: &View| view.rows[1][Col::Resolved.index()].text.clone();
 
     let mut view = View::default();
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
     assert_eq!(resolved(&view), "8.000 \u{b5} is outside 1u \u{2026} 6u");
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 6));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 6, None));
     assert_eq!(resolved(&view), "8.00000 \u{b5} is outside 1u \u{2026} 6u");
 }
 
@@ -534,4 +534,67 @@ fn sweep_puts_the_variable_on_an_axis_and_opens_corners_and_sweeps_on_it() {
         axes,
         "each axis is one step of Undo"
     );
+}
+
+/// A design whose root draws a resistor of value `{RLOAD}` and one of `{W1*2}`.
+fn using_rload(harness: &mut FeatureHarness<SimulateFeature>) -> Option<Arc<DesignParameterUses>> {
+    use crate::state::{Component, ComponentType, Point};
+    let components = &mut harness.model.schematic.document_mut_for_test().components;
+    for (id, name, value) in [(901, "R3", "{RLOAD}"), (902, "R4", "{W1*2}")] {
+        components.push(
+            Component::new(id, ComponentType::Resistor, Point::origin())
+                .with_name_value(name, value),
+        );
+    }
+    design_parameter_uses(
+        &harness.model.library_manager,
+        &harness.model.workspace,
+        &harness.model.schematic,
+    )
+}
+
+#[test]
+fn a_name_the_design_uses_and_the_test_does_not_define_waits_as_a_row_for_its_value() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+    let uses = using_rload(&mut harness);
+    assert!(uses.is_some(), "the test's design resolves");
+    let page = &mut harness.state.variables;
+    assert!(
+        page.view
+            .refresh(plan_id, variables(&harness.model, plan_id), 4, uses)
+    );
+    assert_eq!(page.view.row_at(1), Row::Awaiting(0));
+    let cells = &page.view.rows[1];
+    assert_eq!(cells[Col::Name.index()].text, "RLOAD");
+    assert_eq!(cells[Col::Value.index()].text, "");
+    assert_eq!(cells[Col::Resolved.index()].text, AWAITING);
+    assert_eq!(
+        names(&harness, plan_id),
+        ["W1"],
+        "it is not stored until it has a value"
+    );
+
+    let mut cx = harness.cx();
+    open_cell(&mut cx, Row::Awaiting(0), Col::Value);
+    let mut cell = cx.state.variables.open.take().expect("its value opens");
+    cell.text = "10k".to_owned();
+    close_cell(&mut cx, plan_id, cell).expect("a value that reads");
+    assert_eq!(names(&harness, plan_id), ["W1", "RLOAD"]);
+    assert_eq!(stored(&harness, "RLOAD").expression, "10k");
+    assert_eq!(
+        harness.state.selected_design_variable.as_deref(),
+        Some("RLOAD")
+    );
+
+    let uses = design_parameter_uses(
+        &harness.model.library_manager,
+        &harness.model.workspace,
+        &harness.model.schematic,
+    );
+    let view = &mut harness.state.variables.view;
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, uses));
+    assert!(view.awaiting.is_empty(), "a defined name waits no more");
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1"], "one step of Undo");
 }
