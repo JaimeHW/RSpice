@@ -310,7 +310,6 @@ fn automatic_instance_label_layout(
     let half_h = (eff_h / 2.0) * scale;
     let (x, y) = (origin.x, origin.y);
     let above = PlacedText::new(LayoutPoint::new(x, y - half_h - margin), Center, End);
-    let right = PlacedText::new(LayoutPoint::new(x + half_w + margin, y), Start, Center);
 
     if is_tall_device {
         let faces_left = component.transform_point(Point::new(1, 0)).x < 0;
@@ -349,15 +348,131 @@ fn automatic_instance_label_layout(
         TerminalAxis::Mixed => eff_h > eff_w,
         TerminalAxis::Horizontal => false,
     };
+    // A text that would stand on a lead leaving the middle of its side (an
+    // amplifier's supply pins, a potentiometer's wiper) steps off the lead:
+    // beside it to the right above or below the body, and above it on
+    // either side of the body.
+    let leads = middle_leads(component, eff_w / 2.0, eff_h / 2.0);
     if use_left_right {
+        let beside = |side: bool, x: f32, horizontal: TextEdge| {
+            if side {
+                PlacedText::new(LayoutPoint::new(x, y - margin), horizontal, End)
+            } else {
+                PlacedText::new(LayoutPoint::new(x, y), horizontal, Center)
+            }
+        };
         InstanceLabelLayout {
-            name: PlacedText::new(LayoutPoint::new(x - half_w - margin, y), End, Center),
-            value: right,
+            name: beside(leads.left, x - half_w - margin, End),
+            value: beside(leads.right, x + half_w + margin, Start),
         }
     } else {
+        let off_axis = |side: bool, y: f32, vertical: TextEdge| {
+            if side {
+                PlacedText::new(LayoutPoint::new(x + margin, y), Start, vertical)
+            } else {
+                PlacedText::new(LayoutPoint::new(x, y), Center, vertical)
+            }
+        };
         InstanceLabelLayout {
-            name: above,
-            value: PlacedText::new(LayoutPoint::new(x, y + half_h + margin), Center, Start),
+            name: off_axis(leads.top, y - half_h - margin, End),
+            value: off_axis(leads.bottom, y + half_h + margin, Start),
+        }
+    }
+}
+
+/// The sides of a turned body whose middle a lead leaves from.
+#[derive(Debug, Clone, Copy, Default)]
+struct MiddleLeads {
+    top: bool,
+    bottom: bool,
+    left: bool,
+    right: bool,
+}
+
+/// Which sides of `component`'s turned body a lead leaves from the middle
+/// of, given the body's half extents in world units. A terminal counts when
+/// it lies on or past that side within half a grid of its middle.
+fn middle_leads(component: &Component, half_w: f32, half_h: f32) -> MiddleLeads {
+    const NEAR_MIDDLE: f32 = 5.0;
+    const ON_SIDE: f32 = 0.5;
+    let mut leads = MiddleLeads::default();
+    let mut mark = |local: Point| {
+        let turned = component.transform_point(local);
+        let (x, y) = (turned.x as f32, turned.y as f32);
+        if x.abs() <= NEAR_MIDDLE {
+            leads.top |= y <= -half_h + ON_SIDE;
+            leads.bottom |= y >= half_h - ON_SIDE;
+        }
+        if y.abs() <= NEAR_MIDDLE {
+            leads.left |= x <= -half_w + ON_SIDE;
+            leads.right |= x >= half_w - ON_SIDE;
+        }
+    };
+    if component.library_cell.is_some() {
+        for (_, local) in component.instance_pin_layout() {
+            mark(local);
+        }
+    } else {
+        for (_, local) in component.kind.terminal_offsets() {
+            mark(*local);
+        }
+    }
+    leads
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::functional_catalog::{functional_library_binding, functional_part};
+    use crate::schematic::rotation::Rotation;
+
+    fn op_amp(rotation: Rotation) -> Component {
+        let descriptor = functional_part("rspice.functional.opamp").expect("the shipped op-amp");
+        let mut part = Component::new(1, ComponentType::CellInstance, Point::new(0, 0));
+        part.name = "U1".to_owned();
+        part.value = "Op-Amp".to_owned();
+        part.rotation = rotation;
+        part.library_cell = Some(functional_library_binding(descriptor));
+        part
+    }
+
+    fn crosses(rect: LayoutRect, from: Point, to: Point) -> bool {
+        let (x0, x1) = (from.x.min(to.x) as f32, from.x.max(to.x) as f32);
+        let (y0, y1) = (from.y.min(to.y) as f32, from.y.max(to.y) as f32);
+        rect.min.x <= x1 && rect.max.x >= x0 && rect.min.y <= y1 && rect.max.y >= y0
+    }
+
+    /// The wire a lead takes on from its pin, a grid outward from the body.
+    fn wire_from(part: &Component, pin: Point) -> (Point, Point) {
+        let local = Point::new(pin.x - part.pos.x, pin.y - part.pos.y);
+        let out = Point::new(local.x.signum() * 20, local.y.signum() * 20);
+        let along = if local.x.abs() > local.y.abs() {
+            Point::new(out.x, 0)
+        } else {
+            Point::new(0, out.y)
+        };
+        (pin, Point::new(pin.x + along.x, pin.y + along.y))
+    }
+
+    #[test]
+    fn an_amplifiers_name_and_value_stand_clear_of_its_supply_leads() {
+        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            let part = op_amp(rotation);
+            let name = instance_text_placement(&part, None, InstanceText::Name);
+            let value = instance_text_placement(&part, None, InstanceText::Value);
+            let name = text_box(name, &part.name, INSTANCE_NAME_WORLD);
+            let value = text_box(value, &part.value, INSTANCE_VALUE_WORLD);
+            for (pin, at) in part.terminal_positions_resolved(None) {
+                let (from, to) = wire_from(&part, at);
+                assert!(
+                    !crosses(name, from, to),
+                    "{rotation:?}: the name {name:?} stands on pin {pin}'s lead {from:?}-{to:?}"
+                );
+                assert!(
+                    !crosses(value, from, to),
+                    "{rotation:?}: the value {value:?} stands on pin {pin}'s lead {from:?}-{to:?}"
+                );
+            }
         }
     }
 }
