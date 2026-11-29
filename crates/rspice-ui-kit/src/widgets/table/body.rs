@@ -16,8 +16,8 @@ use crate::widgets::tree::{TREE_INDENT, TWIST_ROOM, paint_twist};
 
 use super::geometry::Columns;
 use super::{
-    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, RowDrag,
-    TABLE_EDGE_INSET, Tone, Twist, View, Words, paint_runs, paint_words,
+    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, Progress,
+    RowDrag, TABLE_EDGE_INSET, TextRun, Tone, Twist, View, Words, paint_runs, paint_words,
 };
 
 /// Side of the fold mark in front of a group's label.
@@ -48,6 +48,91 @@ fn paint_meter(ui: &Ui, (cell, clip): (Rect, Rect), span: egui::Rangef, (used, t
         track.y_range(),
     );
     painter.rect_filled(used, 1.0, ink);
+}
+
+/// A progress bar's least length, its thickness, and its gap before its
+/// figures.
+const PROGRESS_LEAST: f32 = 56.0;
+const PROGRESS_H: f32 = 6.0;
+const PROGRESS_GAP: f32 = 8.0;
+/// How long a sweep takes to cross a bar whose work does not say how far it
+/// is, in seconds, and how much of the bar it covers.
+const SWEEP_PERIOD: f64 = 2.0;
+const SWEEP_SHARE: f32 = 0.3;
+
+/// The room a progress cell's figures take beside its bar, in `font`: as
+/// wide as they are, and beside a share as wide as the widest, "100%", so
+/// the bar keeps its length; none without figures.
+fn progress_room(ui: &Ui, cell: &Cell, progress: Progress, font: &egui::FontId) -> f32 {
+    if cell.runs.is_empty() {
+        return 0.0;
+    }
+    let width = |text: String| {
+        ui.painter()
+            .layout_no_wrap(text, font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let figures = width(cell.runs.iter().map(TextRun::text).collect());
+    match progress {
+        Progress::Done(_) => figures.max(width("100%".to_owned())),
+        Progress::Unknown => figures,
+    }
+    .ceil()
+}
+
+/// A progress cell's bar across `span`, less `room` for its figures at the
+/// right end: a faint track, and over it from its left the share done, or a
+/// sweep crossing it while the work does not say, in the secondary ink, or a
+/// fainter one for a dimmed cell. The sweep stands still under reduced
+/// motion. Returns the room for the figures.
+fn paint_progress(
+    ui: &Ui,
+    (cell, clip): (Rect, Rect),
+    span: egui::Rangef,
+    (progress, room): (Progress, f32),
+    dimmed: bool,
+) -> egui::Rangef {
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter().with_clip_rect(clip);
+    let end = if room > 0.0 {
+        (span.max - room - PROGRESS_GAP).max(span.min)
+    } else {
+        span.max
+    };
+    let top = (cell.center().y - PROGRESS_H * 0.5).round();
+    let bar = Rect::from_x_y_ranges(span.min..=end, top..=top + PROGRESS_H);
+    let radius = PROGRESS_H * 0.5;
+    painter.rect_filled(bar, radius, t.color.border);
+    let shown = match progress {
+        Progress::Done(done) => bar.with_max_x(bar.left() + bar.width() * done),
+        Progress::Unknown => {
+            let ctx = ui.ctx();
+            let length = bar.width() * SWEEP_SHARE;
+            let travel = if ctx.global_style().animation_time > 0.0 {
+                if painter.clip_rect().intersects(bar) {
+                    ctx.request_repaint();
+                }
+                (ctx.input(|input| input.time) / SWEEP_PERIOD).fract() as f32
+            } else {
+                length / (bar.width() + length)
+            };
+            let left = bar.left() - length + (bar.width() + length) * travel;
+            Rect::from_x_y_ranges(
+                left.max(bar.left())..=(left + length).min(bar.right()),
+                bar.y_range(),
+            )
+        }
+    };
+    let ink = if dimmed {
+        t.color.border_strong
+    } else {
+        t.color.text_dim
+    };
+    if shown.width() > 0.0 {
+        painter.rect_filled(shown, radius, ink);
+    }
+    egui::Rangef::new(span.max - room, span.max)
 }
 
 /// Radius of the selection mark a coarse pointer finds before each row.
@@ -109,6 +194,11 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
             0.0
         }
     };
+    if let Some(progress) = cell.progress {
+        let room = progress_room(ui, cell, progress, &font);
+        let figures = if room > 0.0 { PROGRESS_GAP + room } else { 0.0 };
+        return (PROGRESS_LEAST + figures).ceil() + 2.0 * CELL_PAD;
+    }
     let mut words = width(cell.text.clone())
         + mark(matches!(
             cell.ink,
@@ -583,6 +673,20 @@ impl DataTable<'_> {
                 color,
                 problem,
                 slot: super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot),
+            };
+            // A progress cell draws its bar, and its figures beside it in
+            // place of its words, which the row reads out.
+            let words = match cell.progress {
+                Some(progress) => {
+                    let room = progress_room(ui, cell, progress, &font);
+                    span =
+                        paint_progress(ui, (cell_rect, clip), span, (progress, room), cell.dimmed);
+                    Words {
+                        text: if cell.runs.is_empty() { "" } else { &cell.text },
+                        ..words
+                    }
+                }
+                None => words,
             };
             let painted = if cell.runs.is_empty() {
                 paint_words(ui, cell_rect, clip, span, words)

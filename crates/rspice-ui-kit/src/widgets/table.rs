@@ -517,6 +517,18 @@ pub struct Cell {
     /// A meter under the words: how much of its limit the value uses, from
     /// none to all of it, in its tone.
     meter: Option<(f32, Tone)>,
+    /// A progress bar in place of the words, the runs beside it: how far the
+    /// work the row names has gone.
+    progress: Option<Progress>,
+}
+
+/// How far the work a progress cell names has gone, for [`Cell::progress`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Progress {
+    /// This share of it, from 0 to 1.
+    Done(f32),
+    /// The work does not say: a slow sweep crosses the bar.
+    Unknown,
 }
 
 /// Whether a cell's row opens and closes in a tree.
@@ -556,6 +568,7 @@ impl Cell {
             runs: Vec::new(),
             dimmed: false,
             meter: None,
+            progress: None,
         }
     }
 
@@ -781,6 +794,25 @@ impl Cell {
     pub fn meter(mut self, used: f32, tone: Tone) -> Self {
         self.meter = Some((used.clamp(0.0, 1.0), tone));
         self
+    }
+
+    /// A progress bar across the cell with `figures` beside it: `done` of
+    /// the bar filled from its left, from nothing at 0 to all of it at 1, or,
+    /// while the work does not say how far it is, a slow sweep crossing it,
+    /// drawn again only while it shows. The figures are the share as a value
+    /// and a muted unit ("4" and "%"), or a word ("Stopping"); without them
+    /// the bar has the whole cell. Beside a share they keep the room of the
+    /// widest, "100%", so the bar holds its length as the share grows.
+    /// `words` are what the row reads out, the filter finds, a copy takes and
+    /// a sort orders by ("Running, 4%"). A dimmed cell's bar is dimmed: work
+    /// being stopped.
+    pub fn progress(words: impl Into<String>, done: Option<f32>, figures: Vec<TextRun>) -> Self {
+        let mut cell = Self::with(words, false, Ink::Plain);
+        cell.runs = figures;
+        cell.progress = Some(done.map_or(Progress::Unknown, |done| {
+            Progress::Done(done.clamp(0.0, 1.0))
+        }));
+        cell
     }
 
     /// The row's level in a tree and, when it has children, whether they
