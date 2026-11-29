@@ -133,6 +133,7 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
                     .join(" "),
                 contribution_detail: *contribution_detail,
                 integration_mode: *integration_mode,
+                at: Default::default(),
             })
         }
         _ => unreachable!("only controls without a lossless SPICE card use this fixture"),

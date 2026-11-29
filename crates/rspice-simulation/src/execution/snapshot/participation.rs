@@ -209,6 +209,22 @@ pub(super) fn expand_global_run_set_tasks(
                         })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            // A state task reads the transient solved at its own point, and
+            // a transient hands its states to the readers at its own point.
+            if let Some(state) = point_task.transient_state.as_mut() {
+                state.parent = identities
+                    .get(&(state.parent, point_index))
+                    .copied()
+                    .ok_or_else(|| {
+                        missing_producer(&original_label, &names, state.parent, point_index)
+                    })?;
+            }
+            point_task.bound_state_readers.retain_mut(|reader| {
+                identities
+                    .get(&(reader.reader, point_index))
+                    .map(|identity| reader.reader = *identity)
+                    .is_some()
+            });
 
             let (source_override, nominal_supply_voltage) = &prepared_sources[point_index];
             point_task.executable_netlist_override = source_override.clone();

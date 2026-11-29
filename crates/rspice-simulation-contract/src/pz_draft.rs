@@ -76,6 +76,13 @@ pub struct PzDialogState {
     pub output_neg: String,
     pub transfer_idx: usize,
     pub analysis_idx: usize,
+    /// Where it linearizes the circuit: its operating point, or times
+    /// during one of the test's transients.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::small_signal_at::SmallSignalAt::is_operating_point"
+    )]
+    pub at: crate::small_signal_at::SmallSignalAt,
     #[serde(skip)]
     pub initialized: bool,
 }
@@ -96,6 +103,8 @@ struct PersistedPzDialogState {
     transfer_idx: usize,
     #[serde(default)]
     analysis_idx: usize,
+    #[serde(default)]
+    at: crate::small_signal_at::SmallSignalAt,
     /// Retired. The eigenvalue extraction has no tolerance to accept, so this
     /// never reached it. Accepted so earlier projects still open.
     #[serde(default, rename = "tolerance")]
@@ -115,6 +124,7 @@ impl<'de> Deserialize<'de> for PzDialogState {
             output_neg: persisted.output_neg,
             transfer_idx: persisted.transfer_idx,
             analysis_idx: persisted.analysis_idx,
+            at: persisted.at,
             initialized: false,
         })
     }
@@ -136,6 +146,7 @@ impl PzDialogState {
                 PzAnalysisType::PolesOnly => 1,
                 PzAnalysisType::ZerosOnly => 2,
             },
+            at: Default::default(),
             initialized: true,
         }
     }

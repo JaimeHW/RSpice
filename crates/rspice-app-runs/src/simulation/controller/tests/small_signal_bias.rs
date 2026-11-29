@@ -98,6 +98,7 @@ fn an_ac_analysis_alone_runs_and_matches_one_run_beside_an_operating_point() {
             fstop: "10G".into(),
             points: "10".into(),
             sweep: 0,
+            ..Default::default()
         }),
         AnalysisType::Ac,
     );

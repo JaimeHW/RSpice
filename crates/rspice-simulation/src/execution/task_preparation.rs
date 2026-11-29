@@ -12,6 +12,8 @@ use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::drafts::TranSetup;
 use rspice_simulation_contract::plan_model::FrozenSimulationPlan;
+use rspice_simulation_contract::small_signal_at::SmallSignalAt;
+use rspice_vocabulary::product::AnalysisInstanceId;
 use std::collections::{HashMap, HashSet};
 
 pub fn prepare_plan_tasks<'a, R, A, W>(
@@ -28,6 +30,7 @@ where
 {
     let mut queue = Vec::with_capacity(plan.instances().len());
     let mut errors = Vec::new();
+    let mut at_transient_times = Vec::new();
 
     for instance in plan.instances() {
         let dependency_ids = instance
@@ -239,6 +242,24 @@ where
             }
         };
         let run_at = instance.run_at().clone();
+        if let Some((transient, times)) = instance
+            .draft()
+            .small_signal_at()
+            .and_then(SmallSignalAt::transient_times)
+        {
+            // Its tasks wait for its transient's, which may come later.
+            at_transient_times.push(AtTransientTimes {
+                position: queue.len(),
+                instance: instance.id(),
+                name: instance.display_name().to_owned(),
+                transient,
+                times: times.to_owned(),
+                dependencies: dependency_ids,
+                run_at,
+                task,
+            });
+            continue;
+        }
         let mut prepared = PreparedTask::new(
             instance.id(),
             plan.revision(),
@@ -300,12 +321,222 @@ where
         }
     }
 
+    place_transient_time_tasks(plan, &mut queue, at_transient_times, &mut errors);
+
     if !errors.is_empty() {
         return Err(errors);
     }
     bind_prepared_task_dependencies(&mut queue, &rspice_core::NoAbort)
         .map_err(|error| vec![error.to_string()])?;
     Ok(queue)
+}
+
+/// The role a task of a small-signal analysis run at one time during a
+/// transient plays for that analysis: the transient and the time name it,
+/// so editing the other times leaves its identity alone.
+///
+/// Role strings are part of persisted identity: a role may be added, but
+/// renaming one renames every identity already derived through it.
+fn transient_time_role(transient: AnalysisInstanceId, time_s: f64) -> String {
+    format!("transient-time/{transient}/{:016x}", time_s.to_bits())
+}
+
+/// A small-signal analysis authored to run at times during one of the
+/// test's transients, held back until that transient's task is known.
+struct AtTransientTimes {
+    /// Where the analysis stands among the tasks prepared before it.
+    position: usize,
+    instance: AnalysisInstanceId,
+    name: String,
+    transient: Option<AnalysisInstanceId>,
+    times: String,
+    dependencies: Vec<AnalysisInstanceId>,
+    run_at: rspice_simulation_contract::analysis_run_at::AnalysisRunAt,
+    /// Its card at the operating point, which each time's task carries
+    /// after its transient's `.TRAN` card with that time as `ACTIMES=`.
+    task: QueuedAnalysis,
+}
+
+/// Put each analysis run at transient times into the queue as one task per
+/// time, or refuse it with the reason. Its tasks stand where it does in the
+/// plan, or just after its transient where that comes later, so the
+/// transient runs first and hands each task the state at its time. A task
+/// that depends on the analysis depends on every one of its times.
+fn place_transient_time_tasks(
+    plan: &FrozenSimulationPlan,
+    queue: &mut Vec<PreparedTask>,
+    held: Vec<AtTransientTimes>,
+    errors: &mut Vec<String>,
+) {
+    let mut placed = Vec::with_capacity(held.len());
+    for analysis in &held {
+        match transient_time_tasks(plan, queue, analysis) {
+            Ok((position, tasks)) => placed.push((analysis.instance, position, tasks)),
+            Err(error) => errors.push(format!("{}: {error}", analysis.name)),
+        }
+    }
+    let times_of = placed
+        .iter()
+        .map(|(instance, _, tasks)| {
+            (
+                *instance,
+                tasks
+                    .iter()
+                    .map(PreparedTask::instance_id)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    // Stable, so analyses at one position keep their plan order when they
+    // are spliced in from the back.
+    placed.sort_by_key(|(_, position, _)| *position);
+    for (_, position, tasks) in placed.into_iter().rev() {
+        queue.splice(position..position, tasks);
+    }
+    if times_of.is_empty() {
+        return;
+    }
+    for task in queue.iter_mut() {
+        if task
+            .dependencies()
+            .iter()
+            .any(|dependency| times_of.contains_key(dependency))
+        {
+            let dependencies = task
+                .dependencies()
+                .iter()
+                .flat_map(|dependency| {
+                    times_of
+                        .get(dependency)
+                        .cloned()
+                        .unwrap_or_else(|| vec![*dependency])
+                })
+                .collect();
+            task.set_dependencies(dependencies);
+        }
+    }
+}
+
+/// One analysis's tasks at its transient's times, and where they go.
+fn transient_time_tasks(
+    plan: &FrozenSimulationPlan,
+    queue: &[PreparedTask],
+    analysis: &AtTransientTimes,
+) -> Result<(usize, Vec<PreparedTask>), String> {
+    let transient = analysis
+        .transient
+        .ok_or("choose the transient whose times it runs at")?;
+    let Some(instance) = plan
+        .instances()
+        .iter()
+        .find(|instance| instance.id() == transient)
+    else {
+        return Err("the transient it runs at is not enabled".to_owned());
+    };
+    let name = instance.display_name();
+    let AnalysisDraft::Transient(setup) = instance.draft() else {
+        return Err(format!("{name}, which it runs at, is not a transient"));
+    };
+    if setup.noise.enabled {
+        return Err(format!(
+            "{name} injects device noise, so no one state of it stands for the circuit \
+             at a time"
+        ));
+    }
+    if setup
+        .checkpoint
+        .as_ref()
+        .is_some_and(|checkpoint| !checkpoint.resume.is_empty())
+    {
+        return Err(format!(
+            "{name} resumes from a checkpoint, and a state during it would be solved \
+             from the start"
+        ));
+    }
+    let Some(parent) = queue
+        .iter()
+        .position(|task| task.instance_id() == transient)
+    else {
+        return Err(format!("{name} has no run to read its states from"));
+    };
+    let parent_task = queue[parent].queued_analysis();
+    let AnalysisSpec::Transient { stop_time, .. } = parent_task.spec else {
+        return Err(format!("{name}, which it runs at, is not a transient"));
+    };
+    let times = rspice_simulation_contract::small_signal_at::parse_state_times(&analysis.times)?;
+    if let Some(past) = times.iter().find(|time| **time > stop_time) {
+        return Err(format!(
+            "{} is past {name}'s stop time of {}",
+            time_text(*past),
+            time_text(stop_time)
+        ));
+    }
+    // The card's own options lie over its transient's: they are one run's.
+    let numeric_override = match (
+        parent_task.numeric_override.clone(),
+        analysis.task.numeric_override.as_ref(),
+    ) {
+        (parent, None) => parent,
+        (parent, Some(own)) => Some(parent.unwrap_or_default().with_base_options(own)),
+    };
+    let mut dependencies = analysis.dependencies.clone();
+    if !dependencies.contains(&transient) {
+        dependencies.push(transient);
+    }
+    let tasks = times
+        .iter()
+        .map(|&time_s| {
+            let card = state_card(&analysis.task.analysis_line, time_s)?;
+            let state = rspice_results::provenance::AnalysisResultTransientState {
+                parent: transient,
+                time_s,
+            };
+            Ok(PreparedTask::derived(
+                analysis.instance,
+                &transient_time_role(transient, time_s),
+                plan.revision(),
+                dependencies.clone(),
+                state.titled(&analysis.name),
+                QueuedAnalysis {
+                    analysis_line: format!("{}\n{card}", parent_task.analysis_line.trim()),
+                    numeric_override: numeric_override.clone(),
+                    ..analysis.task.clone()
+                },
+            )
+            .with_run_at(analysis.run_at.clone())
+            .with_transient_state(Some(state)))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((analysis.position.max(parent + 1), tasks))
+}
+
+/// `card` with `ACTIMES=` naming `time_s` on its analysis line.
+fn state_card(card: &str, time_s: f64) -> Result<String, String> {
+    const CARDS: [&str; 4] = [".ac", ".noise", ".pz", ".sens"];
+    let mut found = false;
+    let lines = card
+        .trim()
+        .lines()
+        .map(|line| {
+            let keyword = line.split_whitespace().next().unwrap_or_default();
+            if !found && CARDS.iter().any(|name| keyword.eq_ignore_ascii_case(name)) {
+                found = true;
+                format!("{} actimes={time_s:e}", line.trim_end())
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    if found {
+        Ok(lines.join("\n"))
+    } else {
+        Err("its card cannot run at a transient time".to_owned())
+    }
+}
+
+/// A time as Results names it.
+fn time_text(time_s: f64) -> String {
+    rspice_results::number_format::fmt_si_significant(time_s, "s", 4)
 }
 
 /// Bind explicit graph edges to exact producer payloads. Both application

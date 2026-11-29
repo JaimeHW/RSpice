@@ -85,6 +85,7 @@ pub fn project_with_execution_context() -> ProjectSnapshot {
         fstop: "8G".to_owned(),
         points: "77".to_owned(),
         sweep: 1,
+        ..Default::default()
     };
     let noise = rspice_simulation_contract::drafts::NoiseDraft {
         output: "vout".to_owned(),

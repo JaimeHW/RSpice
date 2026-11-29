@@ -443,10 +443,13 @@ where
     // other, because it changes the solve it rides on.
     // Authored AC tables likewise belong only to their own task; repeated
     // default table names must not mix the rows of independent analyses.
+    // So does a card around a transient state, which must be its deck's one
+    // state card.
     let analysis_lines = tasks
         .iter()
         .filter(|task| !matches!(task.queued_analysis().spec, AnalysisSpec::Fft { .. }))
         .filter(|task| task.authored_ac_data_cards().is_none())
+        .filter(|task| !task.reads_transient_state())
         .map(|task| task.queued_analysis().analysis_line.clone())
         .collect::<Vec<_>>();
     let reference_process = inputs.analysis.sim_setup.reference_pvt.process;

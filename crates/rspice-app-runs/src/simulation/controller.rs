@@ -1161,6 +1161,7 @@ impl SimulationController {
             dependencies,
             pvt_point,
             family_member,
+            transient_state,
             touchstone_export,
             config_digest,
             spec_options,
@@ -1181,7 +1182,9 @@ impl SimulationController {
             provenance
                 .with_pvt_point(pvt_point.clone())
                 .with_family_member(family_member)
-        }) {
+        })
+        .and_then(|provenance| provenance.with_transient_state(transient_state))
+        {
             Ok(provenance) => provenance,
             Err(error) => {
                 self.run_line(

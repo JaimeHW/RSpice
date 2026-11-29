@@ -136,6 +136,14 @@ pub struct AcSetup {
     pub points: String,
     /// 0 = decade, 1 = octave, 2 = linear.
     pub sweep: usize,
+    /// Where an AC analysis linearizes the circuit: its operating point, or
+    /// times during one of the test's transients. A distortion analysis
+    /// sweeps the same band and always runs at its operating point.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::small_signal_at::SmallSignalAt::is_operating_point"
+    )]
+    pub at: crate::small_signal_at::SmallSignalAt,
 }
 
 impl Default for AcSetup {
@@ -145,6 +153,7 @@ impl Default for AcSetup {
             fstop: "1G".to_owned(),
             points: "101".to_owned(),
             sweep: 0,
+            at: Default::default(),
         }
     }
 }

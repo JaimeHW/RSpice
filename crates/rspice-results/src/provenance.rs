@@ -285,6 +285,19 @@ impl PartialEq for AnalysisResultTransientState {
 
 impl Eq for AnalysisResultTransientState {}
 
+impl AnalysisResultTransientState {
+    /// A result linearized around this state titled the way every route
+    /// names it: its analysis's own title, then the state's time,
+    /// `AC at 1.2 ms`.
+    #[must_use]
+    pub fn titled(&self, title: &str) -> String {
+        format!(
+            "{title} at {}",
+            crate::number_format::fmt_si_significant(self.time_s, "s", 4)
+        )
+    }
+}
+
 /// The member of a Monte Carlo study or `.STEP` sweep a result is: the one
 /// its task was lowered to solve, or the run an imported file states (an
 /// LTspice `stepped` rawfile holds every run of a sweep).

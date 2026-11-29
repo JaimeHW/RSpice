@@ -542,6 +542,14 @@ impl SimulationController {
             if let Some(member) = provenance.family_member() {
                 analysis_result.label = member.titled(&analysis_result.label);
             }
+            // So is a small-signal result after the transient time it was
+            // linearized at, where its title does not name it already.
+            if let Some(state) = provenance.transient_state() {
+                let time = state.titled("");
+                if !analysis_result.label.ends_with(&time) {
+                    analysis_result.label.push_str(&time);
+                }
+            }
             let completed_instance = provenance.source_instance_id();
             let kept = self.retain_completed_analysis(
                 state.model_mut(),

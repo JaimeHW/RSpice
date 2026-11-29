@@ -468,6 +468,12 @@ impl PreparedTask {
         }
     }
 
+    /// Whether this task's card linearizes around a transient state. Its
+    /// deck is its own, so its card stays out of the run's.
+    pub(crate) const fn reads_transient_state(&self) -> bool {
+        self.transient_state.is_some()
+    }
+
     /// Record the transient state this task's card linearizes around.
     pub(crate) const fn with_transient_state(
         mut self,
@@ -1093,6 +1099,14 @@ pub(crate) enum TaskSourcePolicy {
     PreparedAnalyses,
 }
 
+/// `block` after `source`'s title line, ahead of every card the source holds.
+fn splice_after_title_card(source: &str, block: &str) -> String {
+    match source.split_once('\n') {
+        Some((title, rest)) => format!("{title}\n{}\n{rest}", block.trim()),
+        None => format!("{source}\n{}\n", block.trim()),
+    }
+}
+
 /// Validated inputs needed to turn the Studio's global Run Set into exact
 /// point-specific tasks. The authored state preserves disabled axes and
 /// filtered point identities; the runner configuration supplies sealed model
@@ -1505,6 +1519,20 @@ impl PreparedRunSnapshot {
                         task.executable_netlist_override =
                             Some(splice_before_terminal_end_card(deck, cards));
                     }
+                }
+                // A card around a transient state reads the deck's first
+                // .TRAN card and is the deck's one state card. The run's deck
+                // holds no state card, so its transient's card and its own go
+                // ahead of every card there.
+                if parts.task_source_policy == TaskSourcePolicy::PreparedObservations
+                    && task.transient_state.is_some()
+                {
+                    let deck = task
+                        .executable_netlist_override
+                        .as_deref()
+                        .unwrap_or(&parts.executable_netlist);
+                    task.executable_netlist_override =
+                        Some(splice_after_title_card(deck, &task.task.analysis_line));
                 }
             }
             bound_cards::splice_bound_observation_cards(

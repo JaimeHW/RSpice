@@ -428,9 +428,56 @@ impl AnalysisDraft {
         }
     }
 
+    /// Where a small-signal analysis that can read transient states
+    /// linearizes the circuit: AC, noise, pole-zero and sensitivity.
+    #[must_use]
+    pub fn small_signal_at(&self) -> Option<&crate::small_signal_at::SmallSignalAt> {
+        match self {
+            Self::Ac(draft) => Some(&draft.at),
+            Self::Noise(draft) => Some(&draft.at),
+            Self::PoleZero(draft) => Some(&draft.at),
+            Self::Sensitivity(draft) => Some(&draft.at),
+            _ => None,
+        }
+    }
+
+    /// [`Self::small_signal_at`], to edit.
+    pub fn small_signal_at_mut(&mut self) -> Option<&mut crate::small_signal_at::SmallSignalAt> {
+        match self {
+            Self::Ac(draft) => Some(&mut draft.at),
+            Self::Noise(draft) => Some(&mut draft.at),
+            Self::PoleZero(draft) => Some(&mut draft.at),
+            Self::Sensitivity(draft) => Some(&mut draft.at),
+            _ => None,
+        }
+    }
+
+    /// Why the draft's transient times cannot run, from the draft alone. A DC
+    /// sensitivity perturbs its own operating point, so only the AC kind
+    /// reads a transient's state.
+    fn small_signal_at_error(&self) -> Option<String> {
+        let at = self.small_signal_at()?;
+        if at.is_operating_point() {
+            return None;
+        }
+        if let Self::Sensitivity(draft) = self
+            && draft.sens_type_idx == 0
+        {
+            return Some(
+                "a DC sensitivity runs at its operating point; choose AC to run at transient times"
+                    .to_owned(),
+            );
+        }
+        at.configuration_error()
+    }
+
     /// Validate, from the draft alone, the drafts whose engines are not yet
-    /// available and the transient's noise block.
+    /// available, the transient's noise block and a small-signal analysis's
+    /// transient times.
     pub fn manifest_configuration_error(&self) -> Option<String> {
+        if let Some(error) = self.small_signal_at_error() {
+            return Some(error);
+        }
         match self {
             Self::Noise(draft) => draft.to_config().err(),
             Self::Transient(draft) => draft.noise_configuration_error(),

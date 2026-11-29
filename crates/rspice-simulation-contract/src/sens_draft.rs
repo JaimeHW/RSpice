@@ -101,6 +101,13 @@ pub struct SensDialogState {
     pub ac_stop: String,
     pub ac_points: String,
     pub ac_sweep_idx: usize,
+    /// Where it linearizes the circuit: its operating point, or times
+    /// during one of the test's transients.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::small_signal_at::SmallSignalAt::is_operating_point"
+    )]
+    pub at: crate::small_signal_at::SmallSignalAt,
     #[serde(skip)]
     pub initialized: bool,
 }
@@ -129,6 +136,8 @@ struct PersistedSensDialogState {
     ac_points: String,
     #[serde(default)]
     ac_sweep_idx: usize,
+    #[serde(default)]
+    at: crate::small_signal_at::SmallSignalAt,
     /// Retired. These named two checkboxes over a report the engine had no
     /// way to narrow. The `filter` above is the engine's own selection and
     /// takes their place; these are accepted so earlier projects still open,
@@ -153,6 +162,7 @@ impl<'de> serde::Deserialize<'de> for SensDialogState {
             ac_stop: persisted.ac_stop,
             ac_points: persisted.ac_points,
             ac_sweep_idx: persisted.ac_sweep_idx,
+            at: persisted.at,
             initialized: false,
         })
     }
@@ -179,6 +189,7 @@ impl SensDialogState {
                 crate::config::FrequencySweep::Octave => 1,
                 crate::config::FrequencySweep::Linear => 2,
             }),
+            at: Default::default(),
             initialized: true,
         }
     }

@@ -33,6 +33,13 @@ pub struct NoiseDraft {
     pub contribution_detail: NoiseContributionDetail,
     #[serde(default)]
     pub integration_mode: NoiseIntegrationMode,
+    /// Where it linearizes the circuit: its operating point, or times
+    /// during one of the test's transients.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::small_signal_at::SmallSignalAt::is_operating_point"
+    )]
+    pub at: crate::small_signal_at::SmallSignalAt,
 }
 
 impl Default for NoiseDraft {
@@ -52,6 +59,7 @@ impl Default for NoiseDraft {
             explicit_frequencies: default_noise_frequency_list(),
             contribution_detail: NoiseContributionDetail::Top50,
             integration_mode: NoiseIntegrationMode::Enabled,
+            at: Default::default(),
         }
     }
 }
