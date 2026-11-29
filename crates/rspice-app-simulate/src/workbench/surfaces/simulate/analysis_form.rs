@@ -17,6 +17,7 @@ mod fourier;
 mod harmonic_balance;
 mod monte_carlo;
 pub(super) use monte_carlo::checkpoint_sources;
+pub(super) use small_signal_at::TransientChoice;
 pub(super) use transient::AccuracyFacts;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;
 pub(super) use transient::noise_block as transient_noise;
@@ -44,6 +45,7 @@ mod recorded_fft;
 mod rows;
 mod s_parameter;
 mod sensitivity;
+mod small_signal_at;
 mod stb;
 mod stb_probe;
 mod sweep_point_label;
@@ -85,6 +87,8 @@ const ENVELOPE_INLINE_CONTROL_GAP: f32 = 6.0;
 pub(super) struct TestFacts {
     /// The transient form's Accuracy row.
     pub(super) accuracy: AccuracyFacts,
+    /// The test's transients, which a small-signal form's At row offers.
+    pub(super) transients: Vec<TransientChoice>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -123,11 +127,28 @@ pub(super) fn form(
         AnalysisDraft::Transient(setup) => {
             transient::fields(ui, setup, &facts.accuracy, policy, locale)
         }
-        AnalysisDraft::Ac(setup) => ac::fields(ui, setup, policy, locale),
+        AnalysisDraft::Ac(setup) => {
+            ac::fields(ui, setup, policy, locale);
+            small_signal_at::rows(ui, &mut setup.at, &facts.transients, None);
+        }
         AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, names),
-        AnalysisDraft::Noise(setup) => noise::fields(ui, setup, names, policy, locale),
-        AnalysisDraft::PoleZero(setup) => pole_zero::fields(ui, setup, names),
-        AnalysisDraft::Sensitivity(setup) => sensitivity::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Noise(setup) => {
+            noise::fields(ui, setup, names, policy, locale);
+            small_signal_at::rows(ui, &mut setup.at, &facts.transients, None);
+        }
+        AnalysisDraft::PoleZero(setup) => {
+            pole_zero::fields(ui, setup, names);
+            small_signal_at::rows(ui, &mut setup.at, &facts.transients, None);
+        }
+        AnalysisDraft::Sensitivity(setup) => {
+            sensitivity::fields(ui, setup, names, policy, locale);
+            // A DC sensitivity perturbs its own operating point.
+            let refusal = (setup.sens_type_idx == 0).then_some(
+                "A DC sensitivity runs at its operating point. Choose AC to run at transient \
+                 times.",
+            );
+            small_signal_at::rows(ui, &mut setup.at, &facts.transients, refusal);
+        }
         AnalysisDraft::MonteCarlo(setup) => monte_carlo::fields(ui, setup, study_bases),
         AnalysisDraft::Pss(setup) => pss::fields(
             ui,

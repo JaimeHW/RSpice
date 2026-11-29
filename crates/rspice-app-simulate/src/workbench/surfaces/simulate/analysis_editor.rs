@@ -1080,7 +1080,8 @@ fn all_options_label(kind: AnalysisKind) -> String {
 
 /// What `draft`'s form reads from its test: for a transient, which of the
 /// accuracy preset's tolerance bounds the analysis states itself and the
-/// Options page's preset.
+/// Options page's preset; for a small-signal analysis, the test's
+/// transients.
 fn test_facts(
     model: &Model,
     draft: &AnalysisDraft,
@@ -1108,6 +1109,26 @@ fn test_facts(
             .collect(),
             options_preset: model.sim_setup.options.preset_label(),
         };
+    }
+    if draft.small_signal_at().is_some() {
+        facts.transients = model
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .into_iter()
+            .flat_map(|plan| plan.instances())
+            .filter_map(|instance| {
+                let AnalysisDraft::Transient(setup) = instance.draft() else {
+                    return None;
+                };
+                Some(analysis_form::TransientChoice {
+                    id: instance.id(),
+                    name: instance.display_name().to_owned(),
+                    stop: crate::simulation::dialog::parse_si_value(&setup.stop).ok(),
+                    enabled: instance.enabled(),
+                })
+            })
+            .collect();
     }
     facts
 }

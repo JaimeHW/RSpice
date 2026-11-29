@@ -56,6 +56,7 @@ fn the_accuracy_row_names_its_preset_and_reads_custom_over_a_bound_set_by_hand()
                 stated,
                 options_preset: "Balanced".to_owned(),
             },
+            ..Default::default()
         };
         render_analysis_form_knowing(
             &mut draft,
