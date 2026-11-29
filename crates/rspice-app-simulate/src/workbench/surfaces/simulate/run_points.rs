@@ -1,18 +1,71 @@
 //! The run set's points as a table a reader ticks: one row per point, with
 //! its number, the named corner it belongs to and its value on every axis,
-//! narrowed by what is typed in its filter. Run at picks an analysis's
-//! points from it, and the Corners & sweeps page can show the same rows.
+//! each value in the primary text and its unit muted, narrowed by what is
+//! typed in its filter. Run at picks an analysis's points from it, and the
+//! Corners & sweeps page shows every point of the run set in it, so the two
+//! show the same rows.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use crate::ui::widgets::table::{
-    Align as ColumnAlign, Cell, Column, DataTable, RowKey, TableState, fitted_standard_width,
+    Align as ColumnAlign, Cell, Column, DataTable, RowKey, SortKey, TableState, TextRun,
+    fitted_standard_width,
 };
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
     self, RunSetDimension, RunSetDimensionKind, RunSetPoint, RunSetState, RunSetValue,
 };
 
+/// One point's value on one axis, as its cell shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointValue {
+    /// The value as it was written, without the axis's unit.
+    pub text: String,
+    /// The axis's unit, muted after the value.
+    pub unit: Option<&'static str>,
+    /// The number the run reads, which the column sorts by.
+    pub number: Option<f64>,
+}
+
+impl PointValue {
+    fn of(dimension: &RunSetDimension, value: &RunSetValue) -> Self {
+        let unit = dimension.unit();
+        let text = unit
+            .and_then(|unit| value.lexical.strip_suffix(unit))
+            .map_or(value.lexical.as_str(), str::trim_end);
+        Self {
+            text: text.to_owned(),
+            unit,
+            number: value.canonical,
+        }
+    }
+
+    /// The value with its unit, as it reads: `125 °C`.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        match self.unit {
+            Some(unit) => format!("{} {unit}", self.text),
+            None => self.text.clone(),
+        }
+    }
+
+    /// Its cell: the value in the primary text, its unit muted.
+    fn cell(&self) -> Cell {
+        let mut runs = vec![TextRun::Value(self.text.clone())];
+        if let Some(unit) = self.unit {
+            runs.push(TextRun::Muted(format!(" {unit}")));
+        }
+        let cell = Cell::runs(runs);
+        match self.number {
+            Some(number) => cell.sort_by(SortKey::Number(number)),
+            None => cell,
+        }
+    }
+}
+
 /// One point of the run set, as its row shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PointRow {
     /// The point's stable identity: what a choice of points stores.
     pub key: String,
@@ -21,7 +74,7 @@ pub struct PointRow {
     /// The named corner the point belongs to.
     pub corner: Option<String>,
     /// Its value on each axis, in the order of [`PointTable::axes`].
-    pub values: Vec<String>,
+    pub values: Vec<PointValue>,
 }
 
 /// One axis of the run set, as its column's head names it.
@@ -33,10 +86,15 @@ pub struct PointAxis {
 }
 
 /// The run set's points, over the axes they spread across.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PointTable {
     pub axes: Vec<PointAxis>,
     pub rows: Vec<PointRow>,
+    /// Each row's key, in row order, for a table that shows every row.
+    keys: Vec<RowKey>,
+    /// What every row says, folded into one number: a table whose words
+    /// have not changed keeps the column widths measured for it.
+    fingerprint: u64,
 }
 
 impl PointTable {
@@ -50,7 +108,7 @@ impl PointTable {
     /// The table of points already resolved.
     #[must_use]
     pub fn from_points(points: &[RunSetPoint<'_>]) -> Self {
-        let axes = points
+        let axes: Vec<PointAxis> = points
             .first()
             .map(|point| {
                 point
@@ -63,7 +121,7 @@ impl PointTable {
                     .collect()
             })
             .unwrap_or_default();
-        let rows = points
+        let rows: Vec<PointRow> = points
             .iter()
             .enumerate()
             .map(|(index, point)| PointRow {
@@ -73,11 +131,39 @@ impl PointTable {
                 values: point
                     .coordinates
                     .iter()
-                    .map(|(dimension, value)| axis_value(dimension, value))
+                    .map(|(dimension, value)| PointValue::of(dimension, value))
                     .collect(),
             })
             .collect();
-        Self { axes, rows }
+        let keys = rows
+            .iter()
+            .map(|row| RowKey::Text(row.key.clone()))
+            .collect();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for axis in &axes {
+            axis.name.hash(&mut hasher);
+        }
+        for row in &rows {
+            row.key.hash(&mut hasher);
+            row.corner.hash(&mut hasher);
+            for value in &row.values {
+                value.text.hash(&mut hasher);
+                value.unit.hash(&mut hasher);
+            }
+        }
+        Self {
+            axes,
+            rows,
+            keys,
+            fingerprint: hasher.finish(),
+        }
+    }
+
+    /// What every row says, folded into one number: it moves whenever a
+    /// row, a value or an axis's name does.
+    #[must_use]
+    pub const fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 
     /// The rows `query` picks, by position: a point whose corner's name or
@@ -87,19 +173,60 @@ impl PointTable {
     #[must_use]
     pub fn matching(&self, query: &str) -> Vec<usize> {
         let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return (0..self.rows.len()).collect();
+        }
         self.rows
             .iter()
             .enumerate()
             .filter(|(_, row)| {
-                query.is_empty()
+                row.corner
+                    .iter()
+                    .any(|corner| corner.to_lowercase().contains(&query))
                     || row
-                        .corner
+                        .values
                         .iter()
-                        .chain(&row.values)
-                        .any(|text| text.to_lowercase().contains(&query))
+                        .any(|value| value.shown().to_lowercase().contains(&query))
             })
             .map(|(index, _)| index)
             .collect()
+    }
+
+    /// Whether the table has a Corner column: only where the run set names
+    /// corners. Read off every row, not the rows shown, so a filter does not
+    /// take it away.
+    fn has_corners(&self) -> bool {
+        self.rows.iter().any(|row| row.corner.is_some())
+    }
+
+    /// The table's columns, at the widths their words take: the Point
+    /// column, which holds each row's box, the Corner column where corners
+    /// make points, then one per axis. With `sortable`, a head click sorts
+    /// by its column.
+    fn columns(&self, ui: &Ui, sortable: bool) -> Vec<Column> {
+        let widths = column_widths(ui, self);
+        let sorts = |column: Column| {
+            if sortable {
+                column
+            } else {
+                column.unsortable()
+            }
+        };
+        let mut columns = vec![sorts(Column::number("Point", widths[0]))];
+        if self.has_corners() {
+            columns.push(sorts(Column::words("Corner", widths[1])));
+        }
+        let first_axis = columns.len();
+        for (index, axis) in self.axes.iter().enumerate() {
+            // The axes share any width the table has over the columns' own.
+            let column = sorts(Column::name(axis.name.clone(), widths[index + first_axis]));
+            columns.push(if axis.numeric {
+                column.align(ColumnAlign::Right)
+            } else {
+                column
+            });
+        }
+        columns
     }
 }
 
@@ -108,53 +235,64 @@ fn corner_name(point: &RunSetPoint<'_>) -> Option<String> {
     point.corner.map(|corner| corner.name.clone())
 }
 
-/// A value as its axis's column shows it: the text it was written as, with
-/// the axis's unit when the text does not carry one.
-fn axis_value(dimension: &RunSetDimension, value: &RunSetValue) -> String {
-    match dimension.unit() {
-        Some(unit) if !value.lexical.ends_with(unit) => format!("{} {unit}", value.lexical),
-        _ => value.lexical.clone(),
-    }
-}
-
-/// Whether the table has a Corner column: only where the run set names
-/// corners, since without one it would be a column of dashes. Read off
-/// every row, not the rows shown, so a filter does not take it away.
-fn has_corners(table: &PointTable) -> bool {
-    table.rows.iter().any(|row| row.corner.is_some())
-}
-
-/// One row's cells: its box and number, its corner where the table has
-/// that column, and its value on each axis.
+/// One row's cells: its box and number, its corner where the table has that
+/// column (empty for a swept point), and its value on each axis.
 fn row_cells(row: &PointRow, corners: bool, ticked: bool) -> Vec<Cell> {
-    let mut cells = vec![Cell::text(row.number.to_string()).check(ticked)];
+    let number = u32::try_from(row.number).unwrap_or(u32::MAX);
+    let mut cells = vec![
+        Cell::number(row.number.to_string())
+            .check(ticked)
+            .sort_by(SortKey::Number(f64::from(number))),
+    ];
     if corners {
-        cells.push(
-            row.corner
-                .as_deref()
-                .map_or_else(|| Cell::faint("\u{2013}"), Cell::text),
-        );
+        cells.push(row.corner.as_deref().map_or_else(Cell::empty, Cell::text));
     }
-    cells.extend(row.values.iter().map(Cell::text));
+    cells.extend(row.values.iter().map(PointValue::cell));
     cells
 }
 
 /// Each column's width: its widest words over every row, with the kit's
-/// padding, whatever a filter shows. A box is as wide ticked as clear.
+/// padding, whatever a filter shows. A box is as wide ticked as clear. Only
+/// the distinct words of each column are measured, so ten thousand points
+/// over a few values each measure a few cells, once for each table.
 fn column_widths(ui: &Ui, table: &PointTable) -> Vec<f32> {
-    let corners = has_corners(table);
-    let laid = table
+    let id = egui::Id::new("run-points.widths").with(table.fingerprint);
+    if let Some(widths) = ui.data(|data| data.get_temp::<std::sync::Arc<Vec<f32>>>(id)) {
+        return widths.as_ref().clone();
+    }
+    let corners = table.has_corners();
+    let mut widths = Vec::with_capacity(table.axes.len() + 2);
+    // The widest number is the last one.
+    let last = table
         .rows
-        .iter()
-        .map(|row| row_cells(row, corners, false))
-        .collect::<Vec<_>>();
-    let heads = std::iter::once("Point")
-        .chain(corners.then_some("Corner"))
-        .chain(table.axes.iter().map(|axis| axis.name.as_str()));
-    heads
-        .enumerate()
-        .map(|(column, head)| fitted_standard_width(ui, head, laid.iter().map(|row| &row[column])))
-        .collect()
+        .last()
+        .map(|row| row_cells(row, false, false).swap_remove(0))
+        .unwrap_or_else(|| Cell::number("").check(false));
+    widths.push(fitted_standard_width(ui, "Point", [&last]));
+    if corners {
+        let names = table
+            .rows
+            .iter()
+            .filter_map(|row| row.corner.as_deref())
+            .collect::<HashSet<_>>();
+        let cells = names.into_iter().map(Cell::text).collect::<Vec<_>>();
+        widths.push(fitted_standard_width(ui, "Corner", &cells));
+    }
+    for (index, axis) in table.axes.iter().enumerate() {
+        let mut distinct: HashMap<(&str, Option<&str>), &PointValue> = HashMap::new();
+        for row in &table.rows {
+            if let Some(value) = row.values.get(index) {
+                distinct.entry((&value.text, value.unit)).or_insert(value);
+            }
+        }
+        let cells = distinct
+            .values()
+            .map(|value| value.cell())
+            .collect::<Vec<_>>();
+        widths.push(fitted_standard_width(ui, &axis.name, &cells));
+    }
+    ui.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(widths.clone())));
+    widths
 }
 
 /// How wide the table stands with every column at its words' width: what a
@@ -163,14 +301,102 @@ pub fn table_width(ui: &Ui, table: &PointTable) -> f32 {
     column_widths(ui, table).iter().sum()
 }
 
+/// How a point table is drawn, beyond its rows.
+pub struct PointTableView<'a> {
+    /// The table's memory: its selection, sort and sideways scroll.
+    pub state: &'a mut TableState,
+    /// The tallest it may be before its rows scroll.
+    pub max_height: f32,
+    /// A head click sorts by its column.
+    pub sortable: bool,
+    /// Moves whenever a row's words or its box change, so a sorted table
+    /// reads its rows again; `None` reads them again each frame it is
+    /// sorted.
+    pub revision: Option<u64>,
+    /// Copy the selected rows this frame, as Ctrl+C does.
+    pub copy: bool,
+}
+
+/// What the reader did to a point table this frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointTableResponse {
+    /// The points a box press, or Space, ticked (true) or cleared (false):
+    /// every selected row's when the box is one of theirs, else its own.
+    pub ticked: Option<(Vec<String>, bool)>,
+    /// A row's menu was asked for: the row, by its place in the table, and
+    /// where to draw the menu.
+    pub menu: Option<(usize, egui::Pos2)>,
+}
+
+/// The table of the rows `shown`, by their place in `table`, each with a box
+/// ticked while `ticked` holds its point. Every column is as wide as its
+/// words; wider than that, the axes share what is over. Rows are selected as
+/// in any table, Ctrl+A selecting every row shown, and a box pressed, or
+/// Space, ticks or clears every selected row together, so one change chooses
+/// a whole filtered set. No head holds a box. Only the rows in view are
+/// laid out, so ten thousand points draw as quickly as forty.
+pub fn point_table(
+    ui: &mut Ui,
+    id: &str,
+    table: &PointTable,
+    shown: &[usize],
+    ticked: &dyn Fn(&str) -> bool,
+    view: PointTableView<'_>,
+) -> PointTableResponse {
+    let corners = table.has_corners();
+    let columns = table.columns(ui, view.sortable);
+    let every = shown.len() == table.rows.len();
+    let subset;
+    let keys: &[RowKey] = if every {
+        &table.keys
+    } else {
+        subset = shown
+            .iter()
+            .filter_map(|index| table.keys.get(*index).cloned())
+            .collect::<Vec<_>>();
+        &subset
+    };
+    let row_of = |index: usize| shown.get(index).and_then(|row| table.rows.get(*row));
+    let mut drawn = DataTable::new(id, &columns, keys.len())
+        .state(&mut *view.state)
+        .keys(keys)
+        .standard_rows()
+        .multi_select()
+        .copy_selection(view.copy)
+        .max_height(view.max_height);
+    if let Some(revision) = view.revision {
+        drawn = drawn.revision(revision);
+    }
+    let response = drawn.show(ui, |index| {
+        row_of(index).map_or_else(Vec::new, |row| row_cells(row, corners, ticked(&row.key)))
+    });
+    let mut answer = PointTableResponse::default();
+    if let Some((index, on)) = response.checked {
+        // Every selected row when the box is one of theirs, else its own.
+        let reached = if view.state.is_selected(index) {
+            view.state.selected_rows()
+        } else {
+            vec![index]
+        };
+        let keys = reached
+            .into_iter()
+            .filter_map(row_of)
+            .map(|row| row.key.clone())
+            .collect::<Vec<_>>();
+        answer.ticked = Some((keys, on));
+    }
+    if let Some(request) = response.context_menu
+        && let Some(&row) = shown.get(request.cell.row)
+    {
+        answer.menu = Some((row, request.position));
+    }
+    answer
+}
+
 /// The table of the rows `shown`, each with a box ticked while `ticked`
-/// holds its point, `max_height` tall at most before it scrolls. Every
-/// column is as wide as its words; wider than that, the axes share what is
-/// over. Rows are selected as in any table, Ctrl+A selecting every row
-/// shown, and a box pressed, or Space, ticks or clears every selected row
-/// together, so one change chooses a whole filtered set. No head holds a
-/// box. Changes `ticked`, which keeps the run set's order. Whether it
-/// changed.
+/// holds its point, `max_height` tall at most before it scrolls, as
+/// [`point_table`] draws it. Changes `ticked`, which keeps the run set's
+/// order. Whether it changed.
 pub fn tick_table(
     ui: &mut Ui,
     id: &str,
@@ -183,70 +409,42 @@ pub fn tick_table(
     let mut state = ui
         .data_mut(|data| data.get_temp::<TableState>(state_id))
         .unwrap_or_default();
-    let corners = has_corners(table);
-    let rows = shown
-        .iter()
-        .filter_map(|index| table.rows.get(*index))
-        .collect::<Vec<_>>();
-    let laid = rows
-        .iter()
-        .map(|row| row_cells(row, corners, ticked.contains(&row.key)))
-        .collect::<Vec<_>>();
-    let widths = column_widths(ui, table);
-    let mut columns = vec![Column::words("Point", widths[0]).unsortable()];
-    if corners {
-        columns.push(Column::words("Corner", widths[1]).unsortable());
-    }
-    let first_axis = columns.len();
-    for (index, axis) in table.axes.iter().enumerate() {
-        // The axes share any width the panel has over the columns' own.
-        let column = Column::name(axis.name.clone(), widths[index + first_axis]).unsortable();
-        columns.push(if axis.numeric {
-            column.align(ColumnAlign::Right)
-        } else {
-            column
-        });
-    }
-    let keys = rows
-        .iter()
-        .map(|row| RowKey::Text(row.key.clone()))
-        .collect::<Vec<_>>();
-    let response = DataTable::new(id, &columns, rows.len())
-        .state(&mut state)
-        .keys(&keys)
-        .standard_rows()
-        .multi_select()
-        .max_height(max_height)
-        .show(ui, |index| laid[index].clone());
-    let mut chosen = ticked.clone();
-    if let Some((index, on)) = response.checked {
-        // Every selected row when the box is one of theirs, else its own.
-        let reached = if state.is_selected(index) {
-            state.selected_rows()
-        } else {
-            vec![index]
-        };
-        let keys = reached
-            .into_iter()
-            .filter_map(|index| rows.get(index))
-            .map(|row| row.key.clone())
-            .collect::<Vec<_>>();
-        chosen.retain(|key| !keys.contains(key));
-        if on {
-            chosen.extend(keys);
-        }
-    }
+    let held = ticked.iter().map(String::as_str).collect::<HashSet<_>>();
+    let response = point_table(
+        ui,
+        id,
+        table,
+        shown,
+        &|key| held.contains(key),
+        PointTableView {
+            state: &mut state,
+            max_height,
+            sortable: false,
+            revision: None,
+            copy: false,
+        },
+    );
     ui.data_mut(|data| data.insert_temp(state_id, state));
-    if chosen == *ticked {
+    let Some((keys, on)) = response.ticked else {
         return false;
+    };
+    let reached = keys.iter().map(String::as_str).collect::<HashSet<_>>();
+    let mut chosen = held;
+    chosen.retain(|key| !reached.contains(key));
+    if on {
+        chosen.extend(&reached);
     }
     // In the run set's order, whatever order they were ticked in.
-    *ticked = table
+    let next = table
         .rows
         .iter()
-        .filter(|row| chosen.contains(&row.key))
+        .filter(|row| chosen.contains(row.key.as_str()))
         .map(|row| row.key.clone())
-        .collect();
+        .collect::<Vec<_>>();
+    if next == *ticked {
+        return false;
+    }
+    *ticked = next;
     true
 }
 
@@ -320,10 +518,8 @@ mod tests {
         let hot = table.matching("125");
         assert_eq!(hot.len(), 10, "one 125 °C point per supply");
         assert!(
-            hot.iter().all(|index| table.rows[*index]
-                .values
-                .iter()
-                .any(|v| v.starts_with("125"))),
+            hot.iter()
+                .all(|index| table.rows[*index].values.iter().any(|v| v.text == "125")),
             "{hot:?}"
         );
         assert_eq!(
@@ -334,8 +530,32 @@ mod tests {
         assert_eq!(table.matching("").len(), 200);
     }
 
-    /// A named corner's point shows the corner's name, the swept points
-    /// show none, and the name typed in the filter picks the corner's point.
+    /// A value reads as it was written, its axis's unit apart from it, so
+    /// the unit can stand back: a value written with the unit loses it from
+    /// its words and keeps it as the unit.
+    #[test]
+    fn a_value_keeps_its_words_and_its_unit_apart() {
+        let mut state = two_hundred_points();
+        let id = axis(&state, RunSetDimensionKind::Supply);
+        apply(
+            &mut state,
+            RunSetAction::SetValues {
+                id,
+                text: "1.0V".to_owned(),
+            },
+        );
+        let table = PointTable::of(&state);
+        let supply = &table.rows[0].values[1];
+        assert_eq!(
+            (supply.text.as_str(), supply.unit, supply.number),
+            ("1.0", Some("V"), Some(1.0))
+        );
+        assert_eq!(supply.shown(), "1.0 V");
+        assert_eq!(table.rows[0].values[0].shown(), "30 \u{b0}C");
+    }
+
+    /// A named corner's points show its name, the swept points show none,
+    /// and the name typed in the filter picks the corner's point.
     #[test]
     fn a_named_corners_points_show_its_name_and_the_filter_picks_them_by_it() {
         let mut state = two_hundred_points();
