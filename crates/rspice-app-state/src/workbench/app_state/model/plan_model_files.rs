@@ -48,10 +48,7 @@ impl Model {
         self.model_library_manager
             .get_library(&binding.library_name)
             .and_then(|library| library.root_path.as_deref())
-            .map_or_else(
-                || binding.library_name.clone(),
-                |path| path.display().to_string(),
-            )
+            .map_or_else(|| binding.library_name.clone(), written)
     }
 
     /// The sections the file of `binding` declares, in name order; none when
@@ -109,6 +106,19 @@ impl Model {
                     .any(|corner| corner.name.eq_ignore_ascii_case(section))
             })
             .map(|section| PlanModelProblem::SectionMissing(section.to_owned()))
+    }
+}
+
+/// `path` as a reader writes it: without the `\\?\` that a canonical Windows
+/// path carries, which names the same file.
+fn written(path: &Path) -> String {
+    let shown = path.display().to_string();
+    if let Some(share) = shown.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    match shown.strip_prefix(r"\\?\") {
+        Some(local) => local.to_owned(),
+        None => shown,
     }
 }
 
