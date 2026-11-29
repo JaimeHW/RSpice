@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 use crate::analysis_type::AnalysisType;
 use crate::family_measurements::{FamilyMemberId, FamilyMemberMeasurements};
 use crate::monte_carlo::MonteCarloMeanConfidence;
-use crate::validation::{require_finite_values, require_non_empty, strictly_increasing};
+use crate::validation::{require_finite_values, require_non_empty};
 
 /// Exact physical quantity retained for the primary periodic-noise trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -98,9 +98,6 @@ pub enum AnalysisResultFamilyMetadata {
         best_constraints: Vec<crate::optimization::OptimizationConstraintObservation>,
         converged: bool,
     },
-    Soa {
-        time: Vec<f64>,
-    },
     /// Periodic-noise quantity and carrier authority. This prevents an
     /// output-noise PSD from being mislabeled as phase noise downstream.
     PeriodicNoise {
@@ -158,10 +155,7 @@ impl AnalysisResultFamilyMetadata {
                 member_measurements,
                 ..
             } => member_measurements,
-            Self::Optimization { .. }
-            | Self::Soa { .. }
-            | Self::PeriodicNoise { .. }
-            | Self::SParameter { .. } => &[],
+            Self::Optimization { .. } | Self::PeriodicNoise { .. } | Self::SParameter { .. } => &[],
         }
     }
 
@@ -174,7 +168,6 @@ impl AnalysisResultFamilyMetadata {
                 | (Self::Corner { .. }, AnalysisType::Corner)
                 | (Self::MonteCarlo { .. }, AnalysisType::MonteCarlo)
                 | (Self::Optimization { .. }, AnalysisType::Optimization)
-                | (Self::Soa { .. }, AnalysisType::Soa)
                 | (
                     Self::PeriodicNoise { .. },
                     AnalysisType::Pnoise | AnalysisType::Qpnoise
@@ -308,18 +301,6 @@ impl AnalysisResultFamilyMetadata {
                             "optimization variable '{name}' has a non-finite best value"
                         ));
                     }
-                }
-            }
-            Self::Soa { time } => {
-                require_finite_values(time, "SOA time")?;
-                if time.is_empty()
-                    || time.iter().any(|time| *time < 0.0)
-                    || !strictly_increasing(time)
-                {
-                    return Err(
-                        "SOA time must be non-empty, nonnegative, unique, and strictly increasing"
-                            .to_owned(),
-                    );
                 }
             }
             Self::PeriodicNoise {

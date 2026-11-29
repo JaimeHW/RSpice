@@ -165,7 +165,6 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         ResultViewer::Op
         | ResultViewer::Contribution
         | ResultViewer::TransferFunction
-        | ResultViewer::Soa
         | ResultViewer::Optimization
         | ResultViewer::Sweep
         | ResultViewer::Events

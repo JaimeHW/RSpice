@@ -43,7 +43,6 @@ fn viewer_art_variant(art: &str) -> &'static str {
         "bathtub" => "Bathtub",
         "margin" => "Margin",
         "digital-events" => "DigitalEvents",
-        "soa" => "Soa",
         "optimization" => "Optimization",
         "pz" => "PoleZero",
         "thermal" => "Thermal",

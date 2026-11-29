@@ -18,9 +18,9 @@ fn base(family: u8, inherited: bool) -> StudyRunConfig {
     let mut config = OpConfig {
         temperature_celsius: 37.0,
         temperature_mode: if inherited {
-            OpTemperatureMode::PvtRunSet
+            OpTemperatureMode::RunSet
         } else {
-            OpTemperatureMode::Explicit
+            OpTemperatureMode::Fixed
         },
         ..Default::default()
     };

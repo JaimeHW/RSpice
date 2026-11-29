@@ -205,12 +205,10 @@ fn open_analysis_configuration(
             )
         }
     };
-    setup.refresh_legacy_analysis_projections();
     if plan_changed {
         cx.model.sim_setup = setup;
         invalidate_plan_bound_preflight(cx);
     }
-    cx.state.active_analysis = kind.singleton_index();
     cx.state.active_analysis_instance = Some(id);
     cx.wb.activate(super::super::state::Workspace::Simulate);
     Ok(())

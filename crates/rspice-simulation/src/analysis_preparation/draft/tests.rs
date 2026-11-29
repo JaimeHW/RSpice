@@ -192,30 +192,36 @@ fn studio_ac_data_authored_columns_and_netlist_tables_reach_results() {
 
 #[test]
 fn transient_noise_seed_inheritance_and_zero_scale_reach_the_solver() {
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    use rspice_simulation_contract::drafts::{TranNoise, TranSetup};
     use rspice_simulation_contract::worker_spec::WorkerAnalysisSpec;
-    use rspice_simulation_contract::{analysis_draft::AnalysisDraft, drafts::TransientNoiseDraft};
 
-    let draft = |seed: &str, scale: &str| TransientNoiseDraft {
-        stop_time: "64n".into(),
-        step_time: "1n".into(),
-        start_time: "0".into(),
+    let draft = |seed: &str, scale: &str| TranSetup {
+        stop: "64n".into(),
+        step: "1n".into(),
+        start: "0".into(),
         max_step: "1n".into(),
-        seed: seed.into(),
-        noise_fmax: "1G".into(),
-        noise_fmin: "1M".into(),
-        scale: scale.into(),
-        use_initial_conditions: false,
+        uic: false,
+        checkpoint: None,
+        noise: TranNoise {
+            enabled: true,
+            fmax: "1G".into(),
+            fmin: "1M".into(),
+            seed: seed.into(),
+            scale: scale.into(),
+        },
     };
     let run = |seed: &str, scale: &str| {
         let json = serde_json::to_value(draft(seed, scale)).unwrap();
-        let restored: TransientNoiseDraft = serde_json::from_value(json.clone()).unwrap();
-        let mut restored = AnalysisDraft::TransientNoise(restored);
+        let restored: TranSetup = serde_json::from_value(json.clone()).unwrap();
+        let mut restored = AnalysisDraft::Transient(restored);
         restored.prepare_after_restore();
         assert!(restored.manifest_configuration_error().is_none());
-        let AnalysisDraft::TransientNoise(settings) = &restored else {
+        let AnalysisDraft::Transient(transient) = &restored else {
             unreachable!()
         };
-        assert_eq!(serde_json::to_value(settings).unwrap(), json);
+        let settings = &transient.noise;
+        assert_eq!(serde_json::to_value(transient).unwrap(), json);
         let spec = spec_for_draft(&restored).unwrap();
         spec.validate().unwrap();
         let wire = WorkerAnalysisSpec::from(&spec);
@@ -309,17 +315,17 @@ fn transient_noise_seed_inheritance_and_zero_scale_reach_the_solver() {
     }
 
     for seed in ["", "0", "18446744073709551615"] {
-        assert!(spec_for_draft(&AnalysisDraft::TransientNoise(draft(seed, "0"))).is_ok());
+        assert!(spec_for_draft(&AnalysisDraft::Transient(draft(seed, "0"))).is_ok());
     }
     for seed in ["-1", "1.5", "18446744073709551616", "unfinished"] {
         assert!(
-            spec_for_draft(&AnalysisDraft::TransientNoise(draft(seed, "1"))).is_err(),
+            spec_for_draft(&AnalysisDraft::Transient(draft(seed, "1"))).is_err(),
             "{seed}"
         );
     }
     for scale in ["-1", "NaN", "inf"] {
         assert!(
-            spec_for_draft(&AnalysisDraft::TransientNoise(draft("0", scale))).is_err(),
+            spec_for_draft(&AnalysisDraft::Transient(draft("0", scale))).is_err(),
             "{scale}"
         );
     }

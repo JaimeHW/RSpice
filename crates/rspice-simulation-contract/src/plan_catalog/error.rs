@@ -37,8 +37,9 @@ impl fmt::Display for SimulationPlanCatalogError {
                     "A simulation plan named '{name}' already exists."
                 )
             }
-            Self::ActivePlanUnavailable => formatter
-                .write_str("The active simulation plan has not been migrated to stable identity."),
+            Self::ActivePlanUnavailable => {
+                formatter.write_str("The setup holds no active simulation plan.")
+            }
             Self::PlanNotFound(id) => write!(formatter, "Simulation plan {id} does not exist."),
             Self::PlanExecuting(id) => write!(
                 formatter,

@@ -74,11 +74,10 @@ fn soa_additional_voltage_and_current_rules_retain_complete_physical_evidence() 
             .iter()
             .all(|entry| entry.sample_count == data.time.len() as u64)
     );
-    for trace in &data.stress_history {
-        assert_eq!(trace.values.len(), data.time.len());
+    for evaluation in &data.evaluations {
         assert_eq!(
-            trace.unit,
-            if matches!(trace.parameter, SoAParameter::Id | SoAParameter::Ic) {
+            evaluation.unit,
+            if matches!(evaluation.parameter, SoAParameter::Id | SoAParameter::Ic) {
                 "A"
             } else {
                 "V"
@@ -101,7 +100,6 @@ fn soa_current_limits_measure_accepted_displacement_current_inside_subcircuits()
         stress.worst_actual_value > 90e-6 && stress.worst_actual_value < 110e-6,
         "{stress:?}"
     );
-    assert!(full.stress_history[0].values[0] < 1e-10);
     let settled = run_soa_analysis_with_context(
         deck,
         &SoaRunConfig {
@@ -176,14 +174,13 @@ fn soa_checks_grounded_devices_without_retaining_unrelated_voltage_columns() {
     let data = run_soa_analysis_with_context(deck, &cfg, ctx(&NoAbort)).unwrap();
     assert!(!data.time.is_empty());
     assert!(data.time[0] >= 5e-9);
-    assert!(data.violations.is_empty());
     assert_eq!(data.evaluations.len(), 2);
-    assert!(data.convergence.is_some());
-    for trace in &data.stress_history {
-        assert_eq!(trace.values.len(), data.time.len());
-        assert!(trace.values.iter().all(|value| value.abs() < 1e-12));
-    }
     for evaluation in &data.evaluations {
+        assert!(evaluation.worst_actual_value.abs() < 1e-12);
+        assert_eq!(
+            evaluation.verdict,
+            rspice_results::safety::SoARuleVerdict::Pass
+        );
         assert_eq!(evaluation.sample_count, data.time.len() as u64);
         assert_eq!(evaluation.device_id, "M1");
     }
@@ -322,8 +319,6 @@ fn soa_bulk_current_limits_measure_signed_body_junction_charging() {
         );
         assert_eq!(evaluation.unit, "A");
         assert_eq!(evaluation.sample_count, result.time.len() as u64);
-        assert!(result.stress_history[0].values[0] < 1e-10);
-        assert!(result.stress_history[0].values.last().unwrap() < &1e-8);
     }
 }
 
@@ -372,8 +367,6 @@ fn soa_diode_and_substrate_current_limits_capture_junction_charging() {
         );
         assert_eq!(evaluation.unit, "A");
         assert_eq!(evaluation.sample_count, result.time.len() as u64);
-        assert!(result.stress_history[0].values[0] < 1e-10);
-        assert!(result.stress_history[0].values.last().unwrap() < &1e-8);
     }
 }
 

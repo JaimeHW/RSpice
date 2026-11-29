@@ -142,7 +142,7 @@ fn commit_clear_analysis_name(
         })?;
     cx.model
         .record_setup_change(SimulationPage::Analyses.label(), step);
-    super::lifecycle::refresh_analysis_projections(cx);
+    super::lifecycle::invalidate_after_analysis_edit(cx);
     cx.state.active_analysis_instance = Some(draft.instance_id);
     let message = receipt.detail().to_owned();
     cx.model
@@ -165,7 +165,7 @@ fn commit_rename_analysis(
         })?;
     cx.model
         .record_setup_change(SimulationPage::Analyses.label(), step);
-    super::lifecycle::refresh_analysis_projections(cx);
+    super::lifecycle::invalidate_after_analysis_edit(cx);
     // Selection is held by identity, and a rename does not mint one, so the
     // renamed analysis stays selected. Saying so here is what keeps a later
     // change from quietly moving selection to a position instead.

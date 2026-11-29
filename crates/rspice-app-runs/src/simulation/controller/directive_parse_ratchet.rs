@@ -81,7 +81,7 @@ const KINDS_THAT_STATE_NO_DIRECTIVE: &[&str] = &[];
 fn directive_for(kind: AnalysisKind) -> Result<String, String> {
     let controller = SimulationController::new();
     let draft = fixture_draft(kind);
-    let state = engine_facing_state(&draft);
+    let state = engine_facing_state();
     controller.analysis_draft_directive(&state.model, &draft)
 }
 
@@ -131,6 +131,33 @@ fn every_emitted_analysis_directive_parses_as_the_engine_reads_it() {
     );
 }
 
+/// The catalogue names each kind's card before any draft exists, so it
+/// states the word rather than emitting it; this holds that word to the card
+/// the kind actually writes, so the catalogue cannot name a card the deck
+/// never carries. A kind that writes no card of its own writes a comment.
+#[test]
+fn every_directive_opens_with_the_card_the_catalogue_names() {
+    let mut wrong = Vec::new();
+    for kind in AnalysisKind::ALL {
+        let Ok(directive) = directive_for(kind) else {
+            continue;
+        };
+        let first = directive.split_whitespace().next().unwrap_or_default();
+        let matches = match kind.card() {
+            Some(card) => first.eq_ignore_ascii_case(card),
+            None => first == "*",
+        };
+        if !matches {
+            wrong.push(format!(
+                "{} names {:?} and writes `{directive}`",
+                kind.label(),
+                kind.card()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn the_harmonic_balance_directive_carries_the_tones_it_was_given() {
     // The specific case that was broken, pinned end to end: what the dialog
@@ -172,7 +199,7 @@ fn transient_drafts_preserve_start_maximum_step_and_uic_in_the_engine_card() {
                 tran.max_step =
                     max_timestep.map_or_else(String::new, |value: f64| value.to_string());
                 tran.uic = uic;
-                let state = engine_facing_state(&draft);
+                let state = engine_facing_state();
                 let directive = controller
                     .analysis_draft_directive(&state.model, &draft)
                     .unwrap();
@@ -197,110 +224,6 @@ fn transient_drafts_preserve_start_maximum_step_and_uic_in_the_engine_card() {
             }
         }
     }
-}
-
-/// An inherited temperature axis reaches the deck as the axis the plan
-/// declared, and reads back as those exact temperatures.
-///
-/// The walk above proves every kind's *default* draft writes a card the parser
-/// accepts. It cannot prove more than that, because a default draft is by
-/// construction the one configuration nobody authored — and the two settings
-/// below are the ones where the card's content comes from somewhere other than
-/// the form that emitted it.
-///
-/// This is the first: `TempAxisMode::InheritRunSetAxis` means the form states
-/// no temperatures at all and the plan's own run-set axis supplies them. A
-/// directive that fell back to the retained Start/Stop/Step would still parse
-/// — it is a well-formed `.step temp` either way — so parsing is exactly the
-/// property that cannot catch it. The values are read back out of the parsed
-/// card and compared with the declaration they came from.
-#[test]
-fn an_inherited_temperature_axis_round_trips_as_the_axis_the_plan_declared() {
-    use crate::simulation::plan::AnalysisDraft;
-    use rspice_simulation_contract::run_set::{RunSetAction, RunSetDimensionKind, dispatch};
-
-    const DECLARED: [f64; 3] = [-55.0, 27.0, 150.0];
-
-    let mut draft = fixture_draft(AnalysisKind::Temperature);
-    let AnalysisDraft::Temperature(temp) = &mut draft else {
-        panic!("the temperature kind carries a temperature draft");
-    };
-    // `TempAxisMode::ALL[1]`. Set before the projection below, because that is
-    // what the builder reads.
-    temp.axis_mode_idx = 1;
-    // A draft that has never been opened is re-seeded from the default config
-    // by `ensure_initialized`, which would take the axis mode back with it.
-    temp.initialized = true;
-    // The retained range stays authored and stays *wrong* on purpose: if the
-    // emitter ever falls back to it, the card below is `-40 125 25` and the
-    // three declared temperatures are gone.
-    temp.temp_start = "-40".to_owned();
-    temp.temp_stop = "125".to_owned();
-    temp.temp_step = "25".to_owned();
-
-    let mut state = engine_facing_state(&draft);
-    let axis = state
-        .model
-        .sim_setup
-        .run_set
-        .dimensions
-        .iter()
-        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
-        .expect("the default run set declares a temperature axis")
-        .id
-        .clone();
-    let transaction = dispatch(
-        &mut state.model.sim_setup.run_set,
-        RunSetAction::SetValues {
-            id: axis,
-            // One value per line: the axis is authored the way the run-set
-            // page authors it, not through a spelling of this test's own.
-            text: "-55\n27\n150".to_owned(),
-        },
-    );
-    assert!(
-        transaction.was_adopted(),
-        "the fixture axis must actually be declared: {:?}",
-        transaction.receipt
-    );
-    assert_eq!(
-        state
-            .model
-            .sim_setup
-            .run_set
-            .declared_temperatures_celsius(state.model.sim_setup.reference_pvt),
-        Some(DECLARED.to_vec()),
-        "the premise of this test is the declaration it inherits"
-    );
-
-    let directive = SimulationController::new()
-        .analysis_draft_directive(&state.model, &draft)
-        .expect("an inherited axis emits a card");
-    assert_eq!(directive, ".step temp list -55 27 150");
-
-    let deck = format!("{FIXTURE_DECK}.op\n{directive}\n.end\n");
-    let netlist = rspice_core::netlist::parse_netlist(&deck)
-        .unwrap_or_else(|error| panic!("the inherited axis must parse: {error}\n{deck}"));
-    let step = netlist
-        .analyses
-        .iter()
-        .find_map(|command| match command {
-            rspice_core::netlist::AnalysisCommand::Step(step) => Some(step),
-            _ => None,
-        })
-        .expect("the deck carries one .step card");
-    assert_eq!(step.target, rspice_core::netlist::StepTarget::Temp);
-    let rspice_core::netlist::StepSweep::List(values) = &step.sweep else {
-        panic!(
-            "an inherited axis is a list of declared temperatures, not a range: {:?}",
-            step.sweep
-        );
-    };
-    assert_eq!(
-        values.as_slice(),
-        DECLARED.as_slice(),
-        "the parsed card must carry the declared axis, temperature for temperature"
-    );
 }
 
 /// The periodic small-signal options reach the deck and read back as
@@ -338,11 +261,11 @@ fn the_periodic_small_signal_options_round_trip_through_the_deck_reader() {
     pnoise.noise_summary = false;
 
     let controller = SimulationController::new();
-    let pac_state = engine_facing_state(&pac_draft);
+    let pac_state = engine_facing_state();
     let pac_directive = controller
         .analysis_draft_directive(&pac_state.model, &pac_draft)
         .expect("a PAC draft emits a card");
-    let pnoise_state = engine_facing_state(&pnoise_draft);
+    let pnoise_state = engine_facing_state();
     let pnoise_directive = controller
         .analysis_draft_directive(&pnoise_state.model, &pnoise_draft)
         .expect("a PNoise draft emits a card");
@@ -350,7 +273,7 @@ fn the_periodic_small_signal_options_round_trip_through_the_deck_reader() {
     // A dependent card binds to the deck's one `.PSS`, so the seed is written
     // by the same emitter rather than spelled here.
     let pss_draft = fixture_draft(AnalysisKind::Pss);
-    let pss_state = engine_facing_state(&pss_draft);
+    let pss_state = engine_facing_state();
     let pss_directive = controller
         .analysis_draft_directive(&pss_state.model, &pss_draft)
         .expect("a PSS draft emits a card");
@@ -446,19 +369,19 @@ fn the_periodic_transfer_and_stability_controls_reach_the_engines_own_card() {
     pstb.detect_subharmonics = false;
 
     let controller = SimulationController::new();
-    let pxf_state = engine_facing_state(&pxf_draft);
+    let pxf_state = engine_facing_state();
     let pxf_directive = controller
         .analysis_draft_directive(&pxf_state.model, &pxf_draft)
         .expect("a PXF draft emits a card");
     let pstb_directive = controller
-        .analysis_draft_directive(&engine_facing_state(&pstb_draft).model, &pstb_draft)
+        .analysis_draft_directive(&engine_facing_state().model, &pstb_draft)
         .expect("a PSTB draft emits a card");
 
     // Both are dependent cards, so the deck carries the `.PSS` they bind to,
     // written by the same emitter rather than spelled here.
     let pss_draft = fixture_draft(AnalysisKind::Pss);
     let pss_directive = controller
-        .analysis_draft_directive(&engine_facing_state(&pss_draft).model, &pss_draft)
+        .analysis_draft_directive(&engine_facing_state().model, &pss_draft)
         .expect("a PSS draft emits a card");
 
     let deck = format!("{FIXTURE_DECK}{pss_directive}\n{pxf_directive}\n{pstb_directive}\n.end\n");
@@ -585,11 +508,11 @@ fn a_periodic_small_signal_card_names_the_carrier_it_linearizes_around() {
     let pss_draft = fixture_draft(AnalysisKind::Pss);
 
     let controller = SimulationController::new();
-    let pac_state = engine_facing_state(&pac_draft);
+    let pac_state = engine_facing_state();
     let mut deck = FIXTURE_DECK.to_owned();
     for draft in [&pss_draft, &pac_draft, &pxf_draft, &pnoise_draft] {
         let directive = controller
-            .analysis_draft_directive(&engine_facing_state(draft).model, draft)
+            .analysis_draft_directive(&engine_facing_state().model, draft)
             .unwrap_or_else(|error| panic!("the draft emits a card: {error}"));
         deck.push_str(&directive);
         deck.push('\n');
@@ -660,7 +583,7 @@ fn the_pss_directive_carries_every_shooting_control_it_was_given() {
         .position(|method| *method == IntegrationMethod::Gear2)
         .expect("Gear-2 is an offered method");
 
-    let state = engine_facing_state(&draft);
+    let state = engine_facing_state();
     let directive = SimulationController::new()
         .analysis_draft_directive(&state.model, &draft)
         .expect("a fully configured PSS draft emits a card");
@@ -755,7 +678,7 @@ fn an_autonomous_pss_round_trips_through_the_deck_reader_as_autonomous() {
             pss.osc_node = String::new();
             pss.tone_sources = "VSRC".to_owned();
         }
-        let state = engine_facing_state(&draft);
+        let state = engine_facing_state();
         let directive = SimulationController::new()
             .analysis_draft_directive(&state.model, &draft)
             .expect("a PSS draft emits a card");
@@ -842,7 +765,7 @@ fn the_monte_carlo_directive_carries_only_the_parameters_it_was_given() {
             panic!("the Monte Carlo kind carries a Monte Carlo draft");
         };
         mc.vary_only = vary_only.to_owned();
-        let state = engine_facing_state(&draft);
+        let state = engine_facing_state();
         SimulationController::new()
             .analysis_draft_directive(&state.model, &draft)
             .expect("a Monte Carlo draft emits a card")
@@ -897,7 +820,7 @@ fn a_swept_sensitivity_card_carries_its_sweep() {
             panic!("the sensitivity kind carries a sensitivity draft");
         };
         edit(sens);
-        let state = engine_facing_state(&draft);
+        let state = engine_facing_state();
         let directive = SimulationController::new()
             .analysis_draft_directive(&state.model, &draft)
             .expect("a sensitivity draft emits a card");
@@ -973,7 +896,7 @@ fn qpss_card_studio_and_manual_deck_resolve_the_same_complete_configuration() {
         dc_initialization: true,
         ..Default::default()
     });
-    let state = engine_facing_state(&draft);
+    let state = engine_facing_state();
     let controller = SimulationController::new();
     let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
         &analysis_inputs(&state.model),

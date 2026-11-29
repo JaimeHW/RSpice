@@ -621,9 +621,9 @@ fn current_state_save_fails_closed_without_a_stable_plan() {
     plan.analysis_plan = None;
 
     let error = context_from_state(&plan, &ModelLibraryManager::new())
-        .expect_err("current-state persistence must never invoke legacy migration");
+        .expect_err("a setup without a plan does not save");
 
-    assert!(error.contains("legacy singleton migration is load-only"));
+    assert!(error.contains("the simulation state holds no analysis plan"));
     assert!(plan.analysis_plan.is_none());
 }
 

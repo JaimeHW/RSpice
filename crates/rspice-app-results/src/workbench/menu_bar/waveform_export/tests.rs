@@ -14,7 +14,6 @@ mod binary_formats;
 mod family;
 mod periodic_noise;
 mod pwl;
-mod soa;
 mod spice_raw;
 mod streamed;
 mod typed_csv;
@@ -26,9 +25,7 @@ use crate::state::{
     ComplexResultValue, FloquetOrbitKindEvidence, FloquetSpectrumCertificateEvidence,
     FloquetSpectrumEvidence, FloquetStabilityVerdictEvidence, PssFloquetMultiplierEvidence,
     PstbFloquetModeEvidence, PstbStabilityClassificationEvidence, RetainedTrace,
-    SensitivityResultMode, SensitivityResultRow, SimulationRun, SoaEvaluationEvidence,
-    SoaParameterEvidence, SoaRuleVerdictEvidence, SoaViolationEvidence,
-    SoaViolationSeverityEvidence,
+    SensitivityResultMode, SensitivityResultRow, SimulationRun,
 };
 
 fn floquet_certificate(problem_order: u64) -> FloquetSpectrumCertificateEvidence {
@@ -123,7 +120,6 @@ fn state_with_typed_result(analysis: AnalysisResult) -> ResultsTestHost {
         AnalysisType::PoleZero => crate::workbench::ResultViewer::PoleZero,
         AnalysisType::Sensitivity => crate::workbench::ResultViewer::Contribution,
         AnalysisType::Tf => crate::workbench::ResultViewer::TransferFunction,
-        AnalysisType::Soa => crate::workbench::ResultViewer::Soa,
         AnalysisType::Optimization => crate::workbench::ResultViewer::Optimization,
         kind if kind.is_time_domain() => crate::workbench::ResultViewer::Waves,
         kind if kind.is_bode_response() || kind.is_raw_frequency_curve() => {
@@ -940,89 +936,6 @@ fn typed_csv_exports_complete_pstb_modes_and_all_stability_provenance() {
         csv.contents
             .contains("authenticated_complete_mode_count,2,count")
     );
-}
-
-#[test]
-fn typed_csv_rejects_payloads_that_contradict_their_retained_axis() {
-    let analysis = AnalysisResult::new(1, AnalysisType::Soa, "SOA")
-        .with_family_metadata(AnalysisResultFamilyMetadata::Soa {
-            time: vec![0.0, 0.5],
-        })
-        .with_result_payload(AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations: vec![crate::state::SoaEvaluationEvidence {
-                duration: None,
-                thresholds: Default::default(),
-                envelope: None,
-                derating: None,
-                device_id: "M1".to_owned(),
-                parameter: crate::state::SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                worst_actual_value: 3.2,
-                worst_time_s: 1.0,
-                sample_count: 2,
-                unit: "V".to_owned(),
-                description: "Maximum drain-source voltage".to_owned(),
-                verdict: crate::state::SoaRuleVerdictEvidence::Warning,
-            }],
-            violations: vec![crate::state::SoaViolationEvidence {
-                device_id: "M1".to_owned(),
-                parameter: crate::state::SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                actual_value: 3.2,
-                time_s: 1.0,
-                severity: crate::state::SoaViolationSeverityEvidence::Warning,
-            }],
-        });
-    let state = state_with_typed_result(analysis);
-
-    assert!(prepare_typed_result_csv(state.model.simulation.active_analysis().unwrap()).is_none());
-}
-
-#[test]
-fn csv_export_publishes_complete_soa_rules_and_exact_events() {
-    let analysis = AnalysisResult::new(1, AnalysisType::Soa, "SOA")
-        .with_family_metadata(AnalysisResultFamilyMetadata::Soa { time: vec![1.0e-6] })
-        .with_result_payload(AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations: vec![SoaEvaluationEvidence {
-                duration: None,
-                thresholds: Default::default(),
-                envelope: None,
-                derating: None,
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                worst_actual_value: 3.2,
-                worst_time_s: 1.0e-6,
-                sample_count: 1,
-                unit: "V".to_owned(),
-                description: "Maximum drain-source voltage".to_owned(),
-                verdict: SoaRuleVerdictEvidence::Warning,
-            }],
-            violations: vec![SoaViolationEvidence {
-                device_id: "M1".to_owned(),
-                parameter: SoaParameterEvidence::DrainSourceVoltage,
-                limit_value: 3.3,
-                actual_value: 3.2,
-                time_s: 1.0e-6,
-                severity: SoaViolationSeverityEvidence::Warning,
-            }],
-        });
-    let mut state = state_with_typed_result(analysis);
-    let io = MockExportWorkflowIo::default();
-
-    action_export_dataset_with_io(
-        &mut state.results_parts(),
-        &io,
-        &DatasetExportChoice::default(),
-    );
-
-    let files = io.text_files.borrow();
-    assert_eq!(files[0].0, PathBuf::from("soa-evidence.csv"));
-    assert!(files[0].1.contains("evaluation,M1,vds"));
-    assert!(files[0].1.contains("Maximum drain-source voltage,warning"));
-    assert!(files[0].1.contains("event,M1,vds"));
 }
 
 #[test]

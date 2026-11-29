@@ -223,7 +223,7 @@ fn analyses_form_lines(kind: AnalysisKind, width: f32) -> Option<Vec<PaintedLine
 const ROUTE_WIDTH: f32 = 1_440.0;
 
 /// The stack's first group header, as painted: the stack's topmost line.
-const FIRST_GROUP: &str = "Core analyses";
+const FIRST_GROUP: &str = "Core";
 
 /// The Analyses route held open in a 1440-point window across many passes, so
 /// a wheel's eased scroll can run its course between two measurements.

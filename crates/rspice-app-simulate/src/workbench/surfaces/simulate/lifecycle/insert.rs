@@ -39,7 +39,7 @@ pub fn insert_analysis_instance(
         .record_setup_change(SimulationPage::Analyses.label(), step);
     match result {
         Ok((id, unprepared)) => {
-            refresh_analysis_projections(cx);
+            invalidate_after_analysis_edit(cx);
             cx.state.active_analysis_instance = Some(id);
             let line = cx
                 .model

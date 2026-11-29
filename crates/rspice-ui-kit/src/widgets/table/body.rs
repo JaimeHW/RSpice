@@ -953,6 +953,10 @@ impl DataTable<'_> {
                     Align::Left => egui::Align::LEFT,
                     Align::Right => egui::Align::RIGHT,
                 })
+                // The field fills its cell, so on a row taller than a line
+                // the text sits on the cell's middle, where the row's own
+                // words sit, rather than at the field's top.
+                .vertical_align(egui::Align::Center)
                 // One point under the cell's padding, which the field's own
                 // inset takes up.
                 .margin(egui::Margin::symmetric(7, 2))

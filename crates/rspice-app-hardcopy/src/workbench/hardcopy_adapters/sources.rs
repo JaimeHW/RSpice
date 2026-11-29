@@ -966,10 +966,6 @@ pub fn quick_result_availability(
                 ..
             }) if !digital_traces.is_empty() || !real_traces.is_empty()
         ),
-        ResultViewer::Soa => matches!(
-            analysis.result_payload.as_ref(),
-            Some(AnalysisResultPayload::Soa { evaluations, .. }) if !evaluations.is_empty()
-        ),
         ResultViewer::Optimization => matches!(
             analysis.family_metadata.as_ref(),
             Some(AnalysisResultFamilyMetadata::Optimization { iterations, .. })

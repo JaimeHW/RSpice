@@ -531,14 +531,12 @@ fn announced(node: &Node) -> String {
 /// The saved output and capture group dialogs each lost their stored precision
 /// picker, which changed nothing a run kept: one control apiece.
 const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
-    ("Analyses/Transient", 47),
+    ("Analyses/Transient", 44),
     ("Analyses/Ac", 5),
     ("Analyses/DcSweep", 13),
     ("Analyses/Noise", 10),
     ("Analyses/Stb", 8),
     ("Analyses/Pss", 30),
-    ("Analyses/Temperature", 7),
-    ("Analyses/Corner", 21),
     ("Excitations", 2),
     ("Variables", 2),
     ("Outputs", 0),
@@ -547,7 +545,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("ConnectRules", 2),
     ("Solver", 34),
     ("Save", 6),
-    ("analysis catalogue · Analyses", 38),
+    ("analysis catalogue · Analyses", 7),
     ("analysis catalogue · Excitations", 0),
     ("analysis catalogue · Variables", 0),
     ("analysis catalogue · Outputs", 0),
@@ -557,7 +555,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Solver", 0),
     ("analysis catalogue · Save", 0),
     ("analysis catalogue · Results workspace", 0),
-    ("analysis options · Operating point", 17),
+    ("analysis options · Operating point", 15),
     ("plan manager", 11),
     ("rename analysis", 4),
     ("run points", 12),
@@ -656,12 +654,29 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// select and the toolbar's Validate and preview, since the run set is
 /// checked as it is edited (337).
 ///
-/// The toolbar's plan check went into the one Check command on the menu and
-/// its key (336).
+/// Temperature and corners stopped being analyses — the run set is their one
+/// home — so the two forms and their twenty-eight controls left the sweep,
+/// and with them the fixture's two disabled rows in the plan list (three
+/// controls where the Transient form first publishes them, two under the
+/// operating-point options) and their two catalogue rows (302).
 ///
-/// Every page then opened with one bar naming the test: the Analyses page's
-/// Plans and Clone plan left it and its Add analysis came onto it (335).
-const PRESSED_FLOOR: usize = 335;
+/// Transient noise became a block of the transient: the catalogue lost its
+/// row and the transient form gained the block's switch (302).
+///
+/// SOA became a check of every transient, set up in Verify: the catalogue
+/// lost its row (301).
+///
+/// The catalogue became one table: its thirty-one kinds are the rows of a kit
+/// table, which a reader selects and opens like every other table's rows and
+/// this sweep does not press, where they were card buttons; what it presses
+/// there is the search and the dialog's own controls (274).
+///
+/// Then the frame changed: the toolbar's plan check went into the one Check
+/// command on the menu and its key, every page opened with one bar naming
+/// the test, which the Analyses page's Plans and Clone plan left and its Add
+/// analysis came onto, and the rail lost its Add analysis slab. The
+/// Transient surface, where they are first published, presses 44 (271).
+const PRESSED_FLOOR: usize = 271;
 
 /// Controls that are wired to nothing.
 ///
@@ -697,7 +712,11 @@ const DEAD_CONTROLS: &[&str] = &[];
 /// asserted by name below. Consistent temperature buffers make reselecting
 /// Balanced a true no-op; previously it needlessly rewrote the
 /// reference-temperature spelling.
-const HELD_SELECTION_CEILING: usize = 4;
+///
+/// Five since the operating point's temperature became three side-by-side
+/// choices: its selected "Follow run set" holds its selection like the solver
+/// preset does.
+const HELD_SELECTION_CEILING: usize = 5;
 
 /// Presses whose whole product leaves this process.
 ///
@@ -750,7 +769,7 @@ const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Solver", 1, 0),
     ("Variables", 0, 1),
     ("Save", 0, 1),
-    ("analysis options · Operating point", 1, 0),
+    ("analysis options · Operating point", 2, 0),
     ("plan manager", 1, 0),
 ];
 
@@ -1049,45 +1068,43 @@ surface_press_cases! {
     (3, "Analyses/Noise", every_control_on_the_noise_form_answers_its_press),
     (4, "Analyses/Stb", every_control_on_the_stability_form_answers_its_press),
     (5, "Analyses/Pss", every_control_on_the_pss_form_answers_its_press),
-    (6, "Analyses/Temperature", every_control_on_the_temperature_form_answers_its_press),
-    (7, "Analyses/Corner", every_control_on_the_corner_form_answers_its_press),
-    (8, "Excitations", every_control_on_the_excitations_route_answers_its_press),
-    (9, "Variables", every_control_on_the_variables_route_answers_its_press),
-    (10, "Outputs", every_control_on_the_outputs_route_answers_its_press),
-    (11, "RunSet", every_control_on_the_run_set_route_answers_its_press),
-    (12, "Models", every_control_on_the_models_route_answers_its_press),
-    (13, "ConnectRules", every_control_on_the_connect_rules_route_answers_its_press),
-    (14, "Solver", every_control_on_the_solver_route_answers_its_press),
-    (15, "Save", every_control_on_the_save_route_answers_its_press),
-    (16, "analysis catalogue · Analyses",
+    (6, "Excitations", every_control_on_the_excitations_route_answers_its_press),
+    (7, "Variables", every_control_on_the_variables_route_answers_its_press),
+    (8, "Outputs", every_control_on_the_outputs_route_answers_its_press),
+    (9, "RunSet", every_control_on_the_run_set_route_answers_its_press),
+    (10, "Models", every_control_on_the_models_route_answers_its_press),
+    (11, "ConnectRules", every_control_on_the_connect_rules_route_answers_its_press),
+    (12, "Solver", every_control_on_the_solver_route_answers_its_press),
+    (13, "Save", every_control_on_the_save_route_answers_its_press),
+    (14, "analysis catalogue · Analyses",
         every_control_on_the_catalogue_over_analyses_answers_its_press),
-    (17, "analysis catalogue · Excitations",
+    (15, "analysis catalogue · Excitations",
         every_control_on_the_catalogue_over_excitations_answers_its_press),
-    (18, "analysis catalogue · Variables",
+    (16, "analysis catalogue · Variables",
         every_control_on_the_catalogue_over_variables_answers_its_press),
-    (19, "analysis catalogue · Outputs",
+    (17, "analysis catalogue · Outputs",
         every_control_on_the_catalogue_over_outputs_answers_its_press),
-    (20, "analysis catalogue · RunSet",
+    (18, "analysis catalogue · RunSet",
         every_control_on_the_catalogue_over_the_run_set_answers_its_press),
-    (21, "analysis catalogue · Models",
+    (19, "analysis catalogue · Models",
         every_control_on_the_catalogue_over_models_answers_its_press),
-    (22, "analysis catalogue · ConnectRules",
+    (20, "analysis catalogue · ConnectRules",
         every_control_on_the_catalogue_over_connect_rules_answers_its_press),
-    (23, "analysis catalogue · Solver",
+    (21, "analysis catalogue · Solver",
         every_control_on_the_catalogue_over_the_solver_answers_its_press),
-    (24, "analysis catalogue · Save", every_control_on_the_catalogue_over_save_answers_its_press),
-    (25, "analysis catalogue · Results workspace",
+    (22, "analysis catalogue · Save", every_control_on_the_catalogue_over_save_answers_its_press),
+    (23, "analysis catalogue · Results workspace",
         every_control_on_the_catalogue_over_the_results_workspace_answers_its_press),
-    (26, "analysis options · Operating point",
+    (24, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
-    (27, "plan manager", every_control_on_the_plan_manager_answers_its_press),
-    (28, "rename analysis", every_control_on_the_rename_analysis_dialog_answers_its_press),
-    (29, "run points", every_control_on_the_run_points_picker_answers_its_press),
-    (30, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
-    (31, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (32, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (33, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (34, "design variable import",
+    (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
+    (26, "rename analysis", every_control_on_the_rename_analysis_dialog_answers_its_press),
+    (27, "run points", every_control_on_the_run_points_picker_answers_its_press),
+    (28, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
+    (29, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
+    (30, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (31, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
+    (32, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

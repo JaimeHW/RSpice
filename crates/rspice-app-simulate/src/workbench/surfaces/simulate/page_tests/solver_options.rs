@@ -180,18 +180,6 @@ fn solver_options_iteration_edit_preserves_precise_temperatures() {
         harness
             .model
             .sim_setup
-            .op
-            .temperature
-            .parse::<f64>()
-            .unwrap()
-            .to_bits(),
-        REFERENCE.to_bits(),
-        "the operating-point editor must retain the precise reference temperature"
-    );
-    assert_eq!(
-        harness
-            .model
-            .sim_setup
             .reference_pvt
             .temperature_celsius
             .to_bits(),

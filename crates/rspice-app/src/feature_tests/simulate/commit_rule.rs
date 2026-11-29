@@ -61,7 +61,6 @@ fn analyses_page() -> Replay {
         }
     })
     .expect("the transient takes its stop time");
-    state.model.sim_setup.refresh_legacy_analysis_projections();
     state.workbench.activate(Workspace::Simulate);
     state.simulate.simulation_page = SimulationPage::Analyses;
     state.simulate.active_analysis_instance = Some(transient);

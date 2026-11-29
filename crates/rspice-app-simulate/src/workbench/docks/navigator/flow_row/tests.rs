@@ -8,9 +8,7 @@ use super::flow_row_geometry;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
 use crate::state::VerificationPage;
 use crate::state::pdk_config::PdkConfig;
-use crate::state::{
-    AnalysisResult, AnalysisResultPayload, AnalysisType, SimulationRun, SimulationState,
-};
+use crate::state::{AnalysisResult, AnalysisType, SimulationRun, SimulationState};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::SimulateFeature;
@@ -57,21 +55,16 @@ fn the_checks_flow_counts_the_checks_the_run_holds() {
         description: "Maximum drain-source voltage".to_owned(),
         verdict: crate::state::SoaRuleVerdictEvidence::Warning,
     };
-    let analysis = AnalysisResult::new(1, AnalysisType::Soa, "SOA")
-        .with_result_payload(AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations: vec![evaluation],
-            violations: Vec::new(),
-        })
-        .with_provenance(
-            crate::state::AnalysisResultProvenance::new(
-                AnalysisInstanceId::new(),
-                ObjectRevision::INITIAL,
-                ContentDigest::from_bytes([0x5c; 32]),
-                Vec::new(),
-            )
-            .expect("test provenance is valid"),
-        );
+    let mut analysis = AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_provenance(
+        crate::state::AnalysisResultProvenance::new(
+            AnalysisInstanceId::new(),
+            ObjectRevision::INITIAL,
+            ContentDigest::from_bytes([0x5c; 32]),
+            Vec::new(),
+        )
+        .expect("test provenance is valid"),
+    );
+    analysis.checks.soa = vec![evaluation];
     let mut run = SimulationRun::new(1);
     run.add_analysis(analysis);
     model.simulation.retained.runs = vec![run].into();

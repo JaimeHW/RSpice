@@ -101,10 +101,6 @@ pub use rspice_results::soa_evidence::{
     SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use rspice_results::soa_evidence::{SoaViolationEvidence, SoaViolationSeverityEvidence};
-#[cfg(any(test, feature = "test-support"))]
-pub use rspice_results::soa_source::{SoaSourceHistory, SoaSourceWaveform};
-#[cfg(any(test, feature = "test-support"))]
 pub use rspice_results::transfer_function::{
     TransferFunctionAccuracyEvidence, TransferFunctionNormalizationEvidence,
     TransferFunctionQuantityEvidence, TransferFunctionScalarEvidence,

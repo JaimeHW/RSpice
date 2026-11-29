@@ -23,7 +23,7 @@ pub(crate) fn commit_draft(
         .record_setup_change(SimulationPage::Analyses.label(), step);
     match result {
         Ok(((), receipt)) => {
-            refresh_analysis_projections(cx);
+            invalidate_after_analysis_edit(cx);
             let line = before.map_or_else(
                 || receipt_line(&receipt),
                 |(name, before)| edit_line(&name, field, &before, &draft),
@@ -60,7 +60,7 @@ pub(crate) fn commit_numeric_override(
         .record_setup_change(SimulationPage::Analyses.label(), step);
     match result {
         Ok(receipt) => {
-            refresh_analysis_projections(cx);
+            invalidate_after_analysis_edit(cx);
             let after = committed(cx.model, id, |instance| {
                 instance.numeric_override().cloned()
             });

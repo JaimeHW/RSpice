@@ -23,17 +23,46 @@ where
         AnalysisDraft::OperatingPoint(draft) => {
             crate::analysis_preparation::build_op_spec(state, draft)?
         }
-        AnalysisDraft::Transient(draft) => AnalysisSpec::Transient {
-            stop_time: parse_spice_value_checked(&draft.stop)
-                .map_err(|e| format!("invalid stop time: {}", e))?,
-            step_time: parse_spice_value_checked(&draft.step)
-                .map_err(|e| format!("invalid step time: {}", e))?,
-            start_time: parse_spice_value_checked(&draft.start)
-                .map_err(|e| format!("invalid start time: {}", e))?,
-            max_timestep: crate::analysis_preparation::parse_optional_spice_value(&draft.max_step)
-                .map_err(|e| format!("invalid max step: {}", e))?,
-            uic: draft.uic,
-        },
+        AnalysisDraft::Transient(draft) => {
+            let stop_time = parse_spice_value_checked(&draft.stop)
+                .map_err(|e| format!("invalid stop time: {}", e))?;
+            let step_time = parse_spice_value_checked(&draft.step)
+                .map_err(|e| format!("invalid step time: {}", e))?;
+            let start_time = parse_spice_value_checked(&draft.start)
+                .map_err(|e| format!("invalid start time: {}", e))?;
+            let max_timestep =
+                crate::analysis_preparation::parse_optional_spice_value(&draft.max_step)
+                    .map_err(|e| format!("invalid max step: {}", e))?;
+            if draft.noise.enabled {
+                // The engine's transient noise is the same card with its
+                // noise keywords on; the block's values are those keywords.
+                let noise = &draft.noise;
+                AnalysisSpec::TransientNoise {
+                    stop_time,
+                    step_time,
+                    start_time,
+                    max_timestep,
+                    seed: noise.parsed_seed()?,
+                    noise_fmax: parse_si(&noise.fmax, "maximum noise frequency")?,
+                    // Empty asks the engine for its own `1/tstop` floor.
+                    noise_fmin: if noise.fmin.trim().is_empty() {
+                        None
+                    } else {
+                        Some(parse_si(&noise.fmin, "minimum noise frequency")?)
+                    },
+                    scale: parse_si(&noise.scale, "noise scale")?,
+                    uic: draft.uic,
+                }
+            } else {
+                AnalysisSpec::Transient {
+                    stop_time,
+                    step_time,
+                    start_time,
+                    max_timestep,
+                    uic: draft.uic,
+                }
+            }
+        }
         AnalysisDraft::Ac(draft) => AnalysisSpec::Ac {
             start_freq: parse_spice_value_checked(&draft.fstart)
                 .map_err(|e| format!("invalid start frequency: {}", e))?,
@@ -86,7 +115,6 @@ where
             state.plan_payloads,
             draft,
         )?,
-        AnalysisDraft::Soa(draft) => crate::analysis_preparation::build_soa_spec(draft)?,
         AnalysisDraft::PoleZero(draft) => crate::analysis_preparation::build_pole_zero_spec(draft)?,
         AnalysisDraft::Sensitivity(draft) => {
             crate::analysis_preparation::build_sensitivity_spec(draft)?
@@ -125,22 +153,6 @@ where
                 .to_config()
                 .map_err(|error| format!("invalid PSTB settings: {error}"))?;
             AnalysisSpec::Pstb
-        }
-        AnalysisDraft::Temperature(draft) => {
-            let mut draft = draft.clone();
-            draft.ensure_initialized();
-            draft
-                .to_config(&state.sim_setup.run_set, state.sim_setup.reference_pvt)
-                .map_err(|error| format!("invalid temperature sweep settings: {error}"))?;
-            AnalysisSpec::Parametric
-        }
-        AnalysisDraft::Corner(draft) => {
-            let mut draft = draft.clone();
-            draft.ensure_initialized();
-            draft
-                .to_config(&state.sim_setup.run_set, state.sim_setup.reference_pvt)
-                .map_err(|error| format!("invalid corner settings: {error}"))?;
-            AnalysisSpec::Corner
         }
         AnalysisDraft::Disto(draft) => AnalysisSpec::Disto {
             start_freq: parse_spice_value_checked(&draft.sweep.fstart)
@@ -232,27 +244,6 @@ where
         AnalysisDraft::Qpac(draft) => draft.to_spec()?,
         AnalysisDraft::Qpnoise(draft) => draft.to_spec()?,
         AnalysisDraft::Qpxf(draft) => draft.to_spec()?,
-        AnalysisDraft::TransientNoise(draft) => AnalysisSpec::TransientNoise {
-            stop_time: parse_si(&draft.stop_time, "TNOISE stop time")?,
-            step_time: parse_si(&draft.step_time, "TNOISE step time")?,
-            start_time: parse_si(&draft.start_time, "TNOISE start time")?,
-            max_timestep: parse_si(&draft.max_step, "TNOISE max step")?,
-            seed: draft.parsed_seed()?,
-            noise_fmax: parse_si(&draft.noise_fmax, "TNOISE maximum noise frequency")?,
-            // Empty is not a missing value: it is the run asking the
-            // engine for its own `1/tstop` floor, which is the widest
-            // band the window can represent.
-            noise_fmin: if draft.noise_fmin.trim().is_empty() {
-                None
-            } else {
-                Some(parse_si(
-                    &draft.noise_fmin,
-                    "TNOISE minimum noise frequency",
-                )?)
-            },
-            scale: parse_si(&draft.scale, "TNOISE noise scale")?,
-            uic: draft.use_initial_conditions,
-        },
         AnalysisDraft::AcData(draft) => {
             let config = draft.to_config()?;
             AnalysisSpec::AcData {

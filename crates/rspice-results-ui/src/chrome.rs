@@ -36,7 +36,6 @@ const fn viewer_tab_icon(viewer: ResultViewer) -> WorkbenchIcon {
         ResultViewer::Op
         | ResultViewer::NetworkMatrix
         | ResultViewer::TransferFunction
-        | ResultViewer::Soa
         | ResultViewer::Events
         | ResultViewer::Table => WorkbenchIcon::Grid,
         ResultViewer::Optimization | ResultViewer::Sweep => WorkbenchIcon::Results,
@@ -448,9 +447,8 @@ pub fn export_menu(ui: &mut Ui) -> ExportRequests {
             ui.close();
         }
         // Not "waveform data": the export routes on the active sheet and then
-        // on the retained payload, so it writes a spectrum here and SOA rules,
-        // SOA observations, optimizer candidates or an event history there —
-        // none of them samples.
+        // on the retained payload, so it writes a spectrum here and optimizer
+        // candidates or an event history there — none of them samples.
         if ui.button("Result data (CSV)…").clicked() {
             requests.csv = true;
             ui.close();

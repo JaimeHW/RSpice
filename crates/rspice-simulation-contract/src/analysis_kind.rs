@@ -38,8 +38,6 @@ pub enum AnalysisKind {
     Pss,
     #[serde(rename = "stb")]
     Stb,
-    #[serde(rename = "temp")]
-    Temperature,
     #[serde(rename = "hb")]
     HarmonicBalance,
     #[serde(rename = "sp")]
@@ -54,16 +52,12 @@ pub enum AnalysisKind {
     Pstb,
     #[serde(rename = "xf")]
     TransferFunction,
-    #[serde(rename = "corner")]
-    Corner,
     #[serde(rename = "envelope")]
     Envelope,
     #[serde(rename = "fourier")]
     Fourier,
     #[serde(rename = "opt")]
     Optimization,
-    #[serde(rename = "soa")]
-    Soa,
     #[serde(rename = "disto")]
     Disto,
     #[serde(rename = "qpss")]
@@ -80,22 +74,12 @@ pub enum AnalysisKind {
     Qpnoise,
     #[serde(rename = "qpxf")]
     Qpxf,
-    #[serde(rename = "tnoise")]
-    TransientNoise,
     #[serde(rename = "dcmatch")]
     DcMismatch,
     #[serde(rename = "acdata")]
     AcData,
     #[serde(rename = "fft")]
     Fft,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AnalysisCategory {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub glyph: &'static str,
-    pub detail: &'static str,
 }
 
 impl AnalysisKind {
@@ -128,15 +112,8 @@ impl AnalysisKind {
         )
     }
 
-    pub fn supports_pvt_base(self) -> bool {
-        matches!(
-            self,
-            Self::OperatingPoint | Self::Transient | Self::Ac | Self::DcSweep
-        )
-    }
-
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 31] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -147,7 +124,6 @@ impl AnalysisKind {
         Self::MonteCarlo,
         Self::Pss,
         Self::Stb,
-        Self::Temperature,
         Self::HarmonicBalance,
         Self::SParameter,
         Self::Pac,
@@ -155,11 +131,9 @@ impl AnalysisKind {
         Self::Pxf,
         Self::Pstb,
         Self::TransferFunction,
-        Self::Corner,
         Self::Envelope,
         Self::Fourier,
         Self::Optimization,
-        Self::Soa,
         Self::Disto,
         Self::Qpss,
         Self::Hbsp,
@@ -168,51 +142,51 @@ impl AnalysisKind {
         Self::Qpac,
         Self::Qpnoise,
         Self::Qpxf,
-        Self::TransientNoise,
         Self::DcMismatch,
         Self::AcData,
         Self::Fft,
     ];
 
-    /// Canonical display order from `product-manifest.js`. This is separate
+    /// The catalogue's order: group by group, in [`Self::group`]'s order, and
+    /// within a group the order a designer reaches for them. This is separate
     /// from [`Self::ALL`] so the historical singleton indices remain stable.
-    pub const MANIFEST_ORDER: [Self; 35] = [
+    pub const MANIFEST_ORDER: [Self; 31] = [
+        // Core
         Self::OperatingPoint,
+        Self::DcSweep,
         Self::Transient,
         Self::Ac,
-        // The table-driven sweep reads as a mode of the AC response it sits
-        // beside, even though it is its own sealed request.
-        Self::AcData,
-        Self::DcSweep,
         Self::Noise,
-        Self::PoleZero,
-        Self::Sensitivity,
+        // Small-signal
         Self::Stb,
+        Self::PoleZero,
         Self::TransferFunction,
-        Self::Pss,
-        Self::Qpss,
-        Self::HarmonicBalance,
+        Self::Sensitivity,
+        Self::DcMismatch,
         Self::SParameter,
-        Self::Hbsp,
-        Self::Hbnoise,
-        Self::Envelope,
+        Self::Disto,
+        Self::AcData,
+        // Periodic
+        Self::Pss,
+        Self::HarmonicBalance,
         Self::Pac,
         Self::Pnoise,
         Self::Pxf,
-        Self::Pstb,
         Self::Psp,
+        Self::Pstb,
+        Self::Hbsp,
+        Self::Hbnoise,
+        Self::Envelope,
+        // Quasi-periodic
+        Self::Qpss,
         Self::Qpac,
         Self::Qpnoise,
         Self::Qpxf,
-        Self::TransientNoise,
-        Self::MonteCarlo,
-        Self::Temperature,
-        Self::Corner,
-        Self::DcMismatch,
+        // On a transient
         Self::Fourier,
         Self::Fft,
-        Self::Disto,
-        Self::Soa,
+        // Variation and optimization
+        Self::MonteCarlo,
         Self::Optimization,
     ];
 
@@ -229,7 +203,6 @@ impl AnalysisKind {
             Self::MonteCarlo => "mc",
             Self::Pss => "pss",
             Self::Stb => "stb",
-            Self::Temperature => "temp",
             Self::HarmonicBalance => "hb",
             Self::SParameter => "sp",
             Self::Pac => "pac",
@@ -237,11 +210,9 @@ impl AnalysisKind {
             Self::Pxf => "pxf",
             Self::Pstb => "pstb",
             Self::TransferFunction => "xf",
-            Self::Corner => "corner",
             Self::Envelope => "envelope",
             Self::Fourier => "fourier",
             Self::Optimization => "opt",
-            Self::Soa => "soa",
             Self::Disto => "disto",
             Self::Qpss => "qpss",
             Self::Hbsp => "hbsp",
@@ -250,7 +221,6 @@ impl AnalysisKind {
             Self::Qpac => "qpac",
             Self::Qpnoise => "qpnoise",
             Self::Qpxf => "qpxf",
-            Self::TransientNoise => "tnoise",
             Self::DcMismatch => "dcmatch",
             Self::AcData => "acdata",
             Self::Fft => "fft",
@@ -271,48 +241,43 @@ impl AnalysisKind {
             Self::MonteCarlo => 7,
             Self::Pss => 8,
             Self::Stb => 9,
-            Self::Temperature => 10,
-            Self::HarmonicBalance => 11,
-            Self::SParameter => 12,
-            Self::Pac => 13,
-            Self::Pnoise => 14,
-            Self::Pxf => 15,
-            Self::Pstb => 16,
-            Self::TransferFunction => 17,
-            Self::Corner => 18,
-            Self::Envelope => 19,
-            Self::Fourier => 20,
-            Self::Optimization => 21,
-            Self::Soa => 22,
-            Self::Disto => 23,
-            Self::Qpss => 24,
-            Self::Hbsp => 25,
-            Self::Hbnoise => 26,
-            Self::Psp => 27,
-            Self::Qpac => 28,
-            Self::Qpnoise => 29,
-            Self::Qpxf => 30,
-            Self::TransientNoise => 31,
-            Self::DcMismatch => 32,
-            Self::AcData => 33,
-            Self::Fft => 34,
+            Self::HarmonicBalance => 10,
+            Self::SParameter => 11,
+            Self::Pac => 12,
+            Self::Pnoise => 13,
+            Self::Pxf => 14,
+            Self::Pstb => 15,
+            Self::TransferFunction => 16,
+            Self::Envelope => 17,
+            Self::Fourier => 18,
+            Self::Optimization => 19,
+            Self::Disto => 20,
+            Self::Qpss => 21,
+            Self::Hbsp => 22,
+            Self::Hbnoise => 23,
+            Self::Psp => 24,
+            Self::Qpac => 25,
+            Self::Qpnoise => 26,
+            Self::Qpxf => 27,
+            Self::DcMismatch => 28,
+            Self::AcData => 29,
+            Self::Fft => 30,
         }
     }
 
-    /// User-facing canonical label from the mockup product manifest.
+    /// The kind's name, as the catalogue and the analysis list show it.
     pub const fn label(self) -> &'static str {
         match self {
             Self::OperatingPoint => "Operating point",
             Self::Transient => "Transient",
-            Self::Ac => "AC response",
+            Self::Ac => "AC",
             Self::DcSweep => "DC sweep",
             Self::Noise => "Noise",
             Self::PoleZero => "Pole-zero",
             Self::Sensitivity => "Sensitivity",
             Self::MonteCarlo => "Monte Carlo",
             Self::Pss => "Periodic steady state",
-            Self::Stb => "Loop stability",
-            Self::Temperature => "Temperature sweep",
+            Self::Stb => "Stability",
             Self::HarmonicBalance => "Harmonic balance",
             Self::SParameter => "S-parameters",
             Self::Pac => "Periodic AC",
@@ -320,12 +285,10 @@ impl AnalysisKind {
             Self::Pxf => "Periodic transfer",
             Self::Pstb => "Periodic stability",
             Self::TransferFunction => "Transfer function",
-            Self::Corner => "Process corners",
             Self::Envelope => "Envelope",
-            Self::Fourier => "Fourier measurements",
+            Self::Fourier => "Fourier",
             Self::Optimization => "Optimization",
-            Self::Soa => "Safe operating area",
-            Self::Disto => "Distortion compatibility",
+            Self::Disto => "Distortion",
             Self::Qpss => "Quasi-periodic steady state",
             Self::Hbsp => "Large-signal S-parameters",
             Self::Hbnoise => "Harmonic-balance noise",
@@ -333,11 +296,51 @@ impl AnalysisKind {
             Self::Qpac => "Quasi-periodic AC",
             Self::Qpnoise => "Quasi-periodic noise",
             Self::Qpxf => "Quasi-periodic transfer",
-            Self::TransientNoise => "Transient noise",
-            Self::DcMismatch => "DC mismatch contribution",
-            Self::AcData => "AC frequency table",
+            Self::DcMismatch => "DC mismatch",
+            Self::AcData => "AC at listed frequencies",
             Self::Fft => "FFT spectrum",
         }
+    }
+
+    /// The card this kind writes into the deck, as the netlist spells it, or
+    /// `None` for a kind the deck carries only as a comment the runner reads:
+    /// optimization, and the network and noise analyses taken around a
+    /// periodic or harmonic-balance steady state.
+    ///
+    /// Stated rather than derived because the catalogue names it before any
+    /// draft exists; `directive_parse_ratchet` holds every kind's emitted
+    /// directive to it, so the two cannot drift.
+    pub const fn card(self) -> Option<&'static str> {
+        Some(match self {
+            Self::OperatingPoint => ".op",
+            Self::Transient => ".tran",
+            Self::Ac | Self::AcData => ".ac",
+            Self::DcSweep => ".dc",
+            Self::Noise => ".noise",
+            Self::PoleZero => ".pz",
+            Self::Sensitivity => ".sens",
+            Self::MonteCarlo => ".mc",
+            Self::Pss => ".pss",
+            Self::Stb => ".stb",
+            Self::HarmonicBalance => ".hb",
+            Self::SParameter => ".sp",
+            Self::Pac => ".pac",
+            Self::Pnoise => ".pnoise",
+            Self::Pxf => ".pxf",
+            Self::Pstb => ".pstb",
+            Self::TransferFunction => ".tf",
+            Self::Envelope => ".envlp",
+            Self::Fourier => ".four",
+            Self::Optimization => return None,
+            Self::Disto => ".disto",
+            Self::Qpss => ".qpss",
+            Self::Hbsp | Self::Hbnoise | Self::Psp => return None,
+            Self::Qpac => ".qpac",
+            Self::Qpnoise => ".qpnoise",
+            Self::Qpxf => ".qpxf",
+            Self::DcMismatch => ".dcmatch",
+            Self::Fft => ".fft",
+        })
     }
 
     pub const fn code(self) -> &'static str {
@@ -366,14 +369,10 @@ impl AnalysisKind {
             Self::Qpac => "QPAC",
             Self::Qpnoise => "QPNOISE",
             Self::Qpxf => "QPXF",
-            Self::TransientNoise => "TNOISE",
             Self::MonteCarlo => "MC",
-            Self::Temperature => "TEMP",
-            Self::Corner => "CORNER",
             Self::DcMismatch => "DCMATCH",
             Self::Fourier => "FOUR",
             Self::Disto => "DISTO",
-            Self::Soa => "SOA",
             Self::Optimization => "OPT",
             Self::AcData => "ACTAB",
             Self::Fft => "FFT",
@@ -392,13 +391,9 @@ impl AnalysisKind {
             Self::Pnoise => "PN",
             Self::Pstb => "PST",
             Self::Qpnoise => "QPN",
-            Self::TransientNoise => "TN",
-            Self::Temperature => "T",
-            Self::Corner => "CO",
             Self::DcMismatch => "DM",
             Self::Fourier => "FO",
             Self::Disto => "DI",
-            Self::Soa => "SOA",
             Self::Optimization => "OPT",
             Self::AcData => "ACT",
             Self::Fft => "FFT",
@@ -406,177 +401,96 @@ impl AnalysisKind {
         }
     }
 
+    /// What a designer reads the kind for, in one line.
     pub const fn detail(self) -> &'static str {
         match self {
-            Self::OperatingPoint => "Bias solution, annotations, and device operating points.",
-            Self::Transient => {
-                "Adaptive time-domain integration with an output start time and \
-                 initial-condition control."
-            }
-            Self::Ac => "Linearized complex frequency response over a swept band.",
-            Self::AcData => {
-                "Linearized complex frequency response at exactly the frequencies a \
-                 stated table lists."
-            }
-            Self::DcSweep => "Single or nested bias source sweep with solver continuation.",
-            Self::Noise => {
-                "Input- and output-referred noise with band integration and contributor ranking."
-            }
-            Self::PoleZero => "Pole and zero extraction from the linearized state-space model.",
+            Self::OperatingPoint => "DC solution and every device's operating point",
+            Self::Transient => "Response over time; transient noise is a block of its form",
+            Self::Ac => "Small-signal response over frequency",
+            Self::AcData => "Small-signal response at frequencies you list",
+            Self::DcSweep => "Sweep a source, the temperature, a variable or a device parameter",
+            Self::Noise => "Output and input-referred noise over frequency",
+            Self::PoleZero => "Poles and zeros of one transfer function",
             Self::Sensitivity => {
-                "Derivatives of one output with respect to device, model and design \
-                 parameters, at the operating point or across an AC sweep."
+                "How one output moves with each device, model and design parameter"
             }
-            Self::Stb => "Loop gain, gain margin, phase margin, and instability detection.",
-            Self::TransferFunction => "DC transfer gain plus input and output resistance.",
-            Self::Pss => "Shooting-Newton driven or autonomous periodic operating point.",
-            Self::Qpss => {
-                "Incommensurate multi-tone operating state with an explicit spectral lattice."
+            Self::Stb => "Loop gain, phase margin and gain margin at a probe",
+            Self::TransferFunction => {
+                "DC gain from one source to one output, with input and output resistance"
             }
-            Self::HarmonicBalance => "Single- and multi-tone frequency-domain nonlinear solution.",
-            Self::SParameter => {
-                "Multiport network response at a declared reference impedance, with \
-                 Touchstone export."
-            }
-            Self::Hbsp => {
-                "Multiport small-signal network response linearized around an immutable harmonic-balance state."
-            }
-            Self::Hbnoise => {
-                "Large-signal output/input-referred noise, folding, correlation, integration, and contributor ranking around harmonic balance."
-            }
-            Self::Envelope => {
-                "Slow modulation envelope with an internally authenticated periodic initializer."
-            }
-            Self::Pac => "Frequency-translated small-signal response around a periodic solution.",
-            Self::Pnoise => "Cyclostationary noise and folding around a periodic operating point.",
-            Self::Pxf => "Frequency-conversion paths and sideband transfer around PSS.",
-            Self::Pstb => "Monodromy, Floquet, and sideband stability around a periodic solution.",
-            Self::Psp => {
-                "Frequency-translated multiport network response around an immutable periodic steady state."
-            }
-            Self::Qpac => "Small-signal conversion matrix around an immutable QPSS state.",
-            Self::Qpnoise => "Noise folding and correlation across a multi-tone spectral lattice.",
-            Self::Qpxf => "Translated transfer paths indexed by input and output lattice products.",
-            Self::TransientNoise => "Reproducible stochastic time-domain device-noise simulation.",
-            Self::MonteCarlo => {
-                "Sampled parameter variation about the nominal design, under one \
-                 declared distribution, spread, and seed."
-            }
-            Self::Temperature => {
-                "Temperature dimension by range or explicit list, over a chosen base analysis."
-            }
-            Self::Corner => "Explicit model sections crossed with supply and temperature axes.",
-            Self::DcMismatch => {
-                "Linearized local mismatch variance, contribution ranking, and sigma estimates around a declared operating point."
-            }
-            Self::Fourier => {
-                "Fundamental and harmonic magnitudes, with total harmonic distortion, \
-                 from time-domain data."
-            }
-            Self::Fft => {
-                "Windowed spectrum of one transient output, evaluated by the engine inside \
-                 the transient it is bound to and recorded with the run."
-            }
-            Self::Disto => {
-                "Circuit-wide second- and third-order Volterra distortion from declared DISTOF1 and DISTOF2 source excitations."
-            }
-            Self::Soa => "Sampled MOS/JFET/MESFET and BJT terminal-voltage magnitude limit checks.",
-            Self::Optimization => {
-                "Bounded variables driven against one scalar objective, with a \
-                 selectable algorithm and an explicit convergence contract."
-            }
+            Self::Pss => "Large-signal periodic operating point, driven or free-running",
+            Self::Qpss => "Operating point under two or more unrelated tones",
+            Self::HarmonicBalance => "Periodic steady state solved in frequency, one tone or many",
+            Self::SParameter => "Network parameters at the ports, with Touchstone export",
+            Self::Hbsp => "Network parameters around a harmonic-balance steady state",
+            Self::Hbnoise => "Noise around a harmonic-balance steady state, with folding",
+            Self::Envelope => "A modulated carrier followed over many periods",
+            Self::Pac => "Small-signal response around a periodic steady state",
+            Self::Pnoise => "Noise of a periodically driven circuit, with folding",
+            Self::Pxf => "Gain from one input to one output, sideband to sideband, around a PSS",
+            Self::Pstb => "Stability of a periodically driven loop, broken at a probe",
+            Self::Psp => "Network parameters around a periodic steady state",
+            Self::Qpac => "Small-signal response around a QPSS",
+            Self::Qpnoise => "Noise around a quasi-periodic steady state",
+            Self::Qpxf => "Gain from one input to one output around a QPSS",
+            Self::MonteCarlo => "Outputs over random samples of the parameters' spread",
+            Self::DcMismatch => "Output offset from device mismatch, by contributor",
+            Self::Fourier => "Harmonics and distortion of a transient's waveform",
+            Self::Fft => "Spectrum of a transient's waveform",
+            Self::Disto => "Second- and third-order distortion over a band, from one tone or two",
+            Self::Optimization => "Variables tuned within their bounds toward one objective",
         }
     }
 
-    pub const fn category(self) -> AnalysisCategory {
+    /// The catalogue group the kind is listed under. Every group holds more
+    /// than one kind: a group of one is folded into its neighbour.
+    pub const fn group(self) -> &'static str {
         match self {
-            Self::OperatingPoint
-            | Self::Transient
-            | Self::Ac
-            | Self::AcData
-            | Self::DcSweep
-            | Self::Noise => AnalysisCategory {
-                id: "core",
-                label: "Core analyses",
-                glyph: "DC",
-                detail: "Bias, time, AC, DC and noise",
-            },
-            Self::PoleZero | Self::Sensitivity | Self::Stb | Self::TransferFunction => {
-                AnalysisCategory {
-                    id: "transfer",
-                    label: "Transfer & linearization",
-                    glyph: "ƒ",
-                    detail: "PZ, sensitivity, STB and XF",
-                }
+            Self::OperatingPoint | Self::DcSweep | Self::Transient | Self::Ac | Self::Noise => {
+                "Core"
             }
-            Self::Pss
-            | Self::Qpss
-            | Self::HarmonicBalance
+            Self::Stb
+            | Self::PoleZero
+            | Self::TransferFunction
+            | Self::Sensitivity
+            | Self::DcMismatch
             | Self::SParameter
+            | Self::Disto
+            | Self::AcData => "Small-signal",
+            Self::Pss
+            | Self::HarmonicBalance
+            | Self::Pac
+            | Self::Pnoise
+            | Self::Pxf
+            | Self::Psp
+            | Self::Pstb
             | Self::Hbsp
             | Self::Hbnoise
-            | Self::Envelope => AnalysisCategory {
-                id: "rf",
-                label: "RF & periodic solvers",
-                glyph: "RF",
-                detail: "PSS, QPSS, HB, SP, HB network analyses and envelope",
-            },
-            Self::Pac | Self::Pnoise | Self::Pxf | Self::Pstb | Self::Psp => AnalysisCategory {
-                id: "periodic",
-                label: "Periodic small-signal",
-                glyph: "PX",
-                detail: "PAC, PNoise, PXF, PSTB and periodic S-parameters",
-            },
-            Self::Qpac | Self::Qpnoise | Self::Qpxf => AnalysisCategory {
-                id: "quasi-periodic",
-                label: "Quasi-periodic small-signal",
-                glyph: "QP",
-                detail: "QPAC, QPNoise and QPXF",
-            },
-            Self::TransientNoise => AnalysisCategory {
-                id: "stochastic",
-                label: "Time-domain stochastic",
-                glyph: "η",
-                detail: "Transient device-noise simulation",
-            },
-            Self::MonteCarlo | Self::Temperature | Self::Corner | Self::DcMismatch => {
-                AnalysisCategory {
-                    id: "sweep",
-                    label: "Sweeps & variation",
-                    glyph: "σ",
-                    detail: "Monte Carlo, mismatch contribution, corners and temperature",
-                }
-            }
-            Self::Fourier | Self::Fft | Self::Disto => AnalysisCategory {
-                id: "measurement",
-                label: "Measurements",
-                glyph: "Σ",
-                detail: "Fourier, FFT and compatibility post-processing",
-            },
-            Self::Soa => AnalysisCategory {
-                id: "verification",
-                label: "Verification checks",
-                glyph: "✓",
-                detail: "Electrical safe operating area",
-            },
-            Self::Optimization => AnalysisCategory {
-                id: "optimization",
-                label: "Optimization workflow",
-                glyph: "◎",
-                detail: "Variables, goals and constraints",
-            },
+            | Self::Envelope => "Periodic",
+            Self::Qpss | Self::Qpac | Self::Qpnoise | Self::Qpxf => "Quasi-periodic",
+            Self::Fourier | Self::Fft => "On a transient",
+            Self::MonteCarlo | Self::Optimization => "Variation and optimization",
         }
     }
+
+    /// The catalogue's groups, in order.
+    pub const GROUPS: [&'static str; 6] = [
+        "Core",
+        "Small-signal",
+        "Periodic",
+        "Quasi-periodic",
+        "On a transient",
+        "Variation and optimization",
+    ];
 
     /// The canonical execution-tag kind a task of this analysis carries.
     ///
     /// A plan kind and an execution specification are not the same vocabulary:
-    /// Temperature executes as a parametric sweep, and a PSS spectrum is a
-    /// projection of a PSS solve rather than a kind anyone catalogs. The
-    /// correspondence is therefore stated rather than assumed, and stating it
-    /// here — against the tag table instead of against a second list of
-    /// numbers — is what lets persisted receipt validation and live dispatch
-    /// agree on one tag per analysis.
+    /// a PSS spectrum is a projection of a PSS solve rather than a kind anyone
+    /// catalogs. The correspondence is therefore stated rather than assumed,
+    /// and stating it here — against the tag table instead of against a second
+    /// list of numbers — is what lets persisted receipt validation and live
+    /// dispatch agree on one tag per analysis.
     ///
     /// This is also why the table-driven AC sweep is its own catalog kind
     /// rather than a fourth mode on [`Self::Ac`]: this function is of the kind
@@ -604,10 +518,7 @@ impl AnalysisKind {
             Self::Pstb => CanonicalAnalysisKind::Pstb,
             Self::Stb => CanonicalAnalysisKind::Stb,
             Self::MonteCarlo => CanonicalAnalysisKind::MonteCarlo,
-            Self::Temperature => CanonicalAnalysisKind::Parametric,
-            Self::Corner => CanonicalAnalysisKind::Corner,
             Self::Optimization => CanonicalAnalysisKind::Optimization,
-            Self::Soa => CanonicalAnalysisKind::Soa,
             Self::SParameter => CanonicalAnalysisKind::SParameter,
             Self::Envelope => CanonicalAnalysisKind::Envelope,
             Self::Fourier => CanonicalAnalysisKind::Fourier,
@@ -618,9 +529,19 @@ impl AnalysisKind {
             Self::Qpac => CanonicalAnalysisKind::Qpac,
             Self::Qpnoise => CanonicalAnalysisKind::Qpnoise,
             Self::Qpxf => CanonicalAnalysisKind::Qpxf,
-            Self::TransientNoise => CanonicalAnalysisKind::TransientNoise,
             Self::DcMismatch => CanonicalAnalysisKind::DcMismatch,
         }
+    }
+
+    /// Whether a task this kind prepared may carry the tag `tag`.
+    ///
+    /// A kind names its own tag, with one exception: a transient with its
+    /// noise block on is the engine's transient-noise request, so a transient
+    /// instance answers for either tag.
+    pub const fn prepares_tag(self, tag: u8) -> bool {
+        self.canonical_kind().tag() == tag
+            || (matches!(self, Self::Transient)
+                && tag == CanonicalAnalysisKind::TransientNoise.tag())
     }
 
     /// What a run of this kind may be cited for.
@@ -645,15 +566,7 @@ impl AnalysisKind {
     pub const fn advances_time(self) -> bool {
         matches!(
             self,
-            Self::Transient
-                | Self::Pss
-                | Self::Envelope
-                | Self::Soa
-                | Self::TransientNoise
-                | Self::MonteCarlo
-                | Self::Optimization
-                | Self::Temperature
-                | Self::Corner
+            Self::Transient | Self::Pss | Self::Envelope | Self::MonteCarlo | Self::Optimization
         )
     }
 
@@ -704,15 +617,11 @@ impl AnalysisKind {
             | Self::Sensitivity
             | Self::MonteCarlo
             | Self::Stb
-            | Self::Temperature
             | Self::SParameter
             | Self::TransferFunction
-            | Self::Corner
             | Self::Envelope
             | Self::Optimization
-            | Self::Soa
             | Self::Disto
-            | Self::TransientNoise
             | Self::DcMismatch
             | Self::Pss
             | Self::HarmonicBalance
@@ -787,7 +696,6 @@ mod tests {
                 AnalysisKind::Qpac,
                 AnalysisKind::Qpnoise,
                 AnalysisKind::Qpxf,
-                AnalysisKind::TransientNoise,
                 AnalysisKind::DcMismatch,
             ],
             "the preview set moved; a kind leaving it must also leave the \
@@ -822,7 +730,13 @@ mod tests {
             );
         }
         assert_eq!(ids.len(), AnalysisKind::ALL.len());
-        assert_eq!(AnalysisKind::from_singleton_index(35), None);
+        assert_eq!(
+            AnalysisKind::from_singleton_index(AnalysisKind::ALL.len()),
+            None
+        );
+        // Temperature and corners are run-set axes, never an analysis.
+        assert!(serde_json::from_str::<AnalysisKind>(r#""temp""#).is_err());
+        assert!(serde_json::from_str::<AnalysisKind>(r#""corner""#).is_err());
         assert_eq!(AnalysisKind::from_stable_id("AC"), None);
         assert_eq!(AnalysisKind::from_stable_id("reliability"), None);
         assert!(serde_json::from_str::<AnalysisKind>(r#""reliability""#).is_err());
@@ -865,7 +779,6 @@ mod tests {
             AnalysisKind::TransferFunction,
             AnalysisKind::DcMismatch,
             AnalysisKind::Disto,
-            AnalysisKind::TransientNoise,
             AnalysisKind::Pss,
             AnalysisKind::HarmonicBalance,
             AnalysisKind::Qpss,
@@ -890,13 +803,12 @@ mod tests {
     #[test]
     fn canonical_manifest_order_and_metadata_are_complete() {
         let manifest = AnalysisKind::MANIFEST_ORDER;
-        assert_eq!(manifest.len(), 35);
-        assert_eq!(manifest[3], AnalysisKind::AcData);
-        assert_eq!(manifest[11], AnalysisKind::Qpss);
-        assert_eq!(manifest[14], AnalysisKind::Hbsp);
-        assert_eq!(manifest[25], AnalysisKind::TransientNoise);
-        assert_eq!(manifest[29], AnalysisKind::DcMismatch);
-        assert_eq!(manifest[31], AnalysisKind::Fft);
+        assert_eq!(manifest.len(), AnalysisKind::ALL.len());
+        assert_eq!(manifest[0], AnalysisKind::OperatingPoint);
+        assert_eq!(manifest[12], AnalysisKind::AcData);
+        assert_eq!(manifest[22], AnalysisKind::Envelope);
+        assert_eq!(manifest[26], AnalysisKind::Qpxf);
+        assert_eq!(manifest[28], AnalysisKind::Fft);
         let identities = manifest
             .into_iter()
             .map(AnalysisKind::stable_id)
@@ -907,8 +819,34 @@ mod tests {
             assert!(!kind.glyph().is_empty());
             assert!(!kind.label().is_empty());
             assert!(!kind.detail().is_empty());
-            assert!(!kind.category().label.is_empty());
         }
+    }
+
+    /// The catalogue draws its groups in [`AnalysisKind::GROUPS`] order and
+    /// each group's kinds in manifest order, so the manifest has to run group
+    /// by group; and a group of one is folded into its neighbour, so none is
+    /// left holding a single kind.
+    #[test]
+    fn the_manifest_runs_group_by_group_and_no_group_holds_one_kind() {
+        let groups = AnalysisKind::MANIFEST_ORDER
+            .into_iter()
+            .map(AnalysisKind::group)
+            .fold(Vec::<(&str, usize)>::new(), |mut runs, group| {
+                match runs.last_mut() {
+                    Some((last, count)) if *last == group => *count += 1,
+                    _ => runs.push((group, 1)),
+                }
+                runs
+            });
+        assert_eq!(
+            groups.iter().map(|(group, _)| *group).collect::<Vec<_>>(),
+            AnalysisKind::GROUPS,
+            "each group is one run, in the catalogue's order"
+        );
+        assert!(
+            groups.iter().all(|(_, count)| *count > 1),
+            "a group of one: {groups:?}"
+        );
     }
 
     /// Whoever adds a kind decides whether it steps time, because a wrong
@@ -922,12 +860,7 @@ mod tests {
             .filter(|kind| kind.advances_time())
             .map(AnalysisKind::stable_id)
             .collect::<Vec<_>>();
-        assert_eq!(
-            stepping,
-            [
-                "tran", "mc", "pss", "temp", "corner", "envelope", "opt", "soa", "tnoise"
-            ]
-        );
+        assert_eq!(stepping, ["tran", "mc", "pss", "envelope", "opt"]);
     }
 
     /// A catalog entry is a promise the reader will go looking for.

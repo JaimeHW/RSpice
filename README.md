@@ -123,7 +123,8 @@ How each analysis is requested from a deck or from `rspice run`:
 | Periodic stability | `.PSTB` | Floquet multipliers of a shooting `.PSS` |
 | Quasi-periodic | `.QPSS`, `.QPAC`, `.QPXF`, `.QPNOISE` | Multi-tone steady state and its small-signal analyses |
 | Periodic S-parameters, HB S-parameters, HB noise | Configured studies | `rspice study` and the application |
-| Safe operating area, optimization | Configured studies | `rspice study` and the application |
+| Optimization | Configured studies | `rspice study` and the application |
+| Safe-operating-area checks | Limits on every transient | Set up and read in the application's Verify > Checks |
 | Measurements | `.MEAS` | Over TRAN, DC, AC and NOISE; `GOAL`/`TOL` gates the exit status |
 
 `.STEP`, `.TEMP` and `--corners` multiply the analyses a deck requests rather

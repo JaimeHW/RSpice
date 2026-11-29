@@ -937,13 +937,10 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
             (drive.distof1 || (requests_second_tone(&disto.f2_over_f1) && drive.distof2))
                 .then_some("distortion drive")
         }
+        AnalysisDraft::Transient(draft) if draft.noise.enabled => Some("noise-transient drive"),
         // A transient re-evaluates every source at every accepted timestep,
-        // and Fourier, FFT, transient-noise and SOA runs are transients with a
-        // projection or a check on top.
-        AnalysisDraft::Transient(_) | AnalysisDraft::Fft(_) | AnalysisDraft::Soa(_) => {
-            Some("transient drive")
-        }
-        AnalysisDraft::TransientNoise(_) => Some("noise-transient drive"),
+        // and Fourier and FFT runs are transients with a projection on top.
+        AnalysisDraft::Transient(_) | AnalysisDraft::Fft(_) => Some("transient drive"),
         AnalysisDraft::Fourier(_) => Some("Fourier transient drive"),
         // Both shapes at once: the envelope run is a transient, and the sources
         // it names are the ones whose modulation it tracks. The named role wins
@@ -1000,8 +997,6 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         | AnalysisDraft::Hbsp(_)
         | AnalysisDraft::Psp(_)
         | AnalysisDraft::MonteCarlo(_)
-        | AnalysisDraft::Temperature(_)
-        | AnalysisDraft::Corner(_)
         | AnalysisDraft::Optimization(_) => None,
     };
     narrower.unwrap_or(DC_BIAS)

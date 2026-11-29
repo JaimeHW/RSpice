@@ -10,7 +10,7 @@ use rspice_core::abort_signal::AbortSignal;
 
 use crate::engine_services as svc_runner;
 
-use super::super::engine_bridge::{EngineBridge, SupplyCornerScale};
+use super::super::engine_bridge::EngineBridge;
 use super::AnalysisExecutionEnvironment;
 use crate::error::SimulationError;
 use crate::execution_artifact::ResolvedExecutionDependencies;
@@ -299,7 +299,7 @@ pub(super) fn run_spec_request_in_context(
                 &config,
                 netlist,
                 source_path,
-                point_scoped_supply_corner(&spec, &options),
+                None,
                 abort_flag,
             ),
         };
@@ -363,16 +363,14 @@ pub(super) fn run_spec_request_in_context(
         return Ok(result);
     }
     match spec {
-        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric | AnalysisSpec::Corner => {
-            sweeps::run_sweep_spec(
-                spec,
-                options,
-                netlist,
-                environment,
-                service_context,
-                checkpoint_observer,
-            )
-        }
+        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric => sweeps::run_sweep_spec(
+            spec,
+            options,
+            netlist,
+            environment,
+            service_context,
+            checkpoint_observer,
+        ),
         AnalysisSpec::Fft { request } => recorded_fft::run(&request, dependencies, service_context),
         AnalysisSpec::AcData {
             table_name,
@@ -386,15 +384,15 @@ pub(super) fn run_spec_request_in_context(
             &table_options,
             abort_flag,
         ),
-        AnalysisSpec::Optimization { .. }
-        | AnalysisSpec::Soa { .. }
-        | AnalysisSpec::DcMismatch { .. } => device::run_device_spec(
-            spec,
-            netlist,
-            options.study_base.as_ref(),
-            environment,
-            service_context,
-        ),
+        AnalysisSpec::Optimization { .. } | AnalysisSpec::DcMismatch { .. } => {
+            device::run_device_spec(
+                spec,
+                netlist,
+                options.study_base.as_ref(),
+                environment,
+                service_context,
+            )
+        }
         AnalysisSpec::Pss { .. }
         | AnalysisSpec::PssSpectrum { .. }
         | AnalysisSpec::HarmonicBalance { .. }
@@ -429,32 +427,6 @@ pub(super) fn run_spec_request_in_context(
         | AnalysisSpec::PoleZero { .. }
         | AnalysisSpec::Sensitivity { .. } => Err(config_backed_spec_routing_error(&spec)),
     }
-}
-
-/// The supply corner a request scoped to one PVT point must apply.
-///
-/// A corner contract narrowed to exactly one point is how a corner run's base
-/// analysis says which point it is; anything wider is a declared space, not a
-/// point, and scaling the deck's supplies by one of its values would be a
-/// fabrication. The operating point is excluded because its own run-point
-/// contract already carries the supply and applying it here as well would
-/// square the scale.
-fn point_scoped_supply_corner(
-    spec: &AnalysisSpec,
-    options: &SpecExecutionOptions,
-) -> Option<SupplyCornerScale> {
-    if matches!(spec, AnalysisSpec::LegacyDcOp | AnalysisSpec::DcOp { .. }) {
-        return None;
-    }
-    let contract = options.corner.as_ref()?;
-    let [point] = contract.points.as_slice() else {
-        return None;
-    };
-    Some(SupplyCornerScale {
-        corner_voltage: point.voltage,
-        nominal_voltage: contract.nominal_voltage?,
-        supply_source_names: contract.supply_source_names.clone(),
-    })
 }
 
 #[inline]
@@ -529,9 +501,7 @@ fn spec_variant_name(spec: &AnalysisSpec) -> &'static str {
         AnalysisSpec::Sensitivity { .. } => "AnalysisSpec::Sensitivity",
         AnalysisSpec::MonteCarlo { .. } => "AnalysisSpec::MonteCarlo",
         AnalysisSpec::Parametric => "AnalysisSpec::Parametric",
-        AnalysisSpec::Corner => "AnalysisSpec::Corner",
         AnalysisSpec::Optimization { .. } => "AnalysisSpec::Optimization",
-        AnalysisSpec::Soa { .. } => "AnalysisSpec::Soa",
         AnalysisSpec::Pss { .. } => "AnalysisSpec::Pss",
         AnalysisSpec::PssSpectrum { .. } => "AnalysisSpec::PssSpectrum",
         AnalysisSpec::HarmonicBalance { .. } => "AnalysisSpec::HarmonicBalance",
@@ -665,7 +635,7 @@ pub(in crate::runner) mod tests {
             netlist,
             netlist,
             rspice_simulation_contract::config::OpConfig {
-                temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Explicit,
+                temperature_mode: rspice_simulation_contract::config::OpTemperatureMode::Fixed,
                 temperature_celsius: temperature,
                 ..Default::default()
             },
@@ -1639,7 +1609,7 @@ R2 out 0 1k\n\
             stop_time: 1.0e-6,
             step_time: 1.0e-9,
             start_time: 0.0,
-            max_timestep: 1.0e-9,
+            max_timestep: Some(1.0e-9),
             seed: Some(seed),
             noise_fmax: 1.0e9,
             noise_fmin: None,
@@ -1731,7 +1701,7 @@ R2 out 0 1k\n\
             stop_time: 1.0e-6,
             step_time: 1.0e-9,
             start_time: 0.0,
-            max_timestep: 1.0e-9,
+            max_timestep: Some(1.0e-9),
             seed: Some(1),
             noise_fmax: 1.0e8,
             noise_fmin: None,
@@ -1795,7 +1765,7 @@ R2 out 0 1k\n\
             stop_time: 1.0e-6,
             step_time: 1.0e-9,
             start_time: 0.0,
-            max_timestep: 1.0e-9,
+            max_timestep: Some(1.0e-9),
             seed: Some(1),
             noise_fmax: 1.0e8,
             noise_fmin: None,
@@ -1984,20 +1954,15 @@ R2 out 0 1k\n\
             ),
             (
                 "device",
-                AnalysisSpec::Soa {
-                    import_model_voltage_ratings: false,
-                    rules: Vec::new(),
-                    observation: Default::default(),
-                    stop_time: 1.0e-6,
-                    step_time: 1.0e-9,
-                    check_vgs_max: true,
-                    max_vgs: 1.2,
-                    check_vds_max: false,
-                    max_vds: 1.2,
-                    check_vbe_max: false,
-                    max_vbe: 0.8,
-                    check_vce_max: false,
-                    max_vce: 1.2,
+                AnalysisSpec::DcMismatch {
+                    moment_options: Default::default(),
+                    output_expression: "V(out)".to_owned(),
+                    sigma_multiplier: 1.0,
+                    contributor_limit: 0,
+                    include_process: false,
+                    include_mismatch: true,
+                    normalized_contributions: true,
+                    contribution_threshold: None,
                 },
             ),
             (

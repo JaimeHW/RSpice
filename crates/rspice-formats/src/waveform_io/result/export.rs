@@ -319,7 +319,7 @@ pub(crate) const fn axis_signal_for_analysis_type(
 ) -> (&'static str, SignalType) {
     use AnalysisType as A;
     match analysis {
-        A::Transient | A::TransientNoise | A::Pss | A::Envelope | A::Soa => {
+        A::Transient | A::TransientNoise | A::Pss | A::Envelope => {
             ("time", SignalType::Time)
         }
         A::Ac
@@ -477,7 +477,6 @@ mod tests {
             (AnalysisType::TransientNoise, "time", SignalType::Time),
             (AnalysisType::Pss, "time", SignalType::Time),
             (AnalysisType::Envelope, "time", SignalType::Time),
-            (AnalysisType::Soa, "time", SignalType::Time),
             (AnalysisType::Ac, "frequency", SignalType::Frequency),
             (AnalysisType::Disto, "frequency", SignalType::Frequency),
             (AnalysisType::Tf, "frequency", SignalType::Frequency),
@@ -532,7 +531,7 @@ mod tests {
         );
         assert_eq!(
             distinct.len(),
-            33,
+            32,
             "AnalysisType has a variant this table does not pin; add its row and this count",
         );
     }

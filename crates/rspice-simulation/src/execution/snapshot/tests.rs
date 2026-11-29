@@ -48,95 +48,70 @@ fn pvt_selected_operating_point_controls_reach_each_worker_and_solve() {
         node_initialization: OpNodeInitialization::ForceIcValues,
         ..Default::default()
     };
-    for temperature in [false, true] {
-        let mut input = parts();
-        input.executable_netlist =
-            "configured OP points\nVDD in 0 1\nR1 in out 1k\nR2 out 0 1k\n.ic V(out)=0.8\n.end\n"
-                .into();
-        let mut declaration = if temperature {
-            temperature_task(vec![27.0, 125.0])
-        } else {
-            corner_task(
-                vec![rspice_vocabulary::product::ProcessCorner::TT],
-                vec![1.0],
-                vec![27.0, 125.0],
-                true,
+    let mut input = parts();
+    input.executable_netlist =
+        "configured OP points\nVDD in 0 1\nR1 in out 1k\nR2 out 0 1k\n.ic V(out)=0.8\n.end\n"
+            .into();
+    let mut declaration = temperature_task(vec![27.0, 125.0]);
+    let mode = CornerBaseMode::ConfiguredOp(Box::new(base.clone()));
+    let wire = WorkerCornerBaseMode::from(&mode);
+    let restored: WorkerCornerBaseMode =
+        serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+    declaration.spec_options.temp.as_mut().unwrap().base_mode = restored.into();
+    input.tasks = vec![prepared(
+        "configured-pvt-op",
+        "Configured OP study",
+        declaration,
+    )];
+    let mut altered = parts();
+    altered.executable_netlist = input.executable_netlist.clone();
+    altered.tasks = input.tasks.clone();
+    let snapshot = PreparedRunSnapshot::new(input).unwrap();
+    let options = &mut altered.tasks[0].task.spec_options;
+    let mode = &mut options.temp.as_mut().unwrap().base_mode;
+    let CornerBaseMode::ConfiguredOp(config) = mode else {
+        unreachable!()
+    };
+    config.node_initialization = OpNodeInitialization::UseIcAndNodeset;
+    altered.tasks[0].config_digest = altered.tasks[0].payload_digest();
+    assert_ne!(
+        snapshot.digest(),
+        PreparedRunSnapshot::new(altered).unwrap().digest()
+    );
+    let points: Vec<_> = snapshot
+        .tasks
+        .iter()
+        .filter(|task| task.declared_point.is_some())
+        .collect();
+    assert_eq!(points.len(), 2);
+    for (index, task) in points.iter().enumerate() {
+        let config = task.task.config.as_ref().unwrap();
+        let wire = WorkerAnalysisConfig::from(config);
+        let restored: WorkerAnalysisConfig =
+            serde_json::from_value(serde_json::to_value(&wire).unwrap()).unwrap();
+        let restored = AnalysisConfig::from(restored);
+        let result = crate::engine_bridge::EngineBridge::new()
+            .run(
+                &restored,
+                task.executable_netlist_override.as_ref().unwrap(),
             )
-        };
-        let mode = CornerBaseMode::ConfiguredOp(Box::new(base.clone()));
-        let wire = WorkerCornerBaseMode::from(&mode);
-        let restored: WorkerCornerBaseMode =
-            serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
-        if temperature {
-            declaration.spec_options.temp.as_mut().unwrap().base_mode = restored.into();
-        } else {
-            declaration.spec_options.corner.as_mut().unwrap().base_mode = restored.into();
-        }
-        input.tasks = vec![prepared(
-            "configured-pvt-op",
-            "Configured OP study",
-            declaration,
-        )];
-        let mut altered = parts();
-        altered.executable_netlist = input.executable_netlist.clone();
-        altered.tasks = input.tasks.clone();
-        let snapshot = PreparedRunSnapshot::new(input).unwrap();
-        let options = &mut altered.tasks[0].task.spec_options;
-        let mode = options
-            .temp
-            .as_mut()
-            .map(|contract| &mut contract.base_mode)
-            .or_else(|| {
-                options
-                    .corner
-                    .as_mut()
-                    .map(|contract| &mut contract.base_mode)
-            })
             .unwrap();
-        let CornerBaseMode::ConfiguredOp(config) = mode else {
-            unreachable!()
+        let output_voltage = result.measurement("V(out)").unwrap();
+        let crate::results::SimulationResult::DcOp(result) = result else {
+            panic!("OP result")
         };
-        config.node_initialization = OpNodeInitialization::UseIcAndNodeset;
-        altered.tasks[0].config_digest = altered.tasks[0].payload_digest();
-        assert_ne!(
-            snapshot.digest(),
-            PreparedRunSnapshot::new(altered).unwrap().digest()
+        assert!((output_voltage - 0.8).abs() < 1e-10);
+        assert_eq!(result.configuration.initial_guess, base.initial_guess);
+        assert_eq!(
+            result.configuration.node_initialization,
+            base.node_initialization
         );
-        let points: Vec<_> = snapshot
-            .tasks
-            .iter()
-            .filter(|task| task.declared_point.is_some())
-            .collect();
-        assert_eq!(points.len(), 2);
-        for (index, task) in points.iter().enumerate() {
-            let config = task.task.config.as_ref().unwrap();
-            let wire = WorkerAnalysisConfig::from(config);
-            let restored: WorkerAnalysisConfig =
-                serde_json::from_value(serde_json::to_value(&wire).unwrap()).unwrap();
-            let restored = AnalysisConfig::from(restored);
-            let result = crate::engine_bridge::EngineBridge::new()
-                .run(
-                    &restored,
-                    task.executable_netlist_override.as_ref().unwrap(),
-                )
-                .unwrap();
-            let output_voltage = result.measurement("V(out)").unwrap();
-            let crate::results::SimulationResult::DcOp(result) = result else {
-                panic!("OP result")
-            };
-            assert!((output_voltage - 0.8).abs() < 1e-10);
-            assert_eq!(result.configuration.initial_guess, base.initial_guess);
-            assert_eq!(
-                result.configuration.node_initialization,
-                base.node_initialization
-            );
-            assert_eq!(
-                result.configuration.temperature_celsius,
-                [27.0, 125.0][index]
-            );
-            assert_eq!(result.configuration.run_point.index, index);
-            assert_eq!(result.configuration.run_point.count, 2);
-        }
+        assert_eq!(
+            result.configuration.temperature_celsius,
+            [27.0, 125.0][index]
+        );
+        assert_eq!(result.configuration.run_point.index, index);
+        assert_eq!(result.configuration.run_point.count, 2);
     }
 }
 
@@ -190,47 +165,6 @@ fn monte_carlo_task() -> QueuedAnalysis {
         config: None,
         spec_options: SpecExecutionOptions::default(),
         analysis_line: ".mc 4 gauss 0.1 seed 17 params rload".to_owned(),
-    }
-}
-
-fn corner_task(
-    process_corners: Vec<rspice_vocabulary::product::ProcessCorner>,
-    voltages: Vec<f64>,
-    temperatures_c: Vec<f64>,
-    full_matrix: bool,
-) -> QueuedAnalysis {
-    QueuedAnalysis {
-        numeric_override: None,
-        spec: AnalysisSpec::Corner,
-        config: None,
-        spec_options: SpecExecutionOptions {
-            corner: Some(crate::sweeps::CornerRunConfig {
-                process_corners,
-                voltages,
-                supply_source_names: vec!["VDD".to_owned()],
-                temperatures_c,
-                full_matrix,
-                nominal_voltage: Some(1.0),
-                base_mode: crate::sweeps::CornerBaseMode::Op,
-                model_bindings: Vec::new(),
-                points: Vec::new(),
-            }),
-            ..SpecExecutionOptions::default()
-        },
-        analysis_line: ".corner".to_owned(),
-    }
-}
-
-fn corner_binding(
-    process: rspice_vocabulary::product::ProcessCorner,
-    source_label: &str,
-    saturation_current: &str,
-) -> rspice_model_library::CornerModelBinding {
-    rspice_model_library::CornerModelBinding {
-        process,
-        source_label: source_label.to_owned(),
-        section: Some(process.short_name().to_owned()),
-        materialized_model_cards: format!(".model DPROCESS D (IS={saturation_current})"),
     }
 }
 
@@ -1570,123 +1504,6 @@ fn model_identity_set_order_does_not_change_snapshot_identity() {
     assert_eq!(forward.digest(), reverse.digest());
 }
 
-#[test]
-fn pvt_metadata_counts_the_exact_full_corner_matrix_declared_by_one_task() {
-    use rspice_vocabulary::product::ProcessCorner;
-    let mut matrix = parts();
-    let mut corner = corner_task(
-        vec![ProcessCorner::TT, ProcessCorner::FF],
-        vec![0.9, 1.1],
-        vec![-40.0, 125.0],
-        true,
-    );
-    corner
-        .spec_options
-        .corner
-        .as_mut()
-        .expect("corner config")
-        .model_bindings = vec![corner_binding(ProcessCorner::FF, "ff.lib", "1e-11")];
-    matrix.tasks = vec![prepared("corner", "Corner", corner)];
-
-    let snapshot = PreparedRunSnapshot::new(matrix).expect("full corner matrix snapshot");
-    assert_eq!(snapshot.pvt_points.len(), 8);
-    assert_eq!(snapshot.metadata().pvt_point_count, 8);
-    // Nine tasks for eight declared points: the eight solves, then the
-    // declaration, whose turn assembles the family and reaches no engine. The
-    // declaration used to sit beside the points and solve all eight again
-    // inside its own executor, so the sweep cost sixteen solves. What counts
-    // the solves is the number of tasks carrying a point.
-    assert_eq!(snapshot.tasks.len(), 9);
-    assert_eq!(
-        snapshot
-            .tasks
-            .iter()
-            .filter(|task| task.declared_point.is_some())
-            .count(),
-        8,
-        "one solve per declared point, and a ninth task that solves nothing"
-    );
-    assert!(
-        snapshot
-            .tasks
-            .iter()
-            .take(8)
-            .all(|task| task.declared_point.is_some() && task.pvt_point.is_some()),
-        "every solving task is one attributed point of the declaration"
-    );
-    // Last, not first. Retained results must stay an ordered prefix of this
-    // list even when a run stops part-way, and the assembly cannot produce a
-    // result before its points have produced theirs.
-    let assembly = snapshot.tasks.last().expect("nine expanded tasks");
-    assert!(matches!(assembly.task.spec, AnalysisSpec::Corner));
-    assert!(assembly.declared_point.is_none() && assembly.pvt_point.is_none());
-}
-
-/// A diagonal sweep pairs the axes index by index, and axes of different
-/// non-scalar lengths have no such pairing.
-///
-/// This used to expand by modular arithmetic: two processes against three
-/// voltages produced a third point whose process silently wrapped back to the
-/// first, so the manifest recorded a corner the plan never declared. The
-/// expansion now refuses it, and a scalar axis — which is genuinely shared by
-/// every point — still pairs with any length.
-#[test]
-fn a_diagonal_corner_sweep_refuses_unequal_axes_and_shares_a_scalar_one() {
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let mut unequal = parts();
-    let mut corner = corner_task(
-        vec![ProcessCorner::SS, ProcessCorner::FF],
-        vec![0.9, 1.0, 1.1],
-        vec![-40.0, 125.0],
-        false,
-    );
-    corner
-        .spec_options
-        .corner
-        .as_mut()
-        .expect("corner config")
-        .model_bindings = vec![
-        corner_binding(ProcessCorner::SS, "ss.lib", "1e-13"),
-        corner_binding(ProcessCorner::FF, "ff.lib", "1e-11"),
-    ];
-    unequal.tasks = vec![prepared("corner", "Corner", corner)];
-
-    let error = PreparedRunSnapshot::new(unequal)
-        .expect_err("2 processes, 3 voltages and 2 temperatures have no diagonal pairing");
-    assert!(
-        format!("{error}").contains("equal non-scalar axis lengths"),
-        "{error}"
-    );
-
-    let mut paired = parts();
-    let mut corner = corner_task(
-        vec![ProcessCorner::SS, ProcessCorner::FF],
-        vec![1.0],
-        vec![-40.0, 125.0],
-        false,
-    );
-    corner
-        .spec_options
-        .corner
-        .as_mut()
-        .expect("corner config")
-        .model_bindings = vec![
-        corner_binding(ProcessCorner::SS, "ss.lib", "1e-13"),
-        corner_binding(ProcessCorner::FF, "ff.lib", "1e-11"),
-    ];
-    paired.tasks = vec![prepared("corner", "Corner", corner)];
-
-    let snapshot = PreparedRunSnapshot::new(paired).expect("diagonal corner snapshot");
-    assert_eq!(snapshot.pvt_points.len(), 2);
-    assert_eq!(snapshot.pvt_points[0].process, ProcessCorner::SS);
-    assert_eq!(snapshot.pvt_points[0].voltage, Some(1.0));
-    assert_eq!(snapshot.pvt_points[0].temperature_celsius, -40.0);
-    assert_eq!(snapshot.pvt_points[1].process, ProcessCorner::FF);
-    assert_eq!(snapshot.pvt_points[1].voltage, Some(1.0));
-    assert_eq!(snapshot.pvt_points[1].temperature_celsius, 125.0);
-}
-
 /// A `.STEP` member that varies only the temperature is a point of the run's
 /// PVT set, as a temperature step's point is: the run counts it, and its task
 /// keeps the attribution it arrived with, nominal only at the reference.
@@ -1840,115 +1657,6 @@ fn pvt_operating_point_dispatches_three_exact_temperatures_and_retains_only_fina
 }
 
 #[test]
-fn op_plus_ss_corner_has_no_unrequested_reference_point() {
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let mut ss_corner = corner_task(vec![ProcessCorner::SS], vec![0.9], vec![125.0], true);
-    ss_corner
-        .spec_options
-        .corner
-        .as_mut()
-        .expect("corner config")
-        .model_bindings = vec![corner_binding(ProcessCorner::SS, "ss.lib", "1e-13")];
-    let mut ss_only = parts();
-    ss_only.tasks.push(prepared("ss", "SS Corner", ss_corner));
-
-    let snapshot = PreparedRunSnapshot::new(ss_only).expect("SS-only PVT snapshot");
-    assert_eq!(snapshot.pvt_points.len(), 1);
-    assert_eq!(snapshot.pvt_points[0].process, ProcessCorner::SS);
-    assert_eq!(snapshot.pvt_points[0].temperature_celsius, 125.0);
-    let config = snapshot.tasks[0]
-        .queued_analysis()
-        .config
-        .as_ref()
-        .and_then(|config| match config {
-            AnalysisConfig::DcOp(config) => Some(config),
-            _ => None,
-        })
-        .expect("expanded OP config");
-    assert_eq!(config.run_point.process, ProcessCorner::SS);
-    assert_eq!(config.run_point.count, 1);
-}
-
-#[test]
-fn process_and_voltage_axes_change_the_authorized_op_execution_contract() {
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let mut corner = corner_task(
-        vec![ProcessCorner::TT, ProcessCorner::SS],
-        vec![1.0, 1.2],
-        vec![27.0],
-        true,
-    );
-    corner
-        .spec_options
-        .corner
-        .as_mut()
-        .expect("corner config")
-        .model_bindings = vec![
-        corner_binding(ProcessCorner::TT, "tt.lib", "1e-12"),
-        corner_binding(ProcessCorner::SS, "ss.lib", "1e-13"),
-    ];
-    let mut pvt = parts();
-    pvt.executable_netlist = "pvt\nVDD in 0 1\nR1 in 0 1k\n.op\n.end\n".to_owned();
-    pvt.tasks.push(prepared("corner", "Corner", corner));
-    let snapshot = PreparedRunSnapshot::new(pvt).expect("PVT snapshot");
-    assert_eq!(snapshot.pvt_points.len(), 4);
-    assert_eq!(
-        snapshot
-            .tasks
-            .iter()
-            .filter(|task| task.authored_instance_id == instance_id("op"))
-            .filter(|task| { matches!(task.task.config.as_ref(), Some(AnalysisConfig::DcOp(_))) })
-            .count(),
-        4
-    );
-
-    let digest = snapshot.digest();
-    let permit = crate::execution::permit::ExecutionPermitIssuer::default()
-        .issue(digest)
-        .expect("permit");
-    let proof = permit.consume(digest, digest).expect("consume permit");
-    let dispatch = snapshot.authorize_dispatch(proof).expect("authorize PVT");
-    let mut seen_contracts = HashSet::new();
-    let mut seen_process_sources = HashMap::new();
-    let mut seen_supplies = HashSet::new();
-    for task in dispatch.into_tasks().into_iter().take(4) {
-        assert_eq!(task.authored_instance_id(), instance_id("op"));
-        let config_digest = task.config_digest();
-        let resolved = task
-            .resolve_dependency_artifacts(&HashMap::new())
-            .expect("OP has no typed dependencies");
-        let parts = resolved.into_runner_parts();
-        let (queued, source) = (parts.task, parts.executable_netlist);
-        let Some(AnalysisConfig::DcOp(config)) = queued.config else {
-            panic!("OP config")
-        };
-        seen_contracts.insert(config_digest);
-        seen_supplies.insert(config.run_point.supply_voltage.unwrap().to_bits());
-        seen_process_sources
-            .entry(config.run_point.process)
-            .or_insert_with(|| source.to_string());
-        let result = crate::engine_bridge::EngineBridge::new()
-            .run(&AnalysisConfig::DcOp(config.clone()), &source)
-            .expect("corner OP solve");
-        let supply_voltage = result.measurement("V(in)").expect("supply node");
-        let crate::results::SimulationResult::DcOp(_) = result else {
-            panic!("OP result")
-        };
-        assert!((supply_voltage - config.run_point.supply_voltage.unwrap()).abs() <= 1.0e-10);
-    }
-    assert_eq!(seen_contracts.len(), 4);
-    assert_eq!(seen_supplies.len(), 2);
-    assert!(seen_process_sources[&ProcessCorner::TT].contains("tt.lib"));
-    assert!(seen_process_sources[&ProcessCorner::SS].contains("ss.lib"));
-    assert_ne!(
-        seen_process_sources[&ProcessCorner::TT],
-        seen_process_sources[&ProcessCorner::SS]
-    );
-}
-
-#[test]
 fn downstream_ordering_dependency_targets_the_final_expanded_op_point() {
     let mut graph = parts();
     let original_op = instance_id("op");
@@ -1986,49 +1694,6 @@ fn downstream_ordering_dependency_targets_the_final_expanded_op_point() {
         .find(|task| matches!(task.task.spec, AnalysisSpec::Transient { .. }))
         .expect("transient task");
     assert_eq!(transient.dependencies(), &[op_tasks[1].instance_id()]);
-}
-
-#[test]
-fn identical_coordinates_with_different_model_contracts_do_not_deduplicate() {
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let corner_with = |label: &str, saturation_current: &str| {
-        let mut corner = corner_task(vec![ProcessCorner::TT], vec![1.0], vec![27.0], true);
-        corner
-            .spec_options
-            .corner
-            .as_mut()
-            .expect("corner config")
-            .model_bindings = vec![corner_binding(ProcessCorner::TT, label, saturation_current)];
-        corner
-    };
-    let mut ambiguous_coordinates = parts();
-    ambiguous_coordinates.tasks.push(prepared(
-        "corner-a",
-        "Corner A",
-        corner_with("a.lib", "1e-12"),
-    ));
-    ambiguous_coordinates.tasks.push(prepared(
-        "corner-b",
-        "Corner B",
-        corner_with("b.lib", "2e-12"),
-    ));
-
-    let snapshot = PreparedRunSnapshot::new(ambiguous_coordinates)
-        .expect("distinct source contracts remain distinct points");
-    assert_eq!(snapshot.pvt_points.len(), 2);
-    let op_sources = snapshot
-        .tasks
-        .iter()
-        .filter(|task| task.authored_instance_id == instance_id("op"))
-        .filter_map(|task| {
-            matches!(task.task.config.as_ref(), Some(AnalysisConfig::DcOp(_)))
-                .then(|| task.executable_netlist_override.as_deref())
-                .flatten()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(op_sources.len(), 2);
-    assert_ne!(op_sources[0], op_sources[1]);
 }
 
 #[test]
@@ -2519,309 +2184,6 @@ fn expanded_op_points_are_attributed_and_an_unexpanded_task_is_not() {
             "a temperature-only axis has no corner contract to name"
         );
     }
-}
-
-/// A supply axis makes exactly one point nominal — the reference process at
-/// the reference temperature and the contract's nominal supply — so a limit
-/// scoped to nominal cannot be answered by a derated point.
-#[test]
-fn a_corner_axis_marks_exactly_one_point_nominal_and_names_its_contract() {
-    use rspice_vocabulary::product::ProcessCorner;
-
-    let mut corner = corner_task(
-        vec![ProcessCorner::TT, ProcessCorner::SS],
-        vec![1.0, 1.2],
-        vec![27.0],
-        true,
-    );
-    corner
-        .spec_options
-        .corner
-        .as_mut()
-        .expect("corner config")
-        .model_bindings = vec![
-        corner_binding(ProcessCorner::TT, "tt.lib", "1e-12"),
-        corner_binding(ProcessCorner::SS, "ss.lib", "1e-13"),
-    ];
-    let mut pvt = parts();
-    pvt.executable_netlist = "pvt\nVDD in 0 1\nR1 in 0 1k\n.op\n.end\n".to_owned();
-    pvt.tasks.push(prepared("corner", "Corner", corner));
-
-    let snapshot = PreparedRunSnapshot::new(pvt).expect("PVT snapshot");
-    // Scoped to the operating point that was expanded over the axis. The
-    // corner declaration expands over the same four points in its own right,
-    // and its attribution is asserted where that expansion is the subject.
-    let points: Vec<_> = snapshot
-        .tasks
-        .iter()
-        .filter(|task| task.authored_instance_id == instance_id("op"))
-        .filter_map(PreparedTask::pvt_point)
-        .collect();
-
-    assert_eq!(points.len(), 4);
-    let nominal: Vec<_> = points.iter().filter(|point| point.is_nominal()).collect();
-    assert_eq!(nominal.len(), 1);
-    assert_eq!(nominal[0].process(), "TT");
-    assert_eq!(nominal[0].supply_voltage(), Some(1.0));
-    assert_eq!(nominal[0].temperature_celsius(), 27.0);
-    assert!(
-        points.iter().all(|point| point.corner_contract().is_some()),
-        "a corner axis binds process models through a contract, and the point names it"
-    );
-    assert_eq!(
-        points
-            .iter()
-            .filter(|point| point.process() == "SS")
-            .count(),
-        2
-    );
-}
-
-/// The deck a corner run's base analysis is declared against, with a `.MEAS`
-/// statement so the retained result carries more than waveforms.
-const CORNER_EVIDENCE_DECK: &str = "corner evidence\n\
-     VDD vdd 0 DC 1.8\n\
-     R1 vdd out 1k\n\
-     R2 out 0 1k\n\
-     C1 out 0 1p\n\
-     .tran 1n 100n\n\
-     .meas tran vout FIND V(out) AT=100n\n\
-     .end\n";
-
-/// A two-point transient corner declaration with a real supply and process
-/// axis, paired diagonally so the nominal point and one derated point are the
-/// whole space.
-fn transient_corner_task() -> QueuedAnalysis {
-    use crate::sweeps::{CornerBaseMode, CornerRunConfig};
-    use rspice_vocabulary::product::ProcessCorner;
-
-    QueuedAnalysis {
-        numeric_override: None,
-        spec: AnalysisSpec::Corner,
-        config: None,
-        spec_options: SpecExecutionOptions {
-            corner: Some(CornerRunConfig {
-                process_corners: vec![ProcessCorner::TT, ProcessCorner::SS],
-                voltages: vec![1.8, 1.62],
-                supply_source_names: vec!["VDD".to_owned()],
-                temperatures_c: vec![27.0, 125.0],
-                full_matrix: false,
-                nominal_voltage: Some(1.8),
-                base_mode: CornerBaseMode::Transient {
-                    stop_time: 100.0e-9,
-                    step_time: 1.0e-9,
-                },
-                model_bindings: vec![
-                    corner_binding(ProcessCorner::TT, "tt.lib", "1e-12"),
-                    corner_binding(ProcessCorner::SS, "ss.lib", "1e-13"),
-                ],
-                points: Vec::new(),
-            }),
-            ..SpecExecutionOptions::default()
-        },
-        analysis_line: ".corner".to_owned(),
-    }
-}
-
-fn transient_corner_parts() -> SnapshotParts {
-    let mut corner_run = parts();
-    corner_run.executable_netlist = CORNER_EVIDENCE_DECK.to_owned();
-    corner_run.tasks = vec![prepared("corner", "Corner", transient_corner_task())];
-    corner_run
-}
-
-#[test]
-fn pvt_base_transient_window_reaches_each_point_and_its_displayed_card() {
-    use crate::sweeps::CornerBaseMode;
-    let mode = CornerBaseMode::TransientWindow {
-        stop_time: 100e-9,
-        step_time: 1e-9,
-        start_time: 20e-9,
-        max_timestep: Some(0.5e-9),
-        uic: true,
-    };
-    for temperature in [false, true] {
-        let mut input = transient_corner_parts();
-        let mut declaration = if temperature {
-            temperature_task(vec![27.0, 125.0])
-        } else {
-            transient_corner_task()
-        };
-        if temperature {
-            declaration.spec_options.temp.as_mut().unwrap().base_mode = mode.clone();
-        } else {
-            declaration.spec_options.corner.as_mut().unwrap().base_mode = mode.clone();
-        }
-        input.tasks = vec![prepared("pvt", "PVT transient", declaration)];
-        let snapshot = PreparedRunSnapshot::new(input).unwrap();
-        let points: Vec<_> = snapshot
-            .tasks
-            .iter()
-            .filter(|task| task.declared_point.is_some())
-            .collect();
-        assert_eq!(points.len(), 2);
-        for task in points {
-            assert!(matches!(task.task.spec,
-                AnalysisSpec::Transient { stop_time, step_time, start_time, max_timestep, uic }
-                if stop_time == 100e-9 && step_time == 1e-9 && start_time == 20e-9
-                    && max_timestep == Some(0.5e-9) && uic));
-            let deck = format!("PVT card\n{}\n.end\n", task.task.analysis_line);
-            let parsed = rspice_core::Netlist::parse(&deck).unwrap();
-            assert!(matches!(parsed.analyses.as_slice(),
-                [rspice_core::netlist::AnalysisCommand::Tran { step, stop, start, max_step, uic }]
-                if *step == 1e-9 && *stop == 100e-9 && *start == Some(20e-9)
-                    && *max_step == Some(0.5e-9) && *uic));
-        }
-    }
-}
-
-/// A corner run's base analysis is the thing declared over the points, so each
-/// point has to become a task of that analysis kind. Until it did, a corner
-/// transient produced one scalar per node and no `.MEAS` result at all.
-#[test]
-fn a_transient_corner_run_expands_into_one_task_per_declared_point() {
-    let snapshot =
-        PreparedRunSnapshot::new(transient_corner_parts()).expect("transient corner snapshot");
-
-    let point_tasks: Vec<_> = snapshot
-        .tasks
-        .iter()
-        .filter(|task| task.pvt_point().is_some())
-        .collect();
-    assert_eq!(point_tasks.len(), 2);
-    assert!(
-        point_tasks
-            .iter()
-            .all(|task| matches!(task.task.spec, AnalysisSpec::Transient { .. })),
-        "the corner's base analysis is what each point runs"
-    );
-    assert!(
-        point_tasks.iter().all(|task| task.task.config.is_none()),
-        "a point task keeps the corner contract on its request so the supply \
-         corner reaches the elaborated circuit"
-    );
-
-    let attributed: Vec<_> = point_tasks
-        .iter()
-        .filter_map(|task| task.pvt_point())
-        .map(|point| {
-            (
-                point.process().to_owned(),
-                point.supply_voltage(),
-                point.temperature_celsius(),
-                point.is_nominal(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        attributed,
-        vec![
-            ("TT".to_owned(), Some(1.8), 27.0, true),
-            ("SS".to_owned(), Some(1.62), 125.0, false),
-        ]
-    );
-
-    for (task, expected_temperature) in point_tasks.iter().zip([27.0, 125.0]) {
-        let deck = task
-            .executable_netlist_override
-            .as_deref()
-            .expect("a point task always writes its own deck");
-        let parsed = rspice_core::Netlist::parse(deck).expect("point deck parses");
-        assert_eq!(
-            parsed.options.temp,
-            Some(expected_temperature),
-            "the point's temperature is stated by its own deck"
-        );
-        assert!(
-            deck.contains("IS=1e-12") || deck.contains("IS=1e-13"),
-            "the point's deck carries the process models its corner binds"
-        );
-    }
-
-    // The declaration keeps its own task and its own identity, but it is no
-    // longer a solve: it comes last, after the two points, and its turn
-    // assembles the family from them.
-    assert_eq!(snapshot.tasks.len(), point_tasks.len() + 1);
-    let unexpanded = prepared("corner", "Corner", transient_corner_task());
-    assert!(
-        point_tasks
-            .iter()
-            .all(|task| task.authored_instance_id == unexpanded.instance_id
-                && task.instance_id != unexpanded.instance_id),
-        "a point carries the declaration's authorship without taking its identity"
-    );
-    let assembly = snapshot.tasks.last().expect("the declaration is retained");
-    assert_eq!(assembly.instance_id, unexpanded.instance_id);
-    assert_eq!(assembly.config_digest, unexpanded.config_digest);
-    assert!(matches!(assembly.task.spec, AnalysisSpec::Corner));
-    assert_eq!(assembly.executable_netlist_override, None);
-}
-
-/// The declaration produces no execution artifact, so anything ordered after it
-/// binds to the last *point* — the task whose completion means the declared
-/// space has been solved — and not to the assembly that follows it.
-#[test]
-fn an_analysis_ordered_after_a_corner_run_waits_for_its_last_point() {
-    let mut dependent_run = transient_corner_parts();
-    dependent_run.tasks.push(prepared_with(
-        "after-corner",
-        ObjectRevision::INITIAL,
-        vec![instance_id("corner")],
-        "Transient",
-        transient_task(),
-    ));
-
-    let snapshot = PreparedRunSnapshot::new(dependent_run).expect("dependent corner snapshot");
-
-    let last_point = snapshot
-        .tasks
-        .iter()
-        .rfind(|task| task.declared_point.is_some())
-        .expect("the corner expanded into points");
-    let dependent = snapshot
-        .tasks
-        .iter()
-        .find(|task| task.instance_id == instance_id("after-corner"))
-        .expect("the dependent keeps its own identity");
-    assert_eq!(dependent.dependencies, vec![last_point.instance_id]);
-    assert_ne!(
-        last_point.instance_id,
-        instance_id("corner"),
-        "the declaration's own identity is no longer dispatchable"
-    );
-}
-
-/// A point's configuration digest is its identity as a payload. Two points of
-/// one contract must never share it — a filtered space and a full expansion
-/// already collide on their axes — and preparing the same declaration twice
-/// must land on the same digests or a retained result could never be matched
-/// back to the point that produced it.
-#[test]
-fn every_corner_point_earns_its_own_reproducible_configuration_digest() {
-    let first = PreparedRunSnapshot::new(transient_corner_parts()).expect("first preparation");
-    let second = PreparedRunSnapshot::new(transient_corner_parts()).expect("second preparation");
-
-    let digests = |snapshot: &PreparedRunSnapshot| {
-        snapshot
-            .tasks
-            .iter()
-            .filter(|task| task.pvt_point().is_some())
-            .map(|task| (task.instance_id, task.config_digest))
-            .collect::<Vec<_>>()
-    };
-
-    let first_digests = digests(&first);
-    assert_eq!(first_digests.len(), 2);
-    assert_ne!(
-        first_digests[0].1, first_digests[1].1,
-        "two points of one contract are two payloads"
-    );
-    assert_ne!(first_digests[0].0, first_digests[1].0);
-    assert_eq!(
-        first_digests,
-        digests(&second),
-        "the same declaration prepares to the same point identities and digests"
-    );
 }
 
 #[test]

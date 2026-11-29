@@ -60,7 +60,7 @@ fn a_registry_over_an_unresolvable_plan_refuses_rather_than_reading_as_empty() {
             "{page:?} must say what it cannot state, in its own subject's words:\n{rendered}"
         );
         assert!(
-            rendered.contains("has not been migrated to stable analysis-instance identity"),
+            rendered.contains("the setup holds no simulation plan"),
             "{page:?} must carry the reason the plan would not resolve:\n{rendered}"
         );
         for heading in headings {

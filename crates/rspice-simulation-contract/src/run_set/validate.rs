@@ -4,6 +4,8 @@
 //! point at the control that caused it, and so a refusal keeps its meaning when
 //! its wording changes.
 
+use std::collections::HashSet;
+
 use super::{RunSetCompositionMode, RunSetDimensionKind, RunSetState, RunSetTargets};
 use crate::analysis_kind::AnalysisKind;
 
@@ -87,22 +89,6 @@ pub fn validate_for_plan(
             "Enable at least one analysis for the run set to run.",
         );
     }
-    let has_axes = state.enabled_dimensions().next().is_some();
-    if !has_axes {
-        return validation;
-    }
-    for kind in enabled_analysis_kinds.iter().copied() {
-        let nested_declaration = matches!(kind, AnalysisKind::Temperature | AnalysisKind::Corner);
-        if nested_declaration {
-            validation.push_global_error(
-                "RUNSET-ANALYSIS-COMPOSITION",
-                format!(
-                    "{} owns an internal point declaration and cannot also execute across enabled global Run Set axes. Disable the global axes or disable this nested declaration; an implicit cross-product of two point authorities is prohibited.",
-                    kind.label()
-                ),
-            );
-        }
-    }
     validation
 }
 
@@ -143,7 +129,9 @@ pub fn validate_with_task_count(
     let mut warnings = Vec::new();
 
     let mut seen_dimension_ids: Vec<&str> = Vec::new();
-    let mut seen_value_ids: Vec<&str> = Vec::new();
+    // A set, not a list: a range as long as the machine holds is checked
+    // in one pass rather than every value against every other.
+    let mut seen_value_ids: HashSet<&str> = HashSet::new();
     let mut seen_kinds: Vec<RunSetDimensionKind> = Vec::new();
     let mut parameter_authorities: Vec<(&str, String)> = Vec::new();
     let mut source_authorities: Vec<(&str, String)> = Vec::new();
@@ -160,14 +148,14 @@ pub fn validate_with_task_count(
         seen_dimension_ids.push(&dimension.id);
 
         for value in &dimension.values {
-            if value.id.trim().is_empty() || seen_value_ids.contains(&value.id.as_str()) {
+            let first_seen = seen_value_ids.insert(value.id.as_str());
+            if value.id.trim().is_empty() || !first_seen {
                 errors.push(RunSetError::about(
                     "RUNSET-VALUE-ID",
                     &dimension.id,
                     "Value identities must be present and globally unique.",
                 ));
             }
-            seen_value_ids.push(&value.id);
         }
 
         if !dimension.enabled {
@@ -214,6 +202,13 @@ pub fn validate_with_task_count(
         {
             errors.push(RunSetError::about(
                 "RUNSET-VALUE-UNIT",
+                &dimension.id,
+                format!("{}: {reason}", dimension.name),
+            ));
+        }
+        if let Some(reason) = dimension.written().repeat(dimension.kind()) {
+            errors.push(RunSetError::about(
+                "RUNSET-VALUE-REPEAT",
                 &dimension.id,
                 format!("{}: {reason}", dimension.name),
             ));

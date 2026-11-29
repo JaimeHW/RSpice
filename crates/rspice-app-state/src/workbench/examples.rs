@@ -118,7 +118,6 @@ impl ExampleAnalysis {
             plan.remove(id, Vec::new())
                 .map_err(|error| error.to_string())?;
         }
-        setup.refresh_legacy_analysis_projections();
         shown.ok_or_else(|| "an example plans at least one analysis".to_owned())
     }
 }

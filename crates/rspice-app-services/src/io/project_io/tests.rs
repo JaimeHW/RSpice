@@ -57,7 +57,7 @@ impl ConsoleText for ProjectIoError {
 
 fn operating_point_payload_fixture() -> AnalysisResultPayload {
     AnalysisResultPayload::OperatingPoint {
-        temperature_mode: crate::state::OperatingPointTemperatureEvidence::PvtRunSet,
+        temperature_mode: crate::state::OperatingPointTemperatureEvidence::RunSet,
         temperature_celsius: 27.0,
         initial_guess: crate::state::OperatingPointInitialGuessEvidence::Automatic,
         node_initialization:
@@ -1104,73 +1104,9 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
         ),
     );
     run.add_analysis(
-        AnalysisResult::new(4, AnalysisType::Soa, "SOA")
-            .with_family_metadata(AnalysisResultFamilyMetadata::Soa {
-                time: vec![0.0, 1.0],
-            })
-            .with_result_payload(AnalysisResultPayload::Soa {
-                source_history: None,
-                evaluations: vec![crate::state::SoaEvaluationEvidence {
-                    duration: None,
-                    thresholds: Default::default(),
-                    envelope: None,
-                    derating: None,
-                    device_id: "M1".to_owned(),
-                    parameter: crate::state::SoaParameterEvidence::DrainSourceVoltage,
-                    limit_value: 3.3,
-                    worst_actual_value: 3.2,
-                    worst_time_s: 1.0,
-                    sample_count: 2,
-                    unit: "V".to_owned(),
-                    description: "Maximum drain-source voltage".to_owned(),
-                    verdict: crate::state::SoaRuleVerdictEvidence::Warning,
-                }],
-                violations: vec![crate::state::SoaViolationEvidence {
-                    device_id: "M1".to_owned(),
-                    parameter: crate::state::SoaParameterEvidence::DrainSourceVoltage,
-                    limit_value: 3.3,
-                    actual_value: 3.2,
-                    time_s: 1.0,
-                    severity: crate::state::SoaViolationSeverityEvidence::Warning,
-                }],
-            }),
-    );
-    run.add_analysis(
-        AnalysisResult::new(5, AnalysisType::Soa, "SOA")
-            .with_family_metadata(AnalysisResultFamilyMetadata::Soa {
-                time: vec![0.0, 1.0],
-            })
-            .with_result_payload(AnalysisResultPayload::Soa {
-                source_history: None,
-                evaluations: vec![crate::state::SoaEvaluationEvidence {
-                    duration: None,
-                    thresholds: Default::default(),
-                    envelope: None,
-                    derating: None,
-                    device_id: "M1".to_owned(),
-                    parameter: crate::state::SoaParameterEvidence::DrainSourceVoltage,
-                    limit_value: 3.3,
-                    worst_actual_value: 3.2,
-                    worst_time_s: 1.0,
-                    sample_count: 2,
-                    unit: "V".to_owned(),
-                    description: "Maximum drain-source voltage".to_owned(),
-                    verdict: crate::state::SoaRuleVerdictEvidence::Warning,
-                }],
-                violations: vec![crate::state::SoaViolationEvidence {
-                    device_id: "M1".to_owned(),
-                    parameter: crate::state::SoaParameterEvidence::DrainSourceVoltage,
-                    limit_value: 3.3,
-                    actual_value: 3.2,
-                    time_s: 1.0,
-                    severity: crate::state::SoaViolationSeverityEvidence::Warning,
-                }],
-            }),
-    );
-    run.add_analysis(
         AnalysisResult::new(6, AnalysisType::DcOp, "OP").with_result_payload(
             AnalysisResultPayload::OperatingPoint {
-                temperature_mode: crate::state::OperatingPointTemperatureEvidence::PvtRunSet,
+                temperature_mode: crate::state::OperatingPointTemperatureEvidence::RunSet,
                 temperature_celsius: 27.0,
                 initial_guess: crate::state::OperatingPointInitialGuessEvidence::PreviousCompatible,
                 node_initialization:
@@ -1253,14 +1189,6 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
         restored.retained.runs[0].analyses[3].result_payload,
         simulation.retained.runs[0].analyses[3].result_payload
     );
-    assert_eq!(
-        restored.retained.runs[0].analyses[4].result_payload,
-        simulation.retained.runs[0].analyses[4].result_payload
-    );
-    assert_eq!(
-        restored.retained.runs[0].analyses[5].result_payload,
-        simulation.retained.runs[0].analyses[5].result_payload
-    );
 
     let mut tampered: serde_json::Value = serde_json::from_str(&json).expect("project JSON");
     tampered["runs"][0]["analyses"][0]["result_payload"]["gain"] =
@@ -1275,7 +1203,7 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
     );
 
     let mut op_tampered: serde_json::Value = serde_json::from_str(&json).expect("project JSON");
-    op_tampered["runs"][0]["analyses"][5]["result_payload"]["mna_solution"][1] =
+    op_tampered["runs"][0]["analyses"][3]["result_payload"]["mna_solution"][1] =
         serde_json::json!(0.500_000_000_000_000_1_f64);
     let op_tampered: ProjectSimulationResults =
         serde_json::from_value(op_tampered).expect("tampered OP payload remains structural");
@@ -1283,20 +1211,6 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
         op_tampered
             .validate()
             .expect_err("OP MNA tampering invalidates the result digest")
-            .contains("result_data_digest does not match retained analysis content")
-    );
-
-    let mut soa_tampered: serde_json::Value = serde_json::from_str(&json).expect("project JSON");
-    soa_tampered["runs"][0]["analyses"][3]["result_payload"]["evaluations"][0]["worst_actual_value"] =
-        serde_json::json!(3.200_000_000_000_000_6_f64);
-    soa_tampered["runs"][0]["analyses"][3]["result_payload"]["violations"][0]["actual_value"] =
-        serde_json::json!(3.200_000_000_000_000_6_f64);
-    let soa_tampered: ProjectSimulationResults =
-        serde_json::from_value(soa_tampered).expect("tampered SOA payload remains structural");
-    assert!(
-        soa_tampered
-            .validate()
-            .expect_err("SOA field tampering invalidates the result digest")
             .contains("result_data_digest does not match retained analysis content")
     );
 
@@ -1309,18 +1223,6 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
         tf_tampered
             .validate()
             .expect_err("transfer-function field tampering invalidates the result digest")
-            .contains("result_data_digest does not match retained analysis content")
-    );
-
-    let mut soa_tampered: serde_json::Value = serde_json::from_str(&json).expect("project JSON");
-    soa_tampered["runs"][0]["analyses"][4]["result_payload"]["evaluations"][0]["description"] =
-        serde_json::json!("Changed rule description");
-    let soa_tampered: ProjectSimulationResults =
-        serde_json::from_value(soa_tampered).expect("tampered SOA payload remains structural");
-    assert!(
-        soa_tampered
-            .validate()
-            .expect_err("SOA field tampering invalidates the result digest")
             .contains("result_data_digest does not match retained analysis content")
     );
 

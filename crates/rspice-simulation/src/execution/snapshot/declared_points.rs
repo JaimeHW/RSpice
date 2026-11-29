@@ -1,131 +1,16 @@
-//! Expanding a PVT declaration into one prepared task per declared point.
+//! Expanding a deck's temperature step (`.step temp`, or a `.temp` card with
+//! several values) into one prepared task per declared temperature.
 //!
-//! A corner run and a temperature step are both a base analysis solved once at
-//! each point of a declared space. Neither declaration is ever dispatched, so
-//! everything the plotting family needs that a single point cannot state is
-//! frozen onto each point task here.
-//!
-//! The two axes enumerate different spaces and narrow different contracts, and
-//! that is all they do differently. Minting the task a point solves — its
+//! A temperature step is a base analysis solved once at each temperature. The
+//! declaration is never dispatched, so everything the plotting family needs
+//! that a single point cannot state is frozen onto each point task here: its
 //! derived identity, its attribution, its deck's temperature card, its base
-//! analysis and its rebound saved outputs — is one procedure, because a point
-//! of either space is the same kind of thing once it has been named.
+//! analysis and its rebound saved outputs.
 
 use super::*;
 
 use crate::point_family::{DeclaredAxisPoint, DeclaredRunPoint};
-use crate::sweeps::{CornerBaseMode, CornerRunConfig, TempRunConfig};
-
-/// One prepared task per point of a corner run's declared space.
-///
-/// The points come from the corner task's own contract rather than from the
-/// run-level PVT set, because these tasks must solve exactly the points the
-/// corner task itself solves; a run-level set merges the spaces of every
-/// corner declaration in the run and would put a foreign point on this one.
-///
-/// Each point states itself three times over, and the three are not
-/// interchangeable: the contract narrowed to a single point *declares* which
-/// point this is and is what makes the task's configuration digest its own;
-/// the deck *materializes* everything a deck can carry — the process models
-/// and the temperature card; and the supply scale is applied to the elaborated
-/// circuit at execution, because a supply corner multiplies existing source
-/// values and no card can express that.
-pub(super) fn expand_corner_run_point_tasks(
-    corner_task: &PreparedTask,
-    executable_netlist: &str,
-    corner_veriloga: &CornerVerilogARuntimes,
-    reference_process: ProcessCorner,
-    reference_temperature_celsius: f64,
-    limits: rspice_core::ResourceLimits,
-) -> Result<Vec<PreparedTask>, PreparationError> {
-    let default_contract;
-    let contract = match corner_task.task.spec_options.corner.as_ref() {
-        Some(contract) => contract,
-        None => {
-            default_contract = CornerRunConfig::default();
-            &default_contract
-        }
-    };
-    contract.validate().map_err(|error| {
-        PreparationError::new(
-            PreparationStage::AnalysisPlan,
-            format!("Corner PVT contract is invalid: {error}"),
-        )
-    })?;
-    let expanded = crate::sweeps::expand_corner_pvt_points(contract).map_err(|error| {
-        PreparationError::new(
-            PreparationStage::AnalysisPlan,
-            format!("Corner PVT expansion failed: {error}"),
-        )
-    })?;
-    if expanded.is_empty() {
-        return Err(PreparationError::new(
-            PreparationStage::AnalysisPlan,
-            "Corner run declared no PVT execution points",
-        ));
-    }
-
-    let contract_digest = corner_contract_digest(contract);
-    let mut points = Vec::with_capacity(expanded.len());
-    for (process, voltage, temperature_celsius) in expanded {
-        let pvt = PreparedPvtPoint {
-            process,
-            voltage: Some(voltage),
-            supply_source_names: contract.supply_source_names.clone(),
-            temperature_celsius,
-            parameter_overrides: Vec::new(),
-            source_overrides: Vec::new(),
-            run_set_point_key: None,
-            corner_contract: Some(contract.clone()),
-        };
-        let (deck, nominal_supply_voltage) =
-            prepare_pvt_point_source(executable_netlist, &pvt, corner_veriloga, limits)?;
-        points.push(DeclaredPoint {
-            identity: format!(
-                "{}/{:016x}/{:016x}/{contract_digest}",
-                process_tag(pvt.process),
-                voltage.to_bits(),
-                temperature_celsius.to_bits(),
-            ),
-            label: format!(
-                "{} \u{00b7} {voltage} V \u{00b7} {temperature_celsius} \u{00b0}C",
-                pvt.process.short_name(),
-            ),
-            is_nominal: point_is_nominal(
-                &pvt,
-                nominal_supply_voltage,
-                reference_process,
-                reference_temperature_celsius,
-            ),
-            nominal_supply_voltage,
-            deck,
-            contract: NarrowedContract::Corner(CornerRunConfig {
-                nominal_voltage: nominal_supply_voltage,
-                points: vec![crate::sweeps::CornerPoint {
-                    process,
-                    voltage,
-                    temperature_c: temperature_celsius,
-                }],
-                ..contract.clone()
-            }),
-            origin: DeclaredAxisPoint::Corner(crate::sweeps::CornerPoint {
-                process,
-                voltage,
-                temperature_c: temperature_celsius,
-            }),
-            pvt,
-        });
-    }
-
-    mint_declared_point_tasks(
-        corner_task,
-        executable_netlist,
-        &contract.base_mode,
-        "corner run",
-        "rspice-corner-run-point/v1",
-        points,
-    )
-}
+use crate::sweeps::{CornerBaseMode, TempRunConfig};
 
 /// One prepared task per temperature of a temperature step's declared space.
 ///
@@ -176,10 +61,10 @@ pub(super) fn expand_temperature_run_point_tasks(
             ),
             nominal_supply_voltage,
             deck,
-            contract: NarrowedContract::Temperature(TempRunConfig {
+            contract: TempRunConfig {
                 temperatures_c: vec![temperature_celsius],
                 base_mode: contract.base_mode.clone(),
-            }),
+            },
             origin: DeclaredAxisPoint::Temperature(temperature_celsius),
             pvt,
         });
@@ -193,15 +78,6 @@ pub(super) fn expand_temperature_run_point_tasks(
         "rspice-temperature-run-point/v1",
         points,
     )
-}
-
-/// The declaration's contract, narrowed to the one point a task solves.
-///
-/// It is what makes the point's configuration digest its own, so it travels on
-/// the task even where the deck already states the same condition.
-enum NarrowedContract {
-    Corner(CornerRunConfig),
-    Temperature(TempRunConfig),
 }
 
 /// One point of a declared space, named and ready to become a task.
@@ -222,7 +98,11 @@ struct DeclaredPoint {
     identity: String,
     /// What distinguishes it to a reader, appended to the declaration's label.
     label: String,
-    contract: NarrowedContract,
+    /// The declaration's contract, narrowed to the one point a task solves.
+    /// It is what makes the point's configuration digest its own, so it
+    /// travels on the task even where the deck already states the same
+    /// condition.
+    contract: TempRunConfig,
     /// What the family assembler needs and the point's own task cannot state.
     origin: DeclaredAxisPoint,
 }
@@ -298,10 +178,7 @@ fn mint_declared_point_tasks(
         task.task.spec = spec;
         task.task.config = config;
         task.task.analysis_line = analysis_line;
-        match point.contract {
-            NarrowedContract::Corner(contract) => task.task.spec_options.corner = Some(contract),
-            NarrowedContract::Temperature(contract) => task.task.spec_options.temp = Some(contract),
-        }
+        task.task.spec_options.temp = Some(point.contract);
 
         task.saved_output_contracts = declaration
             .saved_output_contracts
@@ -353,7 +230,7 @@ fn point_base_analysis_request(
     match base_mode {
         CornerBaseMode::Op | CornerBaseMode::ConfiguredOp(_) => {
             let config = OpConfig {
-                temperature_mode: OpTemperatureMode::Explicit,
+                temperature_mode: OpTemperatureMode::Fixed,
                 temperature_celsius: point.temperature_celsius,
                 run_point: OpRunPointContext {
                     index,

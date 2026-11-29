@@ -6,7 +6,6 @@ use rspice_core::netlist::{AssertAnalysis, AssertLevel, NetlistSourceLocation};
 use rspice_core::{ModelFinish, ModelFinishPoint, ModelFinishTask};
 
 use super::*;
-use crate::analysis_payload::AnalysisResultPayload;
 use crate::analysis_result::{CheckVerdict, HdlDiagnostic, RunChecks};
 use crate::safety::SoaThresholds;
 use crate::soa_evidence::{SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence};
@@ -20,7 +19,7 @@ fn assert_checks_agree(checks: &Checks, run: &SimulationRun) {
         let worst = checks
             .rows
             .iter()
-            .filter(|row| row.analysis == position && !matches!(row.check, Check::Soa(_)))
+            .filter(|row| row.analysis == position)
             .map(|row| row.status)
             .max()
             .unwrap_or(CheckStatus::Pass);
@@ -116,10 +115,10 @@ fn soa_rule(
 
 #[test]
 fn an_soa_rule_is_a_check_at_its_point() {
-    let soa = AnalysisResult::new(1, AnalysisType::Soa, "Soa", 0.0)
-        .with_result_payload(AnalysisResultPayload::Soa {
-            source_history: None,
-            evaluations: vec![
+    let soa = checked(
+        Some(at("SS", 1.62, 125.0, false)),
+        RunChecks {
+            soa: vec![
                 soa_rule(
                     "M1",
                     SoaParameterEvidence::GateSourceVoltage,
@@ -135,9 +134,9 @@ fn an_soa_rule_is_a_check_at_its_point() {
                     SoaRuleVerdictEvidence::Violation,
                 ),
             ],
-            violations: Vec::new(),
-        })
-        .with_provenance(provenance(Some(at("SS", 1.62, 125.0, false))));
+            ..RunChecks::default()
+        },
+    );
     let run = history(vec![soa]);
     let checks = Checks::of(&run);
     assert_checks_agree(&checks, &run);

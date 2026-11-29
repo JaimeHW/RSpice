@@ -123,9 +123,9 @@ fn the_rename_dialog_refuses_a_rename_that_renames_nothing() {
 /// sits in the Simulate menu, and `palette_open` withdraws the application's
 /// keyboard the moment it is set — so a host that gave up when the plan could
 /// not be read would leave the reader inside a modal with no window, no search
-/// field and no Escape. What the rows say instead is the honest thing: nothing
-/// is configured for the insert to sit beside, and the insert itself refuses in
-/// its own words if the plan still cannot take it.
+/// field and no Escape. The catalogue lists every kind whatever the plan
+/// holds, and the insert itself refuses in its own words if the plan still
+/// cannot take it.
 #[test]
 fn the_analysis_catalogue_opens_over_a_plan_that_does_not_resolve() {
     let ctx = egui::Context::default();
@@ -166,7 +166,7 @@ fn the_analysis_catalogue_opens_over_a_plan_that_does_not_resolve() {
         .iter()
         .filter(|(_, node)| {
             node.label()
-                .is_some_and(|label| label.ends_with("analysis instance"))
+                .is_some_and(|label| label.starts_with("Analysis: "))
         })
         .count();
     assert!(

@@ -252,7 +252,7 @@ fn without_start_stamp(label: &str) -> &str {
 /// What a run's lifecycle reads as.
 pub const fn lifecycle_label(lifecycle: SimulationRunLifecycle, success: bool) -> &'static str {
     match lifecycle {
-        SimulationRunLifecycle::LegacyUnknown => "outcome not recorded",
+        SimulationRunLifecycle::Imported => "imported",
         SimulationRunLifecycle::Preparing => "preparing",
         SimulationRunLifecycle::Running => "running",
         SimulationRunLifecycle::Cancelling => "cancelling",
@@ -271,7 +271,7 @@ pub const fn lifecycle_tone(lifecycle: SimulationRunLifecycle, success: bool) ->
         SimulationRunLifecycle::Completed if success => Tone::Neutral,
         SimulationRunLifecycle::Preparing
         | SimulationRunLifecycle::Running
-        | SimulationRunLifecycle::LegacyUnknown => Tone::Neutral,
+        | SimulationRunLifecycle::Imported => Tone::Neutral,
         SimulationRunLifecycle::Cancelling | SimulationRunLifecycle::Aborted => Tone::Warn,
         SimulationRunLifecycle::Completed
         | SimulationRunLifecycle::Failed

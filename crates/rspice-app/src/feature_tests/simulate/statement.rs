@@ -36,19 +36,13 @@ fn the_displayed_statement_is_the_directive_the_controller_emits() {
         AnalysisKind::DcSweep,
     ] {
         let draft = AnalysisDraft::for_kind(kind);
-        let displayed =
-            plan_statement_for(&mut app.state.model, &app.simulation_controller, &draft);
+        let displayed = plan_statement_for(&app.state.model, &app.simulation_controller, &draft);
 
-        // The same call the page makes, against the same projection, reached
+        // The same call the page makes, against the same model, reached
         // independently here. If the page ever starts spelling its own
         // statement this diverges immediately.
-        let mut projected = app.state.clone();
-        projected
-            .model
-            .sim_setup
-            .apply_analysis_draft_projection(&draft);
         let emitted =
-            SimulationController::new().analysis_draft_directive(&projected.model, &draft);
+            SimulationController::new().analysis_draft_directive(&app.state.model, &draft);
 
         assert_eq!(
             displayed,
@@ -80,7 +74,7 @@ fn a_displayed_statement_is_a_directive_the_engine_accepts() {
         // directive at all, and the page shows the refusal instead. That is
         // the editor's contract, not a claim about the parser.
         let Ok(statement) =
-            plan_statement_for(&mut app.state.model, &app.simulation_controller, &draft)
+            plan_statement_for(&app.state.model, &app.simulation_controller, &draft)
         else {
             continue;
         };
@@ -138,7 +132,7 @@ fn a_displayed_statement_is_spelled_in_engineering_notation_the_engine_accepts()
     for kind in AnalysisKind::ALL {
         let draft = AnalysisDraft::for_kind(kind);
         let Ok(statement) =
-            plan_statement_for(&mut app.state.model, &app.simulation_controller, &draft)
+            plan_statement_for(&app.state.model, &app.simulation_controller, &draft)
         else {
             continue;
         };
@@ -153,61 +147,12 @@ fn a_displayed_statement_is_spelled_in_engineering_notation_the_engine_accepts()
     assert!(checked > 0, "the sweep must reach some statements");
 }
 
-#[test]
-fn reading_a_statement_leaves_the_plan_exactly_as_it_found_it() {
-    let mut app = RSpiceApp::test_instance();
-    rspice_app_state::workbench::examples::load_example(
-        "Voltage Divider",
-        &mut app.state.model.schematic,
-    );
-    app.state.sync_active_schematic_to_workspace();
-
-    // The helper projects the draft into the live setup view and restores it,
-    // because cloning a whole application once a frame to read one line would
-    // be the most expensive thing on the route. Restoring it *exactly* is what
-    // makes that safe, and an inexact restore would silently rewrite the
-    // operator's configuration as a side effect of looking at it.
-    // Compared as serialized state rather than by adding a `PartialEq` derive
-    // to a struct this large: the question is whether any field moved, and the
-    // serialization already answers exactly that over every field.
-    let before = serde_json::to_vec(&app.state.model.sim_setup).expect("the setup view serializes");
-    let _ = plan_statement_for(
-        &mut app.state.model,
-        &app.simulation_controller,
-        &AnalysisDraft::for_kind(AnalysisKind::Transient),
-    );
-    let _ = plan_statement_for(
-        &mut app.state.model,
-        &app.simulation_controller,
-        &AnalysisDraft::for_kind(AnalysisKind::Ac),
-    );
-    let after = serde_json::to_vec(&app.state.model.sim_setup).expect("the setup view serializes");
-
-    assert!(
-        before == after,
-        "reading a plan statement must not change the setup it read"
-    );
-}
-
 /// A NOISE instance's frequency axis, beside an AC sibling that disagrees.
 ///
-/// Noise is the one analysis on this surface whose axis has two owners in the
-/// code. [`rspice_app_state::simulation::plan::NoiseDraft`] carries its own band, count
-/// and mode; the retired singleton view carries a *second* copy, and its noise
-/// projection reads the count and the mode out of the **AC** slots rather than
-/// the noise ones — `SimSetupState::legacy_analysis_draft` builds
-/// `AnalysisKind::Noise` from `self.ac.points` and `self.ac.sweep`. The plan
-/// projection then applies AC last on purpose, so on a plan holding both, the
-/// AC instance is what those slots end up holding.
-///
-/// Both facts are true at once and neither is obvious, so both are pinned
-/// here on one plan whose two instances disagree about every field of the
-/// axis. The instance path is what a run dispatches and what the Analyses page
-/// displays: each instance states its own axis, and the sibling's numbers do
-/// not appear in it. The singleton path is the compatibility view, and the
-/// derivation it performs is stated rather than left to be discovered by
-/// whoever next changes the ordering in
-/// `SimSetupState::refresh_legacy_analysis_projections`.
+/// [`rspice_app_state::simulation::plan::NoiseDraft`] carries its own band,
+/// count and mode. On one plan whose two instances disagree about every field
+/// of the axis, each states its own, and the sibling's numbers do not appear
+/// in it: that is what a run dispatches and what the Analyses page displays.
 #[test]
 fn a_noise_instance_and_its_ac_sibling_each_state_their_own_frequency_axis() {
     use rspice_app_state::product::AnalysisInstanceId;
@@ -226,7 +171,7 @@ fn a_noise_instance_and_its_ac_sibling_each_state_their_own_frequency_axis() {
             .model
             .sim_setup
             .stable_analysis_plan_mut()
-            .expect("the fixture plan is migrated");
+            .expect("the fixture holds a plan");
         // The lookup finishes before `insert` borrows the plan mutably, so it
         // is two statements rather than one `unwrap_or_else`.
         let existing_ac = plan
@@ -272,25 +217,20 @@ fn a_noise_instance_and_its_ac_sibling_each_state_their_own_frequency_axis() {
         .model
         .sim_setup
         .stable_analysis_plan()
-        .expect("the fixture plan is migrated")
+        .expect("the fixture holds a plan")
         .freeze()
         .expect("the fixture plan freezes");
-    let setup = app.state.model.sim_setup.clone();
-    // Exactly the two steps `SimulationController::build_queue_from_plan`
-    // takes per instance: project that instance's own draft into the retired
-    // view, then ask the controller for the card. Nothing is re-spelled here.
+    // What `SimulationController::build_queue_from_plan` asks per instance:
+    // the controller's card for that instance's own draft. Nothing is
+    // re-spelled here.
     let directive = |id: AnalysisInstanceId| -> String {
         let instance = frozen
             .instances()
             .iter()
             .find(|instance| instance.id() == id)
             .expect("the instance is in the frozen plan");
-        let mut projected = app.state.clone();
-        projected.model.sim_setup.setup = setup
-            .frozen_instance_projection(&frozen, instance)
-            .expect("the instance projects");
         app.simulation_controller
-            .analysis_draft_directive(&projected.model, instance.draft())
+            .analysis_draft_directive(&app.state.model, instance.draft())
             .expect("both instances are completely authored")
     };
 
@@ -316,34 +256,4 @@ fn a_noise_instance_and_its_ac_sibling_each_state_their_own_frequency_axis() {
             directive(id)
         );
     }
-
-    // The retired singleton view, which is the one place the AC sibling does
-    // supply a noise axis. Its band comes from the noise slots and its count
-    // and mode from the AC ones, because that is what `legacy_analysis_draft`
-    // reads — and because the plan projection applies AC last so that those
-    // slots hold the AC instance rather than the noise instance that wrote
-    // them a moment earlier.
-    app.state
-        .model
-        .sim_setup
-        .refresh_legacy_analysis_projections();
-    let AnalysisDraft::Noise(singleton) = app
-        .state
-        .model
-        .sim_setup
-        .legacy_analysis_draft(AnalysisKind::Noise)
-    else {
-        panic!("the noise kind captures a noise draft");
-    };
-    assert_eq!(singleton.fstart, "10", "the band is the noise instance's");
-    assert_eq!(singleton.fstop, "100k", "the band is the noise instance's");
-    assert_eq!(
-        singleton.points, "7",
-        "the singleton view derives the count from the AC slots"
-    );
-    assert_eq!(
-        singleton.sweep,
-        NoiseSweepType::Decade,
-        "the singleton view derives the mode from the AC slots"
-    );
 }

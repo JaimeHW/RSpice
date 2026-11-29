@@ -43,6 +43,9 @@ pub struct RunChecks {
     /// point: the task, its source line, its time and a `$fatal`'s message.
     /// `None` for a run that reached its end.
     pub finish: Option<rspice_core::ModelFinish>,
+    /// A transient's verdict on each rule of the plan's SOA limits, judged
+    /// over its own solve, by device then parameter.
+    pub soa: Vec<crate::soa_evidence::SoaEvaluationEvidence>,
 }
 
 /// How many expected outputs a vector file's report says were due after the
@@ -59,28 +62,37 @@ pub enum CheckVerdict {
     /// Nothing failed and nothing warned.
     Passed,
     /// Nothing failed, and a `$warning` or a warning-level `.ASSERT`
-    /// violation was reported, or a vector file's expected outputs fell
-    /// after the stop time and were not checked.
+    /// violation was reported, a vector file's expected outputs fell after
+    /// the stop time and were not checked, or an SOA rule came within its
+    /// warning margin.
     Warned,
     /// A `$error` or `$fatal` was reported, a `$fatal` ended the run, an
-    /// error-level `.ASSERT` was violated, or an assertion could not be
-    /// evaluated. A failed check is never a clean pass.
+    /// error-level `.ASSERT` was violated, an assertion could not be
+    /// evaluated, or an SOA limit was exceeded. A failed check is never a
+    /// clean pass.
     Failed,
 }
 
 impl RunChecks {
     pub fn is_empty(&self) -> bool {
-        self.hdl.is_empty() && self.assertions.is_empty() && self.finish.is_none()
+        self.hdl.is_empty()
+            && self.assertions.is_empty()
+            && self.finish.is_none()
+            && self.soa.is_empty()
     }
 
     /// Whether the checks left a message for the reader: a `$warning`,
     /// `$error` or `$fatal` record, the `$finish` or `$stop` that ended the
-    /// run, an assertion violation with a start, or outputs due after the
-    /// stop time. An `$info` record is not one; the Checks strip marks
-    /// exactly these.
+    /// run, an assertion violation with a start, outputs due after the stop
+    /// time, or an SOA rule that did not pass. An `$info` record is not one;
+    /// the Checks strip marks exactly these.
     pub fn has_messages(&self) -> bool {
         use rspice_core::config::HdlSeverity;
         self.finish.is_some()
+            || self
+                .soa
+                .iter()
+                .any(|rule| rule.verdict != crate::soa_evidence::SoaRuleVerdictEvidence::Pass)
             || self
                 .hdl
                 .iter()
@@ -126,8 +138,19 @@ impl RunChecks {
                 CheckVerdict::Passed
             }
         });
+        let soa = self.soa.iter().map(|rule| {
+            use crate::soa_evidence::SoaRuleVerdictEvidence;
+            match rule.verdict {
+                SoaRuleVerdictEvidence::Pass => CheckVerdict::Passed,
+                SoaRuleVerdictEvidence::Warning => CheckVerdict::Warned,
+                SoaRuleVerdictEvidence::Violation | SoaRuleVerdictEvidence::Critical => {
+                    CheckVerdict::Failed
+                }
+            }
+        });
         hdl.chain(assertions)
             .chain(finish)
+            .chain(soa)
             .max()
             .unwrap_or(CheckVerdict::Passed)
     }

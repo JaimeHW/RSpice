@@ -734,7 +734,8 @@ fn adding_an_analysis_from_another_route_opens_the_catalogue_and_lands_on_the_ne
         "and the frame draws it, from the Solver route it was pressed on"
     );
 
-    studio.click(|label| label == "Add Transient analysis instance");
+    studio.click(|label| label.starts_with("Analysis: Transient,"));
+    studio.click(|label| label == "Add");
     let plan = studio
         .app
         .state

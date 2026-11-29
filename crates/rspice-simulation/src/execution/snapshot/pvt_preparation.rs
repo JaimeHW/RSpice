@@ -176,8 +176,8 @@ pub(super) fn expand_pvt_point_tasks(
             prepared.executable_netlist_override = source;
         }
 
-        // A corner run and a temperature step are not one analysis swept along
-        // an axis: each is a base analysis solved once per declared point, and
+        // A deck's temperature step is not one analysis swept along an axis:
+        // it is a base analysis solved once per declared point, and
         // collapsing those solves into one scalar per node is what threw the
         // waveforms and the `.MEAS` results away. Each point earns its own task
         // so its result carries its own evidence and the point that produced
@@ -207,14 +207,6 @@ pub(super) fn expand_pvt_point_tasks(
         // task whose completion means the declared space has been solved. That
         // is the same rule the operating-point expansion below applies.
         let declared_point_tasks = match &prepared.task.spec {
-            AnalysisSpec::Corner => Some(expand_corner_run_point_tasks(
-                &prepared,
-                executable_netlist,
-                corner_veriloga,
-                reference_process,
-                reference_temperature_celsius,
-                limits,
-            )?),
             // A parametric run declares a PVT space only when it carries a
             // temperature contract. Without one it steps a design parameter,
             // which the engine sweeps for itself inside a single solve and
@@ -263,10 +255,7 @@ pub(super) fn expand_pvt_point_tasks(
             expanded.push(prepared);
             continue;
         };
-        if !matches!(
-            base_config.temperature_mode,
-            OpTemperatureMode::PvtRunSet | OpTemperatureMode::ActiveRunSetAxis
-        ) {
+        if !matches!(base_config.temperature_mode, OpTemperatureMode::RunSet) {
             final_task.insert(
                 original_identity,
                 (

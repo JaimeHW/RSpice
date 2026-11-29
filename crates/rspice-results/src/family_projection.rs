@@ -188,13 +188,6 @@ impl FamilyManifest {
                 );
                 (indexed_numeric_points("iteration", iterations), 0)
             }
-            AnalysisResultFamilyMetadata::Soa { time } => {
-                dimensions.insert(
-                    0,
-                    dimension("time", "Time", Some("s"), FamilyValueKind::Number),
-                );
-                (indexed_numeric_points("time", time), 0)
-            }
             AnalysisResultFamilyMetadata::PeriodicNoise { .. }
             | AnalysisResultFamilyMetadata::SParameter { .. } => return Ok(None),
         };

@@ -4,13 +4,10 @@
 //! run configuration each service runner takes. Kept apart from the dialogs
 //! so a run configuration can be built without an egui context.
 
-use super::helpers::{
-    expand_temperature_points, map_frequency_sweep, parse_optional_spice_value,
-    parse_positive_points, spell_as_the_deck,
-};
+use super::helpers::spell_as_the_deck;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::setup_state::SimulationSetup;
-use rspice_simulation_contract::spice_value::parse_spice_value_checked;
 
 /// The large-signal basis a periodic small-signal request states, read from
 /// the carrier family that request names.
@@ -57,12 +54,25 @@ impl PeriodicCarrierBasis {
             }
             None => {}
         }
-        // Standalone draft previews have no frozen plan. Executable queue and
-        // nested study paths always supply their exact bound producer above.
+        // Standalone draft previews have no frozen plan, so they read the
+        // plan's first enabled carrier analysis, or its defaults. Executable
+        // queue and nested study paths always supply their exact bound
+        // producer above.
+        let planned = |kind| {
+            state
+                .first_enabled_instance_of(kind)
+                .map(|instance| instance.draft())
+        };
         if matches!(carrier, PeriodicCarrier::Hb) {
-            return Self::from_hb(&state.hb, consumer);
+            return match planned(AnalysisKind::HarmonicBalance) {
+                Some(AnalysisDraft::HarmonicBalance(draft)) => Self::from_hb(draft, consumer),
+                _ => Self::from_hb(&Default::default(), consumer),
+            };
         }
-        Self::from_pss(&state.pss, consumer)
+        match planned(AnalysisKind::Pss) {
+            Some(AnalysisDraft::Pss(draft)) => Self::from_pss(draft, consumer),
+            _ => Self::from_pss(&Default::default(), consumer),
+        }
     }
 
     fn from_hb(
@@ -285,45 +295,7 @@ pub fn pstb_run_config_from_dialog(
     })
 }
 
-pub fn temp_run_config_from_dialog(
-    state: &SimulationSetup,
-    temp_cfg: &rspice_simulation_contract::temp_draft::TempConfig,
-) -> Result<crate::sweeps::TempRunConfig, String> {
-    use crate::sweeps::{CornerBaseMode, TempRunConfig};
-    use rspice_simulation_contract::temp_draft::TempBaseAnalysis;
-
-    let temperatures_c = if !temp_cfg.specific_temps.is_empty() {
-        temp_cfg.specific_temps.clone()
-    } else {
-        expand_temperature_points(temp_cfg.temp_start, temp_cfg.temp_stop, temp_cfg.temp_step)?
-    };
-
-    let base_mode = match temp_cfg.base_analysis {
-        TempBaseAnalysis::Op => CornerBaseMode::Op,
-        TempBaseAnalysis::Dc => CornerBaseMode::from_dc_config(&state.dc.to_config()?),
-        TempBaseAnalysis::Transient => transient_study_base_mode(state)?,
-        TempBaseAnalysis::Ac => {
-            let sweep = map_frequency_sweep(state.ac.sweep);
-            CornerBaseMode::Ac {
-                start_freq: parse_spice_value_checked(&state.ac.fstart)
-                    .map_err(|e| format!("invalid temperature AC start frequency: {}", e))?,
-                stop_freq: parse_spice_value_checked(&state.ac.fstop)
-                    .map_err(|e| format!("invalid temperature AC stop frequency: {}", e))?,
-                points_per_unit: parse_positive_points(&state.ac.points, "ac_points")
-                    .map_err(|e| format!("invalid temperature AC points: {}", e))?,
-                sweep,
-            }
-        }
-    };
-
-    Ok(TempRunConfig {
-        temperatures_c,
-        base_mode,
-    })
-}
-
 pub fn corner_run_config_from_dialog(
-    state: &SimulationSetup,
     corner_cfg: &rspice_simulation_contract::corner_config::CornerConfig,
     sealed_model_sources: &crate::model_sources::SealedModelExecutionSources,
 ) -> Result<crate::sweeps::CornerRunConfig, String> {
@@ -348,23 +320,12 @@ pub fn corner_run_config_from_dialog(
         n => Some(corner_cfg.voltages[n / 2]),
     };
 
-    let base_mode = match corner_cfg.base_analysis {
-        CornerBaseAnalysis::Op => CornerBaseMode::Op,
-        CornerBaseAnalysis::Dc => CornerBaseMode::from_dc_config(&state.dc.to_config()?),
-        CornerBaseAnalysis::Transient => transient_study_base_mode(state)?,
-        CornerBaseAnalysis::Ac => {
-            let sweep = map_frequency_sweep(state.ac.sweep);
-            CornerBaseMode::Ac {
-                start_freq: parse_spice_value_checked(&state.ac.fstart)
-                    .map_err(|e| format!("invalid corner AC start frequency: {}", e))?,
-                stop_freq: parse_spice_value_checked(&state.ac.fstop)
-                    .map_err(|e| format!("invalid corner AC stop frequency: {}", e))?,
-                points_per_unit: parse_positive_points(&state.ac.points, "ac_points")
-                    .map_err(|e| format!("invalid corner AC points: {}", e))?,
-                sweep,
-            }
-        }
-    };
+    // A run set's points carry no analysis of their own: every analysis of
+    // the plan runs at each point, so the contract's base is the bias solve.
+    if corner_cfg.base_analysis != CornerBaseAnalysis::Op {
+        return Err("a run set's points run the plan's analyses, not a base analysis".to_owned());
+    }
+    let base_mode = CornerBaseMode::Op;
 
     Ok(CornerRunConfig {
         process_corners,
@@ -377,43 +338,6 @@ pub fn corner_run_config_from_dialog(
         model_bindings,
         points,
     })
-}
-
-fn transient_study_base_mode(
-    state: &SimulationSetup,
-) -> Result<crate::sweeps::CornerBaseMode, String> {
-    use crate::sweeps::CornerBaseMode;
-    let draft = &state.tran;
-    let config = rspice_simulation_contract::config::TransientAnalysisConfig {
-        stop_time: parse_spice_value_checked(&draft.stop)
-            .map_err(|e| format!("invalid study transient stop time: {e}"))?,
-        step_time: parse_spice_value_checked(&draft.step)
-            .map_err(|e| format!("invalid study transient step time: {e}"))?,
-        start_time: parse_spice_value_checked(&draft.start)
-            .map_err(|e| format!("invalid study transient start time: {e}"))?,
-        max_timestep: parse_optional_spice_value(&draft.max_step)
-            .map_err(|e| format!("invalid study transient max step: {e}"))?,
-        uic: draft.uic,
-    };
-    config.validate().map_err(|errors| errors.join("; "))?;
-    // Keep the historical request identity when no window/IC control is
-    // authored, while retaining every configured field when one is.
-    Ok(
-        if config.start_time == 0.0 && config.max_timestep.is_none() && !config.uic {
-            CornerBaseMode::Transient {
-                stop_time: config.stop_time,
-                step_time: config.step_time,
-            }
-        } else {
-            CornerBaseMode::TransientWindow {
-                stop_time: config.stop_time,
-                step_time: config.step_time,
-                start_time: config.start_time,
-                max_timestep: config.max_timestep,
-                uic: config.uic,
-            }
-        },
-    )
 }
 
 pub(super) fn periodic_solver_tolerances(state: &SimulationSetup) -> (f64, f64) {
