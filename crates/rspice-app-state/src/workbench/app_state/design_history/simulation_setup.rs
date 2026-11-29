@@ -12,7 +12,9 @@
 //! schematic edit, and Undo on the schematic never takes back a setup edit.
 //!
 //! Each test keeps its own steps, so opening another test and coming back
-//! finds them as they were. A test's steps stand on the plan revision its
+//! finds them as they were. The tests list keeps steps of its own (a test
+//! added, deleted, renamed, moved or enabled), and Undo takes whichever of
+//! the open test's newest step and the list's was recorded last. A test's steps stand on the plan revision its
 //! last step left: a plan edit made since outside this history refuses the
 //! step and says so. What the steps of every test hold together is held to
 //! a share of the machine's memory, and the oldest steps go first, so a
@@ -21,6 +23,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use super::test_catalog::{TestCatalogHistory, Way};
 use super::*;
 use crate::product::SimulationPlanId;
 use crate::simulation::plan::{OptionsDialogState, SimulationPlan};
@@ -124,8 +127,10 @@ pub struct SimulationSetupRecord {
 #[derive(Debug, Clone, Default)]
 pub(super) struct SetupHistories {
     tests: HashMap<SimulationPlanId, SetupHistory>,
+    /// The tests list's own steps.
+    pub(super) catalog: TestCatalogHistory,
     /// How many steps were recorded: the order of the next.
-    recorded: u64,
+    pub(super) recorded: u64,
 }
 
 /// One test's setup steps.
@@ -150,7 +155,7 @@ const ADDRESS_SPACE_WITHOUT_A_MACHINE: u64 = 4 << 30;
 const SHARE_OF_MEMORY: u64 = 100;
 
 /// What every test's setup steps may hold together on this machine.
-fn setup_history_budget() -> usize {
+pub(super) fn setup_history_budget() -> usize {
     let installed = rspice_simulation::execution::run_memory::machine_memory()
         .map_or(ADDRESS_SPACE_WITHOUT_A_MACHINE, |memory| {
             memory.installed_bytes
@@ -169,42 +174,74 @@ impl SetupHistories {
     /// kept whatever it holds. An undo step is dropped from the oldest end of
     /// its test's list and a redo step from the far end of its, the last it
     /// would redo, so what is left still steps in order.
-    fn trim(&mut self, budget: usize) {
+    pub(super) fn trim(&mut self, budget: usize) {
         let mut held: usize = self
             .tests
             .values()
             .flat_map(|history| history.undo.iter().chain(&history.redo))
             .map(|record| record.bytes)
+            .chain(
+                self.catalog
+                    .undo
+                    .iter()
+                    .chain(&self.catalog.redo)
+                    .map(|record| record.bytes),
+            )
             .sum();
         let newest = self.recorded;
         while held > budget {
+            // `None` names the tests list's steps.
             let oldest = self
                 .tests
                 .iter()
                 .flat_map(|(plan, history)| {
                     [
-                        history.undo.front().map(|step| (step.order, *plan, false)),
-                        history.redo.first().map(|step| (step.order, *plan, true)),
+                        history
+                            .undo
+                            .front()
+                            .map(|step| (step.order, Some(*plan), false)),
+                        history
+                            .redo
+                            .first()
+                            .map(|step| (step.order, Some(*plan), true)),
                     ]
                 })
+                .chain([
+                    self.catalog
+                        .undo
+                        .front()
+                        .map(|step| (step.order, None, false)),
+                    self.catalog
+                        .redo
+                        .first()
+                        .map(|step| (step.order, None, true)),
+                ])
                 .flatten()
                 .filter(|(order, ..)| *order != newest)
                 .min_by_key(|(order, ..)| *order);
             let Some((_, plan, redo)) = oldest else {
                 break;
             };
-            let Some(history) = self.tests.get_mut(&plan) else {
-                break;
-            };
-            let dropped = if redo {
-                (!history.redo.is_empty()).then(|| history.redo.remove(0))
-            } else {
-                history.undo.pop_front()
+            let dropped = match plan {
+                Some(plan) => {
+                    let Some(history) = self.tests.get_mut(&plan) else {
+                        break;
+                    };
+                    if redo {
+                        (!history.redo.is_empty()).then(|| history.redo.remove(0).bytes)
+                    } else {
+                        history.undo.pop_front().map(|step| step.bytes)
+                    }
+                }
+                None if redo => {
+                    (!self.catalog.redo.is_empty()).then(|| self.catalog.redo.remove(0).bytes)
+                }
+                None => self.catalog.undo.pop_front().map(|step| step.bytes),
             };
             let Some(dropped) = dropped else {
                 break;
             };
-            held = held.saturating_sub(dropped.bytes);
+            held = held.saturating_sub(dropped);
         }
         self.tests
             .retain(|_, history| !history.undo.is_empty() || !history.redo.is_empty());
@@ -213,7 +250,7 @@ impl SetupHistories {
 
 /// About how many bytes `value` holds: the length of its JSON, which counts
 /// every string, list and number it owns.
-fn held_bytes(value: &impl serde::Serialize) -> usize {
+pub(super) fn held_bytes(value: &impl serde::Serialize) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -324,6 +361,7 @@ impl Model {
         history.at = Some(revision);
         history.undo.push_back(record);
         history.redo.clear();
+        histories.catalog.redo.clear();
         histories.trim(setup_history_budget());
     }
 
@@ -333,21 +371,102 @@ impl Model {
         self.project_design_history.setup.tests.get(&plan)
     }
 
+    /// Whose step Undo would take: the open test's newest setup step or the
+    /// tests list's, whichever was recorded last.
+    fn next_undo(&self) -> Option<StepOwner> {
+        let test = self
+            .active_setup_history()
+            .and_then(|history| history.undo.back())
+            .map(|record| record.order);
+        let list = self
+            .project_design_history
+            .setup
+            .catalog
+            .undo
+            .back()
+            .map(|record| record.order);
+        newest_owner(test, list, |test, list| list > test)
+    }
+
+    /// Whose step Redo would take: the one undone last, which of the two
+    /// next ones was recorded first, as Undo takes the newest first.
+    fn next_redo(&self) -> Option<StepOwner> {
+        let test = self
+            .active_setup_history()
+            .and_then(|history| history.redo.last())
+            .map(|record| record.order);
+        let list = self
+            .project_design_history
+            .setup
+            .catalog
+            .redo
+            .last()
+            .map(|record| record.order);
+        newest_owner(test, list, |test, list| list < test)
+    }
+
     /// Whether Undo on a Simulate page would take a step.
     #[must_use]
     pub fn can_undo_simulation_setup(&self) -> bool {
-        self.setup_undo_step().is_some()
+        match self.next_undo() {
+            Some(StepOwner::Test) => self
+                .active_setup_history()
+                .and_then(|history| history.undo.back())
+                .is_some_and(|record| record.stands(self)),
+            Some(StepOwner::List) => self
+                .project_design_history
+                .setup
+                .catalog
+                .undo
+                .back()
+                .is_some_and(|record| record.stands(self, Way::Undo)),
+            None => false,
+        }
     }
 
     /// Whether Redo on a Simulate page would take a step.
     #[must_use]
     pub fn can_redo_simulation_setup(&self) -> bool {
-        self.setup_redo_step().is_some()
+        match self.next_redo() {
+            Some(StepOwner::Test) => self
+                .active_setup_history()
+                .and_then(|history| history.redo.last())
+                .is_some_and(|record| record.stands(self)),
+            Some(StepOwner::List) => self
+                .project_design_history
+                .setup
+                .catalog
+                .redo
+                .last()
+                .is_some_and(|record| record.stands(self, Way::Redo)),
+            None => false,
+        }
     }
 
-    /// Take back the active test's newest setup step. `None` when it has
-    /// none; otherwise what was undone, or why it could not be.
+    /// Take a step of the tests list `way`, keeping it where it was when it
+    /// could not be taken.
+    fn take_tests_list_step(&mut self, way: Way) -> Option<Result<String, String>> {
+        let catalog = &mut self.project_design_history.setup.catalog;
+        let mut record = match way {
+            Way::Undo => catalog.undo.pop_back()?,
+            Way::Redo => catalog.redo.pop()?,
+        };
+        let outcome = record.take(self, way);
+        let catalog = &mut self.project_design_history.setup.catalog;
+        match (&outcome, way) {
+            (Ok(_), Way::Undo) | (Err(_), Way::Redo) => catalog.redo.push(record),
+            (Ok(_), Way::Redo) | (Err(_), Way::Undo) => catalog.undo.push_back(record),
+        }
+        Some(outcome)
+    }
+
+    /// Take back the newest step: the open test's newest setup step or the
+    /// tests list's. `None` when there is none; otherwise what was undone,
+    /// or why it could not be.
     pub fn undo_simulation_setup(&mut self) -> Option<Result<String, String>> {
+        if self.next_undo()? == StepOwner::List {
+            return self.take_tests_list_step(Way::Undo);
+        }
         let (plan, _) = self.active_plan_revision()?;
         let histories = &mut self.project_design_history.setup;
         let mut record = histories.tests.get_mut(&plan)?.undo.pop_back()?;
@@ -368,9 +487,11 @@ impl Model {
         Some(outcome)
     }
 
-    /// Take the active test's newest undone setup step again, as
-    /// [`Self::undo_simulation_setup`].
+    /// Take the step undone last again, as [`Self::undo_simulation_setup`].
     pub fn redo_simulation_setup(&mut self) -> Option<Result<String, String>> {
+        if self.next_redo()? == StepOwner::List {
+            return self.take_tests_list_step(Way::Redo);
+        }
         let (plan, _) = self.active_plan_revision()?;
         let histories = &mut self.project_design_history.setup;
         let mut record = histories.tests.get_mut(&plan)?.redo.pop()?;
@@ -430,6 +551,30 @@ impl Model {
     pub fn simulation_setup_redo_description(&self) -> Option<&str> {
         self.setup_redo_step()
             .map(|record| record.description.as_str())
+    }
+}
+
+/// Whose step Undo or Redo takes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepOwner {
+    /// The open test's setup history.
+    Test,
+    /// The tests list's.
+    List,
+}
+
+/// Which of the open test's next step and the list's goes first, the
+/// list's when `list_first` says so of their orders.
+fn newest_owner(
+    test: Option<u64>,
+    list: Option<u64>,
+    list_first: impl Fn(u64, u64) -> bool,
+) -> Option<StepOwner> {
+    match (test, list) {
+        (Some(test), Some(list)) if list_first(test, list) => Some(StepOwner::List),
+        (Some(_), _) => Some(StepOwner::Test),
+        (None, Some(_)) => Some(StepOwner::List),
+        (None, None) => None,
     }
 }
 

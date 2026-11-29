@@ -35,6 +35,7 @@ mod reference_preparation;
 mod setup_rename;
 mod simulation_setup;
 mod stimulus_readoption;
+mod test_catalog;
 mod veriloga_build;
 
 pub use design_policy_edit::DesignPolicy;

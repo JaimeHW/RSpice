@@ -50,7 +50,9 @@ impl SimSetupState {
         Ok(())
     }
 
-    fn reset_plan_editor_transients(&mut self) {
+    /// Close what the open test's editors held open: done whenever another
+    /// test opens.
+    pub(crate) fn reset_plan_editor_transients(&mut self) {
         self.session.options_draft =
             crate::simulation::plan::OptionsDialogState::from_options(&self.options);
         self.session.palette_open = false;
