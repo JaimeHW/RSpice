@@ -949,8 +949,14 @@ fn analysis_form_body(
 /// under the page's commit rule, so a field commits on Enter or when the
 /// keyboard leaves it, one step of Undo, and Run first commits it. Escape
 /// puts the open field back as the test holds it. Then the button to the
-/// rest of its fields on the Analyses page.
-pub(crate) fn inline_form(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanceId) {
+/// rest of its fields on the Analyses page. The fields' wells start
+/// `value_left` in from the rows' left edge, on the table's column rule.
+pub(crate) fn inline_form(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    id: AnalysisInstanceId,
+    value_left: f32,
+) {
     cx.state.form_committed = false;
     // A field left open on another analysis lets go before this one draws;
     // text there that does not read opens its analysis again.
@@ -1008,8 +1014,9 @@ pub(crate) fn inline_form(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, id: Ana
         egui::UiBuilder::new().id(egui::Id::new(("setup-analysis-form", kind))),
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            // The wells reach the dock's edge, as the tables around them do.
-            analysis_form::filling_wells(ui, |ui| match &mut draft {
+            // The wells stand on the tables' column rule and reach the
+            // dock's edge, as the tables' second columns do.
+            analysis_form::filling_wells(ui, value_left, |ui| match &mut draft {
                 AnalysisDraft::Transient(setup) => analysis_form::transient_window(
                     ui,
                     setup,

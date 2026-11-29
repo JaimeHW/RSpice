@@ -1596,6 +1596,35 @@ pub fn fitted_label_column<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -
     inner
 }
 
+/// Draw `add`'s property rows with their value column starting `value_left`
+/// in from each row's left edge, as long as that leaves the value column its
+/// narrowest width: rows opened inside a table, their fields on the rule of
+/// the table's second column, so a field's text starts where that column's
+/// cells start theirs.
+pub fn value_column_at<R>(ui: &mut Ui, value_left: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let label = (value_left - panel_inset(ui) - PROPERTY_ROW_GAP).max(0.0);
+    let outer = ui.data(|data| data.get_temp::<FittedLabels>(fitted_labels_id()));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            fitted_labels_id(),
+            FittedLabels {
+                stated: Some(label),
+                widest: 0.0,
+            },
+        );
+    });
+    let inner = add(ui);
+    ui.data_mut(|data| match outer {
+        Some(outer) => {
+            data.insert_temp(fitted_labels_id(), outer);
+        }
+        None => {
+            data.remove::<FittedLabels>(fitted_labels_id());
+        }
+    });
+    inner
+}
+
 /// Inside [`fitted_label_column`], count `label` in the width the block's
 /// labels need.
 fn fit_label(ui: &Ui, label: &str, font: &egui::FontId) {

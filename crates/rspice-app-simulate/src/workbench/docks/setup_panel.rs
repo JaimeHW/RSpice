@@ -311,7 +311,12 @@ fn analyses_table(
     };
     part(ui, cx, false);
     if let Some(id) = open.filter(|_| split > 0) {
-        inline_form(ui, cx, id);
+        // The table reaches the panel's edge and the form's rows stand on
+        // its inset, so the column rule is the first column's width in from
+        // the edge, less the inset.
+        let space = ui.available_rect_before_wrap();
+        let rule = panel_bleed(ui, space).left() + first;
+        inline_form(ui, cx, id, rule - space.left());
         closing_rule(ui);
         if split < rows.len() {
             part(ui, cx, true);

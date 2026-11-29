@@ -17,21 +17,36 @@ pub(crate) const NAME_WELL_WIDTH: f32 = 2.0 * VALUE_WELL_WIDTH + tokens::FORM_RO
 /// The memory key under which a form's wells are asked to fill their rows.
 const WELLS_FILL: &str = "workbench.simulate.form.wells-fill";
 
-/// Draw `add` with every well reaching its row's right edge, rather than
-/// standing at the page's widths: for a form in a dock, as narrow as Design's
-/// Setup tab, whose rows end where the dock's tables end.
-pub(crate) fn filling_wells<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// Draw `add` with every well starting `value_left` in from its row's left
+/// edge and reaching the row's right edge, rather than standing at the page's
+/// widths: for a form in a dock, as narrow as Design's Setup tab, whose wells
+/// stand on the rule of the tables' second column and end where the tables
+/// end.
+pub(crate) fn filling_wells<R>(ui: &mut Ui, value_left: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let id = egui::Id::new(WELLS_FILL);
-    ui.data_mut(|data| data.insert_temp(id, true));
-    let inner = add(ui);
-    ui.data_mut(|data| data.remove::<bool>(id));
+    ui.data_mut(|data| data.insert_temp(id, value_left));
+    let inner = rspice_ui_kit::panels::value_column_at(ui, value_left, add);
+    ui.data_mut(|data| data.remove::<f32>(id));
     inner
+}
+
+/// Where the form being drawn asked its wells to start, when it asked them
+/// to fill their rows.
+fn wells_from(ui: &Ui) -> Option<f32> {
+    ui.data(|data| data.get_temp::<f32>(egui::Id::new(WELLS_FILL)))
 }
 
 /// Whether the form being drawn asked its wells to fill their rows.
 fn wells_fill(ui: &Ui) -> bool {
-    ui.data(|data| data.get_temp::<bool>(egui::Id::new(WELLS_FILL)))
-        .unwrap_or(false)
+    wells_from(ui).is_some()
+}
+
+/// Where a row `width` wide starts its label and its value, from its left
+/// edge: on the kit's property columns, or where a form filling its wells
+/// asked them to start.
+fn control_columns(ui: &Ui, width: f32) -> (f32, f32) {
+    let (label_left, value_left) = property_row_control_columns(ui, width);
+    (label_left, wells_from(ui).unwrap_or(value_left))
 }
 
 /// How wide a value's well stands in the row `ui` lays out.
@@ -98,7 +113,7 @@ pub(super) fn stated_field<R>(
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let width = ui.available_width();
-    let (_, value_left) = property_row_control_columns(ui, width);
+    let (_, value_left) = control_columns(ui, width);
     let mut inner = None;
     let row = ui
         .scope(|ui| inner = Some(field_cell(ui, label, None, add_control)))
@@ -153,7 +168,7 @@ pub(super) fn full_width_field<R>(
     let t = Tokens::get(ui.ctx());
     ui.add_space(TALL_FIELD_GAP);
     let width = ui.available_width();
-    let (label_left, value_left) = property_row_control_columns(ui, width);
+    let (label_left, value_left) = control_columns(ui, width);
     let (rect, row) = ui.allocate_exact_size(vec2(width, control_height), egui::Sense::hover());
     let label_rect = Rect::from_min_max(
         egui::pos2(rect.left() + label_left, rect.top()),
