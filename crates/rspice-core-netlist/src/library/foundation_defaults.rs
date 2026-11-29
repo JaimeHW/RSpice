@@ -222,14 +222,6 @@ mod tests {
         assert_eq!(source.lines().count(), 1, "{source}");
     }
 
-    /// A card declared inside the op-amp subcircuit body would not be
-    /// addressable from a deck, so the scan must not offer subcircuit content.
-    #[test]
-    fn subcircuit_bodies_are_not_scanned() {
-        assert_eq!(foundation_card_source("RINP"), None);
-        assert_eq!(foundation_card_source("RSPICE_OPAMP"), None);
-    }
-
     #[test]
     fn unknown_cards_resolve_to_nothing() {
         assert_eq!(foundation_card_source("RSPICE_NOT_A_CARD"), None);

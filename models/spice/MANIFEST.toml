@@ -9,11 +9,11 @@
 [summary]
 packs = 2
 files = 2
-bytes = 24057
+bytes = 23805
 models = 21
-subcircuits = 26
+subcircuits = 25
 models_top_level = 21
-subcircuits_top_level = 26
+subcircuits_top_level = 25
 shipped_packs = 1
 tiers = { own = 2 }
 
@@ -28,15 +28,15 @@ pin = ""
 spdx = "LicenseRef-RSpice"
 tier = "own"
 redistributable = true
-devices = ["diode", "bjt", "jfet", "mosfet", "opamp"]
+devices = ["diode", "bjt", "jfet", "mosfet"]
 corners = []
 entry = "lib/foundation.lib"
 files = 1
-bytes = 4195
+bytes = 3943
 models = 21
-subcircuits = 1
+subcircuits = 0
 models_top_level = 21
-subcircuits_top_level = 1
+subcircuits_top_level = 0
 lib_sections = 0
 digest = ""
 

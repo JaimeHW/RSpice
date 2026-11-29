@@ -253,7 +253,7 @@ fn foundation_library_is_small_and_indexed() {
         indexed.top_level_models.len(),
         FoundationDeviceFamily::ALL.len() + CATALOG_CARDS
     );
-    assert_eq!(indexed.top_level_subcircuits.len(), 1);
+    assert!(indexed.top_level_subcircuits.is_empty());
     assert!(
         content.len() < 4608,
         "foundation library unexpectedly grew to {} bytes",
@@ -280,9 +280,9 @@ fn foundation_mosfet_conducts() {
 }
 
 #[test]
-fn foundation_opamp_subcircuit_is_an_implicit_fallback() {
+fn functional_opamp_subcircuit_is_an_implicit_fallback() {
     let netlist = Netlist::parse(
-        "* foundation opamp follower\nV1 in 0 0.1\nX1 in out out RSPICE_OPAMP\nR1 out 0 10k\n.op\n.end\n",
+        "* functional opamp follower\nVDD vdd 0 3.3\nV1 in 0 0.1\nX1 in out vdd 0 out RSPICE_FN_OPAMP\nR1 out 0 10k\n.op\n.end\n",
     )
     .expect("deck parses");
     let result = Engine::new(SimulationConfig::default())

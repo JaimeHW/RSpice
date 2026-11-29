@@ -18,11 +18,6 @@ fn builtin_catalog_is_one_complete_foundation_library() {
         .expect("foundation library");
     assert_eq!(foundation.models.len(), 21);
     assert_eq!(foundation.top_level_models.len(), 21);
-    let opamp = foundation
-        .subcircuits
-        .get("RSPICE_OPAMP")
-        .expect("foundation op-amp interface");
-    assert_eq!(opamp.ports, ["INP", "INN", "OUT"]);
     assert_eq!(foundation.source_authority, ModelSourceAuthority::BuiltIn);
 }
 

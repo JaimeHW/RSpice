@@ -43,7 +43,6 @@ RSPICE_NMOS_SOI	model	mosfet-n	rspice-foundation	lib/foundation.lib	67	0	top
 RSPICE_NPN	model	bjt-npn	rspice-foundation	lib/foundation.lib	30	0	top
 RSPICE_NPN_THERMAL	model	bjt-npn	rspice-foundation	lib/foundation.lib	37	0	top
 RSPICE_NVDMOS	model	mosfet-vdmos	rspice-foundation	lib/foundation.lib	60	0	top
-RSPICE_OPAMP	subckt	subckt	rspice-foundation	lib/foundation.lib	71	0	top
 RSPICE_PJFET	model	jfet-p	rspice-foundation	lib/foundation.lib	45	0	top
 RSPICE_PMESFET	model	mesfet-p	rspice-foundation	lib/foundation.lib	51	0	top
 RSPICE_PMOS	model	mosfet-p	rspice-foundation	lib/foundation.lib	55	0	top

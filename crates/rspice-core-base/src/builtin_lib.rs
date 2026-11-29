@@ -9,7 +9,8 @@
 //! This module hands out the bytes and nothing more: interpreting them is the
 //! parser's job, and `netlist::builtin_subcircuit` does it there.
 
-/// Generic RSpice-authored starter models and the foundation op-amp subcircuit.
+/// Generic RSpice-authored starter models: each device family's default
+/// card and the shelf's Zener, Schottky and LEDs.
 #[doc(hidden)]
 pub const FOUNDATION_LIB: &str =
     include_str!("../../../models/spice/foundation/lib/foundation.lib");

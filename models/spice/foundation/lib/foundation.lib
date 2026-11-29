@@ -66,14 +66,3 @@
 * SOI placement resistively rather than leaving it floating.
 .model RSPICE_NMOS_SOI NMOS (LEVEL=57 RBODY=1)
 .model RSPICE_PMOS_SOI PMOS (LEVEL=57 RBODY=1)
-
-* Generic single-pole voltage-feedback op-amp. Pin order: IN+ IN- OUT.
-.subckt RSPICE_OPAMP INP INN OUT
-RINP INP 0 1T
-RINN INN 0 1T
-GGAIN 0 NINT INP INN 0.1
-RDOM NINT 0 1Meg
-CDOM NINT 0 15.915n
-EOUT NDRV 0 NINT 0 1
-ROUT NDRV OUT 50
-.ends RSPICE_OPAMP

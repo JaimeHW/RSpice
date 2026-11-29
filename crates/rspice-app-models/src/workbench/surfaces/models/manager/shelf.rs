@@ -866,7 +866,7 @@ mod tests {
     fn a_column_the_rows_agree_on_collapses_into_the_footer() {
         let mixed = [
             row("RSPICE_DIODE", "diode", LibraryPartKind::Model),
-            row("RSPICE_OPAMP", "subckt", LibraryPartKind::Subcircuit),
+            row("RSPICE_FN_OPAMP", "subckt", LibraryPartKind::Subcircuit),
         ];
         let layout = shelf_columns(&mixed);
         let headings = |layout: &ShelfColumns| {

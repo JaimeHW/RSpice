@@ -20,6 +20,6 @@ file = "../../../LICENSE"
 
 [contents]
 root = "lib"
-devices = ["diode", "bjt", "jfet", "mosfet", "opamp"]
+devices = ["diode", "bjt", "jfet", "mosfet"]
 corners = []
 entry = "lib/foundation.lib"
