@@ -167,7 +167,7 @@ pub(crate) fn place_marker_at_cursor(state: &mut ResultsParts<'_>) {
     }
 }
 pub use waves::{
-    ActivePaneFacts, SharedXStatus, active_pane_facts, active_shared_x_status,
+    ActivePaneFacts, SharedXStatus, XyPaneFacts, active_pane_facts, active_shared_x_status,
     analysis_default_unit, browser_signal_is_current, browser_signal_unit,
 };
 

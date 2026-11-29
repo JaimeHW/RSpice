@@ -1266,6 +1266,175 @@ fn the_bars_strip_tools_act_on_the_documents_active_pane() {
     );
 }
 
+/// The details panel's Active pane section speaks for the strip drawn
+/// against a signal the reader works in: its curves against V(in), its unit,
+/// both its scales and the window it draws, which its X and Y range fields
+/// move and their fit buttons fit. Back on the strip drawn against time, it
+/// speaks for that strip again.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_active_pane_section_speaks_for_the_strip_drawn_against_a_signal() {
+    use egui::accesskit::{NodeId, Role};
+    use rspice_results::result_presentation::{AnalysisPresentationKey, WavePanePresentationKey};
+    use rspice_results::visualization_document::Abscissa;
+    const FIT: &str = "Fit this axis to the retained data";
+    // V(in) ramps 0 to 1.8 V over 1 ms and V(out) falls as it rises.
+    let time: Vec<f64> = (0..=100).map(|index| f64::from(index) * 1.0e-5).collect();
+    let input: Vec<f64> = time.iter().map(|t| 1.8 * t / 1.0e-3).collect();
+    let output: Vec<f64> = input.iter().map(|v| 1.8 - v).collect();
+    let mut run = SimulationRun::new(7);
+    run.lifecycle = SimulationRunLifecycle::Completed;
+    run.analyses.push(
+        AnalysisResult::new(11, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+            RetainedTrace::new("V(in)", time.clone(), input, "#55aaff").with_unit("V"),
+            RetainedTrace::new("V(out)", time, output, "#ffaa55").with_unit("V"),
+        ]),
+    );
+    let mut window = ResultsWindow::over(run);
+    // The sheet settles on the run before a strip joins it.
+    window.settled_frames();
+    let analysis = {
+        let run = window
+            .app
+            .state
+            .model
+            .simulation
+            .active_run()
+            .expect("the run");
+        AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0])
+    };
+    window.app.state.results.results.session.xy_strips.push(
+        rspice_results_ui::session::XyStrip::new(
+            analysis,
+            "V",
+            Abscissa::Signal {
+                name: "V(in)".to_owned(),
+            },
+        ),
+    );
+    window.settled_frames();
+    // The strip against V(in) is the one worked in, as a press on it makes
+    // it.
+    window.app.state.results.results.session.activate_xy_strip(
+        0,
+        WavePanePresentationKey {
+            analysis,
+            unit: "V".to_owned(),
+        },
+    );
+    let nodes = window.settled_frames();
+    type Nodes = [(NodeId, egui::accesskit::Node)];
+    let row = |nodes: &Nodes, label: &str| {
+        nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label) && node.value().is_some())
+            .and_then(|(_, node)| Some((node.value()?.to_owned(), node_rect(node)?)))
+    };
+    let value = |nodes: &Nodes, label: &str| row(nodes, label).map(|(value, _)| value);
+    assert_eq!(
+        value(&nodes, "Pane").as_deref(),
+        Some("TRAN \u{b7} V(out) vs V(in)"),
+        "the section names the strip drawn against V(in)"
+    );
+    assert_eq!(value(&nodes, "Unit").as_deref(), Some("V"));
+    assert_eq!(value(&nodes, "X scale").as_deref(), Some("linear"));
+    assert_eq!(value(&nodes, "Y scale").as_deref(), Some("linear"));
+    assert_eq!(
+        value(&nodes, "Limit mask"),
+        None,
+        "a strip drawn against a signal draws no specification limit"
+    );
+    assert_eq!(
+        value(&nodes, "X range").as_deref(),
+        Some("0 \u{2026} 1.8 V"),
+        "its X range reads V(in), not time"
+    );
+
+    // Typing an interval into a range field holds the strip's window to it.
+    let typed = |window: &mut ResultsWindow, label: &str, text: &str| {
+        let nodes = window.frames(Vec::new());
+        let (_, field) = row(&nodes, label).unwrap_or_else(|| panic!("no {label:?} field"));
+        window.press(field.center(), egui::PointerButton::Primary);
+        window.frames(vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            egui::Event::Text(text.to_owned()),
+        ]);
+        window.frames(
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec(),
+        )
+    };
+    typed(&mut window, "X range", "0.5 \u{2026} 1.5");
+    typed(&mut window, "Y range", "0 \u{2026} 1");
+    let strip =
+        |window: &ResultsWindow| window.app.state.results.results.session.xy_strips[0].clone();
+    assert_eq!(
+        strip(&window).x_view,
+        Some((0.5, 1.5)),
+        "X holds 0.5 to 1.5 V of V(in)"
+    );
+    assert_eq!(strip(&window).y_view, Some((0.0, 1.0)), "Y holds 0 to 1 V");
+    assert_eq!(
+        rspice_results_ui::waves::stack::shared_x_view(
+            &window.app.state.results.results.session,
+            analysis
+        ),
+        None,
+        "the strip drawn against time keeps its whole record"
+    );
+
+    // The fit beside X range lets X go back to the curves, and Y stays held.
+    let nodes = window.frames(Vec::new());
+    let (_, x_field) = row(&nodes, "X range").expect("the X range field");
+    let fit = nodes
+        .iter()
+        .filter(|(_, node)| node.label() == Some(FIT) && node.role() != Role::Label)
+        .find(|(_, node)| {
+            node_rect(node).is_some_and(|rect| (rect.center().y - x_field.center().y).abs() < 4.0)
+        })
+        .map(|(id, _)| *id)
+        .expect("a fit button beside X range");
+    window.click(fit);
+    assert_eq!(strip(&window).x_view, None, "X fits the curves again");
+    assert_eq!(strip(&window).y_view, Some((0.0, 1.0)), "Y stays held");
+
+    // A press on the strip drawn against time makes it the one worked in.
+    let time_plot = nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.starts_with("Waveform plot"))
+        })
+        .filter_map(|(_, node)| node_rect(node))
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the strip drawn against time");
+    window.press(time_plot.center(), egui::PointerButton::Primary);
+    let nodes = window.settled_frames();
+    assert_eq!(
+        window.app.state.results.results.session.active_xy_strip(),
+        None,
+        "the strip drawn against time is the one worked in"
+    );
+    assert_eq!(value(&nodes, "Pane").as_deref(), Some("TRAN"));
+    assert_eq!(value(&nodes, "Scale").as_deref(), Some("linear"));
+    assert!(value(&nodes, "Limit mask").is_some());
+    assert_eq!(value(&nodes, "X scale"), None);
+    assert_eq!(value(&nodes, "X range").as_deref(), Some("0 \u{2026} 1 ms"));
+}
+
 /// A run of one transient whose V(out) and I(R1) stand in panes of their
 /// own on its one time axis, each with values to draw on decades.
 #[cfg(not(target_arch = "wasm32"))]

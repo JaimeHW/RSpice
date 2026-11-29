@@ -59,7 +59,7 @@ pub(super) fn scaled_range(
 /// The strip drawn against a signal the bar's tools act on, while `surface`
 /// draws it: its place among the session's strips, its analysis' model and
 /// the pane it plots. A fitted stack draws none.
-fn active_xy<'a>(
+pub(super) fn active_xy<'a>(
     models: &'a [StripModel],
     session: &rspice_results_ui::session::ResultViewerState,
     surface: StripSurface,
@@ -67,13 +67,7 @@ fn active_xy<'a>(
     if surface != StripSurface::Sheet {
         return None;
     }
-    let index = session.active_xy_strip()?;
-    if session
-        .maximized_xy_strip()
-        .is_some_and(|maximized| maximized != index)
-    {
-        return None;
-    }
+    let index = focused_xy(session)?;
     let strip = session.xy_strips.get(index)?;
     let model = models
         .iter()
@@ -84,6 +78,63 @@ fn active_xy<'a>(
         .into_iter()
         .find(|pane| pane.axis == strip.unit)?;
     Some((index, model, pane))
+}
+
+/// The strip drawn against a signal the reader works in, by its place among
+/// the session's strips, unless another stands maximized in its place: what
+/// [`active_xy`] finds before it asks whether the sheet draws it.
+pub(super) fn focused_xy(session: &rspice_results_ui::session::ResultViewerState) -> Option<usize> {
+    let index = session.active_xy_strip()?;
+    session
+        .maximized_xy_strip()
+        .is_none_or(|maximized| maximized == index)
+        .then_some(index)
+}
+
+/// What the details panel's Active pane section states while the reader
+/// works in a strip drawn against a signal the sheet draws: that strip's
+/// curves against their abscissa, its units, its two scales and the window
+/// it draws, which its X and Y range fields read. `analysis` names the
+/// analysis it plots; `limit_mask` is the sheet's.
+pub(super) fn active_xy_pane_facts(
+    tokens: &Tokens,
+    state: &mut ResultsParts<'_>,
+    analysis: Option<String>,
+    limit_mask: &'static str,
+) -> Option<ActivePaneFacts> {
+    let presentation = state.results_reads().presentation_policy();
+    let models = cached_models(
+        &state.model.simulation,
+        state.results,
+        presentation.complex_number_display(),
+        tokens,
+    );
+    let session = &state.results.session;
+    let (index, model, pane) = active_xy(&models, session, StripSurface::Sheet)?;
+    let strip = &session.xy_strips[index];
+    let drawn = session.xy_focus.drawn.get(&strip.key());
+    let log_x = strip.log_x
+        && drawn
+            .and_then(|drawn| drawn.log_x_refusal.as_ref())
+            .is_none();
+    let log_y = drawn.map_or_else(|| pane_log_y(session, model, &pane), |drawn| drawn.log_y);
+    // The window it is held to, as it draws it, else the one it fitted.
+    let held = |view: Option<(f64, f64)>, log: bool| {
+        view.filter(|(low, high)| !log || (*low > 0.0 && *high > 0.0))
+    };
+    Some(ActivePaneFacts {
+        unit: Some(pane.axis_unit().to_owned()).filter(|unit| !unit.is_empty()),
+        x_unit: drawn.map(|drawn| drawn.x_unit.clone()),
+        analysis,
+        scale: Some(scale_name(log_y)),
+        limit_mask,
+        x_extent: held(strip.x_view, log_x).or(drawn.map(|drawn| drawn.x)),
+        y_extent: held(strip.y_view, log_y).or(drawn.map(|drawn| drawn.y)),
+        xy: Some(XyPaneFacts {
+            name: rspice_results_ui::waves::xy::strip_name(model, &pane, &strip.abscissa),
+            x_scale: scale_name(log_x),
+        }),
+    })
 }
 
 /// The name of the strip the active pane belongs to, as the instrument bar's
