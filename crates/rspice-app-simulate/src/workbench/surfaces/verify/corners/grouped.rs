@@ -10,14 +10,14 @@
 //! with the point it fell at, then its least and its greatest.
 
 use super::*;
-use crate::ui::widgets::table::{
-    CELL_PAD, Group, LineHeights, TABLE_EDGE_INSET, Tone, fitted_standard_width,
-};
-use crate::ui::widgets::{Outcome, PROBLEM_MARK_SIDE};
+use crate::ui::widgets::Outcome;
+use crate::ui::widgets::table::{Group, LineHeights, Tone, fitted_standard_width};
 
-/// Width of the leading column: its mark between the table's edge inset and
-/// a cell's pad.
-const MARK_COLUMN_W: f32 = TABLE_EDGE_INSET + PROBLEM_MARK_SIDE + CELL_PAD;
+/// Width of the leading column, which holds a point's mark.
+const MARK_COLUMN_W: f32 = 28.0;
+/// Least width of a column of names, so a short corner's name does not
+/// crowd the coordinates beside it.
+const NAME_COLUMN_MIN_W: f32 = 96.0;
 /// The id the Summary rows continue.
 const TABLE_ID: &str = "verify.corners.transposed";
 
@@ -247,7 +247,9 @@ pub(super) fn transposed_table(
             let head = axis_name(axis);
             let width = fit(ui, &head, index + 1);
             match axis {
-                PointAxis::Corner | PointAxis::Process => Column::words(head, width),
+                PointAxis::Corner | PointAxis::Process => {
+                    Column::words(head, width.max(NAME_COLUMN_MIN_W))
+                }
                 _ => Column::number(head, width),
             }
         }));
