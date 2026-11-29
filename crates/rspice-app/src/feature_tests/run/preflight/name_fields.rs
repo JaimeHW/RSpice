@@ -1,0 +1,318 @@
+//! The analyses' name fields and the names a test gives, through the whole
+//! application: a field lists the nets inside an instance by their address,
+//! a name the design lacks is marked where it is typed and refuses the run in
+//! the field's words, and a rename on the schematic carries every name the
+//! test gives, in one step of Undo.
+
+use super::setup_page::{Control, Page};
+use super::startup::{rc, rc_in_a_block};
+use super::*;
+use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+use rspice_app_state::state::{SavedOutput, SavedOutputCompatibility, SimulationPage};
+use rspice_simulation_contract::options::NodeVoltage;
+use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+
+/// `app` with a noise analysis selected, its output `output` and its input
+/// the drive, VIN.
+fn with_noise(mut app: RSpiceApp, output: &str) -> RSpiceApp {
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan");
+    let (id, _) = plan
+        .insert(AnalysisKind::Noise)
+        .expect("a noise analysis needs no other");
+    let output = output.to_owned();
+    plan.edit(id, |draft| {
+        if let AnalysisDraft::Noise(setup) = draft {
+            setup.output = output;
+            setup.input = "VIN".to_owned();
+        }
+    })
+    .expect("the noise analysis takes its names");
+    app.state.simulate.active_analysis_instance = Some(id);
+    app
+}
+
+/// The noise analysis's output and input source, as the plan holds them.
+fn noise_names(app: &RSpiceApp) -> (String, String) {
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a stable plan");
+    plan.instances()
+        .iter()
+        .find_map(|instance| match instance.draft() {
+            AnalysisDraft::Noise(setup) => Some((setup.output.clone(), setup.input.clone())),
+            _ => None,
+        })
+        .expect("the noise analysis")
+}
+
+/// The names the open list shows.
+fn listed(page: &Page) -> Vec<&str> {
+    page.controls
+        .iter()
+        .filter(|control| control.role == egui::accesskit::Role::ListBoxOption)
+        .map(|control| control.label.as_str())
+        .collect()
+}
+
+/// The noise form's Output well.
+fn output_well(page: &Page) -> &Control {
+    page.controls
+        .iter()
+        .find(|control| {
+            control.label == "Output" && control.role == egui::accesskit::Role::TextInput
+        })
+        .expect("the noise form announces its Output field")
+}
+
+/// Typing an instance's address in the noise output lists the nets inside
+/// it, in the address the engine knows them by, and the arrows and Enter
+/// take one into the plan.
+#[test]
+fn the_noise_output_lists_the_nets_inside_an_instance_by_their_address() {
+    let mut page = Page::open_on(with_noise(rc_in_a_block(), "out"), SimulationPage::Analyses);
+    let at = output_well(&page).rect.center();
+    page.click_at(at);
+    page.type_over("x1.");
+    page.pass(Vec::new());
+    let shown = listed(&page);
+    assert!(
+        shown.contains(&"x1.out"),
+        "the block's net is listed: {shown:?}"
+    );
+    assert!(
+        shown.iter().all(|name| name.starts_with("x1.")),
+        "only the block's nets: {shown:?}"
+    );
+    page.type_over("x1.ou");
+    page.pass(Vec::new());
+    assert_eq!(listed(&page), ["x1.out"]);
+    page.key(egui::Key::ArrowDown);
+    page.key(egui::Key::Enter);
+    page.pass(Vec::new());
+    assert_eq!(noise_names(&page.app).0, "x1.out");
+}
+
+/// A noise output the design does not hold is marked where it stands,
+/// saying what is missing from where, kept as written, and the run is
+/// refused by the field in the same words.
+#[test]
+fn a_noise_output_the_design_lacks_is_marked_and_refuses_the_run() {
+    let page = Page::open_on(with_noise(rc(), "vref"), SimulationPage::Analyses);
+    let reason = output_well(&page)
+        .description
+        .clone()
+        .expect("the stale field says why");
+    assert!(reason.starts_with("No net vref in "), "{reason}");
+    let mut app = page.app;
+    assert_eq!(noise_names(&app).0, "vref", "kept as written");
+    app.invalidate_simulation_preflight();
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let blockers = format!("{:?}", preflight_blockers(&app));
+    assert!(blockers.contains(&reason), "{blockers}");
+    assert!(
+        blockers.contains("Output"),
+        "the field is named: {blockers}"
+    );
+}
+
+/// The RC with R1 and C1 made into a block, X1, while the root stays in
+/// front: the block's own net is `x1.out`.
+fn rc_block_at_root() -> RSpiceApp {
+    use rspice_app_design::workbench::app::dialogs::hierarchy::create::{
+        commit_create_hierarchy, open_create_hierarchy_dialog,
+    };
+    let mut app = rc();
+    let block = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter(|component| component.name == "R1" || component.name == "C1")
+        .map(|component| component.id)
+        .collect::<Vec<_>>();
+    for id in block {
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_component(id);
+    }
+    open_create_hierarchy_dialog(
+        &mut app.state.design.create_hierarchy,
+        &app.state.model,
+        &mut app.state.workbench,
+    );
+    app.state.design.create_hierarchy.descend = false;
+    commit_create_hierarchy(
+        &mut app.state.design.create_hierarchy,
+        &mut app.state.design.symbol,
+        &mut app.state.model,
+        &app.state.workbench,
+    )
+    .expect("the block is created");
+    app
+}
+
+/// What the test's setup names that a rename can reach: the noise
+/// analysis's output and input, the first initial condition's net and the
+/// source the run set steps.
+fn named(app: &RSpiceApp) -> (String, String, String, AxisTarget) {
+    let (output, input) = noise_names(app);
+    let setup = &app.state.model.sim_setup;
+    (
+        output,
+        input,
+        setup.options.initial_conditions[0].net.clone(),
+        setup
+            .run_set
+            .dimensions
+            .last()
+            .expect("the axis")
+            .target
+            .clone(),
+    )
+}
+
+/// Whether the plan's saved output probes the block `block`'s `out`, in the
+/// deck's spelling or the design's address, which the outputs' own rename
+/// writes.
+fn saves_out_of(app: &RSpiceApp, block: &str) -> bool {
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a stable plan")
+        .id();
+    let saved = &app
+        .state
+        .model
+        .workspace
+        .content
+        .plan_data(plan)
+        .expect("the plan's data")
+        .saved_outputs[0]
+        .source_expression;
+    saved.eq_ignore_ascii_case(&format!("V({block}.out)"))
+        || saved.eq_ignore_ascii_case(&format!("V(/{block}/out)"))
+}
+
+/// Renaming the block and the drive on the schematic carries every name the
+/// test gives that reaches them: the noise output and input, the initial
+/// condition and the run set's source, each in the spelling it was written
+/// in, and the saved output. One Undo takes each rename back with all of
+/// them.
+#[test]
+fn a_rename_on_the_schematic_carries_the_tests_names_in_one_undo() {
+    let mut app = with_noise(rc_block_at_root(), "x1.out");
+    let mut options = app.state.model.sim_setup.options.clone();
+    options.initial_conditions.push(NodeVoltage {
+        net: "/X1/out".to_owned(),
+        value: "250m".to_owned(),
+    });
+    app.state.model.sim_setup.commit_options(&options);
+    let mut axis =
+        RunSetDimension::new("dimension-drive", RunSetDimensionKind::Source, &["1", "2"]);
+    axis.target = AxisTarget::Source {
+        name: Some("VIN".to_owned()),
+    };
+    app.state.model.sim_setup.run_set.dimensions.push(axis);
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a stable plan")
+        .id();
+    app.state
+        .model
+        .workspace
+        .content
+        .add_saved_output(
+            plan,
+            SavedOutput::new(
+                "block out",
+                "V(x1.out)",
+                SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("a saved output"),
+        )
+        .expect("the plan saves it");
+    let before = named(&app);
+    let source = |name: &str| AxisTarget::Source {
+        name: Some(name.to_owned()),
+    };
+    assert_eq!(
+        before,
+        (
+            "x1.out".to_owned(),
+            "VIN".to_owned(),
+            "/X1/out".to_owned(),
+            source("VIN"),
+        )
+    );
+    assert!(saves_out_of(&app, "x1"));
+
+    let component = |app: &RSpiceApp, name: &str| {
+        app.state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("the root holds {name}"))
+    };
+    let block = component(&app, "X1");
+    assert!(
+        app.state
+            .model
+            .rename_component_transaction(&block, "X2".to_owned())
+            .expect("the block is renamed")
+    );
+    let (output, input, start_net, target) = named(&app);
+    assert_eq!(output, "x2.out", "the noise output follows the block");
+    assert_eq!(input, "VIN");
+    assert_eq!(start_net, "/X2/out", "the initial condition follows it");
+    assert_eq!(target, source("VIN"));
+    assert!(saves_out_of(&app, "x2"), "the saved output follows it");
+    app.state
+        .undo_project_design()
+        .expect("the rename is undone");
+    assert_eq!(named(&app), before, "one Undo takes every name back");
+    assert!(saves_out_of(&app, "x1"), "the saved output goes back too");
+
+    let drive = component(&app, "VIN");
+    assert!(
+        app.state
+            .model
+            .rename_component_transaction(&drive, "VS".to_owned())
+            .expect("the drive is renamed")
+    );
+    let (output, input, _, target) = named(&app);
+    assert_eq!(output, "x1.out");
+    assert_eq!(input, "VS", "the noise input follows the drive");
+    assert_eq!(target, source("VS"), "the run set's source follows it");
+    app.state
+        .undo_project_design()
+        .expect("the rename is undone");
+    assert_eq!(named(&app), before, "one Undo takes every name back");
+    app.state
+        .redo_project_design()
+        .expect("the rename is redone");
+    assert_eq!(noise_names(&app).1, "VS", "Redo carries the names again");
+}

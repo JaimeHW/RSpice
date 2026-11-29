@@ -24,6 +24,7 @@ mod connect_rules;
 mod directive_note;
 mod engine;
 mod memory;
+mod name_fields;
 mod pipeline;
 mod rule_deck;
 mod saved_currents;
