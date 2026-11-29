@@ -448,7 +448,7 @@ pub fn first_failed_task(model: &Model, run: &SimulationRun) -> Option<RunTask> 
 #[must_use]
 pub fn task_rows(model: &Model) -> Vec<TaskRow> {
     let mut rows = Vec::new();
-    for run in model.simulation.retained.runs.iter().rev() {
+    for run in &model.simulation.retained.runs {
         run_rows(model, run, &mut rows);
     }
     rows
@@ -460,7 +460,7 @@ pub fn task_rows(model: &Model) -> Vec<TaskRow> {
 pub fn failed_task_count(model: &Model) -> usize {
     let mut seen = Vec::new();
     let mut failed = 0;
-    for run in model.simulation.retained.runs.iter().rev() {
+    for run in &model.simulation.retained.runs {
         let plan = run
             .prepared_receipt()
             .and_then(crate::state::PreparedRunReceipt::simulation_plan_id);

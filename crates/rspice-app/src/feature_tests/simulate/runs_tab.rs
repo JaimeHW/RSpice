@@ -103,6 +103,30 @@ fn every_task_of_a_run_is_a_row_with_its_corner_and_state() {
     );
 }
 
+/// The newest run's tasks come first, and the tab counts only the newest
+/// run of a test: a test run again without failures clears its count.
+#[test]
+fn the_newest_run_leads_and_alone_counts_its_failures() {
+    let host = run_generated_batches(four_corners(), 2);
+    let mut app = RSpiceApp::test_instance();
+    app.state.model = host.model;
+    app.state.runs = host.runs;
+    assert_eq!(
+        rows(&app).iter().map(|row| row.run).collect::<Vec<_>>(),
+        [2, 2, 2, 2, 1, 1, 1, 1],
+        "newest run first"
+    );
+
+    app.state.model.simulation.retained.runs[1].analyses[0].success = false;
+    assert_eq!(
+        runs::failed_task_count(&app.state.model),
+        0,
+        "the older run's failure was put right by the newer run"
+    );
+    app.state.model.simulation.retained.runs[0].analyses[0].success = false;
+    assert_eq!(runs::failed_task_count(&app.state.model), 1);
+}
+
 #[test]
 fn a_run_under_way_lists_its_done_running_and_waiting_tasks() {
     let mut host = four_corners();
