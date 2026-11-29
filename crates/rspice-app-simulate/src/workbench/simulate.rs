@@ -21,7 +21,6 @@ use crate::workbench::state::{
     SimulationPlanManagerDraft, SimulationWorkflowDialog, WorkbenchSession, Workspace,
 };
 use crate::workbench::surfaces::simulate::drafts;
-use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
 use commands::SimulateCommand;
 pub(in crate::workbench) use run_host::run_host;
 

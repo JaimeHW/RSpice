@@ -30,7 +30,7 @@
 )]
 
 use rspice_app_services::io;
-use rspice_app_state::{diagnostics, product, quantity, state, time_compat};
+use rspice_app_state::{diagnostics, product, quantity, state};
 // Only the cases and the fixtures the shell's tests reach read the results crate.
 #[cfg(any(test, feature = "test-support"))]
 use rspice_app_state::results;
@@ -53,13 +53,10 @@ pub mod simulation {
 pub mod workbench {
     pub(crate) use rspice_app_services::workbench::workflows;
     pub(crate) use rspice_app_state::workbench::preferences;
-    pub(crate) use rspice_app_workbench::workbench::{framework, layout, localization, routing};
+    pub(crate) use rspice_app_workbench::workbench::{framework, layout, localization};
     pub(crate) use rspice_ui_kit::panels as design_system;
 
     pub use preferences::ChoicePreference;
-    pub(crate) use routing::navigation::RouteTransitionSource;
-    pub(crate) use routing::surface_catalog::SurfaceId;
-    pub(crate) use routing::surface_route::SurfaceRoute;
 
     pub mod app {
         pub mod dialogs {
