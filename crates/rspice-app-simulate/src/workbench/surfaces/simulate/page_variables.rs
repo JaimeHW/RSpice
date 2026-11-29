@@ -44,7 +44,7 @@ use crate::state::{
 };
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun, Tone,
-    fitted_standard_width,
+    fitted_standard_width, reading_runs,
 };
 use crate::ui::widgets::{Button, PageBarFilter, Problem};
 use crate::workbench::app_state::Model;
@@ -581,16 +581,7 @@ pub(super) fn resolved_text(value: f64, quantity: DesignVariableQuantity, digits
 fn reading_cell(value: f64, quantity: DesignVariableQuantity, digits: usize) -> Cell {
     let text = resolved_text(value, quantity, digits);
     let unit = unit_of(quantity);
-    let runs = match text.strip_suffix(unit) {
-        Some(stem) if !unit.is_empty() => {
-            let number = stem.trim_end();
-            vec![
-                TextRun::Value(number.to_owned()),
-                TextRun::Muted(text[number.len()..].to_owned()),
-            ]
-        }
-        _ => vec![TextRun::Value(text)],
-    };
+    let runs = reading_runs(&text, unit);
     Cell::runs(runs).sort_by(SortKey::Number(value))
 }
 

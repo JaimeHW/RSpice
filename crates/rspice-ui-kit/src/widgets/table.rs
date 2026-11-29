@@ -2548,6 +2548,28 @@ fn prefix_slot_room(ui: &Ui, text: &str, font: &egui::FontId, prefix_slot: bool)
     }
 }
 
+/// A printed reading as runs: its number in the value's ink and its unit,
+/// prefix and all, muted, so `4.121 kHz` reads as a bright `4.121` and a
+/// muted `kHz`. The unit starts where [`reading_layout`] starts it (a
+/// qualifier such as `rms` stays with it), and a unit that stands against
+/// its number (`24.27°`) starts where its text does. A reading with no unit
+/// is one value.
+pub fn reading_runs(text: &str, unit: &str) -> Vec<TextRun> {
+    if unit.is_empty() {
+        return vec![TextRun::Value(text.to_owned())];
+    }
+    let number_end = reading_unit_start(text)
+        .map(|start| text[..start].trim_end().len())
+        .or_else(|| text.strip_suffix(unit).map(|stem| stem.trim_end().len()));
+    match number_end {
+        Some(end) if end > 0 && end < text.len() => vec![
+            TextRun::Value(text[..end].to_owned()),
+            TextRun::Muted(text[end..].to_owned()),
+        ],
+        _ => vec![TextRun::Value(text.to_owned())],
+    }
+}
+
 /// A reading's layout with `slot` of blank room before its unit: `1.144 V`
 /// set as `1.144  V`, so it ends its digits where `604.8 mV` ends its own
 /// and its unit stands under theirs. The words stay as printed. A zero slot

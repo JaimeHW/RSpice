@@ -13,7 +13,7 @@ use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 use crate::product::{AnalysisInstanceId, SavedOutputId};
 use crate::state::{SavedOutput, SavedOutputCompatibility, SimulationRun};
 use crate::ui::icons::Icon;
-use crate::ui::widgets::table::{Cell, SortKey, TextRun, Tone};
+use crate::ui::widgets::table::{Cell, SortKey, TextRun, Tone, reading_runs};
 use crate::ui::widgets::{Outcome, Problem};
 use crate::workbench::app_state::Model;
 
@@ -374,16 +374,7 @@ fn value_cell(
     facts: &Facts<'_>,
 ) -> Cell {
     let text = reading_text(value, unit, facts.digits);
-    let runs = match text.strip_suffix(unit) {
-        Some(stem) if !unit.is_empty() => {
-            let number = stem.trim_end();
-            vec![
-                TextRun::Value(number.to_owned()),
-                TextRun::Muted(text[number.len()..].to_owned()),
-            ]
-        }
-        _ => vec![TextRun::Value(text)],
-    };
+    let runs = reading_runs(&text, unit);
     let tone = match status {
         Some(CellStatus::Fail | CellStatus::Error) => Tone::Error,
         Some(CellStatus::Near) => Tone::Caution,

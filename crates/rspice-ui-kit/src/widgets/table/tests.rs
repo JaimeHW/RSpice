@@ -1192,3 +1192,22 @@ fn a_right_click_on_an_editable_cell_or_a_check_box_asks_for_its_rows_menu() {
         let _ = draw(&mut state, Vec::new());
     }
 }
+
+#[test]
+fn a_readings_unit_is_muted_with_its_prefix() {
+    let split = |text: &str, unit: &str| {
+        reading_runs(text, unit)
+            .into_iter()
+            .map(|run| match run {
+                TextRun::Value(text) => format!("[{text}]"),
+                TextRun::Muted(text) => format!("({text})"),
+            })
+            .collect::<String>()
+    };
+    assert_eq!(split("4.121 kHz", "Hz"), "[4.121]( kHz)");
+    assert_eq!(split("94.86 mV", "V"), "[94.86]( mV)");
+    assert_eq!(split("\u{2212}6.20 dB", "dB"), "[\u{2212}6.20]( dB)");
+    assert_eq!(split("33.31 \u{b5}V rms", "V"), "[33.31]( \u{b5}V rms)");
+    assert_eq!(split("24.27\u{b0}", "\u{b0}"), "[24.27](\u{b0})");
+    assert_eq!(split("1.650", ""), "[1.650]");
+}

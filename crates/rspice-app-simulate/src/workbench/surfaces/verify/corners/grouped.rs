@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::ui::widgets::table::{
-    CELL_PAD, Group, LineHeights, TABLE_EDGE_INSET, Tone, fitted_standard_width,
+    CELL_PAD, Group, LineHeights, TABLE_EDGE_INSET, Tone, fitted_standard_width, reading_runs,
 };
 use crate::ui::widgets::{Outcome, PROBLEM_MARK_SIDE};
 
@@ -82,14 +82,7 @@ fn mark_cell(status: Option<CellStatus>) -> Cell {
 
 /// A value as its number and its muted unit.
 pub(in super::super) fn reading(value: f64, unit: &str) -> Vec<TextRun> {
-    let words = format_value(value, unit);
-    match words.rsplit_once(' ') {
-        Some((number, unit)) => vec![
-            TextRun::Value(number.to_owned()),
-            TextRun::Muted(format!(" {unit}")),
-        ],
-        None => vec![TextRun::Value(words)],
-    }
+    reading_runs(&format_value(value, unit), unit)
 }
 
 /// How much of its limit `value` uses: its share of a ceiling, a floor's
