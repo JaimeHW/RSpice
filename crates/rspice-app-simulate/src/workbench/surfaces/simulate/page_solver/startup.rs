@@ -31,6 +31,7 @@ use rspice_simulation_contract::options::{
     NodeVoltage, SimulationOptions, StartupKind, net_name_problem, parse_si_value,
 };
 use rspice_ui_kit::panels::{panel_body, section_header};
+use rspice_vocabulary::hierarchy_path::ProbeTarget;
 
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
@@ -651,8 +652,10 @@ fn cancel_cell(cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind, cell: &OpenC
 /// no net can have, ground among them, keeps its own reason.
 fn row_net(name: &str, nets: &[OccurrenceNets], names: &DesignNames) -> Result<String, String> {
     startup_net(name, nets).map_err(|problem| {
-        let leaf = name.trim().rsplit(['/', '.']).next().unwrap_or_default();
-        if net_name_problem(leaf).is_some() {
+        let unnamable = ProbeTarget::parse(name.trim())
+            .ok()
+            .is_none_or(|target| net_name_problem(&target.leaf).is_some());
+        if unnamable {
             return problem;
         }
         names
