@@ -35,6 +35,7 @@ use super::viewport::Viewport;
 use rspice_schematic_editor::view::scene::normalized_probe_expression;
 use rspice_schematic_editor::view::tool_input::{ToolInput, ToolPointerAction, ToolPointerView};
 
+mod name_pick;
 mod pin_placement;
 mod pointer_target;
 use pin_placement::place_pending_port;
@@ -58,6 +59,10 @@ pub fn handle_tool_interactions(
     if super::selection_drag::pinch_holds_canvas(ui.ctx(), state)
         || primary_pan_gesture_active(ui, response)
     {
+        return;
+    }
+    // A pick another workspace armed owns the next click, whatever the tool.
+    if name_pick::handle_armed_pick(ui, response, state, viewport, symbol_context) {
         return;
     }
     // The armed zoom box owns the next primary drag, whatever the tool.
