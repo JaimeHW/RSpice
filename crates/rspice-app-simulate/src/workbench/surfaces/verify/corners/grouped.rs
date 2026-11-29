@@ -11,14 +11,14 @@
 //! greatest.
 
 use super::*;
-use crate::ui::widgets::Outcome;
-use crate::ui::widgets::table::{Group, LineHeights, Tone, fitted_standard_width};
+use crate::ui::widgets::table::{
+    CELL_PAD, Group, LineHeights, TABLE_EDGE_INSET, Tone, fitted_standard_width,
+};
+use crate::ui::widgets::{Outcome, PROBLEM_MARK_SIDE};
 
-/// Width of the leading column, which holds a point's mark.
-const MARK_COLUMN_W: f32 = 28.0;
-/// Least width of a column of names, so a short corner's name does not
-/// crowd the coordinates beside it.
-const NAME_COLUMN_MIN_W: f32 = 96.0;
+/// Width of the leading column: its mark between the table's edge inset and
+/// a cell's pad.
+const MARK_COLUMN_W: f32 = TABLE_EDGE_INSET + PROBLEM_MARK_SIDE + CELL_PAD;
 /// The id the Summary rows continue.
 const TABLE_ID: &str = "verify.corners.transposed";
 
@@ -234,9 +234,10 @@ pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
     vec![limit, worst, least, most]
 }
 
-/// The turned table over `shown` points, then its Summary rows: the columns
-/// as wide as what they hold, and a last one taking the rest so the table
-/// and its head meet both edges.
+/// The turned table over `shown` points, then its Summary rows: every
+/// column as wide as the widest of its head and its cells, the Summary's
+/// among them, with no least width, and a last one taking the rest so the
+/// table and its head meet both edges.
 pub(super) fn transposed_table(
     ui: &mut Ui,
     sheet: &Sheet,
@@ -286,9 +287,7 @@ pub(super) fn transposed_table(
             let head = axis_name(axis);
             let width = fit(ui, &head, index + 1);
             match axis {
-                PointAxis::Corner | PointAxis::Process => {
-                    Column::words(head, width.max(NAME_COLUMN_MIN_W))
-                }
+                PointAxis::Corner | PointAxis::Process => Column::words(head, width),
                 _ => Column::number(head, width),
             }
         }));
