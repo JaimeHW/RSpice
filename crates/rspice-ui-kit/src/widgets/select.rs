@@ -548,6 +548,8 @@ pub fn select_panel<R>(
         .open_memory(None)
         .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
         .align(align)
+        // A form row's gap from the well it opens from: nothing touches.
+        .gap(crate::tokens::FORM_ROW_GAP)
         .width(span.span())
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
