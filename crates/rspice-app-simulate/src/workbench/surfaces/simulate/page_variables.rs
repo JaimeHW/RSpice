@@ -1,7 +1,7 @@
 //! Design variables.
 //!
 //! One table of the plan's variables, each cell edited where it stands, a
-//! leading mark saying whether each resolves and a gauge under its reading
+//! leading mark saying whether each resolves and a meter under its reading
 //! saying where it sits between its bounds. Every edit is one step of Undo.
 //! A cell the plan refuses keeps what was typed behind the failure mark,
 //! with the reason, until it is corrected or let go.
@@ -300,7 +300,7 @@ fn row_cells(
                 .as_ref()
                 .and_then(|range| place_in_range(*value, range, variable.quantity))
             {
-                Some((at, tone)) => reading.gauge(at, tone),
+                Some((at, tone)) => reading.meter(at, tone),
                 None => reading,
             }
         }

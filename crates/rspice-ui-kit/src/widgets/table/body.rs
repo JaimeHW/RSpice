@@ -154,9 +154,6 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
     if cell.meter.is_some() {
         words += METER_GAP + METER_W;
     }
-    if cell.gauge.is_some() {
-        words += METER_GAP + METER_W;
-    }
     if cell.trailing.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
     }
@@ -204,55 +201,6 @@ pub(super) struct RowResponse {
     pub(super) held: Option<(f64, Pos2)>,
     /// A row dragged out of a table was let go over this one.
     pub(super) dropped: Option<RowDrag>,
-}
-
-/// A gauge beside a cell's words, where a meter would stand: a faint track
-/// up to `METER_W` long at the far end of the span from them, centred on
-/// their line, and a mark across it at `at` in `tone`, a neutral one dim so
-/// it reads on its track. Where the words leave it less than half its
-/// length, it is not drawn.
-fn paint_gauge(
-    ui: &Ui,
-    (cell, clip): (Rect, Rect),
-    (span, words): (egui::Rangef, Option<Rect>),
-    align: Align,
-    (at, tone): (f32, Tone),
-) {
-    /// The mark's width, and how far it stands past the track each way.
-    const MARK_W: f32 = 2.0;
-    const MARK_REACH: f32 = 2.5;
-    let room = match (align, words) {
-        (Align::Right, Some(words)) => egui::Rangef::new(span.min, words.left() - METER_GAP),
-        (Align::Left, Some(words)) => egui::Rangef::new(words.right() + METER_GAP, span.max),
-        (_, None) => span,
-    };
-    let length = METER_W.min(room.span());
-    if length < METER_W * 0.5 {
-        return;
-    }
-    let left = match align {
-        Align::Right => room.min,
-        Align::Left => room.max - length,
-    };
-    let t = Tokens::get(ui.ctx());
-    let painter = ui.painter().with_clip_rect(clip);
-    let middle = cell.center().y;
-    let track = Rect::from_x_y_ranges(
-        left..=left + length,
-        middle - METER_H * 0.5..=middle + METER_H * 0.5,
-    );
-    painter.rect_filled(track, METER_H * 0.5, t.color.border_strong);
-    let ink = match tone {
-        Tone::Neutral => t.color.text_dim,
-        Tone::Caution => t.color.warn,
-        Tone::Error => t.color.err,
-    };
-    let x = (left + length * at).clamp(left + MARK_W * 0.5, left + length - MARK_W * 0.5);
-    let mark = Rect::from_x_y_ranges(
-        x - MARK_W * 0.5..=x + MARK_W * 0.5,
-        track.top() - MARK_REACH..=track.bottom() + MARK_REACH,
-    );
-    painter.rect_filled(mark, 0.5, ink);
 }
 
 /// The chip that follows the pointer while a row is dragged: the row's first
@@ -694,10 +642,6 @@ impl DataTable<'_> {
                 });
                 suffix_cut = shown.is_none_or(|shown| shown.elided);
                 last = shown.or(last);
-            }
-            if let Some(gauge) = cell.gauge {
-                let words = painted.map(|painted| painted.landed);
-                paint_gauge(ui, (cell_rect, clip), (span, words), column.align, gauge);
             }
             if cell.unsaved
                 && let Some(words) = last

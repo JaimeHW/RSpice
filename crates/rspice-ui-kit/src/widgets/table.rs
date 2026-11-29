@@ -471,9 +471,6 @@ pub struct Cell {
     unsaved: bool,
     /// A fill behind the words, for a cell whose colour states a value.
     wash: Option<egui::Color32>,
-    /// A mark on a short track under the words: where the value sits
-    /// between its bounds, in its tone.
-    gauge: Option<(f32, Tone)>,
     /// The words are a reading whose unit's prefix takes a fixed slot.
     prefix_slot: bool,
     /// The words as values and the words around them, painted apart; empty
@@ -519,7 +516,6 @@ impl Cell {
             check: None,
             unsaved: false,
             wash: None,
-            gauge: None,
             prefix_slot: false,
             runs: Vec::new(),
             dimmed: false,
@@ -740,15 +736,6 @@ impl Cell {
     /// How much of its limit a value uses. A fitted column makes room for it.
     pub fn meter(mut self, used: f32, tone: Tone) -> Self {
         self.meter = Some((used.clamp(0.0, 1.0), tone));
-        self
-    }
-
-    /// The same words beside a gauge: a short faint track at the far side of
-    /// the cell from them, centred on their line, with a mark at `at` along
-    /// it, from its start at 0 to its end at 1, in `tone`: where a value sits
-    /// between the bounds it is held to. A fitted column makes room for it.
-    pub fn gauge(mut self, at: f32, tone: Tone) -> Self {
-        self.gauge = Some((at.clamp(0.0, 1.0), tone));
         self
     }
 
