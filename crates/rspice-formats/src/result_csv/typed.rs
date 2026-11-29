@@ -756,6 +756,8 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
         // A recorded spectrum exports through the ordinary complex waveform
         // CSV path; its payload states the transform, not a table.
         AnalysisResultPayload::FftSpectrum { .. } => None,
+        // Its samples export as waveforms, against the swept values.
+        AnalysisResultPayload::SweptVariable { .. } => None,
         AnalysisResultPayload::TransientEvents {
             digital_traces,
             real_traces,

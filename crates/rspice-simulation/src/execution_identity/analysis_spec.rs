@@ -583,6 +583,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             sweep,
             explicit_frequencies,
             data_table_name,
+            parameter_columns,
             contribution_detail,
             integration_mode,
             temperature,
@@ -604,6 +605,16 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
                 encode_f64_slice(w, frequencies);
             });
             writer.option(data_table_name.as_ref(), |w, name| w.string(name));
+            // Only a table this run authored has columns; every other noise
+            // analysis keeps the identity it had.
+            if !parameter_columns.is_empty() {
+                writer.domain("noise-data-parameter-columns");
+                writer.usize(parameter_columns.len());
+                for column in parameter_columns {
+                    writer.string(&column.name);
+                    encode_f64_slice(writer, &column.values);
+                }
+            }
             encode_noise_contribution_detail(writer, *contribution_detail);
             encode_noise_integration_mode(writer, *integration_mode);
             writer.f64(*temperature);

@@ -471,10 +471,42 @@ impl AnalysisDraft {
         at.configuration_error()
     }
 
+    /// The sweep over a variable an AC or noise analysis runs instead of a
+    /// frequency sweep.
+    #[must_use]
+    pub fn variable_sweep(&self) -> Option<&crate::small_signal_sweep::VariableSweep> {
+        match self {
+            Self::Ac(draft) => draft.over.as_ref(),
+            Self::Noise(draft) => draft.over.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Why the draft's sweep over a variable cannot run, from the draft
+    /// alone. Each value re-solves its own operating point, so a sweep over
+    /// a variable does not read a transient's states.
+    fn variable_sweep_error(&self) -> Option<String> {
+        let sweep = self.variable_sweep()?;
+        if self
+            .small_signal_at()
+            .is_some_and(|at| !at.is_operating_point())
+        {
+            return Some(
+                "a sweep over a variable solves the operating point at each value; set At to \
+                 the operating point or sweep frequency"
+                    .to_owned(),
+            );
+        }
+        sweep.table(matches!(self, Self::Noise(_))).err()
+    }
+
     /// Validate, from the draft alone, the drafts whose engines are not yet
     /// available, the transient's noise block and a small-signal analysis's
     /// transient times.
     pub fn manifest_configuration_error(&self) -> Option<String> {
+        if let Some(error) = self.variable_sweep_error() {
+            return Some(error);
+        }
         if let Some(error) = self.small_signal_at_error() {
             return Some(error);
         }

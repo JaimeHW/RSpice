@@ -225,6 +225,32 @@ impl EngineBridge {
         }
         let output_reference = nonempty_trimmed(&config.reference_node);
 
+        // A table the run authored travels with its request; a request that
+        // reached the engine without it in the deck brings it along.
+        let authored;
+        let netlist = match (&config.data_table_name, &config.explicit_frequencies) {
+            (Some(table_name), Some(frequencies))
+                if !config.parameter_columns.is_empty()
+                    && !netlist
+                        .data_tables
+                        .iter()
+                        .any(|table| table.name.eq_ignore_ascii_case(table_name)) =>
+            {
+                let mut with_table = netlist.clone();
+                with_table.data_tables.push(
+                    rspice_simulation_contract::config::AcDataAnalysisConfig {
+                        table_name: table_name.clone(),
+                        frequencies: frequencies.clone(),
+                        authored: true,
+                        parameter_columns: config.parameter_columns.clone(),
+                    }
+                    .authored_table(),
+                );
+                authored = with_table;
+                &authored
+            }
+            _ => netlist,
+        };
         let noise_results = if let Some(table_name) = config.data_table_name.as_deref() {
             engine
                 .run_noise_data_named_with_input_source_and_abort(

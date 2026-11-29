@@ -296,6 +296,23 @@ impl<W> AnalysisResult<W> {
         }
     }
 
+    /// What an AC or noise result swept over at one frequency, named for its
+    /// axis, and the axis's unit: the temperature in degrees Celsius, or a test
+    /// variable by its name, which states no unit.
+    #[must_use]
+    pub fn swept_variable_axis(&self) -> Option<(&str, &str)> {
+        match &self.result_payload {
+            Some(AnalysisResultPayload::SweptVariable { variable, .. }) => {
+                Some(if variable.eq_ignore_ascii_case("TEMP") {
+                    ("Temperature", "°C")
+                } else {
+                    (variable.as_str(), "")
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn imported_coordinate(&self) -> Option<&crate::result_import::ResultImportCoordinate> {
         self.import_source.as_ref()?.coordinate.as_ref()
     }
@@ -305,6 +322,9 @@ impl<W> AnalysisResult<W> {
     pub fn waveform_coordinate_unit(&self) -> Option<&str> {
         if let Some(coordinate) = self.imported_coordinate() {
             return coordinate.unit.as_deref();
+        }
+        if let Some((_, unit)) = self.swept_variable_axis() {
+            return (!unit.is_empty()).then_some(unit);
         }
         if let Some(AnalysisResultPayload::DcSweep { evidence }) = &self.result_payload {
             return if evidence.source.starts_with(['I', 'i']) {

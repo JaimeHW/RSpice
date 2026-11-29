@@ -311,6 +311,11 @@ pub(crate) fn axis_signal_for_analysis<W>(analysis: &AnalysisResult<W>) -> (&str
         };
         return (&evidence.source, kind);
     }
+    // An AC or noise swept over a variable is laid out against that
+    // variable, by the name the engine reads it under.
+    if let Some(AnalysisResultPayload::SweptVariable { variable, .. }) = &analysis.result_payload {
+        return (variable, SignalType::Unknown);
+    }
     axis_signal_for_analysis_type(analysis.analysis_type)
 }
 

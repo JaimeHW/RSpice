@@ -604,6 +604,18 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             format!("{} scalar values", values.len())
         }
         AnalysisResultPayload::TransferFunction { .. } => "transfer / impedance scalars".to_owned(),
+        AnalysisResultPayload::SweptVariable {
+            variable,
+            frequency_hz,
+            ..
+        } => format!(
+            "swept over {} at {frequency_hz} Hz",
+            if variable.eq_ignore_ascii_case("TEMP") {
+                "the temperature"
+            } else {
+                variable
+            }
+        ),
         AnalysisResultPayload::FftSpectrum { spectrum } => format!(
             "{} one-sided coefficients / {} window / {} points",
             spectrum.bin_count(),

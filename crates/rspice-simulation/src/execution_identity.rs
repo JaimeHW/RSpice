@@ -381,6 +381,14 @@ fn encode_analysis_config(writer: &mut CanonicalWriter, config: Option<&Analysis
                 encode_f64_slice(w, frequencies);
             });
             writer.option(config.data_table_name.as_ref(), |w, name| w.string(name));
+            if !config.parameter_columns.is_empty() {
+                writer.domain("noise-data-parameter-columns");
+                writer.usize(config.parameter_columns.len());
+                for column in &config.parameter_columns {
+                    writer.string(&column.name);
+                    encode_f64_slice(writer, &column.values);
+                }
+            }
             encode_noise_contribution_detail(writer, config.contribution_detail);
             encode_noise_integration_mode(writer, config.integration_mode);
             writer.f64(config.temperature_kelvin);

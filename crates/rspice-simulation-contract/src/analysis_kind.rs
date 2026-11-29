@@ -535,13 +535,16 @@ impl AnalysisKind {
 
     /// Whether a task this kind prepared may carry the tag `tag`.
     ///
-    /// A kind names its own tag, with one exception: a transient with its
-    /// noise block on is the engine's transient-noise request, so a transient
-    /// instance answers for either tag.
+    /// A kind names its own tag, with two exceptions: a transient with its
+    /// noise block on is the engine's transient-noise request, and an AC swept
+    /// over a variable at one frequency is the engine's frequency-table
+    /// request, so a transient instance answers for either tag and an AC
+    /// instance for either of AC's.
     pub const fn prepares_tag(self, tag: u8) -> bool {
         self.canonical_kind().tag() == tag
             || (matches!(self, Self::Transient)
                 && tag == CanonicalAnalysisKind::TransientNoise.tag())
+            || (matches!(self, Self::Ac) && tag == CanonicalAnalysisKind::AcData.tag())
     }
 
     /// What a run of this kind may be cited for.

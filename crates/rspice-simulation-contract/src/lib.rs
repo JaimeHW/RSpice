@@ -66,6 +66,7 @@ pub mod sens_draft;
 pub mod setup_document;
 pub mod setup_state;
 pub mod small_signal_at;
+pub mod small_signal_sweep;
 pub mod soa_draft;
 pub mod soa_observation;
 pub mod soa_rule;

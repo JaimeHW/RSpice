@@ -334,6 +334,19 @@ pub enum AnalysisResultPayload {
     SensitivityStudy {
         evidence: std::sync::Arc<SensitivityStudyEvidence>,
     },
+    /// An AC or noise result swept over the temperature or a test variable at
+    /// one frequency: its waveforms' samples are against the swept values,
+    /// not against frequency.
+    SweptVariable {
+        /// The swept quantity as the engine spells it: `TEMP`, or a test
+        /// variable's name.
+        variable: String,
+        /// The one frequency every value was solved at, in hertz.
+        frequency_hz: f64,
+        /// Whether the values step by a constant factor, as a sweep per
+        /// decade or octave does, so their axis reads on a log scale.
+        logarithmic: bool,
+    },
 }
 
 impl AnalysisResultPayload {
@@ -899,6 +912,23 @@ impl AnalysisResultPayload {
                 }
                 spectrum.validate()?;
             }
+            Self::SweptVariable {
+                variable,
+                frequency_hz,
+                ..
+            } => {
+                if !matches!(analysis_type, AnalysisType::Ac | AnalysisType::Noise) {
+                    return Err(format!(
+                        "a sweep over a variable does not match analysis type {analysis_type:?}"
+                    ));
+                }
+                if variable.trim().is_empty() {
+                    return Err("a sweep over a variable names no variable".into());
+                }
+                if !frequency_hz.is_finite() || *frequency_hz < 0.0 {
+                    return Err("a sweep over a variable has no frequency it ran at".into());
+                }
+            }
         }
         Ok(())
     }
@@ -917,7 +947,9 @@ impl AnalysisResultPayload {
             // Always: an FFT payload states the transform the engine
             // performed, which is a fact even when the record ran short and
             // the spectrum has no coefficients.
-            | Self::FftSpectrum { .. } => true,
+            | Self::FftSpectrum { .. }
+            // The swept values are the result's samples.
+            | Self::SweptVariable { .. } => true,
             Self::ScalarMeasurements { values } => !values.is_empty(),
             Self::TransferFunction {
                 gain,

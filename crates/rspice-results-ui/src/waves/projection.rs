@@ -705,6 +705,21 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             x_label = &coordinate.name;
             x_unit = coordinate.unit.as_deref().unwrap_or("");
         }
+        // An AC or noise swept over a variable at one frequency reads against
+        // the swept values, on the scale their spacing stepped by.
+        if let Some(AnalysisResultPayload::SweptVariable { logarithmic, .. }) =
+            &analysis.result_payload
+            && let Some((label, unit)) = analysis.swept_variable_axis()
+        {
+            x_scale = if *logarithmic {
+                XScale::Log10
+            } else {
+                XScale::Linear
+            };
+            x_dimension_key = "swept-variable";
+            x_label = label;
+            x_unit = unit;
+        }
         if let Some(axis) = sample_selection
             .and_then(SourceSampleSelection::family_render_plan)
             .map(FamilyRenderPlan::x_axis)

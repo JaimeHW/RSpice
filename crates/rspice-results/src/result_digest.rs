@@ -1259,6 +1259,16 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
             writer.u8(13);
             encode_sensitivity_study_evidence(writer, evidence);
         }
+        AnalysisResultPayload::SweptVariable {
+            variable,
+            frequency_hz,
+            logarithmic,
+        } => {
+            writer.u8(20);
+            writer.string(variable);
+            writer.f64(*frequency_hz);
+            writer.bool(*logarithmic);
+        }
         AnalysisResultPayload::TransientEvents {
             digital_traces,
             real_traces,

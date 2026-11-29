@@ -119,6 +119,13 @@ impl SimulationController {
                 .as_ref()
                 .and_then(|options| options.pnoise.clone()),
             carrier_hz: self.current_periodic_carrier_hz,
+            swept: self
+                .current_spec
+                .as_ref()
+                .filter(|spec| {
+                    rspice_simulation::result_conversion::swept_variable_of(spec).is_some()
+                })
+                .cloned(),
             op_digest: self.current_op_effective_source_content_digest,
             artifact_failure,
             save_policy: self.current_save_policy,
@@ -777,6 +784,9 @@ pub(super) struct Conversion {
     label: String,
     pnoise: Option<rspice_simulation::periodic::PnoiseRunConfig>,
     carrier_hz: Option<f64>,
+    /// The task's analysis, when it is a sweep over a variable at one
+    /// frequency, whose result reads against the swept values.
+    swept: Option<AnalysisSpec>,
     op_digest: Option<crate::product::ContentDigest>,
     artifact_failure: Option<String>,
     save_policy: crate::simulation::execution::SavePolicy,
@@ -898,6 +908,10 @@ impl Conversion {
             &mut analysis.data,
             self.pnoise.as_ref(),
             self.carrier_hz,
+        );
+        rspice_simulation::result_conversion::retain_swept_variable(
+            &mut analysis.data,
+            self.swept.as_ref(),
         );
         if let Some(AnalysisResultPayload::OperatingPoint {
             effective_source_content_digest,

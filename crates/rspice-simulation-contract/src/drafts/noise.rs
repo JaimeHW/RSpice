@@ -40,6 +40,10 @@ pub struct NoiseDraft {
         skip_serializing_if = "crate::small_signal_at::SmallSignalAt::is_operating_point"
     )]
     pub at: crate::small_signal_at::SmallSignalAt,
+    /// What the sweep steps instead of frequency: the temperature or a test
+    /// variable, at one frequency. `None` sweeps frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<crate::small_signal_sweep::VariableSweep>,
 }
 
 impl Default for NoiseDraft {
@@ -60,6 +64,7 @@ impl Default for NoiseDraft {
             contribution_detail: NoiseContributionDetail::Top50,
             integration_mode: NoiseIntegrationMode::Enabled,
             at: Default::default(),
+            over: None,
         }
     }
 }
@@ -80,6 +85,33 @@ impl NoiseDraft {
         let input_source = self.input.trim().to_owned();
         if input_source.is_empty() {
             return Err("input source is required".to_owned());
+        }
+
+        // A sweep over a variable at one frequency is the run's own table:
+        // the frequency on every row, the swept values beside it. A density
+        // at one frequency has no band to integrate.
+        if let Some(sweep) = &self.over {
+            let (frequencies, column) = sweep.table(true)?;
+            let frequency = frequencies[0];
+            let config = NoiseAnalysisConfig {
+                output_node,
+                reference_node,
+                input_source,
+                sweep_type: FrequencySweep::Decade,
+                num_points: frequencies.len(),
+                start_freq: frequency,
+                stop_freq: frequency,
+                explicit_frequencies: Some(frequencies),
+                data_table_name: Some(crate::small_signal_sweep::NOISE_TABLE.to_owned()),
+                parameter_columns: vec![column],
+                contribution_detail: self.contribution_detail,
+                integration_mode: NoiseIntegrationMode::Disabled,
+                temperature_kelvin: rspice_core::constants::TEMP_REFERENCE,
+            };
+            return config
+                .validate()
+                .map_err(|errors| errors.join("; "))
+                .map(|()| config);
         }
 
         let (sweep_type, num_points, start_freq, stop_freq, explicit_frequencies) = match self.sweep
@@ -130,6 +162,7 @@ impl NoiseDraft {
             stop_freq,
             explicit_frequencies,
             data_table_name: None,
+            parameter_columns: Vec::new(),
             contribution_detail: self.contribution_detail,
             integration_mode: self.integration_mode,
             temperature_kelvin: rspice_core::constants::TEMP_REFERENCE,

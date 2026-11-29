@@ -245,6 +245,10 @@ pub struct NoiseAnalysisConfig {
     /// `explicit_frequencies` retains the exact authored axis for validation
     /// and immutable execution identity.
     pub data_table_name: Option<String>,
+    /// Values the run's own table applies beside each frequency, in the same
+    /// row order: the temperature or a test variable a noise analysis sweeps
+    /// at one frequency. Empty for every other noise analysis.
+    pub parameter_columns: Vec<super::AcDataParameterColumn>,
     /// Requested contributor retention policy.
     pub contribution_detail: NoiseContributionDetail,
     /// Requested integrated-noise retention policy.
@@ -267,6 +271,7 @@ impl Default for NoiseAnalysisConfig {
             stop_freq: 1.0e6,
             explicit_frequencies: None,
             data_table_name: None,
+            parameter_columns: Vec::new(),
             contribution_detail: NoiseContributionDetail::Top50,
             integration_mode: NoiseIntegrationMode::Enabled,
             temperature_kelvin: rspice_core::constants::TEMP_REFERENCE,
@@ -288,11 +293,28 @@ impl NoiseAnalysisConfig {
             )
         };
         if let Some(table_name) = self.data_table_name.as_deref() {
-            return format!(
+            let card = format!(
                 ".noise {output} {} DATA={}",
                 self.input_source.trim(),
                 table_name.trim()
             );
+            // A table this run authored travels with its card; an imported
+            // one is already in the deck under its own name.
+            return match &self.explicit_frequencies {
+                Some(frequencies) if !self.parameter_columns.is_empty() => {
+                    let table = super::AcDataAnalysisConfig {
+                        table_name: table_name.trim().to_owned(),
+                        frequencies: frequencies.clone(),
+                        authored: true,
+                        parameter_columns: self.parameter_columns.clone(),
+                    }
+                    .to_spice();
+                    // The table's own card line is AC's; its rows follow it.
+                    let rows = table.split_once('\n').map_or("", |(_, rows)| rows);
+                    format!("{card}\n{rows}")
+                }
+                _ => card,
+            };
         }
         if let Some(frequencies) = &self.explicit_frequencies {
             let table = super::frequency_table::NOISE_FREQUENCY_TABLE;
@@ -333,6 +355,33 @@ impl NoiseAnalysisConfig {
         }
         if !self.temperature_kelvin.is_finite() || self.temperature_kelvin <= 0.0 {
             errors.push("Temperature must be finite and greater than zero kelvin".to_owned());
+        }
+        if !self.parameter_columns.is_empty() {
+            let frequencies = self.explicit_frequencies.as_deref().unwrap_or_default();
+            if self.data_table_name.is_none() {
+                errors.push("Noise parameter columns need the table that holds them".to_owned());
+            }
+            for column in &self.parameter_columns {
+                if !rspice_core::netlist::data_table_parameter_name_is_valid(&column.name) {
+                    errors.push(format!(
+                        "Invalid noise DATA parameter name '{}'",
+                        column.name
+                    ));
+                }
+                if column.values.len() != frequencies.len() {
+                    errors.push(format!(
+                        "Noise DATA column '{}' needs one value per frequency ({} values)",
+                        column.name,
+                        frequencies.len()
+                    ));
+                }
+                if column.values.iter().any(|value| !value.is_finite()) {
+                    errors.push(format!(
+                        "Noise DATA column '{}' must contain finite values",
+                        column.name
+                    ));
+                }
+            }
         }
         if let Some(table_name) = self.data_table_name.as_deref() {
             if table_name.trim().is_empty() {

@@ -522,6 +522,7 @@ mod tests {
             contribution_detail: NoiseContributionDetail::SummaryOnly,
             integration_mode: NoiseIntegrationMode::Disabled,
             at: Default::default(),
+            over: None,
         };
         let json = serde_json::to_string(&draft).expect("current draft serializes");
         assert!(json.contains("\"sweep\":\"explicit_frequency_list\""));

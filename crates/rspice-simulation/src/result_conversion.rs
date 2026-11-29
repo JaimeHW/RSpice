@@ -25,6 +25,7 @@ mod periodic_noise;
 mod recorded_fft;
 mod sensitivity;
 mod soa;
+mod swept_variable;
 mod waveforms;
 use floquet::{
     retain_floquet_evidence, retain_floquet_orbit_kind, retain_floquet_verdict,
@@ -34,6 +35,7 @@ use operating_point::operating_point_payload;
 pub use periodic_noise::retain_periodic_noise_metadata;
 pub use recorded_fft::incomplete_history_notice;
 pub(crate) use soa::soa_evaluation_evidence;
+pub use swept_variable::{retain_swept_variable, swept_variable_of};
 
 /// Retain one completed engine result without selecting or mutating an app document.
 pub fn convert(

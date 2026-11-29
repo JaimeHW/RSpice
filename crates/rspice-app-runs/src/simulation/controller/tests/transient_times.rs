@@ -94,6 +94,7 @@ fn ac(at: SmallSignalAt) -> AnalysisDraft {
         points: "1".into(),
         sweep: 0,
         at,
+        over: None,
     })
 }
 

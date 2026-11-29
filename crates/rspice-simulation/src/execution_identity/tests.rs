@@ -365,6 +365,7 @@ fn exact_noise_spec() -> AnalysisSpec {
         sweep: NoiseSweepType::Decade,
         explicit_frequencies: None,
         data_table_name: None,
+        parameter_columns: Vec::new(),
         contribution_detail: NoiseContributionDetail::Top50,
         integration_mode: NoiseIntegrationMode::Enabled,
         temperature: 300.15,

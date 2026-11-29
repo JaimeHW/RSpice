@@ -553,9 +553,11 @@ impl PreparedTask {
         &self.task
     }
 
-    /// Generated AC tables belong to their analysis, even when instances share a name.
+    /// Generated AC and noise tables belong to their analysis, even when
+    /// instances share a name.
     pub fn authored_ac_data_cards(&self) -> Option<&str> {
-        if matches!(&self.task.spec, AnalysisSpec::AcData { table_options, .. } if !table_options.from_netlist)
+        if (matches!(&self.task.spec, AnalysisSpec::AcData { table_options, .. } if !table_options.from_netlist)
+            || matches!(&self.task.spec, AnalysisSpec::Noise { parameter_columns, .. } if !parameter_columns.is_empty()))
             && self.task.analysis_line.lines().any(|line| {
                 line.split_whitespace()
                     .next()

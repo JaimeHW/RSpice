@@ -87,8 +87,9 @@ Rload out 0 {rload}\n\
             sweep: NoiseSweepType::ExplicitFrequencyList,
             explicit_frequencies: Some(frequencies),
             data_table_name: Some(table),
+            parameter_columns,
             ..
-        } if frequencies == &[10.0, 1.0] && table.eq_ignore_ascii_case("points")
+        } if frequencies == &[10.0, 1.0] && parameter_columns.is_empty() && table.eq_ignore_ascii_case("points")
     ));
     assert!(queue[0].config.is_some(), "exact config retained");
     let result = super::test_execution::run_manual_deck(source);

@@ -124,9 +124,16 @@ impl StudyTask {
         let merged = global.clone().with_base_options(&self.numeric);
         let ownership = solver_ownership(&self.analysis, &merged);
         let canonical = crate::execution_identity::canonical_analysis_kind(&self.analysis);
-        let kind = rspice_simulation_contract::analysis_kind::AnalysisKind::ALL
+        // The kind that names the tag, before one that also prepares it.
+        let kinds = rspice_simulation_contract::analysis_kind::AnalysisKind::ALL;
+        let kind = kinds
             .into_iter()
-            .find(|kind| kind.prepares_tag(canonical.tag()));
+            .find(|kind| kind.canonical_kind().tag() == canonical.tag())
+            .or_else(|| {
+                kinds
+                    .into_iter()
+                    .find(|kind| kind.prepares_tag(canonical.tag()))
+            });
         let Some(kind) = kind else {
             // A retained PSS spectrum performs no solve of its own.
             if !self.numeric.is_empty() {

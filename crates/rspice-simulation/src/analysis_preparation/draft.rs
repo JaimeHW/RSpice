@@ -70,16 +70,31 @@ where
                 }
             }
         }
-        AnalysisDraft::Ac(draft) => AnalysisSpec::Ac {
-            start_freq: parse_spice_value_checked(&draft.fstart)
-                .map_err(|e| format!("invalid start frequency: {}", e))?,
-            stop_freq: parse_spice_value_checked(&draft.fstop)
-                .map_err(|e| format!("invalid stop frequency: {}", e))?,
-            points_per_unit: crate::analysis_preparation::parse_positive_points(
-                &draft.points,
-                "ac_points",
-            )?,
-            sweep: crate::analysis_preparation::map_frequency_sweep(draft.sweep),
+        // A sweep over a variable at one frequency is the engine's frequency
+        // table, whose rows hold that frequency and the swept values.
+        AnalysisDraft::Ac(draft) => match &draft.over {
+            Some(sweep) => {
+                let (frequencies, column) = sweep.table(false)?;
+                AnalysisSpec::AcData {
+                    table_options: rspice_simulation_contract::config::AcDataTableOptions {
+                        from_netlist: false,
+                        parameter_columns: vec![column],
+                    },
+                    table_name: rspice_simulation_contract::config::AC_FREQUENCY_TABLE.to_owned(),
+                    frequencies,
+                }
+            }
+            None => AnalysisSpec::Ac {
+                start_freq: parse_spice_value_checked(&draft.fstart)
+                    .map_err(|e| format!("invalid start frequency: {}", e))?,
+                stop_freq: parse_spice_value_checked(&draft.fstop)
+                    .map_err(|e| format!("invalid stop frequency: {}", e))?,
+                points_per_unit: crate::analysis_preparation::parse_positive_points(
+                    &draft.points,
+                    "ac_points",
+                )?,
+                sweep: crate::analysis_preparation::map_frequency_sweep(draft.sweep),
+            },
         },
         AnalysisDraft::DcSweep(draft) => {
             let config = draft.to_config()?;
@@ -185,9 +200,15 @@ where
                 start_freq: config.start_freq,
                 stop_freq: config.stop_freq,
                 points_per_decade: config.num_points,
-                sweep: draft.sweep,
+                // A sweep over a variable runs its own table of frequencies.
+                sweep: if config.data_table_name.is_some() {
+                    rspice_simulation_contract::config::NoiseSweepType::ExplicitFrequencyList
+                } else {
+                    draft.sweep
+                },
                 explicit_frequencies: config.explicit_frequencies,
-                data_table_name: None,
+                data_table_name: config.data_table_name,
+                parameter_columns: config.parameter_columns,
                 contribution_detail: config.contribution_detail,
                 integration_mode: config.integration_mode,
                 temperature: config.temperature_kelvin,

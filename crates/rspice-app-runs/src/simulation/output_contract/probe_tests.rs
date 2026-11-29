@@ -41,6 +41,7 @@ fn save_all_keeps_dc_sweeps_and_native_noise_results() {
         sweep: NoiseSweepType::Linear,
         explicit_frequencies: None,
         data_table_name: None,
+        parameter_columns: Vec::new(),
         contribution_detail: Default::default(),
         integration_mode: crate::simulation::config::NoiseIntegrationMode::Disabled,
         temperature: 300.0,

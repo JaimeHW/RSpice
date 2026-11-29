@@ -144,6 +144,10 @@ pub struct AcSetup {
         skip_serializing_if = "crate::small_signal_at::SmallSignalAt::is_operating_point"
     )]
     pub at: crate::small_signal_at::SmallSignalAt,
+    /// What the sweep steps instead of frequency: the temperature or a test
+    /// variable, at one frequency. `None` sweeps frequency across the band.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<crate::small_signal_sweep::VariableSweep>,
 }
 
 impl Default for AcSetup {
@@ -154,6 +158,7 @@ impl Default for AcSetup {
             points: "101".to_owned(),
             sweep: 0,
             at: Default::default(),
+            over: None,
         }
     }
 }

@@ -110,6 +110,7 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
             sweep,
             explicit_frequencies,
             data_table_name,
+            parameter_columns: _,
             contribution_detail,
             integration_mode,
             temperature,
@@ -134,6 +135,7 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
                 contribution_detail: *contribution_detail,
                 integration_mode: *integration_mode,
                 at: Default::default(),
+                over: None,
             })
         }
         _ => unreachable!("only controls without a lossless SPICE card use this fixture"),

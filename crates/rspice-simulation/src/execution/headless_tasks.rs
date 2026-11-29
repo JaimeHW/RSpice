@@ -428,6 +428,7 @@ fn same_request(lowered: AnalysisSpec, requested: &AnalysisSpec) -> bool {
                 sweep,
                 explicit_frequencies,
                 data_table_name,
+                parameter_columns,
                 ..
             },
             AnalysisSpec::Noise {
@@ -447,6 +448,7 @@ fn same_request(lowered: AnalysisSpec, requested: &AnalysisSpec) -> bool {
                 sweep,
                 explicit_frequencies,
                 data_table_name,
+                parameter_columns,
                 contribution_detail: *contribution_detail,
                 integration_mode: *integration_mode,
                 temperature: *temperature,

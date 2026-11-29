@@ -1448,6 +1448,7 @@ pub(crate) fn command_to_queue_item(
                 sweep,
                 explicit_frequencies: None,
                 data_table_name: None,
+                parameter_columns: Vec::new(),
                 contribution_detail:
                     rspice_simulation_contract::config::NoiseContributionDetail::Top50,
                 integration_mode: rspice_simulation_contract::config::NoiseIntegrationMode::Enabled,
@@ -1465,6 +1466,7 @@ pub(crate) fn command_to_queue_item(
                     stop_freq: *stop_freq,
                     explicit_frequencies: None,
                     data_table_name: None,
+                    parameter_columns: Vec::new(),
                     contribution_detail:
                         rspice_simulation_contract::config::NoiseContributionDetail::Top50,
                     integration_mode:
@@ -1507,6 +1509,7 @@ pub(crate) fn command_to_queue_item(
                 stop_freq,
                 explicit_frequencies: Some(frequencies.clone()),
                 data_table_name: Some(table_name.clone()),
+                parameter_columns: Vec::new(),
                 contribution_detail:
                     rspice_simulation_contract::config::NoiseContributionDetail::Top50,
                 integration_mode: rspice_simulation_contract::config::NoiseIntegrationMode::Enabled,
@@ -1525,6 +1528,7 @@ pub(crate) fn command_to_queue_item(
                     sweep: NoiseSweepType::ExplicitFrequencyList,
                     explicit_frequencies: Some(frequencies),
                     data_table_name: Some(table_name.clone()),
+                    parameter_columns: Vec::new(),
                     contribution_detail:
                         rspice_simulation_contract::config::NoiseContributionDetail::Top50,
                     integration_mode:

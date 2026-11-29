@@ -130,6 +130,8 @@ pub enum WorkerAnalysisSpec {
         explicit_frequencies: Option<Vec<f64>>,
         #[serde(default)]
         data_table_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parameter_columns: Vec<crate::config::AcDataParameterColumn>,
         #[serde(default)]
         contribution_detail: NoiseContributionDetail,
         #[serde(default)]
@@ -426,6 +428,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 sweep,
                 explicit_frequencies,
                 data_table_name,
+                parameter_columns,
                 contribution_detail,
                 integration_mode,
                 temperature,
@@ -439,6 +442,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 sweep: *sweep,
                 explicit_frequencies: explicit_frequencies.clone(),
                 data_table_name: data_table_name.clone(),
+                parameter_columns: parameter_columns.clone(),
                 contribution_detail: *contribution_detail,
                 integration_mode: *integration_mode,
                 temperature: *temperature,
@@ -800,6 +804,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 sweep,
                 explicit_frequencies,
                 data_table_name,
+                parameter_columns,
                 contribution_detail,
                 integration_mode,
                 temperature,
@@ -813,6 +818,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 sweep,
                 explicit_frequencies,
                 data_table_name,
+                parameter_columns,
                 contribution_detail,
                 integration_mode,
                 temperature,
@@ -1121,6 +1127,8 @@ pub enum WorkerAnalysisConfig {
         explicit_frequencies: Option<Vec<f64>>,
         #[serde(default)]
         data_table_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parameter_columns: Vec<crate::config::AcDataParameterColumn>,
         #[serde(default)]
         contribution_detail: NoiseContributionDetail,
         #[serde(default)]
@@ -1186,6 +1194,7 @@ impl From<&AnalysisConfig> for WorkerAnalysisConfig {
                 stop_freq: config.stop_freq,
                 explicit_frequencies: config.explicit_frequencies.clone(),
                 data_table_name: config.data_table_name.clone(),
+                parameter_columns: config.parameter_columns.clone(),
                 contribution_detail: config.contribution_detail,
                 integration_mode: config.integration_mode,
                 temperature_kelvin: config.temperature_kelvin,
@@ -1271,6 +1280,7 @@ impl From<WorkerAnalysisConfig> for AnalysisConfig {
                 stop_freq,
                 explicit_frequencies,
                 data_table_name,
+                parameter_columns,
                 contribution_detail,
                 integration_mode,
                 temperature_kelvin,
@@ -1284,6 +1294,7 @@ impl From<WorkerAnalysisConfig> for AnalysisConfig {
                 stop_freq,
                 explicit_frequencies,
                 data_table_name,
+                parameter_columns,
                 contribution_detail,
                 integration_mode,
                 temperature_kelvin,

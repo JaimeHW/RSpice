@@ -1087,6 +1087,7 @@ R2 out 0 1k\n\
                 sweep: rspice_simulation_contract::config::NoiseSweepType::Decade,
                 explicit_frequencies: None,
                 data_table_name: None,
+                parameter_columns: Vec::new(),
                 contribution_detail:
                     rspice_simulation_contract::config::NoiseContributionDetail::Top50,
                 integration_mode: rspice_simulation_contract::config::NoiseIntegrationMode::Enabled,
@@ -1318,6 +1319,7 @@ R2 out 0 1k\n\
             sweep: rspice_simulation_contract::config::NoiseSweepType::Linear,
             explicit_frequencies: None,
             data_table_name: None,
+            parameter_columns: Vec::new(),
             contribution_detail: rspice_simulation_contract::config::NoiseContributionDetail::Top50,
             integration_mode: rspice_simulation_contract::config::NoiseIntegrationMode::Enabled,
             temperature: 300.15,
@@ -1858,6 +1860,7 @@ R2 out 0 1k\n\
             sweep: rspice_simulation_contract::config::NoiseSweepType::Decade,
             explicit_frequencies: None,
             data_table_name: None,
+            parameter_columns: Vec::new(),
             contribution_detail: rspice_simulation_contract::config::NoiseContributionDetail::Top50,
             integration_mode: rspice_simulation_contract::config::NoiseIntegrationMode::Enabled,
             temperature: 300.0,

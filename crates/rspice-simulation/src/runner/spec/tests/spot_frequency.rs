@@ -39,6 +39,7 @@ fn single_frequency_noise_stb_and_disto_execute_and_publish_one_point() {
                 sweep: noise_sweep,
                 explicit_frequencies: None,
                 data_table_name: None,
+                parameter_columns: Vec::new(),
                 contribution_detail: NoiseContributionDetail::Top50,
                 integration_mode: NoiseIntegrationMode::Enabled,
                 temperature: 300.0,

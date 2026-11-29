@@ -243,6 +243,7 @@ mod tests {
                 stop_freq: 1e6,
                 explicit_frequencies: None,
                 data_table_name: None,
+                parameter_columns: Vec::new(),
                 contribution_detail: Default::default(),
                 integration_mode: Default::default(),
                 temperature_kelvin,

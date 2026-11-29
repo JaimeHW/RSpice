@@ -189,6 +189,8 @@ pub enum AnalysisSpec {
         /// above for validation and identity.
         #[serde(default)]
         data_table_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parameter_columns: Vec<crate::config::AcDataParameterColumn>,
         #[serde(default)]
         contribution_detail: NoiseContributionDetail,
         #[serde(default)]
