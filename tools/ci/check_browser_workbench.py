@@ -458,7 +458,7 @@ def edit_transient(browser, *edits):
     """Set the plan's transient fields on the Simulation workspace, each `(label, value)` typed
     and committed as a reader does, and wait until the page holds each value."""
     choose_command(browser, "Open Simulate workspace")
-    browser.click("Analyses, 1 / 1", "button")
+    browser.click("Analyses", "button")
 
     def field(label):
         found = [control for control in controls(browser.snapshot())
