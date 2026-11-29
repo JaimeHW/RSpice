@@ -235,7 +235,7 @@ pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
 /// table and its head meet both edges.
 pub(super) fn transposed_table(
     ui: &mut Ui,
-    sheet: &Sheet,
+    (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
     shown: &[usize],
     state: &mut TableState,
 ) -> Asked {
@@ -301,6 +301,7 @@ pub(super) fn transposed_table(
         .collect::<Vec<_>>();
     // The Summary band and its rows.
     let summary_h = LineHeights::standard(&t).row * (summary.len() + 1) as f32;
+    let copy = copy_asked(ui, TABLE_ID);
     let response = DataTable::new(TABLE_ID, &columns, order.len())
         .state(state)
         .keys(&keys)
@@ -309,6 +310,7 @@ pub(super) fn transposed_table(
         .cell_selection()
         .max_height(ui.available_height() - summary_h)
         .standard_rows()
+        .copy_selection(copy)
         .show(ui, |index| rows[index].clone());
     // The Summary's rows are four views of each specification, not a set
     // of like things, so its band states no count.
@@ -318,11 +320,27 @@ pub(super) fn transposed_table(
         .groups(&band)
         .standard_rows()
         .show(ui, |index| summary[index].clone());
+    // A value's cell names its specification; the mark and the coordinates,
+    // the specification the point's mark speaks for.
+    let column = state
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.column);
+    let cell_at = |row: usize| {
+        let point = *order.get(row)?;
+        let spec = column
+            .and_then(|column| column.checked_sub(leading))
+            .filter(|spec| *spec < sheet.rows.len())
+            .or_else(|| worst_specification(sheet, point))?;
+        Some((spec, point))
+    };
+    let opened = response
+        .activate
+        .and_then(&cell_at)
+        .map(|(spec, point)| (CellAction::Open, spec, point));
+    let menu = cell_menu(ui, TABLE_ID, response.context_menu, (run, sheet), cell_at);
     Asked {
-        open: response.double_clicked.and_then(|cell| {
-            let row = cell.column?.checked_sub(leading)?;
-            (row < sheet.rows.len()).then_some((row, *order.get(cell.row)?))
-        }),
+        act: opened.or(menu),
     }
 }
 

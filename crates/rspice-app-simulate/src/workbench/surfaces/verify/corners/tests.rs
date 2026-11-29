@@ -106,6 +106,28 @@ fn click(pos: Pos2) -> Vec<Event> {
     vec![Event::PointerMoved(pos), edge(true), edge(false)]
 }
 
+fn right_click(pos: Pos2) -> Vec<Event> {
+    let edge = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    vec![Event::PointerMoved(pos), edge(true), edge(false)]
+}
+
+/// The text the frame put on the clipboard.
+fn copied(output: &egui::FullOutput) -> Option<String> {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
 /// The toolbar's line, as it was painted.
 fn summary_words(output: &egui::FullOutput) -> Option<String> {
     painted(output)
@@ -1012,4 +1034,159 @@ fn with_no_point_selected_the_inspector_states_each_specification() {
         ]
     );
     assert!(!limit_text(gain).is_empty(), "gain has a floor");
+}
+
+/// The turned table's first point, the nominal one, and the centre of its
+/// gain cell, once the page has settled.
+fn nominal_gain_cell(
+    ctx: &egui::Context,
+    harness: &mut FeatureHarness<SimulateFeature>,
+) -> (usize, Pos2) {
+    let (_, geometry) = settled(ctx, harness);
+    let sheet = sheet(harness);
+    let nominal = sheet
+        .points
+        .iter()
+        .position(|point| point.nominal)
+        .expect("the run's nominal point");
+    let line = geometry.all("table.row")[0];
+    let head = geometry
+        .one(&format!("table.head.{}", transposed_leading(sheet)))
+        .expect("gain's head");
+    (nominal, Pos2::new(head.center().x, line.center().y))
+}
+
+/// Right-click a point's cell, then take `item` from its menu; the frame
+/// that took it.
+fn take_from_menu(
+    ctx: &egui::Context,
+    harness: &mut FeatureHarness<SimulateFeature>,
+    at: Pos2,
+    item: usize,
+) -> egui::FullOutput {
+    let _ = frame(ctx, harness, right_click(at));
+    let (output, geometry) = frame(ctx, harness, Vec::new());
+    let words = painted(&output)
+        .into_iter()
+        .map(|(words, _)| words)
+        .collect::<Vec<_>>();
+    for label in ["Open in Results", "Plot across corners", "Copy"] {
+        assert!(
+            words.iter().any(|words| words == label),
+            "{label}: {words:?}"
+        );
+    }
+    let row = geometry
+        .one(&format!("menu.{item}"))
+        .expect("the menu's item");
+    frame(ctx, harness, click(row.center())).0
+}
+
+/// A point's row menu opens the analysis that gave a value in Results, as a
+/// double-click and Enter do, plots that analysis across every point in
+/// Results' sweep viewer, and copies the selected row under its heads.
+#[test]
+fn a_points_menu_opens_plots_and_copies_it() {
+    let app = || {
+        let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+        harness.state.verification.corners_transposed = true;
+        harness
+    };
+    let evidence_for = |harness: &FeatureHarness<SimulateFeature>, point: usize| {
+        evidence_at(
+            harness.model.simulation.active_run().expect("run"),
+            sheet(harness),
+            0,
+            point,
+        )
+        .expect("an analysis gave gain")
+    };
+    let ctx = context();
+
+    // Open in Results.
+    let mut harness = app();
+    let (nominal, at) = nominal_gain_cell(&ctx, &mut harness);
+    let evidence = evidence_for(&harness, nominal);
+    let _ = take_from_menu(&ctx, &mut harness, at, 0);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(
+        harness.wb.workspace,
+        crate::workbench::state::Workspace::Results
+    );
+
+    // Enter opens the selected cell as the menu does.
+    let mut harness = app();
+    let (_, at) = nominal_gain_cell(&ctx, &mut harness);
+    let _ = frame(&ctx, &mut harness, click(at));
+    let enter = Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = frame(&ctx, &mut harness, vec![enter]);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(
+        harness.wb.workspace,
+        crate::workbench::state::Workspace::Results
+    );
+
+    // Plot across corners: the same analysis, in Results' sweep viewer.
+    let mut harness = app();
+    let (_, at) = nominal_gain_cell(&ctx, &mut harness);
+    let _ = take_from_menu(&ctx, &mut harness, at, 1);
+    assert_eq!(
+        harness.model.simulation.view.active_analysis_idx,
+        Some(evidence.analysis)
+    );
+    assert_eq!(
+        harness.wb.workspace,
+        crate::workbench::state::Workspace::Results
+    );
+    let executed = std::iter::from_fn(|| {
+        harness
+            .wb
+            .outbox
+            .take::<crate::workbench::framework::feature::Execute>()
+    })
+    .map(|execute| execute.0)
+    .collect::<Vec<_>>();
+    assert!(
+        executed.contains(&ids::RESULT_SWEEP),
+        "the sweep viewer opens: {executed:?}"
+    );
+
+    // Copy: the selected point's row under the named heads.
+    let mut harness = app();
+    let (nominal, at) = nominal_gain_cell(&ctx, &mut harness);
+    let _ = take_from_menu(&ctx, &mut harness, at, 2);
+    let (output, _) = frame(&ctx, &mut harness, Vec::new());
+    let sheet = sheet(&harness);
+    let point = &sheet.points[nominal];
+    let axes = transposed_axes(sheet);
+    let heads = axes
+        .iter()
+        .map(axis_name)
+        .chain(sheet.rows.iter().map(|row| row.name.clone()))
+        .collect::<Vec<_>>()
+        .join("\t");
+    let line = axes
+        .iter()
+        .map(|axis| coordinate_cell(point, axis).text)
+        .chain(
+            sheet
+                .rows
+                .iter()
+                .map(|row| format_value(row.cells[nominal].value.expect("a value"), &row.unit)),
+        )
+        .collect::<Vec<_>>()
+        .join("\t");
+    assert_eq!(copied(&output), Some(format!("{heads}\n{line}")));
 }

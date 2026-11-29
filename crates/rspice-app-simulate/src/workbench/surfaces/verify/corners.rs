@@ -26,7 +26,7 @@ use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::state::FamilyMemberId;
 use crate::ui::widgets::table::{
-    Cell, Column, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
+    Cell, Column, ContextRequest, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
 };
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::SetFamilyFilter;
@@ -36,6 +36,9 @@ mod grouped;
 
 pub(crate) use grouped::specification_facts;
 use grouped::transposed_table;
+
+/// The plain arrangement's table.
+const PLAIN_ID: &str = "verify.corners";
 
 /// The plain arrangement's leading columns: Specification, Limit, Min, Max.
 /// All four stay put while the points scroll, as ADE Assembler's Detail view
@@ -677,6 +680,21 @@ pub(super) fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, evidence: Eviden
     }
 }
 
+/// Plot one analysis of the run Verify reads in Results across every point,
+/// in Results' sweep viewer, as ADE plots across corners.
+fn plot_across_corners(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence) {
+    if !cx.model.simulation.select_analysis(evidence.analysis) {
+        record_action(
+            &mut cx.state.verification,
+            Err("Nothing was plotted: the analysis is no longer in this run.".to_owned()),
+        );
+        return;
+    }
+    record_action(&mut cx.state.verification, Ok(()));
+    cx.wb.activate(crate::workbench::state::Workspace::Results);
+    cx.execute(ids::RESULT_SWEEP);
+}
+
 /// One section of what the inspector states about a selection.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FactSection {
@@ -899,11 +917,99 @@ const CORNER_ACTIONS: [CornerAction; 3] = [
     CornerAction::Export,
 ];
 
+/// What the reader can ask of a cell: by its row menu, or by a double-click
+/// or Enter, which open it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellAction {
+    /// Open the analysis that gave the value in Results.
+    Open,
+    /// Plot that analysis in Results across every point.
+    Plot,
+    /// Copy the selected row under its heads.
+    Copy,
+}
+
 /// What the reader asked of the table this frame.
 #[derive(Debug, Clone, Copy, Default)]
 struct Asked {
-    /// The cell double-clicked, as a specification and a point of the sheet.
-    open: Option<(usize, usize)>,
+    /// What was asked of a cell, as a specification and a point of the
+    /// sheet; a copy is answered by the table itself.
+    act: Option<(CellAction, usize, usize)>,
+}
+
+/// The specification a point's mark speaks for: the worst it judged, the
+/// first of equals, else the first.
+fn worst_specification(sheet: &Sheet, point: usize) -> Option<usize> {
+    sheet
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let status = judged_status(row, row.cells.get(point)?)?;
+            Some((index, severity(status)?))
+        })
+        .max_by_key(|(index, severity)| (*severity, std::cmp::Reverse(*index)))
+        .map(|(index, _)| index)
+        .or_else(|| (!sheet.rows.is_empty()).then_some(0))
+}
+
+/// Where a row menu's Copy leaves its ask for the table's next frame.
+fn copy_id(table: &str) -> egui::Id {
+    egui::Id::new((table, "copy asked"))
+}
+
+/// Ask `table` to copy its selection: a row menu's choice is known only
+/// once the table is drawn, so the table copies the frame after.
+fn ask_copy(ui: &Ui, table: &str) {
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(copy_id(table), true));
+    ui.ctx().request_repaint();
+}
+
+/// Whether a row menu asked `table` to copy its selection, answered once.
+fn copy_asked(ui: &Ui, table: &str) -> bool {
+    ui.ctx()
+        .data_mut(|data| data.remove_temp::<bool>(copy_id(table)))
+        .unwrap_or(false)
+}
+
+/// The row menu of a Corners table: Open in Results for the cell `cell_at`
+/// names by its row, as a specification and a point of the sheet, and Plot
+/// across corners where the analysis behind it has other points to plot
+/// across; Copy for any row, which the table answers the frame after.
+/// Returns the cell action taken.
+fn cell_menu(
+    ui: &Ui,
+    table: &str,
+    request: Option<ContextRequest>,
+    (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
+    cell_at: impl Fn(usize) -> Option<(usize, usize)>,
+) -> Option<(CellAction, usize, usize)> {
+    let items = |row: usize| {
+        let cell = cell_at(row);
+        let plots = cell.zip(run).is_some_and(|((spec, point), run)| {
+            evidence_at(run, sheet, spec, point).is_some_and(|evidence| {
+                rspice_results::sweep_table::has_sweep_table(&run.analyses, evidence.analysis)
+            })
+        });
+        let mut items = Vec::new();
+        if cell.is_some() {
+            items.push(("Open in Results", CellAction::Open));
+        }
+        if plots {
+            items.push(("Plot across corners", CellAction::Plot));
+        }
+        items.push(("Copy", CellAction::Copy));
+        items
+    };
+    let (row, choice) = super::checks::row_menu(ui, table, request, items)?;
+    match items(row).get(choice)?.1 {
+        CellAction::Copy => {
+            ask_copy(ui, table);
+            None
+        }
+        action => cell_at(row).map(|(spec, point)| (action, spec, point)),
+    }
 }
 
 pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
@@ -995,19 +1101,22 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         );
         return;
     }
+    let run = cx.model.simulation.active_run();
     let state = &mut cx.state.verification.corners_table;
     let asked = if transposed {
-        transposed_table(ui, sheet, &shown, state)
+        transposed_table(ui, (run, sheet), &shown, state)
     } else {
-        plain_table(ui, sheet, &shown, state)
+        plain_table(ui, (run, sheet), &shown, state)
     };
-    let opened = asked.open.and_then(|(row, point)| {
+    let asked = asked.act.and_then(|(action, row, point)| {
         let run = cx.model.simulation.active_run()?;
         let sheet = cx.model.simulation.verification_sheet()?;
-        evidence_at(run, sheet, row, point)
+        Some((action, evidence_at(run, sheet, row, point)?))
     });
-    if let Some(evidence) = opened {
-        open_in_results(cx, evidence);
+    match asked {
+        Some((CellAction::Open, evidence)) => open_in_results(cx, evidence),
+        Some((CellAction::Plot, evidence)) => plot_across_corners(cx, evidence),
+        Some((CellAction::Copy, _)) | None => {}
     }
 }
 
@@ -1024,7 +1133,12 @@ fn value_column_width(ui: &Ui, head: &str) -> f32 {
 }
 
 /// Specifications down, points across.
-fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableState) -> Asked {
+fn plain_table(
+    ui: &mut Ui,
+    (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
+    rows: &[usize],
+    state: &mut TableState,
+) -> Asked {
     let heads = point_heads(sheet);
     let mut columns = vec![
         Column::name("Specification", 160.0),
@@ -1039,13 +1153,15 @@ fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableStat
         .iter()
         .map(|row| RowKey::Number(*row as u64))
         .collect::<Vec<_>>();
-    let response = DataTable::new("verify.corners", &columns, rows.len())
+    let copy = copy_asked(ui, PLAIN_ID);
+    let response = DataTable::new(PLAIN_ID, &columns, rows.len())
         .state(state)
         .keys(&keys)
         .freeze(LEADING)
         .bands(&heads.bands)
         .cell_selection()
         .max_height(ui.available_height())
+        .copy_selection(copy)
         .show(ui, |index| {
             let row = &sheet.rows[rows[index]];
             let number = |value: f64| {
@@ -1069,11 +1185,28 @@ fn plain_table(ui: &mut Ui, sheet: &Sheet, rows: &[usize], state: &mut TableStat
             cells.extend(row.cells.iter().map(|cell| value_cell(row, cell)));
             cells
         });
+    // A cell names its point; a leading column, the point of the row's
+    // worst value.
+    let column = state
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.column);
+    let cell_at = |row: usize| {
+        let spec = *rows.get(row)?;
+        let point = column
+            .and_then(|column| column.checked_sub(LEADING))
+            .filter(|point| *point < sheet.points.len())
+            .or_else(|| sheet.rows.get(spec)?.worst.as_ref()?.point)
+            .unwrap_or(0);
+        Some((spec, point))
+    };
+    let opened = response
+        .activate
+        .and_then(&cell_at)
+        .map(|(spec, point)| (CellAction::Open, spec, point));
+    let menu = cell_menu(ui, PLAIN_ID, response.context_menu, (run, sheet), cell_at);
     Asked {
-        open: response.double_clicked.and_then(|cell| {
-            let point = cell.column?.checked_sub(LEADING)?;
-            Some((*rows.get(cell.row)?, point))
-        }),
+        act: opened.or(menu),
     }
 }
 
