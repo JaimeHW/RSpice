@@ -543,8 +543,9 @@ fn routing(reads: &Reads<'_, DesignFeature>) -> bool {
 /// Whether Undo would take a step: on a Simulate page or a Verify view, where
 /// the setup's own history holds one; while a route is being drawn, its last
 /// point; elsewhere never while the project is read-only or a schematic edit
-/// is under way, and otherwise where the project's history, the symbol
-/// editor's or an editable schematic's holds one.
+/// is under way, and otherwise where the project's history, the setup's in
+/// Design (whose Setup tab edits it), the symbol editor's or an editable
+/// schematic's holds one.
 fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
     let model = reads.model;
     if steps_the_setup(reads.wb.workspace) {
@@ -553,7 +554,9 @@ fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
         true
     } else if model.safe_mode.project_read_only() || reads.state.schematic_edit_in_progress(model) {
         false
-    } else if model.can_undo_project_design() {
+    } else if model.can_undo_project_design()
+        || (reads.wb.workspace == Workspace::Design && model.can_undo_simulation_setup())
+    {
         true
     } else if symbol_editor(reads.wb.workspace, model) {
         reads
@@ -577,7 +580,9 @@ fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
         || reads.state.schematic_edit_in_progress(model)
     {
         false
-    } else if model.can_redo_project_design() {
+    } else if model.can_redo_project_design()
+        || (reads.wb.workspace == Workspace::Design && model.can_redo_simulation_setup())
+    {
         true
     } else if symbol_editor(reads.wb.workspace, model) {
         reads

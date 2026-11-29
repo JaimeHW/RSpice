@@ -8,7 +8,7 @@ use crate::workbench::session::project_transactions::{
 use rspice_app_code::workbench::code::commands::CodeHandOff;
 use rspice_app_code::workbench::documents::source_editing::persist_global_veriloga_library;
 use rspice_app_design::workbench::app::actions::workspace::{
-    HistoryStepParts, project_step_comes_first, take_history_step,
+    HistoryStepParts, project_step_comes_first, setup_step_comes_first, take_history_step,
 };
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs::Leaving;
@@ -64,8 +64,8 @@ pub(crate) fn repeat_menu_label(app: &RSpiceApp) -> std::borrow::Cow<'static, st
 }
 
 /// The label a menu row shows for the routed `command` right now: Undo and
-/// Redo name the step they take where the drawing's history names it, and
-/// every other row reads the label the command declares.
+/// Redo name the step they take where the setup's or the drawing's history
+/// names it, and every other row reads the label the command declares.
 pub(crate) fn workbench_menu_label(
     command: WorkbenchCommand,
     app: &RSpiceApp,
@@ -75,8 +75,13 @@ pub(crate) fn workbench_menu_label(
         WorkbenchCommand::Undo | WorkbenchCommand::Redo
             if app.workbench_command_enabled(command) =>
         {
-            drawing_step_name(app, command == WorkbenchCommand::Undo)
-                .map(|step| format!("{label} {}", lower_first_word(step)))
+            let undo = command == WorkbenchCommand::Undo;
+            setup_step_name(app, undo)
+                .map(|page| format!("{label} {page} edit"))
+                .or_else(|| {
+                    drawing_step_name(app, undo)
+                        .map(|step| format!("{label} {}", lower_first_word(step)))
+                })
         }
         _ => None,
     };
@@ -87,27 +92,18 @@ pub(crate) fn workbench_menu_label(
 /// is the schematic or symbol editor's own: their histories name each step.
 /// The netlist page's and the project's histories do not, so a step either
 /// of them takes first leaves the row unnamed. A project step older than the
-/// drawing's does not: the command takes the drawing's step, and says so.
+/// drawing's does not: the command takes the drawing's step, and says so. A
+/// setup step taken first is [`setup_step_name`]'s to name.
 fn drawing_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
     let state = &app.state;
-    let netlist = netlist_page_is_visible(state)
-        && if undo {
-            rspice_app_code::workbench::documents::netlist_document::can_undo_netlist_edit(
-                &state.code.netlist,
-            )
-        } else {
-            rspice_app_code::workbench::documents::netlist_document::can_redo_netlist_edit(
-                &state.code.netlist,
-            )
-        };
-    let direction = if undo {
-        HistoryDirection::Undo
-    } else {
-        HistoryDirection::Redo
-    };
-    if netlist
-        || state.workbench.active_source_editor.is_some()
-        || project_step_comes_first(&state.model, &state.design.symbol, direction)
+    if text_step_comes_first(app, undo)
+        || project_step_comes_first(&state.model, &state.design.symbol, direction(undo))
+        || setup_step_comes_first(
+            &state.model,
+            &state.design.symbol,
+            state.workbench.workspace,
+            direction(undo),
+        )
     {
         return None;
     }
@@ -130,6 +126,57 @@ fn drawing_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
         history.redo_description()
     };
     step.map(str::trim).filter(|step| !step.is_empty())
+}
+
+/// The setup page whose edit Undo (`undo`) or Redo would take back in
+/// Design, where the newest step across the drawing and the setup is taken
+/// and the setup's is the newer. Its history names each step by the page it
+/// edited.
+fn setup_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
+    let state = &app.state;
+    let model = &state.model;
+    if text_step_comes_first(app, undo)
+        || !setup_step_comes_first(
+            model,
+            &state.design.symbol,
+            state.workbench.workspace,
+            direction(undo),
+        )
+    {
+        return None;
+    }
+    let page = if undo {
+        model.simulation_setup_undo_description()
+    } else {
+        model.simulation_setup_redo_description()
+    };
+    page.map(str::trim).filter(|page| !page.is_empty())
+}
+
+/// Whether Undo (`undo`) or Redo takes a step of text ahead of the design's
+/// histories: the netlist page's, in front with one to take, or the source
+/// editor's.
+fn text_step_comes_first(app: &RSpiceApp, undo: bool) -> bool {
+    let state = &app.state;
+    let netlist = netlist_page_is_visible(state)
+        && if undo {
+            rspice_app_code::workbench::documents::netlist_document::can_undo_netlist_edit(
+                &state.code.netlist,
+            )
+        } else {
+            rspice_app_code::workbench::documents::netlist_document::can_redo_netlist_edit(
+                &state.code.netlist,
+            )
+        };
+    netlist || state.workbench.active_source_editor.is_some()
+}
+
+const fn direction(undo: bool) -> HistoryDirection {
+    if undo {
+        HistoryDirection::Undo
+    } else {
+        HistoryDirection::Redo
+    }
 }
 
 /// `text` to follow a verb mid-sentence: a capitalised first word reads in

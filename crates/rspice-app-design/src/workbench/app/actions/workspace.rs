@@ -23,7 +23,7 @@ use symbol_document::{SymbolUiState, project_active_symbol_session};
 pub use history::{
     DesignHistoryParts, HistoryDirection, HistoryStepParts, commit_inline_component_edit,
     commit_inline_session, commit_pending_inspector_edit, inline_edit_authority,
-    leave_inline_field, project_step_comes_first, take_history_step,
+    leave_inline_field, project_step_comes_first, setup_step_comes_first, take_history_step,
 };
 pub use navigation::NavigationParts;
 

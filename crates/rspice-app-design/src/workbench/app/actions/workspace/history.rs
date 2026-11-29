@@ -218,9 +218,10 @@ pub fn take_history_step<H>(
 /// like the symbol document's: it is stepped first while that workspace is
 /// open, so Ctrl+Z means "take back what I just typed" rather than reaching
 /// past the instrument into the design. Then the netlist page's, where the
-/// shell hands that step; then the history holding the newer step. With
-/// nothing to step the command is silent: the Edit menu already shows it
-/// disabled.
+/// shell hands that step; then the history holding the newer step, which in
+/// Design weighs the setup's steps, edited on its Setup tab, against the
+/// drawing's. With nothing to step the command is silent: the Edit menu
+/// already shows it disabled.
 fn take_step<H>(
     host: &mut H,
     lend: fn(&mut H) -> HistoryStepParts<'_>,
@@ -268,6 +269,15 @@ fn take_step<H>(
         // left to arbitrate.
         parts.model.retire_replaced_redo_steps();
     }
+    if setup_step_comes_first(
+        parts.model,
+        parts.design.restore.symbol,
+        parts.wb.workspace,
+        direction,
+    ) {
+        take_setup_history_step(&mut parts, direction);
+        return;
+    }
     let project_first = project_step_is_newer(
         project_sequence(parts.model, direction),
         document_sequence(parts.model, parts.design.restore.symbol, direction),
@@ -313,6 +323,8 @@ fn document_sequence(
 /// Take the Simulate setup's step `direction`. Its pages' edits are a
 /// history of their own: Undo there takes back the last setup edit and
 /// never reaches past it into the design, which is undone where it is drawn.
+/// Design takes it too when it is the newer step, the setup being edited on
+/// Design's Setup tab as well.
 fn take_setup_history_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) {
     let stepped = match direction {
         HistoryDirection::Undo => parts.model.undo_simulation_setup(),
@@ -447,6 +459,41 @@ pub fn project_step_comes_first(
         ),
     };
     project_step_is_newer(project, document)
+}
+
+/// Whether Undo or Redo `direction` in `workspace` reaches for the setup's
+/// step before the drawing's. Design's Setup tab edits the setup, so there
+/// the newest step across the drawing and the setup is taken: Ctrl+Z right
+/// after a setup edit takes it back, and the next reaches the drawing step
+/// before it. The two are separate stores, so a step in one never retires
+/// what the other can redo: Redo takes the step undone last across both.
+/// Nothing changes here: the Edit menu asks it to name the step.
+pub fn setup_step_comes_first(
+    model: &Model,
+    symbol: &SymbolUiState,
+    workspace: Workspace,
+    direction: HistoryDirection,
+) -> bool {
+    if workspace != Workspace::Design {
+        return false;
+    }
+    let (setup, drawing) = match direction {
+        HistoryDirection::Undo => (
+            model.simulation_setup_undo_sequence(),
+            project_sequence(model, direction).max(document_sequence(model, symbol, direction)),
+        ),
+        HistoryDirection::Redo => (
+            model.simulation_setup_redo_sequence(),
+            model.live_project_redo_sequence().max(
+                if model.workspace.content.active_view_type() == Some(ViewType::Symbol) {
+                    document_sequence(model, symbol, direction)
+                } else {
+                    model.live_schematic_redo_sequence()
+                },
+            ),
+        ),
+    };
+    project_step_is_newer(setup, drawing)
 }
 
 /// Undo the newest project design step, if one can be taken; `None` when

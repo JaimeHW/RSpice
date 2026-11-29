@@ -24,6 +24,7 @@ use std::collections::{HashMap, VecDeque};
 use super::*;
 use crate::product::SimulationPlanId;
 use crate::simulation::plan::{OptionsDialogState, SimulationPlan};
+use crate::state::{UndoSequence, next_undo_sequence};
 use rspice_model_library::SimulationPlanModelBinding;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
 use rspice_simulation_contract::options::SimulationOptions;
@@ -97,6 +98,9 @@ pub struct SimulationSetupRecord {
     after: SetupSnapshot,
     /// Where the step was recorded among every test's steps, oldest lowest.
     order: u64,
+    /// Where the step sits in the undo order shared with the drawing,
+    /// stamped again each time it is undone or redone.
+    sequence: UndoSequence,
     /// About what the step holds in memory.
     bytes: usize,
 }
@@ -293,6 +297,7 @@ impl Model {
             before,
             after,
             order: histories.recorded,
+            sequence: next_undo_sequence(),
             bytes,
         };
         let history = histories.tests.entry(plan).or_default();
@@ -316,17 +321,13 @@ impl Model {
     /// Whether Undo on a Simulate page would take a step.
     #[must_use]
     pub fn can_undo_simulation_setup(&self) -> bool {
-        self.active_setup_history()
-            .and_then(|history| history.undo.back())
-            .is_some_and(|record| record.stands(self))
+        self.setup_undo_step().is_some()
     }
 
     /// Whether Redo on a Simulate page would take a step.
     #[must_use]
     pub fn can_redo_simulation_setup(&self) -> bool {
-        self.active_setup_history()
-            .and_then(|history| history.redo.last())
-            .is_some_and(|record| record.stands(self))
+        self.setup_redo_step().is_some()
     }
 
     /// Take back the active test's newest setup step. `None` when it has
@@ -343,7 +344,10 @@ impl Model {
             .entry(plan)
             .or_default();
         match &outcome {
-            Ok(_) => history.redo.push(record),
+            Ok(_) => {
+                record.sequence = next_undo_sequence();
+                history.redo.push(record);
+            }
             Err(_) => history.undo.push_back(record),
         }
         Some(outcome)
@@ -363,10 +367,54 @@ impl Model {
             .entry(plan)
             .or_default();
         match &outcome {
-            Ok(_) => history.undo.push_back(record),
+            Ok(_) => {
+                record.sequence = next_undo_sequence();
+                history.undo.push_back(record);
+            }
             Err(_) => history.redo.push(record),
         }
         Some(outcome)
+    }
+
+    /// The active test's setup step Undo would take, while it stands.
+    fn setup_undo_step(&self) -> Option<&SimulationSetupRecord> {
+        self.active_setup_history()
+            .and_then(|history| history.undo.back())
+            .filter(|record| record.stands(self))
+    }
+
+    /// The active test's setup step Redo would take, while it stands.
+    fn setup_redo_step(&self) -> Option<&SimulationSetupRecord> {
+        self.active_setup_history()
+            .and_then(|history| history.redo.last())
+            .filter(|record| record.stands(self))
+    }
+
+    /// Where the setup step Undo would take sits in the undo order shared
+    /// with the drawing, for arbitration between the two.
+    #[must_use]
+    pub fn simulation_setup_undo_sequence(&self) -> Option<UndoSequence> {
+        self.setup_undo_step().map(|record| record.sequence)
+    }
+
+    /// Where the setup step Redo would take sits in the shared undo order.
+    #[must_use]
+    pub fn simulation_setup_redo_sequence(&self) -> Option<UndoSequence> {
+        self.setup_redo_step().map(|record| record.sequence)
+    }
+
+    /// The name of the setup step Undo would take.
+    #[must_use]
+    pub fn simulation_setup_undo_description(&self) -> Option<&str> {
+        self.setup_undo_step()
+            .map(|record| record.description.as_str())
+    }
+
+    /// The name of the setup step Redo would take.
+    #[must_use]
+    pub fn simulation_setup_redo_description(&self) -> Option<&str> {
+        self.setup_redo_step()
+            .map(|record| record.description.as_str())
     }
 }
 
@@ -700,6 +748,7 @@ mod tests {
             before: side.clone(),
             after: side,
             order,
+            sequence: order,
             bytes,
         }
     }

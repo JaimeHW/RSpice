@@ -1,21 +1,24 @@
 //! Design's Setup tab, in whole frames of the application: the active
 //! test's transient opened beside the drawing from the Run popup, its stop
-//! time typed there under the Analyses page's commit rule, and Run pressed
+//! time typed there under the Analyses page's commit rule, Undo and Redo
+//! taking the newest step across the drawing and the setup, and Run pressed
 //! without leaving Design.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_state::simulation::plan::AnalysisDraft;
+use rspice_app_state::state::{Point, Tool};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_app_workbench::workbench::framework::host::Host;
 use rspice_app_workbench::workbench::state::DesignDockPage;
 
 use super::commit_rule::{
     PLANNED_STOP, analyses_page, field_and_focus, planned_stop, press_run_control, ran_to,
     run_to_its_end, type_into,
 };
-use crate::feature_tests::replay::{Replay, only};
+use crate::feature_tests::replay::{PRIMARY, Replay, only};
 use crate::workbench::RSpiceApp;
 
 /// The commit rule's circuit and plan, in Design with the Inspector tab
@@ -99,12 +102,7 @@ fn a_stop_time_typed_on_the_setup_tab_reaches_the_plan_and_the_deck_as_one_step_
     assert_eq!(planned_stop(&replay.app), "100n");
     assert_eq!(card_stop(&replay.app), "0.0000001", "the deck runs to it");
 
-    // The step is the setup's, which Undo takes where the setup is edited
-    // in Simulate: Undo in Design steps the drawing.
-    replay.app.state.workbench.activate(Workspace::Simulate);
-    replay.frames(Vec::new());
-    replay.app.execute_command_key(ids::UNDO);
-    replay.frames(Vec::new());
+    replay.key(Key::Z, PRIMARY);
 
     assert_eq!(
         planned_stop(&replay.app),
@@ -112,6 +110,92 @@ fn a_stop_time_typed_on_the_setup_tab_reaches_the_plan_and_the_deck_as_one_step_
         "one Undo takes the whole value back, not its last keystroke"
     );
     assert_eq!(card_stop(&replay.app), planned_card);
+}
+
+/// A wire laid down on the drawing, as one step of its history.
+fn draw_a_wire(replay: &mut Replay) -> u64 {
+    let schematic = &mut replay.app.state.model.schematic;
+    schematic.init_undo_history();
+    schematic.arm_tool(Tool::Wire);
+    schematic.start_wire(Point::new(0, 200));
+    schematic.extend_wire(Point::new(200, 200));
+    let wire = schematic
+        .finish_wire(|_| false)
+        .expect("the wire is laid down");
+    schematic.arm_tool(Tool::Select);
+    replay.frames(Vec::new());
+    wire
+}
+
+fn wire_stands(app: &RSpiceApp, wire: u64) -> bool {
+    app.state
+        .model
+        .schematic
+        .document()
+        .wires
+        .iter()
+        .any(|drawn| drawn.id == wire)
+}
+
+#[test]
+fn undo_and_redo_in_design_take_the_newest_step_across_the_drawing_and_the_setup() {
+    let mut replay = design();
+    let wire = draw_a_wire(&mut replay);
+    open_transient_from_the_run_popup(&mut replay);
+    type_into(&mut replay, "Stop time", "100n");
+    replay.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(planned_stop(&replay.app), "100n");
+    assert_eq!(
+        Host::menu_label(&replay.app, ids::UNDO),
+        "Undo Analyses edit",
+        "the Edit menu names the setup step Undo takes"
+    );
+
+    replay.key(Key::Z, PRIMARY);
+    assert_eq!(
+        planned_stop(&replay.app),
+        PLANNED_STOP,
+        "the setup edit first"
+    );
+    assert!(wire_stands(&replay.app, wire), "the drawing step stays");
+    assert_eq!(Host::menu_label(&replay.app, ids::UNDO), "Undo draw wire");
+
+    replay.key(Key::Z, PRIMARY);
+    assert!(
+        !wire_stands(&replay.app, wire),
+        "then the drawing step before it"
+    );
+    assert_eq!(planned_stop(&replay.app), PLANNED_STOP);
+    assert_eq!(
+        Host::menu_label(&replay.app, ids::REDO),
+        "Redo draw wire",
+        "Redo takes the step undone last"
+    );
+
+    replay.app.execute_command_key(ids::REDO);
+    replay.frames(Vec::new());
+    assert!(
+        wire_stands(&replay.app, wire),
+        "the drawing step comes back first"
+    );
+    assert_eq!(planned_stop(&replay.app), PLANNED_STOP);
+    assert_eq!(
+        Host::menu_label(&replay.app, ids::REDO),
+        "Redo Analyses edit"
+    );
+
+    replay.app.execute_command_key(ids::REDO);
+    replay.frames(Vec::new());
+    assert_eq!(planned_stop(&replay.app), "100n", "then the setup edit");
+    assert!(wire_stands(&replay.app, wire));
+    assert!(
+        !replay.app.command_key_enabled(ids::REDO),
+        "nothing is left to redo"
+    );
+    assert_eq!(
+        Host::menu_label(&replay.app, ids::UNDO),
+        "Undo Analyses edit"
+    );
 }
 
 #[test]
