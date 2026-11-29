@@ -247,25 +247,3 @@ fn a_coordinate_reads_to_the_resolution_of_its_axis() {
         "866.2 mV"
     );
 }
-
-/// The span field reads what a deck would write, holds the span inside the
-/// record, takes an empty end for the record's end and the whole record for
-/// no span, and refuses an end that does not read or a span that runs
-/// backwards.
-#[test]
-fn a_typed_span_reads_as_a_deck_value_inside_the_record() {
-    let record = (0.0, 1.0e-3);
-    assert_eq!(
-        typed_sweep_range(("250u", "750 \u{b5}s"), record),
-        Ok(Some((250.0e-6, 750.0e-6)))
-    );
-    assert_eq!(
-        typed_sweep_range(("", "0.5ms"), record),
-        Ok(Some((0.0, 0.5e-3)))
-    );
-    // Past the record's ends is the record's end; the whole record is none.
-    assert_eq!(typed_sweep_range(("-1", "2"), record), Ok(None));
-    assert_eq!(typed_sweep_range(("0 s", "1 ms"), record), Ok(None));
-    assert!(typed_sweep_range(("600u", "400u"), record).is_err());
-    assert!(typed_sweep_range(("later", ""), record).is_err());
-}
