@@ -256,11 +256,14 @@ fn sentence_words(sentence: &str) -> String {
     sentence.strip_suffix('.').unwrap_or(sentence).to_owned()
 }
 
-/// What Run runs at, as the chip's second line says it: the reference, as
-/// every control names it, where a plain Run runs at that one point; how
-/// many points otherwise.
+/// What Run runs at, as the chip's second line says it: an optimization
+/// by its steps; the reference, as every control names it, where a plain
+/// Run runs at that one point; how many points otherwise.
 fn pvt_summary(model: &Model) -> String {
     let run_set = &model.sim_setup.run_set;
+    if run_set.mode == rspice_simulation_contract::run_set::RunMode::Optimization {
+        return run_set.optimization.run_label();
+    }
     let points = configured_pvt_count(model);
     let at_reference = points == 1
         && run_set
