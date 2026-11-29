@@ -222,9 +222,6 @@ impl From<ClonePlanDraft> for SimulationWorkflowDialog {
     }
 }
 
-    }
-}
-
 impl From<crate::workbench::state::DesignVariableImportDraft> for SimulationWorkflowDialog {
     fn from(draft: crate::workbench::state::DesignVariableImportDraft) -> Self {
         Self::DesignVariableImport(draft)

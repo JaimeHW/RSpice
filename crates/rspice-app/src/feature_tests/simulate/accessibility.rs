@@ -473,8 +473,8 @@ fn the_analysis_catalogue_is_hosted_by_the_frame_on_every_route() {
 /// against the enum rather than trusting the sentence.
 pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     use rspice_app_simulate::workbench::state::workflow_drafts::{
-        CaptureGroupDraft, ClonePlanDraft, SavedOutputDraft,
-        SimulationPlanManagerDraft, SimulationWorkflowDialog,
+        CaptureGroupDraft, ClonePlanDraft, SavedOutputDraft, SimulationPlanManagerDraft,
+        SimulationWorkflowDialog,
     };
     use rspice_app_state::simulation::plan::{
         AnalysisKind, AnalysisNumericOverride, NumericOverrideOption, SolverOwnership,
@@ -523,7 +523,6 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         SimulationPlanManagerDraft::new(plan_id, plan_name),
     ));
     overlays.push(("plan manager".to_owned(), app));
-
 
     // A new saved output.
     let mut app = studio_route(SimulationPage::Outputs, None);
