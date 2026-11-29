@@ -74,8 +74,8 @@ use rspice_app_workbench::workbench::framework::requests::{
     FollowSchematicGrid, MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor,
     OpenStimulusDefinition, OpenSymbolAuthoring, PrintActiveView, ProjectFileAction,
     PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway, SelectAnalysisInstance,
-    SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations, ShowWaveforms,
-    VoidVerilogAEvidence,
+    SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput,
+    ShowWaveforms, VoidVerilogAEvidence,
 };
 
 /// Whether the command `key` names runs at once while the focused source
@@ -342,7 +342,7 @@ impl RSpiceApp {
     /// open waveform view starting again from changed defaults, the dataset
     /// export, the analysis instance a results command asked for, the
     /// executed deck a results command or the run history asked for, the
-    /// waveforms and the family member a hand-off into Results
+    /// waveforms, the family member and the sweep output a hand-off into Results
     /// opens its viewer or form on, the annotations a result viewer shows on
     /// the schematic it locates something on, and the failure sites the
     /// results failure banner marks there, the close that makes room for a
@@ -535,6 +535,13 @@ impl RSpiceApp {
             |app| &mut app.state.workbench.outbox,
             |app, SetFamilyFilter(filter)| {
                 ResultsFeature::set_family_filter(&mut features::cx(app), filter);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, ShowSweepOutput(output)| {
+                ResultsFeature::show_sweep_output(&mut features::cx(app), output);
             },
         );
         requests::drain(
