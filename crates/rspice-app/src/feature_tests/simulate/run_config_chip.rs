@@ -15,6 +15,7 @@ use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
 use rspice_app_state::product::{AnalysisInstanceId, ProcessCorner};
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::state::DesignDockPage;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
 
 /// The chip's name ends so, whatever it names.
@@ -338,11 +339,12 @@ fn unticking_an_analysis_keeps_it_in_the_plan_and_out_of_the_run() {
     assert_eq!(user.ticked(TRANSIENT), Some(true));
 }
 
-/// A click on an analysis row's words opens it on Simulate › Analyses,
-/// selected there, and closes the popover.
+/// Outside Design, a click on an analysis row's words opens it on
+/// Simulate › Analyses, selected there, and closes the popover.
 #[test]
 fn a_rows_words_open_the_analysis_on_the_analyses_page() {
     let mut app = three_analyses();
+    app.state.workbench.activate(Workspace::Simulate);
     app.state.simulate.simulation_page = SimulationPage::Outputs;
     let ac = analyses(&app)
         .into_iter()
@@ -361,6 +363,46 @@ fn a_rows_words_open_the_analysis_on_the_analyses_page() {
     assert_eq!(app.state.simulate.active_analysis_instance, Some(ac));
     assert!(
         in_popover(&user, "Add analysis\u{2026}").is_none(),
+        "the popover closed"
+    );
+}
+
+/// In Design, a click on an analysis row's words opens its fields on the
+/// Setup tab beside the drawing, and Edit setup opens the tab.
+#[test]
+fn in_design_the_popup_opens_the_setup_tab() {
+    let mut app = three_analyses();
+    app.state.workbench.activate(Workspace::Design);
+    let mut user = User::new(app);
+
+    press_chip(&mut user);
+    let row = starting(&user, "Analysis: AC \u{b7} 1 Hz to 1 GHz");
+    click_at(&mut user, row);
+
+    let workbench = &user.app.state.workbench;
+    assert_eq!(workbench.workspace, Workspace::Design, "Design stays open");
+    assert_eq!(workbench.design_dock_page, DesignDockPage::Setup);
+    assert!(
+        in_popover(&user, "Add analysis\u{2026}").is_none(),
+        "the popover closed"
+    );
+    assert!(
+        user.find("All AC options\u{2026}").is_some(),
+        "the sweep's fields are open on the tab: {:?}",
+        user.named
+    );
+
+    user.app.state.workbench.design_dock_page = DesignDockPage::Inspector;
+    user.settle();
+    press_chip(&mut user);
+    click_in_popover(&mut user, "Edit setup");
+
+    assert_eq!(
+        user.app.state.workbench.design_dock_page,
+        DesignDockPage::Setup
+    );
+    assert!(
+        in_popover(&user, "Edit setup").is_none(),
         "the popover closed"
     );
 }

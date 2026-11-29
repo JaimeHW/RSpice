@@ -20,11 +20,11 @@ use crate::feature_tests::replay::{Control, PRIMARY, Replay, controls, only};
 use crate::workbench::RSpiceApp;
 
 /// What the fixture's transient stops at before anything is typed.
-const PLANNED_STOP: &str = "1u";
+pub(super) const PLANNED_STOP: &str = "1u";
 
 /// A source across a resistor to ground, drawn in the open root and run at
 /// one point, on the Analyses page with the plan's transient selected.
-fn analyses_page() -> Replay {
+pub(super) fn analyses_page() -> Replay {
     let mut replay = Replay::of(RSpiceApp::test_instance()).sized(vec2(1600.0, 1800.0));
     let state = &mut replay.app.state;
     for (kind, at) in [
@@ -71,7 +71,7 @@ fn analyses_page() -> Replay {
 }
 
 /// The transient's stop as the plan holds it.
-fn planned_stop(app: &RSpiceApp) -> String {
+pub(super) fn planned_stop(app: &RSpiceApp) -> String {
     app.state
         .model
         .sim_setup
@@ -145,7 +145,7 @@ fn find_field(replay: &mut Replay, names: impl Fn(&str) -> bool) -> Control {
 /// The field labelled `label` pressed, its text selected and replaced by
 /// `text` one keystroke a frame, as a hand types it, and the caret left in
 /// it.
-fn type_into(replay: &mut Replay, label: &str, text: &str) {
+pub(super) fn type_into(replay: &mut Replay, label: &str, text: &str) {
     replay.click(label, Role::TextInput);
     replay.frame(stroke(Key::A, PRIMARY));
     for typed in text.chars() {
@@ -164,7 +164,7 @@ fn focused(tree: &TreeUpdate) -> Option<String> {
 
 /// The field labelled `label` as a fresh frame draws it, and the label of
 /// the control holding the keyboard.
-fn field_and_focus(replay: &mut Replay, label: &str) -> (Control, Option<String>) {
+pub(super) fn field_and_focus(replay: &mut Replay, label: &str) -> (Control, Option<String>) {
     replay.frame(Vec::new());
     let tree = replay
         .frame(Vec::new())
@@ -178,7 +178,7 @@ fn field_and_focus(replay: &mut Replay, label: &str) -> (Control, Option<String>
 }
 
 /// The toolbar's Run control pressed and released.
-fn press_run_control(replay: &mut Replay) {
+pub(super) fn press_run_control(replay: &mut Replay) {
     let shown = replay.frames(Vec::new());
     let run = shown
         .iter()
@@ -192,7 +192,7 @@ fn press_run_control(replay: &mut Replay) {
 }
 
 /// Frames until the run Run started has ended; the run.
-fn run_to_its_end(replay: &mut Replay) -> SimulationRun {
+pub(super) fn run_to_its_end(replay: &mut Replay) -> SimulationRun {
     let started = Instant::now();
     loop {
         replay.frame(Vec::new());
@@ -220,7 +220,7 @@ fn run_to_its_end(replay: &mut Replay) -> SimulationRun {
 }
 
 /// The last time point the run's transient reached, in seconds.
-fn ran_to(run: &SimulationRun) -> f64 {
+pub(super) fn ran_to(run: &SimulationRun) -> f64 {
     run.analyses
         .iter()
         .find_map(|analysis| analysis.waveforms.first())
