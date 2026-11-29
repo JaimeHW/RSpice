@@ -724,9 +724,11 @@ def choose_command(browser, label, *, input_burst=False, keyboard=(), group=None
     if group is not None:
         # A command and a page can share a name (File > Save, Simulate > Setup > Save):
         # the palette tells them apart by the group it lists under each option.
-        option = next(control for control in controls(browser.snapshot())
-                      if control["label"] == label and control["role"] == "listBoxOption"
-                      and control["description"] == group)
+        option = next((control for control in controls(browser.snapshot())
+                       if control["label"] == label and control["role"] == "listBoxOption"
+                       and control["description"] == group), None)
+        if option is None:
+            raise AssertionError(f"No {label!r} command listed under {group!r}")
         click_control(browser, option)
         return
     browser.click(label, "listBoxOption", keyboard=keyboard)
