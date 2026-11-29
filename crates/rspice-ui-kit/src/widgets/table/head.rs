@@ -150,7 +150,7 @@ impl DataTable<'_> {
                 edited = self
                     .edit_cell(ui, usize::MAX, column, cell, clip, &mut field)
                     .0;
-                if index > 0 {
+                if index > 0 && self.head_rules {
                     ui.painter().with_clip_rect(clip).vline(
                         cell.left(),
                         cell.y_range(),
@@ -220,7 +220,7 @@ impl DataTable<'_> {
                 check_all = Some((index, state.pressed()));
             }
             if direction.is_some() {
-                match column.align {
+                match column.head_edge() {
                     Align::Left => span.max = (span.max - SORT_MARK_ROOM).max(span.min),
                     Align::Right => span.min = (span.min + SORT_MARK_ROOM).min(span.max),
                 }
@@ -228,7 +228,7 @@ impl DataTable<'_> {
             let words = Words {
                 text: &column.head,
                 font: theme::sans(tokens::FS_0, FontWeight::Medium),
-                align: column.align,
+                align: column.head_edge(),
                 color: t.color.text_dim,
                 problem: None,
                 slot: 0.0,
@@ -251,7 +251,7 @@ impl DataTable<'_> {
             }
             .map(|painted| painted.landed);
             if let Some(direction) = direction {
-                let centre_x = match (column.align, landed) {
+                let centre_x = match (column.head_edge(), landed) {
                     (Align::Left, Some(words)) => {
                         words.right() + SORT_MARK_ROOM - SORT_MARK_W * 0.5
                     }
@@ -268,7 +268,7 @@ impl DataTable<'_> {
                     t.color.text_dim,
                 );
             }
-            if index > 0 {
+            if index > 0 && self.head_rules {
                 ui.painter().with_clip_rect(clip).vline(
                     cell.left(),
                     cell.y_range(),

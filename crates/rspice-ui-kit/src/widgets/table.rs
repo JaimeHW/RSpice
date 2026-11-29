@@ -195,6 +195,8 @@ pub struct Column {
     /// Share of the spare width; zero for a fixed column.
     flex: f32,
     align: Align,
+    /// Where the head's words sit when not on the column's own edge.
+    head_align: Option<Align>,
     /// A head click sorts by this column.
     sortable: bool,
     /// The column is a column of check boxes, and its head holds a box
@@ -215,6 +217,7 @@ impl Column {
             width,
             flex,
             align,
+            head_align: None,
             sortable: true,
             check: None,
             note: None,
@@ -264,6 +267,19 @@ impl Column {
     pub fn align(mut self, align: Align) -> Self {
         self.align = align;
         self
+    }
+
+    /// The same column with its head's words on `align`'s edge while its
+    /// cells keep theirs: a column of settings read from the left, under a
+    /// head that stands right as the value heads of the tables around it do.
+    pub fn head_align(mut self, align: Align) -> Self {
+        self.head_align = Some(align);
+        self
+    }
+
+    /// The edge the head's words sit on.
+    fn head_edge(&self) -> Align {
+        self.head_align.unwrap_or(self.align)
     }
 
     /// The words over the column.
@@ -948,6 +964,8 @@ pub struct DataTable<'a> {
     /// in the section band's grey and height, its words a size up, and only
     /// the head ruled between its columns.
     standard: bool,
+    /// A rule stands between the heads, where they are drawn.
+    head_rules: bool,
     /// The table takes the keyboard this frame.
     focus: bool,
     /// A row can be dragged out under a fine pointer.
@@ -1258,6 +1276,7 @@ impl<'a> DataTable<'a> {
             kind: Kind::Grid,
             plain_rows: false,
             standard: false,
+            head_rules: true,
             focus: false,
             drags: false,
             drops: false,
@@ -1402,6 +1421,13 @@ impl<'a> DataTable<'a> {
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
+        self
+    }
+
+    /// Draw no rule between the heads: a narrow panel's list, whose columns
+    /// are not resized, reads its head as one band, ruled above and below.
+    pub fn without_head_rules(mut self) -> Self {
+        self.head_rules = false;
         self
     }
 
