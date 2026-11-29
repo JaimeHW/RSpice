@@ -147,10 +147,17 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         ),
     };
     let mut primary = entry(primary);
+    let mut check = entry(SimulateCommand::Check.key());
     let (unreadable, deck) = run_deck(cx.wb.workspace, cx.peers.code(), cx.model);
-    // The menu names what Run runs: a deck is not the active plan.
+    // The menu names what Run and Check run: "Run deck" for a deck, which is
+    // not the open test, and "Run ota_ac" for the open test.
     if deck.is_some() && primary.key == SimulateCommand::Run.key() {
         primary.label = RUN_DECK.to_owned();
+    }
+    if deck.is_none() {
+        let test = cx.model.sim_setup.active_plan_name();
+        primary.label = format!("{} {}", primary.label, test.as_str());
+        check.label = format!("{} {}", check.label, test.as_str());
     }
     // "Run enabled tests (3)": how many it runs.
     let mut enabled_tests = entry(SimulateCommand::RunEnabledTests.key());
@@ -171,7 +178,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         primary,
         enabled_tests,
         stop: entry(SimulateCommand::Stop.key()),
-        check: entry(SimulateCommand::Check.key()),
+        check,
         options: entry(SimulateCommand::Page(SimulationPage::Solver).key()),
         unavailable_reason,
         deck,

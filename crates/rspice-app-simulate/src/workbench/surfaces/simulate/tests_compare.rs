@@ -16,8 +16,10 @@ use serde_json::Value;
 
 use crate::product::SimulationPlanId;
 use crate::state::SimulationPlanPayload;
-use crate::ui::widgets::table::{Cell, Column, DataTable, Group, TextRun};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogSize, select};
+use crate::ui::widgets::table::{
+    CELL_PAD, Cell, Column, DataTable, Group, TABLE_EDGE_INSET, TextRun, fitted_standard_width,
+};
+use crate::ui::widgets::{DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize, select};
 use crate::workbench::app_state::{Model, SimulationPlanImportDocument};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -464,13 +466,31 @@ pub(crate) fn compare_dialog(
         return;
     };
     let compared = test_differences(cx.model, draft.first, draft.second);
+    // The table runs edge to edge under the band of pickers; the header's
+    // close control and Escape dismiss it.
     let choice = Dialog::new("Compare tests", "Close")
         .size(DialogSize::SimulationWorkflow)
         .hint("Settings that match are not listed.")
+        .flush_body()
+        .overlay_scrollbar()
+        .note_only_footer()
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let width = ((ui.available_width() - 96.0) / 2.0).max(120.0);
-                ui.label("Compare");
+            ui.spacing_mut().item_spacing.y = 0.0;
+            inset(ui, |ui| {
+                // Each picker as wide as the longest test name with room for
+                // its arrow; the two never more than share the band.
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let widest = names
+                    .iter()
+                    .map(|name| {
+                        ui.painter()
+                            .layout_no_wrap(name.clone(), font.clone(), egui::Color32::WHITE)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0_f32, f32::max);
+                let width = (widest + PICKER_ROOM).clamp(120.0, ui.available_width() / 2.5);
+                ui.label(egui::RichText::new("Compare").weak());
                 if let Some(at) = select(
                     ui,
                     "simulate.compare.first",
@@ -481,7 +501,7 @@ pub(crate) fn compare_dialog(
                 ) {
                     draft.first = order[at];
                 }
-                ui.label("with");
+                ui.label(egui::RichText::new("with").weak());
                 if let Some(at) = select(
                     ui,
                     "simulate.compare.second",
@@ -493,14 +513,13 @@ pub(crate) fn compare_dialog(
                     draft.second = order[at];
                 }
             });
-            ui.add_space(8.0);
             match &compared {
                 Ok(differences) => {
                     differences_table(ui, differences, (&first_name, &second_name));
                 }
-                Err(error) => {
+                Err(error) => inset(ui, |ui| {
                     ui.label(error.as_str());
-                }
+                }),
             }
         });
     cx.state.simulation_workflow = match choice {
@@ -511,16 +530,53 @@ pub(crate) fn compare_dialog(
     };
 }
 
+/// What a picker needs beside its value's words: its padding and its arrow.
+const PICKER_ROOM: f32 = 48.0;
+
+/// `body` in a row on the dialog's inset, as its title and footer sit.
+fn inset(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let edge = DIALOG_BODY_INSET as i8;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(edge, edge))
+        .show(ui, |ui| {
+            ui.horizontal(body);
+        });
+}
+
 /// The differences in one table, a band per page that has any.
 fn differences_table(ui: &mut Ui, differences: &[Difference], (first, second): (&str, &str)) {
     if differences.is_empty() {
-        ui.label("The two tests set everything alike.");
+        inset(ui, |ui| {
+            ui.label("The two tests set everything alike.");
+        });
         return;
     }
+    let value = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map_or_else(|| Cell::faint("Not in this test"), Cell::text)
+    };
+    let rows = differences
+        .iter()
+        .map(|difference| {
+            [
+                Cell::text(difference.setting.as_str()),
+                value(&difference.first),
+                value(&difference.second),
+            ]
+        })
+        .collect::<Vec<_>>();
+    // Each column as wide as what it holds; the second test's takes the rest.
+    // The first column's words keep the table's edge inset from its side,
+    // which is wider than the cell padding a fitted width allows for.
+    let inset_extra = TABLE_EDGE_INSET - CELL_PAD;
+    let fitted = |head: &str, column: usize| {
+        fitted_standard_width(ui, head, rows.iter().map(|row| &row[column]))
+    };
     let columns = [
-        Column::name("Setting", 160.0),
-        Column::name(first, 140.0),
-        Column::name(second, 140.0),
+        Column::words("Setting", fitted("Setting", 0) + inset_extra),
+        Column::words(first, fitted(first, 1)),
+        Column::name(second, fitted(second, 2)),
     ];
     let groups = GROUPS
         .iter()
@@ -532,17 +588,9 @@ fn differences_table(ui: &mut Ui, differences: &[Difference], (first, second): (
                 .map(|first_row| Group::new(*label, first_row))
         })
         .collect::<Vec<_>>();
-    let value = |value: &Option<String>| value.as_deref().map_or_else(Cell::absent, Cell::text);
     DataTable::new("simulate.compare.differences", &columns, differences.len())
         .groups(&groups)
         .standard_rows()
         .max_height(ui.available_height())
-        .show(ui, |row| {
-            let difference = &differences[row];
-            vec![
-                Cell::text(difference.setting.as_str()),
-                value(&difference.first),
-                value(&difference.second),
-            ]
-        });
+        .show(ui, |row| rows[row].to_vec());
 }

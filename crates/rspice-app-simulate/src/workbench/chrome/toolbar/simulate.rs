@@ -228,11 +228,17 @@ pub(in crate::workbench) fn run_controls(
                         // A deck runs alone: the enabled tests are tests.
                         let enabled_tests =
                             controls.deck.is_none().then_some(&controls.enabled_tests);
+                        // What runs, then what checks or stops a run.
                         for entry in [Some(&controls.primary), enabled_tests]
                             .into_iter()
                             .flatten()
-                            .chain([&controls.check, &controls.stop])
                         {
+                            if run_menu_item(ui, entry) {
+                                pressed = Some(RunPress::Command(entry.key));
+                            }
+                        }
+                        ui.separator();
+                        for entry in [&controls.check, &controls.stop] {
                             if run_menu_item(ui, entry) {
                                 pressed = Some(RunPress::Command(entry.key));
                             }
@@ -316,20 +322,22 @@ pub(in crate::workbench) fn run_controls(
     pressed
 }
 
-/// One entry of the run menu. Returns whether the reader pressed it.
+/// One entry of the run menu, its key in the shortcut column as every menu
+/// sets it. Returns whether the reader pressed it.
 fn run_menu_item(ui: &mut egui::Ui, entry: &RunEntry) -> bool {
     let shortcut = &entry.shortcut;
-    let label = if shortcut.is_empty() {
-        entry.label.clone()
-    } else {
-        format!("{} ({shortcut})", entry.label)
-    };
-    let response = ui.add_enabled(entry.enabled, egui::Button::new(label).frame(false));
-    if entry.enabled && !shortcut.is_empty() {
-        ui.ctx().accesskit_node_builder(response.id, |node| {
+    let response = ui.add_enabled(
+        entry.enabled,
+        egui::Button::new(entry.label.as_str())
+            .shortcut_text(shortcut.as_str())
+            .frame(false),
+    );
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(entry.label.as_str());
+        if entry.enabled && !shortcut.is_empty() {
             node.set_keyboard_shortcut(shortcut.as_str());
-        });
-    }
+        }
+    });
     let pressed = response.clicked();
     if pressed {
         ui.close();
