@@ -28,7 +28,7 @@ use crate::workbench::simulate::SimulateFeature;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::run_set::RunSetState;
 
-use super::run_points::{PointTable, table_width, tick_table};
+use super::run_points::{PointTable, axis_units, table_width, tick_table};
 use rspice_simulation_contract::run_set::{self, RunSetPoint};
 
 /// One enabled analysis instance and the points it visits.
@@ -58,6 +58,9 @@ pub struct PlanParticipation {
     /// Whether the run set declares any axis at all. With none, every analysis
     /// runs once and participation is not a question the page can ask.
     pub(super) has_axes: bool,
+    /// The unit each axis's values are read in, by the axis's identity: the
+    /// point table shows them as the Corners & sweeps page does.
+    units: Vec<(String, &'static str)>,
 }
 
 impl PlanParticipation {
@@ -112,12 +115,27 @@ impl PlanParticipation {
                 }
             })
             .collect();
+        let unit_of = axis_units(model);
+        let units = state
+            .dimensions
+            .iter()
+            .filter_map(|dimension| Some((dimension.id.clone(), unit_of(dimension)?)))
+            .collect();
         Self {
             point_keys,
             nominal_key,
             instances,
             has_axes,
+            units,
         }
+    }
+
+    /// The unit `dimension`'s values are read in.
+    fn unit_of(&self, dimension: &run_set::RunSetDimension) -> Option<&'static str> {
+        self.units
+            .iter()
+            .find(|(id, _)| *id == dimension.id)
+            .map(|(_, unit)| *unit)
     }
 
     /// Whether one instance's queue contains `key`.
@@ -315,7 +333,9 @@ pub(super) fn participation_row(
     // Built while the panel is open, once a frame, rather than on every
     // frame the row is drawn.
     let built = std::cell::OnceCell::new();
-    let table = || built.get_or_init(|| PointTable::of(run_set));
+    let table = || {
+        built.get_or_init(|| PointTable::of_in(run_set, &|dimension| resolved.unit_of(dimension)))
+    };
     // As wide as the longest thing it can say for this run set.
     let says = [
         RUN_AT_CHOICES[0].to_owned(),

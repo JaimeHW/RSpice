@@ -12,28 +12,42 @@ use crate::ui::widgets::table::{
     Align as ColumnAlign, Cell, Column, DataTable, RowKey, SortKey, TableState, TextRun,
     fitted_standard_width,
 };
+use crate::workbench::app_state::Model;
 use egui::Ui;
+use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 use rspice_simulation_contract::run_set::{
-    self, RunSetDimension, RunSetDimensionKind, RunSetPoint, RunSetState, RunSetValue,
+    self, RangeSpacing, RunSetDimension, RunSetDimensionKind, RunSetPoint, RunSetState,
+    RunSetValue, WrittenValues,
 };
 
 /// One point's value on one axis, as its cell shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PointValue {
-    /// The value as it was written, without the axis's unit.
+    /// The number as it was written, without its prefix or the axis's unit.
     pub text: String,
-    /// The axis's unit, muted after the value.
-    pub unit: Option<&'static str>,
+    /// The prefix and the axis's unit, muted after the value: `mV`.
+    pub unit: Option<String>,
     /// The number the run reads, which the column sorts by.
     pub number: Option<f64>,
 }
 
 impl PointValue {
-    fn of(dimension: &RunSetDimension, value: &RunSetValue) -> Self {
-        let unit = dimension.unit();
-        let text = unit
-            .and_then(|unit| value.lexical.strip_suffix(unit))
-            .map_or(value.lexical.as_str(), str::trim_end);
+    /// `value` on `dimension`, whose values are in `unit`. A value a range
+    /// made is written as the range is, and a prefix stands with the unit,
+    /// so a column reads `0.9 V`, `1.0 V` and `8 µA`.
+    fn of(dimension: &RunSetDimension, value: &RunSetValue, unit: Option<&'static str>) -> Self {
+        let made = range_words(dimension, value, unit);
+        let written = made.as_deref().unwrap_or(&value.lexical);
+        let bare = unit
+            .and_then(|unit| written.trim().strip_suffix(unit))
+            .map_or(written, str::trim_end)
+            .trim();
+        let (text, unit) = match (unit, split_prefix(bare)) {
+            (Some(unit), Some((number, prefix))) => (number, Some(format!("{prefix}{unit}"))),
+            (Some(unit), None) if bare.parse::<f64>().is_ok() => (bare, Some(unit.to_owned())),
+            // Words the axis's unit cannot follow are shown as written.
+            _ => (written, None),
+        };
         Self {
             text: text.to_owned(),
             unit,
@@ -44,7 +58,7 @@ impl PointValue {
     /// The value with its unit, as it reads: `125 °C`.
     #[must_use]
     pub fn shown(&self) -> String {
-        match self.unit {
+        match &self.unit {
             Some(unit) => format!("{} {unit}", self.text),
             None => self.text.clone(),
         }
@@ -53,7 +67,7 @@ impl PointValue {
     /// Its cell: the value in the primary text, its unit muted.
     fn cell(&self) -> Cell {
         let mut runs = vec![TextRun::Value(self.text.clone())];
-        if let Some(unit) = self.unit {
+        if let Some(unit) = &self.unit {
             runs.push(TextRun::Muted(format!(" {unit}")));
         }
         let cell = Cell::runs(runs);
@@ -62,6 +76,127 @@ impl PointValue {
             None => cell,
         }
     }
+}
+
+/// The prefixes a number may be written with, as written (in lower case)
+/// and as a unit is prefixed, with what each multiplies by.
+const PREFIXES: [(&str, &str, f64); 10] = [
+    ("meg", "M", 1e6),
+    ("t", "T", 1e12),
+    ("g", "G", 1e9),
+    ("k", "k", 1e3),
+    ("m", "m", 1e-3),
+    ("u", "\u{b5}", 1e-6),
+    ("\u{b5}", "\u{b5}", 1e-6),
+    ("n", "n", 1e-9),
+    ("p", "p", 1e-12),
+    ("f", "f", 1e-15),
+];
+
+/// `text` as a number and the prefix it ends in, as a unit is prefixed:
+/// `("8", "µ")` for `8u`. None when it ends in no prefix, or what comes
+/// before the prefix is not a number.
+fn split_prefix(text: &str) -> Option<(&str, &'static str)> {
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    PREFIXES.iter().find_map(|(written, symbol, _)| {
+        let number = lower.strip_suffix(written)?;
+        number.parse::<f64>().ok()?;
+        Some((&text[..number.len()], *symbol))
+    })
+}
+
+/// `value` written as the range that made it is: with as many decimals as
+/// the range's start, stop and step take, in the prefix they share — `1.0`
+/// for the middle point of `0.9 to 1.1 step 0.1`. None for a value the axis
+/// lists, a corner's value, or a range whose ends are written in different
+/// prefixes.
+fn range_words(
+    dimension: &RunSetDimension,
+    value: &RunSetValue,
+    unit: Option<&str>,
+) -> Option<String> {
+    let WrittenValues::Range {
+        start,
+        stop,
+        spacing,
+    } = dimension.written()
+    else {
+        return None;
+    };
+    // Only a value of the axis's own was made by the range; a corner holds
+    // its own, as written.
+    if !dimension
+        .values()
+        .as_ptr_range()
+        .contains(&std::ptr::from_ref(value))
+    {
+        return None;
+    }
+    let number = value.canonical?;
+    // A bound as a count of decimals and the prefix it is written in.
+    let part = |text: &str| -> Option<(usize, &'static str, f64)> {
+        let bare = unit
+            .and_then(|unit| text.trim().strip_suffix(unit))
+            .unwrap_or(text)
+            .trim();
+        let (mantissa, symbol, scale) = match split_prefix(bare) {
+            Some((mantissa, symbol)) => {
+                let scale = PREFIXES
+                    .iter()
+                    .find(|(_, held, _)| *held == symbol)
+                    .map_or(1.0, |(_, _, scale)| *scale);
+                (mantissa, symbol, scale)
+            }
+            None => (bare, "", 1.0),
+        };
+        if mantissa.contains(['e', 'E']) || mantissa.parse::<f64>().is_err() {
+            return None;
+        }
+        let decimals = mantissa
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len());
+        Some((decimals, symbol, scale))
+    };
+    let (start_decimals, symbol, scale) = part(start)?;
+    let (stop_decimals, stop_symbol, _) = part(stop)?;
+    if stop_symbol != symbol {
+        return None;
+    }
+    let scaled = number / scale;
+    let words = match spacing {
+        RangeSpacing::Step { step } => {
+            let (step_decimals, step_symbol, _) = part(step)?;
+            if step_symbol != symbol {
+                return None;
+            }
+            let decimals = start_decimals.max(stop_decimals).max(step_decimals);
+            let rounded = format!("{scaled:.decimals$}");
+            // A point a step lands on beside zero reads as zero, unsigned.
+            if rounded.trim_start_matches(['-', '0', '.']).is_empty() {
+                format!("{:.decimals$}", 0.0)
+            } else {
+                rounded
+            }
+        }
+        RangeSpacing::Count { .. } | RangeSpacing::PerDecade { .. } => {
+            let words = format!("{scaled:.3}");
+            let words = words.trim_end_matches('0').trim_end_matches('.');
+            if words.is_empty() || words == "-" || words == "-0" {
+                "0".to_owned()
+            } else {
+                words.to_owned()
+            }
+        }
+    };
+    // The prefix as written in the range, which a unit then takes.
+    let written = PREFIXES
+        .iter()
+        .find(|(_, held, _)| *held == symbol)
+        .map_or("", |(written, _, _)| *written);
+    Some(format!("{words}{written}"))
 }
 
 /// One point of the run set, as its row shows it.
@@ -98,16 +233,31 @@ pub struct PointTable {
 }
 
 impl PointTable {
-    /// Every point the run set resolves, in its own order.
+    /// Every point the run set resolves, in its own order, each value in
+    /// its axis's own unit.
     #[must_use]
     pub fn of(state: &RunSetState) -> Self {
-        let points = run_set::resolve(state).unwrap_or_default();
-        Self::from_points(&points)
+        Self::of_in(state, &RunSetDimension::unit)
     }
 
-    /// The table of points already resolved.
+    /// Every point the run set resolves, each value in the unit `unit_of`
+    /// gives its axis.
     #[must_use]
-    pub fn from_points(points: &[RunSetPoint<'_>]) -> Self {
+    pub fn of_in(
+        state: &RunSetState,
+        unit_of: &dyn Fn(&RunSetDimension) -> Option<&'static str>,
+    ) -> Self {
+        let points = run_set::resolve(state).unwrap_or_default();
+        Self::from_points(&points, unit_of)
+    }
+
+    /// The table of points already resolved, each value in the unit
+    /// `unit_of` gives its axis.
+    #[must_use]
+    pub fn from_points(
+        points: &[RunSetPoint<'_>],
+        unit_of: &dyn Fn(&RunSetDimension) -> Option<&'static str>,
+    ) -> Self {
         let axes: Vec<PointAxis> = points
             .first()
             .map(|point| {
@@ -131,7 +281,7 @@ impl PointTable {
                 values: point
                     .coordinates
                     .iter()
-                    .map(|(dimension, value)| PointValue::of(dimension, value))
+                    .map(|(dimension, value)| PointValue::of(dimension, value, unit_of(dimension)))
                     .collect(),
             })
             .collect();
@@ -201,8 +351,10 @@ impl PointTable {
 
     /// The table's columns, at the widths their words take: the Point
     /// column, which holds each row's box, the Corner column where corners
-    /// make points, then one per axis. With `sortable`, a head click sorts
-    /// by its column.
+    /// make points, then one per axis, each as wide as its words and the
+    /// last taking the rest. A last axis of numbers keeps its width beside
+    /// the others, and a blank column takes the rest. With `sortable`, a
+    /// head click sorts by its column.
     fn columns(&self, ui: &Ui, sortable: bool) -> Vec<Column> {
         let widths = column_widths(ui, self);
         let sorts = |column: Column| {
@@ -217,16 +369,66 @@ impl PointTable {
             columns.push(sorts(Column::words("Corner", widths[1])));
         }
         let first_axis = columns.len();
+        let last = self.axes.len().checked_sub(1).filter(|_| !self.spare());
         for (index, axis) in self.axes.iter().enumerate() {
-            // The axes share any width the table has over the columns' own.
-            let column = sorts(Column::name(axis.name.clone(), widths[index + first_axis]));
+            // Each axis is as wide as its words; the last takes any width the
+            // table has over the columns' own.
+            let width = widths[index + first_axis];
+            let column = sorts(if Some(index) == last {
+                Column::name(axis.name.clone(), width)
+            } else {
+                Column::words(axis.name.clone(), width)
+            });
             columns.push(if axis.numeric {
                 column.align(ColumnAlign::Right)
             } else {
                 column
             });
         }
+        if self.spare() {
+            columns.push(Column::name("", 0.0).unsortable());
+        }
         columns
+    }
+
+    /// Whether a blank column takes the table's spare width: where the last
+    /// column holds numbers, which would otherwise stand at the far edge.
+    fn spare(&self) -> bool {
+        self.axes.last().is_none_or(|axis| axis.numeric)
+    }
+}
+
+/// The unit each axis's values are read in: its own (degrees for a
+/// temperature, volts for a supply), or, for a row that sets a variable of
+/// the test, the unit of the variable's quantity.
+pub fn axis_units(model: &Model) -> impl Fn(&RunSetDimension) -> Option<&'static str> + '_ {
+    let variables = model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
+        .map(|payload| payload.design_variables.as_slice())
+        .unwrap_or_default();
+    move |dimension| {
+        dimension.unit().or_else(|| {
+            let name = dimension.target.variable()?;
+            let variable = variables
+                .iter()
+                .find(|variable| variable.name.eq_ignore_ascii_case(name))?;
+            quantity_unit(variable.quantity)
+        })
+    }
+}
+
+/// The unit a quantity is written in; none for a plain number.
+const fn quantity_unit(quantity: DesignVariableQuantity) -> Option<&'static str> {
+    match quantity {
+        DesignVariableQuantity::Resistance => Some("\u{3a9}"),
+        DesignVariableQuantity::Capacitance => Some("F"),
+        DesignVariableQuantity::Voltage => Some("V"),
+        DesignVariableQuantity::Current => Some("A"),
+        DesignVariableQuantity::Temperature => Some("\u{b0}C"),
+        DesignVariableQuantity::Dimensionless => None,
     }
 }
 
@@ -282,7 +484,9 @@ fn column_widths(ui: &Ui, table: &PointTable) -> Vec<f32> {
         let mut distinct: HashMap<(&str, Option<&str>), &PointValue> = HashMap::new();
         for row in &table.rows {
             if let Some(value) = row.values.get(index) {
-                distinct.entry((&value.text, value.unit)).or_insert(value);
+                distinct
+                    .entry((value.text.as_str(), value.unit.as_deref()))
+                    .or_insert(value);
             }
         }
         let cells = distinct
@@ -367,8 +571,15 @@ pub fn point_table(
     if let Some(revision) = view.revision {
         drawn = drawn.revision(revision);
     }
+    let spare = table.spare();
     let response = drawn.show(ui, |index| {
-        row_of(index).map_or_else(Vec::new, |row| row_cells(row, corners, ticked(&row.key)))
+        row_of(index).map_or_else(Vec::new, |row| {
+            let mut cells = row_cells(row, corners, ticked(&row.key));
+            if spare {
+                cells.push(Cell::empty());
+            }
+            cells
+        })
     });
     let mut answer = PointTableResponse::default();
     if let Some((index, on)) = response.checked {
@@ -547,11 +758,83 @@ mod tests {
         let table = PointTable::of(&state);
         let supply = &table.rows[0].values[1];
         assert_eq!(
-            (supply.text.as_str(), supply.unit, supply.number),
+            (supply.text.as_str(), supply.unit.as_deref(), supply.number),
             ("1.0", Some("V"), Some(1.0))
         );
         assert_eq!(supply.shown(), "1.0 V");
         assert_eq!(table.rows[0].values[0].shown(), "30 \u{b0}C");
+    }
+
+    /// A value a range made is written as the range is, with the decimals
+    /// its start, stop and step take, and a prefix stands with the unit: the
+    /// middle of 0.9 to 1.1 in steps of 0.1 reads 1.0 V, never 1000m V, and
+    /// 900m reads 900 mV. A corner's own value keeps its own words.
+    #[test]
+    fn a_ranges_points_are_written_as_the_range_is_and_a_prefix_stands_with_the_unit() {
+        let distinct = |table: &PointTable| {
+            let mut seen = Vec::new();
+            for row in &table.rows {
+                let shown = row.values[1].shown();
+                if !seen.contains(&shown) {
+                    seen.push(shown);
+                }
+            }
+            seen
+        };
+        let mut state = two_hundred_points();
+        let supply = axis(&state, RunSetDimensionKind::Supply);
+        apply(
+            &mut state,
+            RunSetAction::SetValues {
+                id: supply.clone(),
+                text: "0.9:1.1:0.1".to_owned(),
+            },
+        );
+        assert_eq!(
+            distinct(&PointTable::of(&state)),
+            ["0.9 V", "1.0 V", "1.1 V"]
+        );
+
+        apply(
+            &mut state,
+            RunSetAction::AddCorner {
+                name: "slow".to_owned(),
+            },
+        );
+        let corner = state.corners[0].id.clone();
+        apply(
+            &mut state,
+            RunSetAction::SetCornerValue {
+                id: corner,
+                dimension_id: supply.clone(),
+                text: "0.95".to_owned(),
+            },
+        );
+        assert_eq!(
+            PointTable::of(&state).rows[0].values[1].shown(),
+            "0.95 V",
+            "the corner's value is its own, not rounded to the range's decimals"
+        );
+
+        apply(
+            &mut state,
+            RunSetAction::SetValues {
+                id: supply,
+                text: "900m, 1.1".to_owned(),
+            },
+        );
+        let table = PointTable::of(&state);
+        assert_eq!(distinct(&table)[1..], ["900 mV", "1.1 V"]);
+        let swept = table
+            .rows
+            .iter()
+            .find(|row| row.corner.is_none())
+            .expect("a swept point");
+        let value = &swept.values[1];
+        assert_eq!(
+            (value.text.as_str(), value.unit.as_deref()),
+            ("900", Some("mV"))
+        );
     }
 
     /// A named corner's points show its name, the swept points show none,

@@ -23,7 +23,7 @@ use rspice_simulation_contract::run_set::{
     self, RunSetAction, RunSetCorner, RunSetDimension, RunSetState, RunSetTargets, RunSetValidation,
 };
 
-use super::run_points::PointTable;
+use super::run_points::{PointTable, axis_units};
 
 mod axes;
 mod bar;
@@ -217,7 +217,9 @@ impl RunSetExpansion {
         let participation = super::participation::PlanParticipation::from_points(model, &retained);
         let workload = super::workload::PlanWorkload::resolve_with(model, &participation);
         Self {
-            points: composed.as_deref().map(PointTable::from_points),
+            points: composed
+                .as_deref()
+                .map(|points| PointTable::from_points(points, &axis_units(model))),
             on: retained.len(),
             generation,
             workload,
