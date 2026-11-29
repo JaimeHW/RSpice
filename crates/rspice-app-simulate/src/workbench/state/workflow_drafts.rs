@@ -37,16 +37,9 @@ pub enum SimulationWorkflowDialog {
 
 /// Why a spec-sheet import, or one row of it, cannot be adopted.
 ///
-/// Every variant carries an id. A refusal that is only a sentence can be read
-/// and nothing else: it cannot be counted, grouped, matched in a test, or
-/// looked up by an engineer who has met it before, and rewording it silently
-/// changes whatever was matching on it. The import used to refuse in prose
-/// alone, so a sheet with forty rows and three different problems produced one
-/// sentence about whichever row failed first.
-///
-/// The set is deliberately small — five kinds of thing a sheet gets wrong, not
-/// one variant per message. A finer split would have to be kept in step with
-/// the wording, which is the coupling these exist to remove.
+/// Every row carries its own, so a sheet with forty rows and three different
+/// problems reports all three where they are. The set is deliberately small:
+/// five kinds of thing a sheet gets wrong, not one variant per message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VariableImportRefusal {
     /// The sheet is not a table this import can read: a column it does not
@@ -80,22 +73,6 @@ pub enum VariableImportRefusal {
 }
 
 impl VariableImportRefusal {
-    /// The stable identity of this kind of refusal.
-    ///
-    /// These are contract, not decoration: they are asserted by name in tests
-    /// and are what an engineer searches for. The spellings do not change with
-    /// the wording beside them.
-    #[must_use]
-    pub const fn id(&self) -> &'static str {
-        match self {
-            Self::Schema { .. } => "VARIMP-SCHEMA",
-            Self::Identifier { .. } => "VARIMP-IDENTIFIER",
-            Self::Dimension { .. } => "VARIMP-DIMENSION",
-            Self::Bounds { .. } => "VARIMP-BOUNDS",
-            Self::Collision { .. } => "VARIMP-COLLISION",
-        }
-    }
-
     /// The file's own line, counted the way an editor counts it.
     #[must_use]
     pub const fn line(&self) -> u64 {
@@ -121,7 +98,7 @@ impl VariableImportRefusal {
         }
     }
 
-    /// The sentence saying how, without the identity in front of it.
+    /// The words saying how, without the line or the variable in front.
     #[must_use]
     pub fn detail(&self) -> &str {
         match self {
@@ -174,22 +151,22 @@ impl VariableImportRefusal {
         }
     }
 
-    /// The refusal as one reported line: identity, where, what, and how.
+    /// The refusal as one sentence: the line, the variable, and how, as in
+    /// "Line 4, RLOAD: name is required." A refusal with no line, which a
+    /// picker that failed gives, is the words alone.
     #[must_use]
     pub fn message(&self) -> String {
-        match self.subject() {
-            Some(subject) => format!(
-                "{} \u{00b7} line {} \u{00b7} {subject} \u{00b7} {}",
-                self.id(),
-                self.line(),
-                self.detail()
-            ),
-            None => format!(
-                "{} \u{00b7} line {} \u{00b7} {}",
-                self.id(),
-                self.line(),
-                self.detail()
-            ),
+        let detail = self.detail().trim_end_matches('.');
+        match (self.line(), self.subject()) {
+            (0, None) => {
+                let mut letters = detail.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    format!("{}{}.", first.to_uppercase(), letters.as_str())
+                })
+            }
+            (0, Some(subject)) => format!("{subject}: {detail}."),
+            (line, None) => format!("Line {line}: {detail}."),
+            (line, Some(subject)) => format!("Line {line}, {subject}: {detail}."),
         }
     }
 }

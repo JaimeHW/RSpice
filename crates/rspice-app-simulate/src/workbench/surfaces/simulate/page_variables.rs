@@ -5,6 +5,8 @@
 //! behind the failure mark, with the reason, until it is corrected or let go.
 //! Add variable appends a row with its name open; the row is a variable once
 //! its value is typed. Sweep puts a variable on an axis of Corners & sweeps.
+//! Import… adds the variables a CSV sheet lists; Export… writes every variable
+//! to one.
 
 use egui::Ui;
 use rspice_project::SimulationConfigurationError;
@@ -443,8 +445,7 @@ fn significant_digits(model: &Model) -> usize {
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let plan = plan_id(cx.model);
     if let Some(plan_id) = plan {
-        // A sheet the picker has finished reading is adopted before the
-        // table is drawn, so the rows it adds are in this frame's table.
+        // A sheet the picker has finished reading opens the import.
         super::variable_import::poll_pending_import(ui.ctx(), cx, plan_id);
         let digits = significant_digits(cx.model);
         cx.state
@@ -454,6 +455,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     } else {
         cx.state.variables.view.clear();
     }
+    super::variable_import::poll_export(ui.ctx(), cx);
     forget_what_is_gone(cx);
 
     let bar = PageBar::new();
@@ -471,7 +473,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .as_deref()
         .and_then(|name| cx.state.variables.view.row_named(name))
         .map(|row| cx.state.variables.view.row_at(row));
-    let (add, sweep, import) = bar.show(ui, |ui| {
+    let any = !cx.state.variables.view.variables().is_empty();
+    let (add, sweep, import, export) = bar.show(ui, |ui| {
         let add = Button::new("Add variable")
             .enabled(plan.is_some())
             .show(ui)
@@ -485,11 +488,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .enabled(plan.is_some())
             .show(ui)
             .on_hover_text(
-                "Add the variables a CSV file lists. A row that does not read is named by its \
-                 line, and nothing is added.",
+                "Add the variables a CSV file lists, after a look at what each row becomes.",
             )
             .clicked();
-        (add, sweep, import)
+        let export = Button::new("Export\u{2026}")
+            .enabled(any)
+            .show(ui)
+            .on_hover_text("Write every variable to a CSV file that Import\u{2026} reads back.")
+            .clicked();
+        (add, sweep, import, export)
     });
 
     if let Some(plan_id) = plan {
@@ -506,6 +513,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     if import {
         super::variable_import::import_from_file(ui.ctx(), cx);
+    }
+    if export {
+        let variables = cx.state.variables.view.variables().to_vec();
+        super::variable_import::export_to_file(ui.ctx(), cx, &variables);
     }
 }
 

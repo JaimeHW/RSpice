@@ -30,6 +30,17 @@ use crate::ui::widgets::IconButton;
 use crate::workbench::state::{CaptureGroupDraft, CaptureGroupRuleDraft};
 
 pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
+    // The import's draft holds the whole sheet, so it is moved out and back
+    // rather than copied every frame.
+    if matches!(
+        cx.state.simulation_workflow,
+        Some(SimulationWorkflowDialog::DesignVariableImport(_))
+    ) && let Some(SimulationWorkflowDialog::DesignVariableImport(draft)) =
+        cx.state.simulation_workflow.take()
+    {
+        super::variable_import::design_variable_import_dialog(ctx, cx, draft);
+        return;
+    }
     let Some(workflow) = cx.state.simulation_workflow.clone() else {
         return;
     };
@@ -46,9 +57,8 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
         SimulationWorkflowDialog::AnalysisRunPoints(draft) => {
             super::participation::analysis_run_points_dialog(ctx, cx, draft);
         }
-        SimulationWorkflowDialog::DesignVariableImport(draft) => {
-            super::variable_import::design_variable_import_dialog(ctx, cx, draft);
-        }
+        // Moved out above.
+        SimulationWorkflowDialog::DesignVariableImport(_) => {}
     }
 }
 

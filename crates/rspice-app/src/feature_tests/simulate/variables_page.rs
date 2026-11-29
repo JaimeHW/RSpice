@@ -1,6 +1,7 @@
 //! The Variables page driven a frame at a time with real input: a variable is
 //! added in a row of its own, a refused name stays on its cell, the row's menu
-//! deletes a variable, and Sweep puts one on an axis of Corners & sweeps.
+//! deletes a variable, Sweep puts one on an axis of Corners & sweeps, and
+//! Export writes every variable to the file the reader picks.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 
@@ -285,5 +286,34 @@ fn sweep_on_the_bar_opens_corners_and_sweeps_on_the_new_axis() {
     assert_eq!(
         state.simulate.selected_run_set_dimension.as_deref(),
         Some(axis.id.as_str())
+    );
+}
+
+/// Export… writes every variable to the file the reader picks, in the columns
+/// Import… reads.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn export_writes_every_variable_to_the_picked_file() {
+    use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
+
+    let directory =
+        std::env::temp_dir().join(format!("rspice-variables-export-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("the scratch directory is made");
+    let sheet = directory.join("variables.csv");
+    let mut page = Page::open(|state| {
+        seed(state, "W1", "4u");
+        seed(state, "W2", "2*W1");
+    });
+
+    script_next_choice(ScriptedChoice::Chose(sheet.clone()));
+    page.press("Export\u{2026}");
+    let written = std::fs::read_to_string(&sheet);
+    std::fs::remove_dir_all(&directory).ok();
+
+    assert_eq!(
+        written.expect("the sheet is written"),
+        "name,quantity,value,minimum,maximum,tunable,description\r\n\
+         W1,Dimensionless,4u,,,no,\r\n\
+         W2,Dimensionless,2*W1,,,no,\r\n"
     );
 }
