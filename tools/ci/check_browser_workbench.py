@@ -327,7 +327,7 @@ def model_validation_clock(browser):
     retry_finished_ms = time.time_ns() // 1_000_000
     before_save = files
     # Normal Save must include the active model catalog's evidence as well.
-    choose_command(browser, "Save")
+    choose_command(browser, "Save", group="File")
     files, retried_receipt = wait_for(persisted, "the model receipt saved after clock recovery")
     if (retried_receipt == receipt or not retry_started_ms <=
             retried_receipt["validated_at_unix_ms"] <= retry_finished_ms):
@@ -698,7 +698,7 @@ def restore_checkpoint(browser, records, project, review_intervals):
     verify_review(kept, review_intervals)
 
 
-def choose_command(browser, label, *, input_burst=False, keyboard=()):
+def choose_command(browser, label, *, input_burst=False, keyboard=(), group=None):
     if input_burst:
         browser.key_sequence((("k", ("\ue009",)), ("wrong", ()), ("a", ("\ue009",)), (label, ())))
         snapshot = browser.capture("palette-input-burst")
@@ -721,6 +721,14 @@ def choose_command(browser, label, *, input_burst=False, keyboard=()):
             raise AssertionError(f"{label}: {control['description']}")
     if label == "Save all":
         browser.capture("save-all-command")
+    if group is not None:
+        # A command and a page can share a name (File > Save, Simulate > Setup > Save):
+        # the palette tells them apart by the group it lists under each option.
+        option = next(control for control in controls(browser.snapshot())
+                      if control["label"] == label and control["role"] == "listBoxOption"
+                      and control["description"] == group)
+        click_control(browser, option)
+        return
     browser.click(label, "listBoxOption", keyboard=keyboard)
 
 
@@ -821,7 +829,7 @@ def stated_storage(browser, wanted, description, timeout=120):
 
     while True:
         try:
-            choose_command(browser, SAVE_PAGE)
+            choose_command(browser, SAVE_PAGE, group="Simulate › Setup")
             return wait_for(statement, description, min(20, max(1, deadline - time.monotonic())))
         except AssertionError as error:
             if not str(error).startswith("Timed out waiting for") or time.monotonic() >= deadline:
