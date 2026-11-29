@@ -22,6 +22,10 @@ pub enum SimulationPlanCatalogError {
     PlanNotArchived(SimulationPlanId),
     InvalidLineage(SimulationPlanId),
     DuplicatePlanIdentity(SimulationPlanId),
+    /// The project's only test cannot be deleted.
+    LastPlan,
+    /// A position past the end of the tests list.
+    PositionOutOfRange(usize),
     InvalidModelBindings(String),
     InvalidSavePolicy(String),
     InvalidPlan(AnalysisPlanError),
@@ -32,19 +36,13 @@ impl fmt::Display for SimulationPlanCatalogError {
         match self {
             Self::InvalidName(reason) => formatter.write_str(reason),
             Self::DuplicateName(name) => {
-                write!(
-                    formatter,
-                    "A simulation plan named '{name}' already exists."
-                )
+                write!(formatter, "A test named '{name}' already exists.")
             }
-            Self::ActivePlanUnavailable => {
-                formatter.write_str("The setup holds no active simulation plan.")
+            Self::ActivePlanUnavailable => formatter.write_str("The project has no open test."),
+            Self::PlanNotFound(_) => formatter.write_str("That test is no longer in the project."),
+            Self::PlanExecuting(_) => {
+                formatter.write_str("The test is running; stop its run first.")
             }
-            Self::PlanNotFound(id) => write!(formatter, "Simulation plan {id} does not exist."),
-            Self::PlanExecuting(id) => write!(
-                formatter,
-                "Simulation plan {id} owns queued or executing work and cannot be replaced."
-            ),
             Self::ActivePlanCannotBeArchived(id) => write!(
                 formatter,
                 "Active simulation plan {id} cannot be archived; activate another plan first."
@@ -63,9 +61,16 @@ impl fmt::Display for SimulationPlanCatalogError {
                 formatter,
                 "Simulation plan {id} has incomplete clone-lineage metadata."
             ),
-            Self::DuplicatePlanIdentity(id) => write!(
+            Self::DuplicatePlanIdentity(_) => {
+                formatter.write_str("The project lists one test twice.")
+            }
+            Self::LastPlan => formatter.write_str(
+                "A project keeps at least one test: add another before deleting this one.",
+            ),
+            Self::PositionOutOfRange(position) => write!(
                 formatter,
-                "Simulation plan identity {id} appears more than once in the project."
+                "The tests list has no place {}.",
+                position.saturating_add(1)
             ),
             Self::InvalidModelBindings(error) => formatter.write_str(error),
             Self::InvalidSavePolicy(error) => formatter.write_str(error),

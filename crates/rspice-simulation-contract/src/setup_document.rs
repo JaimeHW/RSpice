@@ -1,6 +1,6 @@
 //! Stable persisted simulation setup document.
 //!
-//! Only these eleven plan fields are written to a project, and only they are
+//! Only these thirteen plan fields are written to a project, and only they are
 //! read back.
 
 mod catalog;
@@ -38,6 +38,13 @@ pub struct SimulationSetupDocument {
     /// Immutable source identity and revision when the active plan is a clone.
     #[serde(default)]
     pub active_plan_lineage: crate::plan_catalog::SimulationPlanLineage,
+    /// Whether the active test is left out when the enabled tests run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active_plan_disabled: bool,
+    /// Where the active test stands in the tests list, counted from the
+    /// first: the inactive tests stand around it in their stored order.
+    #[serde(default)]
+    pub active_plan_position: usize,
     /// Complete inactive plans retained in deterministic catalog order.
     #[serde(default)]
     pub inactive_plans: Vec<StoredSimulationPlan>,

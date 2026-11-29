@@ -41,6 +41,9 @@ pub struct StoredSimulationPlan {
     /// configuration and all result references.
     #[serde(default)]
     archived: bool,
+    /// Left out when the enabled tests run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disabled: bool,
     options: SimulationOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     soa_checks: Option<SoaDialogState>,
@@ -70,6 +73,7 @@ impl StoredSimulationPlan {
             design_configuration: document.design_configuration,
             save_policy: document.save_policy,
             archived: false,
+            disabled: false,
             options: document.options,
             soa_checks: document.soa_checks,
         }
@@ -117,6 +121,11 @@ impl StoredSimulationPlan {
 
     pub fn set_archived(&mut self, archived: bool) {
         self.archived = archived;
+    }
+
+    /// Take the test into the enabled tests' run, or leave it out.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.disabled = !enabled;
     }
 
     pub fn replace_model_bindings(&mut self, bindings: Vec<SimulationPlanModelBinding>) {
@@ -186,6 +195,12 @@ impl StoredSimulationPlan {
     #[must_use]
     pub const fn archived(&self) -> bool {
         self.archived
+    }
+
+    /// Whether the test runs when the enabled tests run.
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        !self.disabled
     }
 }
 

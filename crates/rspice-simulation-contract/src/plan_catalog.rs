@@ -28,13 +28,13 @@ pub enum SimulationPlanNameError {
 impl fmt::Display for SimulationPlanNameError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => formatter.write_str("Plan name cannot be empty."),
+            Self::Empty => formatter.write_str("Name the test."),
             Self::TooLong => write!(
                 formatter,
-                "Plan name cannot exceed {MAX_PLAN_NAME_CHARACTERS} characters."
+                "A test name holds at most {MAX_PLAN_NAME_CHARACTERS} characters."
             ),
             Self::ControlCharacter => {
-                formatter.write_str("Plan name cannot contain control characters.")
+                formatter.write_str("A test name cannot hold control characters.")
             }
         }
     }
@@ -173,6 +173,17 @@ impl SimulationPlanCloneOptions {
         copy_pvt_and_model_bindings: true,
         copy_regression_baseline_ownership: false,
     };
+}
+
+/// A test taken out of the catalog, held whole so it can be put back where
+/// it stood.
+#[derive(Debug, Clone)]
+pub struct RemovedSimulationPlan {
+    /// Where it stood in the tests list, counted from the first.
+    pub position: usize,
+    /// It was the open test.
+    pub was_active: bool,
+    pub plan: StoredSimulationPlan,
 }
 
 /// Committed clone identity mapping used by adjacent project-owned payloads.

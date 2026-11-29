@@ -286,3 +286,152 @@ fn a_plans_configuration_travels_with_the_plan() {
         DesignConfiguration::Named(extracted)
     );
 }
+
+fn names(setup: &SimulationSetupDocument) -> Vec<String> {
+    setup
+        .plan_order()
+        .into_iter()
+        .map(|id| setup.plan_name(id).expect("listed").to_string())
+        .collect()
+}
+
+/// A new test joins the list at its end, opening another test leaves every
+/// test where it stood, and a moved test takes its new place with the
+/// others in order around it.
+#[test]
+fn the_tests_keep_their_places_when_another_is_opened() {
+    let mut setup = new_setup();
+    let first = setup.analysis_plan.as_ref().unwrap().id();
+    setup.rename_plan(first, "ota_ac").unwrap();
+    let second = setup.create_plan("ota_tran").unwrap();
+    let third = setup.create_plan("ota_pvt").unwrap();
+    assert_eq!(names(&setup), ["ota_ac", "ota_tran", "ota_pvt"]);
+
+    setup.activate_plan(first).unwrap();
+    assert_eq!(names(&setup), ["ota_ac", "ota_tran", "ota_pvt"]);
+    setup.activate_plan(second).unwrap();
+    assert_eq!(names(&setup), ["ota_ac", "ota_tran", "ota_pvt"]);
+
+    assert_eq!(setup.move_plan(third, 0).unwrap(), 2);
+    assert_eq!(names(&setup), ["ota_pvt", "ota_ac", "ota_tran"]);
+    assert_eq!(setup.analysis_plan.as_ref().unwrap().id(), second);
+    assert!(matches!(
+        setup.move_plan(third, 3),
+        Err(SimulationPlanCatalogError::PositionOutOfRange(3))
+    ));
+
+    let saved = serde_json::to_string(&setup).unwrap();
+    let restored: SimulationSetupDocument = serde_json::from_str(&saved).unwrap();
+    assert_eq!(names(&restored), ["ota_pvt", "ota_ac", "ota_tran"]);
+}
+
+/// Deleting the open test opens the one after it, a deleted test is held
+/// whole and goes back where it stood, open again, and the project's only
+/// test is never deleted.
+#[test]
+fn a_deleted_test_goes_back_where_it_stood() {
+    let mut setup = new_setup();
+    let first = setup.analysis_plan.as_ref().unwrap().id();
+    setup.rename_plan(first, "ota_ac").unwrap();
+    let second = setup.create_plan("ota_tran").unwrap();
+    setup.options.reltol = 1e-4;
+    let third = setup.create_plan("ota_pvt").unwrap();
+    setup.activate_plan(second).unwrap();
+
+    let removed = setup.remove_plan(second).expect("the open test deletes");
+    assert_eq!(removed.position, 1);
+    assert!(removed.was_active);
+    assert_eq!(names(&setup), ["ota_ac", "ota_pvt"]);
+    assert_eq!(setup.analysis_plan.as_ref().unwrap().id(), third);
+
+    setup.restore_removed_plan(removed).expect("it goes back");
+    assert_eq!(names(&setup), ["ota_ac", "ota_tran", "ota_pvt"]);
+    assert_eq!(setup.analysis_plan.as_ref().unwrap().id(), second);
+    assert_eq!(setup.options.reltol, 1e-4, "its setup came back with it");
+
+    let last = setup.remove_plan(third).expect("the last row deletes");
+    assert_eq!(last.position, 2);
+    assert!(!last.was_active);
+    setup.remove_plan(first).unwrap();
+    assert!(matches!(
+        setup.remove_plan(second),
+        Err(SimulationPlanCatalogError::LastPlan)
+    ));
+}
+
+/// A duplicate copies every part of the setup, stands right after the test
+/// it copies, opens, and owns identities of its own.
+#[test]
+fn a_duplicate_copies_every_part_of_the_setup() {
+    use crate::design_configuration::DesignConfiguration;
+    use rspice_design_model::primitives::ConfigurationSetId;
+
+    let mut setup = new_setup();
+    let source = setup.analysis_plan.as_ref().unwrap().id();
+    let source_instance = clone_instance_id(&setup);
+    setup.rename_plan(source, "ota_ac").unwrap();
+    setup.options.reltol = 2.5e-5;
+    setup.save_policy.retained_dataset_limit = 7;
+    setup.reference_pvt.temperature_celsius = 85.0;
+    setup.design_configuration = DesignConfiguration::Named(ConfigurationSetId::new());
+    setup
+        .model_bindings
+        .push(rspice_model_library::SimulationPlanModelBinding {
+            library_name: "foundry-models".to_owned(),
+            source_digest: rspice_vocabulary::product::ContentDigest::from_bytes([7; 32]),
+            selected_corner: Some("TT".to_owned()),
+        });
+    setup.run_set.dimensions[0].enabled = !setup.run_set.dimensions[0].enabled;
+    setup.set_plan_enabled(source, false).unwrap();
+    let expected = serde_json::to_value(setup.export_plan(source).unwrap()).unwrap();
+    setup.create_plan("ota_tran").unwrap();
+
+    let outcome = setup
+        .duplicate_plan(source, "ota_ac copy")
+        .expect("an inactive test duplicates");
+    assert_eq!(names(&setup), ["ota_ac", "ota_ac copy", "ota_tran"]);
+    let copy = outcome.cloned_plan_id;
+    assert_eq!(setup.analysis_plan.as_ref().unwrap().id(), copy);
+    assert_ne!(copy, source);
+    assert_ne!(clone_instance_id(&setup), source_instance);
+    assert_eq!(
+        outcome.analysis_identity_map,
+        vec![(source_instance, clone_instance_id(&setup))]
+    );
+    assert_eq!(setup.plan_enabled(copy), Some(false));
+
+    // Every stored part reads the same but the name and the identities.
+    let mut copied = serde_json::to_value(setup.export_plan(copy).unwrap()).unwrap();
+    let mut expected = expected;
+    for document in [&mut copied, &mut expected] {
+        let object = document.as_object_mut().unwrap();
+        for key in ["source_plan_id", "source_revision", "name", "analysis_plan"] {
+            object.remove(key);
+        }
+    }
+    assert_eq!(copied, expected);
+    assert!(matches!(
+        setup.duplicate_plan(source, "OTA_TRAN"),
+        Err(SimulationPlanCatalogError::DuplicateName(_))
+    ));
+}
+
+/// A test left out of the enabled tests stays out while another is open and
+/// once it is opened again, and the project file keeps it out.
+#[test]
+fn a_disabled_test_stays_out_wherever_it_is() {
+    let mut setup = new_setup();
+    let first = setup.analysis_plan.as_ref().unwrap().id();
+    let second = setup.create_plan("ota_tran").unwrap();
+    assert_eq!(setup.plan_enabled(second), Some(true));
+    assert!(setup.set_plan_enabled(second, false).unwrap());
+    setup.activate_plan(first).unwrap();
+    assert_eq!(setup.plan_enabled(second), Some(false));
+    assert_eq!(setup.plan_enabled(first), Some(true));
+
+    let saved = serde_json::to_string(&setup).unwrap();
+    let mut restored: SimulationSetupDocument = serde_json::from_str(&saved).unwrap();
+    restored.activate_plan(second).unwrap();
+    assert_eq!(restored.plan_enabled(second), Some(false));
+    assert_eq!(restored.plan_enabled(first), Some(true));
+}
