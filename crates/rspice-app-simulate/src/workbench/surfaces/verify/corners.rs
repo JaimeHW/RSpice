@@ -29,7 +29,7 @@ use crate::ui::widgets::table::{
     Cell, Column, ContextRequest, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
 };
 use crate::workbench::framework::command_registry::ids;
-use crate::workbench::framework::requests::SetFamilyFilter;
+use crate::workbench::framework::requests::{SetFamilyFilter, ShowSweepOutput};
 use crate::workbench::simulate::commands::SimulateCommand;
 
 mod grouped;
@@ -682,9 +682,30 @@ pub(super) fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, evidence: Eviden
     }
 }
 
-/// Plot one analysis of the run Verify reads in Results across every point,
-/// in Results' sweep viewer, as ADE plots across corners.
-fn plot_across_corners(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence) {
+/// The name Results' sweep viewer draws `row`'s measurement under across
+/// the points of the analysis behind `evidence`; `None` where the analysis
+/// has no other points to plot across, or the viewer does not hold that
+/// measurement and could only draw another.
+fn sweep_output(
+    run: &crate::state::SimulationRun,
+    row: &Row,
+    evidence: Evidence,
+) -> Option<String> {
+    use rspice_results::sweep_table::{OutputKind, has_sweep_table, sweep_table};
+    if !has_sweep_table(&run.analyses, evidence.analysis) {
+        return None;
+    }
+    sweep_table(&run.analyses, evidence.analysis)?
+        .output(&row.measurement)
+        .filter(|output| output.kind != OutputKind::Signal)
+        .map(|output| output.name.clone())
+}
+
+/// Plot one measurement of the run Verify reads in Results across every
+/// point, in Results' sweep viewer over the analysis behind `evidence`, as
+/// ADE plots across corners: `output` is the measurement, by the name the
+/// viewer draws it under.
+fn plot_across_corners(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence, output: String) {
     if !cx.model.simulation.select_analysis(evidence.analysis) {
         record_action(
             &mut cx.state.verification,
@@ -695,6 +716,8 @@ fn plot_across_corners(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence) {
     record_action(&mut cx.state.verification, Ok(()));
     cx.wb.activate(crate::workbench::state::Workspace::Results);
     cx.execute(ids::RESULT_SWEEP);
+    // The viewer opens on the measurement once its command has run.
+    cx.wb.outbox.push(ShowSweepOutput(output));
 }
 
 /// One section of what the inspector states about a selection.
@@ -976,8 +999,9 @@ fn copy_asked(ui: &Ui, table: &str) -> bool {
 
 /// The row menu of a Corners table: Open in Results for the cell `cell_at`
 /// names by its row, as a specification and a point of the sheet, and Plot
-/// across corners where the analysis behind it has other points to plot
-/// across; Copy for any row, which the table answers the frame after.
+/// across corners where the analysis behind it has other points to plot the
+/// specification's measurement across; Copy for any row, which the table
+/// answers the frame after.
 /// Returns the cell action taken.
 fn cell_menu(
     ui: &Ui,
@@ -990,7 +1014,11 @@ fn cell_menu(
         let cell = cell_at(row);
         let plots = cell.zip(run).is_some_and(|((spec, point), run)| {
             evidence_at(run, sheet, spec, point).is_some_and(|evidence| {
-                rspice_results::sweep_table::has_sweep_table(&run.analyses, evidence.analysis)
+                sheet
+                    .rows
+                    .get(spec)
+                    .and_then(|row| sweep_output(run, row, evidence))
+                    .is_some()
             })
         });
         let mut items = Vec::new();
@@ -1112,12 +1140,18 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let asked = asked.act.and_then(|(action, row, point)| {
         let run = cx.model.simulation.active_run()?;
         let sheet = cx.model.simulation.verification_sheet()?;
-        Some((action, evidence_at(run, sheet, row, point)?))
+        let evidence = evidence_at(run, sheet, row, point)?;
+        let output = (action == CellAction::Plot)
+            .then(|| sweep_output(run, sheet.rows.get(row)?, evidence))
+            .flatten();
+        Some((action, evidence, output))
     });
     match asked {
-        Some((CellAction::Open, evidence)) => open_in_results(cx, evidence),
-        Some((CellAction::Plot, evidence)) => plot_across_corners(cx, evidence),
-        Some((CellAction::Copy, _)) | None => {}
+        Some((CellAction::Open, evidence, _)) => open_in_results(cx, evidence),
+        Some((CellAction::Plot, evidence, Some(output))) => {
+            plot_across_corners(cx, evidence, output);
+        }
+        Some((CellAction::Plot, _, None) | (CellAction::Copy, ..)) | None => {}
     }
 }
 

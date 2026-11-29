@@ -1066,11 +1066,12 @@ fn with_no_point_selected_the_inspector_states_each_specification() {
     );
 }
 
-/// The turned table's first point, the nominal one, and the centre of its
-/// gain cell, once the page has settled.
-fn nominal_gain_cell(
+/// The points table's first point, the nominal one, and the centre of its
+/// cell under specification `spec`, once the page has settled.
+fn nominal_cell(
     ctx: &egui::Context,
     harness: &mut FeatureHarness<SimulateFeature>,
+    spec: usize,
 ) -> (usize, Pos2) {
     let (_, geometry) = settled(ctx, harness);
     let sheet = sheet(harness);
@@ -1081,8 +1082,8 @@ fn nominal_gain_cell(
         .expect("the run's nominal point");
     let line = geometry.all("table.row")[0];
     let head = geometry
-        .one(&format!("table.head.{}", point_leading(sheet)))
-        .expect("gain's head");
+        .one(&format!("table.head.{}", point_leading(sheet) + spec))
+        .expect("the specification's head");
     (nominal, Pos2::new(head.center().x, line.center().y))
 }
 
@@ -1113,26 +1114,27 @@ fn take_from_menu(
 }
 
 /// A point's row menu opens the analysis that gave a value in Results, as a
-/// double-click and Enter do, plots that analysis across every point in
-/// Results' sweep viewer, and copies the selected row under its heads.
+/// double-click and Enter do, plots the specification's own measurement
+/// across every point in Results' sweep viewer, and copies the selected row
+/// under its heads.
 #[test]
 fn a_points_menu_opens_plots_and_copies_it() {
     let app = || run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
-    let evidence_for = |harness: &FeatureHarness<SimulateFeature>, point: usize| {
+    let evidence_for = |harness: &FeatureHarness<SimulateFeature>, spec: usize, point: usize| {
         evidence_at(
             harness.model.simulation.active_run().expect("run"),
             sheet(harness),
-            0,
+            spec,
             point,
         )
-        .expect("an analysis gave gain")
+        .expect("an analysis gave the value")
     };
     let ctx = context();
 
     // Open in Results.
     let mut harness = app();
-    let (nominal, at) = nominal_gain_cell(&ctx, &mut harness);
-    let evidence = evidence_for(&harness, nominal);
+    let (nominal, at) = nominal_cell(&ctx, &mut harness, 0);
+    let evidence = evidence_for(&harness, 0, nominal);
     let _ = take_from_menu(&ctx, &mut harness, at, 0);
     assert_eq!(
         harness.model.simulation.view.active_analysis_idx,
@@ -1145,7 +1147,7 @@ fn a_points_menu_opens_plots_and_copies_it() {
 
     // Enter opens the selected cell as the menu does.
     let mut harness = app();
-    let (_, at) = nominal_gain_cell(&ctx, &mut harness);
+    let (_, at) = nominal_cell(&ctx, &mut harness, 0);
     let _ = frame(&ctx, &mut harness, click(at));
     let enter = Event::Key {
         key: egui::Key::Enter,
@@ -1164,13 +1166,24 @@ fn a_points_menu_opens_plots_and_copies_it() {
         crate::workbench::state::Workspace::Results
     );
 
-    // Plot across corners: the same analysis, in Results' sweep viewer.
+    // Plot across corners on supply current, the second specification: its
+    // analysis in Results' sweep viewer, drawing supply current, not the
+    // first measurement the viewer would draw unasked.
     let mut harness = app();
-    let (_, at) = nominal_gain_cell(&ctx, &mut harness);
+    let (nominal, at) = nominal_cell(&ctx, &mut harness, 1);
+    let evidence = evidence_for(&harness, 1, nominal);
     let _ = take_from_menu(&ctx, &mut harness, at, 1);
     assert_eq!(
         harness.model.simulation.view.active_analysis_idx,
         Some(evidence.analysis)
+    );
+    assert_eq!(
+        harness
+            .wb
+            .outbox
+            .take::<crate::workbench::framework::requests::ShowSweepOutput>()
+            .map(|output| output.0),
+        Some("idd".to_owned())
     );
     assert_eq!(
         harness.wb.workspace,
@@ -1191,7 +1204,7 @@ fn a_points_menu_opens_plots_and_copies_it() {
 
     // Copy: the selected point's row under the named heads.
     let mut harness = app();
-    let (nominal, at) = nominal_gain_cell(&ctx, &mut harness);
+    let (nominal, at) = nominal_cell(&ctx, &mut harness, 0);
     let _ = take_from_menu(&ctx, &mut harness, at, 2);
     let (output, _) = frame(&ctx, &mut harness, Vec::new());
     let sheet = sheet(&harness);
