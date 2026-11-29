@@ -855,7 +855,10 @@ fn periodic_result_tables(payload: &AnalysisResultPayload) -> Option<Vec<Semanti
         // A recorded spectrum exports through the ordinary complex waveform
         // path; its payload states the transform, not a table of its own.
         | AnalysisResultPayload::FftSpectrum { .. } | AnalysisResultPayload::Qpac { .. } | AnalysisResultPayload::Qpxf { .. } | AnalysisResultPayload::Qpnoise { .. }
-            | AnalysisResultPayload::Qpss { .. } | AnalysisResultPayload::Stb { .. } => None,
+            | AnalysisResultPayload::Qpss { .. } | AnalysisResultPayload::Stb { .. }
+        // A sweep over a variable exports through its waveforms; its payload
+        // states their axis, not a table of its own.
+        | AnalysisResultPayload::SweptVariable { .. } => None,
     }
 }
 

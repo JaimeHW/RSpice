@@ -204,6 +204,15 @@ pub fn retained_result_artifacts(
         }
     }
     if let Some(payload) = &analysis.result_payload {
+        // A test variable keeps its own spelling; the temperature, the one
+        // axis with a unit, reads as a common noun.
+        let swept_name = analysis.swept_variable_axis().map(|(axis, unit)| {
+            if unit.is_empty() {
+                format!("Curves against {axis}")
+            } else {
+                format!("Curves against {}", axis.to_lowercase())
+            }
+        });
         let (canonical, name, kind, count, value, viewer) = match payload {
             AnalysisResultPayload::Stb { response } => (
                 "payload/stb",
@@ -298,6 +307,19 @@ pub fn retained_result_artifacts(
                     evidence.source,
                     evidence.direction.label(),
                     evidence.member_count()
+                )),
+                ResultViewer::Table,
+            ),
+            // An AC or noise swept over a variable: its curves against that
+            // variable, and the one frequency each value was solved at.
+            AnalysisResultPayload::SweptVariable { frequency_hz, .. } => (
+                "payload/swept-variable",
+                swept_name.as_deref().unwrap_or("Swept curves"),
+                ResultArtifactKind::Array,
+                analysis.waveforms.len(),
+                Some(format!(
+                    "at {}",
+                    crate::ui::plot::fmt_column_reading(*frequency_hz, "Hz", 4)
                 )),
                 ResultViewer::Table,
             ),
