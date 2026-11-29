@@ -683,14 +683,25 @@ pub(super) fn content_space_anchor(screen_y: f32, scroll_content_origin_y: f32) 
 
 /// The editor's first band: the kind, and at its end what this analysis is
 /// called, with the kind's availability when it is not a production one.
+/// The editor's band: the analysis's name, and at its trailing edge, muted,
+/// its kind where the name does not already say it, and how far along the
+/// kind is where it is not finished.
 fn editor_band(ui: &mut Ui, selected: &SelectedAnalysis) {
+    let kind = selected.kind.label();
     let availability = availability_label(selected.kind);
-    let meta = if availability == "Production" {
-        selected.name.clone()
-    } else {
-        format!("{} \u{00b7} {availability}", selected.name)
-    };
-    section_header(ui, selected.kind.label(), Some(&meta));
+    let words = [
+        (selected.name != kind).then_some(kind),
+        (availability != "Production").then_some(availability),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" \u{00b7} ");
+    rspice_ui_kit::panels::section_header_words(
+        ui,
+        &selected.name,
+        (!words.is_empty()).then_some(words.as_str()),
+    );
 }
 
 /// Why the analysis cannot run, when it cannot: what it uses that is wrong,
