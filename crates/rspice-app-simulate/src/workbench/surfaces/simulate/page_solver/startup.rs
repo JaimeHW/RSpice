@@ -6,7 +6,10 @@
 //! `x1.mid`, and its volts: a number, or an expression of the plan's design
 //! variables, so a corner or a sweep that moves one moves where the run
 //! starts. Each cell is edited where it stands; the Add node… row takes a new
-//! net, then its value, and the row is set once both are typed. A net the
+//! net, then its value, and the row is set once both are typed. An open Node
+//! cell lists the design's nets under it, those inside instances by their
+//! address, narrowed to what is typed: a click, or the arrows and Enter, take
+//! one. A net the
 //! design does not have, ground, a net that holds no voltage, an instance's
 //! port, a net already set or a variable the plan does not define is refused
 //! on its cell, which keeps what was typed behind the failure mark with the
@@ -17,8 +20,8 @@
 //! row menu does the same. The rows are the plan's options, written into the
 //! deck as `.IC` and `.NODESET` cards, so each edit is one step of Undo.
 
-use egui::Ui;
-use rspice_simulation::netlist_preparation::startup_nets::{startup_net, startup_value};
+use egui::{Key, Modifiers, Ui, WidgetInfo, WidgetType, vec2};
+use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net, startup_value};
 use rspice_simulation::output_contract::selection::OccurrenceNets;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::options::{
@@ -26,6 +29,8 @@ use rspice_simulation_contract::options::{
 };
 use rspice_ui_kit::panels::{panel_body, section_header};
 
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
@@ -55,7 +60,18 @@ pub(super) struct Grid {
     copy_asked: bool,
     /// The frame the row menu's Paste asked for the clipboard in.
     paste_asked: Option<u64>,
+    /// The nets the open Node cell listed last frame: where each row stood
+    /// and the address it names, so a press on one writes it into the cell
+    /// before the press closes the cell.
+    listed: Vec<(egui::Rect, String)>,
+    /// The listed net the arrows reached, and the words it was reached for:
+    /// typing again narrows the list and lets it go.
+    reached: Option<(usize, String)>,
 }
+
+/// The rows of the open Node cell's net list a reader sees at once; more
+/// scroll.
+const LISTED_ROWS: f32 = 8.0;
 
 /// Where a cell stands: a set row, by its place in the plan's list, or the
 /// Add node… row under them.
@@ -290,6 +306,54 @@ fn table(
         Column::name("Node", widths[0]),
         Column::number("Value", widths[1]),
     ];
+    let all = addresses(nets);
+    if let Some(open) = grid.open.as_mut().filter(|open| open.col == Col::Node) {
+        let list = narrowed(&all, &open.text, &rows, open.place);
+        let pressed = ui.input(|input| {
+            input
+                .pointer
+                .primary_pressed()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(at) = pressed
+            && let Some((_, address)) = grid.listed.iter().find(|(row, _)| row.contains(at))
+        {
+            open.text.clone_from(address);
+        }
+        if grid
+            .reached
+            .as_ref()
+            .is_some_and(|(_, typed)| *typed != open.text)
+        {
+            grid.reached = None;
+        }
+        let step = ui.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                1
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                -1
+            } else {
+                0
+            }
+        });
+        if step != 0 && !list.is_empty() {
+            let count = list.len() as isize;
+            let at = grid
+                .reached
+                .as_ref()
+                .map_or(if step > 0 { 0 } else { count - 1 }, |(at, _)| {
+                    (*at as isize + step).rem_euclid(count)
+                });
+            grid.reached = Some((at as usize, open.text.clone()));
+        }
+        if let Some((at, _)) = &grid.reached
+            && let Some(address) = list.get(*at)
+            && ui.input(|input| input.key_pressed(Key::Enter))
+        {
+            open.text.clone_from(address);
+        }
+    }
     let editor = grid.open.as_mut().map(|open| CellEditor {
         row: index_of(open.place),
         column: open.col.index(),
@@ -382,6 +446,148 @@ fn table(
             Act::Paste(text) => paste_rows(cx, kind, &text, nets, variables),
         }
     }
+    list_nets(ui, &mut cx.state.options.grids[slot(kind)], &all, &rows);
+}
+
+/// Every net a row can name, as its cell writes it: a net of the simulation
+/// root by its name, a net inside an instance by its address as the deck
+/// spells it, `x1.out`. An instance's ports are left out: the engine knows
+/// such a node only by the net it meets outside.
+fn addresses(nets: Nets<'_>) -> Vec<String> {
+    let Ok(occurrences) = nets else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for occurrence in occurrences {
+        let path = occurrence.occurrence();
+        let inside = !path.is_root();
+        for net in occurrence.nets().iter().filter(|net| settable(net, inside)) {
+            found.push(if inside {
+                NodeVoltage {
+                    net: format!("{path}/{}", net.name),
+                    value: String::new(),
+                }
+                .deck_net()
+            } else {
+                net.name.clone()
+            });
+        }
+    }
+    found
+}
+
+/// The nets an open Node cell at `place` lists for `typed`: those whose
+/// address holds it, whatever the case, less the nets the grid's other rows
+/// already set.
+fn narrowed(all: &[String], typed: &str, rows: &[NodeVoltage], place: Place) -> Vec<String> {
+    let needle = typed.trim().to_lowercase();
+    let taken = rows
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Place::Row(*index) != place)
+        .map(|(_, row)| row.deck_net().to_lowercase())
+        .collect::<Vec<_>>();
+    all.iter()
+        .filter(|address| {
+            let address = address.to_lowercase();
+            address.contains(&needle) && !taken.contains(&address)
+        })
+        .cloned()
+        .collect()
+}
+
+/// List the design's nets under the open Node cell, narrowed to what it
+/// holds, and keep where each row stands for the next frame's press.
+fn list_nets(ui: &Ui, grid: &mut Grid, all: &[String], rows: &[NodeVoltage]) {
+    grid.listed.clear();
+    let Some(open) = grid.open.as_ref().filter(|open| open.col == Col::Node) else {
+        grid.reached = None;
+        return;
+    };
+    // The cell's field, while it has the keyboard and stands in this grid.
+    let span = ui.max_rect().x_range();
+    let Some(field) = ui
+        .memory(|memory| memory.focused())
+        .and_then(|id| ui.ctx().read_response(id))
+        .map(|response| response.rect)
+        .filter(|field| span.contains(field.center().x))
+    else {
+        return;
+    };
+    let list = narrowed(all, &open.text, rows, open.place);
+    if list.is_empty() {
+        return;
+    }
+    let reached = grid.reached.as_ref().map(|(at, _)| *at);
+    let t = Tokens::get(ui.ctx());
+    let height = t.metrics.ctl_h.max(24.0);
+    let screen = ui.ctx().content_rect();
+    let align = if screen.bottom() - field.bottom() >= height * LISTED_ROWS {
+        egui::RectAlign::BOTTOM_START
+    } else {
+        egui::RectAlign::TOP_START
+    };
+    let mut listed = Vec::new();
+    egui::Popup::new(
+        ui.id().with("listed-nets"),
+        ui.ctx().clone(),
+        field,
+        ui.layer_id(),
+    )
+    .open(true)
+    .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
+    .align(align)
+    .width(field.width())
+    .show(|ui| {
+        ui.set_min_width(field.width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let scope = ui.scope(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("listed-nets")
+                .max_height(height * LISTED_ROWS)
+                .show_rows(ui, height, list.len(), |ui, range| {
+                    for index in range {
+                        let address = &list[index];
+                        let row = listed_row(ui, address, height, reached == Some(index));
+                        if reached == Some(index) {
+                            row.scroll_to_me(None);
+                        }
+                        listed.push((row.rect, address.clone()));
+                    }
+                });
+        });
+        ui.ctx().accesskit_node_builder(scope.response.id, |node| {
+            node.set_role(egui::accesskit::Role::ListBox);
+            node.set_label("Nets");
+        });
+    });
+    grid.listed = listed;
+}
+
+/// One net of the open Node cell's list, filled while the pointer is over it
+/// or the arrows reached it.
+fn listed_row(ui: &mut Ui, address: &str, height: f32, reached: bool) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let (row, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::click());
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, reached, address));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::ListBoxOption);
+        node.set_selected(reached);
+    });
+    if response.hovered() || reached {
+        ui.painter().rect_filled(row, t.radius, t.color.bg_hover);
+    }
+    ui.painter().text(
+        egui::pos2(row.left() + tokens::FIELD_TEXT_INSET, row.center().y),
+        egui::Align2::LEFT_CENTER,
+        address,
+        theme::mono(tokens::FS_0, FontWeight::Regular),
+        t.color.text,
+    );
+    theme::paint_focus_ring(ui, &response, row);
+    response
 }
 
 /// Open `col` at `place` for entry, seeded with what it shows: the refused

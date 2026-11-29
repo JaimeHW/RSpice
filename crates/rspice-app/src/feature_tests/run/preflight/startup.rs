@@ -727,6 +727,65 @@ fn a_net_inside_an_instance_is_typed_by_its_address_and_starts_the_run_there() {
     );
 }
 
+/// The nets the open Node cell lists under it.
+fn listed(page: &Page) -> Vec<&str> {
+    page.controls
+        .iter()
+        .filter(|control| control.role == egui::accesskit::Role::ListBoxOption)
+        .map(|control| control.label.as_str())
+        .collect()
+}
+
+/// An open Node cell lists the design's nets, those inside an instance by
+/// their address as the deck spells it, narrowed to what is typed; an
+/// instance's port is not offered. A click on one takes it, and so do the
+/// arrows and Enter: either way the row stores the drawn address.
+#[test]
+fn a_net_inside_an_instance_is_picked_from_the_list_its_node_cell_opens() {
+    let mut page = Page::open_on(rc_in_a_block(), SimulationPage::Solver);
+    let at = cell(
+        &page,
+        Grid::InitialConditions,
+        "Edit Node: Add node\u{2026}",
+    );
+    page.click_at(at);
+    page.type_over("x1");
+    page.pass(Vec::new());
+    assert_eq!(
+        listed(&page),
+        ["x1.out"],
+        "the nets inside X1, less its port"
+    );
+    page.click("x1.out");
+    page.type_over("250m");
+    page.key(egui::Key::Tab);
+    assert_eq!(
+        page.app.state.model.sim_setup.options.initial_conditions,
+        [NodeVoltage {
+            net: "/X1/out".to_owned(),
+            value: "250m".to_owned()
+        }]
+    );
+
+    let at = cell(&page, Grid::NodeSets, "Edit Node: Add node\u{2026}");
+    page.click_at(at);
+    page.type_over("OUT");
+    page.pass(Vec::new());
+    assert_eq!(listed(&page), ["x1.out"], "narrowed whatever the case");
+    page.key(egui::Key::ArrowDown);
+    page.key(egui::Key::Enter);
+    page.type_over("0.3");
+    page.key(egui::Key::Tab);
+    assert_eq!(
+        page.app.state.model.sim_setup.options.nodesets,
+        [NodeVoltage {
+            net: "/X1/out".to_owned(),
+            value: "0.3".to_owned()
+        }]
+    );
+    assert!(listed(&page).is_empty(), "a closed cell lists nothing");
+}
+
 /// A net the design does not have, ground, or a net already set is refused
 /// where it was typed: the cell keeps the text behind the failure mark with
 /// its reason, and the plan is unchanged. A value is edited where it stands,
