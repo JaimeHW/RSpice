@@ -313,7 +313,7 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
             }
         }
         several => {
-            ui.menu_button("Export state", |ui| {
+            rspice_ui_kit::widgets::menu_button(ui, "Export state", |ui| {
                 for saved in several {
                     if item(ui, &format!("{}…", saved.label), None) {
                         file = Some(StateFileAction::Export {
