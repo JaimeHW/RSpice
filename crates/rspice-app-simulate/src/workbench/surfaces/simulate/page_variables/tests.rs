@@ -613,3 +613,29 @@ fn uses_counts_the_places_the_design_reads_each_name_and_lists_them() {
     assert_eq!(count(1), "0", "nothing reads W2");
     assert_eq!(count(2), "1", "the waiting RLOAD is read by R3");
 }
+
+#[test]
+fn find_in_design_selects_every_part_on_the_drawing_that_reads_the_name() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+    {
+        use crate::state::{Component, ComponentType, Point};
+        harness
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .push(
+                Component::new(903, ComponentType::Resistor, Point::origin())
+                    .with_name_value("R5", "RLOAD/2"),
+            );
+    }
+    let uses = using_rload(&mut harness);
+    let view = &mut harness.state.variables.view;
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, uses));
+
+    find_in_design(&mut harness.cx(), "RLOAD");
+    let selection = &harness.model.schematic.session.editor.selection;
+    assert!(selection.has_component(901), "R3 reads RLOAD");
+    assert!(selection.has_component(903), "R5 reads RLOAD");
+    assert!(!selection.has_component(902), "R4 reads W1 only");
+}

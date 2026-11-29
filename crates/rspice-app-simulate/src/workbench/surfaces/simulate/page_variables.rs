@@ -8,7 +8,8 @@
 //! selected: Space, a box's click, the row menu's Tunable and Delete act on
 //! every selected row as one step.
 //! Uses counts the places in the design that read each name, and lists them
-//! on hover. Add variable appends a row with its name open; the row is a variable once
+//! on hover, and the row menu's Find in design selects them on the drawing.
+//! Add variable appends a row with its name open; the row is a variable once
 //! its value is typed. A name the design uses that no variable defines waits
 //! as a row of its own, with the cross, until a value is typed into it. Sweep puts a variable on an axis of Corners & sweeps.
 //! Import… adds the variables a CSV sheet lists; Export… writes every variable
@@ -17,6 +18,7 @@
 use std::sync::Arc;
 
 use egui::Ui;
+use rspice_app_workbench::workbench::app::reveal;
 use rspice_project::SimulationConfigurationError;
 use rspice_simulation_contract::design_variable_quantity::{
     number_written_with_unit, quantity_written, read_number,
@@ -33,6 +35,7 @@ use crate::product::{DesignVariableId, SimulationPlanId};
 use crate::simulation::design_parameter_uses::{
     DesignParameterUses, ParameterUse, design_parameter_uses,
 };
+use crate::state::InstancePath;
 use crate::state::{
     DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
 };
@@ -135,7 +138,7 @@ pub struct VariablesPage {
     /// other end is typed: the plan keeps a range only with both ends.
     half_range: Option<HalfRange>,
     /// The row whose menu is up, and where.
-    menu: Option<(DesignVariableId, egui::Pos2)>,
+    menu: Option<(Row, egui::Pos2)>,
     /// The row Add variable appended, while it is no variable yet.
     adding: Option<NewRow>,
     /// Scroll the selected row into view on the next frame.
@@ -852,10 +855,11 @@ fn forget_what_is_gone(cx: &mut Cx<'_, SimulateFeature>) {
         page.half_range = None;
         page.view.revision += 1;
     }
+    let adding = page.adding.is_some();
     if page
         .menu
         .as_ref()
-        .is_some_and(|(id, _)| page.view.row_of(*id).is_none())
+        .is_some_and(|(row, _)| page.view.index(*row, adding).is_none())
     {
         page.menu = None;
     }
@@ -869,7 +873,7 @@ enum Act {
     Open(Row, Col),
     Tunable(Vec<DesignVariableId>, bool),
     Delete(Vec<Row>),
-    Menu(DesignVariableId, egui::Pos2),
+    Menu(Row, egui::Pos2),
 }
 
 fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
@@ -940,10 +944,6 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         .show(ui, |index| shown_cells(view, index, new_row, held));
 
     let rows = |index: usize| (index < count).then(|| view.row_at(index));
-    let ids = |index: usize| match rows(index) {
-        Some(Row::Stored(id)) => Some(id),
-        _ => None,
-    };
     let mut acts = Vec::new();
     if response.selection_changed {
         acts.push(Act::Select(
@@ -975,9 +975,9 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         acts.push(Act::Delete(selected));
     }
     if let Some(request) = response.context_menu
-        && let Some(id) = ids(request.cell.row)
+        && let Some(row) = rows(request.cell.row).filter(|row| *row != Row::New)
     {
-        acts.push(Act::Menu(id, request.position));
+        acts.push(Act::Menu(row, request.position));
     }
 
     for act in acts {
@@ -1008,8 +1008,8 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
                     .collect::<Vec<_>>();
                 delete(cx, plan_id, &ids);
             }
-            Act::Menu(id, position) => {
-                cx.state.variables.menu = Some((id, position));
+            Act::Menu(row, position) => {
+                cx.state.variables.menu = Some((row, position));
                 ui.ctx().request_repaint();
             }
         }
@@ -1140,10 +1140,6 @@ fn overlay(
             .hint(refused.reason.clone())
             .editable();
     }
-}
-
-fn name_of(model: &Model, id: DesignVariableId) -> String {
-    variable(model, id).map_or_else(String::new, |variable| variable.name.clone())
 }
 
 /// Open `col` of `row` for entry, seeded with what it holds: the refused text
@@ -1828,24 +1824,44 @@ fn add_axis(
     }
 }
 
-/// The row's menu, while it is up.
+/// The row's menu, while it is up: a variable's, or a waiting name's, which
+/// has only what reads the design.
 fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
-    let Some((id, position)) = cx.state.variables.menu else {
+    let Some((row, position)) = cx.state.variables.menu else {
         return;
     };
     #[derive(Clone, Copy)]
     enum Choice {
         Sweep,
         Tunable(bool),
+        Find,
         Duplicate,
         Delete,
     }
-    let name = name_of(cx.model, id);
     let page = &cx.state.variables;
-    let reached = page
+    let Some(name) = page
         .view
-        .row_of(id)
-        .map_or_else(|| vec![id], |row| together(&page.table, &page.view, row));
+        .index(row, page.adding.is_some())
+        .and_then(|index| page.view.name_at(index))
+        .map(str::to_owned)
+    else {
+        cx.state.variables.menu = None;
+        return;
+    };
+    let used = page
+        .view
+        .uses
+        .as_deref()
+        .is_some_and(|uses| !uses.places(&name).is_empty());
+    let stored = match row {
+        Row::Stored(id) => Some(id),
+        Row::Awaiting(_) | Row::New => None,
+    };
+    let reached = stored.map_or_else(Vec::new, |id| {
+        page.view
+            .row_of(id)
+            .map_or_else(|| vec![id], |row| together(&page.table, &page.view, row))
+    });
     let tunable = reached
         .iter()
         .filter(|id| variable(cx.model, **id).is_some_and(|variable| variable.tunable))
@@ -1863,39 +1879,108 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        if ui.button(format!("Sweep {name}\u{2026}")).clicked() {
-            chosen = Some(Choice::Sweep);
+        if stored.is_some() {
+            if ui.button(format!("Sweep {name}\u{2026}")).clicked() {
+                chosen = Some(Choice::Sweep);
+            }
+            ui.separator();
+            let mut on = tunable == reached.len();
+            let mixed = tunable > 0 && !on;
+            if ui
+                .add(egui::Checkbox::new(&mut on, "Tunable").indeterminate(mixed))
+                .clicked()
+            {
+                chosen = Some(Choice::Tunable(on));
+            }
+            ui.separator();
         }
-        ui.separator();
-        let mut on = tunable == reached.len();
-        let mixed = tunable > 0 && !on;
-        if ui
-            .add(egui::Checkbox::new(&mut on, "Tunable").indeterminate(mixed))
-            .clicked()
-        {
-            chosen = Some(Choice::Tunable(on));
+        if used && ui.button("Find in design").clicked() {
+            chosen = Some(Choice::Find);
         }
-        ui.separator();
-        if ui.button("Duplicate").clicked() {
-            chosen = Some(Choice::Duplicate);
-        }
-        ui.separator();
-        if ui
-            .add(egui::Button::new("Delete").shortcut_text("Del"))
-            .clicked()
-        {
-            chosen = Some(Choice::Delete);
+        if stored.is_some() {
+            if used {
+                ui.separator();
+            }
+            if ui.button("Duplicate").clicked() {
+                chosen = Some(Choice::Duplicate);
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::new("Delete").shortcut_text("Del"))
+                .clicked()
+            {
+                chosen = Some(Choice::Delete);
+            }
         }
     });
     if !open || chosen.is_some() {
         cx.state.variables.menu = None;
     }
-    match chosen {
-        Some(Choice::Sweep) => sweep_variable(cx, plan_id, id),
-        Some(Choice::Tunable(on)) => set_tunable(cx, plan_id, &reached, on),
-        Some(Choice::Duplicate) => duplicate(cx, plan_id, id),
-        Some(Choice::Delete) => delete(cx, plan_id, &reached),
-        None => {}
+    match (chosen, stored) {
+        (Some(Choice::Sweep), Some(id)) => sweep_variable(cx, plan_id, id),
+        (Some(Choice::Tunable(on)), Some(_)) => set_tunable(cx, plan_id, &reached, on),
+        (Some(Choice::Find), _) => find_in_design(cx, &name),
+        (Some(Choice::Duplicate), Some(id)) => duplicate(cx, plan_id, id),
+        (Some(Choice::Delete), Some(_)) => delete(cx, plan_id, &reached),
+        _ => {}
+    }
+}
+
+/// Show the design with every part on the drawing on screen that reads
+/// `name` selected and the first centred, through the one reveal every list
+/// that names a part comes through. A part's id means that part only on the
+/// drawing on screen, so a place inside another occurrence is named on the
+/// status bar instead of selected.
+fn find_in_design(cx: &mut Cx<'_, SimulateFeature>, name: &str) {
+    let Some(uses) = cx.state.variables.view.uses.clone() else {
+        return;
+    };
+    let places = uses.places(name);
+    let mut here = Vec::new();
+    let mut elsewhere: Vec<(&InstancePath, u64)> = Vec::new();
+    for place in places {
+        let Some(id) = place.component_id else {
+            continue;
+        };
+        if reveal::reaches_in(cx.model, Some(&place.occurrence)) {
+            if !here.contains(&id) {
+                here.push(id);
+            }
+        } else if !elsewhere
+            .iter()
+            .any(|(occurrence, _)| **occurrence == place.occurrence)
+        {
+            elsewhere.push((&place.occurrence, id));
+        }
+    }
+    let inside = elsewhere
+        .iter()
+        .map(|(occurrence, _)| occurrence.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some((&first, rest)) = here.split_first() {
+        reveal::placed_instance_in(cx.model, cx.wb, None, first);
+        for &id in rest {
+            cx.model
+                .schematic
+                .session
+                .editor
+                .selection
+                .select_component(id);
+        }
+        if !elsewhere.is_empty() {
+            cx.wb.prompt(format!(
+                "Selected the parts here that read {name}; it is also read inside {inside}."
+            ));
+        }
+    } else if let Some(&(occurrence, id)) = elsewhere.first() {
+        reveal::placed_instance_in(cx.model, cx.wb, Some(occurrence), id);
+        cx.wb.prompt(format!(
+            "{name} is read inside {inside}; open one of them to see where."
+        ));
+    } else if !places.is_empty() {
+        cx.wb
+            .prompt(format!("{name} is read only by a SPICE directive note."));
     }
 }
 
