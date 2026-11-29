@@ -6,7 +6,6 @@
 use super::engine::app_with_a_moded_device;
 use super::setup_page::{Page, stored_options};
 use super::*;
-use rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
@@ -226,69 +225,6 @@ fn undo_and_redo<T: PartialEq + std::fmt::Debug>(
     );
     app.execute_command_key(ids::REDO);
     assert_eq!(read(app), after, "Redo makes the {edit} again");
-}
-
-/// Open `dialog` and press its `button`, as a hand does.
-fn press_in_the_dialog(app: &mut RSpiceApp, dialog: SimulationWorkflowDialog, button: &str) {
-    use rspice_app_simulate::workbench::simulate::SimulateFeature;
-
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    app.state.simulate.simulation_workflow = Some(dialog);
-    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 800.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                SimulateFeature::render_workflow_dialogs(
-                    &mut crate::workbench::features::cx(app),
-                    ctx,
-                );
-                app.after_contribution();
-            },
-        )
-    };
-    let _ = frame(app, Vec::new());
-    let output = frame(app, Vec::new());
-    let update = output
-        .platform_output
-        .accesskit_update
-        .expect("the dialog's tree");
-    let bounds = update
-        .nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some(button))
-        .and_then(|(_, node)| node.bounds())
-        .unwrap_or_else(|| panic!("the dialog offers {button}"));
-    let at = egui::pos2(
-        ((bounds.x0 + bounds.x1) / 2.0) as f32,
-        ((bounds.y0 + bounds.y1) / 2.0) as f32,
-    );
-    let _ = frame(
-        app,
-        vec![
-            egui::Event::PointerMoved(at),
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::default(),
-            },
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::default(),
-            },
-        ],
-    );
 }
 
 /// Adding, renaming, disabling and removing an analysis are each one step of
