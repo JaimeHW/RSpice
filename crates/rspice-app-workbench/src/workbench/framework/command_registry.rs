@@ -695,6 +695,7 @@ pub mod ids {
         RESET_LAYOUT = "reset-workspace-layout";
         RESULTS_WORKSPACE = "results";
         RESULT_OPERATING_POINT = "result-operating-point";
+        RESULT_SWEEP = "result-sweep";
         RESULT_WAVEFORMS = "waveforms";
         RUN_SIMULATION = "start-run";
         SAVE = "save-project";

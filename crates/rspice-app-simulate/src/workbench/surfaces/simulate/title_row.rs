@@ -30,15 +30,15 @@ pub(super) fn memory_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 /// What a page's own action does.
 type PageAction = fn(&mut Cx<'_, SimulateFeature>);
 
-/// The one thing a page adds, where it adds one: an analysis, a variable,
-/// an output. A source is placed on the schematic and a library added on
-/// its own page's table, so the other pages have none here.
+/// The one thing a page adds, where it adds one: an analysis, an output. A
+/// source is placed on the schematic and a library added on its own page's
+/// table, so the other pages have none here; the Variables page has buttons
+/// of its own.
 fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
     match page {
         SimulationPage::Analyses => Some((SimulateCommand::AddAnalysis.spec().label, |cx| {
             cx.execute(SimulateCommand::AddAnalysis.key());
         })),
-        SimulationPage::Variables => Some(("Add variable\u{2026}", pages::open_variable_dialog)),
         SimulationPage::Outputs => Some(("Add output\u{2026}", pages::open_output_dialog)),
         _ => None,
     }
@@ -78,6 +78,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let mut remove = false;
     let mut open_prior = false;
     let mut toggle_split = false;
+    let mut variables = None;
     PageBar::new().show(ui, |ui| {
         let t = Tokens::get(ui.ctx());
         ui.label(
@@ -103,6 +104,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             duplicate = Button::new("Duplicate").enabled(chosen).show(ui).clicked();
             remove = Button::new("Remove").enabled(chosen).show(ui).clicked();
         }
+        if page == SimulationPage::Variables {
+            variables = Some(page_variables::bar(ui, cx));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(prior) = prior {
                 open_prior = Button::new(&format!("Open Run {}", prior.sequence))
@@ -120,6 +124,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     {
         cx.wb
             .prompt(format!("The configuration was not changed: {error}"));
+    }
+    if let Some(presses) = variables {
+        page_variables::hold_presses(cx, presses);
     }
     if acted && let Some((_, act)) = action {
         act(cx);

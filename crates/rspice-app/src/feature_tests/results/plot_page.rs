@@ -513,3 +513,108 @@ fn the_bands_log_x_turns_the_axis_of_the_strip_the_page_draws() {
     );
     assert_eq!(user.ticked(LOG_X), Some(false));
 }
+
+/// Press the control named `name` on the page's band, not one of that name
+/// elsewhere in the window.
+fn click_on_page(user: &mut User, name: &str) {
+    let at = on_page(user)
+        .into_iter()
+        .find(|(candidate, _)| candidate == name)
+        .unwrap_or_else(|| panic!("the page offers no {name:?}: {:?}", on_page(user)))
+        .1
+        .center();
+    user.press(at, egui::PointerButton::Primary);
+    user.settle();
+}
+
+/// The band's + Trace, zoom, fit and log X act on the transient the page
+/// draws while Results arranges its sheet with `arrange`, and leave that
+/// arrangement as it was.
+fn the_bands_tools_act_whatever_results_shows(
+    arrange: impl FnOnce(
+        &mut rspice_results_ui::session::ResultViewerState,
+        AnalysisPresentationKey,
+        AnalysisPresentationKey,
+    ),
+) {
+    use rspice_results_ui::waves::stack::shared_x_view;
+    const LOG_X: &str = "Logarithmic X axis";
+    let mut user = plot_page(vec![wave("V(in)", "V", 1.0)], 320.0);
+    assert_eq!(shown(&user), Some(TRAN));
+    let (ac, tran) = keys(&user);
+    arrange(&mut user.app.state.results.results.session, ac, tran);
+    let (hidden, maximized) = {
+        let session = &user.app.state.results.results.session;
+        (session.hidden_strips.clone(), session.maximized_strip)
+    };
+    user.settle();
+    assert!(plots(&user, "V(in)"), "the page still draws the transient");
+
+    click_on_page(&mut user, "+ Trace");
+    let session = &user.app.state.results.results.session;
+    assert_eq!(
+        session.expr_editor.as_ref().map(|editor| editor.analysis),
+        Some(tran),
+        "+ Trace opens the expression editor over the transient"
+    );
+
+    // The band's glyphs are named by what they act on.
+    click_on_page(&mut user, "Zoom the V(in) strip in 2x");
+    let zoomed = shared_x_view(&user.app.state.results.results.session, tran)
+        .expect("zoom in narrows the transient's window");
+    assert!(
+        zoomed.1 - zoomed.0 < 150.0e-6,
+        "half the 200 µs record or less: {zoomed:?}"
+    );
+    click_on_page(&mut user, "Fit the V(in) strip");
+    assert_eq!(
+        shared_x_view(&user.app.state.results.results.session, tran),
+        None,
+        "fit gives the transient its whole record back"
+    );
+
+    assert_eq!(user.ticked(LOG_X), Some(false), "log X stands unlit");
+    click_on_page(&mut user, LOG_X);
+    let session = &user.app.state.results.results.session;
+    assert_eq!(
+        session.x_scales.get(&tran),
+        Some(&rspice_ui_kit::plot::XScale::Log10),
+        "log X draws the transient's time in decades"
+    );
+    assert_eq!(user.ticked(LOG_X), Some(true), "and reads lit");
+
+    let session = &user.app.state.results.results.session;
+    assert_eq!(session.hidden_strips, hidden, "Results hides what it hid");
+    assert_eq!(
+        session.maximized_strip, maximized,
+        "Results maximizes what it maximized"
+    );
+    assert_eq!(
+        shared_x_view(session, ac),
+        None,
+        "the sweep's window is left alone"
+    );
+    assert_ne!(
+        session.x_scales.get(&ac),
+        Some(&rspice_ui_kit::plot::XScale::Linear),
+        "the sweep's frequency is left in decades"
+    );
+}
+
+/// The band's tools act on the transient the page draws though Results
+/// hides the transient's strip.
+#[test]
+fn the_bands_tools_act_on_the_strip_the_page_draws_while_results_hides_it() {
+    the_bands_tools_act_whatever_results_shows(|session, _, tran| {
+        session.hidden_strips.insert(tran);
+    });
+}
+
+/// The band's tools act on the transient the page draws though Results
+/// stands the sweep's strip alone.
+#[test]
+fn the_bands_tools_act_on_the_strip_the_page_draws_while_results_maximizes_another() {
+    the_bands_tools_act_whatever_results_shows(|session, ac, _| {
+        session.maximized_strip = Some(ac);
+    });
+}

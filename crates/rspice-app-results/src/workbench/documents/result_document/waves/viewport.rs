@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::ui::plot::floored_span;
+pub(crate) use rspice_results_ui::waves::stack::StripSurface;
 
 pub(super) fn scaled_range(
     range: (f64, f64),
@@ -55,25 +56,23 @@ pub(super) fn scaled_range(
 /// Y is the pane's own, and a pane drawing decades has to be scaled in
 /// decades: scaling a logarithmic pane's endpoints linearly moves its
 /// geometric centre, so a zoom in and a zoom back out did not return.
-/// The strip drawn against a signal the bar's tools act on, while the sheet
+/// The strip drawn against a signal the bar's tools act on, while `surface`
 /// draws it: its place among the session's strips, its analysis' model and
-/// the pane it plots.
-fn active_xy<'a>(
+/// the pane it plots. A fitted stack draws none.
+pub(super) fn active_xy<'a>(
     models: &'a [StripModel],
     session: &rspice_results_ui::session::ResultViewerState,
+    surface: StripSurface,
 ) -> Option<(usize, &'a StripModel, UnitPane<'a>)> {
-    let index = session.active_xy_strip()?;
-    if session
-        .maximized_xy_strip()
-        .is_some_and(|maximized| maximized != index)
-    {
+    if surface != StripSurface::Sheet {
         return None;
     }
+    let index = focused_xy(session)?;
     let strip = session.xy_strips.get(index)?;
     let model = models
         .iter()
         .find(|model| model.analysis_key == strip.analysis)
-        .filter(|model| model_is_visible(model, models, session))?;
+        .filter(|model| surface.draws(model, models, session))?;
     let pane = model
         .unit_panes()
         .into_iter()
@@ -81,11 +80,72 @@ fn active_xy<'a>(
     Some((index, model, pane))
 }
 
+/// The strip drawn against a signal the reader works in, by its place among
+/// the session's strips, unless another stands maximized in its place: what
+/// [`active_xy`] finds before it asks whether the sheet draws it.
+pub(super) fn focused_xy(session: &rspice_results_ui::session::ResultViewerState) -> Option<usize> {
+    let index = session.active_xy_strip()?;
+    session
+        .maximized_xy_strip()
+        .is_none_or(|maximized| maximized == index)
+        .then_some(index)
+}
+
+/// What the details panel's Active pane section states while the reader
+/// works in a strip drawn against a signal the sheet draws: that strip's
+/// curves against their abscissa, its units, its two scales and the window
+/// it draws, which its X and Y range fields read. `analysis` names the
+/// analysis it plots; `limit_mask` is the sheet's.
+pub(super) fn active_xy_pane_facts(
+    tokens: &Tokens,
+    state: &mut ResultsParts<'_>,
+    analysis: Option<String>,
+    limit_mask: &'static str,
+) -> Option<ActivePaneFacts> {
+    let presentation = state.results_reads().presentation_policy();
+    let models = cached_models(
+        &state.model.simulation,
+        state.results,
+        presentation.complex_number_display(),
+        tokens,
+    );
+    let session = &state.results.session;
+    let (index, model, pane) = active_xy(&models, session, StripSurface::Sheet)?;
+    let strip = &session.xy_strips[index];
+    let drawn = session.xy_focus.drawn.get(&strip.key());
+    let log_x = strip.log_x
+        && drawn
+            .and_then(|drawn| drawn.log_x_refusal.as_ref())
+            .is_none();
+    let log_y = drawn.map_or_else(|| pane_log_y(session, model, &pane), |drawn| drawn.log_y);
+    // The window it is held to, as it draws it, else the one it fitted.
+    let held = |view: Option<(f64, f64)>, log: bool| {
+        view.filter(|(low, high)| !log || (*low > 0.0 && *high > 0.0))
+    };
+    Some(ActivePaneFacts {
+        unit: Some(pane.axis_unit().to_owned()).filter(|unit| !unit.is_empty()),
+        x_unit: drawn.map(|drawn| drawn.x_unit.clone()),
+        analysis,
+        scale: Some(scale_name(log_y)),
+        limit_mask,
+        x_extent: held(strip.x_view, log_x).or(drawn.map(|drawn| drawn.x)),
+        y_extent: held(strip.y_view, log_y).or(drawn.map(|drawn| drawn.y)),
+        xy: Some(XyPaneFacts {
+            name: rspice_results_ui::waves::xy::strip_name(model, &pane, &strip.abscissa),
+            x_scale: scale_name(log_x),
+        }),
+    })
+}
+
 /// The name of the strip the active pane belongs to, as the instrument bar's
 /// zoom and fit tooltips give it: a strip drawn against a signal, while the
 /// reader works in one, is named by its curves and what they are drawn
 /// against.
-pub(crate) fn active_strip_name(state: &mut ResultsParts<'_>, t: &Tokens) -> Option<String> {
+pub(crate) fn active_strip_name(
+    state: &mut ResultsParts<'_>,
+    t: &Tokens,
+    surface: StripSurface,
+) -> Option<String> {
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
         &state.model.simulation,
@@ -94,13 +154,13 @@ pub(crate) fn active_strip_name(state: &mut ResultsParts<'_>, t: &Tokens) -> Opt
         t,
     );
     let session = &state.results.session;
-    if let Some((index, model, pane)) = active_xy(&models, session) {
+    if let Some((index, model, pane)) = active_xy(&models, session, surface) {
         let abscissa = &session.xy_strips[index].abscissa;
         return Some(rspice_results_ui::waves::xy::strip_name(
             model, &pane, abscissa,
         ));
     }
-    let (model, _, pane) = active_pane(&models, session)?;
+    let (model, _, pane) = active_pane(&models, session, surface)?;
     pane_name(model, &pane)
 }
 
@@ -132,7 +192,7 @@ pub(crate) fn active_strip_field_width(
         presentation.complex_number_display(),
         t,
     );
-    let (_, model, _) = active_xy(&models, &state.results.session)?;
+    let (_, model, _) = active_xy(&models, &state.results.session, StripSurface::Sheet)?;
     model.x_range?;
     let words = ui.fonts_mut(|fonts| {
         fonts
@@ -177,7 +237,8 @@ pub(crate) fn active_strip_field(ui: &mut Ui, state: &mut ResultsParts<'_>, t: &
         presentation.complex_number_display(),
         t,
     );
-    let Some((index, model, _)) = active_xy(&models, &state.results.session) else {
+    let Some((index, model, _)) = active_xy(&models, &state.results.session, StripSurface::Sheet)
+    else {
         return;
     };
     let Some(domain) = model.x_range else {
@@ -261,12 +322,13 @@ pub(crate) fn active_strip_field(ui: &mut Ui, state: &mut ResultsParts<'_>, t: &
     }
 }
 
-/// What the bar's strip tools read: whether a strip is active for them, its
-/// X scale and why it cannot be logarithmic, and whether a strip stands
-/// maximized.
+/// What the bar's strip tools read: whether a strip `surface` draws is
+/// active for them, its X scale and why it cannot be logarithmic, whether a
+/// strip stands maximized and whether the sheet stands more than one.
 pub(crate) fn active_strip_tools(
     state: &mut ResultsParts<'_>,
     t: &Tokens,
+    surface: StripSurface,
 ) -> rspice_results_ui::chrome::instrument::StripTools {
     let maximized = state.results.session.maximized_strip.is_some();
     let presentation = state.results_reads().presentation_policy();
@@ -277,7 +339,8 @@ pub(crate) fn active_strip_tools(
         t,
     );
     let session = &state.results.session;
-    if let Some((index, _, _)) = active_xy(&models, session) {
+    let several_strips = rspice_results_ui::waves::stack::sheet_strip_count(&models, session) > 1;
+    if let Some((index, _, _)) = active_xy(&models, session, surface) {
         let strip = &session.xy_strips[index];
         let drawn = session.xy_focus.drawn.get(&strip.key());
         let log_x_refusal = drawn.and_then(|drawn| drawn.log_x_refusal.clone());
@@ -286,17 +349,20 @@ pub(crate) fn active_strip_tools(
             log_x: strip.log_x && log_x_refusal.is_none(),
             log_x_refusal,
             maximized,
+            several_strips,
         };
     }
-    match active_pane(&models, session) {
+    match active_pane(&models, session, surface) {
         Some((model, _, _)) => rspice_results_ui::chrome::instrument::StripTools {
             active: true,
             log_x: model.x_scale == XScale::Log10,
             log_x_refusal: rspice_results_ui::waves::stack::log_x_refusal(model),
             maximized,
+            several_strips,
         },
         None => rspice_results_ui::chrome::instrument::StripTools {
             maximized,
+            several_strips,
             ..Default::default()
         },
     }
@@ -313,9 +379,15 @@ pub(crate) enum StripTool {
     Maximize,
 }
 
-/// Carry out `tool` on the active strip. Restoring needs none: with a strip
-/// maximized, maximize restores every strip whichever is active.
-pub(crate) fn act_on_active_strip(state: &mut ResultsParts<'_>, t: &Tokens, tool: StripTool) {
+/// Carry out `tool` on the active strip, while `surface` draws it.
+/// Restoring needs none: with a strip maximized, maximize restores every
+/// strip whichever is active.
+pub(crate) fn act_on_active_strip(
+    state: &mut ResultsParts<'_>,
+    t: &Tokens,
+    tool: StripTool,
+    surface: StripSurface,
+) {
     use rspice_results_ui::waves::stack;
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
@@ -325,7 +397,7 @@ pub(crate) fn act_on_active_strip(state: &mut ResultsParts<'_>, t: &Tokens, tool
         t,
     );
     let session = &mut state.results.session;
-    if let Some((index, model, _)) = active_xy(&models, session) {
+    if let Some((index, model, _)) = active_xy(&models, session, surface) {
         match tool {
             StripTool::Maximize => stack::toggle_maximized_xy_strip(session, index),
             StripTool::AddExpression => {
@@ -348,7 +420,7 @@ pub(crate) fn act_on_active_strip(state: &mut ResultsParts<'_>, t: &Tokens, tool
         }
         return;
     }
-    let active = active_pane(&models, session).map(|(model, _, _)| model);
+    let active = active_pane(&models, session, surface).map(|(model, _, _)| model);
     match (tool, active) {
         (StripTool::Maximize, _) if session.maximized_strip.is_some() => {
             session.maximized_strip = None;
@@ -367,7 +439,12 @@ pub(crate) fn act_on_active_strip(state: &mut ResultsParts<'_>, t: &Tokens, tool
     }
 }
 
-pub(crate) fn zoom_active_pane(state: &mut ResultsParts<'_>, t: &Tokens, factor: f64) {
+pub(crate) fn zoom_active_pane(
+    state: &mut ResultsParts<'_>,
+    t: &Tokens,
+    factor: f64,
+    surface: StripSurface,
+) {
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
         &state.model.simulation,
@@ -375,11 +452,11 @@ pub(crate) fn zoom_active_pane(state: &mut ResultsParts<'_>, t: &Tokens, factor:
         presentation.complex_number_display(),
         t,
     );
-    if let Some((index, _, _)) = active_xy(&models, &state.results.session) {
+    if let Some((index, _, _)) = active_xy(&models, &state.results.session, surface) {
         zoom_xy_strip(&mut state.results.session, index, factor);
         return;
     }
-    let Some((model, ordinal, pane)) = active_pane(&models, &state.results.session) else {
+    let Some((model, ordinal, pane)) = active_pane(&models, &state.results.session, surface) else {
         return;
     };
     let logarithmic_y = pane_log_y(&state.results.session, model, &pane);
@@ -459,14 +536,14 @@ fn zoom_xy_strip(
     }
 }
 
-/// Fit the active pane: its own Y returns to the data, and the strip's shared
-/// abscissa returns with it.
+/// Fit the active pane, while `surface` draws it: its own Y returns to the
+/// data, and the strip's shared abscissa returns with it.
 ///
 /// The X window belongs to the strip rather than to this pane, so dropping it
 /// on one ordinal alone left every sibling pane pinned to a window the reader
 /// had just asked to leave — and any ordinal the strip no longer draws kept
 /// the whole strip reading as zoomed, with no pane left to fit it from.
-pub(crate) fn fit_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
+pub(crate) fn fit_active_pane(state: &mut ResultsParts<'_>, t: &Tokens, surface: StripSurface) {
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
         &state.model.simulation,
@@ -474,13 +551,13 @@ pub(crate) fn fit_active_pane(state: &mut ResultsParts<'_>, t: &Tokens) {
         presentation.complex_number_display(),
         t,
     );
-    if let Some((index, _, _)) = active_xy(&models, &state.results.session) {
+    if let Some((index, _, _)) = active_xy(&models, &state.results.session, surface) {
         let held = &mut state.results.session.xy_strips[index];
         held.x_view = None;
         held.y_view = None;
         return;
     }
-    let Some((model, _, pane)) = active_pane(&models, &state.results.session) else {
+    let Some((model, _, pane)) = active_pane(&models, &state.results.session, surface) else {
         return;
     };
     state.results.session.clear_analysis_plot_view_axis(

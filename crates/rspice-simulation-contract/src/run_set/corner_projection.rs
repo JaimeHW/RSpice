@@ -61,7 +61,10 @@ impl RunSetState {
             None => vec![reference.temperature_celsius],
         };
 
-        let points = if self.composition.filters() {
+        // A named corner's point is not a combination of the axes' values,
+        // so a space with corners is carried as its point list, as a filtered
+        // one is.
+        let points = if self.composition.filters() || self.enabled_corners().next().is_some() {
             explicit_points(self, reference)?
         } else {
             Vec::new()
@@ -70,7 +73,8 @@ impl RunSetState {
         // An axis value every point excluded is a value the run never reaches,
         // and leaving it on the process axis would demand a PDK section for a
         // corner that is not executed. So a filtered space narrows its axes to
-        // the values its points actually use.
+        // the values its points actually use, and takes in a value only a
+        // named corner gives.
         let config = if points.is_empty() {
             CornerConfig {
                 process_corners,
@@ -83,12 +87,10 @@ impl RunSetState {
             }
         } else {
             CornerConfig {
-                process_corners: retain_used(&process_corners, &points, |point| point.process),
-                voltages: retain_used(&voltages, &points, |point| point.voltage),
+                process_corners: used(&process_corners, &points, |point| point.process),
+                voltages: used(&voltages, &points, |point| point.voltage),
                 supply_source_names,
-                temperatures: retain_used(&temperatures, &points, |point| {
-                    point.temperature_celsius
-                }),
+                temperatures: used(&temperatures, &points, |point| point.temperature_celsius),
                 full_matrix: true,
                 points,
                 base_analysis,
@@ -143,17 +145,26 @@ fn explicit_points(
         .collect()
 }
 
-/// The declared axis values at least one point uses, in declaration order.
-fn retain_used<T: PartialEq + Copy>(
+/// The values at least one point uses: the declared ones in declaration
+/// order, then those only a named corner gives, in the order its points use
+/// them.
+fn used<T: PartialEq + Copy>(
     declared: &[T],
     points: &[CornerPointSpec],
     coordinate: impl Fn(&CornerPointSpec) -> T,
 ) -> Vec<T> {
-    declared
+    let mut used: Vec<T> = declared
         .iter()
         .copied()
         .filter(|value| points.iter().any(|point| coordinate(point) == *value))
-        .collect()
+        .collect();
+    for point in points {
+        let value = coordinate(point);
+        if !declared.contains(&value) && !used.contains(&value) {
+            used.push(value);
+        }
+    }
+    used
 }
 
 /// Process corners in the order the process-section declaration names them.

@@ -253,6 +253,7 @@ mod tests {
             limit_mask: "off",
             x_extent: None,
             y_extent: None,
+            xy: None,
         };
         let tokens = crate::ui::tokens::Tokens::default();
         // The smallest root, 4k, sets the floor at the decade 1k: 100k is

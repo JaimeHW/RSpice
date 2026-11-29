@@ -104,12 +104,16 @@ impl RunFacts {
     }
 
     /// The point a result of this run solved at, in the words that tell it
-    /// from the run's other points: of its process, supply, temperature and
-    /// swept values, those the run took more than one of, `125 °C` or
-    /// `FF, r=2k`. `None` where the run solved at one point.
+    /// from the run's other points: the name of the corner that made it, or
+    /// of its process, supply, temperature and swept values, those the run
+    /// took more than one of, `125 °C` or `FF, r=2k`. `None` where the run
+    /// solved at one unnamed point.
     #[must_use]
     pub fn point_words(&self, point: &crate::provenance::AnalysisResultPvtPoint) -> Option<String> {
         use crate::number_format::reading_coordinate;
+        if let Some(corner) = point.corner() {
+            return Some(corner.to_owned());
+        }
         let mut words = Vec::new();
         if self.processes.len() > 1 {
             words.push(point.process().to_owned());

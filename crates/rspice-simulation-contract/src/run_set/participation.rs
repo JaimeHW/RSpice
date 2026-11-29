@@ -37,11 +37,14 @@ pub use crate::analysis_run_at::AnalysisRunAt;
 /// `None` when the declared space contains no such point — a temperature axis
 /// of `-40, 85` against a reference of 27, say. That is a refusal rather than a
 /// fallback: running such an instance at whichever point came first would
-/// attribute a nominal claim to a corner.
+/// attribute a nominal claim to a corner. A named corner's point is never the
+/// nominal one, even where it sits on the reference: the swept values hold
+/// the nominal point, and a corner is named for being a corner.
 #[must_use]
 pub fn nominal_point_key(points: &[RunSetPoint<'_>], reference: ReferencePoint) -> Option<String> {
     points
         .iter()
+        .filter(|point| point.corner.is_none())
         .find(|point| point_is_reference(point, reference))
         .map(RunSetPoint::point_key)
 }

@@ -71,7 +71,7 @@
 //! [`every_swept_surface_has_a_case_that_presses_it`] is what keeps a surface
 //! the studio grows from having no case at all.
 //!
-//! What the cases share is the enumeration — thirty-five surfaces built and
+//! What the cases share is the enumeration — thirty-two surfaces built and
 //! settled — and that is run once for the whole binary by
 //! [`studio_enumeration`]. What it caches is identities, names and rectangles.
 //! No `egui::Context` and no application outlive the pass that made them, and
@@ -557,7 +557,6 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Results workspace", 0),
     ("analysis options · Operating point", 12),
     ("plan manager", 11),
-    ("design variable", 8),
     ("saved output", 8),
     ("clone plan", 8),
     ("capture group", 6),
@@ -689,7 +688,10 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// Then the point table stopped being a dialog: it opens from the Points
 /// row over the editor, and the run points dialog left with its twelve
 /// controls (242).
-const PRESSED_FLOOR: usize = 242;
+///
+/// The Create design variable dialog went with its eight controls: a
+/// variable is added in a row of the Variables table (234).
+const PRESSED_FLOOR: usize = 234;
 
 /// Controls that are wired to nothing.
 ///
@@ -771,7 +773,10 @@ const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
 /// Three, down from four: the Points row's Choose…, which opened the point
 /// table, went; the row's Chosen opens it, through a select the sweep
 /// presses open rather than through a choice.
-const MODAL_OPENERS_FLOOR: usize = 3;
+///
+/// Two, down from three: Add variable appends a row to the Variables table
+/// rather than opening a dialog over it.
+const MODAL_OPENERS_FLOOR: usize = 2;
 
 /// The two whole-sweep numbers above, split by the surface that produced them:
 /// segments excused for holding their selection, and presses that opened a
@@ -787,7 +792,6 @@ const MODAL_OPENERS_FLOOR: usize = 3;
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Analyses/Transient", 1, 1),
     ("Solver", 1, 0),
-    ("Variables", 0, 1),
     ("Save", 0, 1),
     ("analysis options · Operating point", 2, 0),
     ("plan manager", 1, 0),
@@ -1118,11 +1122,10 @@ surface_press_cases! {
     (24, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
     (25, "plan manager", every_control_on_the_plan_manager_answers_its_press),
-    (26, "design variable", every_control_on_the_design_variable_dialog_answers_its_press),
-    (27, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
-    (28, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
-    (29, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
-    (30, "design variable import",
+    (26, "saved output", every_control_on_the_saved_output_dialog_answers_its_press),
+    (27, "clone plan", every_control_on_the_clone_plan_dialog_answers_its_press),
+    (28, "capture group", every_control_on_the_capture_group_dialog_answers_its_press),
+    (29, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

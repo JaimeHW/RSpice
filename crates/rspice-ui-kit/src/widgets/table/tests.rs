@@ -1124,3 +1124,57 @@ fn a_quantity_column_ends_its_digits_at_one_x() {
     assert!((rights[3].right() - edge).abs() < 0.01, "{rights:?}");
     assert_eq!(Cell::quantity("1.144 V").text, "1.144 V");
 }
+
+/// A right-click asks for the row's menu wherever on the row it lands: on a
+/// cell that opens for entry and on a check box, which take a press of their
+/// own, as on a cell that only reads. The row is selected first, and nothing
+/// opens or ticks.
+#[test]
+fn a_right_click_on_an_editable_cell_or_a_check_box_asks_for_its_rows_menu() {
+    let ctx = context();
+    let columns = vec![
+        Column::name("Output", 160.0),
+        Column::number("Value", 96.0),
+        Column::words("Saved", 70.0),
+    ];
+    let cells = |row: usize| {
+        vec![
+            Cell::text(format!("Row {row}")),
+            Cell::number("1.0").editable(),
+            Cell::empty().check(row == 1),
+        ]
+    };
+    let mut state = TableState::default();
+    let draw = |state: &mut TableState, events| {
+        frame(&ctx, WIDTH, events, |ui| {
+            DataTable::new("menus", &columns, 4)
+                .state(state)
+                .show(ui, cells)
+        })
+    };
+    let (_, geometry, _) = draw(&mut state, Vec::new());
+    let line = |row: usize| {
+        geometry
+            .one(&format!("table.line.{row}"))
+            .expect("the row is in view")
+    };
+    for (column, row) in [(0, 3), (1, 2), (2, 1)] {
+        let at = Pos2::new(cell(&geometry, column).center().x, line(row).center().y);
+        let (response, _, _) = draw(&mut state, press(at, PointerButton::Secondary));
+        let menu = response
+            .context_menu
+            .unwrap_or_else(|| panic!("a right-click on column {column} asks for no menu"));
+        assert_eq!(
+            menu.cell,
+            CellRef {
+                row,
+                column: Some(column)
+            }
+        );
+        assert_eq!(menu.position, at);
+        assert_eq!(state.selected_row(), Some(row), "the row is selected first");
+        assert_eq!(response.edit, None, "a right-click opens no cell");
+        assert_eq!(response.checked, None, "nor ticks a box");
+        let _ = draw(&mut state, Vec::new());
+    }
+}

@@ -61,7 +61,7 @@ use crate::tokens::Tokens;
 use crate::widgets::{Problem, paint_problem_mark};
 
 pub use geometry::Span;
-pub use head::SORT_MARK_ROOM;
+pub use head::{CHECK_HEAD_ROOM, SORT_MARK_ROOM};
 pub use state::{Group, RowKey, Selection, Sort, SortDirection, SortKey, TableState};
 
 use geometry::Columns;
@@ -98,6 +98,8 @@ pub const CELL_PAD: f32 = 8.0;
 /// The narrowest the reader can drag a column: room for a letter and an
 /// ellipsis between its pads.
 const MIN_COLUMN_W: f32 = 2.0 * CELL_PAD + 16.0;
+/// What parts a head's words from its note.
+const HEAD_NOTE_GAP: &str = "  ";
 /// The widest a table reads the way a phone does: the width the
 /// application's own layout turns to bottom navigation at. A table no wider
 /// than this freezes its first column only, and shows its pinned column
@@ -196,6 +198,8 @@ pub struct Column {
     /// The column is a column of check boxes, and its head holds a box
     /// showing this.
     check: Option<crate::widgets::CheckState>,
+    /// Muted words after the head's own, on its line.
+    note: Option<String>,
 }
 
 impl Column {
@@ -208,6 +212,23 @@ impl Column {
             align,
             sortable: true,
             check: None,
+            note: None,
+        }
+    }
+
+    /// The same column with `note` muted after its head's words, on their
+    /// line: the limit its values are read against, say. Size the column to
+    /// [`Column::head_words`].
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into()).filter(|note: &String| !note.trim().is_empty());
+        self
+    }
+
+    /// The words the head shows: its own, then its note.
+    pub fn head_words(&self) -> String {
+        match &self.note {
+            Some(note) => format!("{}{HEAD_NOTE_GAP}{note}", self.head),
+            None => self.head.clone(),
         }
     }
 
@@ -460,6 +481,9 @@ pub struct Cell {
     runs: Vec<TextRun>,
     /// The row names something switched off: its words are faint.
     dimmed: bool,
+    /// A meter under the words: how much of its limit the value uses, from
+    /// none to all of it, in its tone.
+    meter: Option<(f32, Tone)>,
 }
 
 /// Whether a cell's row opens and closes in a tree.
@@ -498,6 +522,7 @@ impl Cell {
             prefix_slot: false,
             runs: Vec::new(),
             dimmed: false,
+            meter: None,
         }
     }
 
@@ -716,6 +741,15 @@ impl Cell {
         self
     }
 
+    /// The same words over a meter: a thin faint track under them, exactly as
+    /// wide as they are, `used` of it drawn over the track from its left in
+    /// `tone`, from nothing at 0 to all of it at 1. How much of its limit a
+    /// value uses.
+    pub fn meter(mut self, used: f32, tone: Tone) -> Self {
+        self.meter = Some((used.clamp(0.0, 1.0), tone));
+        self
+    }
+
     /// The row's level in a tree and, when it has children, whether they
     /// show.
     fn branch(&self) -> (u8, Option<bool>) {
@@ -895,6 +929,8 @@ pub struct DataTable<'a> {
     /// The table drawn above this one this frame, whose columns this one
     /// continues.
     continues: Option<&'a str>,
+    /// Copy the selected rows this frame, as Ctrl+C does.
+    copy: bool,
 }
 
 /// Where a table's columns stood the frame it last drew, for a table that
@@ -905,6 +941,9 @@ struct Continued {
     frozen: usize,
     scrolls_x: bool,
     offset: f32,
+    /// Its group bands carry fold marks, so their labels stand after a
+    /// mark's room.
+    folds: bool,
 }
 
 /// Where the table built as `DataTable::new(table, ..)` leaves its columns.
@@ -1189,14 +1228,17 @@ impl<'a> DataTable<'a> {
             revision: None,
             ends_on_rule: false,
             continues: None,
+            copy: false,
         }
     }
 
     /// The same table continued under `first`, a table drawn above it this
     /// frame with the same columns: no head of its own, and its columns
     /// stand where `first`'s stand, at the widths `first` gave them, the
-    /// reader's sizing included, and scrolled sideways with it. Two blocks
-    /// of rows read as one table: a corner table's axes, then its points.
+    /// reader's sizing included, and scrolled sideways with it. Its group
+    /// bands' labels stand where `first`'s do, after a fold mark's room
+    /// where `first`'s bands fold, though its own may not. Two blocks of
+    /// rows read as one table: a corner table's axes, then its points.
     pub fn continues(mut self, first: &'a str) -> Self {
         self.continues = Some(first);
         self
@@ -1309,10 +1351,21 @@ impl<'a> DataTable<'a> {
     /// under a head as tall as a form's section band and in its grey: a list a
     /// page reads on its own, beside a form, rather than a dense results grid.
     /// Its words are a size up, so size its columns with
-    /// [`fitted_standard_width`], and only its head is ruled between columns.
+    /// [`fitted_standard_width`], and only its head is ruled between columns;
+    /// it draws no frozen edge ([`DataTable::freeze`]), the head's rule
+    /// standing where its frozen columns end.
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
+        self
+    }
+
+    /// Copy the selected rows this frame under their heads, as Ctrl+C does:
+    /// a row menu's Copy, whose choice the page learns after the table is
+    /// drawn and so asks for the frame after. Only a table with state has a
+    /// selection to copy.
+    pub fn copy_selection(mut self, now: bool) -> Self {
+        self.copy = now;
         self
     }
 
@@ -1648,7 +1701,12 @@ impl<'a> DataTable<'a> {
             .flatten();
         let focused = state.is_some() && ui.memory(|memory| memory.has_focus(table_id));
         response.focused = focused;
+        // A band folds in a table with state; a continuation's bands keep
+        // the room of the folds of the table it continues.
+        let bands_fold = state.is_some() && !self.groups.is_empty();
+        let fold_room = bands_fold || continued.as_ref().is_some_and(|first| first.folds);
         let mut keyed_menu = false;
+        let mut copy = self.copy;
         if let Some(state) = state.as_deref_mut()
             && focused
         {
@@ -1797,22 +1855,28 @@ impl<'a> DataTable<'a> {
                 }
             }
             response.delete = keys.delete && state.selection.is_some();
-            if keys.copy && state.selection.is_some() {
-                let (named, heads) = self.copied_heads();
-                let lines = shown
-                    .iter()
-                    .filter(|row| state.is_selected(**row))
-                    .map(|row| self.copied_line(&named, rows.get(*row)))
-                    .collect::<Vec<_>>();
-                ui.ctx().copy_text(
-                    heads
-                        .into_iter()
-                        .chain(lines)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-            }
+            copy |= keys.copy;
             keyed_menu = keys.menu && state.selection.is_some();
+        }
+        // Ctrl+C, or the page's own Copy, copies the selected rows under
+        // their heads.
+        if copy
+            && let Some(state) = state.as_deref()
+            && state.selection.is_some()
+        {
+            let (named, heads) = self.copied_heads();
+            let lines = shown
+                .iter()
+                .filter(|row| state.is_selected(**row))
+                .map(|row| self.copied_line(&named, rows.get(*row)))
+                .collect::<Vec<_>>();
+            ui.ctx().copy_text(
+                heads
+                    .into_iter()
+                    .chain(lines)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
         }
         let reveal_y = reveal
             .and_then(|row| lines.iter().position(|line| *line == Line::Row(row)))
@@ -1931,11 +1995,12 @@ impl<'a> DataTable<'a> {
                             let label = &self.groups[group].label;
                             let head = body::GroupHead {
                                 label,
-                                rows: count,
+                                rows: self.groups[group].counted.then_some(count),
                                 folded: state
                                     .as_deref()
                                     .is_some_and(|state| state.is_folded(label)),
                                 foldable: state.is_some(),
+                                fold_room,
                             };
                             if self.group_head(ui, view, &geometry, row_h, head) {
                                 folds.push(label.clone());
@@ -2027,6 +2092,7 @@ impl<'a> DataTable<'a> {
                         frozen: geometry.frozen(),
                         scrolls_x,
                         offset: view.offset,
+                        folds: bands_fold,
                     }),
                 );
             });
@@ -2059,19 +2125,14 @@ impl<'a> DataTable<'a> {
                 }
             }
         }
-        if geometry.frozen() > 0 {
+        // A standard table rules its columns in the head alone and draws no
+        // frozen edge: the head's rule stands where its frozen columns end.
+        if geometry.frozen() > 0 && !self.standard {
             let edge = viewport_left + geometry.freeze_edge();
             // The edge stops under the last row: below the rows there are no
             // columns for it to divide.
-            let rows_bottom = (output.inner_rect.top() + output.content_size.y
-                - output.state.offset.y)
+            let bottom = (output.inner_rect.top() + output.content_size.y - output.state.offset.y)
                 .min(output.inner_rect.bottom());
-            // A standard table rules its columns in the head alone.
-            let bottom = if self.standard {
-                head_block.bottom()
-            } else {
-                rows_bottom
-            };
             ui.painter().vline(
                 edge,
                 head_block.top()..=bottom,
@@ -2479,7 +2540,7 @@ fn paint_words(
         problem,
         slot,
     } = words;
-    if text.is_empty() {
+    if text.is_empty() && problem.is_none() {
         return None;
     }
     let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };

@@ -14,21 +14,54 @@ use rspice_core::netlist::expr::{Expr, ParamContext, evaluate, parse_expression}
 use crate::design_variable::DesignVariable;
 use crate::design_variable_quantity::unit_refusal;
 
+/// Why a variable has no value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unresolved {
+    /// Its value resolved, but its bounds exclude it: the value, which a page
+    /// prints in its reader's digits, and the bounds as they were typed.
+    OutsideRange {
+        value: f64,
+        minimum: String,
+        maximum: String,
+    },
+    /// Any other reason, in words.
+    Reason(String),
+}
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutsideRange {
+                value,
+                minimum,
+                maximum,
+            } => write!(f, "{value:e} is outside {minimum} \u{2026} {maximum}"),
+            Self::Reason(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl From<String> for Unresolved {
+    fn from(reason: String) -> Self {
+        Self::Reason(reason)
+    }
+}
+
 /// Every variable of a plan, resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedDesignVariables {
-    values: Vec<Result<f64, String>>,
+    values: Vec<Result<f64, Unresolved>>,
     deck_order: Vec<usize>,
 }
 
 impl ResolvedDesignVariables {
     /// Each variable's value, or why it has none, in the plan's order.
-    pub fn values(&self) -> &[Result<f64, String>] {
+    pub fn values(&self) -> &[Result<f64, Unresolved>] {
         &self.values
     }
 
     /// The value of the variable at `index` in the plan, or why it has none.
-    pub fn value(&self, index: usize) -> Option<&Result<f64, String>> {
+    pub fn value(&self, index: usize) -> Option<&Result<f64, Unresolved>> {
         self.values.get(index)
     }
 
@@ -41,11 +74,11 @@ impl ResolvedDesignVariables {
     }
 
     /// Every variable that has no value, with the reason, in the plan's order.
-    pub fn errors(&self) -> impl Iterator<Item = (usize, &str)> {
+    pub fn errors(&self) -> impl Iterator<Item = (usize, &Unresolved)> {
         self.values
             .iter()
             .enumerate()
-            .filter_map(|(index, value)| value.as_ref().err().map(|error| (index, error.as_str())))
+            .filter_map(|(index, value)| value.as_ref().err().map(|error| (index, error)))
     }
 }
 
@@ -74,13 +107,13 @@ pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignV
             parse_expression(&variable.deck_expression()).map_err(|error| error.to_string())
         })
         .collect::<Vec<_>>();
-    let mut values: Vec<Option<Result<f64, String>>> = vec![None; count];
+    let mut values: Vec<Option<Result<f64, Unresolved>>> = vec![None; count];
     let mut needs = vec![BTreeSet::<usize>::new(); count];
     for (index, expression) in parsed.iter().enumerate() {
         let expression = match expression {
             Ok(expression) => expression,
             Err(error) => {
-                values[index] = Some(Err(error.clone()));
+                values[index] = Some(Err(Unresolved::Reason(error.clone())));
                 continue;
             }
         };
@@ -94,7 +127,7 @@ pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignV
             }
         }
         if !unknown.is_empty() {
-            values[index] = Some(Err(not_defined(&unknown)));
+            values[index] = Some(Err(Unresolved::Reason(not_defined(&unknown))));
         }
     }
 
@@ -104,11 +137,11 @@ pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignV
                 .iter()
                 .map(|&member| variables[member].name.as_str())
                 .collect::<Vec<_>>();
-            values[index] = Some(Err(if names.len() == 1 {
+            values[index] = Some(Err(Unresolved::Reason(if names.len() == 1 {
                 format!("{} names itself", names[0])
             } else {
                 format!("{} name each other", listed(&names))
-            }));
+            })));
         }
     }
 
@@ -122,10 +155,10 @@ pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignV
             .iter()
             .find(|&&other| !matches!(values[other], Some(Ok(_))));
         let value = if let Some(&other) = failed {
-            Err(format!(
+            Err(Unresolved::Reason(format!(
                 "uses {}, which has no value",
                 variables[other].name
-            ))
+            )))
         } else {
             let expression = parsed[index]
                 .as_ref()
@@ -134,8 +167,10 @@ pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignV
                 Ok(value) if value.is_finite() => {
                     within_bounds(&variables[index], value, &context).map(|()| value)
                 }
-                Ok(_) => Err("does not resolve to a finite number".to_owned()),
-                Err(error) => Err(error.to_string()),
+                Ok(_) => Err(Unresolved::Reason(
+                    "does not resolve to a finite number".to_owned(),
+                )),
+                Err(error) => Err(Unresolved::Reason(error.to_string())),
             }
         };
         if let Ok(value) = value {
@@ -157,10 +192,10 @@ pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignV
                 .copied()
                 .find(|&other| unresolved[other])
                 .expect("a variable left out of the deck order reads one with no value");
-            values[index] = Some(Err(format!(
+            values[index] = Some(Err(Unresolved::Reason(format!(
                 "uses {}, which has no value",
                 variables[other].name
-            )));
+            ))));
         }
     }
 
@@ -179,7 +214,7 @@ fn within_bounds(
     variable: &DesignVariable,
     value: f64,
     context: &ParamContext,
-) -> Result<(), String> {
+) -> Result<(), Unresolved> {
     let Some(range) = &variable.allowed_range else {
         return Ok(());
     };
@@ -191,16 +226,17 @@ fn within_bounds(
     let minimum = bound("minimum", &range.minimum)?;
     let maximum = bound("maximum", &range.maximum)?;
     if minimum > maximum {
-        return Err(format!(
+        return Err(Unresolved::Reason(format!(
             "its minimum {} is above its maximum {}",
             range.minimum, range.maximum
-        ));
+        )));
     }
     if value < minimum || value > maximum {
-        return Err(format!(
-            "is outside its range {} \u{2026} {}",
-            range.minimum, range.maximum
-        ));
+        return Err(Unresolved::OutsideRange {
+            value,
+            minimum: range.minimum.clone(),
+            maximum: range.maximum.clone(),
+        });
     }
     Ok(())
 }
@@ -334,6 +370,10 @@ mod tests {
         (actual - expected).abs() <= expected.abs() * 1e-12
     }
 
+    fn reason(words: &str) -> Result<f64, Unresolved> {
+        Err(Unresolved::Reason(words.to_owned()))
+    }
+
     /// `W2 = 2*W1`, `VCM = VDD/2` and `fc = 1/(2*pi*R*C)` resolve, each after
     /// what it names, whatever order the plan lists them in; and the deck
     /// written in that order gives the engine the same numbers.
@@ -394,10 +434,10 @@ mod tests {
         assert_eq!(
             resolved.values(),
             [
-                Err("A and B name each other".to_owned()),
-                Err("A and B name each other".to_owned()),
-                Err("uses A, which has no value".to_owned()),
-                Err("D names itself".to_owned()),
+                reason("A and B name each other"),
+                reason("A and B name each other"),
+                reason("uses A, which has no value"),
+                reason("D names itself"),
             ]
         );
         assert!(resolved.deck_order().is_empty());
@@ -411,8 +451,8 @@ mod tests {
         assert_eq!(
             resolved.values(),
             [
-                Err("vdd is not defined".to_owned()),
-                Err("W1 and Wx are not defined".to_owned()),
+                reason("vdd is not defined"),
+                reason("W1 and Wx are not defined"),
             ]
         );
     }
@@ -427,9 +467,19 @@ mod tests {
             maximum: "6u".to_owned(),
         });
         let resolved = resolve_design_variables(&[variable("W1", "4u"), wide]);
+        let Some(Err(Unresolved::OutsideRange {
+            value,
+            minimum,
+            maximum,
+        })) = resolved.value(1)
+        else {
+            panic!("8u is outside W1 \u{2026} 6u: {:?}", resolved.value(1));
+        };
+        assert!(close(*value, 8e-6));
+        assert_eq!((minimum.as_str(), maximum.as_str()), ("W1", "6u"));
         assert_eq!(
-            resolved.value(1),
-            Some(&Err("is outside its range W1 \u{2026} 6u".to_owned()))
+            resolved.value(1).unwrap().as_ref().unwrap_err().to_string(),
+            "8e-6 is outside W1 \u{2026} 6u"
         );
     }
 }

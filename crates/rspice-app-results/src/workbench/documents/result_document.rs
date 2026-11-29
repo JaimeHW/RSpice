@@ -167,7 +167,7 @@ pub(crate) fn place_marker_at_cursor(state: &mut ResultsParts<'_>) {
     }
 }
 pub use waves::{
-    ActivePaneFacts, SharedXStatus, active_pane_facts, active_shared_x_status,
+    ActivePaneFacts, SharedXStatus, XyPaneFacts, active_pane_facts, active_shared_x_status,
     analysis_default_unit, browser_signal_is_current, browser_signal_unit,
 };
 
@@ -731,10 +731,13 @@ pub(crate) fn apply_pending_view_gesture(ui: &Ui, state: &mut ResultsParts<'_>) 
         }
         return;
     }
+    // The zoom commands are Results' own, taken only while it is in front,
+    // so they act on what its sheet draws.
+    let sheet = waves::StripSurface::Sheet;
     match gesture {
         ViewGesture::Fit => waves::fit_active_strip(state),
-        ViewGesture::ZoomIn => waves::zoom_active_pane(state, &Tokens::get(ui.ctx()), 0.5),
-        ViewGesture::ZoomOut => waves::zoom_active_pane(state, &Tokens::get(ui.ctx()), 2.0),
+        ViewGesture::ZoomIn => waves::zoom_active_pane(state, &Tokens::get(ui.ctx()), 0.5, sheet),
+        ViewGesture::ZoomOut => waves::zoom_active_pane(state, &Tokens::get(ui.ctx()), 2.0, sheet),
     }
 }
 

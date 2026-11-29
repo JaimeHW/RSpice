@@ -184,6 +184,48 @@ fn a_run_set_sweep_gives_a_point_per_value() {
     );
 }
 
+/// A point a named corner made is headed by its corner, the first axis, and
+/// named by it; its coordinates stay in its detail.
+#[test]
+fn a_named_corner_heads_and_names_its_point() {
+    let named = at("SS", 1.62, 125.0, false)
+        .with_corner(Some("SS_hot".to_owned()))
+        .expect("a valid corner name");
+    let specifications = vec![limit("pm", Some(45.0), None, "deg")];
+    let policy = SpecificationPolicy::default();
+    let run = history(vec![
+        measured(
+            AnalysisType::Ac,
+            Some(at("TT", 1.8, 27.0, true)),
+            &[("pm", 61.0)],
+        ),
+        measured(AnalysisType::Ac, Some(named), &[("pm", 44.0)]),
+    ]);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    assert_eq!(
+        sheet.axes,
+        [
+            PointAxis::Corner,
+            PointAxis::Process,
+            PointAxis::Supply,
+            PointAxis::Temperature
+        ]
+    );
+    assert_eq!(sheet.points[0].label, "TT 1.8 V 27 \u{00b0}C");
+    assert_eq!(sheet.points[1].label, "SS_hot");
+    assert_eq!(sheet.points[1].corner.as_deref(), Some("SS_hot"));
+    assert_eq!(
+        sheet.points[1].detail,
+        "SS_hot \u{b7} SS \u{b7} 1.62 V \u{b7} 125 \u{00b0}C"
+    );
+    assert_eq!(
+        cell_statuses(&sheet, 0),
+        [CellStatus::Pass, CellStatus::Fail]
+    );
+}
+
 /// A sweep solved inside one analysis gives its members as points: a
 /// temperature sweep, a temperature each.
 #[test]

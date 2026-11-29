@@ -103,6 +103,7 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         revision: 1,
         sequence: 4,
         dimensions: Vec::new(),
+        corners: Vec::new(),
         composition: RunSetComposition::default().with_mode(if config.full_matrix {
             RunSetCompositionMode::Cartesian
         } else {

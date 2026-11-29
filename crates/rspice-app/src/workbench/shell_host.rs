@@ -1502,6 +1502,10 @@ mod tests {
                 ResultsCommand::ResultViewer(ResultViewer::Op),
             ),
             (
+                ids::RESULT_SWEEP,
+                ResultsCommand::ResultViewer(ResultViewer::Sweep),
+            ),
+            (
                 ids::RESULT_WAVEFORMS,
                 ResultsCommand::ResultViewer(ResultViewer::Waves),
             ),

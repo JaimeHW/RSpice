@@ -78,10 +78,10 @@ pub(super) fn render_with(
     rendered
 }
 
-/// Every field the record editors expose has to reach the screen as a control,
-/// not just exist in the model. These two pages are the only place an authored
-/// record's contract can be changed, so a field that silently stopped painting
-/// would take its capability with it.
+/// Every field of an authored record has to reach the screen, not just exist
+/// in the model. These two pages are the only place a record's contract can
+/// be changed, so a field that silently stopped painting would take its
+/// capability with it.
 #[test]
 fn a_selected_record_paints_every_field_of_its_contract() {
     use rspice_app_state::state::{
@@ -152,15 +152,30 @@ fn a_selected_record_paints_every_field_of_its_contract() {
             .expect("the plan accepts it");
         app.state.simulate.selected_design_variable = Some("rload".to_owned());
     });
-    for field in ["Expression", "Quantity", "Tunable", "Minimum", "Maximum"] {
+    // A variable's whole record is its row: every column heads the table, and
+    // the row holds the value as typed, what it resolves to and its words.
+    for shown in [
+        "Name",
+        "Value",
+        "Resolved",
+        "Min",
+        "Max",
+        "Tunable",
+        "Description",
+        "rload",
+        "1kohm",
+        "1.000 k\u{3a9}",
+        "load resistance",
+    ] {
         assert!(
-            rendered.contains(field),
-            "the selected variable's {field} control did not reach the screen:\n{rendered}"
+            rendered.lines().any(|line| line == shown),
+            "the variable's {shown:?} did not reach the screen:\n{rendered}"
         );
     }
-    assert!(
-        rendered.contains("unbounded"),
-        "an unbounded variable's Bounds column must say so:\n{rendered}"
+    assert_eq!(
+        rendered.lines().filter(|line| *line == "\u{2014}").count(),
+        2,
+        "an unbounded variable's Min and Max are each an absent value:\n{rendered}"
     );
 }
 

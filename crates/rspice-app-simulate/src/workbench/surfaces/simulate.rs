@@ -18,7 +18,7 @@ pub mod page_outputs;
 pub mod page_runset;
 pub mod page_save;
 mod page_solver;
-mod page_variables;
+pub(crate) mod page_variables;
 pub mod pages;
 pub mod participation;
 mod plan_configuration;
@@ -69,8 +69,8 @@ use crate::workbench::framework::feature::{CommandSet, Cx};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{
-    ClonePlanDraft, DesignVariableDraft, SavedOutputDraft, SimulationPlanManagerDraft,
-    SimulationPlanManagerMode, SimulationWorkflowDialog, WorkbenchSession, Workspace,
+    ClonePlanDraft, SavedOutputDraft, SimulationPlanManagerDraft, SimulationPlanManagerMode,
+    SimulationWorkflowDialog, WorkbenchSession, Workspace,
 };
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation::output_contract::SavedOutputStorageEstimate;
@@ -158,6 +158,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let responsive_width = window_width.min(surface_width);
         if page == SimulationPage::Analyses && analysis_workspace_is_split(window_width) {
             split_analysis_route(ui, cx, surface_width, responsive_width);
+            return;
+        }
+        // The Variables page is one table that scrolls its own rows, flush
+        // to the surface's four edges: no page gutter and no surface scroll.
+        if page == SimulationPage::Variables {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.push_id(page.label(), |ui| page_variables::show(ui, cx));
             return;
         }
         let output = ScrollArea::vertical()

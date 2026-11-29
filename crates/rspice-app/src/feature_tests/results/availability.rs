@@ -551,6 +551,7 @@ fn the_axis_editor_opens_on_what_the_sheet_actually_drew() {
         limit_mask: "off",
         x_extent: None,
         y_extent: None,
+        xy: None,
     };
     let x = active_axis_range(app.state.results_reads(), &facts, PaneAxis::X)
         .expect("the Smith sheet recorded the interval it drew");
