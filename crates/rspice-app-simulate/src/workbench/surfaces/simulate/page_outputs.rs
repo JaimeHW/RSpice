@@ -318,31 +318,38 @@ fn save_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SaveChoice> {
         .show(ui)
         .on_hover_text("What a run keeps beside the outputs, and what it keeps of its waveforms");
     let mut choice = None;
-    egui::Popup::menu(&response).show(|ui| {
-        let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
-        if MenuRow::radio("All node voltages and source currents", all)
-            .show(ui)
-            .clicked()
-        {
+    let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
+    let modes = [
+        MenuRow::radio("All node voltages and source currents", all),
+        MenuRow::radio("Selected only", !all),
+    ];
+    let waveforms = [
+        MenuRow::check("Plot while running", policy.live_streaming_enabled),
+        MenuRow::check(
+            "Keep waveforms of a failed or stopped run",
+            policy.retain_failure_diagnostics,
+        ),
+    ];
+    // As wide as its longest row, not as wide as the page.
+    let width = modes
+        .iter()
+        .chain(&waveforms)
+        .map(|row| row.width(ui))
+        .fold(0.0, f32::max);
+    egui::Popup::menu(&response).width(width).show(|ui| {
+        let [all_signals, selected] = modes;
+        if all_signals.show(ui).clicked() {
             choice = Some(SaveChoice::Mode(OutputSelectionMode::SaveAll));
         }
-        if MenuRow::radio("Selected only", !all).show(ui).clicked() {
+        if selected.show(ui).clicked() {
             choice = Some(SaveChoice::Mode(OutputSelectionMode::ExplicitOnly));
         }
         ui.separator();
-        if MenuRow::check("Plot while running", policy.live_streaming_enabled)
-            .show(ui)
-            .clicked()
-        {
+        let [plot, keep] = waveforms;
+        if plot.show(ui).clicked() {
             choice = Some(SaveChoice::PlotWhileRunning(!policy.live_streaming_enabled));
         }
-        if MenuRow::check(
-            "Keep waveforms of a failed or stopped run",
-            policy.retain_failure_diagnostics,
-        )
-        .show(ui)
-        .clicked()
-        {
+        if keep.show(ui).clicked() {
             choice = Some(SaveChoice::KeepFailedWaveforms(
                 !policy.retain_failure_diagnostics,
             ));
@@ -875,6 +882,11 @@ fn analyses_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationP
     let menu_id = egui::Id::new((TABLE_ID, "analyses"));
     let mut open = true;
     let mut picked = None;
+    // As wide as its longest row, not as wide as the page.
+    let width = std::iter::once("Every analysis")
+        .chain(analyses.iter().map(|(_, label)| label.as_str()))
+        .map(|label| MenuRow::check(label, false).width(ui))
+        .fold(0.0, f32::max);
     egui::Popup::new(
         menu_id,
         ui.ctx().clone(),
@@ -882,6 +894,7 @@ fn analyses_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationP
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
     .kind(egui::PopupKind::Menu)
+    .width(width)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {

@@ -93,6 +93,29 @@ impl<'a> MenuRow<'a> {
         self
     }
 
+    /// The width of a popup menu that shows the row's words and shortcut
+    /// whole, its frame's margins and edges included: what a menu of such
+    /// rows is sized to, since a row takes whatever width the menu gives it.
+    pub fn width(&self, ui: &Ui) -> f32 {
+        let measure = |text: &str, font| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        };
+        let words = measure(self.label, theme::sans(tokens::FS_0, FontWeight::Regular));
+        let shortcut = if self.shortcut.is_empty() {
+            0.0
+        } else {
+            measure(
+                self.shortcut,
+                theme::mono(tokens::FS_0, FontWeight::Regular),
+            ) + TRAILING_INSET
+        };
+        let frame = ui.spacing().menu_margin.sum().x + 2.0 * ui.visuals().window_stroke.width;
+        WORDS_LEFT + words + shortcut + TRAILING_INSET + frame
+    }
+
     /// Lay the row across the menu. Its response is clicked when the reader
     /// pressed it; a check row's new state is the opposite of the one it
     /// was given.

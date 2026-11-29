@@ -172,7 +172,7 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
         .check(output.save)
         .sort_by(SortKey::Number(f64::from(u8::from(output.save))));
     cells[Col::Limit.index()] = limit_cell(limit, &unit);
-    cells[Col::Value.index()] = value.map_or_else(Cell::empty, |value| {
+    cells[Col::Value.index()] = value.map_or_else(Cell::absent, |value| {
         value_cell(value, &unit, limit, nominal.map(|cell| cell.status), facts)
     });
     cells[Col::Status.index()] = wrong.as_ref().map_or_else(Cell::empty, |wrong| {
