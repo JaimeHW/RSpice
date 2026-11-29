@@ -1149,7 +1149,7 @@ fn project_import_restores_plan_order_solver_options_and_model_catalog() {
     }));
     assert_eq!(
         target.model.sim_setup.session.options_draft.reltol,
-        rspice_app_simulate::simulation::dialog::options::format_si_value(2e-4)
+        rspice_app_state::simulation::plan::option_text(2e-4)
     );
     assert_eq!(target.model.model_library_manager.library_count(), 1);
     assert!(

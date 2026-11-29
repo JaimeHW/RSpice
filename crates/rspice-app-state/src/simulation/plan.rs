@@ -18,7 +18,7 @@ pub use config::{
     QpssDraft, QpxfSidebandSelection, QpxfSourceSelection, QuasiPeriodicAcDraft,
     QuasiPeriodicNoiseDraft, QuasiPeriodicTransferDraft,
 };
-pub use options_draft::OptionsDialogState;
+pub use options_draft::{OptionsDialogState, option_text};
 pub use rspice_simulation_contract::analysis_kind::{AnalysisAvailability, AnalysisKind};
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_simulation_contract::numeric_override::OverrideValue;

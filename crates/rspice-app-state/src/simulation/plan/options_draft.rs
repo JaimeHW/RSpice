@@ -6,7 +6,7 @@
 
 use rspice_simulation_contract::options::{
     DampingStrategy, IntegrationMethod, MatrixSolver, SimulationCompatibility, SimulationOptions,
-    format_si_value, parse_si_value,
+    parse_si_value,
 };
 
 /// UI state for options dialog (string buffers for text editing).
@@ -61,6 +61,19 @@ pub struct OptionsDialogState {
     pub tnom: String,
 }
 
+/// An option's value as its field shows it: plain between a hundredth and
+/// ten thousand (`0.125`, `7`), in exponent form beyond (`1e-3`, `1e-12`),
+/// as a simulator's options are written. Either form is the shortest text
+/// that reads back as exactly this number.
+#[must_use]
+pub fn option_text(value: f64) -> String {
+    if value == 0.0 || (1e-2..1e4).contains(&value.abs()) {
+        format!("{value}")
+    } else {
+        format!("{value:e}")
+    }
+}
+
 impl Default for OptionsDialogState {
     fn default() -> Self {
         Self::from_options(&SimulationOptions::default())
@@ -73,35 +86,35 @@ impl OptionsDialogState {
         Self {
             compatibility: opts.compatibility,
             source_simulator: opts.source_simulator,
-            reltol: format_si_value(opts.reltol),
-            residual_reltol: format_si_value(opts.residual_reltol),
-            vntol: format_si_value(opts.vntol),
-            iabstol: format_si_value(opts.iabstol),
-            chgtol: format_si_value(opts.chgtol),
+            reltol: option_text(opts.reltol),
+            residual_reltol: option_text(opts.residual_reltol),
+            vntol: option_text(opts.vntol),
+            iabstol: option_text(opts.iabstol),
+            chgtol: option_text(opts.chgtol),
             itl1: opts.itl1.to_string(),
             itl4: opts.itl4.to_string(),
-            trtol: format_si_value(opts.trtol),
+            trtol: option_text(opts.trtol),
             // An empty buffer is the engine's own bound, not a value of zero.
             transient_lte_reltol: opts
                 .transient_lte_reltol
-                .map(format_si_value)
+                .map(option_text)
                 .unwrap_or_default(),
             transient_lte_abstol: opts
                 .transient_lte_abstol
-                .map(format_si_value)
+                .map(option_text)
                 .unwrap_or_default(),
             statistical_seed: opts
                 .statistical_seed
                 .map(|seed| seed.to_string())
                 .unwrap_or_default(),
-            gmin: format_si_value(opts.gmin),
-            rshunt: opts.rshunt.map(format_si_value).unwrap_or_default(),
+            gmin: option_text(opts.gmin),
+            rshunt: opts.rshunt.map(option_text).unwrap_or_default(),
             connect_rules: opts.connect_rules.clone().unwrap_or_default(),
             connect_rule_block: opts.connect_rule_block.clone(),
             initial_conditions: opts.initial_conditions.clone(),
             nodesets: opts.nodesets.clone(),
-            pivrel: format_si_value(opts.pivrel),
-            pivtol: format_si_value(opts.pivtol),
+            pivrel: option_text(opts.pivrel),
+            pivtol: option_text(opts.pivtol),
             gmin_stepping: opts.gmin_stepping,
             source_stepping: opts.source_stepping,
             pseudo_transient: opts.pseudo_transient,
@@ -119,10 +132,10 @@ impl OptionsDialogState {
                 .position(|s| *s == opts.solver)
                 .unwrap_or(0),
             bypass_enabled: opts.bypass_enabled,
-            bypass_reltol: format_si_value(opts.bypass_reltol),
-            bypass_abstol: format_si_value(opts.bypass_abstol),
-            min_timestep: format_si_value(opts.min_timestep),
-            max_timestep: opts.max_timestep.map(format_si_value).unwrap_or_default(),
+            bypass_reltol: option_text(opts.bypass_reltol),
+            bypass_abstol: option_text(opts.bypass_abstol),
+            min_timestep: option_text(opts.min_timestep),
+            max_timestep: opts.max_timestep.map(option_text).unwrap_or_default(),
             tnom: opts.tnom.to_string(),
         }
     }
