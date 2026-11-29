@@ -477,7 +477,7 @@ fn paint_title_block(
     ui.painter().add(Shape::convex_polygon(
         outline.to_vec(),
         palette.block,
-        Stroke::new(outline_width, palette.border),
+        Stroke::NONE,
     ));
     let x_at =
         |x_um: u64| authored.left() + authored.width() * x_um as f32 / layout.width_um as f32;
@@ -565,6 +565,12 @@ fn paint_title_block(
             rule_stroke(rule.width_um),
         );
     }
+    // The outline goes on last, so the cell rules end at it rather than
+    // cutting across it.
+    ui.painter().add(Shape::closed_line(
+        outline.to_vec(),
+        Stroke::new(outline_width, palette.border),
+    ));
     // At preview scale, field text would become an illegible grey smear.
     // A short stroke on each value's line still communicates the populated
     // form without claiming values the preview cannot resolve.

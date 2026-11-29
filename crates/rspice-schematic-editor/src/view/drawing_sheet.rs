@@ -435,7 +435,9 @@ impl DrawingSheetPalette {
                 border: Color32::from_rgb(0x6f, 0x7f, 0x89),
                 zone: Color32::from_rgb(0x41, 0x4e, 0x56),
                 zone_ink: Color32::from_rgb(0x8e, 0x99, 0x9f),
-                block: Color32::from_rgba_unmultiplied(255, 255, 255, 7),
+                // Solid, as the light paper's block is: the grid stops at the
+                // block's edge instead of showing through behind its lettering.
+                block: theme::mix(paper, Color32::WHITE, 7.0 / 255.0),
                 block_ink: Color32::from_rgb(0xc5, 0xcd, 0xd2),
                 block_label: Color32::from_rgb(0x7f, 0x89, 0x8f),
                 overflow: tokens.color.warn,
@@ -1384,15 +1386,16 @@ fn draw_title_block(
             palette.zone,
         )
     };
+    let corners = vec![
+        block.left_top(),
+        block.right_top(),
+        block.right_bottom(),
+        block.left_bottom(),
+    ];
     painter.add(Shape::convex_polygon(
-        vec![
-            block.left_top(),
-            block.right_top(),
-            block.right_bottom(),
-            block.left_bottom(),
-        ],
+        corners.clone(),
         palette.block,
-        outline_stroke,
+        Stroke::NONE,
     ));
     // The form hardcopy and the sheet previews draw too, in physical units on the
     // block, mapped onto the screen.
@@ -1462,6 +1465,9 @@ fn draw_title_block(
             );
         }
     }
+    // The outline goes on last, so the cell rules end at it rather than
+    // cutting across it.
+    painter.add(Shape::closed_line(corners, outline_stroke));
     if !lod.show_border {
         return;
     }
