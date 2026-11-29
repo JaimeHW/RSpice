@@ -247,13 +247,54 @@ impl Field {
         }
     }
 
-    /// What hovering the field says: the option it writes and its default.
-    fn hover(self) -> String {
+    /// What an empty field shows in its value's place: what the engine does
+    /// while the plan states no value, read from the engine, not a default
+    /// of the page's own. A field an untouched plan states shows that value.
+    fn stand_in(self, options: &SimulationOptions) -> String {
+        // The engine bounds the step error by the voltage tolerances, and
+        // under Xyce compatibility by Xyce's own TIMEINT defaults.
+        let xyce = options.compatibility == SimulationCompatibility::Xyce;
+        match self {
+            // Each transient steps at up to its own step time.
+            Self::MaxTimestep => "Transient step".to_owned(),
+            Self::LteReltol if xyce => "1e-3".to_owned(),
+            Self::LteReltol => format!(
+                "{} (relative tolerance)",
+                crate::simulation::plan::option_text(options.reltol)
+            ),
+            Self::LteAbstol if xyce => "1e-6".to_owned(),
+            Self::LteAbstol => format!(
+                "{} (voltage tolerance)",
+                crate::simulation::plan::option_text(options.vntol)
+            ),
+            // No resistance from the nodes to ground.
+            Self::Rshunt => "None".to_owned(),
+            // The statistical functions draw from the engine's fixed stream.
+            Self::Seed => rspice_core::netlist::expr::DEFAULT_RANDOM_SEED.to_string(),
+            _ => self.default_text(),
+        }
+    }
+
+    /// What hovering the field says: the option it writes and what applies
+    /// while it is untouched.
+    fn hover(self, options: &SimulationOptions) -> String {
         let unit = self
             .unit()
             .filter(|_| !self.default_text().is_empty())
             .map_or_else(String::new, |unit| format!(" {unit}"));
-        format!("{}, default {}{unit}", self.option(), self.default_words())
+        let default = if self.default_text().is_empty() {
+            let words = self.stand_in(&SimulationOptions {
+                compatibility: options.compatibility,
+                ..SimulationOptions::default()
+            });
+            let mut letters = words.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_lowercase().chain(letters).collect()
+            })
+        } else {
+            self.default_words()
+        };
+        format!("{}, default {default}{unit}", self.option())
     }
 
     /// Why the field cannot take what was typed, as what to type instead.
@@ -773,7 +814,8 @@ fn chosen_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, choice: Choice) {
 
 fn typed_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, field: Field) {
     let idle = field.idle(&cx.model.sim_setup.options);
-    let default = field.default_text();
+    let default = field.stand_in(&cx.model.sim_setup.options);
+    let hover = field.hover(&cx.model.sim_setup.options);
     let page = &mut cx.state.options;
     let reason = page
         .refused
@@ -800,9 +842,9 @@ fn typed_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, field: Field) {
     let escaped = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape));
     let typed = text.clone();
     let response = match (idle, &reason) {
-        (Some(idle), _) => response.on_disabled_hover_text(format!("{idle}\n{}", field.hover())),
-        (None, Some(reason)) => response.on_hover_text(format!("{reason}\n{}", field.hover())),
-        (None, None) => response.on_hover_text(field.hover()),
+        (Some(idle), _) => response.on_disabled_hover_text(format!("{idle}\n{hover}")),
+        (None, Some(reason)) => response.on_hover_text(format!("{reason}\n{hover}")),
+        (None, None) => response.on_hover_text(hover),
     };
     let reset = idle.is_none() && reset_menu(&response);
     if escaped {
@@ -850,7 +892,52 @@ fn reset_menu(response: &egui::Response) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Choice;
+    use super::{Choice, Field, SimulationCompatibility, SimulationOptions};
+
+    /// An empty field says what the engine does while the plan states no
+    /// value: a transient steps at up to its own step, the step error is
+    /// bounded by the voltage tolerances (Xyce's own under Xyce
+    /// compatibility), no node is shunted, and the statistical functions
+    /// draw from the engine's fixed stream.
+    #[test]
+    fn an_empty_field_says_what_applies() {
+        let options = SimulationOptions {
+            reltol: 2e-3,
+            vntol: 5e-6,
+            ..SimulationOptions::default()
+        };
+        let shown = [
+            Field::MaxTimestep,
+            Field::LteReltol,
+            Field::LteAbstol,
+            Field::Rshunt,
+            Field::Seed,
+        ]
+        .map(|field| field.stand_in(&options));
+        assert_eq!(
+            shown,
+            [
+                "Transient step",
+                "2e-3 (relative tolerance)",
+                "5e-6 (voltage tolerance)",
+                "None",
+                "1",
+            ]
+        );
+        let xyce = SimulationOptions {
+            compatibility: SimulationCompatibility::Xyce,
+            ..options.clone()
+        };
+        assert_eq!(
+            [Field::LteReltol, Field::LteAbstol].map(|field| field.stand_in(&xyce)),
+            ["1e-3", "1e-6"]
+        );
+        assert_eq!(
+            Field::Reltol.stand_in(&options),
+            "1e-3",
+            "a stated field shows its default"
+        );
+    }
 
     /// Behaviour offers "As the netlist says" only on a netlist test, whose
     /// deck may state a policy of its own; a test drawn from a schematic has
