@@ -1671,8 +1671,8 @@ impl<'a> DataTable<'a> {
         response.focused = focused;
         // A band folds in a table with state; a continuation's bands keep
         // the room of the folds of the table it continues.
-        let folds = state.is_some() && !self.groups.is_empty();
-        let fold_room = folds || continued.as_ref().is_some_and(|first| first.folds);
+        let bands_fold = state.is_some() && !self.groups.is_empty();
+        let fold_room = bands_fold || continued.as_ref().is_some_and(|first| first.folds);
         let mut keyed_menu = false;
         let mut copy = self.copy;
         if let Some(state) = state.as_deref_mut()
@@ -2060,7 +2060,7 @@ impl<'a> DataTable<'a> {
                         frozen: geometry.frozen(),
                         scrolls_x,
                         offset: view.offset,
-                        folds,
+                        folds: bands_fold,
                     }),
                 );
             });
