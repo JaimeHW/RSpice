@@ -99,6 +99,8 @@ pub enum Icon {
     Close,
     /// Read-only: a padlock.
     Lock,
+    /// A legend's lines: three curves, each a short stroke before its name.
+    Legend,
     /// Application brand mark (the RSpice package: a DIP outline).
     Brand,
 }
@@ -143,6 +145,7 @@ impl Icon {
             Self::ChevronRight => "Next",
             Self::Close => "Close",
             Self::Lock => "Read-only",
+            Self::Legend => "Traces",
             Self::Brand => "RSpice",
         }
     }
@@ -332,6 +335,15 @@ impl Icon {
                 Line(&[[8.5, 11.0], [8.5, 8.0]]),
                 Arc([12.0, 8.0], 3.5, 180.0, 180.0),
                 Line(&[[15.5, 8.0], [15.5, 11.0]]),
+            ],
+            // Each line a swatch, then the longer name it stands before.
+            Icon::Legend => &[
+                Line(&[[3.5, 7.0], [7.5, 7.0]]),
+                Line(&[[10.5, 7.0], [20.5, 7.0]]),
+                Line(&[[3.5, 12.0], [7.5, 12.0]]),
+                Line(&[[10.5, 12.0], [18.0, 12.0]]),
+                Line(&[[3.5, 17.0], [7.5, 17.0]]),
+                Line(&[[10.5, 17.0], [19.5, 17.0]]),
             ],
             Icon::Brand => &[
                 Line(&[
