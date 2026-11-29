@@ -4,7 +4,7 @@
 //! edit is one step of Undo. A cell the plan refuses keeps what was typed
 //! behind the failure mark, with the reason, until it is corrected or let go.
 //! Add variable appends a row with its name open; the row is a variable once
-//! its value is typed.
+//! its value is typed. Sweep puts a variable on an axis of Corners & sweeps.
 
 use egui::Ui;
 use rspice_project::SimulationConfigurationError;
@@ -12,18 +12,24 @@ use rspice_simulation_contract::design_variable_quantity::{
     number_written_with_unit, quantity_written, read_number,
 };
 use rspice_simulation_contract::design_variable_resolution::resolve_design_variables;
+use rspice_simulation_contract::run_set::{
+    AxisTarget, RunSetAction, RunSetDimensionKind, RunSetState, dispatch_for_plan,
+};
 use rspice_vocabulary::text_validation::validate_parameter_name;
 
 use crate::product::{DesignVariableId, SimulationPlanId};
-use crate::state::{DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace};
+use crate::state::{
+    DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
+};
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun,
     fitted_standard_width,
 };
 use crate::ui::widgets::{Button, PageBar, Problem};
 use crate::workbench::app_state::Model;
+use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 
 use super::workflows::{commit_plan_change, unique_copy_name};
 
@@ -459,10 +465,21 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     } else {
         bar
     };
-    let (add, import) = bar.show(ui, |ui| {
+    let swept = cx
+        .state
+        .selected_design_variable
+        .as_deref()
+        .and_then(|name| cx.state.variables.view.row_named(name))
+        .map(|row| cx.state.variables.view.row_at(row));
+    let (add, sweep, import) = bar.show(ui, |ui| {
         let add = Button::new("Add variable")
             .enabled(plan.is_some())
             .show(ui)
+            .clicked();
+        let sweep = Button::new("Sweep\u{2026}")
+            .enabled(swept.is_some())
+            .show(ui)
+            .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
             .clicked();
         let import = Button::new("Import\u{2026}")
             .enabled(plan.is_some())
@@ -472,7 +489,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                  line, and nothing is added.",
             )
             .clicked();
-        (add, import)
+        (add, sweep, import)
     });
 
     if let Some(plan_id) = plan {
@@ -482,6 +499,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         // been committed first.
         if add {
             begin_add(cx, plan_id);
+        }
+        if sweep && let Some(Row::Stored(id)) = swept {
+            sweep_variable(cx, plan_id, id);
         }
     }
     if import {
@@ -1217,6 +1237,140 @@ fn duplicate(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, id: De
     }
 }
 
+/// Put the variable `id` on an axis of Corners & sweeps and open that page
+/// on the axis. A variable an axis already sweeps opens that axis.
+fn sweep_variable(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    id: DesignVariableId,
+) {
+    let list = variables(cx.model, plan_id);
+    let Some(index) = list.iter().position(|variable| variable.id == id) else {
+        return;
+    };
+    let variable = list[index].clone();
+    let resolved = resolve_design_variables(list).value(index).cloned();
+    let swept = cx
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .find(|dimension| {
+            matches!(&dimension.target, AxisTarget::Variable { name: Some(name) }
+                if name.eq_ignore_ascii_case(&variable.name))
+        })
+        .map(|dimension| dimension.id.clone());
+    let axis = match swept {
+        Some(axis) => axis,
+        None => match add_axis(cx, &variable, resolved) {
+            Ok(axis) => axis,
+            Err(reason) => {
+                record_plan_refusal(cx, format!("{} was not swept: {reason}", variable.name));
+                return;
+            }
+        },
+    };
+    cx.state.simulation_page = SimulationPage::RunSet;
+    cx.state.selected_run_set_dimension = Some(axis);
+    cx.state.run_set_values_draft = None;
+}
+
+/// Add an axis that sweeps `variable` from its value, as one step of Undo,
+/// through the run set's own actions. The id of the new axis, or why the run
+/// set refused it.
+fn add_axis(
+    cx: &mut Cx<'_, SimulateFeature>,
+    variable: &DesignVariable,
+    resolved: Option<Result<f64, String>>,
+) -> Result<String, String> {
+    // The value the axis starts from: as typed when it is a number, what it
+    // resolves to when it names other variables.
+    let values = if read_number(&variable.expression, variable.quantity).is_ok() {
+        variable.expression.clone()
+    } else {
+        match resolved {
+            Some(Ok(value)) => format!("{value}"),
+            Some(Err(reason)) => return Err(reason),
+            None => return Err("it has no value to sweep from".to_owned()),
+        }
+    };
+    let step = cx
+        .model
+        .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES));
+    let before = cx.model.sim_setup.run_set.clone();
+    let targets = super::page_runset::run_set_targets(cx.model);
+    let mut space = before.clone();
+    let dispatch = |space: &mut RunSetState, action: RunSetAction| -> Result<(), String> {
+        let transaction = dispatch_for_plan(space, action, &targets);
+        if transaction.was_adopted() {
+            Ok(())
+        } else {
+            Err(transaction.refusal.as_ref().map_or_else(
+                || transaction.receipt.status_line(),
+                |refusal| refusal.message.clone(),
+            ))
+        }
+    };
+    dispatch(
+        &mut space,
+        RunSetAction::AddDimension(RunSetDimensionKind::Parameter),
+    )?;
+    let axis = space
+        .dimensions
+        .last()
+        .map(|dimension| dimension.id.clone())
+        .ok_or_else(|| "the run set added no axis".to_owned())?;
+    for action in [
+        RunSetAction::SetTarget {
+            id: axis.clone(),
+            text: variable.name.clone(),
+        },
+        RunSetAction::SetValues {
+            id: axis.clone(),
+            text: values,
+        },
+        RunSetAction::Rename {
+            id: axis.clone(),
+            name: variable.name.clone(),
+        },
+    ] {
+        dispatch(&mut space, action)?;
+    }
+
+    // As the run set page commits its own edits: the point selections the
+    // new space re-scopes move with it, or nothing does.
+    cx.model.sim_setup.run_set = space;
+    let prunes = match super::participation::reconcile_selections(cx.model) {
+        Ok(prunes) => prunes,
+        Err(reason) => {
+            cx.model.sim_setup.run_set = before;
+            return Err(reason);
+        }
+    };
+    for prune in prunes {
+        let _ = super::participation::commit_run_at(cx, prune.id, prune.kept);
+    }
+    let line = format!("Swept design variable {}.", variable.name);
+    match cx
+        .model
+        .sim_setup
+        .commit_active_plan_configuration_change(line)
+    {
+        Ok(receipt) => {
+            cx.model
+                .record_setup_change(SimulationPage::RunSet.label(), step);
+            invalidate_preflight(cx);
+            cx.model.record_plan_receipt(receipt.status_line());
+            Ok(axis)
+        }
+        Err(error) => {
+            cx.model.sim_setup.run_set = before;
+            Err(error.to_string())
+        }
+    }
+}
+
 /// The row's menu, while it is up.
 fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
     let Some((id, position)) = cx.state.variables.menu else {
@@ -1224,9 +1378,11 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     };
     #[derive(Clone, Copy)]
     enum Choice {
+        Sweep,
         Duplicate,
         Delete,
     }
+    let name = name_of(cx.model, id);
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let mut open = true;
     let mut chosen = None;
@@ -1240,6 +1396,10 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
+        if ui.button(format!("Sweep {name}\u{2026}")).clicked() {
+            chosen = Some(Choice::Sweep);
+        }
+        ui.separator();
         if ui.button("Duplicate").clicked() {
             chosen = Some(Choice::Duplicate);
         }
@@ -1255,6 +1415,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         cx.state.variables.menu = None;
     }
     match chosen {
+        Some(Choice::Sweep) => sweep_variable(cx, plan_id, id),
         Some(Choice::Duplicate) => duplicate(cx, plan_id, id),
         Some(Choice::Delete) => delete(cx, plan_id, id),
         None => {}

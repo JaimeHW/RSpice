@@ -372,3 +372,62 @@ fn a_new_row_with_nothing_typed_goes_and_one_with_no_value_is_refused() {
     assert_eq!(empty, "RL needs a value.");
     assert!(names(&harness, plan_id).is_empty());
 }
+
+#[test]
+fn sweep_puts_the_variable_on_an_axis_and_opens_corners_and_sweeps_on_it() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("W2", "2*W1")]);
+    let axes = harness.model.sim_setup.run_set.dimensions.len();
+    let id = stored(&harness, "W1").id;
+
+    sweep_variable(&mut harness.cx(), plan_id, id);
+    let axis = harness
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .last()
+        .expect("an axis")
+        .clone();
+    assert_eq!(harness.model.sim_setup.run_set.dimensions.len(), axes + 1);
+    assert_eq!(
+        axis.target,
+        AxisTarget::Variable {
+            name: Some("W1".to_owned())
+        }
+    );
+    assert_eq!(axis.name, "W1");
+    assert_eq!(axis.values_text(), "4u", "the axis starts from the value");
+    assert_eq!(harness.state.simulation_page, SimulationPage::RunSet);
+    assert_eq!(
+        harness.state.selected_run_set_dimension.as_deref(),
+        Some(axis.id.as_str()),
+        "the page opens on the axis"
+    );
+
+    // Swept again, the axis it has opens rather than a second one.
+    harness.state.simulation_page = SimulationPage::Variables;
+    sweep_variable(&mut harness.cx(), plan_id, id);
+    assert_eq!(harness.model.sim_setup.run_set.dimensions.len(), axes + 1);
+    assert_eq!(harness.state.simulation_page, SimulationPage::RunSet);
+
+    // A value that names another variable starts from what it resolves to.
+    let named = stored(&harness, "W2").id;
+    sweep_variable(&mut harness.cx(), plan_id, named);
+    let resolved = harness
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .last()
+        .expect("an axis")
+        .values_text();
+    assert_eq!(resolved, format!("{}", 8e-6));
+
+    harness.model.undo_simulation_setup();
+    harness.model.undo_simulation_setup();
+    assert_eq!(
+        harness.model.sim_setup.run_set.dimensions.len(),
+        axes,
+        "each axis is one step of Undo"
+    );
+}

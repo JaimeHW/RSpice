@@ -1,12 +1,13 @@
 //! The Variables page driven a frame at a time with real input: a variable is
-//! added in a row of its own, a refused name stays on its cell, and the row's
-//! menu deletes a variable.
+//! added in a row of its own, a refused name stays on its cell, the row's menu
+//! deletes a variable, and Sweep puts one on an axis of Corners & sweeps.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 
 use super::stage::show_on_stage;
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_state::state::{DesignVariable, DesignVariableQuantity, SimulationPage};
+use rspice_simulation_contract::run_set::AxisTarget;
 
 /// The page on a stage, its controls found by the names they announce.
 struct Page {
@@ -253,4 +254,36 @@ fn the_rows_menu_deletes_its_variable() {
     page.press("Delete Del");
 
     assert_eq!(page.variables(), [pair("W2", "8u")]);
+}
+
+/// Sweep on the bar puts the selected variable on an axis and opens Corners &
+/// sweeps on that axis.
+#[test]
+fn sweep_on_the_bar_opens_corners_and_sweeps_on_the_new_axis() {
+    let mut page = Page::open(|state| {
+        seed(state, "W1", "4u");
+        state.simulate.selected_design_variable = Some("W1".to_owned());
+    });
+
+    page.press("Sweep\u{2026}");
+
+    let state = &page.app.state;
+    let axis = state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .find(|axis| {
+            axis.target
+                == AxisTarget::Variable {
+                    name: Some("W1".to_owned()),
+                }
+        })
+        .expect("the run set gains an axis on W1");
+    assert_eq!(state.simulate.simulation_page, SimulationPage::RunSet);
+    assert_eq!(
+        state.simulate.selected_run_set_dimension.as_deref(),
+        Some(axis.id.as_str())
+    );
 }
