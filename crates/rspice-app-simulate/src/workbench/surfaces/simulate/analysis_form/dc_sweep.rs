@@ -234,14 +234,28 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, names: DcSweepNames<'_>) 
             points: &mut setup.points,
         },
     );
-    // Disabled rather than merely refused: a control that can be set and then
-    // rejected at preflight teaches the reader nothing a greyed one does not.
-    // Still offered while it is on, so a retrace over something else can be
-    // turned off where the refusal points.
-    let retraces = kind == SweepKind::Source || setup.hysteresis;
-    ui.add_enabled_ui(!setup.nested && retraces, |ui| {
-        super::hinted_switch_row(ui, "Bidirectional", &mut setup.hysteresis, RETRACE);
-    });
+    // Offered wherever the engine retraces, which is over a source: it steps
+    // a temperature, a variable or a device parameter by re-solving every
+    // point from cold, so a retrace there is refused. Over those the row says
+    // so in place of a switch, unless a retrace is on and has to be turned
+    // off where the refusal points.
+    if kind == SweepKind::Source || setup.hysteresis {
+        ui.add_enabled_ui(!setup.nested, |ui| {
+            super::hinted_switch_row(ui, "Bidirectional", &mut setup.hysteresis, RETRACE);
+        });
+    } else {
+        let faint = crate::ui::tokens::Tokens::get(ui.ctx()).color.text_faint;
+        field_cell(ui, "Bidirectional", Some(RETRACE), |ui| {
+            ui.label(
+                egui::RichText::new(NO_RETRACE)
+                    .font(crate::ui::theme::sans(
+                        crate::ui::tokens::FS_0,
+                        crate::ui::theme::FontWeight::Regular,
+                    ))
+                    .color(faint),
+            );
+        });
+    }
     ui.add_enabled_ui(!setup.hysteresis, |ui| {
         switch_row(ui, "Nested sweep", &mut setup.nested);
     });
@@ -262,6 +276,9 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, names: DcSweepNames<'_>) 
         );
     });
 }
+
+/// What the Bidirectional row says over a sweep the engine does not retrace.
+const NO_RETRACE: &str = "Only over a source";
 
 /// What a retrace does, on the Bidirectional switch's hover.
 ///
@@ -405,6 +422,50 @@ mod tests {
                 })
                 .and_then(|node| node.value().map(str::to_owned));
             assert_eq!(shown.as_deref(), Some(kind), "{presses:?}");
+        }
+    }
+
+    /// Bidirectional is a switch wherever the engine retraces, over a source,
+    /// and over a temperature, a variable or a device parameter the row says
+    /// it is only over a source in place of one.
+    #[test]
+    fn bidirectional_is_offered_only_where_the_engine_retraces() {
+        let sources = ["V1".to_owned()];
+        let variables = ["rload".to_owned()];
+        let devices = ["R1:R".to_owned()];
+        let names = DcSweepNames {
+            sources: &sources,
+            variables: &variables,
+            devices: &devices,
+        };
+        let switch = |nodes: &[egui::accesskit::Node]| {
+            nodes
+                .iter()
+                .any(|node| node.label() == Some("Bidirectional"))
+        };
+        let says = |nodes: &[egui::accesskit::Node]| {
+            nodes
+                .iter()
+                .any(|node| node.label() == Some(NO_RETRACE) || node.value() == Some(NO_RETRACE))
+        };
+        let mut setup = DcSetup::default();
+        let nodes = pressed(&mut setup, names, &["Bidirectional"]);
+        assert!(
+            setup.hysteresis,
+            "over a source the switch turns a retrace on"
+        );
+        assert!(switch(&nodes) && !says(&nodes));
+        for source in ["TEMP", "rload", "R1:R"] {
+            let mut setup = DcSetup {
+                source: source.to_owned(),
+                ..DcSetup::default()
+            };
+            let nodes = pressed(&mut setup, names, &[]);
+            assert!(
+                !switch(&nodes),
+                "{source}: no switch the engine would refuse"
+            );
+            assert!(says(&nodes), "{source}: the row says why there is none");
         }
     }
 
