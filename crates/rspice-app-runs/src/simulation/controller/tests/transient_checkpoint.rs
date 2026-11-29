@@ -126,6 +126,45 @@ fn transient_checkpoint_authored_plan_prepares_captures_and_resumes_native_run()
     );
 }
 
+/// A run of several points saves every point's state, each on the result
+/// of its own point, for a later run to continue each point from.
+#[test]
+fn a_run_of_several_points_saves_every_points_state() {
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_simulation_contract::tran_checkpoint::TranCheckpointDraft;
+    let mut draft = AnalysisDraft::for_kind(AnalysisKind::Transient);
+    let AnalysisDraft::Transient(transient) = &mut draft else {
+        unreachable!("a transient's draft")
+    };
+    transient.stop = "20n".into();
+    transient.step = "1n".into();
+    transient.max_step = "1n".into();
+    transient.checkpoint = Some(TranCheckpointDraft {
+        interval: Some("7n".into()),
+        resume: vec![],
+    });
+    let host = super::super::test_execution::run_generated_batches(
+        super::super::test_execution::pvt::run_set_divider(draft, &["-40", "125"]),
+        1,
+    );
+    let run = host.model.simulation.retained.runs.last().expect("the run");
+    let states = run
+        .analyses
+        .iter()
+        .map(|result| {
+            result
+                .transient_checkpoint
+                .as_ref()
+                .map(|state| state.accepted_time())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        vec![Some(20e-9); 4],
+        "every point kept its state at its stop"
+    );
+}
+
 fn images() -> Vec<Arc<[u8]>> {
     let (_, images) = Engine::default()
         .run_tran_checkpoint_schedule_with_startup_mode_and_abort(

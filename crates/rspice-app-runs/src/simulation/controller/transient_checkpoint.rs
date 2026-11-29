@@ -65,9 +65,7 @@ impl SimulationController {
             .retained
             .run_by_sequence_mut(run_id)
             .ok_or("checkpoint target run no longer exists")?;
-        let mut partial = if let Some(previous) =
-            run.find_analysis_by_source_instance(provenance.source_instance_id())
-        {
+        let mut partial = if let Some(previous) = super::task_result(run, &provenance) {
             if previous.provenance() != Some(&provenance) || !previous.is_live_partial() {
                 return Err("checkpoint target no longer matches the active prepared task".into());
             }

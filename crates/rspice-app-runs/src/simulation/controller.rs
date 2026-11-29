@@ -332,6 +332,21 @@ impl Default for SimulationController {
     }
 }
 
+/// The result the prepared task `provenance` names left in `run`, live or
+/// terminal. A task is one point of its analysis, so it is found by its own
+/// identity, not by the analysis it was authored as, which every point of a
+/// run of several shares.
+fn task_result<'a>(
+    run: &'a crate::state::SimulationRun,
+    provenance: &AnalysisResultProvenance,
+) -> Option<&'a AnalysisResult> {
+    run.analyses.iter().rev().find(|result| {
+        result
+            .provenance()
+            .is_some_and(|held| held.source_instance_id() == provenance.source_instance_id())
+    })
+}
+
 impl SimulationController {
     /// Create a new simulation controller
     pub fn new() -> Self {
@@ -1621,8 +1636,7 @@ impl SimulationController {
         analysis: &mut AnalysisResult,
     ) {
         if let Some(provenance) = analysis.provenance()
-            && let Some(live) =
-                run.find_analysis_by_source_instance(provenance.source_instance_id())
+            && let Some(live) = task_result(run, provenance)
             && live.is_live_partial()
             && live.provenance() == Some(provenance)
         {
