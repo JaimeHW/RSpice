@@ -483,6 +483,9 @@ pub(crate) fn campaign_facts(model: &Model, duration: Option<&str>) -> Vec<FactS
             Some((analysis.label.as_str(), point, provenance))
         })
         .collect::<Vec<_>>();
+    if campaigns.is_empty() {
+        return run_mode_facts(run, duration).into_iter().collect();
+    }
     let several = campaigns.len() > 1;
     campaigns
         .iter()
@@ -523,10 +526,49 @@ pub(crate) fn campaign_facts(model: &Model, duration: Option<&str>) -> Vec<FactS
         .collect()
 }
 
-/// Whether the run Verify reads holds a Monte Carlo analysis, and whether its
-/// trials kept their own records.
+/// A Monte Carlo run's facts, read from the run itself: how many trials it
+/// ran and the seed they were drawn from. `None` for a run with no trials.
+fn run_mode_facts(
+    run: &crate::state::SimulationRun,
+    duration: Option<&str>,
+) -> Option<FactSection> {
+    let trials = run
+        .analyses
+        .iter()
+        .filter_map(|analysis| analysis.provenance()?.pvt_point()?.trial())
+        .collect::<Vec<_>>();
+    let seed = trials.first()?.seed;
+    let mut numbers = trials.iter().map(|trial| trial.number).collect::<Vec<_>>();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let mut rows = vec![
+        ("Trials".to_owned(), numbers.len().to_string()),
+        ("Seed".to_owned(), seed_text(seed)),
+    ];
+    if let Some(duration) = duration {
+        rows.push(("Duration".to_owned(), duration.to_owned()));
+    }
+    Some(FactSection {
+        title: "Monte Carlo".to_owned(),
+        rows,
+    })
+}
+
+/// Whether the run Verify reads holds Monte Carlo trials, and whether they
+/// kept their own records. A Monte Carlo run's trials are its own analyses,
+/// each a record of its own.
 fn monte_carlo_in_run(model: &Model) -> Option<bool> {
     model.simulation.active_run().and_then(|run| {
+        let trials = run.analyses.iter().any(|analysis| {
+            analysis
+                .provenance()
+                .and_then(|provenance| provenance.pvt_point())
+                .and_then(rspice_results::provenance::AnalysisResultPvtPoint::trial)
+                .is_some()
+        });
+        if trials {
+            return Some(true);
+        }
         run.analyses
             .iter()
             .find_map(|analysis| match &analysis.family_metadata {
@@ -584,12 +626,10 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         cx.state.verification.yield_limit_draft = None;
         if empty_line(
             ui,
-            "This run has no Monte Carlo analysis.",
-            Some("Add a Monte Carlo analysis"),
+            "This run has no Monte Carlo trials.",
+            Some("Set up Monte Carlo"),
         ) {
-            let result =
-                open_analysis_configuration(cx, crate::simulation::plan::AnalysisKind::MonteCarlo);
-            record_action(&mut cx.state.verification, result);
+            cx.execute(SimulateCommand::Page(crate::state::SimulationPage::RunSet).key());
         }
         return;
     };

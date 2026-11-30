@@ -97,60 +97,6 @@ fn selecting_a_golden_regression_baseline_pins_its_dataset_atomically() {
     );
 }
 
-fn retain_preflight_report(harness: &mut FeatureHarness<SimulateFeature>) {
-    let (plan_id, plan_revision) = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .map(|plan| (plan.id(), plan.revision()))
-        .expect("default plan");
-    let (topology_root, topology_revision, topology_closure) =
-        harness.model.configured_topology_revision();
-    harness.runs.preflight = crate::workbench::app_state::run_preflight::PreflightDialogState {
-        report: Some(crate::state::PreflightReport {
-            project_revision: harness.model.workspace.content.project.revision().get(),
-            topology_root,
-            topology_revision,
-            topology_closure,
-            simulation_plan_id: Some(plan_id),
-            simulation_plan_revision: Some(plan_revision),
-            blockers: Vec::new(),
-            advisories: Vec::new(),
-            prepared: None,
-        }),
-        ..Default::default()
-    };
-}
-
-#[test]
-fn verify_plan_insertion_invalidates_retained_preflight_evidence() {
-    let mut harness = SimulateTestHost::harness();
-    retain_preflight_report(&mut harness);
-    let source_revision = harness
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("default plan")
-        .revision();
-
-    open_analysis_configuration(
-        &mut harness.cx(),
-        crate::simulation::plan::AnalysisKind::Noise,
-    )
-    .expect("missing analysis inserts and opens");
-
-    assert_eq!(
-        harness
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("plan remains available")
-            .revision(),
-        source_revision.next().expect("revision advances")
-    );
-    assert!(harness.runs.preflight.report.is_none());
-}
-
 #[test]
 fn verification_requires_an_explicit_active_run_selection() {
     let mut harness = SimulateTestHost::harness();

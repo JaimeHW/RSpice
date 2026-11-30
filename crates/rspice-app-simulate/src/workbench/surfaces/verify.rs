@@ -185,35 +185,6 @@ fn verified_analysis(analysis: &crate::state::AnalysisResult) -> bool {
     analysis.success && analysis.provenance.is_some()
 }
 
-fn open_analysis_configuration(
-    cx: &mut Cx<'_, SimulateFeature>,
-    kind: crate::simulation::plan::AnalysisKind,
-) -> Result<(), String> {
-    let mut setup = cx.model.sim_setup.clone();
-    let (id, plan_changed) = {
-        let plan = setup.stable_analysis_plan_mut()?;
-        if let Some(instance) = plan
-            .instances()
-            .iter()
-            .find(|instance| instance.kind() == kind)
-        {
-            (instance.id(), false)
-        } else {
-            (
-                plan.insert(kind).map_err(|error| error.to_string())?.0,
-                true,
-            )
-        }
-    };
-    if plan_changed {
-        cx.model.sim_setup = setup;
-        invalidate_plan_bound_preflight(cx);
-    }
-    cx.state.active_analysis_instance = Some(id);
-    cx.wb.activate(super::super::state::Workspace::Simulate);
-    Ok(())
-}
-
 /// Invalidate both visible preflight evidence and the controller's retained
 /// one-use permit at the same boundary as an authoritative plan mutation.
 /// Historical results remain immutable and are intentionally unaffected.
