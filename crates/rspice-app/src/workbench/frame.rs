@@ -773,12 +773,23 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         .and_then(|receipt| receipt.simulation_plan_id())
         .and_then(|plan_id| state.model.sim_setup.plan_name(plan_id))
         .map(|name| name.as_str().to_owned());
-    // One of the enabled tests is named in its title instead.
-    let saved = saved_detail(
-        plan.as_deref().filter(|_| membership.is_none()),
-        retained,
-        run.elapsed_time,
-    );
+    // A run that ended as some of its tasks ran again in it says what ran
+    // again and what that took, not what the whole run holds; a run with a
+    // name of its own is named by it rather than by its test, and one of
+    // the enabled tests is named in its title instead.
+    let rerun = run.reruns.last();
+    let elapsed_seconds = rerun.map_or(run.elapsed_time, |rerun| {
+        (rerun.ended - rerun.started).max(0.0)
+    });
+    let saved = match rerun {
+        Some(rerun) => rerun_detail(rerun.tasks.len(), elapsed_seconds),
+        None => saved_detail(
+            run.own_name()
+                .or_else(|| plan.as_deref().filter(|_| membership.is_none())),
+            retained,
+            run.elapsed_time,
+        ),
+    };
     let (kind, title, detail) = match run.lifecycle {
         // The reader's own Stop. The Console and the status bar already say
         // it, and a warning for doing what they asked would be noise.
@@ -892,7 +903,7 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         title,
         detail,
         action,
-        elapsed_seconds: run.elapsed_time,
+        elapsed_seconds,
     })
 }
 
@@ -948,6 +959,19 @@ fn campaign_notice(
 /// `Nightly AC · 3 analyses saved · 12.40 s`. The plan is left out for a run
 /// that had none, such as a typed deck. The time is written the way the
 /// run's end line in the Console writes it.
+/// What running some of a run's tasks again in it did: `1 point run again ·
+/// 0.046 s`.
+fn rerun_detail(points: usize, elapsed_seconds: f64) -> String {
+    let points = match points {
+        1 => "1 point".to_owned(),
+        points => format!("{points} points"),
+    };
+    format!(
+        "{points} run again \u{b7} {}",
+        rspice_app_state::quantity::format_elapsed(elapsed_seconds)
+    )
+}
+
 fn saved_detail(plan: Option<&str>, retained: usize, elapsed_seconds: f64) -> String {
     let saved = match retained {
         0 => "no analyses saved".to_owned(),
@@ -2067,6 +2091,75 @@ mod tests {
         assert_eq!(
             activity[0].action(),
             Some(NotificationAction::OpenRunInResults { run_sequence: 1 })
+        );
+    }
+
+    /// A run some of whose tasks ran again in it says what ran again and
+    /// what that took, not the whole run's results; a run of some tasks
+    /// alone is named by its own name rather than its test's.
+    #[test]
+    fn a_rerun_says_what_ran_again_and_a_named_run_is_named_by_its_name() {
+        use rspice_app_state::state::{
+            AnalysisResult, AnalysisType, SimulationRunLifecycle as Lifecycle,
+        };
+
+        let ctx = Context::default();
+        let mut app = RSpiceApp::test_instance();
+        let plan_id = app
+            .state
+            .model
+            .sim_setup
+            .create_plan("Nightly AC")
+            .expect("a plan to run");
+        let run = app
+            .state
+            .model
+            .simulation
+            .start_prepared_run(plan_receipt(plan_id))
+            .expect("a prepared run");
+        for index in 1..=42 {
+            run.add_analysis(AnalysisResult::new(index, AnalysisType::Ac, "ac"));
+        }
+        run.lifecycle = Lifecycle::Running;
+        announce_run_completion(&ctx, &mut app);
+        let run = &mut app.state.model.simulation.retained.runs[0];
+        run.lifecycle = Lifecycle::Completed;
+        run.elapsed_time = 1.55;
+        run.reruns.push(rspice_results::run::RunRerun {
+            started: 100.0,
+            ended: 100.046,
+            tasks: vec![rspice_app_state::product::AnalysisInstanceId::new()],
+        });
+        announce_run_completion(&ctx, &mut app);
+
+        let activity = app.state.workbench.toasts.activity();
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].title(), "Run 1 complete");
+        assert_eq!(activity[0].message(), "1 point run again \u{b7} 0.046 s");
+
+        let run = app
+            .state
+            .model
+            .simulation
+            .start_prepared_run(plan_receipt(plan_id))
+            .expect("a prepared run");
+        run.add_analysis(AnalysisResult::new(1, AnalysisType::Ac, "ac"));
+        run.rename("Run 2 \u{b7} Rerun of Run 1: TT, 27 \u{b0}C, r = 1k");
+        run.lifecycle = Lifecycle::Running;
+        announce_run_completion(&ctx, &mut app);
+        let run = &mut app.state.model.simulation.retained.runs[0];
+        run.lifecycle = Lifecycle::Completed;
+        run.elapsed_time = 0.068;
+        announce_run_completion(&ctx, &mut app);
+
+        let activity = app.state.workbench.toasts.activity();
+        let named = activity
+            .iter()
+            .find(|toast| toast.title() == "Run 2 complete")
+            .expect("the named run is announced");
+        assert_eq!(
+            named.message(),
+            "Rerun of Run 1: TT, 27 \u{b0}C, r = 1k \u{b7} 1 analysis saved \u{b7} 0.068 s"
         );
     }
 
