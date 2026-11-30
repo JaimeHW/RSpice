@@ -898,6 +898,12 @@ impl Engineer {
         lock.push(".rspice.lock");
         let _ = std::fs::remove_file(PathBuf::from(lock));
         assert!(loaded, "the project reopens");
+        // What its first frame reads: the outputs the test gained after the
+        // shown run, read from that run.
+        let model = &mut reopened.state.model;
+        model
+            .simulation
+            .refresh_verification(&model.sim_setup, &model.workspace.content);
         reopened
     }
 }
