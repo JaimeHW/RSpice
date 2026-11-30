@@ -229,6 +229,9 @@ const OBJECT_SEEDS: &[(AnalysisKind, &str, &str)] = &[
     // that instance is the frozen plan's question, not the draft's.
     (AnalysisKind::MonteCarlo, "base_analysis", STUDY_BASE),
     (AnalysisKind::Optimization, "base_analysis", STUDY_BASE),
+    // A differential loop probe's loop. `None` is the one probe; naming a
+    // loop splits the probe into its two halves and writes `loop=cm`.
+    (AnalysisKind::Stb, "pair", r#""CommonMode""#),
 ];
 
 /// The instance identity [`OBJECT_SEEDS`] names as a study's base analysis.
