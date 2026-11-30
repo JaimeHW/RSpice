@@ -137,10 +137,11 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
     // A pass replaces the run a hold kept, and a Run press asks again.
     state.runs_mut().preflight.held_for_memory = None;
     if queue {
-        let execution = &state.model().simulation.execution;
-        if execution.has_active_execution() || execution.trigger_simulation {
-            state.prompt("A simulation is already running or waiting to start.");
-            return;
+        // A run already authorized and waiting for the next frame starts (or
+        // queues) now, so this press prepares a run of its own behind it.
+        if state.model().simulation.execution.trigger_simulation {
+            state.model_mut().simulation.execution.trigger_simulation = false;
+            controller.start_simulation(state);
         }
         // The first Run of a plan nobody has edited picks its analysis from
         // the drawing's sources. The choice is a plan edit, and the frame that

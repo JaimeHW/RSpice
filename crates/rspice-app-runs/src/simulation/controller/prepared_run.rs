@@ -913,12 +913,6 @@ impl SimulationController {
     ) -> Result<super::SimulationCampaignDispatchReceipt, String> {
         const MAX_CAMPAIGN_MEMBERS: usize = 64;
 
-        if self.has_active_batch() || self.active_campaign.is_some() {
-            return Err(
-                "A simulation run or campaign is already active; stop it before queuing another campaign"
-                    .to_owned(),
-            );
-        }
         let name = name.trim();
         if name.is_empty() {
             return Err("Campaign name must not be empty".to_owned());
@@ -968,7 +962,9 @@ impl SimulationController {
         self.clear_prepared_run();
         state.runs_mut().preflight.invalidate();
         self.design_execution_epoch = state.model().design_execution_epoch;
-        self.active_campaign = Some(super::ActiveSimulationCampaign {
+        // A campaign asked for while a run goes waits behind it.
+        let behind_another = self.has_active_batch() || self.active_campaign.is_some();
+        let campaign = super::ActiveSimulationCampaign {
             id: campaign_id,
             name: name.to_owned(),
             member_count: member_count as u32,
@@ -978,7 +974,16 @@ impl SimulationController {
             cancelled: false,
             pending: members,
             started: crate::time_compat::Instant::now(),
-        });
+        };
+        if behind_another {
+            self.queue_campaign(state.model_mut(), campaign, task_count);
+            return Ok(super::SimulationCampaignDispatchReceipt {
+                campaign_id,
+                member_count,
+                task_count,
+            });
+        }
+        self.active_campaign = Some(campaign);
         state.model_mut().record(
             LogSeverity::Info,
             crate::diagnostics::LogSource::Run,

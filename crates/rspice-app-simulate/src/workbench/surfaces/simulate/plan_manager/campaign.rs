@@ -509,11 +509,6 @@ fn start_campaign(
     name: &str,
     member_ids: &[SimulationPlanId],
 ) -> Result<Option<String>, String> {
-    if cx.model.simulation.execution.has_active_execution()
-        || cx.model.simulation.execution.trigger_simulation
-    {
-        return Err("A simulation is already running or waiting to start".to_owned());
-    }
     // A draft the controller refuses is refused at once; it prepares nothing.
     if waiting::compiling() && declared_refusal(name, member_ids).is_none() {
         return Ok(None);
