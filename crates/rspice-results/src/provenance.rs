@@ -65,11 +65,13 @@ pub struct AnalysisResultTrial {
 
 impl AnalysisResultTrial {
     /// The trial as a family member names it, the way every judge and
-    /// reader of a Monte Carlo trial reads one.
+    /// reader of a Monte Carlo trial reads one: indexed from 0, as a family
+    /// indexes its members, so trial 1 is member 0 and every reader numbers
+    /// it 1.
     #[must_use]
     pub fn member(self) -> crate::family_measurements::FamilyMemberId {
         crate::family_measurements::FamilyMemberId::MonteCarloTrial {
-            index: usize::try_from(self.number).unwrap_or(usize::MAX),
+            index: usize::try_from(self.number.saturating_sub(1)).unwrap_or(usize::MAX),
             seed: self.seed,
         }
     }

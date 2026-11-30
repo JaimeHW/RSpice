@@ -207,11 +207,17 @@ fn seed_analyses(model: &mut Model, analyses: Vec<AnalysisResult>) {
     model.simulation.view.active_run_idx = Some(0);
 }
 
+/// `analysis` as `source_instance_id`'s task produced it, at the point it
+/// already names, if any.
 fn attributed_to(
     analysis: AnalysisResult,
     source_instance_id: AnalysisInstanceId,
     source_revision: ObjectRevision,
 ) -> AnalysisResult {
+    let point = analysis
+        .provenance()
+        .and_then(|provenance| provenance.pvt_point())
+        .cloned();
     analysis.with_provenance(
         crate::state::AnalysisResultProvenance::new(
             source_instance_id,
@@ -219,7 +225,8 @@ fn attributed_to(
             ContentDigest::from_bytes([0x5a; 32]),
             Vec::new(),
         )
-        .expect("fixture provenance is internally valid"),
+        .expect("fixture provenance is internally valid")
+        .with_pvt_point(point),
     )
 }
 
@@ -259,6 +266,18 @@ fn sealed_run_at(
         ContentDigest::from_bytes([analysis_kind_tag; 32]),
     )
     .expect("fixture task receipt is internally valid");
+    let mut run = sealed_run_of(run_number, plan_id, vec![task]);
+    run.add_analysis(attributed_to(analysis, source_instance_id, source_revision));
+    run
+}
+
+/// A run of `plan_id` sealed by a prepared receipt of `tasks`, holding no
+/// analysis yet.
+fn sealed_run_of(
+    run_number: u64,
+    plan_id: crate::product::SimulationPlanId,
+    tasks: Vec<crate::state::PreparedRunTaskReceipt>,
+) -> SimulationRun {
     let receipt = crate::state::PreparedRunReceipt::new(crate::state::PreparedRunReceiptInput {
         source_domain: crate::state::AnalysisResultSourceDomain::SimulationPlan,
         simulation_plan_id: Some(plan_id),
@@ -271,12 +290,10 @@ fn sealed_run_at(
         project_model_sources: Vec::new(),
         specifications: Vec::new(),
         specification_policy: rspice_results::specification::PreparedSpecificationPolicy::default(),
-        tasks: vec![task],
+        tasks,
     })
     .expect("fixture run receipt is internally valid");
-    let mut run = SimulationRun::new_prepared(run_number, receipt);
-    run.add_analysis(attributed_to(analysis, source_instance_id, source_revision));
-    run
+    SimulationRun::new_prepared(run_number, receipt)
 }
 
 pub(super) fn limit(
@@ -307,18 +324,6 @@ fn seed_run(model: &mut Model, analysis: AnalysisResult) {
 
 /// The seed the Monte Carlo fixture's campaign ran from.
 const MONTE_CARLO_SEED: u64 = 0x1A2B;
-
-/// A Monte Carlo analysis with one trial per sample, each of which measured
-/// `gain` in dB.
-fn gain_campaign(samples: Vec<f64>) -> AnalysisResult {
-    campaign(
-        MONTE_CARLO_SEED,
-        samples
-            .into_iter()
-            .map(|sample| vec![("gain", "dB", sample)])
-            .collect(),
-    )
-}
 
 /// A Monte Carlo analysis seeded from `seed`, one trial per entry of
 /// `trials`, each measuring its own (name, unit, value)s. Only an output
@@ -396,32 +401,84 @@ fn campaign(seed: u64, trials: Vec<Vec<(&str, &str, f64)>>) -> AnalysisResult {
     )
 }
 
-/// The Monte Carlo fixture's seeding: forty trials of the plan's Monte Carlo
-/// analysis and its 40 dB gain floor, judged as the frame judges them.
+/// The Monte Carlo fixture's seeding: a run of the plan in Corners &
+/// sweeps' Monte Carlo mode, with no nominal run first, its AC analysis
+/// measuring gain at each of forty trials, each trial at a point of its
+/// own, and the plan's 40 dB gain floor, judged as the frame judges them.
+/// Trials 8, 20 and 32 are under the floor.
 pub fn seed_monte_carlo(model: &mut Model) {
     let plan = model
         .sim_setup
         .stable_analysis_plan_mut()
         .expect("default plan");
     let (source, _) = plan
-        .insert(AnalysisKind::MonteCarlo)
-        .expect("the plan takes a Monte Carlo analysis");
+        .insert(AnalysisKind::Ac)
+        .expect("the plan takes an AC analysis");
     let (plan_id, revision) = (plan.id(), plan.revision());
-    let samples = (0..40)
-        .map(|index| match index {
-            7 => 39.2,
-            19 => 39.7,
-            31 => 38.9,
-            _ => 40.4 + f64::from(index % 9) * 0.35,
+    let gain = |number: u64| match number {
+        8 => 39.2,
+        20 => 39.7,
+        32 => 38.9,
+        _ => 40.4 + ((number - 1) % 9) as f64 * 0.35,
+    };
+    let tag = AnalysisKind::Ac.canonical_kind().tag();
+    // Each trial is the plan's AC analysis run at a point the run set
+    // derived, as Run seals it: a task of its own.
+    let derived = |number: u64| {
+        crate::product::DerivedAnalysisIdentity::new(source, format!("monte-carlo-trial/{number}"))
+            .expect("a derivation role is a non-empty literal")
+    };
+    let measured = |number: u64, value: f64| {
+        let point = crate::state::AnalysisResultPvtPoint::new("TT", Some(1.8), 27.0, None, false)
+            .expect("a finite point")
+            .with_trial(Some(rspice_results::provenance::AnalysisResultTrial {
+                number,
+                seed: MONTE_CARLO_SEED,
+            }));
+        let mut analysis = AnalysisResult::new(1, AnalysisType::Ac, "AC").with_provenance(
+            crate::state::AnalysisResultProvenance::new_with_authored_source_domain(
+                crate::state::AnalysisResultSourceDomain::SimulationPlan,
+                derived(number).instance_id(),
+                source,
+                revision,
+                ContentDigest::from_bytes([0x5a; 32]),
+                Vec::new(),
+            )
+            .expect("fixture provenance is internally valid")
+            .with_pvt_point(Some(point)),
+        );
+        analysis.success = true;
+        analysis.measurements = vec![rspice_core::MeasureResult {
+            name: "gain".to_owned(),
+            value: Some(value),
+            raw_value: Some(value),
+            error: None,
+            passed: true,
+            expected: None,
+            tolerance: None,
+            failure_limit: None,
+            failure_limit_exceeded: false,
+            event_axis: None,
+            units: None,
+        }];
+        analysis
+    };
+    let tasks = (1..=40)
+        .map(|number| {
+            crate::state::PreparedRunTaskReceipt::new_derived(
+                derived(number),
+                revision,
+                Vec::new(),
+                tag,
+                ContentDigest::from_bytes([tag; 32]),
+            )
+            .expect("fixture task receipt is internally valid")
         })
-        .collect::<Vec<f64>>();
-    let mut run = sealed_run_at(
-        3,
-        plan_id,
-        (source, revision),
-        AnalysisKind::MonteCarlo.canonical_kind().tag(),
-        gain_campaign(samples),
-    );
+        .collect();
+    let mut run = sealed_run_of(3, plan_id, tasks);
+    for number in 1..=40 {
+        run.add_analysis(measured(number, gain(number)));
+    }
     run.restore_lifecycle(SimulationRunLifecycle::Completed, 12.4)
         .expect("a finite elapsed time");
     model.simulation.retained.runs = vec![run].into();

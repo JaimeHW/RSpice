@@ -14,8 +14,8 @@ use crate::ui::widgets::table::Selection;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
-/// Forty trials of the plan's Monte Carlo analysis, judged against its 40 dB
-/// gain floor: three are under it.
+/// Forty trials of Corners & sweeps' Monte Carlo, judged against the plan's
+/// 40 dB gain floor: three are under it.
 fn monte_carlo_app() -> FeatureHarness<SimulateFeature> {
     let mut harness = SimulateTestHost::harness();
     seed_monte_carlo(&mut harness.model);
@@ -185,19 +185,56 @@ fn nothing_selected_selects_the_first_failing_row_else_the_first() {
     assert_eq!(selected(&harness), Some(RowKey::Number(0)));
 }
 
-/// A failing trial opens its Monte Carlo analysis in Results narrowed to
-/// that trial.
+/// A failing trial opens in Results as that trial: a campaign analysis
+/// narrowed to its member, a Corners & sweeps trial as its own analysis.
 #[test]
 fn a_failing_trial_opens_in_results_as_its_member() {
     let mut harness = monte_carlo_app();
     let statistics = sheet(&harness).rows[0].statistics.clone().expect("trials");
     let trial = &statistics.trials[19];
-    let evidence = trial_evidence(harness.model.simulation.active_run().expect("run"), trial)
-        .expect("the trial is a member of its family");
-    assert_eq!(evidence.sample, Some(19));
+    assert_eq!(trial_number(trial), "20");
+    let run = harness.model.simulation.active_run().expect("run");
+    let evidence = trial_evidence(run, trial).expect("the trial is in the run");
+    let number = run.analyses[evidence.analysis]
+        .provenance()
+        .and_then(|provenance| provenance.pvt_point()?.trial())
+        .map(|trial| trial.number);
+    assert_eq!(
+        (number, evidence.sample),
+        (Some(20), None),
+        "trial 20 is an analysis of its own, opened whole"
+    );
     open_in_results(&mut harness.cx(), evidence);
     assert_eq!(
         harness
+            .model
+            .simulation
+            .active_analysis()
+            .map(|analysis| analysis.id),
+        Some(harness.model.simulation.active_run().expect("run").analyses[evidence.analysis].id),
+        "Results opens on the trial's analysis"
+    );
+    assert!(
+        harness
+            .wb
+            .outbox
+            .take::<crate::workbench::framework::requests::SetFamilyFilter>()
+            .is_none(),
+        "no family to narrow"
+    );
+
+    let mut family = SimulateTestHost::harness();
+    seed_monte_carlo_over_different_trials(&mut family.model);
+    let statistics = sheet(&family).rows[0].statistics.clone().expect("trials");
+    let evidence = trial_evidence(
+        family.model.simulation.active_run().expect("run"),
+        &statistics.trials[19],
+    )
+    .expect("the trial is a member of its family");
+    assert_eq!(evidence.sample, Some(19));
+    open_in_results(&mut family.cx(), evidence);
+    assert_eq!(
+        family
             .wb
             .outbox
             .take::<crate::workbench::framework::requests::SetFamilyFilter>()
@@ -304,11 +341,20 @@ fn the_campaigns_behind_the_statistics_are_named_by_their_points() {
 
     let mut harness = SimulateTestHost::harness();
     seed_monte_carlo(&mut harness.model);
-    let titles = campaign_facts(&harness.model, None)
+    let campaigns = campaign_facts(&harness.model, None)
         .into_iter()
-        .map(|campaign| (campaign.title, campaign.rows.len()))
+        .map(|campaign| (campaign.title, campaign.rows))
         .collect::<Vec<_>>();
-    assert_eq!(titles, [("Monte Carlo".to_owned(), 3)]);
+    assert_eq!(
+        campaigns,
+        [(
+            "Monte Carlo".to_owned(),
+            [("Trials", "40"), ("Seed", "6699")]
+                .map(|(label, value)| (label.to_owned(), value.to_owned()))
+                .to_vec()
+        )],
+        "a Corners & sweeps run's trials, read from the run"
+    );
     assert!(campaign_facts(&SimulateTestHost::harness().model, None).is_empty());
 }
 

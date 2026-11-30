@@ -516,10 +516,19 @@ const fn verdict(status: RowStatus) -> (&'static str, Tone) {
 /// a Monte Carlo trial, or else a point of the sweep.
 fn worst_head(run: Option<&SimulationRun>) -> &'static str {
     use AnalysisResultFamilyMetadata as Family;
-    let family = run
-        .into_iter()
-        .flat_map(|run| &run.analyses)
-        .find_map(|analysis| analysis.family_metadata.as_ref());
+    let analyses = || run.into_iter().flat_map(|run| &run.analyses);
+    // Corners & sweeps' Monte Carlo keeps each trial as an analysis of its
+    // own, at a point that drew it.
+    let trials = analyses().any(|analysis| {
+        analysis
+            .provenance()
+            .and_then(|provenance| provenance.pvt_point()?.trial())
+            .is_some()
+    });
+    if trials {
+        return "Worst trial";
+    }
+    let family = analyses().find_map(|analysis| analysis.family_metadata.as_ref());
     match family {
         Some(Family::Corner { .. }) => "Worst corner",
         Some(Family::MonteCarlo { .. }) => "Worst trial",

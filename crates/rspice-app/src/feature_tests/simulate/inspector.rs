@@ -17,8 +17,9 @@ fn verify_app(page: VerificationPage) -> RSpiceApp {
     app
 }
 
-/// The Verify fixtures' Monte Carlo run: forty trials of seed 0x1A2B against
-/// a 40 dB gain floor, judged into the verification sheet.
+/// The Verify fixtures' Monte Carlo run: forty Corners & sweeps trials of
+/// seed 0x1A2B against a 40 dB gain floor, judged into the verification
+/// sheet.
 fn verify_monte_carlo() -> RSpiceApp {
     let mut app = verify_app(VerificationPage::MonteCarlo);
     seed_monte_carlo(&mut app.state.model);
@@ -127,7 +128,7 @@ fn the_verify_inspector_states_the_monte_carlo_run_without_its_dataset_identity(
 
     assert_states(
         &painted,
-        &["Monte Carlo", "40 / 40", "6699", "Pseudo-random", "12.4 s"],
+        &["Monte Carlo", "Trials", "40", "Seed", "6699", "12.4 s"],
         &[
             "Run definition",
             "Wilson",

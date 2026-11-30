@@ -363,19 +363,19 @@ pub(crate) fn selected_trial(
         .then_some(SelectedTrial { row, trial })
 }
 
-/// Where a trial sits in its analysis's family, for the family view's filter.
+/// Where a trial sits in its analysis's family, for the family view's
+/// filter. A Corners & sweeps trial is an analysis of its own, which opens
+/// whole.
 fn trial_evidence(run: &crate::state::SimulationRun, trial: &Trial) -> Option<Evidence> {
     let analysis = run.analyses.get(trial.analysis)?;
-    let sample = match &trial.member {
-        Some(member) => Some(
-            analysis
-                .family_metadata
-                .as_ref()?
+    let sample = match (&trial.member, analysis.family_metadata.as_ref()) {
+        (Some(member), Some(family)) => Some(
+            family
                 .member_measurements()
                 .iter()
                 .position(|measured| measured.member == *member)?,
         ),
-        None => None,
+        _ => None,
     };
     Some(Evidence {
         analysis: trial.analysis,
