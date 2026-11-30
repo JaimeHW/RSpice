@@ -601,7 +601,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Plot against… | plot-against |  | off: click a waveform strip in Results",
             "Minor grid | toggle-minor-grid | Shift+G | off: open a result in Results | unchecked",
             "Plot properties… | plot-properties |  | off: open a result in Results",
-            "Calculator… | calculator | E | on",
+            "Calculator | calculator | E | on",
             "Selected trace >",
             "  Send to calculator | send-trace-to-calculator |  | off: select a trace in Results",
             "  Spectrum | trace-spectrum |  | off: select a trace in Results",

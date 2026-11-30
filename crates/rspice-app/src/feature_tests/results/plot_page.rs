@@ -127,11 +127,16 @@ fn plots(user: &User, signal: &str) -> bool {
     on_page(user).iter().any(|(name, _)| *name == entry)
 }
 
-/// The panes the page draws, top to bottom.
+/// The panes the page draws, top to bottom: not the links and legend
+/// controls named after a pane, such as a legend row's "Curves of the V pane".
 fn panes(user: &User) -> Vec<(String, egui::Rect)> {
     let mut panes: Vec<(String, egui::Rect)> = on_page(user)
         .into_iter()
-        .filter(|(name, _)| name.ends_with(" pane") && !name.starts_with("Open in Results"))
+        .filter(|(name, _)| {
+            name.ends_with(" pane")
+                && !name.starts_with("Open in Results")
+                && !name.starts_with("Curves of the ")
+        })
         .collect();
     panes.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
     panes

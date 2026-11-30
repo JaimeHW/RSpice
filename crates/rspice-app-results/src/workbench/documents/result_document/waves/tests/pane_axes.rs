@@ -229,12 +229,10 @@ fn a_pane_of_many_curves_counts_every_curve_its_row_cannot_name() {
     show_only(&mut state, |_| true);
     let output = settled(&ctx, &mut state, FRAME);
     let named = legend_names(&ctx, &output).len();
-    let counted: usize = output
-        .platform_output
-        .accesskit_update
-        .iter()
-        .flat_map(|update| &update.nodes)
-        .find_map(|(_, node)| node.label()?.strip_prefix('+')?.parse().ok())
+    // The figure the legend's trace list section paints: "+397".
+    let counted: usize = super::conversion::texts(&output.shapes)
+        .into_iter()
+        .find_map(|(text, _)| text.strip_prefix('+')?.parse().ok())
         .expect("the row counts the curves it cannot name");
     assert!(named > 0, "the row names the curves that fit");
     assert_eq!(named + counted, 400, "every curve is named or counted");

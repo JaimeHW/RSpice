@@ -183,7 +183,8 @@ fn an_expression_hides_and_shows_from_its_pane_legend() {
         |state: &ResultsTestHost| state.results.results.session.analysis_exprs[&key][0].visible;
     assert!(!visible(&state), "the swatch hides the expression");
     let output = settled(&ctx, &mut state);
-    let hidden = text(&output, "1 hidden").expect("the pane counts the hidden expression");
+    // The legend's trace list section counts it among the curves off the row.
+    let hidden = text(&output, "+1").expect("the pane counts the hidden expression");
     click(
         &ctx,
         &mut state,
