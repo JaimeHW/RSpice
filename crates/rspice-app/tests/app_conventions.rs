@@ -1555,6 +1555,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
         &[
             ("lib.rs", "app_state"),
             ("lib.rs", "controller"),
+            ("lib.rs", "kept_trials"),
             ("lib.rs", "multi_run"),
             ("lib.rs", "output_contract"),
             ("lib.rs", "preflight"),
@@ -1578,7 +1579,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
                 "thread_preparations",
             ),
             ("simulation/controller/test_execution.rs", "dc_history"),
-            ("simulation/controller/test_execution.rs", "monte_carlo"),
             ("simulation/controller/test_execution.rs", "pvt"),
             ("simulation/controller/test_execution.rs", "saved_outputs"),
             ("simulation/output_contract.rs", "fixtures"),

@@ -1,3 +1,7 @@
+//! Import… on the Kept trials row through the real store: a kept-trials
+//! file reads into the project that asked for it, and into no design that
+//! replaced it while the picker was open.
+
 use rspice_results::provenance::AnalysisResultTrial;
 use rspice_results::run_facts::{MonteCarloCampaign, RunFacts};
 use rspice_simulation_contract::run_set::RunMode;
