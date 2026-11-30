@@ -268,6 +268,7 @@ c1 ctrl 0 159.154943091895n
         stop_freq,
         probe,
         compute_nyquist,
+        pair: None,
     } = card
     else {
         unreachable!("the card was selected by its variant");

@@ -23,6 +23,7 @@ mod sensitivity_probe_contract;
 mod stability_projection;
 mod stb_availability;
 mod stb_dc_gain;
+mod stb_differential;
 mod stb_loopgain;
 mod stb_precision;
 mod stb_zero_gain;

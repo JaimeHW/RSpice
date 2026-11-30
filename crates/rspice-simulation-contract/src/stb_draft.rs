@@ -31,6 +31,52 @@ pub enum StbProbeReference {
     Entered,
 }
 
+/// Which loop a differential loop probe measures: its two halves driven in
+/// opposite phase (the differential loop) or in phase (the common-mode loop).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StbLoop {
+    #[default]
+    Differential,
+    CommonMode,
+}
+
+impl StbLoop {
+    pub const ALL: [Self; 2] = [Self::Differential, Self::CommonMode];
+
+    /// The `.STB` card's `LOOP=` value.
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Differential => "dm",
+            Self::CommonMode => "cm",
+        }
+    }
+
+    /// The form's name for the loop.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Differential => "Differential",
+            Self::CommonMode => "Common mode",
+        }
+    }
+}
+
+/// The second probe of a differential loop and the loop the pair measures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StbProbePair {
+    /// The 0 V source in the other half of the loop.
+    pub second: String,
+    pub loop_mode: StbLoop,
+}
+
+/// The two 0 V sources a differential loop probe writes, by the element name
+/// the probe is written as: the first half's, then the second's.
+#[must_use]
+pub fn differential_probe_halves(written: &str) -> [String; 2] {
+    let written = written.trim();
+    [format!("{written}_P"), format!("{written}_N")]
+}
+
 /// Refuse a probe reference that names a loop probe the drawing no longer
 /// holds.
 ///
@@ -94,6 +140,10 @@ pub struct StbConfig {
     pub sweep_type: FrequencySweep,
     /// Retain the Nyquist contour alongside the Bode data
     pub compute_nyquist: bool,
+    /// The loop a differential probe measures; `None` is a one-probe loop.
+    /// With it, `probe_source` names the differential probe, whose two
+    /// halves [`differential_probe_halves`] spells.
+    pub pair: Option<StbLoop>,
 }
 
 impl Default for StbConfig {
@@ -108,6 +158,7 @@ impl Default for StbConfig {
             num_points: 10,
             sweep_type: FrequencySweep::Decade,
             compute_nyquist: true,
+            pair: None,
         }
     }
 }
@@ -116,15 +167,33 @@ impl StbConfig {
     /// The `.STB` directive, in the token order the netlist parser accepts:
     /// variation, points, start, stop, then the probe.
     pub fn to_spice(&self) -> String {
+        let probe = match self.pair {
+            None => format!("probe={}", self.probe_source),
+            Some(loop_mode) => {
+                let [first, second] = differential_probe_halves(&self.probe_source);
+                format!("probe={first} probe2={second} loop={}", loop_mode.keyword())
+            }
+        };
         format!(
-            ".stb {} {} {} {} probe={} NYQUIST={}",
+            ".stb {} {} {} {} {probe} NYQUIST={}",
             self.sweep_type.runner_keyword(),
             self.num_points,
             self.start_freq,
             self.stop_freq,
-            self.probe_source,
             if self.compute_nyquist { "yes" } else { "no" }
         )
+    }
+
+    /// The probe the engine breaks the loop at, and for a differential
+    /// probe its second half and the loop the pair measures.
+    pub fn probes(&self) -> (String, Option<StbProbePair>) {
+        match self.pair {
+            None => (self.probe_source.clone(), None),
+            Some(loop_mode) => {
+                let [first, second] = differential_probe_halves(&self.probe_source);
+                (first, Some(StbProbePair { second, loop_mode }))
+            }
+        }
     }
 
     /// Refuse a configuration that still refers to a loop probe the drawing
@@ -162,6 +231,8 @@ pub struct StbDialogState {
     pub num_points: String,
     pub sweep_type_idx: usize,
     pub compute_nyquist: bool,
+    /// The loop a chosen differential probe measures; `None` for one probe.
+    pub pair: Option<StbLoop>,
     #[serde(skip)]
     pub initialized: bool,
 }
@@ -188,6 +259,8 @@ struct PersistedStbDialogState {
     sweep_type_idx: usize,
     #[serde(default = "default_true")]
     compute_nyquist: bool,
+    #[serde(default)]
+    pair: Option<StbLoop>,
     /// Retired. The analysis always extracts every margin, so these three
     /// never selected anything; they are accepted so projects written by an
     /// earlier build still open, and are never written back.
@@ -217,6 +290,7 @@ impl<'de> Deserialize<'de> for StbDialogState {
             num_points: persisted.num_points,
             sweep_type_idx: persisted.sweep_type_idx,
             compute_nyquist: persisted.compute_nyquist,
+            pair: persisted.pair,
             initialized: false,
         })
     }
@@ -232,6 +306,7 @@ impl StbDialogState {
             num_points: config.num_points.to_string(),
             sweep_type_idx: sweep_selection_index(config.sweep_type),
             compute_nyquist: config.compute_nyquist,
+            pair: config.pair,
             initialized: true,
         }
     }
@@ -248,6 +323,7 @@ impl StbDialogState {
             num_points: points,
             sweep_type: sweep_from_index(self.sweep_type_idx),
             compute_nyquist: self.compute_nyquist,
+            pair: self.pair,
         };
         config.validate()?;
         Ok(config)
@@ -378,5 +454,38 @@ mod tests {
         let state: StbDialogState = serde_json::from_str(persisted).expect("legacy state decodes");
 
         assert_eq!(state.probe_reference, StbProbeReference::Entered);
+        assert_eq!(
+            state.pair, None,
+            "a project from before pairs measures one probe"
+        );
+    }
+
+    /// A differential probe is broken at both of its halves, and the card
+    /// names the loop the pair measures.
+    #[test]
+    fn a_differential_probe_names_both_halves_and_its_loop() {
+        let config = StbConfig {
+            probe_source: "VDLOOP1".into(),
+            pair: Some(StbLoop::CommonMode),
+            ..StbConfig::default()
+        };
+        assert_eq!(
+            config.to_spice(),
+            ".stb dec 10 1 1000000000 probe=VDLOOP1_P probe2=VDLOOP1_N loop=cm NYQUIST=yes"
+        );
+        assert_eq!(
+            config.probes(),
+            (
+                "VDLOOP1_P".to_owned(),
+                Some(StbProbePair {
+                    second: "VDLOOP1_N".to_owned(),
+                    loop_mode: StbLoop::CommonMode,
+                })
+            )
+        );
+        let state = StbDialogState::from_config(&config);
+        let json = serde_json::to_string(&state).expect("state encodes");
+        let reopened: StbDialogState = serde_json::from_str(&json).expect("state decodes");
+        assert_eq!(reopened.pair, Some(StbLoop::CommonMode));
     }
 }

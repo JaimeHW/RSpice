@@ -152,6 +152,12 @@ pub enum ComponentType {
     /// against, so it carries the `V` prefix and shares that namespace
     /// (SPICE prefix: V)
     LoopProbe,
+    /// Differential loop probe: one 0 V source in each half of a fully
+    /// differential loop, measured as one loop. The run drives the halves in
+    /// opposite phase for the differential loop and in phase for the
+    /// common-mode loop. It emits its two halves as `<name>_P` and `<name>_N`
+    /// (SPICE prefix: V)
+    DiffLoopProbe,
     /// Ground node (no SPICE prefix - implicit node 0)
     Ground,
     /// Interface port — names its net and declares it as a pin of the
@@ -205,7 +211,7 @@ impl ComponentType {
     /// Exhaustive component-family inventory used by schema, editor, and
     /// netlist contract tests. Adding a new enum variant must update this
     /// list, making missing commercial editor coverage visible immediately.
-    pub const ALL: [Self; 85] = [
+    pub const ALL: [Self; 86] = [
         Self::Resistor,
         Self::Capacitor,
         Self::Inductor,
@@ -268,6 +274,7 @@ impl ComponentType {
         Self::CoupledTransmissionLine,
         Self::RfPort,
         Self::LoopProbe,
+        Self::DiffLoopProbe,
         Self::Ground,
         Self::Port,
         Self::CellInstance,

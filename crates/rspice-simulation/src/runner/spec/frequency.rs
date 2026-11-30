@@ -123,16 +123,28 @@ pub(super) fn run_small_signal_spec(
             sweep,
             points_per_decade,
             compute_nyquist,
-        } => run_stb(
-            netlist,
-            rspice_core::analysis::stb::StbConfig::new()
+            probe_pair,
+        } => {
+            let mut config = rspice_core::analysis::stb::StbConfig::new()
                 .with_sweep(start_freq, stop_freq, points_per_decade)
                 .with_sweep_type(stb_sweep_type(sweep))
                 .with_probe(&probe_node)
-                .with_nyquist(compute_nyquist),
-            bias,
-            context,
-        ),
+                .with_nyquist(compute_nyquist);
+            if let Some(pair) = probe_pair {
+                config = config.with_probe_pair(
+                    &pair.second,
+                    match pair.loop_mode {
+                        rspice_simulation_contract::stb_draft::StbLoop::Differential => {
+                            rspice_core::netlist::StbLoopMode::Differential
+                        }
+                        rspice_simulation_contract::stb_draft::StbLoop::CommonMode => {
+                            rspice_core::netlist::StbLoopMode::CommonMode
+                        }
+                    },
+                );
+            }
+            run_stb(netlist, config, bias, context)
+        }
         other => Err(super::misrouted_spec_error("frequency", &other)),
     }
 }

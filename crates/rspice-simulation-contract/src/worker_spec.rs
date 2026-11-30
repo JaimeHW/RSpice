@@ -204,6 +204,8 @@ pub enum WorkerAnalysisSpec {
         points_per_decade: usize,
         #[serde(default = "worker_default_true")]
         compute_nyquist: bool,
+        #[serde(default)]
+        probe_pair: Option<crate::stb_draft::StbProbePair>,
     },
     SParameter {
         start_freq: f64,
@@ -538,6 +540,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 sweep,
                 points_per_decade,
                 compute_nyquist,
+                probe_pair,
             } => Self::Stb {
                 probe_node: probe_node.clone(),
                 start_freq: *start_freq,
@@ -545,6 +548,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 sweep: *sweep,
                 points_per_decade: *points_per_decade,
                 compute_nyquist: *compute_nyquist,
+                probe_pair: probe_pair.clone(),
             },
             AnalysisSpec::SParameter {
                 start_freq,
@@ -910,6 +914,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 sweep,
                 points_per_decade,
                 compute_nyquist,
+                probe_pair,
             } => Self::Stb {
                 probe_node,
                 start_freq,
@@ -917,6 +922,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 sweep,
                 points_per_decade,
                 compute_nyquist,
+                probe_pair,
             },
             WorkerAnalysisSpec::SParameter {
                 start_freq,

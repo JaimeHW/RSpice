@@ -91,6 +91,11 @@ impl SchematicState {
     pub fn placed_loop_probe_names(&self) -> Vec<String> {
         component_edit::placed_loop_probe_names(self.design.document())
     }
+
+    /// Emitted differential loop-probe names in the current sheet.
+    pub fn placed_differential_probe_names(&self) -> Vec<String> {
+        component_edit::placed_differential_probe_names(self.design.document())
+    }
 }
 
 #[cfg(test)]

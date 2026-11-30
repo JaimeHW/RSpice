@@ -68,6 +68,10 @@ pub struct StbConfig {
 
     /// Whether to compute Nyquist data
     pub compute_nyquist: bool,
+
+    /// The second probe of a differential loop probe, and which loop the
+    /// pair measures. `None` is the one probe at `probe_node`.
+    pub probe_pair: Option<(String, crate::netlist::StbLoopMode)>,
 }
 
 /// Sweep type for STB analysis
@@ -141,11 +145,12 @@ impl TryFrom<&crate::netlist::AnalysisCommand> for StbConfig {
             stop_freq,
             probe,
             compute_nyquist,
+            pair,
         } = card
         else {
             return Err(StbConfigError::NotAnStbCard);
         };
-        let config = Self::new()
+        let mut config = Self::new()
             .with_sweep(*start_freq, *stop_freq, *points)
             .with_sweep_type(match variation {
                 crate::netlist::FreqVariation::Lin => StbSweepType::Linear,
@@ -154,6 +159,9 @@ impl TryFrom<&crate::netlist::AnalysisCommand> for StbConfig {
             })
             .with_probe(probe)
             .with_nyquist(*compute_nyquist);
+        if let Some(pair) = pair {
+            config = config.with_probe_pair(&pair.second, pair.mode);
+        }
         config.validate()?;
         Ok(config)
     }
@@ -168,6 +176,7 @@ impl Default for StbConfig {
             sweep_type: StbSweepType::Decade,
             probe_node: None,
             compute_nyquist: true,
+            probe_pair: None,
         }
     }
 }
@@ -195,6 +204,14 @@ impl StbConfig {
     /// Set probe node for loop break
     pub fn with_probe(mut self, node: &str) -> Self {
         self.probe_node = Some(node.to_uppercase());
+        self
+    }
+
+    /// Measure the differential or common-mode loop of a pair of probes:
+    /// `second` is the 0 V source in the other half of the loop, driven in
+    /// opposite phase to the first probe or in phase with it.
+    pub fn with_probe_pair(mut self, second: &str, mode: crate::netlist::StbLoopMode) -> Self {
+        self.probe_pair = Some((second.to_uppercase(), mode));
         self
     }
 

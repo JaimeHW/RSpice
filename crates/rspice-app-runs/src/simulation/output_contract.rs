@@ -473,6 +473,7 @@ mod tests {
             sweep: FrequencySweep::Decade,
             points_per_decade: 10,
             compute_nyquist: false,
+            probe_pair: None,
         };
         let ac = super::fixtures::ac();
         let tran = transient_spec();

@@ -593,6 +593,38 @@ impl<'a> NetlistGenerator<'a> {
                 ))
             }
 
+            // Differential loop probe: one 0 V source per half, `<name>_P`
+            // across P+/P- and `<name>_N` across N+/N-. A half with both
+            // terminals on one net measures across nothing, as above.
+            ComponentType::DiffLoopProbe => {
+                let halves = rspice_simulation_contract::stb_draft::differential_probe_halves(
+                    &instance_name,
+                );
+                let mut lines = Vec::with_capacity(2);
+                for (half, pins) in halves.iter().zip([0usize, 2]) {
+                    let (Some(positive), Some(negative)) =
+                        (node_names.get(pins), node_names.get(pins + 1))
+                    else {
+                        return None;
+                    };
+                    if positive.eq_ignore_ascii_case(negative) {
+                        self.errors.push(format!(
+                            "Differential loop probe '{}' has both terminals of its {half} half \
+                             on net {positive}, so that half is not in series with the loop. \
+                             Break each conductor at the point to be opened and place the probe \
+                             across the cuts.",
+                            component.name
+                        ));
+                        return None;
+                    }
+                    lines.push(format!(
+                        "{half} {} 0",
+                        self.format_nodes(&node_names[pins..pins + 2], 2)
+                    ));
+                }
+                Some(lines.join("\n"))
+            }
+
             // RF port: P name n+ n- PORT=k Z0=r [DC v] [AC mag]. With no
             // source spec the core lowers it to a Z0 terminator; with one
             // it becomes a Thevenin source behind Z0.
@@ -2179,6 +2211,120 @@ mod loop_probe_contract_tests {
     use rspice_design_model::Point;
     use rspice_simulation_contract::stb_draft::StbConfig;
     use rspice_simulation_contract::stb_draft::StbProbeReference;
+
+    /// A placed differential probe with a wire on each of its four terminals.
+    fn schematic_with_a_placed_differential_probe() -> Schematic {
+        let mut schematic = Schematic::default();
+        schematic.document_mut_for_test().components.push(
+            Component::new(1, ComponentType::DiffLoopProbe, Point::new(0, 0))
+                .with_name_value("VDLOOP1", ""),
+        );
+        for (id, (x, y), reach) in [
+            (2, (-20, -10), -40),
+            (3, (20, -10), 40),
+            (4, (-20, 10), -40),
+            (5, (20, 10), 40),
+        ] {
+            schematic.document_mut_for_test().wires.push(Wire::segment(
+                id,
+                Point::new(x, y),
+                Point::new(reach, y),
+            ));
+        }
+        schematic
+    }
+
+    /// The drawn differential probe writes one 0 V source per half, the form
+    /// names both halves and the loop in its directive, and the run measures
+    /// the chosen loop: the common-mode loop of a fully differential
+    /// amplifier written around the probe's nets, against QSPICE's value for
+    /// the same circuit (`tests/small_signal/stb_differential.rs` in the core
+    /// crate holds the circuit and the decks).
+    #[test]
+    fn a_placed_differential_probe_writes_both_halves_and_measures_the_chosen_loop() {
+        let schematic = schematic_with_a_placed_differential_probe();
+        let generated = generate_netlist(&schematic);
+        assert!(generated.errors.is_empty(), "{:?}", generated.errors);
+        let card = |half: &str| -> Vec<String> {
+            generated
+                .netlist
+                .lines()
+                .find(|line| line.starts_with(&format!("{half} ")))
+                .unwrap_or_else(|| panic!("no {half} card:\n{}", generated.netlist))
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        };
+        let first = card("VDLOOP1_P");
+        let second = card("VDLOOP1_N");
+        for half in [&first, &second] {
+            assert_eq!(half.len(), 4, "{half:?}");
+            assert_eq!(
+                half[3], "0",
+                "a probe half must not bias the loop: {half:?}"
+            );
+        }
+        let mut nets = vec![&first[1], &first[2], &second[1], &second[2]];
+        assert!(nets.iter().all(|net| net.as_str() != "0"), "{nets:?}");
+        nets.sort();
+        nets.dedup();
+        assert_eq!(nets.len(), 4, "each terminal is its own net");
+        assert_eq!(
+            rspice_design::schematic::component_edit::placed_differential_probe_names(
+                schematic.document()
+            ),
+            ["VDLOOP1"]
+        );
+        assert_eq!(
+            rspice_design::schematic::component_edit::placed_loop_probe_names(schematic.document()),
+            ["VDLOOP1"],
+            "the stability form offers it with the loop probes"
+        );
+
+        let directive = StbConfig {
+            probe_source: "VDLOOP1".into(),
+            probe_reference: StbProbeReference::Placed,
+            start_freq: 1e3,
+            stop_freq: 1e3,
+            num_points: 1,
+            compute_nyquist: false,
+            pair: Some(rspice_simulation_contract::stb_draft::StbLoop::CommonMode),
+            ..StbConfig::default()
+        }
+        .to_spice();
+        assert!(
+            directive.contains("probe=VDLOOP1_P probe2=VDLOOP1_N loop=cm"),
+            "{directive}"
+        );
+        let (outp, fp, outn, fneg) = (&first[1], &first[2], &second[1], &second[2]);
+        let deck = format!(
+            "* drawn differential probe\n{}\n{}\n\
+             G1 {outp} 0 inp inn 1m\nG2 {outn} 0 inn inp 1m\n\
+             RLP {outp} 0 100k\nCLP {outp} 0 1p\nRLN {outn} 0 100k\nCLN {outn} 0 1p\n\
+             RFP {fp} inp 10k\nRFN {fneg} inn 10k\nRINP inp 0 10k\nRINN inn 0 10k\n\
+             RSP {fp} cm 100k\nRSN {fneg} cm 100k\nCSP {fp} cm 0.2p\nCSN {fneg} cm 0.2p\n\
+             GCP {outp} 0 cm 0 2m\nGCN {outn} 0 cm 0 2m\n{directive}\n.end\n",
+            first.join(" "),
+            second.join(" "),
+        );
+        let netlist = rspice_core::netlist::parse_netlist(&deck)
+            .expect("the drawn probe and directive parse");
+        let card = netlist
+            .analyses
+            .iter()
+            .find(|analysis| matches!(analysis, rspice_core::netlist::AnalysisCommand::Stb { .. }))
+            .expect("the deck carries the directive");
+        let config = rspice_core::analysis::stb::StbConfig::try_from(card).expect("a run");
+        let analysis = rspice_core::engine::Engine::new(rspice_core::SimulationConfig::default())
+            .run_stb(&netlist, config)
+            .expect("the drawn pair measures the common-mode loop");
+        let qspice = num_complex::Complex64::new(3.333333296779243e1, -3.490658465709330e-3);
+        assert!(
+            (analysis.loop_gains[0] - qspice).norm() <= 1e-9 * qspice.norm(),
+            "{} != {qspice}",
+            analysis.loop_gains[0]
+        );
+    }
 
     /// A placed probe with a wire on each terminal, so both sides become
     /// circuit nodes rather than the reference node.

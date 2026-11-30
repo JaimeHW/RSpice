@@ -67,6 +67,7 @@ fn single_frequency_noise_stb_and_disto_execute_and_publish_one_point() {
                 points_per_decade: 1,
                 sweep,
                 compute_nyquist: true,
+                probe_pair: None,
             },
             "spot stability\nE1 EO 0 CTRL 0 -1000\nVPROBE EO X 0\nR1 X CTRL 1k\nC1 CTRL 0 159.154943091895n\n.end\n",
         );

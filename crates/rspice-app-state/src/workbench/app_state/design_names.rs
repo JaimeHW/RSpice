@@ -24,6 +24,8 @@ pub struct DesignNames {
     sources: Vec<String>,
     parts: Vec<String>,
     probes: Vec<String>,
+    /// The differential loop probes among `probes`.
+    differential_probes: Vec<String>,
     /// `V(net)` for every net and `I(part)` for every part.
     signals: Vec<String>,
     /// Why the design could not be read, when it could not be. No name is
@@ -54,9 +56,25 @@ impl DesignNames {
             sources,
             parts,
             probes,
+            differential_probes: Vec::new(),
             signals,
             unavailable: None,
         }
+    }
+
+    /// The same names, with the differential loop probes among the probes.
+    #[must_use]
+    pub fn with_differential_probes(mut self, differential_probes: Vec<String>) -> Self {
+        self.differential_probes = differential_probes;
+        self
+    }
+
+    /// Whether `name` is a placed differential loop probe, by its drawn name
+    /// or by the card it writes.
+    #[must_use]
+    pub fn is_differential_probe(&self, name: &str) -> bool {
+        rspice_design::schematic::component_edit::placed_loop_probe(&self.differential_probes, name)
+            .is_some()
     }
 
     /// No design: nothing listed and nothing called stale.
@@ -68,6 +86,7 @@ impl DesignNames {
             sources: Vec::new(),
             parts: Vec::new(),
             probes: Vec::new(),
+            differential_probes: Vec::new(),
             signals: Vec::new(),
             unavailable: None,
         }
@@ -248,7 +267,7 @@ impl Model {
     /// The names of the design the active test runs, listed once per design
     /// and kept while it is unchanged.
     pub fn design_names(&self) -> Arc<DesignNames> {
-        type Listed = (usize, Vec<String>, Arc<DesignNames>);
+        type Listed = (usize, [Vec<String>; 2], Arc<DesignNames>);
         thread_local! {
             /// The occurrence list and probes last asked about, and the
             /// names read from them.
@@ -256,7 +275,10 @@ impl Model {
                 const { std::cell::RefCell::new(None) };
         }
         let design = self.plan_root_reference().cell;
-        let probes = self.schematic.placed_loop_probe_names();
+        let probes = [
+            self.schematic.placed_loop_probe_names(),
+            self.schematic.placed_differential_probe_names(),
+        ];
         let occurrences = match self.simulation_occurrence_nets() {
             Ok(occurrences) => occurrences,
             Err(reason) => return Arc::new(DesignNames::unavailable(design, reason)),
@@ -293,13 +315,10 @@ impl Model {
             }
         }
         nets.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-        let names = Arc::new(DesignNames::listed(
-            design,
-            nets,
-            sources,
-            parts,
-            probes.clone(),
-        ));
+        let names = Arc::new(
+            DesignNames::listed(design, nets, sources, parts, probes[0].clone())
+                .with_differential_probes(probes[1].clone()),
+        );
         LISTED.with_borrow_mut(|slot| *slot = Some((key, probes, Arc::clone(&names))));
         names
     }
@@ -370,6 +389,27 @@ mod tests {
             None
         );
         assert_eq!(names.stale(DesignNameKind::Swept, false, "temp", &[]), None);
+    }
+
+    /// A differential loop probe is offered with the loop probes and known
+    /// as differential by either of its names; a one-probe loop is not.
+    #[test]
+    fn a_differential_probe_is_known_by_either_name() {
+        let names = DesignNames::listed(
+            "fda",
+            vec!["0".into()],
+            Vec::new(),
+            Vec::new(),
+            vec!["VDLOOP1".into(), "VLOOP1".into()],
+        )
+        .with_differential_probes(vec!["VDLOOP1".into()]);
+        assert!(names.is_differential_probe("VDLOOP1"));
+        assert!(names.is_differential_probe("dloop1"));
+        assert!(!names.is_differential_probe("VLOOP1"));
+        assert_eq!(
+            names.stale(DesignNameKind::Probe, false, "VDLOOP1", &[]),
+            None
+        );
     }
 
     #[test]

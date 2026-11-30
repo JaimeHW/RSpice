@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Differential loop probe (a pair of stability injection planes). Box 40x40,
+     pins P+ (0,10), P- (40,10), N+ (0,30), N- (40,30). Two conductors run
+     through unbroken, one per half of a differential loop: each is a 0 V
+     source, and the pair is driven in opposite phase for the differential
+     loop or in phase for the common-mode loop. The bar that marks one probe's
+     plane crosses both, because the two halves are measured as one loop. -->
+<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 0,10 H 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 0,30 H 40" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+  <path d="M 14,10 A 6,6 0 0 1 26,10 A 6,6 0 0 1 14,10" fill="none" stroke="#000000" stroke-width="1"/>
+  <path d="M 14,30 A 6,6 0 0 1 26,30 A 6,6 0 0 1 14,30" fill="none" stroke="#000000" stroke-width="1"/>
+  <path d="M 20,1.5 V 38.5" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
+</svg>

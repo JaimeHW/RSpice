@@ -71,7 +71,7 @@ impl ComponentType {
             // resolves `.STB probe=` against the circuit's voltage-source
             // names, so the probe has to be named in that namespace or it
             // could not be referred to at all.
-            ComponentType::LoopProbe => "V",
+            ComponentType::LoopProbe | ComponentType::DiffLoopProbe => "V",
             ComponentType::Ground => "",
             ComponentType::Port => "",
             ComponentType::CellInstance => "X",
@@ -210,6 +210,7 @@ impl ComponentType {
             ComponentType::CoupledTransmissionLine => "Coupled T-Line",
             ComponentType::RfPort => "RF Port",
             ComponentType::LoopProbe => "Loop Probe",
+            ComponentType::DiffLoopProbe => "Differential Loop Probe",
             ComponentType::Ground => "Ground",
             ComponentType::Port => "Port",
             ComponentType::CellInstance => "Cell Instance",

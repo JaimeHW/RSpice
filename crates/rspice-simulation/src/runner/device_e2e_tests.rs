@@ -1614,3 +1614,69 @@ fn a_swept_transfer_function_refuses_a_band_it_cannot_sweep() {
     let output = refusal(&|draft| draft.output_expression = "out".to_owned()).expect("bare node");
     assert!(output.contains("V(node)"), "{output}");
 }
+
+/// The stability form with a differential probe chosen asks for both halves
+/// and the loop, writes them on its card, and the card reads back as the same
+/// request.
+#[test]
+fn a_differential_probe_request_reads_back_from_its_card() {
+    use crate::analysis_preparation::{
+        AnalysisInputs, analysis_draft_spec, analysis_spec_to_spice_line,
+    };
+    use rspice_results::analysis_result::AnalysisResult;
+    use rspice_results::run::SimulationRun;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    use rspice_simulation_contract::analysis_spec::AnalysisSpec;
+    use rspice_simulation_contract::stb_draft::{StbDialogState, StbLoop, StbProbePair};
+
+    let mut draft = StbDialogState::default();
+    draft.ensure_initialized();
+    draft.probe_source = "VDLOOP1".to_owned();
+    draft.pair = Some(StbLoop::Differential);
+    let draft = AnalysisDraft::Stb(draft);
+    let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
+        sim_setup: &Default::default(),
+        schematic: &Default::default(),
+        selected_components: &Default::default(),
+        selection_occurrence: None,
+        runs: &[],
+        active_run: None,
+        project_revision: rspice_vocabulary::product::ObjectRevision::INITIAL,
+        plan_payloads: &[],
+    };
+    let spec = analysis_draft_spec(&inputs, &draft).expect("the form builds a request");
+    let AnalysisSpec::Stb {
+        probe_node,
+        probe_pair,
+        ..
+    } = &spec
+    else {
+        panic!("a stability request: {spec:?}");
+    };
+    assert_eq!(probe_node, "VDLOOP1_P");
+    assert_eq!(
+        probe_pair,
+        &Some(StbProbePair {
+            second: "VDLOOP1_N".to_owned(),
+            loop_mode: StbLoop::Differential,
+        })
+    );
+    let card = analysis_spec_to_spice_line(&inputs, &draft, &spec).expect("the card");
+    assert!(
+        card.contains("probe=VDLOOP1_P probe2=VDLOOP1_N loop=dm"),
+        "{card}"
+    );
+    let deck = format!(
+        "pair\nVDLOOP1_P a b 0\nVDLOOP1_N c d 0\nR1 b c 1k\nR2 d a 1k\nR3 a 0 1k\n{card}\n.end\n"
+    );
+    let queue = crate::manual_deck::build_manual_deck_queue(27.0, &deck)
+        .expect("the card reads back from the deck");
+    let [read_back] = queue.as_slice() else {
+        panic!("one analysis: {}", queue.len());
+    };
+    assert_eq!(
+        format!("{:?}", read_back.spec).to_ascii_uppercase(),
+        format!("{spec:?}").to_ascii_uppercase(),
+        "the deck's card is the form's request"
+    );
+}

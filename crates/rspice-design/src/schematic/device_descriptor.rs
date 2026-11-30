@@ -284,6 +284,11 @@ impl ComponentType {
                 Some("loop_probe.svg"),
                 Synthesized,
             ),
+            DiffLoopProbe => (
+                "rspice.synthesized.diff_loop_probe",
+                Some("diff_loop_probe.svg"),
+                Synthesized,
+            ),
             Ground => (
                 "rspice.structural.ground",
                 Some("ground_signal.svg"),

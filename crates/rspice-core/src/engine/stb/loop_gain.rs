@@ -69,6 +69,83 @@ pub(super) fn extract(
     branch: usize,
     abort: &dyn AbortSignal,
 ) -> Result<Complex64, SimulationError> {
+    let terms = probe_terms(
+        matrix,
+        voltage_solution,
+        current_solution,
+        positive,
+        negative,
+        branch,
+        abort,
+    )?;
+    return_ratio(terms)
+}
+
+/// One probe of a pair, as the matrix sees it: its + and - terminal rows and
+/// its branch row.
+pub(super) struct ProbeRows {
+    pub positive: usize,
+    pub negative: usize,
+    pub branch: usize,
+}
+
+/// The loop gain of a differential or common-mode loop broken by two probes.
+///
+/// Both experiments drive the two probes together, the second with `sign`
+/// (-1 in opposite phase for the differential loop, +1 in phase for the
+/// common-mode loop). Each of Tian's six quantities is then read as the mode
+/// quantity `(q1 + sign*q2)/2`, which for a symmetric circuit is the half
+/// circuit's own quantity under a unit injection, and the return ratio
+/// follows from those exactly as it does for one probe.
+pub(super) fn extract_pair(
+    matrix: &rspice_matrix::ComplexMatrix,
+    voltage_solution: &[Complex64],
+    current_solution: &[Complex64],
+    probes: [&ProbeRows; 2],
+    sign: f64,
+    abort: &dyn AbortSignal,
+) -> Result<Complex64, SimulationError> {
+    let [first, second] = probes.map(|probe| {
+        probe_terms(
+            matrix,
+            voltage_solution,
+            current_solution,
+            probe.positive,
+            probe.negative,
+            probe.branch,
+            abort,
+        )
+    });
+    let (first, second) = (first?, second?);
+    let one = ScaledValue::new(1.0);
+    let half = ScaledValue::new(0.5);
+    let signed_half = ScaledValue::new(0.5 * sign);
+    let mut mode = [[ScaledValue::new(0.0); 2]; 6];
+    for (index, quantity) in mode.iter_mut().enumerate() {
+        for part in 0..2 {
+            quantity[part] = sum([
+                [half, first[index][part], one],
+                [signed_half, second[index][part], one],
+            ]
+            .into_iter())?;
+        }
+    }
+    return_ratio(mode)
+}
+
+/// Tian's six quantities at one probe: `a = v1`, `x = 1 - v1`, `b = i1`,
+/// `c = v2`, `d = i2` and `e = 1 - i2`, each complement recovered without
+/// subtracting from unity. Under a pair's injection the probe's own unit is
+/// its drive, so `x` and `e` are the drive less the response.
+fn probe_terms(
+    matrix: &rspice_matrix::ComplexMatrix,
+    voltage_solution: &[Complex64],
+    current_solution: &[Complex64],
+    positive: usize,
+    negative: usize,
+    branch: usize,
+    abort: &dyn AbortSignal,
+) -> Result<[WideComplex; 6], SimulationError> {
     let a = wide(voltage_solution[positive]);
     let x = wide(-voltage_solution[negative]); // 1 - a, from the voltage constraint
     let b = wide(voltage_solution[branch]);
@@ -115,6 +192,13 @@ pub(super) fn extract(
     if cancelled.get() || abort.is_aborted() {
         return Err(SimulationError::Aborted);
     }
+    Ok([a, x, b, c, d, e])
+}
+
+/// The return ratio from Tian's six quantities.
+fn return_ratio(terms: [WideComplex; 6]) -> Result<Complex64, SimulationError> {
+    let [a, x, b, c, d, e] = terms;
+    let one = ScaledValue::new(1.0);
     // The two forms are algebraically identical using a+x=d+e=1.
     // Select the smaller pair to avoid cancellation against rounded unity.
     let numerator = if magnitude(a) + magnitude(d) <= magnitude(x) + magnitude(e) {

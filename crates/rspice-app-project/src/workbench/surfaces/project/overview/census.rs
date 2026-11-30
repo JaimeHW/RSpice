@@ -236,6 +236,7 @@ fn schematic<'a>(
 fn kind_of(kind: ComponentType) -> Option<usize> {
     let named = match kind {
         ComponentType::LoopProbe
+        | ComponentType::DiffLoopProbe
         | ComponentType::RfPort
         | ComponentType::Ground
         | ComponentType::Port

@@ -129,7 +129,12 @@ fn picked_name(
                 PickKind::Instance => Err(format!(
                     "Nothing picked: {drawn} has no single current to name it by."
                 )),
-                PickKind::Probe if component.kind == ComponentType::LoopProbe => {
+                PickKind::Probe
+                    if matches!(
+                        component.kind,
+                        ComponentType::LoopProbe | ComponentType::DiffLoopProbe
+                    ) =>
+                {
                     address(&component.written_element_name())
                 }
                 PickKind::Probe if first == Some('V') => address(&written),

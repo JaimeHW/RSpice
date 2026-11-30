@@ -16,10 +16,22 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             start_freq,
             stop_freq,
             points_per_decade,
+            probe_pair,
             ..
         } => {
             if probe_node.trim().is_empty() {
                 return Err("STB probe_node is required".to_string());
+            }
+            if let Some(pair) = probe_pair {
+                if pair.second.trim().is_empty() {
+                    return Err("A differential STB loop needs its second probe".to_string());
+                }
+                if pair.second.trim().eq_ignore_ascii_case(probe_node.trim()) {
+                    return Err(format!(
+                        "STB probe {} is named as its own second probe",
+                        probe_node.trim()
+                    ));
+                }
             }
             if !start_freq.is_finite() || *start_freq <= 0.0 {
                 return Err("STB start_freq must be finite and > 0".to_string());

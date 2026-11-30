@@ -1306,28 +1306,49 @@ pub(crate) fn command_to_queue_item(
             stop_freq,
             probe,
             compute_nyquist,
-        } => Ok(QueuedAnalysis {
-            numeric_override: None,
-            spec: AnalysisSpec::Stb {
-                probe_node: probe.clone(),
-                start_freq: *start_freq,
-                stop_freq: *stop_freq,
-                sweep: frequency_sweep(*variation),
-                points_per_decade: *points,
-                compute_nyquist: *compute_nyquist,
-            },
-            config: None,
-            spec_options,
-            analysis_line: format!(
-                ".stb {} {} {} {} probe={} NYQUIST={}",
-                frequency_sweep(*variation).runner_keyword(),
-                points,
-                start_freq,
-                stop_freq,
-                probe,
-                if *compute_nyquist { "yes" } else { "no" }
-            ),
-        }),
+            pair,
+        } => {
+            let probe_pair =
+                pair.as_ref()
+                    .map(|pair| rspice_simulation_contract::stb_draft::StbProbePair {
+                        second: pair.second.clone(),
+                        loop_mode: match pair.mode {
+                            rspice_core::netlist::StbLoopMode::Differential => {
+                                rspice_simulation_contract::stb_draft::StbLoop::Differential
+                            }
+                            rspice_core::netlist::StbLoopMode::CommonMode => {
+                                rspice_simulation_contract::stb_draft::StbLoop::CommonMode
+                            }
+                        },
+                    });
+            let second = probe_pair
+                .as_ref()
+                .map(|pair| format!(" probe2={} loop={}", pair.second, pair.loop_mode.keyword()))
+                .unwrap_or_default();
+            Ok(QueuedAnalysis {
+                numeric_override: None,
+                spec: AnalysisSpec::Stb {
+                    probe_node: probe.clone(),
+                    start_freq: *start_freq,
+                    stop_freq: *stop_freq,
+                    sweep: frequency_sweep(*variation),
+                    points_per_decade: *points,
+                    compute_nyquist: *compute_nyquist,
+                    probe_pair,
+                },
+                config: None,
+                spec_options,
+                analysis_line: format!(
+                    ".stb {} {} {} {} probe={}{second} NYQUIST={}",
+                    frequency_sweep(*variation).runner_keyword(),
+                    points,
+                    start_freq,
+                    stop_freq,
+                    probe,
+                    if *compute_nyquist { "yes" } else { "no" }
+                ),
+            })
+        }
         AnalysisCommand::Disto {
             variation,
             points,

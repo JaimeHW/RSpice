@@ -704,18 +704,32 @@ const LINES: &[ComponentPaletteEntry] = &[
     ),
 ];
 
-const PROBES: &[ComponentPaletteEntry] = &[entry(
-    T::LoopProbe,
-    "Loop Probe",
-    &[
-        "stability",
-        "loop gain",
-        "phase margin",
-        "middlebrook",
-        "tian",
-        "probe",
-    ],
-)];
+const PROBES: &[ComponentPaletteEntry] = &[
+    entry(
+        T::LoopProbe,
+        "Loop Probe",
+        &[
+            "stability",
+            "loop gain",
+            "phase margin",
+            "middlebrook",
+            "tian",
+            "probe",
+        ],
+    ),
+    entry(
+        T::DiffLoopProbe,
+        "Differential Loop Probe",
+        &[
+            "stability",
+            "loop gain",
+            "differential",
+            "common mode",
+            "cmfb",
+            "probe",
+        ],
+    ),
+];
 
 const PALETTE: &[ComponentPaletteSection] = &[
     ComponentPaletteSection {

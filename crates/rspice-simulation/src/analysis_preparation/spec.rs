@@ -227,13 +227,17 @@ pub fn build_stb_spec(
     let stb_cfg = stb_state
         .to_config()
         .map_err(|e| format!("invalid STB settings: {}", e))?;
+    // A differential probe is broken at its two halves, which the deck
+    // writes as two 0 V sources.
+    let (probe_node, probe_pair) = stb_cfg.probes();
     Ok(AnalysisSpec::Stb {
-        probe_node: stb_cfg.probe_source,
+        probe_node,
         start_freq: stb_cfg.start_freq,
         stop_freq: stb_cfg.stop_freq,
         sweep: stb_cfg.sweep_type,
         points_per_decade: stb_cfg.num_points as usize,
         compute_nyquist: stb_cfg.compute_nyquist,
+        probe_pair,
     })
 }
 

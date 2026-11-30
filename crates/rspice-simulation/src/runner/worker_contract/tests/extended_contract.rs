@@ -337,6 +337,7 @@ fn analysis_spec_round_trips_supported_variants() {
             sweep: FrequencySweep::Decade,
             points_per_decade: 12,
             compute_nyquist: false,
+            probe_pair: None,
         },
         AnalysisSpec::SParameter {
             do_noise: false,

@@ -746,6 +746,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             sweep,
             points_per_decade,
             compute_nyquist,
+            probe_pair,
         } => {
             writer.string(probe_node);
             writer.f64(*start_freq);
@@ -753,6 +754,12 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             encode_frequency_sweep(writer, *sweep);
             writer.usize(*points_per_decade);
             writer.bool(*compute_nyquist);
+            writer.option(probe_pair.as_ref(), |writer, pair| {
+                writer.string(&pair.second);
+                writer.bool(
+                    pair.loop_mode == rspice_simulation_contract::stb_draft::StbLoop::CommonMode,
+                );
+            });
         }
         AnalysisSpec::Optimization {
             search,

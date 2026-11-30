@@ -2959,6 +2959,9 @@ pub enum AnalysisCommand {
         /// the card says otherwise, which is what every surface ran before
         /// the keyword existed. The margins are extracted either way.
         compute_nyquist: bool,
+        /// The second half of a differential probe (`PROBE2=`) and which of
+        /// its two loops is measured (`LOOP=DM|CM`). Absent is one probe.
+        pair: Option<StbProbePair>,
     },
 
     /// Distortion analysis: `.DISTO DEC|LIN|OCT np fstart fstop [f2overf1]`
@@ -4186,6 +4189,32 @@ mod controlled_step_sweep_tests {
             .expect("explicit ceiling above the default permits the requested grid");
         assert_eq!(values.len(), 2_000_002);
     }
+}
+
+/// Which loop a pair of probes breaks: the two halves driven in opposite
+/// phase (the differential loop) or in phase (the common-mode loop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StbLoopMode {
+    Differential,
+    CommonMode,
+}
+
+impl StbLoopMode {
+    /// The second probe's drive relative to the first's.
+    pub const fn sign(self) -> f64 {
+        match self {
+            Self::Differential => -1.0,
+            Self::CommonMode => 1.0,
+        }
+    }
+}
+
+/// The second probe of a differential `.STB` card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StbProbePair {
+    /// The 0 V source in the other half of the loop.
+    pub second: String,
+    pub mode: StbLoopMode,
 }
 
 /// The frequency sweep of a swept `.TF` card.

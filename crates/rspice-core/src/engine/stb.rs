@@ -212,47 +212,69 @@ impl Engine {
         Self::ensure_analysis_capability(&circuit, super::CapabilityAnalysis::Stb)?;
         Self::ensure_supported_dynamic_charges(&circuit, "STB")?;
 
-        let probe_idx = circuit
-            .voltage_sources
-            .names
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(&probe_name))
-            .ok_or_else(|| {
-                SimulationError::Circuit(format!(
-                    "STB probe '{probe_name}' is not a voltage source in the circuit; \
-                     insert a 0 V source in the loop and name it as the probe"
-                ))
-            })?;
+        // Each probe of the run, resolved and checked alike: a 0 V source with
+        // both terminals on circuit nodes. Returns its + and - terminal nodes
+        // and its branch ordinal.
+        let resolve = |probe_name: &str| -> Result<(usize, usize, usize), SimulationError> {
+            let probe_idx = circuit
+                .voltage_sources
+                .names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(&probe_name))
+                .ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "STB probe '{probe_name}' is not a voltage source in the circuit; \
+                         insert a 0 V source in the loop and name it as the probe"
+                    ))
+                })?;
 
-        let dc_value = circuit.voltage_sources.dc_values[probe_idx];
-        if dc_value != 0.0 {
-            return Err(SimulationError::Circuit(format!(
-                "STB probe '{probe_name}' has DC value {dc_value} V; the probe must be \
-                 a 0 V source so it only senses the loop"
-            )));
-        }
+            let dc_value = circuit.voltage_sources.dc_values[probe_idx];
+            if dc_value != 0.0 {
+                return Err(SimulationError::Circuit(format!(
+                    "STB probe '{probe_name}' has DC value {dc_value} V; the probe must be \
+                     a 0 V source so it only senses the loop"
+                )));
+            }
 
-        let node_pos = circuit.voltage_sources.node_pos[probe_idx];
-        let node_neg = circuit.voltage_sources.node_neg[probe_idx];
-        if node_pos == 0 || node_neg == 0 {
-            // With one terminal on the reference node the method is blind,
-            // not merely inaccurate: the zero-volt probe shorts the current
-            // injection straight to ground, so the second experiment carries
-            // no loop information and the formula degenerates to T = 0 for
-            // any circuit. Ground is the nodal reference, not a branch of
-            // the loop — there is nothing to break there.
-            return Err(SimulationError::Circuit(format!(
-                "STB probe '{probe_name}' has a grounded terminal; place the probe in \
-                 series with the loop's signal path (both terminals on circuit nodes), \
-                 e.g. between the output and the feedback network"
-            )));
-        }
+            let node_pos = circuit.voltage_sources.node_pos[probe_idx];
+            let node_neg = circuit.voltage_sources.node_neg[probe_idx];
+            if node_pos == 0 || node_neg == 0 {
+                // With one terminal on the reference node the method is blind,
+                // not merely inaccurate: the zero-volt probe shorts the current
+                // injection straight to ground, so the second experiment carries
+                // no loop information and the formula degenerates to T = 0 for
+                // any circuit. Ground is the nodal reference, not a branch of
+                // the loop — there is nothing to break there.
+                return Err(SimulationError::Circuit(format!(
+                    "STB probe '{probe_name}' has a grounded terminal; place the probe in \
+                     series with the loop's signal path (both terminals on circuit nodes), \
+                     e.g. between the output and the feedback network"
+                )));
+            }
 
+            Ok((
+                node_pos,
+                node_neg,
+                circuit.voltage_sources.branch_indices[probe_idx],
+            ))
+        };
+        let (node_pos, node_neg, br_ordinal) = resolve(&probe_name)?;
         // Loop gain is independent of the probe orientation (Tian's method
         // is symmetric); measure at the + terminal by convention.
         let sense_node = node_pos;
-
-        let br_ordinal = circuit.voltage_sources.branch_indices[probe_idx];
+        let pair = match &config.probe_pair {
+            None => None,
+            Some((second, mode)) => {
+                let second = second.trim();
+                if second.eq_ignore_ascii_case(&probe_name) {
+                    return Err(SimulationError::Circuit(format!(
+                        "STB probe '{probe_name}' is named as its own second probe; a \
+                         differential loop is broken by two probes, one in each half"
+                    )));
+                }
+                Some((resolve(second)?, mode.sign()))
+            }
+        };
 
         progress.report(0.15)?;
         let bias = progress.stage(0.15, 0.35);
@@ -291,6 +313,24 @@ impl Engine {
         batched_rhs.resize(batched_value_count, Complex64::new(0.0, 0.0));
         batched_rhs[br - 1] = Complex64::new(1.0, 0.0);
         batched_rhs[size + sense_node - 1] = Complex64::new(1.0, 0.0);
+        // A pair drives its second probe with the loop's sign in both
+        // experiments: opposite phase for the differential loop, in phase for
+        // the common-mode loop.
+        let pair_rows = pair.map(|((positive, negative, ordinal), sign)| {
+            let rows = loop_gain::ProbeRows {
+                positive: positive - 1,
+                negative: negative - 1,
+                branch: circuit.get_branch_matrix_index(ordinal) - 1,
+            };
+            batched_rhs[rows.branch] = Complex64::new(sign, 0.0);
+            batched_rhs[size + rows.positive] = Complex64::new(sign, 0.0);
+            (rows, sign)
+        });
+        let first_rows = loop_gain::ProbeRows {
+            positive: sense_node - 1,
+            negative: node_neg - 1,
+            branch: br - 1,
+        };
         let mut batched_solution = Vec::new();
         try_reserve_stb_values(
             &mut batched_solution,
@@ -323,15 +363,25 @@ impl Engine {
                 .map_err(SimulationError::Solver)?;
             let sol_v = &batched_solution[..size];
             let sol_i = &batched_solution[size..];
-            loop_gain::extract(
-                &ac_matrix,
-                sol_v,
-                sol_i,
-                sense_node - 1,
-                node_neg - 1,
-                br - 1,
-                abort,
-            )
+            match &pair_rows {
+                None => loop_gain::extract(
+                    &ac_matrix,
+                    sol_v,
+                    sol_i,
+                    first_rows.positive,
+                    first_rows.negative,
+                    first_rows.branch,
+                    abort,
+                ),
+                Some((second_rows, sign)) => loop_gain::extract_pair(
+                    &ac_matrix,
+                    sol_v,
+                    sol_i,
+                    [&first_rows, second_rows],
+                    *sign,
+                    abort,
+                ),
+            }
         };
         // DC is a separate experiment at zero frequency. A pole or an
         // undefined frequency-dependent expression may prevent this optional

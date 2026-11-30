@@ -488,7 +488,12 @@ pub fn placed_loop_probe_names(document: &SchematicDocument) -> Vec<String> {
     let mut names: Vec<String> = document
         .components
         .iter()
-        .filter(|component| component.kind == ComponentType::LoopProbe)
+        .filter(|component| {
+            matches!(
+                component.kind,
+                ComponentType::LoopProbe | ComponentType::DiffLoopProbe
+            )
+        })
         .map(Component::written_element_name)
         .filter(|name| !name.is_empty())
         .collect();
@@ -497,6 +502,22 @@ pub fn placed_loop_probe_names(document: &SchematicDocument) -> Vec<String> {
             .cmp(&right.to_ascii_uppercase())
             .then_with(|| left.cmp(right))
     });
+    names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    names
+}
+
+/// The placed differential loop probes' names, a subset of
+/// [`placed_loop_probe_names`]: the probes a stability run measures as a
+/// differential or a common-mode loop.
+pub fn placed_differential_probe_names(document: &SchematicDocument) -> Vec<String> {
+    let mut names: Vec<String> = document
+        .components
+        .iter()
+        .filter(|component| component.kind == ComponentType::DiffLoopProbe)
+        .map(Component::written_element_name)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort_by_key(|name| name.to_ascii_uppercase());
     names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     names
 }

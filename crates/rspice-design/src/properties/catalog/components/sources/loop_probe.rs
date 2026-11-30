@@ -25,5 +25,19 @@ impl PropertyCatalog {
                 .with_category("Instance"),
         );
         self.sheets.insert(ComponentType::LoopProbe, sheet);
+
+        let mut sheet = PropertySheet::new();
+        sheet.add(
+            PropertyDefinition::new("name")
+                .with_display_name("Instance name")
+                .with_description(
+                    "Names this probe; the deck writes its two halves as <name>_P and <name>_N",
+                )
+                .with_type(PropertyType::String)
+                .with_default(PropertyValue::string("VDLOOP1"))
+                .with_order(0)
+                .with_category("Instance"),
+        );
+        self.sheets.insert(ComponentType::DiffLoopProbe, sheet);
     }
 }

@@ -496,6 +496,8 @@ fn parse_stb_command(
     let stop_freq = expect_value(stream, line_num, params)?;
 
     let mut probe: Option<String> = None;
+    let mut second: Option<String> = None;
+    let mut mode: Option<crate::netlist::StbLoopMode> = None;
     let mut compute_nyquist: Option<bool> = None;
     loop {
         skip_commas(stream);
@@ -511,6 +513,30 @@ fn parse_stb_command(
                     line_num,
                     "PROBE",
                 )?,
+                "PROBE2" => bind_once(
+                    &mut second,
+                    card_name(stream, line_num, CARD, "PROBE2")?.to_ascii_uppercase(),
+                    CARD,
+                    line_num,
+                    "PROBE2",
+                )?,
+                "LOOP" => {
+                    let value = card_name(stream, line_num, CARD, "LOOP")?;
+                    let loop_mode = match value.to_ascii_uppercase().as_str() {
+                        "DM" => crate::netlist::StbLoopMode::Differential,
+                        "CM" => crate::netlist::StbLoopMode::CommonMode,
+                        _ => {
+                            return Err(ParseError::Syntax {
+                                line: line_num,
+                                message: format!(
+                                    ".STB LOOP is DM or CM (the differential or the \
+                                     common-mode loop), not {value}"
+                                ),
+                            });
+                        }
+                    };
+                    bind_once(&mut mode, loop_mode, CARD, line_num, "LOOP")?;
+                }
                 "NYQUIST" => bind_once(
                     &mut compute_nyquist,
                     card_bool(stream, line_num, CARD, "NYQUIST")?,
@@ -542,6 +568,21 @@ fn parse_stb_command(
         ));
     };
 
+    let pair = match (second, mode) {
+        (Some(second), mode) => Some(crate::netlist::StbProbePair {
+            second,
+            mode: mode.unwrap_or(crate::netlist::StbLoopMode::Differential),
+        }),
+        (None, Some(_)) => {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: ".STB LOOP= measures a pair of probes; name the second with PROBE2="
+                    .to_owned(),
+            });
+        }
+        (None, None) => None,
+    };
+
     Ok(AnalysisCommand::Stb {
         variation,
         points,
@@ -549,6 +590,7 @@ fn parse_stb_command(
         stop_freq,
         probe,
         compute_nyquist: compute_nyquist.unwrap_or(true),
+        pair,
     })
 }
 

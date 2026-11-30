@@ -351,6 +351,10 @@ pub enum AnalysisSpec {
         /// serde default.
         #[serde(default = "default_true")]
         compute_nyquist: bool,
+        /// The second probe of a differential loop probe and the loop the
+        /// pair measures; absent is the one probe at `probe_node`.
+        #[serde(default)]
+        probe_pair: Option<crate::stb_draft::StbProbePair>,
     },
     /// Monte Carlo
     MonteCarlo {

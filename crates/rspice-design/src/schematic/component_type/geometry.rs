@@ -12,6 +12,7 @@ impl ComponentType {
             ComponentType::Port => 1,
             ComponentType::CellInstance => 2,
             ComponentType::Transformer => 4,
+            ComponentType::DiffLoopProbe => 4,
             ComponentType::NpnBjt | ComponentType::PnpBjt => 3,
             ComponentType::NpnBjt4 | ComponentType::PnpBjt4 => 4,
             ComponentType::NpnBjt5 | ComponentType::PnpBjt5 => 5,
@@ -184,6 +185,14 @@ impl ComponentType {
             ComponentType::LoopProbe => {
                 &[("+", Point { x: -20, y: 0 }), ("-", Point { x: 20, y: 0 })]
             }
+            // (40, 40): hw 20, hh/2 10. Two loop probes stacked, one per half
+            // of the differential path, each drawn along its conductor.
+            ComponentType::DiffLoopProbe => &[
+                ("P+", Point { x: -20, y: -10 }),
+                ("P-", Point { x: 20, y: -10 }),
+                ("N+", Point { x: -20, y: 10 }),
+                ("N-", Point { x: 20, y: 10 }),
+            ],
             // (40, 40): hw 20, hh/2 10
             ComponentType::Vcvs
             | ComponentType::Vccs
@@ -375,6 +384,7 @@ impl ComponentType {
             ComponentType::ISwitch => (40, 40),
             ComponentType::RfPort => (28, 40),
             ComponentType::LoopProbe => (40, 20),
+            ComponentType::DiffLoopProbe => (40, 40),
             ComponentType::Vcvs
             | ComponentType::Vccs
             | ComponentType::Ccvs
@@ -473,6 +483,7 @@ mod tests {
         ComponentType::CoupledTransmissionLine,
         ComponentType::RfPort,
         ComponentType::LoopProbe,
+        ComponentType::DiffLoopProbe,
         ComponentType::Memristor,
         ComponentType::CoupledInductor,
         ComponentType::CellInstance,

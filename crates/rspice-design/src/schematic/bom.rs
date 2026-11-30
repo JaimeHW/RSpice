@@ -139,6 +139,7 @@ pub fn is_purchased_part(component: &Component) -> bool {
                 | ComponentType::CoupledTransmissionLine
                 | ComponentType::RfPort
                 | ComponentType::LoopProbe
+                | ComponentType::DiffLoopProbe
                 | ComponentType::Ground
                 | ComponentType::Port
                 | ComponentType::XspiceGain

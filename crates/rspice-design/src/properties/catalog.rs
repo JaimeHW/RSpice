@@ -59,6 +59,7 @@ impl PropertyCatalog {
                 ComponentType::Ground
                     | ComponentType::Port
                     | ComponentType::LoopProbe
+                    | ComponentType::DiffLoopProbe
                     | ComponentType::RfPort
             ) {
                 continue;

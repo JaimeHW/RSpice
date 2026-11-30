@@ -947,6 +947,7 @@ C1 CTRL 0 159.154943091895n\n",
             sweep: rspice_simulation_contract::config::FrequencySweep::Decade,
             points_per_decade: 2,
             compute_nyquist: false,
+            probe_pair: None,
         });
         assert!(
             matches!(stability, Ok(SimulationResult::Stb { .. })),
@@ -1007,6 +1008,7 @@ XA in 0 b ares\n\
             sweep: rspice_simulation_contract::config::FrequencySweep::Decade,
             points_per_decade: 2,
             compute_nyquist: false,
+            probe_pair: None,
         });
         for (label, result) in [("TF", transfer), ("STB", stability)] {
             let Err(SimulationError::Elaboration {
