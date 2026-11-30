@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 mod checks;
 mod measurements;
+mod precision;
 mod qpac;
 mod qpnoise;
 pub mod qpss;
@@ -14,6 +15,7 @@ pub(crate) mod test_fixtures;
 #[cfg(test)]
 mod units_tests;
 pub use checks::SimulationChecks;
+pub(crate) use precision::{holds_single, single};
 
 pub use rspice_results::fft::recorded::RecordedFftSpectrum;
 pub use rspice_results::waveform::SampledWaveform;

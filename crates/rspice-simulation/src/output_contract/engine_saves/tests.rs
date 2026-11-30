@@ -504,3 +504,134 @@ fn single_precision_halves_a_large_transients_store() {
         );
     }
 }
+
+#[test]
+fn a_deck_keeps_single_precision_when_its_options_say_so() {
+    for (deck, single) in [
+        ("t\nR1 a 0 1\n.OPTIONS SAVEPRECISION=SINGLE\n.end\n", true),
+        (
+            "t\n.options reltol=1e-4\n+ saveprecision = single\n.end\n",
+            true,
+        ),
+        (
+            "t\n.opt saveprecision=single\n.opt saveprecision=double\n.end\n",
+            false,
+        ),
+        ("t\n* .options saveprecision=single\n.end\n", false),
+        (
+            "t\n.options reltol=1e-4 ; saveprecision=single\n.end\n",
+            false,
+        ),
+        ("t\n.param xsaveprecision=1\n.end\n", false),
+        ("t\nR1 a 0 1\n.end\n", false),
+    ] {
+        assert_eq!(deck_keeps_single_precision(deck), single, "{deck}");
+    }
+}
+
+/// A results store holding `analysis`, written in memory: the bytes its segments take.
+fn stored_bytes(analysis: &mut rspice_results::analysis_result::AnalysisResult) -> u64 {
+    use rspice_results::store_reader::{Segment, SegmentBytes, StoreReader};
+    use rspice_results_store::{MemoryIo, RunStatus, SegmentIo, SegmentReader, SegmentWriter};
+
+    let mut bytes = 0;
+    rspice_results::stored_analysis::store_analysis(analysis, &mut |schema, meta, fill| {
+        let failed = |error: rspice_results_store::StoreError| error.to_string();
+        let mut writer = SegmentWriter::create(MemoryIo::new(), schema, meta).map_err(failed)?;
+        fill(&mut |x, values| writer.push_rows(x, values)).map_err(failed)?;
+        let (_, io) = writer.finish(RunStatus::Completed).map_err(failed)?;
+        bytes += io.size().map_err(|error| error.to_string())?;
+        let reader = SegmentReader::open(Box::new(io) as SegmentBytes).map_err(failed)?;
+        Ok(Segment::kept(StoreReader::new(reader), std::path::PathBuf::new()).shared())
+    })
+    .expect("the analysis is stored");
+    bytes
+}
+
+/// The 300-rung ladder's AC over 1000 points kept in single precision: each
+/// signal's complex parts are the double run's rounded, its magnitude and
+/// phase are single-precision values within a rounding of the double run's
+/// (a value below single precision's normal range keeps fewer digits),
+/// the frequency axis is the double run's bit for bit, and the store holds
+/// about half the bytes.
+#[test]
+fn single_precision_halves_a_large_acs_store() {
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_simulation_contract::config::{AcAnalysisConfig, AnalysisConfig, FrequencySweep};
+
+    let deck = ladder_deck(300).replacen("PULSE", "DC 0 AC 1 PULSE", 1);
+    let config = AnalysisConfig::Ac(AcAnalysisConfig {
+        sweep_type: FrequencySweep::Linear,
+        num_points: 1000,
+        start_freq: 1e3,
+        stop_freq: 1e9,
+    });
+    let double = crate::engine_bridge::EngineBridge::new()
+        .run(&config, &deck)
+        .expect("the AC runs");
+    let mut single = double.clone();
+    single.keep_in_single_precision();
+    let convert =
+        |result| crate::result_conversion::convert(result, AnalysisType::Ac, "AC", || 0.0);
+    let (mut double, mut single) = (convert(double), convert(single));
+    let bits = |values: Vec<f64>| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    let rounded = |values: Vec<f64>| bits(values.into_iter().map(crate::results::single).collect());
+    let wave = |analysis: &rspice_results::analysis_result::AnalysisResult, name: &str| {
+        analysis
+            .waveforms
+            .iter()
+            .find(|wave| wave.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("{name} in the AC"))
+            .clone()
+    };
+    for node in ["n1", "n150", "n300"] {
+        let (kept, solved) = (
+            wave(&single, &format!("|V({node})|")),
+            wave(&double, &format!("|V({node})|")),
+        );
+        assert_eq!(
+            bits(kept.x.samples(..).collect()),
+            bits(solved.x.samples(..).collect())
+        );
+        let (kept_parts, solved_parts) = (kept.complex.unwrap(), solved.complex.unwrap());
+        assert_eq!(
+            bits(kept_parts.real.samples(..).collect()),
+            rounded(solved_parts.real.samples(..).collect()),
+            "{node}'s real part is rounded"
+        );
+        assert_eq!(
+            bits(kept_parts.imag.samples(..).collect()),
+            rounded(solved_parts.imag.samples(..).collect()),
+            "{node}'s imaginary part is rounded"
+        );
+        for (kept, solved) in kept.y.samples(..).zip(solved.y.samples(..)) {
+            assert!(
+                crate::results::holds_single(kept),
+                "{node}'s magnitude is single"
+            );
+            assert!(
+                (kept - solved).abs()
+                    <= solved.abs() * 4.0 * f64::from(f32::EPSILON)
+                        + 4.0 * f64::from(f32::from_bits(1)),
+                "{node}'s magnitude {kept} against {solved}"
+            );
+        }
+        for value in wave(&single, &format!("phase(V({node}))")).y.samples(..) {
+            assert!(
+                crate::results::holds_single(value),
+                "{node}'s phase is single"
+            );
+        }
+    }
+    let (double_bytes, single_bytes) = (stored_bytes(&mut double), stored_bytes(&mut single));
+    eprintln!("AC store: single {single_bytes} bytes, double {double_bytes}");
+    assert!(
+        single_bytes * 100 <= double_bytes * 55,
+        "single precision stores {single_bytes} bytes, double {double_bytes}"
+    );
+}

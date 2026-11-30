@@ -248,16 +248,20 @@ fn a_narrowing_choice_reaches_the_deck_and_changes_what_is_stored() {
     }
 }
 
-/// A 1 V source driving `in`, and resistors of 1 kΩ, 3 kΩ and 7 kΩ in series
-/// to ground through `mid` and `out`: `out` is 7/11 V, which no single
-/// precision float holds exactly; a 10 µs transient over them.
+/// A 1 V source, 1 V AC, driving `in`, and resistors of 1 kΩ, 3 kΩ and 7 kΩ
+/// in series to ground through `mid` and `out`: `out` is 7/11 V, which no
+/// single precision float holds exactly; a 10 µs transient over them.
 fn odd_divider(e: &mut Engineer) {
     e.top_sheet();
     let pins = e.place(
         "voltage source",
         "Voltage Source",
         (100, 100),
-        &[("Instance", "vin"), ("DC voltage, V", "1")],
+        &[
+            ("Instance", "vin"),
+            ("DC voltage, V", "1"),
+            ("AC magnitude, V", "1"),
+        ],
     );
     e.connect(&pins, &["in", "0"]);
     for (instance, at, value, nets) in [
@@ -381,4 +385,105 @@ fn single_precision_keeps_each_value_rounded_and_reads_back_reopened_and_exporte
         bits(single_time),
         "its time axis"
     );
+}
+
+/// Single precision reaches the AC too: `out`'s magnitude and its complex
+/// real part are the single-precision float nearest 7/11 V at every
+/// frequency, on the double run's own frequency axis, and the reopened
+/// project and a rawfile of the AC read the same values.
+#[test]
+fn single_precision_keeps_an_acs_values_rounded_reopened_and_exported() {
+    use rspice_results::analysis_type::AnalysisType;
+    use rspice_simulation_contract::output_policy::SavedPrecision;
+
+    let mut engineer = Engineer::new_project("single ac");
+    let e = &mut engineer;
+    odd_divider(e);
+    add_ac(e);
+    let double = e.run();
+    save_policy(e, |policy| policy.precision = SavedPrecision::Single);
+    let single = e.run();
+    let ac = |run: &SimulationRun| {
+        run.analyses
+            .iter()
+            .find(|analysis| analysis.analysis_type == AnalysisType::Ac)
+            .expect("an AC")
+            .clone()
+    };
+    let magnitude = |run: &SimulationRun| {
+        let analysis = ac(run);
+        let wave = analysis
+            .waveforms
+            .iter()
+            .find(|wave| wave.name.eq_ignore_ascii_case("|V(out)|"))
+            .expect("out's magnitude")
+            .clone();
+        let parts = wave.complex.clone().expect("out's complex parts");
+        (
+            wave.y.samples(..).collect::<Vec<f64>>(),
+            parts.real.samples(..).collect::<Vec<f64>>(),
+            wave.x.samples(..).collect::<Vec<f64>>(),
+        )
+    };
+    let seven_elevenths = 7.0 / 11.0;
+    let (solved, _, double_axis) = magnitude(&double);
+    assert!(
+        solved
+            .iter()
+            .all(|value| (value - seven_elevenths).abs() < 1e-12)
+    );
+    let (kept, real, axis) = magnitude(&single);
+    assert_eq!(kept.len(), solved.len());
+    for value in kept.iter().chain(&real) {
+        assert_eq!(*value, f64::from(seven_elevenths as f32), "out is rounded");
+    }
+    let bits = |values: &[f64]| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bits(&axis),
+        bits(&double_axis),
+        "the frequency axis stays double"
+    );
+
+    let reopened = e.reopened();
+    let run = reopened
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| run.run_id == single.run_id)
+        .expect("the single-precision run reopens");
+    assert_eq!(magnitude(run).0, kept, "the reopened run");
+
+    let analysis = ac(&single);
+    let waveforms = analysis.waveforms.iter().collect::<Vec<_>>();
+    let raw = rspice_formats::spice_raw::result::encode_result_raw(
+        &analysis,
+        &waveforms,
+        &|_| false,
+        rspice_core::io::RawFormat::Binary,
+        rspice_results::result_import::waveforms::WaveformImportLimits {
+            min_rows: 1,
+            max_rows: usize::MAX,
+            max_columns: usize::MAX,
+            max_values: usize::MAX,
+            max_signal_name_bytes: usize::MAX,
+        },
+    )
+    .expect("the AC writes a rawfile");
+    let read = rspice_formats::spice_raw::decode_spice_raw(&raw.bytes, Default::default())
+        .expect("the rawfile reads");
+    let out = read
+        .signals
+        .iter()
+        .find(|signal| signal.name.eq_ignore_ascii_case("V(out)"))
+        .expect("out in the rawfile");
+    assert_eq!(out.real, real, "the rawfile's real part");
+    assert_eq!(bits(&read.coordinate), bits(&axis), "its frequency axis");
 }

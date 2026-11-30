@@ -44,16 +44,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                 if !Self::samples_match_shared_axis(imag.len(), sample_count) {
                     continue;
                 }
-                let magnitude = real
-                    .samples(..)
-                    .zip(imag.iter())
-                    .map(|(real, imag)| real.hypot(*imag))
-                    .collect::<Vec<_>>();
-                let phase = real
-                    .samples(..)
-                    .zip(imag.iter())
-                    .map(|(real, imag)| imag.atan2(real).to_degrees())
-                    .collect::<Vec<_>>();
+                let (magnitude, phase) = complex_projections(&real, &imag);
                 results.push(
                     rspice_results::waveform::RetainedWaveform::new(
                         format!("|{name}|"),
@@ -268,16 +259,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                     if !Self::samples_match_shared_axis(imag.len(), x.len()) {
                         continue;
                     }
-                    let magnitude_values: Vec<f64> = real
-                        .samples(..)
-                        .zip(imag.iter())
-                        .map(|(r, i)| r.hypot(*i))
-                        .collect();
-                    let phase = real
-                        .samples(..)
-                        .zip(imag.iter())
-                        .map(|(r, i)| i.atan2(r).to_degrees())
-                        .collect::<Vec<_>>();
+                    let (magnitude_values, phase) = complex_projections(&real, &imag);
 
                     let magnitude = rspice_results::waveform::RetainedWaveform::new(
                         format!("|{}|", name),
@@ -353,4 +335,17 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
     fn samples_match_shared_axis(samples: usize, axis_len: usize) -> bool {
         axis_len > 0 && samples == axis_len
     }
+}
+
+/// The modulus and the phase in degrees of a complex series, each held to the precision of its
+/// components: a series kept in single precision projects single-precision values, so the store
+/// keeps every column of it at half the width.
+fn complex_projections(real: &WaveformValues, imag: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    use crate::results::{holds_single, single};
+    let kept_single = real.samples(..).all(holds_single) && imag.iter().copied().all(holds_single);
+    let held = |value: f64| if kept_single { single(value) } else { value };
+    real.samples(..)
+        .zip(imag)
+        .map(|(real, imag)| (held(real.hypot(*imag)), held(imag.atan2(real).to_degrees())))
+        .unzip()
 }

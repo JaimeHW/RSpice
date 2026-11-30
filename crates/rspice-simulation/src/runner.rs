@@ -1390,6 +1390,12 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
             }
         })
     })?;
+    // A deck keeping its waveforms in single precision has every analysis round what it keeps;
+    // a transient's store rounded its own as it wrote them.
+    let mut result = result;
+    if crate::output_contract::engine_saves::deck_keeps_single_precision(&input.netlist) {
+        result.keep_in_single_precision();
+    }
 
     // Mark complete
     {

@@ -92,6 +92,62 @@ pub fn engine_save_options(policy: &SimulationSavePolicy) -> Option<&'static str
     (policy.precision == SavedPrecision::Single).then_some(".OPTIONS SAVEPRECISION=SINGLE")
 }
 
+/// Whether `deck` keeps its waveforms in single precision: the last `SAVEPRECISION` an
+/// `.OPTIONS` card at its top level sets is `SINGLE`.
+#[must_use]
+pub fn deck_keeps_single_precision(deck: &str) -> bool {
+    let mut single = false;
+    let mut in_options = false;
+    for line in deck.lines() {
+        let line = line.trim_start();
+        if line.starts_with('*') {
+            continue;
+        }
+        if let Some(continued) = line.strip_prefix('+') {
+            if in_options {
+                single = precision_set_in(continued).unwrap_or(single);
+            }
+            continue;
+        }
+        in_options = line
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case(".opt"));
+        if in_options {
+            single = precision_set_in(line).unwrap_or(single);
+        }
+    }
+    single
+}
+
+/// Whether the text of an `.OPTIONS` card sets single precision, double, or neither: the last
+/// `SAVEPRECISION` it names before an inline comment.
+fn precision_set_in(text: &str) -> Option<bool> {
+    const NAME: &str = "SAVEPRECISION";
+    let text = text.to_ascii_uppercase();
+    let code = text.split([';', '$']).next().unwrap_or_default();
+    let mut set = None;
+    let mut from = 0;
+    while let Some(at) = code[from..].find(NAME).map(|at| from + at) {
+        from = at + NAME.len();
+        let named = code[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_ascii_alphanumeric() && before != '_');
+        let after = code[from..].trim_start();
+        let value = after.strip_prefix('=').unwrap_or(after).trim_start();
+        let word: String = value
+            .chars()
+            .take_while(|letter| letter.is_ascii_alphanumeric())
+            .collect();
+        match (named, word.as_str()) {
+            (true, "SINGLE") => set = Some(true),
+            (true, "DOUBLE") => set = Some(false),
+            _ => {}
+        }
+    }
+    set
+}
+
 /// The signals a deck's save statement names, in the order first asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EngineSaveList {
