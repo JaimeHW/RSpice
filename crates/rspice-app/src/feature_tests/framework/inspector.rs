@@ -278,17 +278,21 @@ fn catalog_binding_rejects_an_incompatible_primitive_without_mutation() {
     );
 }
 
+/// The inspector dock's header names its panel to assistive technology:
+/// Design's as its two pages' tabs with the inspector current, every other
+/// workspace's as a heading.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn inspector_header_exposes_its_workspace_heading() {
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    let mut app = RSpiceApp::test_instance();
-    app.state.workbench.activate(Workspace::Design);
+    use egui::accesskit::Role;
 
-    let nodes = ctx
-        .run_ui(Default::default(), |ctx| {
+    let header_nodes = |workspace: Workspace| {
+        let ctx = egui::Context::default();
+        rspice_app_workbench::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let mut app = RSpiceApp::test_instance();
+        app.state.workbench.activate(workspace);
+        ctx.run_ui(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(312.0);
                 header(ui, &mut app, crate::feature_tests::dock_header_height());
@@ -297,13 +301,34 @@ fn inspector_header_exposes_its_workspace_heading() {
         .platform_output
         .accesskit_update
         .expect("AccessKit tree update")
-        .nodes;
+        .nodes
+    };
 
-    assert!(nodes.iter().any(|(_, node)| {
-        node.role() == egui::accesskit::Role::Heading
-            && node.label() == Some("Inspector")
-            && node.level() == Some(2)
-    }));
+    let design = header_nodes(Workspace::Design);
+    assert!(
+        design.iter().any(|(_, node)| {
+            node.role() == Role::Tab
+                && node.label() == Some("Inspector")
+                && node.is_selected() == Some(true)
+        }),
+        "Design's header shows the inspector's tab as the current page"
+    );
+    assert!(
+        design
+            .iter()
+            .any(|(_, node)| node.role() == Role::Tab && node.label() == Some("Setup")),
+        "beside the active test's setup"
+    );
+
+    let models = header_nodes(Workspace::Models);
+    assert!(
+        models.iter().any(|(_, node)| {
+            node.role() == Role::Heading
+                && node.label() == Some("Model details")
+                && node.level() == Some(2)
+        }),
+        "every other workspace names its panel in a heading"
+    );
 }
 
 #[test]
