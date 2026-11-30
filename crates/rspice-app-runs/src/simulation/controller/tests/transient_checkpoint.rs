@@ -19,16 +19,8 @@ const DECK: &str =
 fn transient_checkpoint_authored_plan_prepares_captures_and_resumes_native_run() {
     use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
     use rspice_simulation_contract::tran_checkpoint::TranCheckpointDraft;
-    let mut state = super::super::test_execution::monte_carlo::checkpoint_state();
+    let mut state = super::super::test_execution::parameterized_divider();
     let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
-    let ids: Vec<_> = plan
-        .instances()
-        .iter()
-        .map(|instance| instance.id())
-        .collect();
-    for id in ids {
-        plan.set_enabled(id, false).unwrap();
-    }
     let (id, _) = plan.insert(AnalysisKind::Transient).unwrap();
     plan.edit(id, |draft| {
         let AnalysisDraft::Transient(draft) = draft else {

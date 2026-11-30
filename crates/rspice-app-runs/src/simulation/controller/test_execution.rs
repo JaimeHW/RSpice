@@ -19,6 +19,68 @@ pub mod monte_carlo;
 pub mod pvt;
 pub mod saved_outputs;
 
+/// The divider with R1 at the design variable `r` (1k), its supply at 1 V,
+/// checked clean, every analysis of its plan disabled and Run set to run the
+/// run set over the reference corner only: the plan each test adds its own
+/// analysis to.
+pub fn parameterized_divider() -> RunTestHost {
+    use rspice_simulation_contract::design_variable::DesignVariable;
+    use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
+    let mut state = RunTestHost::default();
+    state.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    for dimension in &mut state.model.sim_setup.run_set.dimensions {
+        if dimension.kind()
+            == rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection
+        {
+            dimension.enabled = false;
+        }
+    }
+    rspice_app_state::workbench::examples::load_example(
+        "Voltage Divider",
+        &mut state.model.schematic,
+    );
+    for component in &mut state.model.schematic.document_mut_for_test().components {
+        match component.name.as_str() {
+            "VCC" => component.value = "1".into(),
+            "R1" => component.value = "{r}".into(),
+            "R2" => component.value = "1k".into(),
+            _ => {}
+        }
+    }
+    let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
+    let ids: Vec<_> = plan
+        .instances()
+        .iter()
+        .map(|instance| instance.id())
+        .collect();
+    for id in ids {
+        plan.set_enabled(id, false).unwrap();
+    }
+    let plan_id = plan.id();
+    state
+        .model
+        .workspace
+        .content
+        .ensure_active_plan_data(plan_id)
+        .design_variables = vec![
+        DesignVariable::new(
+            "r",
+            "1k",
+            DesignVariableQuantity::Dimensionless,
+            "",
+            None,
+            false,
+        )
+        .unwrap(),
+    ];
+    state.sync_active_schematic_to_workspace();
+    let checked = state
+        .run_active_design_checks()
+        .expect("check the fixture design");
+    assert!(!checked.has_errors(), "{checked:?}");
+    state
+}
+
 /// The divider on the test PDK technology, its design check current and
 /// clean.
 pub fn state_with_current_clean_drc() -> RunTestHost {
