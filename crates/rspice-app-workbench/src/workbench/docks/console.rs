@@ -278,7 +278,14 @@ fn console_toolbar(
                     .clicked()
             });
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                // Clipped across only: the row is as tall as an egui control,
+                // a point shorter than the chips, which lost their foot to a
+                // clip on both axes.
+                let clip = ui.clip_rect();
+                ui.set_clip_rect(egui::Rect::from_x_y_ranges(
+                    ui.max_rect().x_range().intersection(clip.x_range()),
+                    clip.y_range(),
+                ));
                 transcript::toolbar(ui, state);
             });
             cleared
