@@ -4,7 +4,7 @@
 //! writes no save statement, and the engine keeps everything it computes. A
 //! plan that keeps less says so in the deck, as Spectre's `save` statements
 //! do, so an analysis that honours a save list (the transient, the envelope,
-//! an AC) never stores what the plan does not keep. Every signal an output's
+//! an AC, a DC sweep) never stores what the plan does not keep. Every signal an output's
 //! expression reads is in the list, whatever the output's own Save tick says,
 //! because an output evaluated on demand reads its operands later; so is every
 //! signal an analysis reading another's waveforms takes from it (Fourier, FFT).

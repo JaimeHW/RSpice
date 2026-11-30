@@ -141,6 +141,40 @@ struct DcSweepLifecycle {
     /// Threshold findings of the held equilibria, aggregated per converter as
     /// its first point, the number of points and the first finding (S5(c)).
     threshold_findings: std::collections::BTreeMap<String, (Value, usize, String)>,
+    /// What each point keeps when the sweep honours the deck's save list.
+    kept: Option<DcSweepKept>,
+}
+
+/// What a DC sweep keeps of each point when it honours the deck's save list:
+/// the operating-point observables (`I(R1)`, `P(R1)`, `R1:R`) and device
+/// values (`@m1[gm]`) the list names. The node voltages and branch currents
+/// stay whole: every reader indexes them by node, and they are a small part
+/// of a point beside a large circuit's per-device values.
+struct DcSweepKept {
+    saves: crate::netlist::SaveSet,
+}
+
+impl DcSweepKept {
+    /// What `netlist`'s save list keeps of each point, or `None` when every
+    /// point keeps everything.
+    fn of(netlist: &Netlist) -> Option<Self> {
+        (!netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Dc, "dc")).then(|| {
+            Self {
+                saves: netlist.saves.clone(),
+            }
+        })
+    }
+
+    fn keep(&self, point: &mut DcSweepPointResult) {
+        point
+            .result
+            .retain_dc_observables(|name| self.saves.selects(name));
+        let saved = super::transient::SavedDeviceOps::new(&self.saves);
+        point.device_op_report = super::transient::SavedDeviceOps::keep(
+            Some(&saved),
+            std::mem::take(&mut point.device_op_report),
+        );
+    }
 }
 
 impl DcSweepLifecycle {
@@ -158,6 +192,7 @@ impl DcSweepLifecycle {
             pending_finish: None,
             finished: false,
             sweep_label: String::new(),
+            kept: None,
             restart: false,
             threshold_findings: std::collections::BTreeMap::new(),
         })
@@ -1699,6 +1734,33 @@ impl Engine {
             primary,
             sweep2,
             None,
+            false,
+            abort,
+        )
+    }
+
+    /// Run a DC sweep as [`Self::run_dc_sweep2_spec_with_report_and_abort`]
+    /// does, keeping of each point only the operating-point observables and
+    /// device values the deck's save list names, so a large circuit's sweep
+    /// does not hold every device's lead currents, powers and parameters at
+    /// every point. A deck with no save list, one saving everything, or one
+    /// whose DC measurements, assertions or printed outputs read the sweep
+    /// keeps them all.
+    pub fn run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
+        &self,
+        netlist: &Netlist,
+        source_name: &str,
+        primary: &crate::netlist::DcSweepSpec,
+        sweep2: Option<&crate::netlist::DcSecondSweep>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
+        self.run_dc_sweep2_spec_with_linearization_and_abort(
+            netlist,
+            source_name,
+            primary,
+            sweep2,
+            None,
+            true,
             abort,
         )
     }
@@ -1712,6 +1774,7 @@ impl Engine {
         primary: &crate::netlist::DcSweepSpec,
         sweep2: Option<&crate::netlist::DcSecondSweep>,
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
+        keep_saves: bool,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
@@ -1724,6 +1787,7 @@ impl Engine {
                 source_name,
                 primary,
                 linearize,
+                keep_saves,
                 abort,
             );
         };
@@ -1750,6 +1814,7 @@ impl Engine {
                 )
             })?;
         let mut lifecycle = DcSweepLifecycle::new(total_point_count)?;
+        lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
         lifecycle.restart = primary.restart;
         lifecycle.sweep_label = sweep2.source.clone();
 
@@ -1926,7 +1991,14 @@ impl Engine {
         spec: &crate::netlist::DcSweepSpec,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
-        self.run_dc_sweep_spec_with_linearization_and_abort(netlist, source_name, spec, None, abort)
+        self.run_dc_sweep_spec_with_linearization_and_abort(
+            netlist,
+            source_name,
+            spec,
+            None,
+            false,
+            abort,
+        )
     }
 
     fn run_dc_sweep_spec_with_linearization_and_abort(
@@ -1935,6 +2007,7 @@ impl Engine {
         source_name: &str,
         spec: &crate::netlist::DcSweepSpec,
         linearize: Option<DcSweepLinearization<'_, '_>>,
+        keep_saves: bool,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
@@ -1948,6 +2021,7 @@ impl Engine {
             ));
         }
         let mut lifecycle = DcSweepLifecycle::new(sweep_points.len())?;
+        lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
         lifecycle.restart = spec.restart;
         let results = self.run_dc_sweep_points_with_lifecycle_and_abort(
             netlist,
@@ -2006,11 +2080,14 @@ impl Engine {
                             .map(|point| point as _),
                         abort,
                     )?;
-                let point = DcSweepPointResult {
+                let mut point = DcSweepPointResult {
                     sweep_value,
                     result,
                     device_op_report,
                 };
+                if let Some(kept) = &lifecycle.kept {
+                    kept.keep(&mut point);
+                }
                 retained_values =
                     retained_values.saturating_add(dc_sweep_point_value_count(&point));
                 engine.ensure_result_values(retained_values)?;
@@ -2308,13 +2385,16 @@ impl Engine {
                 populate_public_dc_solution(&circuit, &solution, &mut result)?;
                 Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result)?;
 
-                let point = DcSweepPointResult {
+                let mut point = DcSweepPointResult {
                     sweep_value,
                     result,
                     device_op_report: circuit
                         .device_op_report_for_solution(&solution)
                         .map_err(SimulationError::Circuit)?,
                 };
+                if let Some(kept) = &lifecycle.kept {
+                    kept.keep(&mut point);
+                }
                 retained_values =
                     retained_values.saturating_add(dc_sweep_point_value_count(&point));
                 engine.ensure_result_values(retained_values)?;
@@ -2384,11 +2464,14 @@ impl Engine {
                     abort,
                 )?;
             lifecycle.next_public_point += 1;
-            let point = DcSweepPointResult {
+            let mut point = DcSweepPointResult {
                 sweep_value,
                 result,
                 device_op_report,
             };
+            if let Some(kept) = &lifecycle.kept {
+                kept.keep(&mut point);
+            }
             retained_values = retained_values.saturating_add(dc_sweep_point_value_count(&point));
             self.ensure_result_values(retained_values)?;
             results.push(point);
@@ -2527,11 +2610,14 @@ impl Engine {
                         "DC parameter sweep {param_name} = {sweep_value} failed: {error}"
                     )),
                 })?;
-            let point = DcSweepPointResult {
+            let mut point = DcSweepPointResult {
                 sweep_value,
                 result,
                 device_op_report,
             };
+            if let Some(kept) = &lifecycle.kept {
+                kept.keep(&mut point);
+            }
             retained_values = retained_values.saturating_add(dc_sweep_point_value_count(&point));
             self.ensure_result_values(retained_values)?;
             results.push(point);

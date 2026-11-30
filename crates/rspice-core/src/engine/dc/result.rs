@@ -98,7 +98,7 @@ impl Engine {
         config.resource_limits.max_result_values -= axis_values;
         let bounded = engine.try_resolved_with_config(config)?;
         let points = bounded.run_dc_sweep2_spec_with_linearization_and_abort(
-            netlist, source, primary, outer, linearize, abort,
+            netlist, source, primary, outer, linearize, false, abort,
         )?;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);

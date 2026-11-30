@@ -235,14 +235,14 @@ impl TransientRowLayout {
 /// the list names (`@m1[gm]`, `@*[id]`, `@**[*]`). Which of a device's values those are is worked
 /// out the first time the device reports, since a device reports the same values in the same
 /// order at every point.
-pub(super) struct SavedDeviceOps<'s> {
+pub(in crate::engine) struct SavedDeviceOps<'s> {
     saves: &'s crate::netlist::SaveSet,
     /// Per device, whether each of its values (its own, then its module's) is kept.
     kept: std::cell::RefCell<std::collections::HashMap<String, Vec<bool>>>,
 }
 
 impl<'s> SavedDeviceOps<'s> {
-    pub(super) fn new(saves: &'s crate::netlist::SaveSet) -> Self {
+    pub(in crate::engine) fn new(saves: &'s crate::netlist::SaveSet) -> Self {
         Self {
             saves,
             kept: Default::default(),
@@ -251,7 +251,10 @@ impl<'s> SavedDeviceOps<'s> {
 
     /// `report` with only the values `saved` keeps; all of it without `saved`. A device left with
     /// no value leaves the report.
-    pub(super) fn keep(saved: Option<&Self>, mut report: DeviceOpReport) -> DeviceOpReport {
+    pub(in crate::engine) fn keep(
+        saved: Option<&Self>,
+        mut report: DeviceOpReport,
+    ) -> DeviceOpReport {
         let Some(saved) = saved else {
             return report;
         };

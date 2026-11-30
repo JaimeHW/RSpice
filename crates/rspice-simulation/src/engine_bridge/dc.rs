@@ -226,6 +226,7 @@ impl EngineBridge {
         // point; the result's checks name it.
         let model_scope = super::checks::ModelFinishScope::new(abort);
         let nested_cfg = nested_dc_sweep_config(config);
+        let saved = &DcSweepSaves::of(netlist);
         ensure_not_aborted(abort)?;
         let nested_cfg = nested_cfg?;
         let mut sweep_values = Vec::new();
@@ -261,7 +262,7 @@ impl EngineBridge {
             };
             let points_per_member = config.forward_points().len();
             let points = engine
-                .run_dc_sweep2_spec_with_report_and_abort(
+                .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
                     netlist,
                     &config.source,
                     &config.primary_spec(),
@@ -335,11 +336,11 @@ impl EngineBridge {
                 }
 
                 let first_result = &sweep_results[0].1;
-                retain_dc_quantity_basis(&mut evidence, first_result)?;
+                retain_dc_quantity_basis(&mut evidence, first_result, saved)?;
                 for (node_idx, node_name) in first_result.node_names.iter().enumerate() {
                     ensure_not_aborted(abort)?;
                     let Some((quantity, unit)) =
-                        dc_node_quantity(first_result, node_idx, node_name)
+                        dc_node_quantity(first_result, node_idx, node_name, saved)
                     else {
                         continue;
                     };
@@ -361,6 +362,9 @@ impl EngineBridge {
                 }
                 for (branch_idx, branch_name) in first_result.branch_names.iter().enumerate() {
                     ensure_not_aborted(abort)?;
+                    if !saved.branch(branch_name) {
+                        continue;
+                    }
                     let mut currents = Vec::with_capacity(sweep_results.len());
                     for (_, result) in &sweep_results {
                         ensure_not_aborted(abort)?;
@@ -391,7 +395,7 @@ impl EngineBridge {
             let turnaround = config.retrace_turnaround();
             let spec = rspice_core::netlist::DcSweepSpec::list(config.retrace_points());
             let point_results = engine
-                .run_dc_sweep2_spec_with_report_and_abort(
+                .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
                     netlist,
                     &config.source,
                     &spec,
@@ -461,11 +465,12 @@ impl EngineBridge {
                 };
 
                 let first_result = &results[0].1;
-                retain_dc_quantity_basis(&mut evidence, first_result)?;
+                retain_dc_quantity_basis(&mut evidence, first_result, saved)?;
                 let member = usize::from(branch == HYSTERESIS_REVERSE);
                 for (index, node_name) in first_result.node_names.iter().enumerate() {
                     ensure_not_aborted(abort)?;
-                    let Some((quantity, unit)) = dc_node_quantity(first_result, index, node_name)
+                    let Some((quantity, unit)) =
+                        dc_node_quantity(first_result, index, node_name, saved)
                     else {
                         continue;
                     };
@@ -483,6 +488,9 @@ impl EngineBridge {
                 }
                 for (index, branch_name) in first_result.branch_names.iter().enumerate() {
                     ensure_not_aborted(abort)?;
+                    if !saved.branch(branch_name) {
+                        continue;
+                    }
                     let trace_name = evidence
                         .trace_name(&DcSweepQuantity::BranchCurrent(branch_name.clone()), member);
                     let currents = ordered(&|result| result.branch_currents[index]);
@@ -499,7 +507,7 @@ impl EngineBridge {
             }
         } else {
             let sweep_results = engine
-                .run_dc_sweep2_spec_with_report_and_abort(
+                .run_dc_sweep2_spec_keeping_saves_with_report_and_abort(
                     netlist,
                     &config.source,
                     &config.primary_spec(),
@@ -524,12 +532,12 @@ impl EngineBridge {
             }
 
             let first_result = &sweep_results[0].1;
-            retain_dc_quantity_basis(&mut evidence, first_result)?;
+            retain_dc_quantity_basis(&mut evidence, first_result, saved)?;
             for (i, name) in first_result.node_names.iter().enumerate() {
                 ensure_not_aborted(abort)?;
                 // Ground is a constant zero column; a net only the event
                 // domain resolves has no voltage column at all.
-                let Some((quantity, unit)) = dc_node_quantity(first_result, i, name) else {
+                let Some((quantity, unit)) = dc_node_quantity(first_result, i, name, saved) else {
                     continue;
                 };
                 let mut voltages = Vec::with_capacity(sweep_results.len());
@@ -551,6 +559,9 @@ impl EngineBridge {
             }
             for (branch_idx, branch_name) in first_result.branch_names.iter().enumerate() {
                 ensure_not_aborted(abort)?;
+                if !saved.branch(branch_name) {
+                    continue;
+                }
                 let mut currents = Vec::with_capacity(sweep_results.len());
                 for (_, result) in &sweep_results {
                     ensure_not_aborted(abort)?;
@@ -614,8 +625,9 @@ fn dc_node_quantity<'a>(
     result: &'a rspice_core::SimulationResult,
     index: usize,
     name: &str,
+    saved: &DcSweepSaves<'_>,
 ) -> Option<(DcSweepQuantity, &'a str)> {
-    if index == 0 || result.event_only_node_kind(index).is_some() {
+    if index == 0 || result.event_only_node_kind(index).is_some() || !saved.node(name) {
         return None;
     }
     match result.instance_unknown(index) {
@@ -633,20 +645,46 @@ fn dc_node_quantity<'a>(
 /// The quantities a DC sweep publishes: every node voltage and branch current
 /// the sweep emits a trace for, each as [`dc_node_quantity`] names it, so the
 /// basis covers exactly the curves the trace loops emit.
+/// Which node voltages and branch currents a DC sweep keeps: those its deck's
+/// save list keeps, or every one when the deck keeps everything or reads the
+/// sweep whole after it is solved.
+#[derive(Default)]
+struct DcSweepSaves<'a>(Option<&'a rspice_core::netlist::SaveSet>);
+
+impl<'a> DcSweepSaves<'a> {
+    fn of(netlist: &'a rspice_core::Netlist) -> Self {
+        let whole =
+            netlist.reads_every_signal_of(rspice_core::netlist::OutputAnalysisKind::Dc, "dc");
+        Self((!whole).then_some(&netlist.saves))
+    }
+
+    fn node(&self, name: &str) -> bool {
+        self.0
+            .is_none_or(|saves| saves.retains_voltage_operand(name))
+    }
+
+    fn branch(&self, name: &str) -> bool {
+        self.0
+            .is_none_or(|saves| saves.selects(&format!("I({name})")))
+    }
+}
+
 fn retain_dc_quantity_basis(
     evidence: &mut DcSweepEvidence,
     result: &rspice_core::SimulationResult,
+    saved: &DcSweepSaves<'_>,
 ) -> Result<(), SimulationError> {
     let quantities = result
         .node_names
         .iter()
         .enumerate()
-        .filter_map(|(index, name)| dc_node_quantity(result, index, name))
+        .filter_map(|(index, name)| dc_node_quantity(result, index, name, saved))
         .map(|(quantity, _)| quantity)
         .chain(
             result
                 .branch_names
                 .iter()
+                .filter(|name| saved.branch(name))
                 .cloned()
                 .map(DcSweepQuantity::BranchCurrent),
         )
@@ -992,7 +1030,7 @@ mod operating_point_contract_tests {
         assert_eq!(converted.node_units.get("t").map(String::as_str), Some("K"));
         assert!(!converted.node_units.contains_key("out"));
         assert_eq!(
-            dc_node_quantity(&core, 2, "t").map(|(_, unit)| unit),
+            dc_node_quantity(&core, 2, "t", &DcSweepSaves::default()).map(|(_, unit)| unit),
             Some("K")
         );
     }
@@ -1017,7 +1055,8 @@ mod operating_point_contract_tests {
             family: DcSweepFamily::Single,
             selection: rspice_results::dc_sweep::DcCurveSelection::All,
         };
-        retain_dc_quantity_basis(&mut evidence, &core).expect("the basis is retained");
+        retain_dc_quantity_basis(&mut evidence, &core, &DcSweepSaves::default())
+            .expect("the basis is retained");
         assert_eq!(
             evidence.quantities,
             [
@@ -1052,7 +1091,8 @@ mod operating_point_contract_tests {
             family: DcSweepFamily::Single,
             selection: rspice_results::dc_sweep::DcCurveSelection::All,
         };
-        retain_dc_quantity_basis(&mut evidence, &core).expect("the basis is retained");
+        retain_dc_quantity_basis(&mut evidence, &core, &DcSweepSaves::default())
+            .expect("the basis is retained");
         assert_eq!(
             evidence.quantities,
             [
@@ -1062,7 +1102,7 @@ mod operating_point_contract_tests {
             ]
         );
         assert_eq!(
-            dc_node_quantity(&core, 2, "X1:b").map(|(_, unit)| unit),
+            dc_node_quantity(&core, 2, "X1:b", &DcSweepSaves::default()).map(|(_, unit)| unit),
             Some("A")
         );
     }

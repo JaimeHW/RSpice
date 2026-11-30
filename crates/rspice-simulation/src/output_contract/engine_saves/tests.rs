@@ -713,3 +713,85 @@ fn an_ac_keeps_only_its_saved_signals_while_it_solves() {
         "store {saved_bytes} against {all_bytes}"
     );
 }
+
+/// The 300-rung ladder's source swept over 1001 DC points, solved on one
+/// thread so the heap it holds is counted, with or without `saves` before its
+/// end card.
+fn ladder_dc(saves: Option<&str>) -> (crate::results::SimulationResult, usize) {
+    use rspice_simulation_contract::config::{AnalysisConfig, DcSweepConfig};
+
+    let mut deck = ladder_deck(300);
+    if let Some(saves) = saves {
+        deck = crate::netlist_preparation::splice_before_terminal_end_card(&deck, saves);
+    }
+    let config = AnalysisConfig::DcSweep(DcSweepConfig {
+        source: "V1".to_owned(),
+        start: 0.0,
+        stop: 1.0,
+        step: 1e-3,
+        ..DcSweepConfig::default()
+    });
+    let mut limits = rspice_core::ResourceLimits::default();
+    limits.max_parallel_workers = 1;
+    crate::test_memory::peak_heap(|| {
+        crate::engine_bridge::EngineBridge::new()
+            .with_resource_limits(limits)
+            .run(&config, &deck)
+            .expect("the DC sweep runs")
+    })
+}
+
+/// A DC sweep whose deck saves two of the ladder's signals keeps only those
+/// two curves, each the same samples as the sweep keeping everything, and
+/// holds a small part of the store the whole sweep takes. Its heap falls by
+/// less: each point still holds every node's voltage and name, which every
+/// reader of a DC point indexes by node, while the per-device values it no
+/// longer holds were most of a point.
+#[test]
+fn a_dc_sweep_keeps_only_its_saved_signals_while_it_solves() {
+    use rspice_results::analysis_type::AnalysisType;
+
+    let (all, all_peak) = ladder_dc(None);
+    let (saved, saved_peak) = ladder_dc(Some(".SAVE V(n150) V(n300)"));
+    let waves = |result: &crate::results::SimulationResult| {
+        let crate::results::SimulationResult::DcSweep { waveforms, .. } = result else {
+            panic!("a DC sweep result");
+        };
+        waveforms.clone()
+    };
+    let (all_waves, saved_waves) = (waves(&all), waves(&saved));
+    let mut names = saved_waves.keys().cloned().collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        all_waves.len() > 300,
+        "{} signals kept whole",
+        all_waves.len()
+    );
+    for name in &names {
+        let bits = |wave: &crate::results::SampledWaveform| {
+            wave.y_values
+                .samples(..)
+                .map(f64::to_bits)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&saved_waves[name]), bits(&all_waves[name]), "{name}");
+    }
+    let convert =
+        |result| crate::result_conversion::convert(result, AnalysisType::DcSweep, "DC", || 0.0);
+    let (all_bytes, saved_bytes) = (
+        stored_bytes(&mut convert(all)),
+        stored_bytes(&mut convert(saved)),
+    );
+    eprintln!(
+        "DC peak heap: saved {saved_peak} bytes, all {all_peak}; store: saved {saved_bytes}, all {all_bytes}"
+    );
+    assert!(
+        saved_peak * 3 < all_peak,
+        "heap {saved_peak} against {all_peak}"
+    );
+    assert!(
+        saved_bytes * 50 < all_bytes,
+        "store {saved_bytes} against {all_bytes}"
+    );
+}

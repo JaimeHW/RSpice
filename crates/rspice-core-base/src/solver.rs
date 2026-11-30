@@ -142,6 +142,13 @@ impl SimulationResult {
         self.dc_observables.push((name, value));
     }
 
+    /// Keep only the DC observables `keep` names, releasing the rest.
+    pub fn retain_dc_observables(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.dc_observables.retain(|(name, _)| keep(name));
+        self.dc_observables.shrink_to_fit();
+        self.dc_observable_index = OnceLock::new();
+    }
+
     /// Look up a converged DC observable by its SPICE probe name.
     pub fn try_dc_observable_named(&self, name: &str) -> Option<Value> {
         // Most results are never asked, and a large one publishes several
