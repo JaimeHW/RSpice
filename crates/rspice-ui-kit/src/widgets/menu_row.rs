@@ -214,8 +214,15 @@ impl<'a> MenuRow<'a> {
         if self.enabled {
             response
         } else {
+            // It keeps the focus and the hover, and reports no press: the
+            // row is allocated to take a press, so a disabled one drops it.
             let mut response = response;
             super::mark_response_disabled(&mut response);
+            response.flags.remove(
+                egui::response::Flags::CLICKED
+                    | egui::response::Flags::FAKE_PRIMARY_CLICKED
+                    | egui::response::Flags::LONG_TOUCHED,
+            );
             response
         }
     }
