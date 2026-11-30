@@ -719,9 +719,11 @@ fn pickers(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
         cx.state.run_set.monte_carlo.picker = None;
         return;
     }
-    let files = (picker.kind == PickerKind::Parameter)
-        .then(|| pickable(cx.model))
-        .unwrap_or_default();
+    let files = if picker.kind == PickerKind::Parameter {
+        pickable(cx.model)
+    } else {
+        Default::default()
+    };
     let variables: Vec<String> = (picker.kind == PickerKind::Parameter)
         .then(|| {
             page_variables::plan_id(cx.model).map(|plan| {

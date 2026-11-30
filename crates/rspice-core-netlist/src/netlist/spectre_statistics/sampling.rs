@@ -136,7 +136,7 @@ pub fn nth_prime(n: usize) -> u64 {
         candidate += 1;
         if (2..)
             .take_while(|divisor| divisor * divisor <= candidate)
-            .all(|divisor| candidate % divisor != 0)
+            .all(|divisor| !candidate.is_multiple_of(divisor))
         {
             if count == n {
                 return candidate;
