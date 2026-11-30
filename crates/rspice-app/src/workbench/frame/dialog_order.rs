@@ -379,14 +379,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         is_open: Some(|state| features::dialog_open(state, DialogKey("results.result_import"))),
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("results.result_import")),
     },
-    // The calculator is a modeless tool, not a modal: it renders beside
-    // the dialog stack so the workspace stays live beneath it.
-    DialogSpec {
-        key: DialogKey("results.calculator"),
-        modality: Modality::Modeless,
-        is_open: None,
-        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("results.calculator")),
-    },
     DialogSpec {
         key: DialogKey("results.expression_diagnostics"),
         modality: Modality::Modeless,
