@@ -97,9 +97,11 @@ pub fn right_panel(
     significant_digits: usize,
 ) -> Option<usize> {
     match model {
+        // A section is drawn only with rows to list: an analysis that kept
+        // no QPXF or QPAC record (one read back without it) has none.
         BodeInspector::Qpxf(response) => {
-            section_header(ui, "QPXF unit transfers", None);
             if let Some(response) = response {
+                section_header(ui, "QPXF unit transfers", None);
                 let m = &response.metadata;
                 let mut rows = vec![
                     (
@@ -147,8 +149,8 @@ pub fn right_panel(
             None
         }
         BodeInspector::Qpac(response) => {
-            section_header(ui, "QPAC conversion response", None);
             if let Some(response) = response {
+                section_header(ui, "QPAC conversion response", None);
                 let m = &response.metadata;
                 let rows = [
                     ("Source", m.request.input_source.clone(), true),
