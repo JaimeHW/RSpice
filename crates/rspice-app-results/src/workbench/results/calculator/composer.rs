@@ -33,6 +33,8 @@ const MIN_FIELD: f32 = 280.0;
 #[derive(Default)]
 pub(super) struct Asks {
     pub(super) plot: bool,
+    /// Add the expression to the outputs of the open test.
+    pub(super) add_to_outputs: bool,
 }
 
 /// One catalogue row: a measurement opens its form; a function goes in at
@@ -264,12 +266,14 @@ impl CalculatorPanel {
         format!("Evaluates against run {}{analysis}{family}", run.id)
     }
 
-    /// The verbs, laid right to left from the right end of the row.
+    /// The verbs, laid right to left from the right end of the row. `test`
+    /// is the open test an expression is added to as an output, if any.
     pub(super) fn verbs(
         &mut self,
         ui: &mut Ui,
         simulation: &SimulationState,
         cursors: CursorPair,
+        test: Option<&str>,
     ) -> Asks {
         let mut asks = Asks::default();
         let empty = self.expression.trim().is_empty();
@@ -299,13 +303,21 @@ impl CalculatorPanel {
             {
                 self.evaluate(simulation, cursors);
             }
-            // Lane work outside this one gives the outputs their route; the
-            // button stands where it will act.
-            let _ = Button::new("Add to outputs")
+            let add = Button::new("Add to outputs")
                 .compact()
-                .enabled(!empty)
-                .show(ui)
-                .on_hover_text("Adds the expression to the plan's outputs, kept with every run");
+                .enabled(!empty && test.is_some())
+                .show(ui);
+            let add = match test {
+                Some(test) => {
+                    add.on_hover_text(format!("Adds the expression to the outputs of {test}"))
+                }
+                None => {
+                    add.on_disabled_hover_text("Add an analysis first: outputs belong to its test.")
+                }
+            };
+            // Simulate takes it straight after, as one step of Undo, and the
+            // status bar names the test.
+            asks.add_to_outputs = add.clicked();
             // An expression is kept once, under its first name.
             let kept = self
                 .kept

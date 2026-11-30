@@ -14,6 +14,7 @@ use egui::Ui;
 use crate::ui::tokens::Tokens;
 use crate::workbench::app_state::session::calculator::CalculatorPanel;
 use crate::workbench::documents::result_document::ResultsParts;
+use crate::workbench::framework::requests::AddToOutputs;
 
 /// A column `size` big whose parts stand top to bottom.
 fn column(ui: &mut Ui, size: egui::Vec2, add: impl FnOnce(&mut Ui)) {
@@ -48,6 +49,13 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
             .displayed_significant_digits()
             .get(),
     ));
+    // The test an expression is added to as an output.
+    let test = state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .is_ok()
+        .then(|| state.model.sim_setup.active_plan_name().as_str().to_owned());
     let mut asks = composer::Asks::default();
     console::toolbar(ui, |ui| {
         ui.horizontal(|ui| {
@@ -56,11 +64,15 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
             let verbs = CalculatorPanel::verbs_width(ui) + 8.0;
             let width = (ui.available_width() - verbs).max(320.0);
             panel.expression_line(ui, width, simulation, cursors);
-            asks = panel.verbs(ui, simulation, cursors);
+            asks = panel.verbs(ui, simulation, cursors, test.as_deref());
         });
     });
     if asks.plot {
         plot_expression(panel, state);
+    }
+    if asks.add_to_outputs {
+        let expression = panel.expression.trim().to_owned();
+        state.workbench.outbox.push(AddToOutputs(expression));
     }
     let simulation = &state.model.simulation;
     let height = ui.available_height();
