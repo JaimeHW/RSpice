@@ -461,6 +461,7 @@ fn an_event_column_samples_its_trace_as_the_projection_does() {
         }],
         hdl_sources: Vec::new(),
         event_only_nodes: Vec::new(),
+        unsaved_device_ops: Vec::new(),
         device_op_traces: Vec::new(),
         store_traces: Vec::new(),
         fft_results: Vec::new(),

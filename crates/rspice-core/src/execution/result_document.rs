@@ -77,6 +77,8 @@
 //!   "deviceStates":  [ { "deviceName", "deviceKind": <string|null>,
 //!                        "regions": [] or [string|null] one per point,
 //!                        "parameters": [ { "name", "unit": <unit|null>,
+//!                                          "availability": "available"
+//!                                                        | "not-projected",
 //!                                          "values": [f64|null] } ] } ]
 //!   "frequencyTable": optional AC/noise table metadata:
 //!                     { "tableName", "requestedRows", "finish": <object|null>,
@@ -246,8 +248,9 @@ pub const ANALYSIS_RESULT_DOCUMENT_SCHEMA: &str = "rspice-analysis-result";
 /// *family* costs no version, since a reader refuses the unknown `resultKind`
 /// tag outright.
 ///
-/// Version 23 added `backends`: which code ran the analysis.
-pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 23;
+/// Version 24 added each device parameter's `availability`: a parameter the
+/// run computed but did not keep is listed with no values.
+pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 24;
 
 /// How often long validation and serialization loops poll the abort source.
 const ABORT_POLL_STRIDE: usize = 256;
@@ -1679,13 +1682,19 @@ impl DeviceStateSeries {
         let mut names = BTreeSet::new();
         for parameter in &self.parameters {
             require_name("device parameter name", &parameter.name)?;
-            if parameter.values.len() != point_count {
+            // A parameter the run did not keep is named with no values.
+            let expected = if parameter.availability.requires_all_missing() {
+                0
+            } else {
+                point_count
+            };
+            if parameter.values.len() != expected {
                 return Err(ResultDocumentError::SeriesLength {
                     location: format!(
                         "device '{}' parameter '{}'",
                         self.device_name, parameter.name
                     ),
-                    expected: point_count,
+                    expected,
                     actual: parameter.values.len(),
                 });
             }
@@ -1714,6 +1723,11 @@ pub struct DeviceParameterSeries {
     /// `desc` for each output it reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Whether the run kept the values. A parameter the device reported that
+    /// the run's save list left out is `NotProjected` and has no values: its
+    /// name is still evidence that the device has it.
+    pub availability: SeriesAvailability,
+    /// One value per document point, or none when not kept.
     pub values: Vec<Option<f64>>,
 }
 

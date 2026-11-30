@@ -13,6 +13,7 @@ fn fixture() -> TransientResult {
         step_sizes: vec![1.0 / 128.0; time.len()],
         voltages: vec![vec![3.0; time.len()]],
         branch_currents: vec![vec![0.0; time.len()]],
+        unsaved_device_ops: Vec::new(),
         device_op_traces: vec![TransientDeviceOpTrace {
             device_name: "X1.Q1".into(),
             parameter: "ic".into(),

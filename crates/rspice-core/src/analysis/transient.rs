@@ -1248,6 +1248,17 @@ pub struct TransientDeviceOpTrace {
     pub values: Vec<Value>,
 }
 
+/// The operating-point values one device reported at every accepted point that the run's save
+/// list did not keep. Their names are the rest of the device's inventory beside the traces the
+/// run kept, so a reader can tell a value nobody saved from one the device does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransientUnsavedDeviceOps {
+    /// Original netlist device name.
+    pub device_name: String,
+    /// The names of the values left out, in the order the device reports them.
+    pub parameters: Vec<String>,
+}
+
 impl TransientDeviceOpTrace {
     /// Physical current owner for a retained current parameter. Non-current
     /// operating-point parameters have no singular-current interpretation.
@@ -1590,6 +1601,9 @@ pub struct TransientResult {
     pub hdl_sources: Vec<HdlTraceSource>,
     /// Device operating-point values captured at accepted transient points.
     pub device_op_traces: Vec<TransientDeviceOpTrace>,
+    /// The device operating-point values the run computed but its save list did not keep: names
+    /// only, beside `device_op_traces`, as an unsaved node keeps its name in `node_names`.
+    pub unsaved_device_ops: Vec<TransientUnsavedDeviceOps>,
     /// Typed device store outputs captured at accepted transient points.
     pub store_traces: Vec<TransientStoreTrace>,
     /// Source-authored `.FFT` post-processing results in netlist order.
@@ -2416,6 +2430,7 @@ impl TransientResultCompressed {
             hdl_sources: self.hdl_sources,
             event_only_nodes: self.event_only_nodes,
             device_op_traces,
+            unsaved_device_ops: self.unsaved_device_ops,
             store_traces,
             fft_results: self.post_results.fft.clone(),
         })
@@ -2453,6 +2468,7 @@ mod tests {
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),
@@ -2938,6 +2954,7 @@ mod bus_tests {
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),

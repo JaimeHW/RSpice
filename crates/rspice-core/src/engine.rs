@@ -195,7 +195,7 @@ pub use result::{
     RealTracePoint, TransientDeviceOpTrace, TransientFftBin, TransientFftHarmonic,
     TransientFftMetrics, TransientFftResult, TransientFftStatus, TransientFourierResult,
     TransientOutputProjection, TransientOutputRow, TransientOutputWalk, TransientPostResults,
-    TransientResult, TransientStoreTrace, validate_digital_bus_table,
+    TransientResult, TransientStoreTrace, TransientUnsavedDeviceOps, validate_digital_bus_table,
 };
 pub use stb::StbAnalysisResult;
 pub use step::{MaterializedStepRun, StepPlan, StepPlanLimits};

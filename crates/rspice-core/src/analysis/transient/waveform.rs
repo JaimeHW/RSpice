@@ -843,6 +843,11 @@ pub struct TransientResultCompressed {
     /// The traced HDL signals' declarations and drivers, carried exactly.
     pub hdl_sources: Vec<HdlTraceSource>,
 
+    /// The device values the run computed but did not keep, carried exactly:
+    /// names only, as [`crate::analysis::TransientResult::unsaved_device_ops`]
+    /// holds them.
+    pub unsaved_device_ops: Vec<crate::analysis::transient::TransientUnsavedDeviceOps>,
+
     /// Typed `.FFT`, `.FOUR`, and `.MEASURE` products computed on the exact
     /// accepted trajectory, before any decimation.
     pub post_results: TransientPostResults,
@@ -1563,6 +1568,7 @@ mod tests {
             digital_buses: Vec::new(),
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             post_results: TransientPostResults::default(),
             identity: TransientResultIdentity::default(),
             compression_ratio: 1.0,

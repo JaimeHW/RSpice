@@ -498,6 +498,7 @@ fn compress_points<R: AcceptedTransientRows>(
             digital_buses: shell.digital_buses.clone(),
             real_traces: shell.real_traces.clone(),
             hdl_sources: shell.hdl_sources.clone(),
+            unsaved_device_ops: shell.unsaved_device_ops.clone(),
             post_results,
             identity,
             compression_ratio: if stored_points == 0 {

@@ -5065,6 +5065,7 @@ impl Engine {
                 real_traces: Vec::new(),
                 hdl_sources: Vec::new(),
                 event_only_nodes: Vec::new(),
+                unsaved_device_ops: Vec::new(),
                 device_op_traces: Vec::new(),
                 store_traces: Vec::new(),
                 fft_results: Vec::new(),
@@ -6374,6 +6375,7 @@ impl Engine {
             digital_buses,
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces,
             fft_results: Vec::new(),
@@ -13822,6 +13824,9 @@ impl Engine {
             events.finish(&mut rows, &mut result)?;
         }
         rows.fill_result(&mut result);
+        if let Some(saved) = saved_device_ops {
+            result.unsaved_device_ops = saved.unsaved();
+        }
         log::info!("Transient complete: {} time points computed", rows.points());
         if let Some(runtime) = &transient_noise {
             log::info!(
@@ -17091,6 +17096,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: vec![crate::engine::TransientDeviceOpTrace {
                 device_name: "M1".to_string(),
                 parameter: "gm".to_string(),
@@ -17266,6 +17272,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: vec![crate::engine::TransientDeviceOpTrace {
                 device_name: "MSTEP".to_string(),
                 parameter: "gm".to_string(),
@@ -17411,6 +17418,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),
@@ -17450,6 +17458,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),
@@ -17493,6 +17502,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),
@@ -17531,6 +17541,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),
@@ -17586,6 +17597,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),
@@ -17738,6 +17750,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),
@@ -17792,6 +17805,7 @@ D1 D 0 DMOD
             real_traces: Vec::new(),
             hdl_sources: Vec::new(),
             event_only_nodes: Vec::new(),
+            unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             fft_results: Vec::new(),

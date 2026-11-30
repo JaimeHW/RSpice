@@ -131,6 +131,7 @@ fn transient_result() -> TransientResult {
         real_traces: Vec::new(),
         hdl_sources: Vec::new(),
         event_only_nodes: Vec::new(),
+        unsaved_device_ops: Vec::new(),
         device_op_traces: vec![TransientDeviceOpTrace {
             device_name: "M1".to_owned(),
             parameter: "gm".to_owned(),
@@ -1457,6 +1458,79 @@ fn transient_document_keeps_unretained_series_as_explicit_absence() {
         state.parameters()[0].values,
         vec![Some(1.0e-3), Some(1.1e-3), Some(1.2e-3)]
     );
+}
+
+/// A transient whose save list names one value of a diode keeps that value's
+/// waveform alone, and its document still names every value the diode
+/// reported: the rest with no values and marked as not kept, so a reader can
+/// tell them from values the diode does not have. The document reads back
+/// from its JSON the same.
+#[test]
+fn a_transient_saving_one_device_value_names_the_devices_other_values_as_not_kept() {
+    let netlist = Netlist::parse(
+        "one saved diode value\n\
+         V1 in 0 DC 0.6 SIN(0.6 0.05 1k)\n\
+         R1 in mid 100\n\
+         D1 mid 0 DMODEL\n\
+         .MODEL DMODEL D(IS=1e-12 N=1)\n\
+         .SAVE V(mid) @D1[Id]\n\
+         .end\n",
+    )
+    .expect("deck parses");
+    let result = Engine::new(SimulationConfig::default())
+        .run_tran(&netlist, 1.0e-3, 100.0e-6)
+        .expect("the transient solves");
+    let kept: Vec<(String, String)> = result
+        .device_op_traces
+        .iter()
+        .map(|trace| {
+            (
+                trace.device_name.to_ascii_lowercase(),
+                trace.parameter.to_ascii_lowercase(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        vec![("d1".to_owned(), "id".to_owned())],
+        "the run keeps the saved value's waveform and no other"
+    );
+
+    let document = AnalysisResultDocument::from_transient(
+        instance(AnalysisKind::Tran),
+        &result,
+        None,
+        Vec::new(),
+    )
+    .unwrap()
+    .build()
+    .unwrap();
+    let document = AnalysisResultDocument::from_json(&document.to_json().unwrap()).unwrap();
+    let diode = document
+        .device_states()
+        .iter()
+        .find(|state| state.device_name().eq_ignore_ascii_case("d1"))
+        .expect("the diode's state");
+    let parameter = |name: &str| {
+        diode
+            .parameters()
+            .iter()
+            .find(|parameter| parameter.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("the diode names '{name}': {:?}", diode.parameters()))
+    };
+    let id = parameter("id");
+    assert_eq!(id.availability, SeriesAvailability::Available);
+    assert_eq!(id.values.len(), result.time.len());
+    assert!(id.values.iter().all(Option::is_some));
+    for name in ["vd", "gd", "cd"] {
+        let left_out = parameter(name);
+        assert_eq!(
+            left_out.availability,
+            SeriesAvailability::NotProjected,
+            "{name}"
+        );
+        assert!(left_out.values.is_empty(), "{name}: {:?}", left_out.values);
+    }
 }
 
 /// A device-state series is in amperes wherever the output layer reads its

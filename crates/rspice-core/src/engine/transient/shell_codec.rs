@@ -15,7 +15,7 @@ use crate::CurrentImpulseOwner;
 use crate::analysis::transient::{
     DigitalBusDeclaration, DigitalBusSource, DigitalTrace, EventOnlyNetKind, HdlDriverKind,
     HdlSourceLine, HdlTraceDriver, HdlTraceSource, RealTrace, TransientDeviceOpTrace,
-    TransientResult, TransientStoreTrace,
+    TransientResult, TransientStoreTrace, TransientUnsavedDeviceOps,
 };
 use crate::solver::InstanceUnknown;
 use crate::{CurrentImpulseTrace, VoltageImpulseTrace};
@@ -23,7 +23,7 @@ use crate::{CurrentImpulseTrace, VoltageImpulseTrace};
 /// The annotation key a transient's shell is kept under.
 pub const TRANSIENT_SHELL_ANNOTATION: &str = "rspice.transient.shell";
 
-const SHELL_VERSION: u8 = 1;
+const SHELL_VERSION: u8 = 2;
 
 /// The shell of `result`: everything but its time axis, columns, step sizes, event points and
 /// spectra.
@@ -113,6 +113,10 @@ pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
         out.str(&trace.parameter);
     });
     out.seq(&result.store_traces, |out, trace| out.str(&trace.name));
+    out.seq(&result.unsaved_device_ops, |out, device| {
+        out.str(&device.device_name);
+        out.strings(&device.parameters);
+    });
     out.0
 }
 
@@ -235,6 +239,12 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
             values: Vec::new(),
         })
     })?;
+    let unsaved_device_ops = input.seq(|input| {
+        Ok(TransientUnsavedDeviceOps {
+            device_name: input.string()?,
+            parameters: input.strings()?,
+        })
+    })?;
     if input.at != bytes.len() {
         return Err(input.error("trailing bytes"));
     }
@@ -263,6 +273,7 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
         real_traces,
         hdl_sources,
         device_op_traces,
+        unsaved_device_ops,
         store_traces,
         fft_results: Vec::new(),
     })

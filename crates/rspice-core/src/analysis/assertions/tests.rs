@@ -76,6 +76,7 @@ fn run(points: usize) -> TransientResult {
         real_traces: vec![],
         hdl_sources: vec![],
         event_only_nodes: Vec::new(),
+        unsaved_device_ops: Vec::new(),
         device_op_traces: vec![TransientDeviceOpTrace {
             device_name: "R1".into(),
             parameter: "id".into(),

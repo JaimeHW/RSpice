@@ -304,6 +304,7 @@ fn device_states(shape: &Shape) -> Vec<DeviceStateSeries> {
             vec![DeviceParameterSeries {
                 name: "gm".to_owned(),
                 unit: Some(SignalUnit::Siemens),
+                availability: SeriesAvailability::Available,
                 values: shape.reals(),
                 description: None,
             }],

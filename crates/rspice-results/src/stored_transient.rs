@@ -113,6 +113,7 @@ pub fn transient_shell(schema: &Schema) -> Result<TransientResult, String> {
         digital_buses: Vec::new(),
         real_traces: Vec::new(),
         hdl_sources: Vec::new(),
+        unsaved_device_ops: Vec::new(),
         device_op_traces: Vec::new(),
         store_traces: Vec::new(),
         fft_results: Vec::new(),

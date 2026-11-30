@@ -22,6 +22,7 @@ fn fixture(time: f64, order: u32, coefficient: f64) -> TransientResult {
         real_traces: vec![],
         hdl_sources: vec![],
         event_only_nodes: Vec::new(),
+        unsaved_device_ops: Vec::new(),
         device_op_traces: vec![],
         store_traces: vec![],
         fft_results: vec![],

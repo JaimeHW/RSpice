@@ -20,7 +20,7 @@
 //! sink takes row 0 first.
 
 use crate::abort_signal::TransientRow;
-use crate::analysis::transient::{ObservedPoint, TransientResult};
+use crate::analysis::transient::{ObservedPoint, TransientResult, TransientUnsavedDeviceOps};
 use crate::circuit::DeviceOpReport;
 use crate::result_sink::{
     ResultAxis, ResultSchema, ResultSignal, ResultSignalKind, ResultSink, RunMeta, SinkStop,
@@ -294,7 +294,8 @@ impl TransientRowLayout {
 /// The device operating-point values a run keeps when its save list alone asks for them: the ones
 /// the list names (`@m1[gm]`, `@*[id]`, `@**[*]`). Which of a device's values those are is worked
 /// out the first time the device reports, since a device reports the same values in the same
-/// order at every point.
+/// order at every point. The names of the values it does not keep are remembered, so the result
+/// still lists every value each device reported.
 pub(in crate::engine) struct SavedDeviceOps<'s> {
     saves: &'s crate::netlist::SaveSet,
     /// `(device, parameter)` of each value kept beside the ones the list names: a lead current a
@@ -302,6 +303,9 @@ pub(in crate::engine) struct SavedDeviceOps<'s> {
     also: Vec<(String, &'static str)>,
     /// Per device, whether each of its values (its own, then its module's) is kept.
     kept: std::cell::RefCell<std::collections::HashMap<String, Vec<bool>>>,
+    /// Per device that reported a value not kept, the names of those values, in the order the
+    /// devices first reported.
+    unsaved: std::cell::RefCell<Vec<TransientUnsavedDeviceOps>>,
 }
 
 impl<'s> SavedDeviceOps<'s> {
@@ -310,7 +314,13 @@ impl<'s> SavedDeviceOps<'s> {
             saves,
             also: Vec::new(),
             kept: Default::default(),
+            unsaved: Default::default(),
         }
+    }
+
+    /// Every value a device reported that these saves did not keep, by device.
+    pub(in crate::engine) fn unsaved(&self) -> Vec<TransientUnsavedDeviceOps> {
+        self.unsaved.borrow().clone()
     }
 
     /// These saves keeping `also` too, each a `(device, parameter)`.
@@ -336,26 +346,45 @@ impl<'s> SavedDeviceOps<'s> {
             return report;
         };
         let mut kept = saved.kept.borrow_mut();
+        let mut unsaved = saved.unsaved.borrow_mut();
         report.entries.retain_mut(|entry| {
             let module_count = entry
                 .module
                 .as_ref()
                 .map_or(0, |module| module.quantities.len());
             let count = entry.params.len() + module_count;
-            if kept.get(&entry.name).is_none_or(|mask| mask.len() != count) {
+            let known = kept.get(&entry.name).map(Vec::len);
+            if known != Some(count) {
                 let module_names = entry.module.iter().flat_map(|module| {
                     module
                         .quantities
                         .iter()
                         .map(|quantity| quantity.name.as_str())
                 });
-                let mask = entry
+                let names = entry
                     .params
                     .iter()
                     .map(|(parameter, _)| *parameter)
-                    .chain(module_names)
-                    .map(|parameter| saved.keeps(&entry.name, parameter))
-                    .collect();
+                    .chain(module_names);
+                let mut mask = Vec::with_capacity(count);
+                let mut left_out = Vec::new();
+                for parameter in names {
+                    let keeps = saved.keeps(&entry.name, parameter);
+                    if !keeps {
+                        left_out.push(parameter.to_owned());
+                    }
+                    mask.push(keeps);
+                }
+                // A device whose report changed shape replaces what it left out before.
+                if known.is_some() {
+                    unsaved.retain(|device| device.device_name != entry.name);
+                }
+                if !left_out.is_empty() {
+                    unsaved.push(TransientUnsavedDeviceOps {
+                        device_name: entry.name.clone(),
+                        parameters: left_out,
+                    });
+                }
                 kept.insert(entry.name.clone(), mask);
             }
             let mask = &kept[&entry.name];

@@ -519,6 +519,7 @@ fn device_states_from_reports(
                     unit,
                     description,
                     name: name.clone(),
+                    availability: SeriesAvailability::Available,
                     values,
                 }
             })
@@ -1034,8 +1035,34 @@ impl AnalysisResultDocument {
                 name: trace.parameter.clone(),
                 unit: device_parameter_unit(&trace.device_name, &trace.parameter, &solved_branches),
                 description: None,
+                availability: SeriesAvailability::Available,
                 values: finite_samples(LOCATION, &trace.parameter, &trace.values)?,
             });
+        }
+        // The values the run computed but did not keep complete each device's
+        // inventory by name, as an unsaved node keeps its descriptor.
+        for device in &result.unsaved_device_ops {
+            let entry = device_columns
+                .entry(device.device_name.clone())
+                .or_insert_with(|| {
+                    device_order.push(device.device_name.clone());
+                    Vec::new()
+                });
+            for parameter in &device.parameters {
+                if entry
+                    .iter()
+                    .any(|kept| kept.name.eq_ignore_ascii_case(parameter))
+                {
+                    continue;
+                }
+                entry.push(DeviceParameterSeries {
+                    name: parameter.clone(),
+                    unit: device_parameter_unit(&device.device_name, parameter, &solved_branches),
+                    description: None,
+                    availability: SeriesAvailability::NotProjected,
+                    values: Vec::new(),
+                });
+            }
         }
         let mut device_states = Vec::with_capacity(device_order.len());
         for name in device_order {
