@@ -35,9 +35,6 @@ pub const PANEL_ROW_H: f32 = 24.0;
 /// between two blocks of one section's body.
 pub const PANEL_SECTION_GAP: f32 = 8.0;
 
-/// The width of a rule: a header's, and a table's between its rows.
-const HAIRLINE: f32 = 1.0;
-
 /// A panel row is this much shorter than a standalone control at the same
 /// density: its field gives up the padding a free-standing control keeps.
 const PANEL_ROW_TRIM: f32 = 4.0;
@@ -218,18 +215,16 @@ pub(crate) fn after_row(ui: &mut Ui, bottom: f32) {
 /// Space a section header leaves above itself: one section gap, unless it is
 /// the first thing in its body, stands right under a header whose section
 /// has no rows, whose band it then sits on, or stands right under a flush
-/// band, whose closing rule its own rule then lies on, so the two read as one
-/// hairline. Outside a body a header leaves none; the surface it sits on owns
-/// that space.
+/// band, on whose closing rule its own rule, drawn on the row over it, then
+/// lies, so the two read as one hairline. Outside a body a header leaves
+/// none; the surface it sits on owns that space.
 pub(super) fn before_header(ui: &mut Ui) {
     if let Some((_, inner, body)) = enclosing_body(ui) {
         let top = ui.cursor().top();
         let flush = ui
             .data(|data| data.get_temp::<f32>(flush_bottom_id(body)))
             .is_some_and(|bottom| (top - bottom).abs() < 0.5);
-        if flush {
-            ui.add_space(-HAIRLINE);
-        } else if top > inner.top() + 0.5 && !under_header(ui) {
+        if !flush && top > inner.top() + 0.5 && !under_header(ui) {
             ui.add_space(PANEL_SECTION_GAP);
         }
     }

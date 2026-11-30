@@ -424,12 +424,6 @@ pub(super) fn analysis_editor(
     }
     let form_anchor_y = editor_response.inner;
     let form_anchor_content_y = content_space_anchor(form_anchor_y, scroll_content_origin_y);
-    let editor_response = editor_response.response;
-    ui.painter().hline(
-        editor_response.rect.x_range(),
-        editor_response.rect.top(),
-        Stroke::new(1.0, t.color.border_strong),
-    );
 
     if let Some((anchor_id, anchor_y)) = cx.state.simulation_surface_editor_anchor_y.take()
         && anchor_id == selected.id

@@ -283,7 +283,7 @@ pub(super) fn shared_editor(
     );
     let mut ask = None;
     let t = Tokens::get(ui.ctx());
-    let response = egui::Frame::new().fill(t.color.bg_app).show(ui, |ui| {
+    egui::Frame::new().fill(t.color.bg_app).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         panel_body(ui, |ui| {
             section_header(
@@ -319,11 +319,6 @@ pub(super) fn shared_editor(
             }
         });
     });
-    ui.painter().hline(
-        response.response.rect.x_range(),
-        response.response.rect.top(),
-        egui::Stroke::new(1.0, t.color.border_strong),
-    );
     match ask {
         Some(SharedAsk::Write(field, text)) => {
             let key = field_key(ids, field);

@@ -7,7 +7,10 @@
 //! leading facts, then elides, into whatever the controls leave, its whole
 //! text on hover, and a control is never shortened for it. A 1-pt rule closes
 //! the bar on a pixel row of its own, under the padding, so every control and
-//! the report stand centred on one line with equal gaps above and below.
+//! the report stand centred on one line with equal gaps above and below. The
+//! rule is in the border colour a table head and a section band are ruled
+//! in, and a head or a band right under the bar draws its rule on that same
+//! row: the two are one line, never a second one beside it.
 
 use std::hash::Hash;
 
@@ -78,7 +81,7 @@ impl PageBar {
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - RULE * 0.5,
-            Stroke::new(RULE, t.color.border_strong),
+            Stroke::new(RULE, t.color.border),
         );
         // Above the rule's row: a left-to-right child centres each control
         // in its whole height, whatever the control's own height, where a

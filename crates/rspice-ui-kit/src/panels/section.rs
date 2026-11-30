@@ -1,11 +1,14 @@
 //! Section headers: the one design every panel section is titled in.
 //!
 //! A header is a [`super::PANEL_SECTION_H`] band in the panel's second
-//! surface tone, ruled across its top, reaching the panel's edges. Its title
-//! is small semibold sans, painted as written, on the panel inset. What it may
-//! carry at the trailing edge — metadata, a problem's mark, one action — ends
-//! on the inset on the right. Every helper here paints that one header; they
-//! differ only in what they put at the trailing edge.
+//! surface tone, reaching the panel's edges, ruled on the pixel row over it
+//! as a table head is. A bar, a band or a table that closes on a rule draws
+//! its own on that row, so a header right under one meets it on one line,
+//! never two side by side. Its title is small semibold sans, painted as
+//! written, on the panel inset. What it may carry at the trailing edge —
+//! metadata, a problem's mark, one action — ends on the inset on the right.
+//! Every helper here paints that one header; they differ only in what they
+//! put at the trailing edge.
 //!
 //! A header leaves nothing under its band itself, so a section with nothing
 //! in it is the band alone; the first control under it keeps
@@ -381,8 +384,11 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
         section_band_fill(&t)
     };
     ui.painter().rect_filled(band, 0.0, fill);
-    ui.painter()
-        .hline(band.x_range(), band.top(), Stroke::new(1.0, t.color.border));
+    ui.painter().hline(
+        band.x_range(),
+        band.top() - 0.5,
+        Stroke::new(1.0, t.color.border),
+    );
 
     let left = rect.left() + inset;
     let right = rect.right() - inset;
