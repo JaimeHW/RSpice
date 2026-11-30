@@ -138,7 +138,7 @@ const BJT: &[ModelParameterDefault] = &[
 const MOS1: &[ModelParameterDefault] = &[
     p("VTO", 0.0, "V", "zero-bias threshold voltage"),
     p("KP", 2e-5, "A/V²", "transconductance parameter"),
-    p("GAMMA", 0.0, "V^½", "bulk threshold parameter"),
+    p("GAMMA", 0.0, "V^0.5", "bulk threshold parameter"),
     p("PHI", 0.6, "V", "surface potential"),
     p("RD", 0.0, "Ω", "drain ohmic resistance"),
     p("RS", 0.0, "Ω", "source ohmic resistance"),

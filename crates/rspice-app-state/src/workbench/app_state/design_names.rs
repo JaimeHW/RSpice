@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(named("VTO").value, "700 mV");
         assert!(!named("VTO").defaulted);
         assert_eq!(named("KP").value, "{kp_n}");
-        assert_eq!(named("GAMMA").value, "0 V^½");
+        assert_eq!(named("GAMMA").value, "0 V^0.5");
         assert!(named("GAMMA").defaulted);
         assert_eq!(named("PHI").value, "600 mV");
         assert_eq!(named("IS").value, "10 fA");
