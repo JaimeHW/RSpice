@@ -7,6 +7,7 @@ use crate::quantity::parse_engineering_value;
 use crate::simulation::plan::AnalysisDraft;
 use crate::ui::widgets::table::TextRun;
 use rspice_simulation_contract::config::{NoiseSweepType, OpSaveDevice, OpTemperatureMode};
+use rspice_simulation_contract::stb_draft::StbLoop;
 
 /// Between one argument and the next.
 const SEPARATOR: &str = " \u{b7} ";
@@ -258,6 +259,15 @@ pub(super) fn settings_runs(draft: &AnalysisDraft, reference_celsius: f64) -> Ve
         }
         AnalysisDraft::Stb(stb) => {
             runs.named("probe", &stb.probe_source);
+            match stb.pair {
+                Some(StbLoop::Differential) => {
+                    runs.next().value("differential").muted(" loop");
+                }
+                Some(StbLoop::CommonMode) => {
+                    runs.next().value("common-mode").muted(" loop");
+                }
+                None => {}
+            }
             runs.sweep(&stb.start_freq, &stb.stop_freq, &stb.num_points, 0);
         }
         AnalysisDraft::HarmonicBalance(hb) => {
@@ -329,6 +339,18 @@ pub(super) fn settings_runs(draft: &AnalysisDraft, reference_celsius: f64) -> Ve
         }
         AnalysisDraft::Pstb(pstb) => {
             runs.named("probe", &pstb.probe);
+        }
+        AnalysisDraft::TransferFunction(xf) if xf.swept => {
+            let output = xf.output_expression.trim();
+            if !output.is_empty() {
+                runs.next().value(output).muted(" from every source");
+            }
+            runs.sweep(
+                &xf.band.fstart,
+                &xf.band.fstop,
+                &xf.band.points,
+                xf.band.sweep,
+            );
         }
         AnalysisDraft::TransferFunction(xf) => {
             runs.signal_path(&xf.output_expression, &xf.input_source);
@@ -477,6 +499,41 @@ mod tests {
         );
         assert!(runs.contains(&TextRun::Value("2".to_owned())));
         assert!(runs.contains(&TextRun::Muted(" \u{00b5}s".to_owned())));
+    }
+
+    #[test]
+    fn a_swept_transfer_states_its_band_and_reads_every_source() {
+        let mut draft = AnalysisDraft::for_kind(AnalysisKind::TransferFunction);
+        if let AnalysisDraft::TransferFunction(xf) = &mut draft {
+            xf.output_expression = "V(out)".to_owned();
+            // Left over from the DC transfer: the sweep reads every source.
+            xf.input_source = "VIN".to_owned();
+            xf.swept = true;
+            xf.band.fstart = "10".to_owned();
+            xf.band.fstop = "10Meg".to_owned();
+            xf.band.points = "20".to_owned();
+            xf.band.sweep = 0;
+        }
+        assert_eq!(
+            text(&settings_runs(&draft, 27.0)),
+            "V(out) from every source \u{b7} 10 Hz \u{2013} 10 MHz \u{b7} 20/dec"
+        );
+    }
+
+    #[test]
+    fn a_probe_pair_states_the_loop_it_measures() {
+        let mut draft = AnalysisDraft::for_kind(AnalysisKind::Stb);
+        if let AnalysisDraft::Stb(stb) = &mut draft {
+            stb.probe_source = "VDLOOP1".to_owned();
+            stb.start_freq = "1".to_owned();
+            stb.stop_freq = "1G".to_owned();
+            stb.num_points = "10".to_owned();
+            stb.pair = Some(StbLoop::CommonMode);
+        }
+        assert_eq!(
+            text(&settings_runs(&draft, 27.0)),
+            "probe VDLOOP1 \u{b7} common-mode loop \u{b7} 1 Hz \u{2013} 1 GHz \u{b7} 10/dec"
+        );
     }
 
     #[test]
