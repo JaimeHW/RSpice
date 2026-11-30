@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::product::{DatasetId, RunId};
+use rspice_results::saved_output::SavedOutputReceipt;
 
 impl SimulationState {
     /// Lifecycle of the exact execution currently owned by the controller.
