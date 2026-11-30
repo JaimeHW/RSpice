@@ -4,9 +4,19 @@
 use super::*;
 use crate::simulation::controller::test_execution;
 
-/// A deck started as a run, its first task taken by the engine.
+/// A deck started as a run, its first task taken by the engine. Its tasks
+/// solve one at a time, so each is stated as it starts, its turn not passed
+/// while another solves beside it.
 fn start_deck(source: &str) -> (RunTestHost, SimulationController) {
     let mut state = RunTestHost::default();
+    state
+        .model
+        .preferences
+        .set_scalar(
+            rspice_app_state::workbench::preferences::ScalarPreference::SimultaneousTasks,
+            1,
+        )
+        .expect("the count is one the preference holds");
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
     state
         .model
