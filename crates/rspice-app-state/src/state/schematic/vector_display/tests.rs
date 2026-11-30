@@ -197,6 +197,10 @@ fn a_device_named_like_a_net_keeps_its_name() {
     assert_eq!(notations.display("I(VIN)"), "I(VIN)");
     assert_eq!(notations.display("P(VIN)"), "P(VIN)");
     assert_eq!(notations.display("V(VIN)"), "V(vin)");
+    // A swept transfer's curve names its source after the output, so its
+    // magnitude and its phase both keep the source's name.
+    assert_eq!(notations.display("|V(out)/VIN|"), "|V(out)/VIN|");
+    assert_eq!(notations.display("phase(V(out)/VIN)"), "phase(V(out)/VIN)");
 }
 
 /// Two drawings that spell one name two ways leave it as the engine spells

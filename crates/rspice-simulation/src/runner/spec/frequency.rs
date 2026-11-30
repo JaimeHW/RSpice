@@ -319,9 +319,14 @@ fn run_tf(
 }
 
 /// A swept transfer function, as an AC-shaped result: one complex curve per
-/// independent source, named by the source, in the output's unit per the
+/// independent source, named as the ratio it is, the output as the form
+/// writes it over the source (`V(out)/VIN`), in the output's unit per the
 /// source's (`V/V`, `V/A`, `A/V`, `A/A`), drawn on the Bode sheet as an AC
 /// response is.
+///
+/// A source named alone would read as a signal of its own: its magnitude
+/// `|VIN|` as the source's, and its phase `phase(VDD)` respelled as the net
+/// a drawing names `vdd`, which is how a result names a bare node.
 fn run_swept_tf(
     output_expression: &str,
     sweep: &rspice_simulation_contract::config::TfSweepSpec,
@@ -342,20 +347,22 @@ fn run_swept_tf(
         )
     })?;
     let output_unit = quantity_unit(transfer_quantity(data.output_quantity));
+    let output = output_expression.trim();
     let mut waveforms = HashMap::new();
     for source in data.sources {
+        let name = format!("{output}/{}", source.source);
         let unit = format!(
             "{output_unit}/{}",
             quantity_unit(transfer_quantity(source.quantity))
         );
         let mut curve = complex_waveform(
-            source.source.clone(),
+            name.clone(),
             &data.frequencies,
             source.transfer.into_iter(),
             abort,
         )?;
         curve.y_unit = unit;
-        waveforms.insert(source.source, curve);
+        waveforms.insert(name, curve);
     }
     Ok(SimulationResult::Ac {
         convergence: None,

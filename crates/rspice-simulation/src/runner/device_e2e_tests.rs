@@ -1462,8 +1462,8 @@ fn periodic_ports_against_the_drawn_ground_bind_the_drawn_rf_ports() {
 
 /// The transfer-function form swept over a band writes a `.tf` card with the
 /// band in the source's place; that card reads back as the same request, and
-/// the run draws one curve per independent source, named by the source, in
-/// the output's unit per the source's. Checked against the closed form of the
+/// the run draws one curve per independent source, named as the ratio it
+/// is, the output over the source, in the output's unit per the source's. Checked against the closed form of the
 /// RC divider: from VIN, 1/(1+jwRC); from IX, which drives `out`, R/(1+jwRC).
 #[test]
 fn a_swept_transfer_function_draws_one_curve_per_source() {
@@ -1539,8 +1539,8 @@ fn a_swept_transfer_function_draws_one_curve_per_source() {
     }
     let mut names = waveforms.keys().cloned().collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, ["IX", "VIN"]);
-    for (source, unit, scale) in [("VIN", "V/V", 1.0), ("IX", "V/A", 1e3)] {
+    assert_eq!(names, ["V(out)/IX", "V(out)/VIN"]);
+    for (source, unit, scale) in [("V(out)/VIN", "V/V", 1.0), ("V(out)/IX", "V/A", 1e3)] {
         let curve = &waveforms[source];
         assert_eq!(curve.y_unit, unit, "{source}");
         let real = curve.y_values.in_memory().expect("in memory");
@@ -1562,6 +1562,22 @@ fn a_swept_transfer_function_draws_one_curve_per_source() {
         || 0.0,
     );
     assert!(retained.success, "{:?}", retained.error_message);
+    // Magnitude and phase both carry the ratio, so the two read alike.
+    let mut retained_names = retained
+        .waveforms
+        .iter()
+        .map(|waveform| waveform.name.clone())
+        .collect::<Vec<_>>();
+    retained_names.sort();
+    assert_eq!(
+        retained_names,
+        [
+            "phase(V(out)/IX)",
+            "phase(V(out)/VIN)",
+            "|V(out)/IX|",
+            "|V(out)/VIN|"
+        ]
+    );
     let retained = retained.map_waveforms(|data| rspice_results::waveform::RetainedTrace {
         data,
         color: "#ffffff".to_owned(),
