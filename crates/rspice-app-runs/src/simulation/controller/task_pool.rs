@@ -416,6 +416,36 @@ impl SimulationController {
             })
     }
 
+    /// Keep in the run the record of `started` tasks is of when each of
+    /// them that ended started and ended, so the times outlast the record.
+    pub(super) fn keep_task_times(&self, model: &mut Model, started: &[crate::state::StartedTask]) {
+        let Some(sequence) = self.clock_run else {
+            return;
+        };
+        let Some(run) = model.simulation.retained.run_by_sequence(sequence) else {
+            return;
+        };
+        let fresh = started
+            .iter()
+            .filter_map(|task| {
+                Some(rspice_results::run::TaskTime {
+                    task: task.instance,
+                    started: task.started,
+                    ended: task.finished?,
+                })
+            })
+            .filter(|time| run.task_time(time.task) != Some(time))
+            .collect::<Vec<_>>();
+        if fresh.is_empty() {
+            return;
+        }
+        if let Some(run) = model.simulation.retained.run_by_sequence_mut(sequence) {
+            for time in fresh {
+                run.note_task_time(time);
+            }
+        }
+    }
+
     /// Every task of the latest run that has started, in declared order, as
     /// the run's tables show them: those whose turn has passed, the one
     /// followed, and those started before their turn. Each one solving

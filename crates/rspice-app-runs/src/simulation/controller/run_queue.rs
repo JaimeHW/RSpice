@@ -205,10 +205,12 @@ impl SimulationController {
         self.publish_pool(state.model_mut());
     }
 
-    /// State what solves and what waits where the run's tables read it.
+    /// State what solves and what waits where the run's tables read it, and
+    /// keep in the run when each of its ended tasks ran.
     pub(super) fn publish_pool(&self, model: &mut Model) {
-        let execution = &mut model.simulation.execution;
         let started = self.started_tasks();
+        self.keep_task_times(model, &started);
+        let execution = &mut model.simulation.execution;
         if execution.started_tasks != started {
             execution.started_tasks = started;
         }

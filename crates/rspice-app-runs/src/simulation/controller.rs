@@ -249,6 +249,9 @@ pub struct SimulationController {
     /// The tasks of the latest run whose turn has passed, or which were
     /// stopped before it came, with when each started and ended.
     ended_tasks: Vec<crate::state::StartedTask>,
+    /// The run the record of started tasks is of, by number, until the next
+    /// run starts: where the times of its ended tasks are kept.
+    clock_run: Option<u64>,
     /// What the run advised when it started, which its tasks' engine logs
     /// repeat and its log states once.
     current_advisories: Vec<String>,
@@ -395,6 +398,7 @@ impl SimulationController {
             current_run_id: None,
             current_task_clock: None,
             ended_tasks: Vec::new(),
+            clock_run: None,
             current_advisories: Vec::new(),
             current_engine_lines: HashMap::new(),
             live_transient: LiveTransientAccumulator::default(),
@@ -939,8 +943,12 @@ impl SimulationController {
         }
 
         // How many of its tasks solve at once is settled as it starts: the
-        // memory free now is what its tasks will share.
+        // memory free now is what its tasks will share. The run before keeps
+        // the times of its tasks first.
+        let started = self.started_tasks();
+        self.keep_task_times(state.model_mut(), &started);
         self.ended_tasks.clear();
+        self.clock_run = Some(run_id);
         self.pool.width = task_pool::pool_width(
             state.model().preferences.simultaneous_tasks(),
             dispatch.task_memory_bytes(),
@@ -1073,6 +1081,7 @@ impl SimulationController {
         self.total_analyses = 0;
         self.current_task_clock = None;
         self.ended_tasks.clear();
+        self.clock_run = None;
         self.task_paces.clear();
         self.running_task = None;
         self.transient_post = transient_post::TransientPostCoordinator::default();

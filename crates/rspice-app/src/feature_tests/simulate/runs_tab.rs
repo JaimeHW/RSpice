@@ -745,6 +745,12 @@ fn rerun_failed_runs_the_failed_task_again_into_its_run() {
         "{:?}",
         after.iter().map(|row| row.state).collect::<Vec<_>>()
     );
+    // Every task keeps its time, the ones left alone with the one run again.
+    assert!(
+        after.iter().all(|row| row.seconds(0.0).is_some()),
+        "{:?}",
+        after.iter().map(|row| row.seconds(0.0)).collect::<Vec<_>>()
+    );
     assert_eq!(
         RunsCommand::RerunFailed.refusal(&host.model, after.first(), &after),
         Some("No task of Run 1 failed or stopped.".to_owned())

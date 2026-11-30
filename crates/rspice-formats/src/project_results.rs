@@ -359,6 +359,10 @@ pub struct ProjectSimulationRun {
     /// digest: the results it holds are the result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reruns: Vec<rspice_results::run::RunRerun>,
+    /// When each of its tasks that ended started and ended. Outside the
+    /// dataset digest: what a task took is not what it made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_times: Vec<rspice_results::run::TaskTime>,
 }
 
 impl ProjectSimulationRun {
@@ -494,6 +498,7 @@ impl ProjectSimulationRun {
         run.results_storage_stop = self.results_storage_stop;
         run.facts = self.facts;
         run.reruns = self.reruns;
+        run.task_times = self.task_times;
         run.set_retention(self.retention);
         run.success = !was_active && self.success;
         run.restore_campaign_membership(campaign_membership)?;
@@ -840,6 +845,7 @@ impl ProjectSimulationRun {
             results_storage_stop: run.results_storage_stop.clone(),
             facts: run.facts.clone(),
             reruns: run.reruns.clone(),
+            task_times: run.task_times.clone(),
         }
     }
 }

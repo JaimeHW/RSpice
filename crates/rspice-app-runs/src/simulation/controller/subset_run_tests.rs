@@ -307,6 +307,66 @@ fn running_one_point_again_runs_that_task_alone_and_leaves_the_test_as_it_stood(
     history_is_valid(&state);
 }
 
+/// When each of `tasks` started and ended in `run`.
+fn times(
+    run: &crate::state::SimulationRun,
+    tasks: &[AnalysisInstanceId],
+) -> Vec<Option<rspice_results::run::TaskTime>> {
+    tasks
+        .iter()
+        .map(|task| run.task_time(*task).copied())
+        .collect()
+}
+
+#[test]
+fn every_ended_task_keeps_its_time_after_it_runs_again_and_after_later_runs() {
+    let mut state = sweep(&["2k", "3k", "4k"]);
+    let mut controller = run_the_sweep(&mut state);
+    let source = the_run(&state).id;
+    let tasks = tasks_of(the_run(&state));
+    let first = times(the_run(&state), &tasks);
+    assert!(first.iter().all(Option::is_some), "{first:?}");
+
+    let failed = fail_once(&mut state, 1);
+    ask(&mut state, vec![failed], "1 failed point");
+    settle(&mut controller, &mut state);
+    assert_eq!(state.model.simulation.retained.runs.len(), 1);
+    let filled = times(the_run(&state), &tasks);
+    assert_eq!(
+        (filled[0], filled[2]),
+        (first[0], first[2]),
+        "the tasks left alone keep their times"
+    );
+    let again = filled[1].expect("the task run again has its new time");
+    let before = first[1].expect("its first time");
+    assert!(again.started >= before.ended, "{again:?} after {before:?}");
+
+    set_variable(&mut state, "k", "500");
+    ask(&mut state, vec![tasks[0]], "point 1");
+    settle(&mut controller, &mut state);
+    let runs = &state.model.simulation.retained.runs;
+    assert_eq!(runs.len(), 2, "{}", state.model.simulation.execution.status);
+    let kept = runs
+        .iter()
+        .find(|run| run.id == source)
+        .expect("the first run");
+    assert_eq!(times(kept, &tasks), filled, "a later run leaves them");
+    let later = runs
+        .iter()
+        .find(|run| run.id != source)
+        .expect("the later run");
+    assert!(later.task_time(tasks[0]).is_some());
+
+    let saved = crate::io::capture_simulation_results(&state.model.simulation);
+    let saved_source = saved
+        .runs
+        .iter()
+        .find(|run| run.id == source)
+        .expect("the first run is saved");
+    assert_eq!(saved_source.task_times.len(), tasks.len(), "saved with it");
+    history_is_valid(&state);
+}
+
 #[test]
 fn stopping_tasks_that_run_again_puts_their_run_back_as_it_was() {
     let mut state = sweep(&["2k", "3k", "4k"]);

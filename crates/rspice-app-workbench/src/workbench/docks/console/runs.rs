@@ -332,7 +332,7 @@ fn file_word(words: &str) -> String {
 
 /// The run the record of started tasks is of: the latest run, the newest
 /// that holds the record's tasks. The record is kept until the next run
-/// starts, so no earlier run has one.
+/// starts; every run keeps the times of its tasks that ended.
 fn recorded_run(model: &Model) -> Option<crate::product::RunId> {
     let simulation = &model.simulation;
     let first = simulation.execution.started_tasks.first()?.instance;
@@ -417,8 +417,32 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
         let analysis = authored
             .and_then(|authored| analysis_name(model, plan, authored))
             .unwrap_or(fallback);
-        let clock =
-            instance.and_then(|instance| record.iter().find(|task| task.instance == instance));
+        // When the task started and ended: as the record of what started
+        // says while its run goes, else as the run keeps it. A task running
+        // again reads the record alone, which holds it once it starts again.
+        let clock = instance.and_then(|instance| {
+            let started = record
+                .iter()
+                .find(|task| task.instance == instance)
+                .cloned();
+            if live && run.runs_again(instance) {
+                return started;
+            }
+            let kept = run
+                .task_time(instance)
+                .map(|time| crate::state::StartedTask {
+                    instance,
+                    started: time.started,
+                    finished: Some(time.ended),
+                    progress: None,
+                });
+            if live {
+                started.or(kept)
+            } else {
+                kept.or(started)
+            }
+        });
+        let clock = clock.as_ref();
         let started = clock.map(|clock| clock.started);
         // A task running again in its run reads as it runs until its new
         // result is kept: one kept after it started.
@@ -613,6 +637,11 @@ fn rows_key(model: &Model) -> u64 {
         (run.lifecycle as u8).hash(&mut hasher);
         run.analyses.len().hash(&mut hasher);
         run.reruns.len().hash(&mut hasher);
+        run.task_times.len().hash(&mut hasher);
+        run.task_times
+            .last()
+            .map(|time| time.ended.to_bits())
+            .hash(&mut hasher);
         run.analyses
             .last()
             .is_some_and(|result| result.is_live_partial())

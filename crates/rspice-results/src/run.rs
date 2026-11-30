@@ -267,6 +267,20 @@ pub struct SimulationRun<A = AnalysisResult> {
     /// Each time some of its tasks ran again in it, oldest first: which
     /// tasks, and when. Not result content: no digest reads it.
     pub reruns: Vec<RunRerun>,
+    /// When each of its tasks that ended started and ended, in the order
+    /// they ended: a task's time is a fact of its run, kept after later runs
+    /// and after it ran again. Not result content: no digest reads it.
+    pub task_times: Vec<TaskTime>,
+}
+
+/// When a task of a run started and ended, in seconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskTime {
+    /// The prepared task, as its result's provenance names it.
+    pub task: AnalysisInstanceId,
+    pub started: f64,
+    pub ended: f64,
 }
 
 /// Some of a run's tasks, run again in it with the design and the test as
@@ -371,6 +385,7 @@ impl<A> SimulationRun<A> {
             results_storage_stop,
             facts,
             reruns,
+            task_times,
         } = self;
         SimulationRun {
             job_id,
@@ -393,6 +408,7 @@ impl<A> SimulationRun<A> {
             results_storage_stop,
             facts,
             reruns,
+            task_times,
         }
     }
 
@@ -427,6 +443,7 @@ impl<A> SimulationRun<A> {
             results_storage_stop: None,
             facts: None,
             reruns: Vec::new(),
+            task_times: Vec::new(),
         }
     }
 
@@ -472,6 +489,7 @@ impl<A> SimulationRun<A> {
             results_storage_stop: None,
             facts: None,
             reruns: Vec::new(),
+            task_times: Vec::new(),
         }
     }
 
@@ -540,6 +558,19 @@ impl<A> SimulationRun<A> {
     /// acknowledges it.
     pub fn mark_cancelling(&mut self) -> Result<(), String> {
         self.transition_lifecycle(SimulationRunLifecycle::Cancelling)
+    }
+
+    /// When `task` started and ended, if it has ended in this run.
+    #[must_use]
+    pub fn task_time(&self, task: AnalysisInstanceId) -> Option<&TaskTime> {
+        self.task_times.iter().find(|time| time.task == task)
+    }
+
+    /// Note when a task started and ended: a task that ran again keeps the
+    /// time it took last, noted last.
+    pub fn note_task_time(&mut self, time: TaskTime) {
+        self.task_times.retain(|kept| kept.task != time.task);
+        self.task_times.push(time);
     }
 
     /// Open an ended run to run some of its tasks again in it: it runs

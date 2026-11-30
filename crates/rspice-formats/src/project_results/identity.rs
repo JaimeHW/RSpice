@@ -5,8 +5,8 @@
 //! evidence and per-signal presentation never change after it is kept, so
 //! what tells one retained history from another is which runs it holds, where
 //! each stands in its lifecycle, what the reader made of each (its label,
-//! retention and note), the tasks run again in each, and each analysis by its
-//! header. A record holding a run's every column and
+//! retention and note), the tasks run again in each, when each task ran, and
+//! each analysis by its header. A record holding a run's every column and
 //! one holding only its headers ([`ProjectSimulationRun::header_of`]) are the
 //! same run, and compare equal here; reading either never walks its signals.
 
@@ -55,6 +55,7 @@ struct RunIdentity<'a> {
     results_storage_stop: Option<&'a rspice_results::run::ResultsStorageStop>,
     facts: Option<&'a rspice_results::run_facts::RunFacts>,
     reruns: &'a [rspice_results::run::RunRerun],
+    task_times: &'a [rspice_results::run::TaskTime],
 }
 
 #[derive(Serialize)]
@@ -128,6 +129,7 @@ impl<'a> RunIdentity<'a> {
             results_storage_stop: run.results_storage_stop.as_ref(),
             facts: run.facts.as_ref(),
             reruns: &run.reruns,
+            task_times: &run.task_times,
         }
     }
 }

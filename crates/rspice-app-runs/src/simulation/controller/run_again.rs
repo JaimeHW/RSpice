@@ -175,6 +175,9 @@ impl SimulationController {
         let Some(again) = again.filter(|again| again.into_source) else {
             return Ok(None);
         };
+        // The run kept as it was holds the times of every task that ended.
+        let started = self.started_tasks();
+        self.keep_task_times(model, &started);
         let run = model
             .simulation
             .retained
@@ -284,6 +287,8 @@ impl SimulationController {
             count => format!("its {count} tasks"),
         };
         let replaced = std::mem::replace(run, *filling.before);
+        // What the stopped tasks took is not kept: the run is as it was.
+        self.clock_run = None;
         self.release(replaced);
         model.simulation.view.data_version = model.simulation.view.data_version.wrapping_add(1);
         let line = format!("Stopped running {words} again: its results are as they were");
