@@ -430,14 +430,62 @@ fn switch_row(ui: &mut Ui, label: &str, held: bool) -> Option<bool> {
 /// A sigma as its cell shows it: the number bright, a percent sign or a
 /// prefix muted.
 fn sigma_text(row: &StatisticalParameter, digits: usize) -> String {
+    use rspice_results::number_format::{fmt_si_significant, prefixed_number};
+    // A sigma is a setting, so it reads as short as it was set: a percentage
+    // as one, and a value in a unit the row does not know with the SPICE
+    // prefix of its decade (4.2m).
     if row.percent {
-        format!(
-            "{} %",
-            rspice_results::number_format::fmt_column_reading(row.sigma, "", digits).trim()
-        )
+        fmt_si_significant(row.sigma, "%", digits)
     } else {
-        rspice_results::number_format::fmt_column_reading(row.sigma, "", digits)
+        prefixed_number(row.sigma, digits)
     }
+}
+
+/// Every row's sigma as its cell shows it, each to the decimals of the most
+/// precise, so the column's decimal points line up: `2.0 %` under `2.5 %`.
+fn sigma_column(rows: &[StatisticalParameter], digits: usize) -> Vec<String> {
+    let texts = rows
+        .iter()
+        .map(|row| sigma_text(row, digits))
+        .collect::<Vec<_>>();
+    let decimals = texts.iter().map(|text| decimals_of(text)).max();
+    texts
+        .into_iter()
+        .map(|text| padded(&text, decimals.unwrap_or(0)))
+        .collect()
+}
+
+/// Where a reading's number ends: after its sign, digits and decimal point.
+fn number_end(text: &str) -> usize {
+    let unsigned = text.trim_start_matches(['-', '\u{2212}']);
+    let sign = text.len() - unsigned.len();
+    sign + unsigned
+        .find(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
+        .unwrap_or(unsigned.len())
+}
+
+/// The digits after a reading's decimal point.
+fn decimals_of(text: &str) -> usize {
+    text[..number_end(text)]
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+}
+
+/// A trimmed reading given back the zeros its trimming dropped, to
+/// `decimals` places; its rounding is unchanged.
+fn padded(text: &str, decimals: usize) -> String {
+    let (number, rest) = text.split_at(number_end(text));
+    let have = decimals_of(number);
+    if have >= decimals {
+        return text.to_owned();
+    }
+    let mut out = number.to_owned();
+    if have == 0 {
+        out.push('.');
+    }
+    out.extend(std::iter::repeat_n('0', decimals - have));
+    out.push_str(rest);
+    out
 }
 
 /// A sigma as its cell opens for entry: every digit.
@@ -464,12 +512,14 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
         .picker
         .as_ref()
         .is_some_and(|picker| picker.row.is_none());
+    let sigmas = sigma_column(&setup.parameters, digits);
     let mut cells: Vec<Vec<Cell>> = setup
         .parameters
         .iter()
-        .map(|row| {
+        .zip(&sigmas)
+        .map(|(row, sigma)| {
             let parameter = if names_something(model, row) {
-                Cell::text(row.label())
+                Cell::code(row.label())
             } else {
                 Cell::problem(
                     format!("{}: no bound model file or variable names it", row.label()),
@@ -485,7 +535,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
                 parameter.editable(),
                 file,
                 Cell::text(row.distribution.label()).editable(),
-                Cell::runs(muted_runs(&sigma_text(row, digits)))
+                Cell::runs(muted_runs(sigma))
                     .sort_by(SortKey::Number(row.sigma))
                     .editable(),
                 Cell::text(row.varies_in.label()).editable(),
@@ -509,7 +559,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
             row.spread.clone()
         };
         cells.push(vec![
-            Cell::text(row.parameter.clone()),
+            Cell::code(row.parameter.clone()),
             Cell::runs(vec![
                 TextRun::Value(file.clone()),
                 TextRun::Muted(" \u{00b7} statistics block".to_owned()),
