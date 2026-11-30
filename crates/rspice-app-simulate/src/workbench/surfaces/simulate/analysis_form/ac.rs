@@ -15,7 +15,8 @@ use super::{
     quantity_input_row, sweep_point_field_label, variable_sweep,
 };
 
-/// Render the AC sweep fields.
+/// Render the AC sweep fields: what the sweep steps, then, while it steps
+/// frequency, the band.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut AcSetup,
@@ -23,9 +24,19 @@ pub(super) fn fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    if !variable_sweep::rows(ui, &mut setup.over, names, policy, locale) {
-        return;
+    if variable_sweep::rows(ui, &mut setup.over, names, policy, locale) {
+        band(ui, setup, policy, locale);
     }
+}
+
+/// The band's rows: where it starts and stops, and how it is divided. A swept
+/// transfer function's band is these rows alone, for it steps frequency only.
+pub(super) fn band(
+    ui: &mut Ui,
+    setup: &mut AcSetup,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
     quantity_input_row(
         ui,
         "Start",

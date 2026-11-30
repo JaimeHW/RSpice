@@ -136,7 +136,7 @@ pub(super) fn fields(
     }
     if setup.swept {
         // The AC form's own band rows: one sweep vocabulary, one look.
-        super::ac::fields(ui, &mut setup.band, policy, locale);
+        super::ac::band(ui, &mut setup.band, policy, locale);
     } else {
         enabled_choice_row(ui, XF_FIELD_LABELS[3], &mut setup.transfer_gain);
         enabled_choice_row(ui, XF_FIELD_LABELS[4], &mut setup.input_resistance);

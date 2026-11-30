@@ -68,6 +68,7 @@ pub(super) fn rows(
                 pick: None,
                 repeat: false,
                 empty: "The test has no design variables".to_owned(),
+                notes: &[],
             },
             ui.is_enabled(),
         );
