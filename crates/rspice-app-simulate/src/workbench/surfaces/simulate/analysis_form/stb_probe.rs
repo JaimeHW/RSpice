@@ -71,6 +71,7 @@ pub(super) fn row(
         pick: Some(PickKind::Probe),
         repeat: false,
         empty: "The design has no loop probes".to_owned(),
+        notes: &[],
     };
     stated_field(ui, label, &hint, |ui| {
         name_row_control(ui, label, name, &row, true)

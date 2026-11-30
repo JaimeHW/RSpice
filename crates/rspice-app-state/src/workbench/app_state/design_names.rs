@@ -14,6 +14,105 @@ use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 
 use super::model::Model;
 
+/// One parameter of a bound model a sweep can step, as its card runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelParameter {
+    /// The name as the card spells it, in capitals.
+    pub name: String,
+    /// The value with its unit, for the reader: `700mV`, or the expression
+    /// the card reads it from.
+    pub value: String,
+    /// The card leaves it out, so the engine runs it at its default.
+    pub defaulted: bool,
+}
+
+/// The parameters a sweep of `card` can step: the ones it states, then the
+/// ones its type and level take at the engine's defaults, each in the order
+/// a designer reads them.
+#[must_use]
+pub fn card_parameters(card: &rspice_model_library::DeviceModel) -> Vec<ModelParameter> {
+    let defaults = card
+        .spice_type
+        .as_deref()
+        .and_then(|spice_type| rspice_core::library::card_defaults(spice_type, card.spice_level));
+    let table = defaults.map_or(&[][..], |defaults| defaults.parameters);
+    let unit = |name: &str| {
+        table
+            .iter()
+            .find(|default| default.name.eq_ignore_ascii_case(name))
+            .map_or("", |default| default.unit)
+    };
+    // What says which model it is, not a value of it.
+    let selects = |name: &str| {
+        ["LEVEL", "VERSION"]
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case(name))
+    };
+    let mut stated: Vec<ModelParameter> = card
+        .parameters
+        .iter()
+        .filter(|(name, _)| !selects(name))
+        .map(|(name, value)| ModelParameter {
+            name: name.to_ascii_uppercase(),
+            value: with_unit(*value, unit(name)),
+            defaulted: false,
+        })
+        .chain(
+            card.string_parameters
+                .iter()
+                .filter(|(name, _)| !selects(name))
+                .map(|(name, expression)| ModelParameter {
+                    name: name.to_ascii_uppercase(),
+                    value: expression.trim().to_owned(),
+                    defaulted: false,
+                }),
+        )
+        .collect();
+    let place = |name: &str| {
+        table
+            .iter()
+            .position(|default| default.name.eq_ignore_ascii_case(name))
+            .unwrap_or(table.len())
+    };
+    stated.sort_by(|left, right| {
+        place(&left.name)
+            .cmp(&place(&right.name))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    stated.dedup_by(|left, right| left.name == right.name);
+    let defaulted: Vec<ModelParameter> = table
+        .iter()
+        .filter(|default| {
+            !stated
+                .iter()
+                .any(|held| held.name.eq_ignore_ascii_case(default.name))
+        })
+        .map(|default| ModelParameter {
+            name: default.name.to_owned(),
+            value: with_unit(default.default, default.unit),
+            defaulted: true,
+        })
+        .collect();
+    stated.extend(defaulted);
+    stated
+}
+
+/// `value` in engineering notation with `unit` after it: `700mV`, `0 V`,
+/// `1.2`.
+fn with_unit(value: f64, unit: &str) -> String {
+    let digits = rspice_vocabulary::quantity::format_engineering_display_with(
+        value,
+        rspice_vocabulary::quantity::EngineeringPrecision::Adaptive,
+    );
+    if unit.is_empty() {
+        digits
+    } else if digits.ends_with(|last: char| last.is_ascii_digit()) {
+        format!("{digits} {unit}")
+    } else {
+        format!("{digits}{unit}")
+    }
+}
+
 /// The names of the design a test runs, by kind, in the address the engine
 /// knows each by.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,6 +127,8 @@ pub struct DesignNames {
     differential_probes: Vec<String>,
     /// The models the design's parts are bound to, by card name.
     models: Vec<String>,
+    /// The parameters of each bound model whose card a library holds.
+    model_parameters: Vec<(String, Vec<ModelParameter>)>,
     /// `V(net)` for every net and `I(part)` for every part.
     signals: Vec<String>,
     /// Why the design could not be read, when it could not be. No name is
@@ -60,6 +161,7 @@ impl DesignNames {
             probes,
             differential_probes: Vec::new(),
             models: Vec::new(),
+            model_parameters: Vec::new(),
             signals,
             unavailable: None,
         }
@@ -76,6 +178,51 @@ impl DesignNames {
     #[must_use]
     pub fn models(&self) -> &[String] {
         &self.models
+    }
+
+    /// The same names, with the parameters of each bound model whose card a
+    /// library holds.
+    #[must_use]
+    pub fn with_model_parameters(mut self, parameters: Vec<(String, Vec<ModelParameter>)>) -> Self {
+        self.model_parameters = parameters;
+        self
+    }
+
+    /// The parameters a sweep of `model` can step, as its card runs them;
+    /// `None` when no library holds the card, so only the engine can say.
+    #[must_use]
+    pub fn model_parameters(&self, model: &str) -> Option<&[ModelParameter]> {
+        let model = model.trim();
+        self.model_parameters
+            .iter()
+            .find(|(held, _)| held.eq_ignore_ascii_case(model))
+            .map(|(_, parameters)| parameters.as_slice())
+    }
+
+    /// What is missing when a model-parameter sweep names `model`: no part
+    /// of the design is bound to it.
+    #[must_use]
+    pub fn stale_model(&self, model: &str) -> Option<String> {
+        let model = model.trim();
+        (self.unavailable.is_none()
+            && !self.design.is_empty()
+            && !model.is_empty()
+            && !holds(&self.models, model))
+        .then(|| format!("No model {model} in {}", self.design))
+    }
+
+    /// What is missing when a model-parameter sweep names `parameter` of
+    /// `model`: a card a library holds that neither states it nor takes it
+    /// at a default. A card no library holds is the engine's to check.
+    #[must_use]
+    pub fn stale_model_parameter(&self, model: &str, parameter: &str) -> Option<String> {
+        let parameter = parameter.trim();
+        let parameters = self.model_parameters(model)?;
+        (!parameter.is_empty()
+            && !parameters
+                .iter()
+                .any(|held| held.name.eq_ignore_ascii_case(parameter)))
+        .then(|| format!("Model {} has no parameter {parameter}", model.trim()))
     }
 
     /// The same names, with the differential loop probes among the probes.
@@ -104,6 +251,7 @@ impl DesignNames {
             probes: Vec::new(),
             differential_probes: Vec::new(),
             models: Vec::new(),
+            model_parameters: Vec::new(),
             signals: Vec::new(),
             unavailable: None,
         }
@@ -196,11 +344,21 @@ impl DesignNames {
                     || name.contains('@')
                 {
                     None
-                } else if let Some((part, _)) = name.split_once(':') {
-                    // A model's parameter is its card's to check, and the
-                    // engine refuses one the card does not state by name.
-                    (!holds(&self.parts, part) && !holds(&self.models, part))
-                        .then(|| format!("No part or model {} in {}", part.trim(), self.design))
+                } else if let Some((part, parameter)) = name.split_once(':') {
+                    if holds(&self.parts, part.trim()) {
+                        None
+                    } else if holds(&self.models, part.trim()) {
+                        // A card no library holds is the engine's to check,
+                        // which refuses a parameter the model does not have
+                        // by name.
+                        self.stale_model_parameter(part, parameter)
+                    } else {
+                        Some(format!(
+                            "No part or model {} in {}",
+                            part.trim(),
+                            self.design
+                        ))
+                    }
                 } else {
                     (!holds(&self.sources, name))
                         .then(|| missing("source or design variable"))
@@ -283,6 +441,42 @@ fn is_independent_source(written: &str) -> bool {
 }
 
 impl Model {
+    /// The card a part bound to `model` runs: the card of that name in the
+    /// library's active section (or outside any section), else in its first
+    /// section by name, or the first bin of the family it names; from a
+    /// library the plan binds, else from any, libraries taken by name.
+    fn bound_model_card(&self, model: &str) -> Option<&rspice_model_library::DeviceModel> {
+        let model = model.trim();
+        let bound = |library: &str| {
+            self.sim_setup
+                .model_bindings
+                .iter()
+                .any(|binding| binding.library_name.eq_ignore_ascii_case(library))
+        };
+        self.model_library_manager
+            .catalog()
+            .libraries()
+            .filter_map(|library| {
+                let active = library.active_section_names();
+                let inactive = |card: &rspice_model_library::DeviceModel| {
+                    card.section.as_deref().is_some_and(|section| {
+                        !active.iter().any(|name| name.eq_ignore_ascii_case(section))
+                    })
+                };
+                library
+                    .models
+                    .values()
+                    .filter(|card| card.name.eq_ignore_ascii_case(model))
+                    .min_by(|left, right| {
+                        (inactive(left), &left.section).cmp(&(inactive(right), &right.section))
+                    })
+                    .or_else(|| library.executable_cards(model).into_iter().next())
+                    .map(|card| ((!bound(&library.name), library.name.as_str()), card))
+            })
+            .min_by(|left, right| left.0.cmp(&right.0))
+            .map(|(_, card)| card)
+    }
+
     /// The names of the design the active test runs, listed once per design
     /// and kept while it is unchanged.
     pub fn design_names(&self) -> Arc<DesignNames> {
@@ -335,10 +529,18 @@ impl Model {
             }
         }
         nets.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+        let model_parameters = probes[2]
+            .iter()
+            .filter_map(|model| {
+                self.bound_model_card(model)
+                    .map(|card| (model.clone(), card_parameters(card)))
+            })
+            .collect();
         let names = Arc::new(
             DesignNames::listed(design, nets, sources, parts, probes[0].clone())
                 .with_differential_probes(probes[1].clone())
-                .with_models(probes[2].clone()),
+                .with_models(probes[2].clone())
+                .with_model_parameters(model_parameters),
         );
         LISTED.with_borrow_mut(|slot| *slot = Some((key, probes, Arc::clone(&names))));
         names
@@ -405,11 +607,36 @@ mod tests {
             names.stale(DesignNameKind::Swept, false, "R2:R", &[]),
             Some("No part or model R2 in ota2s".to_owned())
         );
-        // A parameter of a model the design's parts are bound to.
-        let modelled = names.clone().with_models(vec!["NM".into()]);
+        // A parameter of a model the design's parts are bound to: one its
+        // card states or takes at a default, or any of a card no library
+        // holds, which the engine checks.
+        let modelled = names
+            .clone()
+            .with_models(vec!["NM".into(), "QX".into()])
+            .with_model_parameters(vec![(
+                "NM".into(),
+                vec![ModelParameter {
+                    name: "VTO".into(),
+                    value: "700mV".into(),
+                    defaulted: false,
+                }],
+            )]);
         assert_eq!(
             modelled.stale(DesignNameKind::Swept, false, "nm:vto", &[]),
             None
+        );
+        assert_eq!(
+            modelled.stale(DesignNameKind::Swept, false, "NM:TOX", &[]),
+            Some("Model NM has no parameter TOX".to_owned())
+        );
+        assert_eq!(
+            modelled.stale(DesignNameKind::Swept, false, "QX:BF", &[]),
+            None
+        );
+        assert_eq!(modelled.stale_model("nm"), None);
+        assert_eq!(
+            modelled.stale_model("PM"),
+            Some("No model PM in ota2s".to_owned())
         );
         assert_eq!(
             names.stale(DesignNameKind::Swept, false, "rload", &["RLOAD".into()]),
@@ -447,5 +674,45 @@ mod tests {
             names.unavailable_reason(),
             Some("the cell does not resolve")
         );
+    }
+
+    /// A card lists what it states, then what its type takes at the
+    /// engine's defaults, each with its value and unit; what picks the model
+    /// (its level) is not a value to sweep.
+    #[test]
+    fn a_card_offers_what_it_states_then_its_defaults() {
+        let mut card =
+            rspice_model_library::DeviceModel::new("NM", rspice_model_library::ModelType::Nmos);
+        card.spice_type = Some("NMOS".into());
+        card.spice_level = Some(1);
+        card.parameters.insert("level".into(), 1.0);
+        card.parameters.insert("vto".into(), 0.7);
+        card.parameters.insert("lambda".into(), 0.02);
+        card.string_parameters.insert("kp".into(), "{kp_n}".into());
+        let parameters = card_parameters(&card);
+        let named = |name: &str| {
+            parameters
+                .iter()
+                .find(|parameter| parameter.name == name)
+                .unwrap_or_else(|| panic!("{name} is offered"))
+        };
+        let names: Vec<&str> = parameters.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(&names[..3], ["VTO", "KP", "LAMBDA"], "{names:?}");
+        assert!(!names.contains(&"LEVEL"));
+        assert_eq!(named("VTO").value, "700mV");
+        assert!(!named("VTO").defaulted);
+        assert_eq!(named("KP").value, "{kp_n}");
+        assert_eq!(named("GAMMA").value, "0 √V");
+        assert!(named("GAMMA").defaulted);
+        assert_eq!(named("PHI").value, "600mV");
+
+        // A card at another level is another parameter set: only what it
+        // states is offered.
+        card.spice_level = Some(54);
+        let bsim: Vec<String> = card_parameters(&card)
+            .into_iter()
+            .map(|parameter| parameter.name)
+            .collect();
+        assert_eq!(bsim, ["KP", "LAMBDA", "VTO"]);
     }
 }

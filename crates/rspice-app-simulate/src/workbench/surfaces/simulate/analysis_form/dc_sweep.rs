@@ -17,6 +17,7 @@
 use egui::Ui;
 
 use crate::workbench::app_state::DcSetup;
+use crate::workbench::app_state::design_names::DesignNames;
 use rspice_app_workbench::workbench::state::schematic_pick::PickKind;
 use rspice_simulation_contract::design_names::DesignNameKind;
 
@@ -236,6 +237,7 @@ fn stepped_rows(
                 pick: kind.pick(),
                 repeat: false,
                 empty: format!("The design has no {}", kind.plural()),
+                notes: &[],
             },
             ui.is_enabled(),
         );
@@ -253,36 +255,86 @@ fn stepped_rows(
         }
     }
     if kind == SweepKind::Model {
-        model_rows(ui, suffix, source, names);
+        model_rows(ui, suffix, source, names.models, form.names);
     }
     (kind, kind != current)
 }
 
 /// The rows of a model-parameter sweep: the model, offered from the models
-/// the design's parts are bound to, then the parameter of its card. The deck
-/// writes the pair as one name, `NM:VTO`, and the engine refuses a parameter
-/// the card does not state by name before the sweep.
-fn model_rows(ui: &mut Ui, suffix: &str, source: &mut String, names: &DcSweepNames<'_>) {
+/// the design's parts are bound to, then one of its card's parameters, each
+/// listed with the value the card runs it at: those the card states, then
+/// those it leaves at the engine's defaults, which a sweep moves as well. The
+/// deck writes the pair as one name, `NM:VTO`, and the engine refuses a
+/// parameter the model does not have by name before the sweep.
+fn model_rows(
+    ui: &mut Ui,
+    suffix: &str,
+    source: &mut String,
+    models: &[String],
+    design: &DesignNames,
+) {
     let (mut model, mut parameter) = source.split_once(':').map_or_else(
         || (source.trim().to_owned(), String::new()),
         |(model, parameter)| (model.trim().to_owned(), parameter.trim().to_owned()),
     );
+    let enabled = ui.is_enabled();
+    // A section switched off says nothing about its names.
+    let stale = enabled.then(|| design.stale_model(&model)).flatten();
     offered_name_row(
         ui,
         &format!("Model{suffix}"),
         None,
         &mut model,
         NameRow {
-            offered: names.models,
+            offered: models,
             list: false,
-            stale: None,
+            stale,
             pick: None,
             repeat: false,
             empty: "The design binds no models".to_owned(),
+            notes: &[],
         },
-        ui.is_enabled(),
+        enabled,
     );
-    name_input_row(ui, &format!("Parameter{suffix}"), &mut parameter);
+    let card = design.model_parameters(&model);
+    let (offered, notes): (Vec<String>, Vec<String>) = card
+        .unwrap_or_default()
+        .iter()
+        .map(|held| {
+            let note = if held.defaulted {
+                format!("{}, default", held.value)
+            } else {
+                held.value.clone()
+            };
+            (held.name.clone(), note)
+        })
+        .unzip();
+    let empty = if model.trim().is_empty() {
+        "Name the model first".to_owned()
+    } else if card.is_none() {
+        format!("No library holds the card of {}", model.trim())
+    } else {
+        format!("The card of {} has no parameters", model.trim())
+    };
+    let stale = enabled
+        .then(|| design.stale_model_parameter(&model, &parameter))
+        .flatten();
+    offered_name_row(
+        ui,
+        &format!("Parameter{suffix}"),
+        None,
+        &mut parameter,
+        NameRow {
+            offered: &offered,
+            list: false,
+            stale,
+            pick: None,
+            repeat: false,
+            empty,
+            notes: &notes,
+        },
+        enabled,
+    );
     let spelled = if model.trim().is_empty() && parameter.trim().is_empty() {
         String::new()
     } else {
@@ -607,6 +659,74 @@ mod tests {
                 .and_then(|node| node.value().map(str::to_owned));
             assert_eq!(shown.as_deref(), Some(kind));
         }
+    }
+
+    /// A model parameter is picked, not typed: the Model row lists the models
+    /// the design's parts are bound to, and the Parameter row that card's
+    /// parameters, each with the value it runs at, those the card leaves at
+    /// the engine's defaults among them. A parameter the card neither states
+    /// nor takes at a default is marked by name.
+    #[test]
+    fn a_model_parameter_is_picked_from_the_cards_parameters_defaults_included() {
+        use crate::workbench::app_state::design_names::ModelParameter;
+        let parameter = |name: &str, value: &str, defaulted| ModelParameter {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            defaulted,
+        };
+        let design = design(&["VDD"], &["VDD", "M1"])
+            .with_models(vec!["NM".to_owned()])
+            .with_model_parameters(vec![(
+                "NM".to_owned(),
+                vec![
+                    parameter("VTO", "700mV", false),
+                    parameter("GAMMA", "0 √V", true),
+                ],
+            )]);
+        let names = FormNames {
+            names: &design,
+            variables: &[],
+        };
+        let down = Key(egui::Key::ArrowDown);
+        let enter = Key(egui::Key::Enter);
+        let picking = [
+            Press("Sweep"),
+            Press("Model parameter"),
+            Focus("Model"),
+            down,
+            enter,
+            Focus("Parameter"),
+            Type("GAM"),
+        ];
+        let mut setup = DcSetup::default();
+        let nodes = pressed(&mut setup, names, &picking);
+        let listed = nodes
+            .iter()
+            .find(|node| {
+                node.role() == egui::accesskit::Role::ListBoxOption && node.label() == Some("GAMMA")
+            })
+            .expect("the card's parameter the card leaves out is listed");
+        assert_eq!(listed.description(), Some("0 √V, default"));
+
+        let mut setup = DcSetup::default();
+        pressed(&mut setup, names, &[&picking[..], &[down, enter]].concat());
+        assert_eq!(setup.source, "NM:GAMMA");
+        assert_eq!(typed("NM:GAMMA"), ".dc NM:GAMMA 0 5 0.01");
+
+        let mut setup = DcSetup {
+            source: "NM:TOX".to_owned(),
+            ..DcSetup::default()
+        };
+        let nodes = pressed(&mut setup, names, &[]);
+        assert!(
+            nodes.iter().any(|node| {
+                node.description() == Some("Model NM has no parameter TOX")
+                    || node
+                        .label()
+                        .is_some_and(|label| label.contains("Model NM has no parameter TOX"))
+            }),
+            "a parameter the card does not have is marked by name"
+        );
     }
 
     /// Bidirectional is a switch wherever the engine retraces, over a source,

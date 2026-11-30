@@ -123,6 +123,9 @@ pub(crate) struct NameFieldSpec<'a> {
     pub repeat: bool,
     /// What the list says when the design offers nothing to list.
     pub empty: &'a str,
+    /// What each offered name's row says at its right, muted, such as a
+    /// parameter's value: one per name, or none.
+    pub notes: &'a [String],
 }
 
 /// What the list says when nothing it holds matches what is typed.
@@ -224,14 +227,16 @@ impl NameList {
     }
 
     /// Draw the open list under `anchor`, as wide as it: every one of
-    /// `shown`, drawn row by row as it scrolls, or `empty` when there is
-    /// none. The name a click took.
+    /// `shown`, drawn row by row as it scrolls, each with its note from
+    /// `notes` when it has one, or `empty` when there is none. The name a
+    /// click took.
     pub(crate) fn show(
         &mut self,
         ui: &Ui,
         anchor: egui::Rect,
         id: Id,
         shown: &[&String],
+        notes: &[&str],
         empty: &str,
     ) -> Option<String> {
         let t = Tokens::get(ui.ctx());
@@ -296,8 +301,9 @@ impl NameList {
                 let highlight = self.highlight;
                 let output = area.show_rows(ui, row_h, shown.len(), |ui, range| {
                     for at in range {
+                        let note = notes.get(at).copied().unwrap_or_default();
                         let (rect, clicked) =
-                            name_row(ui, shown[at], highlight == Some(at), row_h, inset);
+                            name_row(ui, shown[at], note, highlight == Some(at), row_h, inset);
                         if clicked {
                             picked = Some(shown[at].clone());
                         }
@@ -346,6 +352,24 @@ fn with_picked(value: &str, picked: &[String], set: bool, list: bool) -> String 
             format!("{}, {name}", value.trim_end())
         }
     })
+}
+
+/// The note of each of `shown`, names out of `spec.offered`: none when the
+/// field has no notes.
+fn notes_of<'a>(spec: &NameFieldSpec<'a>, shown: &[&String]) -> Vec<&'a str> {
+    if spec.notes.is_empty() {
+        return Vec::new();
+    }
+    shown
+        .iter()
+        .map(|name| {
+            spec.offered
+                .iter()
+                .position(|offered| std::ptr::eq(offered, *name))
+                .and_then(|at| spec.notes.get(at))
+                .map_or("", String::as_str)
+        })
+        .collect()
 }
 
 /// The offered names whose text holds `query` anywhere, ignoring case.
@@ -512,7 +536,8 @@ fn well(
         } else {
             NOTHING_MATCHES
         };
-        if let Some(name) = list.show(ui, response.rect, popup_id, &shown, empty) {
+        let notes = notes_of(spec, &shown);
+        if let Some(name) = list.show(ui, response.rect, popup_id, &shown, &notes, empty) {
             *value = with_token(value, &name, spec.list);
             list.close();
             response.mark_changed();
@@ -536,9 +561,17 @@ fn empty_row(ui: &mut Ui, text: &str, row_h: f32, inset: f32) {
     );
 }
 
-/// One name in the list, its address muted and its leaf in full ink. Where
-/// it stands, and whether it was clicked.
-fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32, inset: f32) -> (egui::Rect, bool) {
+/// One name in the list, its address muted and its leaf in full ink, and
+/// its note, muted, at the row's right. Where it stands, and whether it was
+/// clicked.
+fn name_row(
+    ui: &mut Ui,
+    name: &str,
+    note: &str,
+    lit: bool,
+    row_h: f32,
+    inset: f32,
+) -> (egui::Rect, bool) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let (rect, response) =
@@ -549,6 +582,9 @@ fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32, inset: f32) -> (egui
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::ListBoxOption);
         node.set_selected(lit);
+        if !note.is_empty() {
+            node.set_description(note.to_owned());
+        }
     });
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -574,6 +610,15 @@ fn name_row(ui: &mut Ui, name: &str, lit: bool, row_h: f32, inset: f32) -> (egui
             galley,
             c.text,
         );
+        if !note.is_empty() {
+            painter.text(
+                egui::pos2(rect.right() - inset, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                note,
+                font,
+                c.text_dim,
+            );
+        }
     }
     theme::paint_focus_ring(ui, &response, rect);
     let clicked = response
@@ -707,6 +752,7 @@ mod tests {
             pick: Some(PickKind::Net),
             repeat: false,
             empty: "The design has no nets",
+            notes: &[],
         };
         let well = std::cell::Cell::new(0_u64);
         let pass = |value: &mut String, events: Vec<egui::Event>, answers: Vec<(u64, String)>| {

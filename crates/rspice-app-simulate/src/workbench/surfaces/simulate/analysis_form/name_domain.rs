@@ -104,6 +104,7 @@ pub(super) fn hinted_design_name_row(
             pick: Some(pick_kind(kind)),
             repeat: false,
             empty: nothing_of(kind, names.names),
+            notes: &[],
         },
         true,
     )
@@ -130,6 +131,7 @@ pub(super) fn design_name_row_enabled(
             pick: Some(pick_kind(kind)),
             repeat: false,
             empty: nothing_of(kind, names.names),
+            notes: &[],
         },
         enabled,
     )
@@ -145,6 +147,9 @@ pub(super) struct NameRow<'a> {
     /// clicks.
     pub repeat: bool,
     pub empty: String,
+    /// What each offered name's row in the list says at its right: one per
+    /// name, or none.
+    pub notes: &'a [String],
 }
 
 /// The field, a name's well wide, and the line under it that says what the
@@ -187,6 +192,7 @@ pub(super) fn name_row_control(
                 pick: row.pick,
                 repeat: row.repeat,
                 empty: &row.empty,
+                notes: row.notes,
             },
             width,
         )
@@ -251,6 +257,7 @@ pub(super) fn design_name_set_row(
             pick: Some(pick_kind(kind)),
             repeat: true,
             empty: nothing_of(kind, names.names),
+            notes: &[],
         },
         true,
     )
@@ -277,6 +284,7 @@ pub(super) fn named_periodic_source_row(
             pick: Some(PickKind::Source),
             repeat: true,
             empty: "The design has no periodic sources".to_owned(),
+            notes: &[],
         },
         true,
     )

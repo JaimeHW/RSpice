@@ -540,6 +540,7 @@ fn list_nets(
         field,
         egui::Id::new((table_id(kind), "listed-nets")),
         &shown,
+        &[],
         empty,
     );
 }
