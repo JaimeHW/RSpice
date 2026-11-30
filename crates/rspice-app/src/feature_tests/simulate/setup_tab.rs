@@ -198,6 +198,39 @@ fn undo_and_redo_in_design_take_the_newest_step_across_the_drawing_and_the_setup
     );
 }
 
+/// A step of the tests list is a setup step too: in Design, Undo takes a
+/// rename newer than the drawing's last step before that step.
+#[test]
+fn undo_in_design_takes_a_newer_tests_list_step_before_the_drawing() {
+    let mut replay = design();
+    let wire = draw_a_wire(&mut replay);
+    let model = &mut replay.app.state.model;
+    let test = model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("an open test")
+        .id();
+    let name = model.sim_setup.active_plan_name().as_str().to_owned();
+    model
+        .rename_test(test, "renamed")
+        .expect("the test renames");
+    replay.frames(Vec::new());
+
+    replay.key(Key::Z, PRIMARY);
+    assert_eq!(
+        replay.app.state.model.sim_setup.active_plan_name().as_str(),
+        name,
+        "the rename first"
+    );
+    assert!(wire_stands(&replay.app, wire), "the drawing step stays");
+
+    replay.key(Key::Z, PRIMARY);
+    assert!(
+        !wire_stands(&replay.app, wire),
+        "then the drawing step before it"
+    );
+}
+
 #[test]
 fn escape_puts_the_open_field_back_as_the_test_holds_it() {
     let mut replay = design();

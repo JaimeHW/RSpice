@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use super::simulation_setup::{held_bytes, setup_history_budget};
 use super::*;
 use crate::product::SimulationPlanId;
+use crate::state::{UndoSequence, next_undo_sequence};
 use rspice_simulation_contract::plan_catalog::{
     RemovedSimulationPlan, SimulationPlanImportDocument, SimulationPlanName,
 };
@@ -23,10 +24,13 @@ use rspice_simulation_contract::plan_payload::{
 /// One step of the tests list.
 #[derive(Debug, Clone)]
 pub(super) struct TestCatalogRecord {
-    description: String,
+    pub(super) description: String,
     change: TestCatalogChange,
     /// Where the step was recorded among every step, oldest lowest.
     pub(super) order: u64,
+    /// Where the step sits in the undo order shared with the drawing,
+    /// stamped again each time it is undone or redone.
+    pub(super) sequence: UndoSequence,
     /// About what the step holds in memory.
     pub(super) bytes: usize,
 }
@@ -466,6 +470,7 @@ impl Model {
             description,
             change,
             order: histories.recorded,
+            sequence: next_undo_sequence(),
             bytes,
         });
         histories.catalog.redo.clear();

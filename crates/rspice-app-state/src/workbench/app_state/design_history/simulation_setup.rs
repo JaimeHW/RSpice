@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use super::test_catalog::{TestCatalogHistory, Way};
+use super::test_catalog::{TestCatalogHistory, TestCatalogRecord, Way};
 use super::*;
 use crate::product::SimulationPlanId;
 use crate::simulation::plan::{OptionsDialogState, SimulationPlan};
@@ -452,6 +452,9 @@ impl Model {
             Way::Redo => catalog.redo.pop()?,
         };
         let outcome = record.take(self, way);
+        if outcome.is_ok() {
+            record.sequence = next_undo_sequence();
+        }
         let catalog = &mut self.project_design_history.setup.catalog;
         match (&outcome, way) {
             (Ok(_), Way::Undo) | (Err(_), Way::Redo) => catalog.redo.push(record),
@@ -526,31 +529,70 @@ impl Model {
             .filter(|record| record.stands(self))
     }
 
-    /// Where the setup step Undo would take sits in the undo order shared
-    /// with the drawing, for arbitration between the two.
+    /// The tests list's step Undo would take, while it stands.
+    fn list_undo_step(&self) -> Option<&TestCatalogRecord> {
+        self.project_design_history
+            .setup
+            .catalog
+            .undo
+            .back()
+            .filter(|record| record.stands(self, Way::Undo))
+    }
+
+    /// The tests list's step Redo would take, while it stands.
+    fn list_redo_step(&self) -> Option<&TestCatalogRecord> {
+        self.project_design_history
+            .setup
+            .catalog
+            .redo
+            .last()
+            .filter(|record| record.stands(self, Way::Redo))
+    }
+
+    /// Where the setup step Undo would take, the open test's or the tests
+    /// list's, sits in the undo order shared with the drawing, for
+    /// arbitration between the two.
     #[must_use]
     pub fn simulation_setup_undo_sequence(&self) -> Option<UndoSequence> {
-        self.setup_undo_step().map(|record| record.sequence)
+        match self.next_undo()? {
+            StepOwner::Test => self.setup_undo_step().map(|record| record.sequence),
+            StepOwner::List => self.list_undo_step().map(|record| record.sequence),
+        }
     }
 
     /// Where the setup step Redo would take sits in the shared undo order.
     #[must_use]
     pub fn simulation_setup_redo_sequence(&self) -> Option<UndoSequence> {
-        self.setup_redo_step().map(|record| record.sequence)
+        match self.next_redo()? {
+            StepOwner::Test => self.setup_redo_step().map(|record| record.sequence),
+            StepOwner::List => self.list_redo_step().map(|record| record.sequence),
+        }
     }
 
     /// The name of the setup step Undo would take.
     #[must_use]
     pub fn simulation_setup_undo_description(&self) -> Option<&str> {
-        self.setup_undo_step()
-            .map(|record| record.description.as_str())
+        match self.next_undo()? {
+            StepOwner::Test => self
+                .setup_undo_step()
+                .map(|record| record.description.as_str()),
+            StepOwner::List => self
+                .list_undo_step()
+                .map(|record| record.description.as_str()),
+        }
     }
 
     /// The name of the setup step Redo would take.
     #[must_use]
     pub fn simulation_setup_redo_description(&self) -> Option<&str> {
-        self.setup_redo_step()
-            .map(|record| record.description.as_str())
+        match self.next_redo()? {
+            StepOwner::Test => self
+                .setup_redo_step()
+                .map(|record| record.description.as_str()),
+            StepOwner::List => self
+                .list_redo_step()
+                .map(|record| record.description.as_str()),
+        }
     }
 }
 
