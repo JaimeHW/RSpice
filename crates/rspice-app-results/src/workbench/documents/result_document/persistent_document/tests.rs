@@ -248,6 +248,27 @@ fn persistent_renderer_contract_never_substitutes_a_broader_catalog_mode() {
     assert!(!renderer_supports_analysis("viewer-phase-noise", &noise));
 }
 
+/// A swept transfer function retains a curve per source, not the scalar
+/// payload a DC one does. Its working view is drawn on Bode, whose axis is
+/// frequency and opens logarithmic, never on the scalar sheet, whose axis
+/// names the source and the output and would lay the band out linearly.
+#[test]
+fn a_swept_transfer_function_is_drawn_on_bode_not_the_scalar_sheet() {
+    let swept = AnalysisResult::new(1, AnalysisType::Tf, "xf").with_waveforms(vec![
+        crate::state::RetainedTrace::new("|VIN|", vec![10.0, 100.0], vec![1.0, 0.5], "#fff")
+            .with_complex_components("VIN", vec![1.0, 0.5], vec![0.0, -0.1]),
+    ]);
+
+    assert!(!renderer_supports_analysis(
+        "viewer-transfer-function",
+        &swept
+    ));
+    assert_eq!(
+        super::super::create_document::view_pane_viewer(&swept).map(|viewer| viewer.id),
+        Some("viewer-bode")
+    );
+}
+
 // -----------------------------------------------------------------
 // event lanes
 // -----------------------------------------------------------------

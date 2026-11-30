@@ -71,7 +71,8 @@
           "pstb",
           "hbnoise",
           "qpac",
-          "qpnoise"
+          "qpnoise",
+          "xf"
         ],
         "externalCapabilityId": null
       }

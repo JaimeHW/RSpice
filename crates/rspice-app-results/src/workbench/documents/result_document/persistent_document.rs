@@ -1834,7 +1834,11 @@ pub(super) fn renderer_supports_analysis(id: &str, analysis: &AnalysisResult) ->
             analysis.analysis_type,
             AnalysisType::Sensitivity | AnalysisType::DcMismatch
         ),
-        "viewer-transfer-function" => analysis.analysis_type == AnalysisType::Tf,
+        // The scalar payload a DC transfer function keeps; a swept one keeps
+        // curves, which Bode draws.
+        "viewer-transfer-function" => {
+            super::view_context::analysis_supports_viewer(ResultViewer::TransferFunction, analysis)
+        }
         "viewer-digital-events" => {
             super::view_context::analysis_supports_viewer(ResultViewer::Events, analysis)
         }
