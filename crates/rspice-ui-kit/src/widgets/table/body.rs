@@ -540,13 +540,6 @@ impl DataTable<'_> {
                 &format!("table.cell.{}", self.page_column(column_index)),
                 cell_rect,
             );
-            if column_index > 0 && !self.plain_rows && !self.standard {
-                ui.painter().with_clip_rect(clip).vline(
-                    cell_rect.left(),
-                    cell_rect.y_range(),
-                    egui::Stroke::new(1.0, t.color.border),
-                );
-            }
             let mut span = self.text_span(column_index, cell_rect);
             let words_start = span.min;
             if cell.unsaved {

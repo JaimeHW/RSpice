@@ -94,7 +94,7 @@ enum PanelFit {
 /// Where the first column's words start and the last column's end: the panel
 /// inset, so a table's text lines up with the toolbar title over it.
 pub const TABLE_EDGE_INSET: f32 = crate::panels::PANEL_INSET;
-/// Space between a cell's words and the rule on either side of it, which a
+/// Space between a cell's words and its column's edge on either side, which a
 /// page sizing a column to its words adds to them.
 pub const CELL_PAD: f32 = 8.0;
 /// The narrowest the reader can drag a column: room for a letter and an
@@ -995,8 +995,7 @@ pub struct DataTable<'a> {
     /// height.
     plain_rows: bool,
     /// Drawn as a list a page reads on its own: standard rows under a head
-    /// in the section band's grey and height, its words a size up, and only
-    /// the head ruled between its columns.
+    /// in the section band's grey and height, its words a size up.
     standard: bool,
     /// A rule stands between the heads, where they are drawn.
     head_rules: bool,
@@ -1449,9 +1448,9 @@ impl<'a> DataTable<'a> {
     /// under a head as tall as a form's section band and in its grey: a list a
     /// page reads on its own, beside a form, rather than a dense results grid.
     /// Its words are a size up, so size its columns with
-    /// [`fitted_standard_width`], and only its head is ruled between columns;
-    /// it draws no frozen edge ([`DataTable::freeze`]), the head's rule
-    /// standing where its frozen columns end.
+    /// [`fitted_standard_width`]. It draws no frozen edge
+    /// ([`DataTable::freeze`]), the head's rule standing where its frozen
+    /// columns end.
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
@@ -2241,17 +2240,14 @@ impl<'a> DataTable<'a> {
                 }
             }
         }
-        // A standard table rules its columns in the head alone and draws no
-        // frozen edge: the head's rule stands where its frozen columns end.
+        // Columns are ruled in the head alone, the frozen edge with them: a
+        // standard table draws none, its head's rule standing where its
+        // frozen columns end.
         if geometry.frozen() > 0 && !self.standard {
             let edge = viewport_left + geometry.freeze_edge();
-            // The edge stops under the last row: below the rows there are no
-            // columns for it to divide.
-            let bottom = (output.inner_rect.top() + output.content_size.y - output.state.offset.y)
-                .min(output.inner_rect.bottom());
             ui.painter().vline(
                 edge,
-                head_block.top()..=bottom,
+                head_block.y_range(),
                 egui::Stroke::new(1.0, t.color.border_strong),
             );
         }
