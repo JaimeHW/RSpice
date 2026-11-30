@@ -114,7 +114,8 @@ fn run_enabled_tests_runs_the_ticked_tests_and_skips_one_that_cannot_start() {
     assert_eq!(open, unticked, "the test made last is the open one");
     assert_eq!(
         app.command_availability(key),
-        CommandAvailability::Disabled("a run is already in progress")
+        CommandAvailability::Available,
+        "pressed again while they run, the tests wait behind them"
     );
 
     app.simulation_controller.abort();
