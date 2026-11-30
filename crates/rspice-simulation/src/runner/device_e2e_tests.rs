@@ -1694,12 +1694,13 @@ fn a_model_parameter_sweep_moves_every_part_bound_to_the_model() {
     use rspice_results::run::SimulationRun;
     use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 
-    let mut draft = rspice_simulation_contract::drafts::DcSetup::default();
-    draft.source = "NM:VTO".to_owned();
-    draft.start = "0.5".to_owned();
-    draft.stop = "1.1".to_owned();
-    draft.step = "0.2".to_owned();
-    let draft = AnalysisDraft::DcSweep(draft);
+    let draft = AnalysisDraft::DcSweep(rspice_simulation_contract::drafts::DcSetup {
+        source: "NM:VTO".to_owned(),
+        start: "0.5".to_owned(),
+        stop: "1.1".to_owned(),
+        step: "0.2".to_owned(),
+        ..Default::default()
+    });
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),

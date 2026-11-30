@@ -2318,7 +2318,7 @@ mod loop_probe_contract_tests {
         let analysis = rspice_core::engine::Engine::new(rspice_core::SimulationConfig::default())
             .run_stb(&netlist, config)
             .expect("the drawn pair measures the common-mode loop");
-        let qspice = num_complex::Complex64::new(3.333333296779243e1, -3.490658465709330e-3);
+        let qspice = num_complex::Complex64::new(3.333333296779243e1, -3.490_658_465_709_33e-3);
         assert!(
             (analysis.loop_gains[0] - qspice).norm() <= 1e-9 * qspice.norm(),
             "{} != {qspice}",

@@ -220,7 +220,7 @@ impl Engine {
                 .voltage_sources
                 .names
                 .iter()
-                .position(|n| n.eq_ignore_ascii_case(&probe_name))
+                .position(|n| n.eq_ignore_ascii_case(probe_name))
                 .ok_or_else(|| {
                     SimulationError::Circuit(format!(
                         "STB probe '{probe_name}' is not a voltage source in the circuit; \
