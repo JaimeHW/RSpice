@@ -4,7 +4,10 @@
 //! took and, for a task that failed, what to change. A click selects a task
 //! and shows its result in every view of the active result, the dock's plot
 //! among them; a double-click opens it in Results. The bar's Open netlist,
-//! Open log and Open in Results act on the selected task.
+//! Open log and Open in Results act on the selected task. Run this point
+//! again runs the selected task again, and Rerun failed every task of its run
+//! that failed or stopped: into that run while its design and test stand as
+//! it ran them, and otherwise into a run of their own named after it.
 
 use std::sync::Arc;
 
@@ -117,6 +120,9 @@ pub struct TaskRow {
     pub task: RunTask,
     /// The run's number, as its name says it.
     pub run: u64,
+    /// The run's name where it is not just its number: a run of some tasks
+    /// of another is named after that one.
+    pub run_name: String,
     /// The test the run ran; empty for a run of a deck.
     pub test: String,
     /// The analysis, by its name in the test.
@@ -330,18 +336,21 @@ fn file_word(words: &str) -> String {
 fn recorded_run(model: &Model) -> Option<crate::product::RunId> {
     let simulation = &model.simulation;
     let first = simulation.execution.started_tasks.first()?.instance;
-    simulation
-        .retained
-        .runs
-        .iter()
-        .find(|run| {
-            run.prepared_receipt().is_some_and(|receipt| {
-                receipt
-                    .tasks()
-                    .iter()
-                    .any(|task| task.instance_id() == first)
-            })
+    let holds = |run: &&SimulationRun| {
+        run.prepared_receipt().is_some_and(|receipt| {
+            receipt
+                .tasks()
+                .iter()
+                .any(|task| task.instance_id() == first)
         })
+    };
+    // Several runs of one test hold the same tasks: the running one, which
+    // may be an earlier run its tasks run again in, else the latest.
+    let runs = &simulation.retained.runs;
+    runs.iter()
+        .filter(holds)
+        .find(|run| !run.lifecycle.is_terminal())
+        .or_else(|| runs.iter().find(holds))
         .map(|run| run.run_id)
 }
 
@@ -364,6 +373,9 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
         .and_then(|plan| model.sim_setup.plan_name(plan))
         .map_or_else(String::new, |name| name.as_str().to_owned());
     let live = !run.lifecycle.is_terminal();
+    let run_name = Some(run.name())
+        .filter(|name| *name != format!("Run {}", run.id))
+        .map_or_else(String::new, str::to_owned);
     // The run the runner owns now.
     let executing = live
         && execution.active_execution.is_some()
@@ -408,8 +420,15 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
         let clock =
             instance.and_then(|instance| record.iter().find(|task| task.instance == instance));
         let started = clock.map(|clock| clock.started);
+        // A task running again in its run reads as it runs until its new
+        // result is kept: one kept after it started.
+        let current = |index: usize| {
+            !(live
+                && instance.is_some_and(|instance| run.runs_again(instance))
+                && clock.is_none_or(|clock| run.analyses[index].timestamp < clock.started))
+        };
         let (state, corner, ended, message) =
-            if let Some(index) = result.filter(|&index| kept(index)) {
+            if let Some(index) = result.filter(|&index| kept(index) && current(index)) {
                 let outcome = &run.analyses[index];
                 let state = if outcome.success {
                     TaskState::Done
@@ -462,6 +481,7 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
                 task,
             },
             run: run.id,
+            run_name: run_name.clone(),
             test: test.clone(),
             analysis,
             corner,
@@ -592,6 +612,7 @@ fn rows_key(model: &Model) -> u64 {
         run.id.hash(&mut hasher);
         (run.lifecycle as u8).hash(&mut hasher);
         run.analyses.len().hash(&mut hasher);
+        run.reruns.len().hash(&mut hasher);
         run.analyses
             .last()
             .is_some_and(|result| result.is_live_partial())
@@ -755,15 +776,27 @@ pub enum RunsCommand {
     OpenNetlist,
     OpenLog,
     OpenInResults,
+    /// Run the task again, and nothing else of its test.
+    RunAgain,
+    /// Run every task of the run that failed or stopped again.
+    RerunFailed,
     CopyMessage,
 }
 
 impl RunsCommand {
-    const BAR: [Self; 3] = [Self::OpenNetlist, Self::OpenLog, Self::OpenInResults];
-    const MENU: [Self; 4] = [
+    const BAR: [Self; 5] = [
         Self::OpenNetlist,
         Self::OpenLog,
         Self::OpenInResults,
+        Self::RunAgain,
+        Self::RerunFailed,
+    ];
+    const MENU: [Self; 6] = [
+        Self::OpenNetlist,
+        Self::OpenLog,
+        Self::OpenInResults,
+        Self::RunAgain,
+        Self::RerunFailed,
         Self::CopyMessage,
     ];
 
@@ -773,12 +806,15 @@ impl RunsCommand {
             Self::OpenNetlist => "Open netlist",
             Self::OpenLog => "Open log",
             Self::OpenInResults => "Open in Results",
+            Self::RunAgain => "Run this point again",
+            Self::RerunFailed => "Rerun failed",
             Self::CopyMessage => "Copy message",
         }
     }
 
-    /// Why it cannot act on `row`, if it cannot.
-    fn refusal(self, model: &Model, row: Option<&TaskRow>) -> Option<String> {
+    /// Why it cannot act on `row`, if it cannot; `rows` are every task's.
+    #[must_use]
+    pub fn refusal(self, model: &Model, row: Option<&TaskRow>, rows: &[TaskRow]) -> Option<String> {
         let Some(row) = row else {
             return Some(NOTHING_SELECTED.to_owned());
         };
@@ -786,9 +822,145 @@ impl RunsCommand {
             Self::OpenNetlist => netlist_refusal(model, row),
             Self::OpenLog => run_index(model, row.task).is_none().then(|| retired(row)),
             Self::OpenInResults => results_refusal(model, row),
+            Self::RunAgain => again_refusal(model, row).or_else(|| {
+                row.result.is_none().then(|| {
+                    "This task never started: Rerun failed runs it with the other tasks of its \
+                     run that did not finish."
+                        .to_owned()
+                })
+            }),
+            Self::RerunFailed => again_refusal(model, row).or_else(|| {
+                Unfinished::of(rows, row.task.run)
+                    .tasks
+                    .is_empty()
+                    .then(|| format!("No task of Run {} failed or stopped.", row.run))
+            }),
             Self::CopyMessage => None,
         }
     }
+
+    /// What it does to `row`, said while its button is hovered.
+    #[must_use]
+    pub fn hint(self, row: Option<&TaskRow>, rows: &[TaskRow]) -> Option<String> {
+        let row = row?;
+        let what = match self {
+            Self::RunAgain => "this task".to_owned(),
+            Self::RerunFailed => format!("the {}", Unfinished::of(rows, row.task.run).words()),
+            _ => return None,
+        };
+        Some(format!(
+            "Runs {what} of Run {run} again: into Run {run} while its design and test stand \
+             as it ran them, and otherwise into a new run named after it.",
+            run = row.run
+        ))
+    }
+}
+
+/// Why no task of `row`'s run can run again: the run has left the history,
+/// has not ended, or ran a deck.
+fn again_refusal(model: &Model, row: &TaskRow) -> Option<String> {
+    let Some(index) = run_index(model, row.task) else {
+        return Some(retired(row));
+    };
+    let run = &model.simulation.retained.runs[index];
+    if !run.lifecycle.is_terminal() {
+        return Some(format!("Run {} has not ended yet.", row.run));
+    }
+    run.prepared_receipt()
+        .and_then(crate::state::PreparedRunReceipt::simulation_plan_id)
+        .is_none()
+        .then(|| {
+            format!(
+                "Run {} ran a deck: its tasks run again only with the whole deck.",
+                row.run
+            )
+        })
+}
+
+/// The tasks of one run that failed or stopped, as Rerun failed takes them:
+/// a task its run ended before is counted as stopped.
+#[derive(Debug, Default)]
+struct Unfinished {
+    tasks: Vec<usize>,
+    failed: usize,
+    stopped: usize,
+}
+
+impl Unfinished {
+    fn of(rows: &[TaskRow], run: crate::product::RunId) -> Self {
+        let mut unfinished = Self::default();
+        for row in rows.iter().filter(|row| row.task.run == run) {
+            match row.state {
+                TaskState::Failed => unfinished.failed += 1,
+                TaskState::Stopped | TaskState::NotRun => unfinished.stopped += 1,
+                _ => continue,
+            }
+            unfinished.tasks.push(row.task.task);
+        }
+        unfinished.tasks.sort_unstable();
+        unfinished
+    }
+
+    /// `3 failed points`, `1 stopped point`, `1 failed and 2 stopped points`.
+    fn words(&self) -> String {
+        let points = |count: usize| if count == 1 { "point" } else { "points" };
+        match (self.failed, self.stopped) {
+            (failed, 0) => format!("{failed} failed {}", points(failed)),
+            (0, stopped) => format!("{stopped} stopped {}", points(stopped)),
+            (failed, stopped) => {
+                format!("{failed} failed and {stopped} stopped {}", points(stopped))
+            }
+        }
+    }
+}
+
+/// `point 2`, or `point 017` in a run of a hundred tasks or more: the task's
+/// place in its run.
+fn point_words(run: &SimulationRun, task: usize) -> String {
+    let count = run
+        .prepared_receipt()
+        .map_or(0, |receipt| receipt.tasks().len());
+    let width = count.max(1).to_string().len();
+    format!("point {:0width$}", task + 1)
+}
+
+/// Ask for `row`'s task to run again, or every task of its run that failed
+/// or stopped: the controller prepares them from the design and the test as
+/// they stand.
+fn ask_to_run_again(
+    app: &mut impl WorkbenchHost,
+    command: RunsCommand,
+    row: &TaskRow,
+    rows: &[TaskRow],
+) {
+    if let Some(refusal) = command.refusal(app.model(), Some(row), rows) {
+        app.workbench_mut().prompt(refusal);
+        return;
+    }
+    let Some(index) = run_index(app.model(), row.task) else {
+        return;
+    };
+    let run = &app.model().simulation.retained.runs[index];
+    let (picked, words) = if command == RunsCommand::RerunFailed {
+        let unfinished = Unfinished::of(rows, row.task.run);
+        let words = unfinished.words();
+        (unfinished.tasks, words)
+    } else {
+        (vec![row.task.task], point_words(run, row.task.task))
+    };
+    let Some(receipt) = run.prepared_receipt() else {
+        return;
+    };
+    let tasks = picked
+        .iter()
+        .filter_map(|&task| receipt.tasks().get(task))
+        .map(|task| task.instance_id())
+        .collect();
+    app.model_mut().simulation.execution.run_again = Some(crate::state::RunAgainRequest {
+        run: row.task.run,
+        tasks,
+        words,
+    });
 }
 
 /// Carry out `command` on the selected task: what the bar's buttons do.
@@ -797,22 +969,30 @@ pub fn act_on_selected(app: &mut impl WorkbenchHost, command: RunsCommand) {
         app.workbench_mut().prompt(NOTHING_SELECTED.to_owned());
         return;
     };
-    let row = task_rows(app.model())
-        .into_iter()
-        .find(|row| row.task == selected);
+    let rows = task_rows(app.model());
+    let row = rows.iter().find(|row| row.task == selected).cloned();
     match row {
-        Some(row) => act(app, command, &row, None),
+        Some(row) => act(app, command, &row, &rows, None),
         None => app
             .workbench_mut()
             .prompt("That task's run is no longer retained.".to_owned()),
     }
 }
 
-fn act(app: &mut impl WorkbenchHost, command: RunsCommand, row: &TaskRow, ui: Option<&Ui>) {
+fn act(
+    app: &mut impl WorkbenchHost,
+    command: RunsCommand,
+    row: &TaskRow,
+    rows: &[TaskRow],
+    ui: Option<&Ui>,
+) {
     match command {
         RunsCommand::OpenNetlist => open_netlist(app, row),
         RunsCommand::OpenLog => open_log(app, row),
         RunsCommand::OpenInResults => open_in_results(app, row),
+        RunsCommand::RunAgain | RunsCommand::RerunFailed => {
+            ask_to_run_again(app, command, row, rows);
+        }
         RunsCommand::CopyMessage => {
             if let Some(ui) = ui {
                 ui.ctx().copy_text(row.copied_message());
@@ -904,8 +1084,13 @@ fn cells(row: &TaskRow, now: f64) -> Vec<Cell> {
     } else {
         Cell::text(&row.message).hint(row.copied_message())
     };
+    let run = Cell::number(row.run.to_string()).sort_by(SortKey::Number(row.run as f64));
     vec![
-        Cell::number(row.run.to_string()).sort_by(SortKey::Number(row.run as f64)),
+        if row.run_name.is_empty() {
+            run
+        } else {
+            run.hint(row.run_name.clone())
+        },
         words(&row.test),
         words(&row.analysis),
         words(&row.corner),
@@ -1009,7 +1194,7 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     );
     page.spacing_mut().item_spacing.y = 0.0;
     let model = app.model();
-    let refusals = RunsCommand::BAR.map(|command| command.refusal(model, lead));
+    let refusals = RunsCommand::BAR.map(|command| command.refusal(model, lead, &rows));
     let mut query = app.workbench().runs_view.filter.clone();
     let mut state_choice = None;
     let pressed = PageBar::new().show(&mut page, |ui| {
@@ -1035,8 +1220,19 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
                 Some(reason) => {
                     response.on_disabled_hover_text(reason.as_str());
                 }
-                None if response.clicked() => pressed = Some(command),
-                None => {}
+                None => {
+                    let hint = response
+                        .hovered()
+                        .then(|| command.hint(lead, &rows))
+                        .flatten();
+                    let response = match hint {
+                        Some(hint) => response.on_hover_text(hint),
+                        None => response,
+                    };
+                    if response.clicked() {
+                        pressed = Some(command);
+                    }
+                }
             }
         }
         pressed
@@ -1125,23 +1321,24 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     if let Some(command) = pressed
         && let Some(row) = &chosen
     {
-        act(app, command, row, Some(&page));
+        act(app, command, row, &rows, Some(&page));
     }
-    let menu_row = row_menu(&page, app, response.context_menu, |at| {
+    let menu_row = row_menu(&page, app, response.context_menu, &rows, |at| {
         shown.get(at).map(|&index| &rows[index])
     });
     if let Some((row, command)) = menu_row {
-        act(app, command, &row, Some(&page));
+        act(app, command, &row, &rows, Some(&page));
     }
     ui.advance_cursor_after_rect(area);
 }
 
 /// The row menu: the bar's commands and Copy message, on the row the reader
-/// right-clicked. Returns the row and the command taken.
+/// right-clicked, `rows` every task's. Returns the row and the command taken.
 fn row_menu<'a>(
     ui: &Ui,
     app: &impl WorkbenchHost,
     request: Option<crate::ui::widgets::table::ContextRequest>,
+    rows: &[TaskRow],
     row_at: impl Fn(usize) -> Option<&'a TaskRow>,
 ) -> Option<(TaskRow, RunsCommand)> {
     let id = egui::Id::new("workbench.console.runs.menu");
@@ -1175,20 +1372,29 @@ fn row_menu<'a>(
     .show(|ui| {
         ui.set_min_width(160.0);
         for command in RunsCommand::MENU {
-            if command == RunsCommand::CopyMessage {
+            if matches!(command, RunsCommand::RunAgain | RunsCommand::CopyMessage) {
                 ui.separator();
             }
-            let refusal = command.refusal(app.model(), Some(&row));
+            let refusal = command.refusal(app.model(), Some(&row), rows);
             let response = ui.add_enabled(refusal.is_none(), egui::Button::new(command.label()));
             match refusal {
                 Some(reason) => {
                     response.on_disabled_hover_text(reason);
                 }
-                None if response.clicked() => {
-                    taken = Some(command);
-                    ui.close();
+                None => {
+                    let hint = response
+                        .hovered()
+                        .then(|| command.hint(Some(&row), rows))
+                        .flatten();
+                    let response = match hint {
+                        Some(hint) => response.on_hover_text(hint),
+                        None => response,
+                    };
+                    if response.clicked() {
+                        taken = Some(command);
+                        ui.close();
+                    }
                 }
-                None => {}
             }
         }
     });

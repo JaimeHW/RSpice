@@ -644,6 +644,113 @@ fn the_bar_acts_on_the_selected_task() {
     );
 }
 
+/// Rerun failed asks for the failed task of the selected task's run, and
+/// with nothing changed since, the task runs again into that run: its row
+/// reads as it runs, not as it failed, and ends done beside the others.
+/// Run this point again asks for the one task, by its place in the run.
+#[test]
+fn rerun_failed_runs_the_failed_task_again_into_its_run() {
+    let mut host = run_generated_batches(four_corners(), 1);
+    // A failure that does not come again.
+    let run = &mut host.model.simulation.retained.runs[0];
+    run.success = false;
+    run.lifecycle = SimulationRunLifecycle::Failed;
+    let analysis = &mut run.analyses[1];
+    analysis.success = false;
+    analysis.error_message = Some("Out of memory".to_owned());
+    analysis.result_payload = None;
+    let failed_task = analysis
+        .provenance()
+        .expect("a prepared result")
+        .source_instance_id();
+    let mut app = RSpiceApp::test_instance();
+    app.state.model = host.model.clone();
+    app.state.runs = host.runs.clone();
+    app.state.workbench.activate(Workspace::Simulate);
+
+    let before = rows(&app);
+    let failed = before
+        .iter()
+        .find(|row| row.state == TaskState::Failed)
+        .cloned()
+        .expect("the failed task's row");
+    let done = select(&mut app, 3);
+    assert_eq!(done.state, TaskState::Done);
+    runs::act_on_selected(&mut app, RunsCommand::RunAgain);
+    let request = app
+        .state
+        .model
+        .simulation
+        .execution
+        .run_again
+        .take()
+        .expect("the task is asked for");
+    assert_eq!(request.words, format!("point {}", done.task.task + 1));
+    assert_eq!(request.tasks.len(), 1);
+
+    app.state.workbench.runs_view.selected = Some(failed.task);
+    assert_eq!(
+        RunsCommand::RerunFailed
+            .hint(Some(&failed), &before)
+            .as_deref()
+            .and_then(|hint| hint.split(':').next()),
+        Some("Runs the 1 failed point of Run 1 again")
+    );
+    runs::act_on_selected(&mut app, RunsCommand::RerunFailed);
+    let request = app
+        .state
+        .model
+        .simulation
+        .execution
+        .run_again
+        .take()
+        .expect("the failed task is asked for");
+    assert_eq!(request.tasks, vec![failed_task]);
+    assert_eq!(request.words, "1 failed point");
+
+    host.model.simulation.execution.run_again = Some(request);
+    let mut controller = SimulationController::new();
+    let mut read_while_running = Vec::new();
+    frames_until(&mut host, &mut controller, |host, controller| {
+        let rows = runs::task_rows(&host.model);
+        if !host.model.simulation.retained.runs[0]
+            .lifecycle
+            .is_terminal()
+        {
+            read_while_running.extend(
+                rows.iter()
+                    .filter(|row| row.task == failed.task)
+                    .map(|row| row.state),
+            );
+        }
+        ended(host, controller)
+    });
+    assert!(!read_while_running.is_empty(), "the task ran in its run");
+    assert!(
+        !read_while_running.contains(&TaskState::Failed),
+        "{read_while_running:?}"
+    );
+
+    let simulation = &host.model.simulation;
+    assert_eq!(
+        simulation.retained.runs.len(),
+        1,
+        "{}",
+        simulation.execution.status
+    );
+    assert_eq!(simulation.retained.runs[0].reruns.len(), 1);
+    let after = runs::task_rows(&host.model);
+    assert!(
+        after.iter().all(|row| row.state == TaskState::Done),
+        "{:?}",
+        after.iter().map(|row| row.state).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        RunsCommand::RerunFailed.refusal(&host.model, after.first(), &after),
+        Some("No task of Run 1 failed or stopped.".to_owned())
+    );
+}
+
 /// The run history window is gone with its manifest export: no route, deep
 /// link or command reaches it, and its tasks are the Runs tab's rows.
 #[test]
