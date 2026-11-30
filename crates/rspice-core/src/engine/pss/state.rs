@@ -773,6 +773,10 @@ pub(in crate::engine) struct PssCircuit {
     integral_probe_scales: Vec<Value>,
     observing_integral_scales: bool,
     solution_scratch: Vec<Value>,
+    /// The operating point the orbit starts from. The consistency solve at
+    /// `t = 0` falls back to it as its Newton guess when the guess its
+    /// storage forest gives, every other node at zero, does not converge.
+    pub(super) operating_point_seed: Option<Vec<Value>>,
     current_balance: Vec<Value>,
     initial_flux_rates: Option<usize>,
     initial_charge_rates: Option<InitialChargeRates>,
@@ -938,6 +942,7 @@ impl PssCircuit {
             integral_probe_scales,
             observing_integral_scales: false,
             solution_scratch,
+            operating_point_seed: None,
             current_balance,
             initial_flux_rates: None,
             initial_charge_rates: None,

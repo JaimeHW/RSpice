@@ -380,6 +380,56 @@ fn op_amp_follower_filter_reaches_its_periodic_steady_state() {
 }
 
 #[test]
+fn op_amp_inverting_amplifier_reaches_its_periodic_steady_state() {
+    // Nothing reactive reaches the output: the shooting's consistency solve
+    // at t = 0 finds it behind the feedback resistors, where a guess at zero
+    // drives the output stage from one current limit to the other.
+    let deck = "* inverting amplifier
+VSUP sup 0 5
+VMID mid 0 2.5
+VT tone mid SIN(0 0.05 1k) AC 1
+RI tone n1 10k
+RF n1 out 100k
+RL out mid 10k
+X1 mid n1 sup 0 out RSPICE_FN_OPAMP
+.end
+";
+    let result = Engine::default()
+        .run_pss(
+            &parse(deck),
+            rspice_core::analysis::PssConfig::new(1e3).with_harmonics(5),
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"))
+        .result;
+    let out = 1 + result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("out solved");
+    let harmonics = result.harmonics(out, 3);
+    // LTspice 26.1.1 batch, the same deck with the library's subcircuit:
+    // operating point V(out) = 2.499862503; AC at 1 kHz
+    // -9.999435985 + j0.011059329, so 0.05 V gives 0.4999721050 at
+    // 179.9366312 degrees.
+    assert_close("DC", result.dc(out), 2.499_862_503, 1e-7);
+    assert_close("fundamental", harmonics[1].magnitude, 0.499_972_105, 1e-7);
+    assert_close(
+        "phase",
+        harmonics[1].sine_referenced_phase(),
+        179.936_631_2,
+        1e-4,
+    );
+    for harmonic in &harmonics[2..] {
+        assert!(
+            harmonic.magnitude < 1e-6,
+            "harmonic {} is {:e}",
+            harmonic.harmonic_number,
+            harmonic.magnitude
+        );
+    }
+}
+
+#[test]
 fn op_amp_follower_filter_harmonic_balance_is_its_ac_response_on_its_bias() {
     // The OTA stages are sampled at the collocation points like any
     // nonlinear device; at 0.1 V the follower stays linear, so the orbit is

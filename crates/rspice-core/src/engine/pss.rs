@@ -3412,6 +3412,7 @@ impl Engine {
         circuit: &mut PssCircuit,
         dc_solution: &[Value],
     ) -> Result<(), SimulationError> {
+        circuit.operating_point_seed = Some(dc_solution.to_vec());
         circuit.seed_charge_history(dc_solution)?;
         Self::initialize_tline_history(&mut circuit.circuit, dc_solution, 0.0);
         let PssCircuit {
@@ -3694,19 +3695,27 @@ impl Engine {
             crate::numerics::integration::IntegrationMethod::BackwardEuler,
         );
         let start = initial.initial_solution_guess();
-
-        match self.pss_newton_trial(
-            &mut initial,
-            &mut matrix,
-            PssCompanionStep {
-                coeff: &coeff,
-                t_next: 0.0,
-                dt: 1.0,
-                initialization: true,
-            },
-            &start,
-            abort,
-        )? {
+        let step = PssCompanionStep {
+            coeff: &coeff,
+            t_next: 0.0,
+            dt: 1.0,
+            initialization: true,
+        };
+        let mut solved = self.pss_newton_trial(&mut initial, &mut matrix, step, &start, abort)?;
+        // The forest's guess leaves every node no storage element reaches at
+        // zero. A node a saturating stage sets, such as an amplifier's output
+        // behind its feedback resistors, can then swing from one limit to the
+        // other on each Newton step. The operating point is the guess a
+        // transient's first step starts from.
+        if solved.is_none()
+            && let Some(seed) = circuit.operating_point_seed.as_deref()
+        {
+            let mut start = vec![0.0; initial.matrix_size()];
+            let known = seed.len().min(size);
+            start[..known].copy_from_slice(&seed[..known]);
+            solved = self.pss_newton_trial(&mut initial, &mut matrix, step, &start, abort)?;
+        }
+        match solved {
             Some(mut solution) => {
                 solution.truncate(size);
                 // Cross-coupled device charge also depends on algebraic node
