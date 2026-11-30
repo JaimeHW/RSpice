@@ -772,6 +772,8 @@ fn preview(simulation: &SimulationState) -> MeasurementPreview {
         value: Ok(None),
         refusal: None,
         family: None,
+        adds_to: None,
+        unread: None,
     }
 }
 
