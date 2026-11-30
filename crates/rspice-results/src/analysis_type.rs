@@ -82,11 +82,12 @@ impl AnalysisType {
     /// Whether retained samples from this analysis describe a swept complex
     /// frequency response that the shared magnitude/phase workspace can
     /// present. PSTB is deliberately absent: its current retained abscissa is
-    /// a Floquet mode index, not frequency.
+    /// a Floquet mode index, not frequency. A transfer function is one only
+    /// when swept; at DC it retains no samples, and its scalar sheet serves it.
     pub const fn is_bode_response(self) -> bool {
         matches!(
             self,
-            Self::Ac | Self::Pac | Self::Pxf | Self::Stb | Self::Qpac | Self::Qpxf
+            Self::Ac | Self::Pac | Self::Pxf | Self::Stb | Self::Qpac | Self::Qpxf | Self::Tf
         )
     }
 

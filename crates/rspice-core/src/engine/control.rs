@@ -1162,11 +1162,19 @@ impl ControlCircuit {
                     count,
                 )
             }
+            AnalysisCommand::Tf { sweep: Some(_), .. } => {
+                return Err(command_error(
+                    line,
+                    "this runner does not sweep a .TF card; run the swept card from Simulate, or name an input source in place of the sweep",
+                )
+                .into());
+            }
             AnalysisCommand::Tf {
                 output_node,
                 reference_node,
                 output_is_current,
                 input_source,
+                sweep: None,
             } => {
                 // The fixed scalar result can be admitted before solving, with
                 // cumulative diagnostics against the caller's full allowance.

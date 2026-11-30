@@ -297,6 +297,12 @@ pub enum AnalysisSpec {
         output_resistance: bool,
         normalization: TfNormalization,
         accuracy: TfAccuracy,
+        /// A swept transfer function's band. Absent is the DC transfer of
+        /// `input_source`; present, the transfer from every independent
+        /// source to the output at each frequency, and `input_source` and the
+        /// three DC flags are not read.
+        #[serde(default)]
+        sweep: Option<crate::config::TfSweepSpec>,
     },
     /// Sensitivity
     Sensitivity {

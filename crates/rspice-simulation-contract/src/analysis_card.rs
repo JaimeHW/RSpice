@@ -138,13 +138,30 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
             draft
         }
         ".tf" => {
-            let [output, input] = words else {
-                return Err("a transfer-function card names an output and a source".into());
-            };
             let mut draft = AnalysisDraft::for_kind(AnalysisKind::TransferFunction);
-            if let AnalysisDraft::TransferFunction(xf) = &mut draft {
-                xf.output_expression = output.clone();
-                xf.input_source = input.clone();
+            let AnalysisDraft::TransferFunction(xf) = &mut draft else {
+                unreachable!("the transfer-function kind's draft");
+            };
+            match words {
+                [output, input] => {
+                    xf.output_expression = output.clone();
+                    xf.input_source = input.clone();
+                }
+                [output, mode, points, start, stop] => {
+                    xf.output_expression = output.clone();
+                    xf.swept = true;
+                    xf.band.sweep = sweep_index(mode)?;
+                    xf.band.points = points.clone();
+                    xf.band.fstart = start.clone();
+                    xf.band.fstop = stop.clone();
+                }
+                _ => {
+                    return Err(
+                        "a transfer-function card names an output and a source, or an \
+                         output and a dec, oct or lin frequency sweep"
+                            .into(),
+                    );
+                }
             }
             draft
         }

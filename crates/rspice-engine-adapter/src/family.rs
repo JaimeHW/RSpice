@@ -140,12 +140,20 @@ pub fn matches_request(requested: PlannedAnalysisKind, planned: PlannedAnalysisK
         || (requested == PlannedAnalysisKind::Op && planned == PlannedAnalysisKind::ImplicitOp)
 }
 
+/// A swept `.TF` card's result is a frequency response per source, which no
+/// shared result document carries yet.
+const SWEPT_TRANSFER_FUNCTION_UNMAPPED: &str = "This runner does not sweep a transfer \
+     function; run the swept card from Simulate, or name an input source in place of the sweep.";
+
 /// Dot-command spelling and refusal reason for an authored card this build has
 /// no lossless result mapping for.
 ///
 /// Quasiperiodic cards have shared documents but still need this surface's
 /// carrier execution adapter. Refuse the deck before any solver work.
 pub fn unmapped_deck_card(command: &AnalysisCommand) -> Option<(&'static str, &'static str)> {
+    if let AnalysisCommand::Tf { sweep: Some(_), .. } = command {
+        return Some((".TF", SWEPT_TRANSFER_FUNCTION_UNMAPPED));
+    }
     let name = match command {
         AnalysisCommand::Qpss(_) => ".QPSS",
         AnalysisCommand::Qpac(_) => ".QPAC",
@@ -477,11 +485,13 @@ pub(crate) fn run_directive(
                 engine.run_distortion_with_abort(netlist, &frequencies, *f2_over_f1, abort)?;
             AnalysisResultDocument::from_distortion(id, &result).map_err(map_result_document_error)
         }
+        // A swept card was refused above, by `unmapped_deck_card`.
         AnalysisCommand::Tf {
             output_node,
             reference_node,
             output_is_current,
             input_source,
+            ..
         } => {
             let result = engine.run_transfer_function_with_abort(
                 netlist,

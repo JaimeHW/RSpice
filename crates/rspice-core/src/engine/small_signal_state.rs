@@ -576,11 +576,19 @@ impl Engine {
                 self.config.temperature,
                 abort,
             )?),
+            AnalysisCommand::Tf { sweep: Some(_), .. } => {
+                return Err(SimulationError::Netlist(
+                    "A swept .TF card runs at the operating point, not around a transient \
+                     state; give the card an input source to linearize there"
+                        .to_owned(),
+                ));
+            }
             AnalysisCommand::Tf {
                 output_node,
                 reference_node,
                 output_is_current,
                 input_source,
+                sweep: None,
             } => SmallSignalCardResult::TransferFunction(self.run_transfer_function_with_abort(
                 netlist,
                 output_node,

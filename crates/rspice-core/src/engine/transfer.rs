@@ -14,8 +14,10 @@
 use super::ac::{AcExcitation, PreparedAc};
 use super::{Engine, SimulationError};
 use crate::abort_signal::AbortSignal;
-use crate::analysis::TransferFunctionResult;
 use crate::analysis::ac::AcResult;
+use crate::analysis::{
+    SourceTransfer, SweptTransferResult, TransferFunctionResult, TransferSourceQuantity,
+};
 use crate::solver::ComplexMatrix;
 use crate::{CircuitData, Complex64};
 use crate::{Netlist, Value};
@@ -213,6 +215,236 @@ impl Engine {
             input_impedance,
             output_impedance,
         ))
+    }
+}
+
+/// Where one independent source enters the small-signal equations: the rows
+/// its unit excitation writes, `+1` at `positive` and `-1` at `negative`.
+struct SourceRows {
+    name: String,
+    quantity: TransferSourceQuantity,
+    positive: Option<usize>,
+    negative: Option<usize>,
+}
+
+impl SourceRows {
+    /// Every independent source of `circuit`: a voltage source drives its
+    /// branch equation; a current source flows from its + terminal through
+    /// itself into its - terminal, so it enters the - node and leaves the +.
+    fn of(circuit: &CircuitData) -> Result<Vec<Self>, SimulationError> {
+        let mut rows = Vec::new();
+        for (index, name) in circuit.voltage_sources.names.iter().enumerate() {
+            let branch = circuit.voltage_sources.branch_indices[index];
+            let row = circuit
+                .get_branch_matrix_index(branch)
+                .checked_sub(1)
+                .ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "transfer-function source '{name}' has no equation row"
+                    ))
+                })?;
+            rows.push(Self {
+                name: name.clone(),
+                quantity: TransferSourceQuantity::Voltage,
+                positive: Some(row),
+                negative: None,
+            });
+        }
+        for (index, name) in circuit.current_sources.names.iter().enumerate() {
+            rows.push(Self {
+                name: name.clone(),
+                quantity: TransferSourceQuantity::Current,
+                positive: circuit.current_sources.node_neg[index].checked_sub(1),
+                negative: circuit.current_sources.node_pos[index].checked_sub(1),
+            });
+        }
+        Ok(rows)
+    }
+
+    /// With `z = A^-T c` for the output selector `c`, the transfer
+    /// `c^T A^-1 b` from this source's unit excitation `b` is `z^T b`: the
+    /// ordinary transpose, never the conjugate.
+    fn transfer(&self, adjoint: &[Complex64]) -> Complex64 {
+        let at = |row: Option<usize>| {
+            row.and_then(|row| adjoint.get(row).copied())
+                .unwrap_or_default()
+        };
+        at(self.positive) - at(self.negative)
+    }
+}
+
+impl Engine {
+    /// Run the swept transfer function: the transfer from every independent
+    /// source to one output, at every frequency of `frequencies`.
+    ///
+    /// One transpose solve per frequency serves every source. The output
+    /// selector `c` (a unit at the output node, less one at its reference,
+    /// or a unit on the output element's branch current) is solved against
+    /// the transposed small-signal matrix, and each source's transfer is read
+    /// off that adjoint at the rows the source writes. Each curve equals an
+    /// AC run with that source alone driven at AC 1.
+    pub fn run_swept_transfer_function_with_abort(
+        &self,
+        netlist: &Netlist,
+        output_node: &str,
+        reference_node: Option<&str>,
+        output_is_current: bool,
+        frequencies: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<SweptTransferResult, SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        super::ac::validate_ac_frequencies(frequencies)?;
+        let engine = self.resolved_for_netlist(netlist);
+        let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
+        let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
+        Self::ensure_model_run_active(abort)?;
+        let output_node = if output_is_current {
+            output_node
+        } else {
+            netlist.ground_policy().canonical_node(output_node)
+        };
+        let reference_node =
+            reference_node.map(|node| netlist.ground_policy().canonical_node(node));
+        let circuit = engine.build_circuit_with_abort(netlist, abort)?;
+        let sources = SourceRows::of(&circuit)?;
+        if sources.is_empty() {
+            return Err(SimulationError::Netlist(
+                "The swept transfer function needs an independent source in the circuit".to_owned(),
+            ));
+        }
+        let node_id = |name: &str| {
+            let name = netlist.ground_policy().canonical_node(name);
+            circuit.get_node_by_name(name).ok_or_else(|| {
+                SimulationError::Netlist(format!(".TF references unknown node `{name}`"))
+            })
+        };
+        let (selector_positive, selector_negative) = if output_is_current {
+            let ordinal = circuit.get_branch_by_name(output_node).ok_or_else(|| {
+                SimulationError::Netlist(format!(
+                    ".TF output `{output_node}` has no branch current"
+                ))
+            })?;
+            (circuit.get_branch_matrix_index(ordinal), 0)
+        } else {
+            (
+                node_id(output_node)?,
+                node_id(reference_node.unwrap_or("0"))?,
+            )
+        };
+        let PreparedAc {
+            mut circuit,
+            mut matrix,
+            linearization,
+            ..
+        } = engine.prepare_ac_circuit_with_excitation(
+            netlist,
+            circuit,
+            None,
+            super::CapabilityAnalysis::Tf,
+            abort,
+        )?;
+        let size = circuit.matrix_size();
+        engine.ensure_result_shape(
+            frequencies.len(),
+            sources.len().saturating_mul(2).saturating_add(1),
+        )?;
+        let mut selector = vec![Complex64::new(0.0, 0.0); size];
+        for (node, value) in [(selector_positive, 1.0), (selector_negative, -1.0)] {
+            if node > 0 {
+                let entry = selector.get_mut(node - 1).ok_or_else(|| {
+                    SimulationError::Circuit(
+                        "the transfer-function output lies outside the solved system".into(),
+                    )
+                })?;
+                *entry += Complex64::new(value, 0.0);
+            }
+        }
+        let mut workspace = ComplexMatrix::from_real_structure(&matrix);
+        let mut adjoint = vec![Complex64::new(0.0, 0.0); size];
+        let mut solve = |circuit: &mut CircuitData,
+                         frequency: Value,
+                         final_step: bool|
+         -> Result<Vec<Complex64>, SimulationError> {
+            linearization.prepare_frequency(
+                circuit,
+                &mut workspace,
+                frequency,
+                final_step,
+                abort,
+            )?;
+            if size > 0 {
+                match workspace.solve_transpose_into(&selector, &mut adjoint) {
+                    Ok(()) => {}
+                    Err(crate::solver::SolverError::InaccurateSolution(_)) if size <= 64 => {
+                        adjoint = workspace
+                            .solve_dense_extended_transpose(&selector)
+                            .map_err(SimulationError::Solver)?;
+                    }
+                    Err(error) => return Err(SimulationError::Solver(error)),
+                }
+            }
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            Ok(sources
+                .iter()
+                .map(|source| source.transfer(&adjoint))
+                .collect())
+        };
+        let mut transfers = vec![Vec::with_capacity(frequencies.len()); sources.len()];
+        let accepted_per_point =
+            circuit.has_point_analog_tasks() || (size == 0 && circuit.has_any_veriloga_devices());
+        for (index, &frequency) in frequencies.iter().enumerate() {
+            let final_step = index + 1 == frequencies.len();
+            let point = if accepted_per_point {
+                let mut point_circuit = circuit.clone();
+                Self::solve_accepted_frequency_point(
+                    &mut point_circuit,
+                    &mut matrix,
+                    &linearization.bias,
+                    super::analog_tasks::FrequencyModelPoint {
+                        analysis: 1,
+                        frequency,
+                        final_step,
+                    },
+                    abort,
+                    |point, final_step| solve(point, frequency, final_step),
+                )?
+            } else {
+                solve(&mut circuit, frequency, final_step)?
+            };
+            for (curve, value) in transfers.iter_mut().zip(point) {
+                curve.push(value);
+            }
+            abort.observe_progress((index + 1) as f64 / frequencies.len() as f64);
+        }
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let output = if output_is_current {
+            format!("I({output_node})")
+        } else {
+            match reference_node {
+                Some(reference) => format!("V({output_node},{reference})"),
+                None => format!("V({output_node})"),
+            }
+        };
+        Ok(SweptTransferResult {
+            output,
+            output_is_current,
+            frequencies: frequencies.to_vec(),
+            sources: sources
+                .into_iter()
+                .zip(transfers)
+                .map(|(source, transfer)| SourceTransfer {
+                    source: source.name,
+                    quantity: source.quantity,
+                    transfer,
+                })
+                .collect(),
+        })
     }
 }
 

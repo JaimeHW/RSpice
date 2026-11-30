@@ -1,10 +1,10 @@
-//! DC transfer-function (`.TF`) analysis configuration.
+//! Transfer-function (`.TF`, Spectre `xf`) analysis configuration.
 //!
-//! A SPICE transfer-function analysis is a DC-linearized scalar analysis. It
-//! reports the small-signal transfer from one independent source together with
-//! the input and output resistances at the same operating point. Frequency
-//! sweeps and group delay belong to AC/PXF and are deliberately not represented
-//! here.
+//! At DC it is the SPICE transfer function: the small-signal transfer from
+//! one independent source together with the input and output resistances at
+//! the same operating point. Swept over a frequency band it is Spectre's `xf`:
+//! the transfer from every independent source to the one output, at each
+//! frequency, from one adjoint solve per frequency.
 
 /// Result normalization applied after the exact DC-linearized solve.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,6 +40,9 @@ pub type XfAccuracy = crate::accuracy::AnalysisAccuracy;
 /// Exact transfer-function execution configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XfConfig {
+    /// Swept over a frequency band rather than solved at DC. A swept run
+    /// reads no input source and none of the three DC results.
+    pub swept: bool,
     pub input_source: String,
     pub output_expression: String,
     pub transfer_gain: bool,
@@ -52,6 +55,7 @@ pub struct XfConfig {
 impl Default for XfConfig {
     fn default() -> Self {
         Self {
+            swept: false,
             // Both name the user's own circuit; `validate` reports each one
             // that is still missing rather than a default naming a stranger.
             input_source: String::new(),
@@ -67,6 +71,9 @@ impl Default for XfConfig {
 
 impl XfConfig {
     pub fn validate(&self) -> Result<(), String> {
+        if self.swept {
+            return validate_output_expression(&self.output_expression);
+        }
         validate_identifier(&self.input_source, "Input source")?;
         validate_output_expression(&self.output_expression)?;
         if !self.transfer_gain && !self.input_resistance && !self.output_resistance {
@@ -93,6 +100,13 @@ impl XfConfig {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct XfDialogState {
+    /// "Frequency" on the Sweep row: the transfer from every source over
+    /// `band`. Off is the DC transfer of `input_source`.
+    #[serde(default)]
+    pub swept: bool,
+    /// The band a swept run covers, in the AC form's own fields.
+    #[serde(default)]
+    pub band: crate::drafts::AcSetup,
     #[serde(default)]
     pub input_source: String,
     #[serde(default)]
@@ -145,6 +159,7 @@ pub struct XfDialogState {
 impl XfDialogState {
     pub fn from_config(config: &XfConfig) -> Self {
         Self {
+            swept: config.swept,
             input_source: config.input_source.clone(),
             output_expression: config.output_expression.clone(),
             transfer_gain: config.transfer_gain,
@@ -173,6 +188,7 @@ impl XfDialogState {
             .copied()
             .ok_or_else(|| "Transfer-function accuracy selection is invalid".to_owned())?;
         let config = XfConfig {
+            swept: self.swept,
             input_source: self.input_source.trim().to_owned(),
             output_expression: self.output_expression.trim().to_owned(),
             transfer_gain: self.transfer_gain,
@@ -387,11 +403,13 @@ mod tests {
             keys,
             std::collections::BTreeSet::from([
                 "accuracy_idx",
+                "band",
                 "input_resistance",
                 "input_source",
                 "normalization_idx",
                 "output_expression",
                 "output_resistance",
+                "swept",
                 "transfer_gain",
             ])
         );

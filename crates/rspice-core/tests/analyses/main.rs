@@ -62,6 +62,7 @@ mod sparse_missing_positions;
 #[cfg(not(target_arch = "wasm32"))]
 mod startup_card_allocations;
 mod stb_circuit_poles;
+mod swept_transfer_function;
 mod terminal_current_probes;
 mod topology_diagnostics;
 mod transfer_function;

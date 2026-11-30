@@ -701,6 +701,7 @@ fn manual_deck_tf_builds_classic_dc_transfer_spec() {
             output_resistance: true,
             normalization: rspice_simulation_contract::analysis_spec::TfNormalization::None,
             accuracy: rspice_simulation_contract::analysis_spec::TfAccuracy::Balanced,
+            sweep: None,
         } if input_source == "V1" && output_expression == "V(OUT)"
     ));
 }

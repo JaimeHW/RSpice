@@ -1471,10 +1471,14 @@ pub(super) fn parse_noise_command(
     })
 }
 
-/// Parse .TF command: .TF V(out`[,ref]`) insrc  |  .TF I(element) insrc
+/// Parse .TF command: .TF V(out`[,ref]`) insrc  |  .TF I(element) insrc,
+/// or the swept card `.TF <output> DEC|OCT|LIN points fstart fstop`, which
+/// names no source: an independent source's name opens with V or I, so the
+/// three sweep keywords never name one.
 pub(super) fn parse_tf_command(
     stream: &mut TokenStream,
     line_num: usize,
+    params: &ParamContext,
 ) -> Result<AnalysisCommand, ParseError> {
     let is_current_probe = matches!(&stream.peek().kind, TokenKind::Ident(s) if {
         let upper = s.to_uppercase();
@@ -1509,12 +1513,42 @@ pub(super) fn parse_tf_command(
     };
 
     let input_source = expect_ident(stream, line_num)?.to_uppercase();
+    let variation = match input_source.as_str() {
+        "DEC" => Some(FreqVariation::Dec),
+        "OCT" => Some(FreqVariation::Oct),
+        "LIN" => Some(FreqVariation::Lin),
+        _ => None,
+    };
+    if let Some(variation) = variation {
+        let points = expect_value(stream, line_num, params)?;
+        let start_freq = expect_value(stream, line_num, params)?;
+        let stop_freq = expect_value(stream, line_num, params)?;
+        if !(points >= 1.0 && points.fract() == 0.0 && points <= usize::MAX as f64) {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(".TF sweep needs a whole number of points, got {points}"),
+            });
+        }
+        return Ok(AnalysisCommand::Tf {
+            output_node,
+            reference_node,
+            output_is_current,
+            input_source: String::new(),
+            sweep: Some(crate::netlist::TfSweep {
+                variation,
+                points: points as usize,
+                start_freq,
+                stop_freq,
+            }),
+        });
+    }
 
     Ok(AnalysisCommand::Tf {
         output_node,
         reference_node,
         output_is_current,
         input_source,
+        sweep: None,
     })
 }
 

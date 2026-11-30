@@ -271,7 +271,8 @@ impl ResultViewer {
             A::Noise | A::Hbnoise | A::Qpnoise => &[V::NoiseContrib, V::PhaseNoise, V::Table],
             A::Pnoise => &[V::PhaseNoise, V::NoiseContrib, V::Table],
             A::PoleZero => &[V::PoleZero, V::Table],
-            A::Tf => &[V::TransferFunction],
+            // At DC the scalar sheet; swept, one curve per source on Bode.
+            A::Tf => &[V::TransferFunction, V::Bode, V::Table],
             A::Sensitivity | A::DcMismatch => &[V::Contribution, V::Table],
             A::MonteCarlo => &[
                 V::Hist,

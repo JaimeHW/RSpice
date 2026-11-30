@@ -93,6 +93,7 @@ r2 out 0 2k
                 reference_node,
                 output_is_current,
                 input_source,
+                sweep: None,
             } => Some((
                 output_node.clone(),
                 reference_node.clone(),

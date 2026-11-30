@@ -1181,11 +1181,22 @@ impl<'a> RunContext<'a> {
             AnalysisCommand::Sensitivity { .. } => {
                 frequency::run_sensitivity_from_command(self, analysis)?
             }
+            AnalysisCommand::Tf { sweep: Some(_), .. } => {
+                return Err(CliError::InvalidArgument {
+                    message: "this runner does not sweep a .TF card".to_owned(),
+                    suggestion: Some(
+                        "Run the swept card from Simulate, or name an input source in place of \
+                         the sweep"
+                            .to_owned(),
+                    ),
+                });
+            }
             AnalysisCommand::Tf {
                 output_node,
                 reference_node,
                 output_is_current,
                 input_source,
+                sweep: None,
             } => frequency::run_tf_from_command(
                 self,
                 output_node,

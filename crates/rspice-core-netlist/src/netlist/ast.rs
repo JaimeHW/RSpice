@@ -3038,8 +3038,13 @@ pub enum AnalysisCommand {
         reference_node: Option<String>,
         /// True when the probe is a branch current `I(element)`.
         output_is_current: bool,
-        /// Independent source the transfer function is taken from.
+        /// Independent source the transfer function is taken from. Empty on
+        /// a swept card, which takes the transfer from every source.
         input_source: String,
+        /// The frequency sweep of a swept card, `.TF V(out) DEC 10 1 1G`:
+        /// the transfer from every independent source to the output at each
+        /// frequency. Absent is the DC card of `input_source`.
+        sweep: Option<TfSweep>,
     },
 
     /// Fourier analysis:
@@ -4181,6 +4186,15 @@ mod controlled_step_sweep_tests {
             .expect("explicit ceiling above the default permits the requested grid");
         assert_eq!(values.len(), 2_000_002);
     }
+}
+
+/// The frequency sweep of a swept `.TF` card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TfSweep {
+    pub variation: FreqVariation,
+    pub points: usize,
+    pub start_freq: Value,
+    pub stop_freq: Value,
 }
 
 /// Frequency variation type for AC/noise analysis

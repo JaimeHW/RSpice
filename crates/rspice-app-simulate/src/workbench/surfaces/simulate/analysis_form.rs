@@ -137,7 +137,7 @@ pub(super) fn form(
         AnalysisDraft::Pxf(setup) => pxf::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Pstb(setup) => pstb::fields(ui, setup, names),
         AnalysisDraft::TransferFunction(setup) => {
-            transfer_function::fields(ui, setup, names, tf_inference)
+            transfer_function::fields(ui, setup, names, tf_inference, policy, locale)
         }
         AnalysisDraft::Envelope(setup) => envelope::fields(
             ui,

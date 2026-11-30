@@ -467,6 +467,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             output_resistance,
             normalization,
             accuracy,
+            sweep,
         } => {
             writer.string(input_source);
             writer.string(output_expression);
@@ -483,6 +484,12 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
                 rspice_simulation_contract::analysis_spec::TfAccuracy::Balanced => 1,
                 rspice_simulation_contract::analysis_spec::TfAccuracy::Accurate => 2,
                 rspice_simulation_contract::analysis_spec::TfAccuracy::Robust => 3,
+            });
+            writer.option(sweep.as_ref(), |w, band| {
+                w.f64(band.start_freq);
+                w.f64(band.stop_freq);
+                w.usize(band.points_per_unit);
+                encode_frequency_sweep(w, band.sweep);
             });
         }
         AnalysisSpec::DcSweep {

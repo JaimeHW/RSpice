@@ -89,8 +89,32 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             transfer_gain,
             input_resistance,
             output_resistance,
+            sweep,
             ..
         } => {
+            if let Some(sweep) = sweep {
+                validate_tf_output_expression(output_expression)?;
+                let linear = sweep.sweep == crate::config::FrequencySweep::Linear;
+                if !sweep.start_freq.is_finite()
+                    || sweep.start_freq < 0.0
+                    || (sweep.start_freq == 0.0 && !linear)
+                {
+                    return Err(
+                        "Transfer-function start frequency must be positive, or zero for a \
+                         linear sweep"
+                            .to_owned(),
+                    );
+                }
+                if !sweep.stop_freq.is_finite() || sweep.stop_freq < sweep.start_freq {
+                    return Err(
+                        "Transfer-function stop frequency must not be below its start".to_owned(),
+                    );
+                }
+                if sweep.points_per_unit == 0 {
+                    return Err("Transfer-function sweep needs at least one point".to_owned());
+                }
+                return Ok(());
+            }
             if input_source.trim().is_empty() {
                 return Err("TF input_source is required".to_owned());
             }

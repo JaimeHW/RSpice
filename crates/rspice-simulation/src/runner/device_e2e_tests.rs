@@ -1459,3 +1459,158 @@ fn periodic_ports_against_the_drawn_ground_bind_the_drawn_rf_ports() {
         }
     }
 }
+
+/// The transfer-function form swept over a band writes a `.tf` card with the
+/// band in the source's place; that card reads back as the same request, and
+/// the run draws one curve per independent source, named by the source, in
+/// the output's unit per the source's. Checked against the closed form of the
+/// RC divider: from VIN, 1/(1+jwRC); from IX, which drives `out`, R/(1+jwRC).
+#[test]
+fn a_swept_transfer_function_draws_one_curve_per_source() {
+    use crate::analysis_preparation::{
+        AnalysisInputs, analysis_draft_spec, analysis_spec_to_spice_line,
+    };
+    use crate::results::SimulationResult;
+    use rspice_results::analysis_result::AnalysisResult;
+    use rspice_results::run::SimulationRun;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    use rspice_simulation_contract::xf_draft::XfDialogState;
+
+    let mut draft = XfDialogState::default();
+    draft.ensure_initialized();
+    draft.swept = true;
+    draft.output_expression = "V(out)".to_owned();
+    draft.band.fstart = "10".to_owned();
+    draft.band.fstop = "10k".to_owned();
+    draft.band.points = "1".to_owned();
+    let draft = AnalysisDraft::TransferFunction(draft);
+    let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
+        sim_setup: &Default::default(),
+        schematic: &Default::default(),
+        selected_components: &Default::default(),
+        selection_occurrence: None,
+        runs: &[],
+        active_run: None,
+        project_revision: rspice_vocabulary::product::ObjectRevision::INITIAL,
+        plan_payloads: &[],
+    };
+    let spec = analysis_draft_spec(&inputs, &draft).expect("the swept form builds a request");
+    let card = analysis_spec_to_spice_line(&inputs, &draft, &spec).expect("the swept card");
+    assert_eq!(card, ".tf V(out) dec 1 10 10000");
+    let deck = format!(
+        "swept xf\nVIN in 0 DC 1\nR1 in out 1k\nC1 out 0 1u\nIX 0 out DC 0\n{card}\n.end\n"
+    );
+    let queue = crate::manual_deck::build_manual_deck_queue(27.0, &deck)
+        .expect("the card reads back from the deck");
+    let [read_back] = queue.as_slice() else {
+        panic!("one analysis: {}", queue.len());
+    };
+    // The deck reader upper-cases names; the request is otherwise the same.
+    assert_eq!(
+        format!("{:?}", read_back.spec).to_ascii_uppercase(),
+        format!("{spec:?}").to_ascii_uppercase(),
+        "the deck's card is the form's request"
+    );
+
+    let result = run_spec_request(
+        &EngineBridge::new(),
+        spec,
+        SpecExecutionOptions::default(),
+        &deck,
+        None,
+        &ResolvedExecutionDependencies::default(),
+        &rspice_core::abort_signal::NoAbort,
+    )
+    .expect("the swept transfer function runs");
+    let SimulationResult::Ac {
+        frequencies,
+        waveforms,
+        ..
+    } = &result
+    else {
+        panic!("a swept transfer function is a frequency response: {result:?}");
+    };
+    assert_eq!(frequencies.len(), 4, "{frequencies:?}");
+    for (frequency, decade) in frequencies.iter().zip([10.0, 100.0, 1e3, 1e4]) {
+        assert!(
+            (frequency - decade).abs() <= 1e-9 * decade,
+            "{frequencies:?}"
+        );
+    }
+    let mut names = waveforms.keys().cloned().collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["IX", "VIN"]);
+    for (source, unit, scale) in [("VIN", "V/V", 1.0), ("IX", "V/A", 1e3)] {
+        let curve = &waveforms[source];
+        assert_eq!(curve.y_unit, unit, "{source}");
+        let real = curve.y_values.in_memory().expect("in memory");
+        let imag = curve.y_imag.as_ref().expect("complex");
+        for (index, frequency) in frequencies.iter().enumerate() {
+            let expected = num_complex::Complex64::new(scale, 0.0)
+                / num_complex::Complex64::new(1.0, 2.0 * std::f64::consts::PI * frequency * 1e-3);
+            let actual = num_complex::Complex64::new(real[index], imag[index]);
+            assert!(
+                (actual - expected).norm() <= 1e-9 * expected.norm(),
+                "{source} at {frequency} Hz: {actual} != {expected}"
+            );
+        }
+    }
+    let retained = crate::result_conversion::convert(
+        result,
+        rspice_results::analysis_type::AnalysisType::Tf,
+        "XF",
+        || 0.0,
+    );
+    assert!(retained.success, "{:?}", retained.error_message);
+    let retained = retained.map_waveforms(|data| rspice_results::waveform::RetainedTrace {
+        data,
+        color: "#ffffff".to_owned(),
+        visible: true,
+    });
+    assert_eq!(
+        rspice_results::result_presentation::opening_sheet(Some(retained.analysis_type), |sheet| {
+            rspice_results::renderability::analysis_supports_viewer(sheet, &retained, |_| {})
+        },),
+        Some(rspice_results::result_presentation::ResultViewer::Bode),
+        "a swept transfer function opens on the Bode sheet"
+    );
+}
+
+/// A swept transfer function reads no input source, and is refused only for
+/// what it does read: its output and its band.
+#[test]
+fn a_swept_transfer_function_refuses_a_band_it_cannot_sweep() {
+    use crate::analysis_preparation::{AnalysisInputs, analysis_draft_spec};
+    use rspice_results::analysis_result::AnalysisResult;
+    use rspice_results::run::SimulationRun;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    use rspice_simulation_contract::xf_draft::XfDialogState;
+
+    let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
+        sim_setup: &Default::default(),
+        schematic: &Default::default(),
+        selected_components: &Default::default(),
+        selection_occurrence: None,
+        runs: &[],
+        active_run: None,
+        project_revision: rspice_vocabulary::product::ObjectRevision::INITIAL,
+        plan_payloads: &[],
+    };
+    let refusal = |edit: &dyn Fn(&mut XfDialogState)| {
+        let mut draft = XfDialogState::default();
+        draft.ensure_initialized();
+        draft.swept = true;
+        draft.output_expression = "V(out)".to_owned();
+        edit(&mut draft);
+        analysis_draft_spec(&inputs, &AnalysisDraft::TransferFunction(draft))
+            .and_then(|spec| spec.validate().map(|()| spec))
+            .err()
+    };
+    assert_eq!(refusal(&|_| {}), None, "no input source is needed");
+    let start = refusal(&|draft| draft.band.fstart = "0".to_owned()).expect("zero start");
+    assert!(start.contains("start frequency"), "{start}");
+    let stop = refusal(&|draft| draft.band.fstop = "0.5".to_owned()).expect("stop below start");
+    assert!(stop.contains("stop frequency"), "{stop}");
+    let output = refusal(&|draft| draft.output_expression = "out".to_owned()).expect("bare node");
+    assert!(output.contains("V(node)"), "{output}");
+}

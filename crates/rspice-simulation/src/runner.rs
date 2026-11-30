@@ -2046,6 +2046,7 @@ mod tests {
     fn initial_status_uses_spec_execution_options_for_rf_analyses() {
         let tf = SimulationRequest::Spec {
             spec: Box::new(AnalysisSpec::Tf {
+                sweep: None,
                 input_source: "V1".to_owned(),
                 output_expression: "V(out)".to_owned(),
                 transfer_gain: true,

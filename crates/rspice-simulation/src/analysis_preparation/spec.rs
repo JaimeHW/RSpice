@@ -524,7 +524,29 @@ pub fn build_tf_spec(
     let config = xf_state
         .to_config()
         .map_err(|e| format!("invalid transfer-function settings: {}", e))?;
+    // The band is read exactly as the AC form's own fields are.
+    let sweep = if config.swept {
+        let band = &xf_state.band;
+        Some(rspice_simulation_contract::config::TfSweepSpec {
+            start_freq: rspice_simulation_contract::spice_value::parse_spice_value_checked(
+                &band.fstart,
+            )
+            .map_err(|e| format!("invalid start frequency: {}", e))?,
+            stop_freq: rspice_simulation_contract::spice_value::parse_spice_value_checked(
+                &band.fstop,
+            )
+            .map_err(|e| format!("invalid stop frequency: {}", e))?,
+            points_per_unit: crate::analysis_preparation::parse_positive_points(
+                &band.points,
+                "xf_points",
+            )?,
+            sweep: crate::analysis_preparation::map_frequency_sweep(band.sweep),
+        })
+    } else {
+        None
+    };
     Ok(AnalysisSpec::Tf {
+        sweep,
         input_source: config.input_source,
         output_expression: config.output_expression,
         transfer_gain: config.transfer_gain,

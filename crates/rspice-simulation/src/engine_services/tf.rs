@@ -251,6 +251,95 @@ pub(crate) fn run_tf_analysis_with_bias(
     ))
 }
 
+/// One source's curve of a swept transfer function.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweptTfSource {
+    pub source: String,
+    pub quantity: TfQuantity,
+    pub transfer: Vec<num_complex::Complex64>,
+}
+
+/// A swept transfer function: every independent source's transfer to one
+/// output, over the band.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweptTfData {
+    pub output_label: String,
+    pub output_quantity: TfQuantity,
+    pub frequencies: Vec<Value>,
+    pub sources: Vec<SweptTfSource>,
+}
+
+/// Execute a swept transfer function at the operating point.
+///
+/// Around a transient state it is refused: a swept card linearizes at the
+/// operating point only.
+pub(crate) fn run_swept_tf_analysis(
+    netlist_text: &str,
+    output_expression: &str,
+    sweep: &rspice_simulation_contract::config::TfSweepSpec,
+    accuracy: TfAccuracy,
+    bias: super::Bias<'_>,
+    context: super::ServiceContext<'_>,
+) -> ServiceRunResult<SweptTfData> {
+    let abort = context.abort;
+    ensure_not_aborted(abort)?;
+    if !matches!(bias, super::Bias::OperatingPoint) {
+        return Err(ServiceRunError::Failure(
+            "A swept transfer function runs at the operating point, not around a transient \
+             state"
+                .to_owned(),
+        ));
+    }
+    let probe = TfOutputProbe::parse(output_expression)?;
+    let parsed_netlist = context.parse_around(netlist_text, bias)?;
+    ensure_not_aborted(abort)?;
+    let engine_config = apply_accuracy_policy(context.engine_config(&parsed_netlist), accuracy);
+    let frequencies = rspice_core::analysis::ac::try_ac_sweep_frequencies_bounded_with_abort(
+        sweep.sweep.freq_variation(),
+        sweep.points_per_unit,
+        sweep.start_freq,
+        sweep.stop_freq,
+        engine_config.resource_limits.max_result_values,
+        abort,
+    )
+    .map_err(|error| {
+        ServiceRunError::Failure(format!("Invalid transfer-function sweep: {error}"))
+    })?;
+    let engine = Engine::try_new(engine_config).map_err(|error| {
+        ServiceRunError::Failure(format!("Invalid TF numerical policy: {error}"))
+    })?;
+    let result = engine
+        .run_swept_transfer_function_with_abort(
+            &parsed_netlist,
+            probe.engine_target(),
+            probe.reference_node(),
+            probe.is_current(),
+            &frequencies,
+            abort,
+        )
+        .map_err(|error| {
+            ServiceRunError::from_core("Swept transfer-function analysis error", error)
+        })?;
+    ensure_not_aborted(abort)?;
+    Ok(SweptTfData {
+        output_label: result.output,
+        output_quantity: probe.quantity(),
+        frequencies: result.frequencies,
+        sources: result
+            .sources
+            .into_iter()
+            .map(|source| SweptTfSource {
+                source: source.source,
+                quantity: match source.quantity {
+                    rspice_core::analysis::TransferSourceQuantity::Voltage => TfQuantity::Voltage,
+                    rspice_core::analysis::TransferSourceQuantity::Current => TfQuantity::Current,
+                },
+                transfer: source.transfer,
+            })
+            .collect(),
+    })
+}
+
 fn retain_resistance(
     enabled: bool,
     value: Value,

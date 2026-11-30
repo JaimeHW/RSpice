@@ -41,7 +41,7 @@ mod sweeps;
 #[cfg(test)]
 pub(crate) mod test_entry;
 mod tf;
-pub(crate) use tf::run_tf_analysis_with_bias;
+pub(crate) use tf::{run_swept_tf_analysis, run_tf_analysis_with_bias};
 mod transient;
 mod transient_state;
 // The store is kept by the desktop runner and by the browser worker's

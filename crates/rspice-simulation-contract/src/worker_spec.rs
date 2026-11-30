@@ -161,6 +161,8 @@ pub enum WorkerAnalysisSpec {
         output_resistance: bool,
         normalization: TfNormalization,
         accuracy: TfAccuracy,
+        #[serde(default)]
+        sweep: Option<crate::config::TfSweepSpec>,
     },
     Pac,
     Pxf,
@@ -475,6 +477,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 output_resistance,
                 normalization,
                 accuracy,
+                sweep,
             } => Self::Tf {
                 input_source: input_source.clone(),
                 output_expression: output_expression.clone(),
@@ -483,6 +486,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 output_resistance: *output_resistance,
                 normalization: *normalization,
                 accuracy: *accuracy,
+                sweep: *sweep,
             },
             AnalysisSpec::Pac => Self::Pac,
             AnalysisSpec::Pxf => Self::Pxf,
@@ -845,6 +849,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 output_resistance,
                 normalization,
                 accuracy,
+                sweep,
             } => Self::Tf {
                 input_source,
                 output_expression,
@@ -853,6 +858,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 output_resistance,
                 normalization,
                 accuracy,
+                sweep,
             },
             WorkerAnalysisSpec::Pac => Self::Pac,
             WorkerAnalysisSpec::Pxf => Self::Pxf,

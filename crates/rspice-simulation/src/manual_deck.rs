@@ -1598,6 +1598,7 @@ pub(crate) fn command_to_queue_item(
             reference_node,
             output_is_current,
             input_source,
+            sweep,
         } => {
             let output_expression = if *output_is_current {
                 format!("I({output_node})")
@@ -1624,6 +1625,22 @@ pub(crate) fn command_to_queue_item(
                     // product's standard numerical policy.
                     normalization: rspice_simulation_contract::analysis_spec::TfNormalization::None,
                     accuracy: rspice_simulation_contract::analysis_spec::TfAccuracy::Balanced,
+                    sweep: sweep.map(|sweep| rspice_simulation_contract::config::TfSweepSpec {
+                        start_freq: sweep.start_freq,
+                        stop_freq: sweep.stop_freq,
+                        points_per_unit: sweep.points,
+                        sweep: match sweep.variation {
+                            rspice_core::netlist::FreqVariation::Dec => {
+                                rspice_simulation_contract::config::FrequencySweep::Decade
+                            }
+                            rspice_core::netlist::FreqVariation::Oct => {
+                                rspice_simulation_contract::config::FrequencySweep::Octave
+                            }
+                            rspice_core::netlist::FreqVariation::Lin => {
+                                rspice_simulation_contract::config::FrequencySweep::Linear
+                            }
+                        },
+                    }),
                 },
                 spec_options,
             })

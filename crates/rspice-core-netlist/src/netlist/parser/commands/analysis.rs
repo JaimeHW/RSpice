@@ -708,7 +708,7 @@ impl ParsedAnalysisCard {
                 analysis = Some(pz);
             }
             AnalysisHead::Transfer => {
-                analysis = Some(parse_tf_command(stream, line_num)?);
+                analysis = Some(parse_tf_command(stream, line_num, params)?);
             }
             AnalysisHead::DcMatch => {
                 analysis = Some(dcmatch_card::parse_dcmatch_command(

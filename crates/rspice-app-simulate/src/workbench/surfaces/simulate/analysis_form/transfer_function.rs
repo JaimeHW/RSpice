@@ -1,5 +1,8 @@
 //! The transfer-function form: the two ports of the transfer, what the design
-//! itself offers for them, and which derived quantities the run reports.
+//! itself offers for them, and which derived quantities the run reports. Its
+//! Sweep row runs it at DC (the SPICE transfer function, gain and the two
+//! resistances) or over a frequency band (Spectre's `xf`: the transfer from
+//! every independent source, so the band replaces the input source).
 //!
 //! The ports are the same two quantities the noise form asks for — one
 //! independent source in, one measured expression out — so they are named the
@@ -14,14 +17,14 @@ use rspice_simulation::runner::TfRunConfig;
 use rspice_simulation_contract::design_names::DesignNameKind;
 
 use super::{
-    FormNames, action_line, action_line_enabled, choice_row, design_name_row, enabled_choice_row,
-    field_advisory, field_note, property_row,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, action_line_enabled,
+    choice_row, design_name_row, enabled_choice_row, field_advisory, field_note,
 };
 
 pub(super) const XF_FIELD_LABELS: [&str; 8] = [
     "Input source",
     "Output expression",
-    "Solve point",
+    "Sweep",
     "Transfer gain",
     "Input resistance",
     "Output resistance",
@@ -29,7 +32,8 @@ pub(super) const XF_FIELD_LABELS: [&str; 8] = [
     "Accuracy",
 ];
 
-pub(super) const XF_SOLVE_POINT: &str = "DC operating point";
+/// What the Sweep row offers: one DC point, or a frequency band.
+pub(super) const XF_SWEEPS: &[&str] = &["DC", "Frequency"];
 
 /// The action that fills the two fields above it from the design's own deck.
 pub(super) const XF_INFER_LABEL: &str = "Infer from deck";
@@ -99,18 +103,22 @@ pub(super) fn fields(
     setup: &mut XfDialogState,
     names: FormNames<'_>,
     tf_inference: Option<&Result<TfRunConfig, String>>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
 ) {
     // The output is an expression, not a node: `V(node)`, `V(node,ref)` or
     // `I(element)`, so the field offers each net as the voltage measured
     // there and each part as the current through it.
-    design_name_row(
-        ui,
-        XF_FIELD_LABELS[0],
-        DesignNameKind::Source,
-        false,
-        &mut setup.input_source,
-        names,
-    );
+    if !setup.swept {
+        design_name_row(
+            ui,
+            XF_FIELD_LABELS[0],
+            DesignNameKind::Source,
+            false,
+            &mut setup.input_source,
+            names,
+        );
+    }
     design_name_row(
         ui,
         XF_FIELD_LABELS[1],
@@ -119,17 +127,27 @@ pub(super) fn fields(
         &mut setup.output_expression,
         names,
     );
-    xf_inference_action(ui, setup, tf_inference);
-    property_row(ui, XF_FIELD_LABELS[2], XF_SOLVE_POINT);
-    enabled_choice_row(ui, XF_FIELD_LABELS[3], &mut setup.transfer_gain);
-    enabled_choice_row(ui, XF_FIELD_LABELS[4], &mut setup.input_resistance);
-    enabled_choice_row(ui, XF_FIELD_LABELS[5], &mut setup.output_resistance);
-    choice_row(
-        ui,
-        XF_FIELD_LABELS[6],
-        XF_NORMALIZATION_CHOICES,
-        &mut setup.normalization_idx,
-    );
+    if !setup.swept {
+        xf_inference_action(ui, setup, tf_inference);
+    }
+    let mut sweep = usize::from(setup.swept);
+    if choice_row(ui, XF_FIELD_LABELS[2], XF_SWEEPS, &mut sweep) {
+        setup.swept = sweep == 1;
+    }
+    if setup.swept {
+        // The AC form's own band rows: one sweep vocabulary, one look.
+        super::ac::fields(ui, &mut setup.band, policy, locale);
+    } else {
+        enabled_choice_row(ui, XF_FIELD_LABELS[3], &mut setup.transfer_gain);
+        enabled_choice_row(ui, XF_FIELD_LABELS[4], &mut setup.input_resistance);
+        enabled_choice_row(ui, XF_FIELD_LABELS[5], &mut setup.output_resistance);
+        choice_row(
+            ui,
+            XF_FIELD_LABELS[6],
+            XF_NORMALIZATION_CHOICES,
+            &mut setup.normalization_idx,
+        );
+    }
     choice_row(
         ui,
         XF_FIELD_LABELS[7],

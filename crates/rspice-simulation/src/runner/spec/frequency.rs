@@ -72,6 +72,13 @@ pub(super) fn run_small_signal_spec(
             context,
         ),
         AnalysisSpec::Tf {
+            output_expression,
+            accuracy,
+            sweep: Some(sweep),
+            ..
+        } => run_swept_tf(&output_expression, &sweep, accuracy, netlist, bias, context)
+            .map(|result| (result, None)),
+        AnalysisSpec::Tf {
             input_source,
             output_expression,
             transfer_gain,
@@ -79,6 +86,7 @@ pub(super) fn run_small_signal_spec(
             output_resistance,
             normalization,
             accuracy,
+            sweep: None,
         } => run_tf(
             netlist,
             svc_runner::TfRunConfig {
@@ -296,6 +304,55 @@ fn run_tf(
         nominal_output: finite_optional(data.nominal_output, "nominal output")?,
     };
     Ok((result, state_time))
+}
+
+/// A swept transfer function, as an AC-shaped result: one complex curve per
+/// independent source, named by the source, in the output's unit per the
+/// source's (`V/V`, `V/A`, `A/V`, `A/A`), drawn on the Bode sheet as an AC
+/// response is.
+fn run_swept_tf(
+    output_expression: &str,
+    sweep: &rspice_simulation_contract::config::TfSweepSpec,
+    accuracy: rspice_simulation_contract::analysis_spec::TfAccuracy,
+    netlist: &str,
+    bias: svc_runner::Bias<'_>,
+    context: svc_runner::ServiceContext<'_>,
+) -> Result<SimulationResult, SimulationError> {
+    let abort = context.abort;
+    let data = super::run_abort_aware_service(abort, || {
+        svc_runner::run_swept_tf_analysis(
+            netlist,
+            output_expression,
+            sweep,
+            accuracy,
+            bias,
+            context,
+        )
+    })?;
+    let output_unit = quantity_unit(transfer_quantity(data.output_quantity));
+    let mut waveforms = HashMap::new();
+    for source in data.sources {
+        let unit = format!(
+            "{output_unit}/{}",
+            quantity_unit(transfer_quantity(source.quantity))
+        );
+        let mut curve = complex_waveform(
+            source.source.clone(),
+            &data.frequencies,
+            source.transfer.into_iter(),
+            abort,
+        )?;
+        curve.y_unit = unit;
+        waveforms.insert(source.source, curve);
+    }
+    Ok(SimulationResult::Ac {
+        convergence: None,
+        noise_reference_temperature_kelvin: None,
+        reference_impedances_ohm: None,
+        frequencies: data.frequencies,
+        waveforms,
+        measurements: Vec::new(),
+    })
 }
 
 fn transfer_quantity(quantity: svc_runner::TfQuantity) -> crate::results::TransferFunctionQuantity {
@@ -1431,6 +1488,7 @@ R2 out 0 1k
 
     fn tf_spec() -> AnalysisSpec {
         AnalysisSpec::Tf {
+            sweep: None,
             input_source: "VIN".to_owned(),
             output_expression: "V(out)".to_owned(),
             transfer_gain: true,

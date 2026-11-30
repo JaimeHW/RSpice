@@ -34,6 +34,32 @@ impl FrequencySweep {
     }
 }
 
+/// The band of a swept transfer function: the transfer from every
+/// independent source to the output at each of its frequencies.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TfSweepSpec {
+    pub start_freq: f64,
+    pub stop_freq: f64,
+    /// Points per decade or octave; the total for a linear sweep.
+    pub points_per_unit: usize,
+    pub sweep: FrequencySweep,
+}
+
+impl TfSweepSpec {
+    /// The card's band, written as `.ac` writes it: variation, points,
+    /// start, stop.
+    pub fn to_spice(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.sweep.runner_keyword(),
+            self.points_per_unit,
+            self.start_freq,
+            self.stop_freq
+        )
+    }
+}
+
 /// The rest of an AC sensitivity band, beyond the start frequency.
 ///
 /// Held beside `frequency` rather than replacing it, because one frequency

@@ -549,16 +549,26 @@ pub fn build_ac_data_command(spec: &AnalysisSpec) -> Result<String, String> {
 }
 
 /// The `.tf` directive: the output expression, then the source it is
-/// measured against, which is the order the card is read in.
+/// measured against, which is the order the card is read in. A swept
+/// transfer function writes its band in the source's place, as `.ac` writes
+/// one, because it reads every source.
 fn build_tf_command(spec: &AnalysisSpec) -> Result<String, String> {
     let AnalysisSpec::Tf {
         input_source,
         output_expression,
+        sweep,
         ..
     } = spec
     else {
         return Err("failed to build TF command".to_string());
     };
+    if let Some(sweep) = sweep {
+        return Ok(format!(
+            ".tf {} {}",
+            output_expression.trim(),
+            sweep.to_spice()
+        ));
+    }
     Ok(format!(
         ".tf {} {}",
         output_expression.trim(),
@@ -1261,6 +1271,7 @@ mod tests {
             output_resistance: false,
             normalization: rspice_simulation_contract::analysis_spec::TfNormalization::default(),
             accuracy: rspice_simulation_contract::analysis_spec::TfAccuracy::default(),
+            sweep: None,
         }
     }
 

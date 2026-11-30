@@ -139,6 +139,7 @@ mod tests {
             output_resistance: true,
             normalization: TfNormalization::None,
             accuracy: TfAccuracy::Balanced,
+            sweep: None,
         }
     }
 

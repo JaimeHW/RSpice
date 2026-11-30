@@ -735,6 +735,7 @@ pub(super) fn retained_hb_operating_point() -> rspice_core::engine::HbOperatingP
 
 fn tf_spec() -> AnalysisSpec {
     AnalysisSpec::Tf {
+        sweep: None,
         input_source: "Vstim".to_owned(),
         output_expression: "V(out)".to_owned(),
         transfer_gain: true,

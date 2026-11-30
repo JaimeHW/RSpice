@@ -104,7 +104,9 @@ pub use stb::{
     StbConfig, StbConfigError, StbResult, StbSweepType,
 };
 pub use temperature::{ResistorTempCoeffs, TemperatureContext};
-pub use transfer::TransferFunctionResult;
+pub use transfer::{
+    SourceTransfer, SweptTransferResult, TransferFunctionResult, TransferSourceQuantity,
+};
 pub use {
     ac::AcResult,
     assertions::{

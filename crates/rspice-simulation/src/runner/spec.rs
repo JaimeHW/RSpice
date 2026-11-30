@@ -918,6 +918,7 @@ R1 out 0 {rload}\n\
         )
         .expect("TF include write");
         let transfer = run(AnalysisSpec::Tf {
+            sweep: None,
             input_source: "VIN".to_owned(),
             output_expression: "V(OUT)".to_owned(),
             transfer_gain: true,
@@ -990,6 +991,7 @@ XA in 0 b ares\n\
             )
         };
         let transfer = run(AnalysisSpec::Tf {
+            sweep: None,
             input_source: "VIN".to_owned(),
             output_expression: "V(x)".to_owned(),
             transfer_gain: true,
@@ -1989,6 +1991,7 @@ R2 out 0 1k\n\
             (
                 "frequency",
                 AnalysisSpec::Tf {
+                    sweep: None,
                     input_source: "V1".to_owned(),
                     output_expression: "V(out)".to_owned(),
                     transfer_gain: true,

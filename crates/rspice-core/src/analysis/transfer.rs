@@ -18,9 +18,16 @@
 //! ```ignore
 //! .TF V(out) Vin
 //! ```
+//!
+//! With a frequency sweep in place of the input source (`.TF V(out) DEC 10
+//! 1 1G`) the card is the swept transfer function: at each frequency one
+//! transpose solve of the small-signal matrix gives the transfer from every
+//! independent source to the output.
 
 use crate::Value;
 
 mod dc;
+mod swept;
 
 pub use dc::TransferFunctionResult;
+pub use swept::{SourceTransfer, SweptTransferResult, TransferSourceQuantity};

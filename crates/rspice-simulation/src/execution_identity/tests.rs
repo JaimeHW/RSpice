@@ -931,6 +931,7 @@ fn a_single_output_fourier_leaves_the_plan_digest_unchanged() {
 #[test]
 fn every_transfer_function_field_is_bound_into_the_config_digest() {
     let base = AnalysisSpec::Tf {
+        sweep: None,
         input_source: "VIN_DIFF".to_owned(),
         output_expression: "V(afe_out)".to_owned(),
         transfer_gain: true,
