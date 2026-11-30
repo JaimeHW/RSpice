@@ -23,7 +23,7 @@ use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
-    TableResponse, TableState, TextRun, fitted_standard_width,
+    TableResponse, TableState, fitted_standard_width, reading_runs,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::panel_bleed;
@@ -549,7 +549,8 @@ fn output_cells(row: &OutputRow, digits: usize) -> Vec<Cell> {
     vec![name, value]
 }
 
-/// A reading in the primary text, its unit muted.
+/// A reading in the primary text, its unit muted whole: a prefix stands
+/// back with its unit, as on the Outputs, Variables and Corners pages.
 fn reading_cell(value: f64, unit: &str, digits: usize) -> Cell {
     use rspice_results::number_format::{fmt_column_reading, fmt_register_reading};
     let text = if unit.is_empty() {
@@ -557,17 +558,7 @@ fn reading_cell(value: f64, unit: &str, digits: usize) -> Cell {
     } else {
         fmt_column_reading(value, unit, digits)
     };
-    let runs = match text.strip_suffix(unit) {
-        Some(stem) if !unit.is_empty() => {
-            let number = stem.trim_end();
-            vec![
-                TextRun::Value(number.to_owned()),
-                TextRun::Muted(text[number.len()..].to_owned()),
-            ]
-        }
-        _ => vec![TextRun::Value(text)],
-    };
-    Cell::runs(runs)
+    Cell::runs(reading_runs(&text, unit))
 }
 
 fn outputs_table(
