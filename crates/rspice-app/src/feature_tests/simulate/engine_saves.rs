@@ -642,7 +642,7 @@ fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
     assert_eq!(label, "Save: all signals, custom");
     assert_eq!(
         save_hover(&policy(e)),
-        "Keeps node voltages at the top level only and source and two-terminal currents."
+        "Keeps node voltages at the top level only, with source and two-terminal currents."
     );
     assert!(
         e.step(Vec::new())
@@ -660,8 +660,17 @@ fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
     assert_eq!(save_label(&everything), label, "the label keeps its width");
     assert_eq!(
         save_hover(&everything),
-        "Keeps node voltages down to 12 levels below the top, every terminal current, each \
-         device's power and each device's operating-point quantities."
+        "Keeps node voltages down to 12 levels below the top, with every terminal current, \
+         each device's power and each device's operating-point quantities."
+    );
+    let power = SimulationSavePolicy {
+        power: true,
+        ..SimulationSavePolicy::default()
+    };
+    assert_eq!(
+        save_hover(&power),
+        "Keeps node voltages at every level, with source and two-terminal currents and each \
+         device's power."
     );
 
     let top = e.run();

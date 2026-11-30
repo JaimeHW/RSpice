@@ -410,8 +410,9 @@ pub fn save_label(policy: &SimulationSavePolicy) -> &'static str {
 }
 
 /// The Save menu's button hover: under "Save all" with a choice changed, a
-/// sentence of what a run keeps, its levels and currents always and power
-/// and operating-point quantities when kept; else what the menu sets.
+/// sentence of what a run keeps: the node voltages' levels, then with which
+/// currents and, when kept, each device's power and operating-point
+/// quantities; else what the menu sets.
 #[must_use]
 pub fn save_hover(policy: &SimulationSavePolicy) -> String {
     if policy.output_selection_mode == OutputSelectionMode::ExplicitOnly || !policy.narrows() {
@@ -429,15 +430,18 @@ pub fn save_hover(policy: &SimulationSavePolicy) -> String {
         SavedCurrents::Sources => "source currents only",
         SavedCurrents::AllTerminals => "every terminal current",
     };
-    let mut kept = vec![format!("node voltages {levels}"), currents.to_owned()];
+    let mut with = vec![currents];
     if policy.power {
-        kept.push("each device's power".to_owned());
+        with.push("each device's power");
     }
     if policy.device_quantities {
-        kept.push("each device's operating-point quantities".to_owned());
+        with.push("each device's operating-point quantities");
     }
-    let last = kept.pop().unwrap_or_default();
-    format!("Keeps {} and {last}.", kept.join(", "))
+    let with = match with.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => currents.to_owned(),
+    };
+    format!("Keeps node voltages {levels}, with {with}.")
 }
 
 /// The Save menu: what a run keeps beside the outputs, how "Save all" is
