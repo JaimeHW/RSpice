@@ -255,6 +255,7 @@ fn override_every_setting_on(category: PreferenceCategory, state: &mut AppState)
     for (key, value) in [
         (ScalarPreference::DisplayedSignificantDigits, 12),
         (ScalarPreference::LocalParallelSlots, 1),
+        (ScalarPreference::SimultaneousTasks, 2),
         (ScalarPreference::RunsKept, 50),
         (ScalarPreference::RecentFilesListed, 20),
         (ScalarPreference::CheckpointBudgetMib, 2048),

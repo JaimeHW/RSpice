@@ -914,7 +914,9 @@ impl ScalarPreference {
         match self {
             Self::LocalParallelSlots => (0, 1024),
             Self::DisplayedSignificantDigits => (3, 17),
-            Self::SimultaneousTasks => (0, 1024),
+            // Any count: the pool never runs more than the machine's cores
+            // and memory allow, whatever the cap says.
+            Self::SimultaneousTasks => (0, u32::MAX),
             Self::RunsKept => (1, 100),
             Self::RecentFilesListed => (1, 50),
             // From one MiB to what a u32 count of MiB can say: the budget
@@ -1494,7 +1496,7 @@ impl UserPreferences {
     pub fn simultaneous_tasks(&self) -> Option<usize> {
         match self.scalar(ScalarPreference::SimultaneousTasks) {
             0 => None,
-            tasks => Some(tasks as usize),
+            tasks => Some(usize::try_from(tasks).unwrap_or(usize::MAX)),
         }
     }
 

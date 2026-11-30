@@ -36,7 +36,7 @@ pub use snapshot::{
     AuthorizedRunDispatch, AuthorizedTaskDispatch, DeckBuildProgress, DeckConverters, EngineCheck,
     EngineRefusal, EngineRefusalKind, ExecutionTargetCapabilities, PSS_SPECTRUM_ROLE,
     PreparationProgress, PreparedRunSnapshot, PreparedTask, RefusedTask, ResolvedTaskDispatch,
-    SavePolicy, TouchstoneExportPolicy, result_source_domain,
+    SavePolicy, TouchstoneExportPolicy, pool_words, result_source_domain,
 };
 pub(crate) use snapshot::{
     CornerVerilogARuntimes, ModelSourceIdentity, PreparedRunSet, RunSourceReceipt, RunnerParts,

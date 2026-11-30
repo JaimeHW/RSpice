@@ -298,9 +298,17 @@ pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) 
 }
 
 /// What a prepared run's report authorizes, if the engine refuses nothing.
+/// Its target says how many of its tasks may solve at once: the machine's
+/// pool, no more than the reader's Simultaneous tasks.
 fn contract_of(
     metadata: crate::simulation::execution::PreparedRunMetadata,
+    simultaneous_tasks: Option<usize>,
 ) -> PreparedPreflightContract {
+    let cores =
+        crate::simulation::execution::ExecutionTargetCapabilities::current().max_parallel_tasks();
+    let width = usize::try_from(cores)
+        .unwrap_or(usize::MAX)
+        .min(simultaneous_tasks.unwrap_or(usize::MAX));
     PreparedPreflightContract {
         snapshot_digest: metadata.snapshot_digest,
         source_digest: metadata.source_digest,
@@ -310,7 +318,7 @@ fn contract_of(
         task_count: metadata.task_count,
         saved_output_contract_count: metadata.saved_output_contract_count,
         pvt_point_count: metadata.pvt_point_count,
-        target: metadata.target,
+        target: crate::simulation::execution::pool_words(width),
         save_policy: metadata.save_policy,
         model_identity_count: metadata.model_identity_count,
         memory_warning: metadata.memory_warning,
@@ -394,7 +402,8 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
             );
             let refused = engine_refusals::engine_refusal_issues(state.model(), &refusals);
             if refused.is_empty() {
-                report.prepared = Some(contract_of(*metadata));
+                let cap = state.model().preferences.simultaneous_tasks();
+                report.prepared = Some(contract_of(*metadata, cap));
             } else {
                 report.blockers.extend(refused);
             }

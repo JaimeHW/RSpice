@@ -239,7 +239,9 @@ impl ExecutionTargetCapabilities {
         writer.bool(self.background_execution);
         writer.bool(self.cancellable);
         writer.bool(self.sealed_netlist_input);
-        writer.u64(self.max_parallel_tasks);
+        // How many tasks solve at once is the machine's, not the run's: a
+        // run solves the same at any width, so the same run prepared on
+        // another machine is the same snapshot.
     }
 }
 

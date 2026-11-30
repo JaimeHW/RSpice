@@ -34,11 +34,24 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     runs_kept_row(ui, state);
 }
 
+/// The cores of the machine the app runs on; one in a browser, which asks
+/// no thread of std.
+fn cores() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    }
+}
+
 /// How many of a run's tasks solve at once: Auto, as many as the machine's
 /// cores and memory allow, or at most the number given. A browser runs one
 /// task at a time, which the row says in place of a number.
 fn simultaneous_tasks_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let cores = cores();
     let help = if cfg!(target_arch = "wasm32") {
         "Tasks of one run solved at once.".to_owned()
     } else {
