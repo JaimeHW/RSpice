@@ -194,6 +194,9 @@ pub struct MonteCarloSetup {
     pub confidence_pct: f64,
     /// Keep every trial's drawn parameter values with the run.
     pub save_parameters: bool,
+    /// Keep the trials for a later run of the same campaign to adopt.
+    #[serde(default)]
+    pub retain_trials: bool,
     /// Run the nominal point before the trials and keep it as the run's
     /// reference.
     pub nominal_first: bool,
@@ -211,6 +214,7 @@ impl Default for MonteCarloSetup {
             stop_when_known: false,
             confidence_pct: 95.0,
             save_parameters: false,
+            retain_trials: false,
             nominal_first: true,
             parameters: Vec::new(),
         }
@@ -224,6 +228,35 @@ impl MonteCarloSetup {
         match self.trials {
             1 => "Monte Carlo, 1 trial".to_owned(),
             trials => format!("Monte Carlo, {trials} trials"),
+        }
+    }
+
+    /// The campaign this setup draws over the deck `deck_digest` names: what
+    /// a trial depends on, and nothing it does not (how many trials, where
+    /// they start, when the run stops).
+    #[must_use]
+    pub fn campaign(&self, deck_digest: String) -> rspice_results::run_facts::MonteCarloCampaign {
+        rspice_results::run_facts::MonteCarloCampaign {
+            seed: self.seed,
+            method: format!("{:?}", self.method),
+            variation: format!("{:?}", self.variation),
+            parameters: self
+                .parameters
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{} {} {} {:?} {} {} {:?}",
+                        row.parameter,
+                        row.model.as_deref().unwrap_or("-"),
+                        row.file,
+                        row.distribution,
+                        row.sigma,
+                        if row.percent { "%" } else { "abs" },
+                        row.varies_in,
+                    )
+                })
+                .collect(),
+            deck_digest,
         }
     }
 
@@ -264,6 +297,7 @@ pub enum MonteCarloEdit {
     SetStopWhenKnown(bool),
     SetConfidence(f64),
     SetSaveParameters(bool),
+    SetRetainTrials(bool),
     SetNominalFirst(bool),
     /// Add `parameter` (of `model`, where it is a card's) from `file`,
     /// varied by one percent in process.
@@ -310,6 +344,7 @@ impl MonteCarloEdit {
             Self::SetStopWhenKnown(_) => "set-monte-carlo-auto-stop",
             Self::SetConfidence(_) => "set-monte-carlo-confidence",
             Self::SetSaveParameters(_) => "set-monte-carlo-save-parameters",
+            Self::SetRetainTrials(_) => "set-monte-carlo-retain-trials",
             Self::SetNominalFirst(_) => "set-monte-carlo-nominal-first",
             Self::AddParameter { .. } => "add-statistical-parameter",
             Self::SetParameter { .. } => "set-statistical-parameter",
@@ -384,6 +419,7 @@ impl MonteCarloEdit {
                 setup.confidence_pct = *confidence;
             }
             Self::SetSaveParameters(on) => setup.save_parameters = *on,
+            Self::SetRetainTrials(on) => setup.retain_trials = *on,
             Self::SetNominalFirst(on) => setup.nominal_first = *on,
             Self::AddParameter {
                 parameter,
@@ -453,6 +489,8 @@ impl MonteCarloEdit {
             Self::SetConfidence(confidence) => format!("Monte Carlo confidence {confidence} %"),
             Self::SetSaveParameters(true) => "Monte Carlo keeps each trial's parameters".to_owned(),
             Self::SetSaveParameters(false) => "Monte Carlo keeps no trial's parameters".to_owned(),
+            Self::SetRetainTrials(true) => "Monte Carlo keeps its trials for resume".to_owned(),
+            Self::SetRetainTrials(false) => "Monte Carlo keeps no trials for resume".to_owned(),
             Self::SetNominalFirst(true) => "Monte Carlo runs the nominal point first".to_owned(),
             Self::SetNominalFirst(false) => "Monte Carlo runs only the trials".to_owned(),
             Self::AddParameter { .. } => "Added a statistical parameter".to_owned(),

@@ -320,6 +320,9 @@ fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(on) = switch_row(ui, "Save each trial's parameters", setup.save_parameters) {
         edit(cx, MonteCarloEdit::SetSaveParameters(on));
     }
+    if let Some(on) = switch_row(ui, "Retain trials for resume", setup.retain_trials) {
+        edit(cx, MonteCarloEdit::SetRetainTrials(on));
+    }
 }
 
 impl Field {

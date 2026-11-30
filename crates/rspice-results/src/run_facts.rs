@@ -29,6 +29,22 @@ pub struct RunSweep {
     pub values: Vec<String>,
 }
 
+/// What a Monte Carlo campaign's trials are drawn from: its seed, sampling
+/// method and variation, its statistical parameter rows, and the deck they
+/// vary. A trial kept under one identity is the trial a later run of the
+/// same identity would draw and solve, so that run adopts it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonteCarloCampaign {
+    pub seed: u64,
+    pub method: String,
+    pub variation: String,
+    /// Each statistical parameter row, written out whole.
+    pub parameters: Vec<String>,
+    /// The deck's content digest and those of the model sources it reads.
+    pub deck_digest: String,
+}
+
 /// What a run set the engine to.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +87,9 @@ pub struct RunFacts {
     /// which read no file.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub deck: String,
+    /// The Monte Carlo campaign whose trials the run keeps for resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monte_carlo: Option<MonteCarloCampaign>,
 }
 
 impl RunFacts {
