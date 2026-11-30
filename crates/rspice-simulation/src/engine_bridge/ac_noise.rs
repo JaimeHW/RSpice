@@ -59,7 +59,7 @@ impl EngineBridge {
 
         let engine = self.engine_for_netlist(netlist);
         let ac_results = engine
-            .run_ac_with_abort(netlist, &frequencies, abort)
+            .run_ac_keeping_saves_with_abort(netlist, &frequencies, abort)
             .map_err(|e| self.translate_error(e))?;
         Self::finish_ac_run(netlist, frequencies, ac_results, abort)
     }

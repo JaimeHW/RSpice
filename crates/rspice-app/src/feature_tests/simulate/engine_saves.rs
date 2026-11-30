@@ -124,9 +124,8 @@ pub(super) fn held(
 /// Selected only, with one expression output and nothing else: the deck asks
 /// the engine to keep the two voltages the expression reads, so the transient
 /// stores those two and not `mid`, and the expression still evaluates to
-/// 20·log10(1/2) at every point. The AC analysis stores every signal whatever
-/// the deck says, and the run keeps of it the output alone, as it keeps of
-/// the transient.
+/// 20·log10(1/2) at every point. The AC keeps the same two while it solves,
+/// and the run keeps of each analysis the output alone.
 #[test]
 fn selected_only_keeps_what_its_outputs_read_and_an_expression_still_evaluates() {
     use rspice_results::analysis_type::AnalysisType;

@@ -635,3 +635,81 @@ fn single_precision_halves_a_large_acs_store() {
         "single precision stores {single_bytes} bytes, double {double_bytes}"
     );
 }
+
+/// The 300-rung ladder's AC over 1000 points, solved on one thread so the
+/// heap it holds is counted, with or without `saves` before its end card.
+fn ladder_ac(saves: Option<&str>) -> (crate::results::SimulationResult, usize) {
+    use rspice_simulation_contract::config::{AcAnalysisConfig, AnalysisConfig, FrequencySweep};
+
+    let mut deck = ladder_deck(300).replacen("PULSE", "DC 0 AC 1 PULSE", 1);
+    if let Some(saves) = saves {
+        deck = crate::netlist_preparation::splice_before_terminal_end_card(&deck, saves);
+    }
+    let config = AnalysisConfig::Ac(AcAnalysisConfig {
+        sweep_type: FrequencySweep::Linear,
+        num_points: 1000,
+        start_freq: 1e3,
+        stop_freq: 1e9,
+    });
+    let mut limits = rspice_core::ResourceLimits::default();
+    limits.max_parallel_workers = 1;
+    crate::test_memory::peak_heap(|| {
+        crate::engine_bridge::EngineBridge::new()
+            .with_resource_limits(limits)
+            .run(&config, &deck)
+            .expect("the AC runs")
+    })
+}
+
+/// An AC whose deck saves two of the ladder's signals keeps only those two
+/// while it solves, each the same samples as the AC keeping everything, and
+/// holds a small part of the heap and the store the whole sweep takes.
+#[test]
+fn an_ac_keeps_only_its_saved_signals_while_it_solves() {
+    use rspice_results::analysis_type::AnalysisType;
+
+    let (all, all_peak) = ladder_ac(None);
+    let (saved, saved_peak) = ladder_ac(Some(".SAVE V(n150) V(n300)"));
+    let waves = |result: &crate::results::SimulationResult| {
+        let crate::results::SimulationResult::Ac { waveforms, .. } = result else {
+            panic!("an AC result");
+        };
+        waveforms.clone()
+    };
+    let (all_waves, saved_waves) = (waves(&all), waves(&saved));
+    let mut names = saved_waves.keys().cloned().collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["V(N150)", "V(N300)"]);
+    assert!(
+        all_waves.len() > 300,
+        "{} signals kept whole",
+        all_waves.len()
+    );
+    for name in &names {
+        let bits = |wave: &crate::results::SampledWaveform| {
+            wave.y_values
+                .samples(..)
+                .chain(wave.y_imag.iter().flatten().copied())
+                .map(f64::to_bits)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&saved_waves[name]), bits(&all_waves[name]), "{name}");
+    }
+    let convert =
+        |result| crate::result_conversion::convert(result, AnalysisType::Ac, "AC", || 0.0);
+    let (all_bytes, saved_bytes) = (
+        stored_bytes(&mut convert(all)),
+        stored_bytes(&mut convert(saved)),
+    );
+    eprintln!(
+        "AC peak heap: saved {saved_peak} bytes, all {all_peak}; store: saved {saved_bytes}, all {all_bytes}"
+    );
+    assert!(
+        saved_peak * 4 < all_peak,
+        "heap {saved_peak} against {all_peak}"
+    );
+    assert!(
+        saved_bytes * 50 < all_bytes,
+        "store {saved_bytes} against {all_bytes}"
+    );
+}

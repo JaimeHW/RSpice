@@ -1411,6 +1411,23 @@ impl Netlist {
         self.skip_unreferenced_models
     }
 
+    /// Whether an analysis of `kind` keeps every signal it solves whatever
+    /// the save list says: the deck keeps everything, or its assertions, its
+    /// measurements of that analysis (`measured`, as a `.MEASURE` card names
+    /// it) or its printed outputs of it read the results after the solve.
+    pub fn reads_every_signal_of(&self, kind: OutputAnalysisKind, measured: &str) -> bool {
+        self.saves.keeps_everything()
+            || !self.assertions.is_empty()
+            || self
+                .measurements
+                .iter()
+                .any(|measure| measure.analysis.eq_ignore_ascii_case(measured))
+            || self.output_requests.iter().any(|request| {
+                request.directive != OutputDirectiveKind::Save
+                    && request.analysis.is_none_or(|analysis| analysis == kind)
+            })
+    }
+
     /// Resolved paths read by `.INCLUDE`/`.LIB` expansion, including empty
     /// files and library sections. Excludes the root (`source_path`) and files
     /// loaded later by device elaboration. Sealed inputs retain virtual paths.

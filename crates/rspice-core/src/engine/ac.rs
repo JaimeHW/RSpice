@@ -426,6 +426,59 @@ struct XspiceAcOutputElement<'a> {
     output_type: crate::xspice::PortType,
 }
 
+/// What an AC sweep keeps of each frequency's solution when it honours the
+/// deck's save list: the saved node voltages and branch currents, by their
+/// places in the whole solution.
+struct AcKept {
+    nodes: Vec<usize>,
+    branches: Vec<usize>,
+    node_names: Vec<String>,
+    branch_names: Vec<String>,
+}
+
+impl AcKept {
+    /// What `netlist`'s save list keeps of a sweep over `node_names` and
+    /// `branch_names`, or `None` when the sweep keeps everything: no save
+    /// list, one saving everything, or AC measurements, assertions or
+    /// printed outputs that read the sweep after it is solved.
+    fn of(netlist: &Netlist, node_names: &[String], branch_names: &[String]) -> Option<Self> {
+        if netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Ac, "ac") {
+            return None;
+        }
+        let saves = &netlist.saves;
+        let nodes: Vec<usize> = (0..node_names.len())
+            .filter(|&node| saves.retains_voltage_operand(&node_names[node]))
+            .collect();
+        let branches: Vec<usize> = (0..branch_names.len())
+            .filter(|&branch| saves.selects(&format!("I({})", branch_names[branch])))
+            .collect();
+        Some(Self {
+            node_names: nodes.iter().map(|&node| node_names[node].clone()).collect(),
+            branch_names: branches
+                .iter()
+                .map(|&branch| branch_names[branch].clone())
+                .collect(),
+            nodes,
+            branches,
+        })
+    }
+
+    /// What a frequency keeps of its `solution` and its branch `currents`.
+    fn point(&self, frequency: Value, solution: &[Complex64], currents: &[Complex64]) -> AcResult {
+        AcResult {
+            frequency,
+            node_names: self.node_names.clone(),
+            branch_names: self.branch_names.clone(),
+            voltages: self.nodes.iter().map(|&node| solution[node]).collect(),
+            currents: self
+                .branches
+                .iter()
+                .map(|&branch| currents[branch])
+                .collect(),
+        }
+    }
+}
+
 impl Engine {
     /// Align every stateful nonlinear model and behavioral-source Jacobian
     /// with a supplied operating state before building a small-signal
@@ -3175,7 +3228,22 @@ impl Engine {
         frequencies: &[Value],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<AcResult>, SimulationError> {
-        self.run_ac_sweep(netlist, frequencies, None, abort)
+        self.run_ac_sweep(netlist, frequencies, None, false, abort)
+    }
+
+    /// Run an AC sweep as [`Self::run_ac_with_abort`] does, keeping at each
+    /// frequency only the node voltages and branch currents the deck's save
+    /// list keeps, as a transient keeps its rows: a deck saving two signals of
+    /// a large circuit holds two signals' sweep. A deck with no save list, one
+    /// saving everything, or one whose AC measurements, assertions or printed
+    /// outputs read the sweep after it is solved keeps every signal.
+    pub fn run_ac_keeping_saves_with_abort(
+        &self,
+        netlist: &Netlist,
+        frequencies: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<AcResult>, SimulationError> {
+        self.run_ac_sweep(netlist, frequencies, None, true, abort)
     }
 
     /// Run an AC sweep as [`Self::run_ac_with_abort`] does, with the
@@ -3189,7 +3257,13 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<AcSweepWithBias, SimulationError> {
         let mut operating_point = Vec::new();
-        let results = self.run_ac_sweep(netlist, frequencies, Some(&mut operating_point), abort)?;
+        let results = self.run_ac_sweep(
+            netlist,
+            frequencies,
+            Some(&mut operating_point),
+            false,
+            abort,
+        )?;
         Ok((results, operating_point))
     }
 
@@ -3198,6 +3272,7 @@ impl Engine {
         netlist: &Netlist,
         frequencies: &[Value],
         operating_point: Option<&mut Vec<(String, Value)>>,
+        keep_saves: bool,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<AcResult>, SimulationError> {
         if abort.is_aborted() {
@@ -3250,6 +3325,11 @@ impl Engine {
                 index
             })
             .collect::<Vec<_>>();
+        let kept = if keep_saves {
+            AcKept::of(netlist, &node_names, &branch_names)
+        } else {
+            None
+        };
         // Closure to solve at a single frequency. Takes the circuit as a
         // parameter so the parallel path below can hand each worker its own
         // clone (device-evaluation caches are Cell-based and not Sync).
@@ -3282,12 +3362,15 @@ impl Engine {
                 })?);
             }
 
-            Ok(AcResult {
-                frequency: freq,
-                node_names: node_names.clone(),
-                branch_names: branch_names.clone(),
-                voltages: solution[..num_nodes].to_vec(),
-                currents,
+            Ok(match &kept {
+                None => AcResult {
+                    frequency: freq,
+                    node_names: node_names.clone(),
+                    branch_names: branch_names.clone(),
+                    voltages: solution[..num_nodes].to_vec(),
+                    currents,
+                },
+                Some(kept) => kept.point(freq, &solution, &currents),
             })
         };
 
