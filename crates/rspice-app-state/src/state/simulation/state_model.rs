@@ -123,9 +123,13 @@ pub struct RunAgainRequest {
     pub run: RunId,
     /// The tasks, as its record names them.
     pub tasks: Vec<crate::product::AnalysisInstanceId>,
-    /// What they are, as a run of them alone is named after its source:
-    /// `TT, 27 °C, r = 1k` or `3 failed points`.
+    /// What they are, as the run's log says it runs them again:
+    /// `point 017` or `3 failed points`.
     pub words: String,
+    /// The one point asked for, as its corner reads: `TT, 27 °C, r = 1k`.
+    /// A run of it alone is named by it, and one of several tasks by
+    /// [`Self::words`].
+    pub point: Option<String>,
 }
 
 /// A run that ended, by its number, with the test it ran at the revision the

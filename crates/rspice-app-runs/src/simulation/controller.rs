@@ -771,7 +771,7 @@ impl SimulationController {
                 facts
             });
             if let Some(again) = again.as_ref() {
-                run.rename(&again.name());
+                run.rename(&again.name(run.id));
             }
         }
         let run_id = run.id;

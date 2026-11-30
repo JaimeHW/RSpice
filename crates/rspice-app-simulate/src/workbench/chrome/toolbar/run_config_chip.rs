@@ -77,6 +77,8 @@ pub(in crate::workbench) enum ChipState<'a> {
     /// trials it ran of those it would have.
     Finished {
         run: u64,
+        /// The name it has beside its number, if it has one.
+        name: Option<&'a str>,
         tasks: usize,
         seconds: f64,
         known_after: Option<(usize, u32)>,
@@ -85,6 +87,7 @@ pub(in crate::workbench) enum ChipState<'a> {
     /// error its log holds.
     Failed {
         run: u64,
+        name: Option<&'a str>,
         failed: usize,
         tasks: usize,
         why: Option<String>,
@@ -167,12 +170,14 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         ),
         ChipState::Finished {
             run,
+            name,
             tasks,
             seconds,
             known_after,
         } => (
             ChipLead::Icon(WorkbenchIcon::Check),
-            format!("Run {run} \u{00b7} {test}"),
+            // A run with a name of its own is named by it, not its test's.
+            format!("Run {run} \u{00b7} {}", name.unwrap_or(&test)),
             format!(
                 "{} \u{00b7} {}",
                 known_after.map_or_else(
@@ -187,6 +192,7 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
             failed,
             tasks,
             why,
+            ..
         } => (
             ChipLead::Problem(Problem::Failure),
             if *tasks > 1 {
@@ -205,6 +211,11 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
     let accessibility = match state {
         ChipState::Idle => format!("Test {title}, {summary}; {CHOOSE}"),
         ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
+        ChipState::Failed {
+            run,
+            name: Some(name),
+            ..
+        } => format!("{title}, Run {run} \u{00b7} {name}, {summary}; {CHOOSE}"),
         _ => format!("{title}, {summary}; {CHOOSE}"),
     };
     RunConfigChipCopy {
@@ -1348,6 +1359,7 @@ mod tests {
             &model,
             &ChipState::Finished {
                 run: 6,
+                name: None,
                 tasks: 90,
                 seconds: 252.0,
                 known_after: None,
@@ -1360,6 +1372,7 @@ mod tests {
             &model,
             &ChipState::Failed {
                 run: 6,
+                name: None,
                 failed: 3,
                 tasks: 90,
                 why: Some("Time step too small.".to_owned()),
@@ -1367,6 +1380,37 @@ mod tests {
         );
         assert_eq!(failed.title, "Run 6 \u{00b7} 3 of 90 tasks failed");
         assert_eq!(failed.summary, "Time step too small \u{00b7} Runs tab");
+
+        // A run named after the one it reran is named by that, label and
+        // hover alike.
+        let rerun = "Rerun of Run 5: TT, 27 \u{00b0}C, r = 1k";
+        let finished = run_config_chip_copy(
+            &model,
+            &ChipState::Finished {
+                run: 6,
+                name: Some(rerun),
+                tasks: 1,
+                seconds: 0.5,
+                known_after: None,
+            },
+        );
+        assert_eq!(finished.title, format!("Run 6 \u{00b7} {rerun}"));
+        assert!(finished.accessibility.starts_with(&finished.title));
+        let failed = run_config_chip_copy(
+            &model,
+            &ChipState::Failed {
+                run: 6,
+                name: Some(rerun),
+                failed: 1,
+                tasks: 1,
+                why: None,
+            },
+        );
+        assert!(
+            failed.accessibility.contains(rerun),
+            "{}",
+            failed.accessibility
+        );
     }
 
     /// The chip counts the analyses Run runs, a sweep's own operating point

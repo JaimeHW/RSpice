@@ -977,6 +977,15 @@ fn ask_to_run_again(
     } else {
         (vec![row.task.task], point_words(run, row.task.task))
     };
+    // One point is named by its corner.
+    let point = match picked.as_slice() {
+        [task] => rows
+            .iter()
+            .find(|other| other.task.run == row.task.run && other.task.task == *task)
+            .map(|other| other.corner.clone())
+            .filter(|corner| !corner.is_empty()),
+        _ => None,
+    };
     let Some(receipt) = run.prepared_receipt() else {
         return;
     };
@@ -989,6 +998,7 @@ fn ask_to_run_again(
         run: row.task.run,
         tasks,
         words,
+        point,
     });
 }
 

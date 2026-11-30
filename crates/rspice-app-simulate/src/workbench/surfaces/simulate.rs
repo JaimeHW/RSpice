@@ -388,10 +388,12 @@ fn flat_notice(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 
 /// The newest run this plan produced that holds a dataset: where it sits in
 /// history and which run it is.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PriorPlanRun {
     index: usize,
     sequence: u64,
+    /// The name it has beside its number, if it has one.
+    name: Option<String>,
 }
 
 /// The newest retained run this plan produced.
@@ -415,9 +417,11 @@ fn prior_plan_run(model: &Model) -> Option<PriorPlanRun> {
                 .and_then(crate::state::PreparedRunReceipt::simulation_plan_id)
                 == Some(plan_id)
     })?;
+    let run = &simulation.retained.runs[index];
     Some(PriorPlanRun {
         index,
-        sequence: simulation.retained.runs[index].id,
+        sequence: run.id,
+        name: run.own_name().map(str::to_owned),
     })
 }
 

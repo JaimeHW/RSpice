@@ -248,6 +248,7 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
     if run.success {
         return ChipState::Finished {
             run: run.id,
+            name: run.own_name(),
             tasks,
             seconds: run.elapsed_time,
             known_after: known_after(model, run),
@@ -260,6 +261,7 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
         .count();
     ChipState::Failed {
         run: run.id,
+        name: run.own_name(),
         failed: tasks.saturating_sub(solved).max(1),
         tasks,
         why: run

@@ -126,10 +126,17 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             models = Some(page_models::bar(ui, cx));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(prior) = prior {
+            if let Some(prior) = &prior {
+                let hover = match &prior.name {
+                    Some(name) => format!(
+                        "Open this test's newest run, Run {} \u{b7} {name}, in Results",
+                        prior.sequence
+                    ),
+                    None => "Open this test's newest run in Results".to_owned(),
+                };
                 open_prior = Button::new(&format!("Open Run {}", prior.sequence))
                     .show(ui)
-                    .on_hover_text("Open this test's newest run in Results")
+                    .on_hover_text(hover)
                     .clicked();
             }
             if let Some((label, availability)) = &plot {

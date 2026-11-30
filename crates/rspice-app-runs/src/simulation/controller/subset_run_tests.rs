@@ -156,6 +156,7 @@ fn ask(state: &mut RunTestHost, tasks: Vec<AnalysisInstanceId>, words: &str) {
         run,
         tasks,
         words: words.to_owned(),
+        point: None,
     });
 }
 
@@ -211,6 +212,9 @@ fn rerun_failed_after_a_fix_the_test_does_not_own_makes_a_run_named_after_its_so
 
     set_variable(&mut state, "k", "500");
     ask(&mut state, failed.clone(), "1 failed point");
+    if let Some(request) = state.model.simulation.execution.run_again.as_mut() {
+        request.point = Some("TT, 27 \u{b0}C, r = 1k".to_owned());
+    }
     settle(&mut controller, &mut state);
 
     let runs = &state.model.simulation.retained.runs;
@@ -228,7 +232,14 @@ fn rerun_failed_after_a_fix_the_test_does_not_own_makes_a_run_named_after_its_so
         .expect("a run of the failed point");
     assert_eq!(
         again.name(),
-        format!("{}: 1 failed point again", source.name())
+        format!(
+            "Run {} \u{b7} Rerun of Run {}: TT, 27 \u{b0}C, r = 1k",
+            again.id, source.id
+        )
+    );
+    assert_eq!(
+        again.own_name(),
+        Some(format!("Rerun of Run {}: TT, 27 \u{b0}C, r = 1k", source.id).as_str())
     );
     assert_eq!(again.lifecycle, SimulationRunLifecycle::Completed);
     assert_eq!(tasks_of(again), failed);

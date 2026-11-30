@@ -356,6 +356,23 @@ impl SimulationRun {
         self.data.name(Self::local_offset(self.timestamp))
     }
 
+    /// The name the run has beside its number: `Rerun of Run 1: 3 failed
+    /// points` for `Run 4 · Rerun of Run 1: 3 failed points`. `None` for a
+    /// run named by its number alone.
+    #[must_use]
+    pub fn own_name(&self) -> Option<&str> {
+        let name = self.name();
+        let number = format!("Run {}", self.id);
+        if name == number {
+            return None;
+        }
+        Some(
+            name.strip_prefix(&number)
+                .and_then(|rest| rest.strip_prefix(" \u{b7} "))
+                .unwrap_or(name),
+        )
+    }
+
     /// Name the run `name`; its label goes on carrying its start.
     pub fn rename(&mut self, name: &str) {
         let offset = Self::local_offset(self.timestamp);

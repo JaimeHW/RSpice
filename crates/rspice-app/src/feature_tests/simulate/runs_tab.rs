@@ -687,6 +687,9 @@ fn rerun_failed_runs_the_failed_task_again_into_its_run() {
         .expect("the task is asked for");
     assert_eq!(request.words, format!("point {}", done.task.task + 1));
     assert_eq!(request.tasks.len(), 1);
+    // A run of the one point alone is named by its corner.
+    assert!(!done.corner.is_empty());
+    assert_eq!(request.point.as_deref(), Some(done.corner.as_str()));
 
     app.state.workbench.runs_view.selected = Some(failed.task);
     assert_eq!(
@@ -707,6 +710,7 @@ fn rerun_failed_runs_the_failed_task_again_into_its_run() {
         .expect("the failed task is asked for");
     assert_eq!(request.tasks, vec![failed_task]);
     assert_eq!(request.words, "1 failed point");
+    assert_eq!(request.point.as_deref(), Some(failed.corner.as_str()));
 
     host.model.simulation.execution.run_again = Some(request);
     let mut controller = SimulationController::new();

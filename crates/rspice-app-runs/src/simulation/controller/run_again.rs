@@ -22,15 +22,25 @@ pub(super) struct RunAgain {
     source_name: String,
     /// What the tasks are, as the reader asked for them.
     words: String,
+    /// What a run of them alone is named by: the one point's corner, or
+    /// the words.
+    what: String,
     /// Whether the run's design and test stand as it ran them, so the tasks
     /// fill that run rather than making one of their own.
     into_source: bool,
 }
 
 impl RunAgain {
-    /// The name of a run of the tasks alone: `Run 12: 3 failed points again`.
-    pub(super) fn name(&self) -> String {
-        format!("{}: {} again", self.source_name, self.words)
+    /// What a run of the tasks alone is: `Rerun of Run 12: 3 failed points`.
+    pub(super) fn title(&self) -> String {
+        format!("Rerun of Run {}: {}", self.source, self.what)
+    }
+
+    /// The name of the run of the tasks alone numbered `number`, which
+    /// keeps its number beside what it is: `Run 13 · Rerun of Run 12: 3
+    /// failed points`.
+    pub(super) fn name(&self, number: u64) -> String {
+        format!("Run {number} \u{b7} {}", self.title())
     }
 }
 
@@ -127,6 +137,10 @@ impl SimulationController {
         let again = RunAgain {
             source: source_sequence,
             source_name,
+            what: request
+                .point
+                .filter(|point| !point.trim().is_empty())
+                .unwrap_or_else(|| request.words.clone()),
             words: request.words,
             into_source,
         };
@@ -146,7 +160,7 @@ impl SimulationController {
         dispatch: AuthorizedRunDispatch,
         again: RunAgain,
     ) {
-        let name = again.name();
+        let name = again.title();
         let ticket = self.take_queue_ticket();
         state.model_mut().record(
             LogSeverity::Info,
