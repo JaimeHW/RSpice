@@ -41,7 +41,7 @@ rspice-schematic-editor.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # License verification is pure Rust on every target. Native clients retain
 # dalek's precomputed tables for maximum throughput.
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
 
 tokio = { version = "1", features = ["sync", "macros", "time", "rt-multi-thread"] }
 # Live-session relay socket (ADR 0082). rustls + webpki roots keep the
@@ -80,7 +80,7 @@ windows-sys = { version = "0.61", features = [
 # precomputed basepoint table, not a different Ed25519 algorithm or policy.
 # Browser license checks are rare, so retain exact verification semantics and
 # zeroization without carrying that table in either browser image.
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize"] }
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, features = ["veriloga"] }
 tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
 wasm-bindgen = "0.2"
