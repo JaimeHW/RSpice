@@ -21,8 +21,8 @@ use crate::state::{
     AnalysisResultFamilyMetadata, AnalysisType, DesignVariableQuantity, PreparedRunReceipt,
 };
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun,
-    fitted_standard_width,
+    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TABLE_EDGE_INSET,
+    TableState, TextRun, fitted_standard_width,
 };
 use crate::ui::widgets::{Problem, SegmentedWidth, menu_radio_rows, segmented};
 use crate::workbench::app_state::Model;
@@ -955,7 +955,8 @@ fn edit(cx: &mut Cx<'_, SimulateFeature>, change: OptimizationEdit) {
 }
 
 /// Columns as wide as the widest of their head and cells; the last takes
-/// the rest.
+/// the rest. The first stands its words in from the table's edge, which is
+/// further than a cell's pad, so it is that much wider.
 pub(super) fn fitted_columns(
     ui: &Ui,
     heads: &[&str],
@@ -968,8 +969,14 @@ pub(super) fn fitted_columns(
         .zip(numeric)
         .enumerate()
         .map(|(index, (head, numeric))| {
+            let edge = if index == 0 {
+                (TABLE_EDGE_INSET - CELL_PAD).max(0.0)
+            } else {
+                0.0
+            };
             let width =
-                fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(index)));
+                fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(index)))
+                    + edge;
             match (index == last, numeric) {
                 (true, _) => Column::name(*head, width),
                 (false, true) => Column::number(*head, width),
