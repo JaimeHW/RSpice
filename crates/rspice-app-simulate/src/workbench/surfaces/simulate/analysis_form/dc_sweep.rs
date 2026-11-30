@@ -35,6 +35,8 @@ pub(crate) struct DcSweepNames<'a> {
     /// The design's resistors, capacitors and inductors, each spelled as the
     /// parameter a sweep of it steps: `R1:R`.
     pub devices: &'a [String],
+    /// The models the design's parts are bound to, by card name.
+    pub models: &'a [String],
 }
 
 /// What a DC sweep steps.
@@ -44,15 +46,18 @@ pub(super) enum SweepKind {
     Temperature,
     Variable,
     Device,
+    /// A parameter of a model card, which moves every part bound to it.
+    Model,
 }
 
 impl SweepKind {
     /// What the first sweep can step, in the Sweep row's order.
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Source,
         Self::Temperature,
         Self::Variable,
         Self::Device,
+        Self::Model,
     ];
     /// What a nested sweep can step: its outer loop sets a source or the
     /// temperature between curves, and nothing else.
@@ -64,6 +69,7 @@ impl SweepKind {
             Self::Temperature => "Temperature",
             Self::Variable => "Design variable",
             Self::Device => "Device parameter",
+            Self::Model => "Model parameter",
         }
     }
 
@@ -75,6 +81,8 @@ impl SweepKind {
             Self::Temperature => None,
             Self::Variable => Some(("Variable", "name")),
             Self::Device => Some(("Parameter", "R1:R")),
+            // Two rows of its own: the model, then its parameter.
+            Self::Model => None,
         }
     }
 
@@ -84,7 +92,7 @@ impl SweepKind {
         match self {
             Self::Source => Some(PickKind::Source),
             Self::Device => Some(PickKind::Instance),
-            Self::Temperature | Self::Variable => None,
+            Self::Temperature | Self::Variable | Self::Model => None,
         }
     }
 
@@ -94,6 +102,7 @@ impl SweepKind {
             Self::Temperature => &[],
             Self::Variable => names.variables,
             Self::Device => names.devices,
+            Self::Model => names.models,
         }
     }
 }
@@ -106,6 +115,7 @@ impl SweepKind {
             Self::Temperature => "temperatures",
             Self::Variable => "design variables",
             Self::Device => "resistors, capacitors or inductors",
+            Self::Model => "models",
         }
     }
 }
@@ -157,6 +167,14 @@ pub(super) fn kind_of(
         SweepKind::Temperature
     } else if holds(names.variables) {
         SweepKind::Variable
+    } else if let Some((model, _)) = name.split_once(':')
+        && (names
+            .models
+            .iter()
+            .any(|held| held.eq_ignore_ascii_case(model.trim()))
+            || chosen == Some(SweepKind::Model))
+    {
+        SweepKind::Model
     } else if name.contains([':', '@']) || (!name.is_empty() && names.devices.iter().any(device)) {
         SweepKind::Device
     } else if holds(names.sources) {
@@ -230,7 +248,45 @@ fn stepped_rows(
             }
         }
     }
+    if kind == SweepKind::Model {
+        model_rows(ui, suffix, source, names);
+    }
     (kind, kind != current)
+}
+
+/// The rows of a model-parameter sweep: the model, offered from the models
+/// the design's parts are bound to, then the parameter of its card. The deck
+/// writes the pair as one name, `NM:VTO`, and the engine refuses a parameter
+/// the card does not state by name before the sweep.
+fn model_rows(ui: &mut Ui, suffix: &str, source: &mut String, names: &DcSweepNames<'_>) {
+    let (mut model, mut parameter) = source.split_once(':').map_or_else(
+        || (source.trim().to_owned(), String::new()),
+        |(model, parameter)| (model.trim().to_owned(), parameter.trim().to_owned()),
+    );
+    offered_name_row(
+        ui,
+        &format!("Model{suffix}"),
+        None,
+        &mut model,
+        NameRow {
+            offered: names.models,
+            list: false,
+            stale: None,
+            pick: None,
+            repeat: false,
+            empty: "The design binds no models".to_owned(),
+        },
+        ui.is_enabled(),
+    );
+    input_row(ui, &format!("Parameter{suffix}"), &mut parameter);
+    let spelled = if model.trim().is_empty() && parameter.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}:{}", model.trim(), parameter.trim())
+    };
+    if spelled != *source {
+        *source = spelled;
+    }
 }
 
 /// The rows of one axis's values, for `mode`'s spacing: a list, or a start,
@@ -271,6 +327,7 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, form: FormNames<'_>) {
         sources: form.names.offered(DesignNameKind::Source),
         variables: form.variables,
         devices: &devices,
+        models: form.names.models(),
     };
     let (kind, changed) = stepped_rows(ui, &SweepKind::ALL, "", &mut setup.source, &names, form);
     if changed && kind != SweepKind::Source {
@@ -597,16 +654,24 @@ mod tests {
     fn a_typed_name_is_read_as_the_engine_reads_it() {
         let variables = ["rload".to_owned()];
         let devices = ["R1:R".to_owned()];
+        let models = ["NM".to_owned()];
         let names = DcSweepNames {
             sources: &[],
             variables: &variables,
             devices: &devices,
+            models: &models,
         };
         assert_eq!(kind_of("temper", &names, None), SweepKind::Temperature);
         assert_eq!(kind_of("RLOAD", &names, None), SweepKind::Variable);
         assert_eq!(kind_of("r1", &names, None), SweepKind::Device);
         assert_eq!(kind_of("M3:W", &names, None), SweepKind::Device);
         assert_eq!(kind_of("V9", &names, None), SweepKind::Source);
+        assert_eq!(kind_of("nm:vto", &names, None), SweepKind::Model);
+        assert_eq!(
+            kind_of("PM:", &names, Some(SweepKind::Model)),
+            SweepKind::Model,
+            "a model typed by hand stays a model parameter"
+        );
         assert_eq!(
             kind_of("vth", &names, Some(SweepKind::Variable)),
             SweepKind::Variable

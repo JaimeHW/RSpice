@@ -770,31 +770,67 @@ impl Engine {
     }
 
     /// The override a `.DC` source that is no independent source, parameter
-    /// or temperature sweeps: a device parameter (`R1`, `R1:R`) and, in the
-    /// Xyce dialect, a parameter of a top-level model card (`DMOD:IS`).
+    /// or temperature sweeps: a device parameter (`R1`, `R1:R`) and a
+    /// parameter of a top-level model card (`DMOD:IS`), which moves every
+    /// instance bound to that model together.
     ///
     /// Xyce sets a sweep's name through `setParam` (N_ANP_SweepParam.C:541),
     /// which looks the name up as a device entity, instance or model alike
     /// (N_DEV_DeviceMgr.C:6566), and reprocesses a model's parameters after
     /// the change (N_DEV_DeviceMgr.C:6600). ngspice 46 refuses the sweep
     /// ("Voltage source, current source, or resistor named "dmod:is" is not
-    /// in the circuit"), so the other dialects keep refusing it.
-    fn dc_sweep_parameter_override(&self, netlist: &Netlist, source_name: &str) -> Option<String> {
-        canonical_device_parameter_sweep_source(netlist, source_name).or_else(|| {
-            if self.config.spice_dialect != crate::config::SpiceDialect::Xyce {
-                return None;
-            }
-            let (model_name, parameter) = source_name.trim().rsplit_once(':')?;
-            let parameter = parameter.trim();
-            if parameter.is_empty() {
-                return None;
-            }
-            let model = netlist
-                .models
-                .iter()
-                .find(|model| model.name.eq_ignore_ascii_case(model_name.trim()))?;
-            Some(format!("{}:{}", model.name, parameter.to_ascii_uppercase()))
-        })
+    /// in the circuit"), so its dialect keeps refusing it.
+    ///
+    /// A model parameter the card does not state is refused here, before any
+    /// point solves, by the model's and the parameter's names: a name the card
+    /// does not hold would otherwise sweep nothing and return a flat curve.
+    fn dc_sweep_parameter_override(
+        &self,
+        netlist: &Netlist,
+        source_name: &str,
+    ) -> Result<Option<String>, SimulationError> {
+        if let Some(device) = canonical_device_parameter_sweep_source(netlist, source_name) {
+            return Ok(Some(device));
+        }
+        if self.config.spice_dialect == crate::config::SpiceDialect::Ngspice {
+            return Ok(None);
+        }
+        let Some((model_name, parameter)) = source_name.trim().rsplit_once(':') else {
+            return Ok(None);
+        };
+        let parameter = parameter.trim();
+        if parameter.is_empty() {
+            return Ok(None);
+        }
+        let Some(model) = netlist
+            .models
+            .iter()
+            .find(|model| model.name.eq_ignore_ascii_case(model_name.trim()))
+        else {
+            return Ok(None);
+        };
+        let stated = model
+            .params
+            .iter()
+            .map(|(name, _)| name)
+            .chain(model.expr_params.iter().map(|(name, _)| name))
+            .any(|name| name.eq_ignore_ascii_case(parameter));
+        if !stated {
+            return Err(SimulationError::Circuit(format!(
+                "Model {} has no parameter {} on its card, so a DC sweep of {}:{} would move \
+                 nothing; sweep a parameter the card states, or state {} on the card",
+                model.name,
+                parameter.to_ascii_uppercase(),
+                model.name,
+                parameter.to_ascii_uppercase(),
+                parameter.to_ascii_uppercase(),
+            )));
+        }
+        Ok(Some(format!(
+            "{}:{}",
+            model.name,
+            parameter.to_ascii_uppercase()
+        )))
     }
 
     fn populate_dc_observables(
@@ -1823,7 +1859,7 @@ impl Engine {
         let outer_is_temp = sweep2.source.eq_ignore_ascii_case("TEMP")
             || sweep2.source.eq_ignore_ascii_case("TEMPER");
         let outer_is_parameter = Self::netlist_has_numeric_parameter(netlist, &sweep2.source);
-        let outer_device_parameter = self.dc_sweep_parameter_override(netlist, &sweep2.source);
+        let outer_device_parameter = self.dc_sweep_parameter_override(netlist, &sweep2.source)?;
 
         let mut results = Vec::new();
         let mut retained_values = 0usize;
@@ -2112,7 +2148,7 @@ impl Engine {
             );
         }
 
-        if let Some(device_parameter) = self.dc_sweep_parameter_override(netlist, source_name) {
+        if let Some(device_parameter) = self.dc_sweep_parameter_override(netlist, source_name)? {
             return self.run_dc_parameter_sweep_spec_with_report_and_abort(
                 netlist,
                 &device_parameter,
@@ -2442,7 +2478,7 @@ impl Engine {
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
-        let variable = self.dc_sweep_variable(netlist, source_name);
+        let variable = self.dc_sweep_variable(netlist, source_name)?;
         let mut results =
             Vec::with_capacity(sweep_points.len().min(DC_SWEEP_RESULT_PREALLOC_LIMIT));
         let mut retained_values = 0usize;
@@ -2488,16 +2524,22 @@ impl Engine {
         &self,
         netlist: &Netlist,
         source_name: &str,
-    ) -> DcSweepVariable {
-        if source_name.eq_ignore_ascii_case("TEMP") || source_name.eq_ignore_ascii_case("TEMPER") {
-            DcSweepVariable::Temperature
-        } else if Self::netlist_has_numeric_parameter(netlist, source_name) {
-            DcSweepVariable::Parameter(source_name.to_owned())
-        } else if let Some(parameter) = self.dc_sweep_parameter_override(netlist, source_name) {
-            DcSweepVariable::Parameter(parameter)
-        } else {
-            DcSweepVariable::Source(source_name.to_owned())
-        }
+    ) -> Result<DcSweepVariable, SimulationError> {
+        Ok(
+            if source_name.eq_ignore_ascii_case("TEMP")
+                || source_name.eq_ignore_ascii_case("TEMPER")
+            {
+                DcSweepVariable::Temperature
+            } else if Self::netlist_has_numeric_parameter(netlist, source_name) {
+                DcSweepVariable::Parameter(source_name.to_owned())
+            } else if let Some(parameter) =
+                self.dc_sweep_parameter_override(netlist, source_name)?
+            {
+                DcSweepVariable::Parameter(parameter)
+            } else {
+                DcSweepVariable::Source(source_name.to_owned())
+            },
+        )
     }
 
     /// The deck one independent DC sweep point solves, and for a temperature
@@ -3227,7 +3269,24 @@ mod tests {
             );
         }
 
-        let error = Engine::default()
+        // The default dialect sweeps it too; its diode differs from the Xyce
+        // dialect's by tens of microvolts here, not by the 17 mV a step of IS
+        // moves the node.
+        let best = Engine::default()
+            .run_dc_sweep_spec_with_report_and_abort(&netlist, "DMOD:IS", &sweep, &NoAbort)
+            .expect("the default dialect sweeps a model parameter");
+        for (point, xyce) in best.iter().zip(&points) {
+            let (best, xyce) = (
+                point.result.try_voltage_named("2").expect("node 2"),
+                xyce.result.try_voltage_named("2").expect("node 2"),
+            );
+            assert!((best - xyce).abs() <= 1e-4, "{best} != {xyce}");
+        }
+
+        let ngspice = Engine::new(
+            crate::engine::SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice),
+        );
+        let error = ngspice
             .run_dc_sweep_spec_with_report_and_abort(&netlist, "DMOD:IS", &sweep, &NoAbort)
             .expect_err("ngspice refuses a model parameter as a .DC source");
         assert!(

@@ -420,9 +420,10 @@ impl Engine {
                     result.points.len()
                 )));
             }
-            let inner_variable = self.dc_sweep_variable(netlist, source);
-            let outer_variable =
-                sweep2.map(|sweep2| self.dc_sweep_variable(netlist, &sweep2.source));
+            let inner_variable = self.dc_sweep_variable(netlist, source)?;
+            let outer_variable = sweep2
+                .map(|sweep2| self.dc_sweep_variable(netlist, &sweep2.source))
+                .transpose()?;
             let inner_count = result
                 .axes
                 .last()

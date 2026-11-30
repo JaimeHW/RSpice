@@ -26,6 +26,8 @@ pub struct DesignNames {
     probes: Vec<String>,
     /// The differential loop probes among `probes`.
     differential_probes: Vec<String>,
+    /// The models the design's parts are bound to, by card name.
+    models: Vec<String>,
     /// `V(net)` for every net and `I(part)` for every part.
     signals: Vec<String>,
     /// Why the design could not be read, when it could not be. No name is
@@ -57,9 +59,23 @@ impl DesignNames {
             parts,
             probes,
             differential_probes: Vec::new(),
+            models: Vec::new(),
             signals,
             unavailable: None,
         }
+    }
+
+    /// The same names, with the models the design's parts are bound to.
+    #[must_use]
+    pub fn with_models(mut self, models: Vec<String>) -> Self {
+        self.models = models;
+        self
+    }
+
+    /// The models the design's parts are bound to, by card name.
+    #[must_use]
+    pub fn models(&self) -> &[String] {
+        &self.models
     }
 
     /// The same names, with the differential loop probes among the probes.
@@ -87,6 +103,7 @@ impl DesignNames {
             parts: Vec::new(),
             probes: Vec::new(),
             differential_probes: Vec::new(),
+            models: Vec::new(),
             signals: Vec::new(),
             unavailable: None,
         }
@@ -180,8 +197,10 @@ impl DesignNames {
                 {
                     None
                 } else if let Some((part, _)) = name.split_once(':') {
-                    (!holds(&self.parts, part))
-                        .then(|| format!("No part {} in {}", part.trim(), self.design))
+                    // A model's parameter is its card's to check, and the
+                    // engine refuses one the card does not state by name.
+                    (!holds(&self.parts, part) && !holds(&self.models, part))
+                        .then(|| format!("No part or model {} in {}", part.trim(), self.design))
                 } else {
                     (!holds(&self.sources, name))
                         .then(|| missing("source or design variable"))
@@ -267,7 +286,7 @@ impl Model {
     /// The names of the design the active test runs, listed once per design
     /// and kept while it is unchanged.
     pub fn design_names(&self) -> Arc<DesignNames> {
-        type Listed = (usize, [Vec<String>; 2], Arc<DesignNames>);
+        type Listed = (usize, [Vec<String>; 3], Arc<DesignNames>);
         thread_local! {
             /// The occurrence list and probes last asked about, and the
             /// names read from them.
@@ -278,6 +297,7 @@ impl Model {
         let probes = [
             self.schematic.placed_loop_probe_names(),
             self.schematic.placed_differential_probe_names(),
+            self.schematic.bound_model_names(),
         ];
         let occurrences = match self.simulation_occurrence_nets() {
             Ok(occurrences) => occurrences,
@@ -317,7 +337,8 @@ impl Model {
         nets.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
         let names = Arc::new(
             DesignNames::listed(design, nets, sources, parts, probes[0].clone())
-                .with_differential_probes(probes[1].clone()),
+                .with_differential_probes(probes[1].clone())
+                .with_models(probes[2].clone()),
         );
         LISTED.with_borrow_mut(|slot| *slot = Some((key, probes, Arc::clone(&names))));
         names
@@ -382,7 +403,13 @@ mod tests {
         );
         assert_eq!(
             names.stale(DesignNameKind::Swept, false, "R2:R", &[]),
-            Some("No part R2 in ota2s".to_owned())
+            Some("No part or model R2 in ota2s".to_owned())
+        );
+        // A parameter of a model the design's parts are bound to.
+        let modelled = names.clone().with_models(vec!["NM".into()]);
+        assert_eq!(
+            modelled.stale(DesignNameKind::Swept, false, "nm:vto", &[]),
+            None
         );
         assert_eq!(
             names.stale(DesignNameKind::Swept, false, "rload", &["RLOAD".into()]),

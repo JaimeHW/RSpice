@@ -1680,3 +1680,83 @@ fn a_differential_probe_request_reads_back_from_its_card() {
         "the deck's card is the form's request"
     );
 }
+
+/// The DC form sweeping a model parameter writes `.dc NM:VTO …`, and the run
+/// moves both transistors bound to the model, as QSPICE does with the card
+/// reading `VTO={vt}` (the engine test of the same circuit holds the decks).
+#[test]
+fn a_model_parameter_sweep_moves_every_part_bound_to_the_model() {
+    use crate::analysis_preparation::{
+        AnalysisInputs, analysis_draft_spec, analysis_spec_to_spice_line,
+    };
+    use crate::results::SimulationResult;
+    use rspice_results::analysis_result::AnalysisResult;
+    use rspice_results::run::SimulationRun;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+
+    let mut draft = rspice_simulation_contract::drafts::DcSetup::default();
+    draft.source = "NM:VTO".to_owned();
+    draft.start = "0.5".to_owned();
+    draft.stop = "1.1".to_owned();
+    draft.step = "0.2".to_owned();
+    let draft = AnalysisDraft::DcSweep(draft);
+    let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
+        sim_setup: &Default::default(),
+        schematic: &Default::default(),
+        selected_components: &Default::default(),
+        selection_occurrence: None,
+        runs: &[],
+        active_run: None,
+        project_revision: rspice_vocabulary::product::ObjectRevision::INITIAL,
+        plan_payloads: &[],
+    };
+    let spec = analysis_draft_spec(&inputs, &draft).expect("the form builds a request");
+    let card = analysis_spec_to_spice_line(&inputs, &draft, &spec).expect("the card");
+    assert!(
+        card.to_ascii_uppercase().starts_with(".DC NM:VTO"),
+        "{card}"
+    );
+    let deck = format!(
+        "model sweep\nVDD vdd 0 3\nVG g 0 1.5\nRD1 vdd d1 10k\nM1 d1 g 0 0 NM W=10u L=1u\n\
+         RD2 vdd d2 20k\nM2 d2 g 0 0 NM W=20u L=1u\n\
+         .model NM NMOS(LEVEL=1 VTO=0.7 KP=100u LAMBDA=0.02)\n{card}\n.end\n"
+    );
+    let result = run_spec_request(
+        &EngineBridge::new(),
+        spec,
+        SpecExecutionOptions::default(),
+        &deck,
+        None,
+        &ResolvedExecutionDependencies::default(),
+        &rspice_core::abort_signal::NoAbort,
+    )
+    .expect("the model parameter sweeps");
+    let SimulationResult::DcSweep { waveforms, .. } = &result else {
+        panic!("a DC sweep: {result:?}");
+    };
+    let read = |name: &str| {
+        let (_, curve) = waveforms
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("no {name} in {:?}", waveforms.keys()));
+        curve.y_values.in_memory().expect("in memory").to_vec()
+    };
+    // QSPICE at VTO = 0.5 and 1.1 V.
+    for (name, first, last) in [
+        ("V(d1)", 0.3168149108900646, 2.165354287854178),
+        ("V(d2)", 0.07587065180997163, 0.2480697851201787),
+    ] {
+        let curve = read(name);
+        assert_eq!(curve.len(), 4, "{name}");
+        assert!(
+            (curve[0] - first).abs() <= 1e-6 * first,
+            "{name}: {}",
+            curve[0]
+        );
+        assert!(
+            (curve[3] - last).abs() <= 1e-6 * last,
+            "{name}: {}",
+            curve[3]
+        );
+    }
+}
