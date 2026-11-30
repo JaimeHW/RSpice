@@ -1046,7 +1046,7 @@ use step_control::{SourceActivityDeltas, StepBiasFloors};
 mod acceptance;
 mod breakpoints;
 mod result_rows;
-use result_rows::{TransientRowLayout, TransientRows};
+use result_rows::{SavedDeviceOps, TransientRowLayout, TransientRows};
 mod impulses;
 mod left_limit;
 mod sink_events;
@@ -1271,6 +1271,7 @@ struct TransientSampleSources<'a> {
 #[derive(Clone, Copy)]
 struct TransientCaptureRequest<'a> {
     record_device_op_traces: bool,
+    saved_device_ops: Option<&'a SavedDeviceOps<'a>>,
     capture: &'a TransientCapturePlan,
     integral_trace: Option<&'a std::cell::RefCell<TransientIntegralTrace>>,
 }
@@ -1745,7 +1746,8 @@ impl TransientCapturePlan {
         let retain_power_voltages = netlist
             .output_requests
             .iter()
-            .any(Self::request_requires_power_voltage);
+            .any(Self::request_requires_power_voltage)
+            || netlist.saves.requests_power();
         let mut explicit_saves = netlist.saves.clone();
         let save_owns_complete_wildcard = netlist
             .output_requests
@@ -1823,6 +1825,8 @@ impl TransientCapturePlan {
                 retain_all
                     || is_xyce_voltage_source
                     || netlist.saves.selects(&format!("I({name})"))
+                    // A device's power reads its lead current.
+                    || netlist.saves.selects_power(name)
                     || netlist.output_requests.iter().any(|request| {
                         request.selects_transient_device_current(name)
                             || Self::request_selects_core_winding_branch(request, name)
@@ -2329,6 +2333,7 @@ impl Engine {
             .signals
             .iter()
             .any(|signal| matches!(signal, SaveSignal::Current(_)))
+            || netlist.saves.requests_power()
             || netlist
                 .output_requests
                 .iter()
@@ -2378,6 +2383,7 @@ impl Engine {
             }
             if retain_all
                 || netlist.saves.selects(&format!("I({name})"))
+                || netlist.saves.selects_power(name)
                 || netlist
                     .output_requests
                     .iter()
@@ -2925,6 +2931,7 @@ impl Engine {
     ) -> Result<usize, SimulationError> {
         let TransientCaptureRequest {
             record_device_op_traces,
+            saved_device_ops,
             capture,
             integral_trace,
         } = request;
@@ -3038,20 +3045,23 @@ impl Engine {
         }
         let device_ops = if record_device_op_traces {
             Some((
-                circuit
-                    .transient_device_op_report(
-                        solution,
-                        &diode_history.cqd_prev,
-                        &bjt_history.accepted_terminal_currents,
-                        Some(&bjt_history.accepted_external_bc_current),
-                        Some([
-                            &jfet_history.accepted_cqgs,
-                            &jfet_history.accepted_cqgd,
-                            &jfet_history.accepted_cqds,
-                        ]),
-                        Some(&mosfet_history.accepted_displacement_currents),
-                    )
-                    .map_err(SimulationError::Circuit)?,
+                SavedDeviceOps::keep(
+                    saved_device_ops,
+                    circuit
+                        .transient_device_op_report(
+                            solution,
+                            &diode_history.cqd_prev,
+                            &bjt_history.accepted_terminal_currents,
+                            Some(&bjt_history.accepted_external_bc_current),
+                            Some([
+                                &jfet_history.accepted_cqgs,
+                                &jfet_history.accepted_cqgd,
+                                &jfet_history.accepted_cqds,
+                            ]),
+                            Some(&mosfet_history.accepted_displacement_currents),
+                        )
+                        .map_err(SimulationError::Circuit)?,
+                ),
                 Self::veriloga_terminal_meter_observables(circuit, solution)?,
             ))
         } else {
@@ -4068,8 +4078,31 @@ impl Engine {
             .signals
             .iter()
             .any(|signal| matches!(signal, SaveSignal::DeviceParam { .. }))
-            // A transistor's lead power is summed from its lead currents.
-            || lead_power::requests_lead_power(netlist)
+            || Self::needs_every_transient_device_op_trace(netlist)
+    }
+
+    /// Whether a transient output or measure reads any device value, whatever
+    /// the save list names.
+    fn reads_transient_device_values(netlist: &Netlist) -> bool {
+        netlist.output_requests.iter().any(|request| {
+            request
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.kind == OutputSymbolKind::Device)
+        }) || netlist.measurements.iter().any(|statement| {
+            OutputAnalysisKind::from_keyword(&statement.analysis) == Some(OutputAnalysisKind::Tran)
+                && measure_output_dependencies(statement)
+                    .iter()
+                    .any(|dependency| dependency.kind == OutputSymbolKind::Device)
+        })
+    }
+
+    /// Whether something other than the save list reads the run's device
+    /// traces, so every device value is recorded, not only the ones the list
+    /// names.
+    fn needs_every_transient_device_op_trace(netlist: &Netlist) -> bool {
+        // A transistor's lead power is summed from its lead currents.
+        lead_power::requests_lead_power(netlist)
             // An assertion on a device quantity reads its trace afterwards.
             || netlist.assertions.iter().any(|assertion| match &assertion.check {
                 crate::netlist::AssertCheck::Device { .. } => true,
@@ -4967,6 +5000,14 @@ impl Engine {
         // spelling (`@x1[iout]`, `x1:iout`, `IA(x1)`) put the meter there.
         let record_device_op_traces = Self::should_record_transient_device_op_traces(netlist)
             || !circuit.veriloga_terminal_meters().is_empty();
+        // A run that records device values for its save list alone keeps the
+        // ones the list names.
+        let saved_device_ops = (record_device_op_traces
+            && !Self::needs_every_transient_device_op_trace(netlist)
+            && !Self::reads_transient_device_values(netlist)
+            && circuit.veriloga_terminal_meters().is_empty())
+        .then(|| SavedDeviceOps::new(&netlist.saves));
+        let saved_device_ops = saved_device_ops.as_ref();
         // Pre-simulation effects also belong to models with no matrix unknowns.
         // Run them before the empty-circuit shortcut can manufacture a trace.
         if !resumed {
@@ -6340,9 +6381,12 @@ impl Engine {
         // The device report at row 0, recorded once the row is written.
         let initial_device_ops = if record_device_op_traces {
             Some((
-                circuit
-                    .initial_transient_device_op_report(&solution)
-                    .map_err(SimulationError::Circuit)?,
+                SavedDeviceOps::keep(
+                    saved_device_ops,
+                    circuit
+                        .initial_transient_device_op_report(&solution)
+                        .map_err(SimulationError::Circuit)?,
+                ),
                 Self::veriloga_terminal_meter_observables(&circuit, &solution)?,
             ))
         } else {
@@ -6682,9 +6726,12 @@ impl Engine {
                 retained_result_values.saturating_add(result_rows::record_first_device_ops(
                     &mut result,
                     &mut rows,
-                    circuit
-                        .initial_transient_device_op_report(&solution)
-                        .map_err(SimulationError::Circuit)?,
+                    SavedDeviceOps::keep(
+                        saved_device_ops,
+                        circuit
+                            .initial_transient_device_op_report(&solution)
+                            .map_err(SimulationError::Circuit)?,
+                    ),
                     &Self::veriloga_terminal_meter_observables(&circuit, &solution)?,
                 )?);
             self.ensure_transient_result_limits(retained_result_values)?;
@@ -7220,20 +7267,23 @@ impl Engine {
                 retained_result_values.saturating_add(result_rows::record_first_device_ops(
                     &mut result,
                     &mut rows,
-                    circuit
-                        .transient_device_op_report(
-                            &solution,
-                            &diode_history.cqd_prev,
-                            &bjt_history.accepted_terminal_currents,
-                            Some(&bjt_history.accepted_external_bc_current),
-                            Some([
-                                &jfet_history.accepted_cqgs,
-                                &jfet_history.accepted_cqgd,
-                                &jfet_history.accepted_cqds,
-                            ]),
-                            Some(&mosfet_history.accepted_displacement_currents),
-                        )
-                        .map_err(SimulationError::Circuit)?,
+                    SavedDeviceOps::keep(
+                        saved_device_ops,
+                        circuit
+                            .transient_device_op_report(
+                                &solution,
+                                &diode_history.cqd_prev,
+                                &bjt_history.accepted_terminal_currents,
+                                Some(&bjt_history.accepted_external_bc_current),
+                                Some([
+                                    &jfet_history.accepted_cqgs,
+                                    &jfet_history.accepted_cqgd,
+                                    &jfet_history.accepted_cqds,
+                                ]),
+                                Some(&mosfet_history.accepted_displacement_currents),
+                            )
+                            .map_err(SimulationError::Circuit)?,
+                    ),
                     &Self::veriloga_terminal_meter_observables(&circuit, &solution)?,
                 )?);
             self.ensure_transient_result_limits(retained_result_values)?;
@@ -12510,6 +12560,7 @@ impl Engine {
                             row_sources,
                             TransientCaptureRequest {
                                 record_device_op_traces,
+                                saved_device_ops,
                                 capture: &capture_plan,
                                 integral_trace,
                             },
@@ -13279,6 +13330,7 @@ impl Engine {
                     row_sources,
                     TransientCaptureRequest {
                         record_device_op_traces,
+                        saved_device_ops,
                         capture: &capture_plan,
                         integral_trace,
                     },

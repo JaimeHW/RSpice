@@ -1450,6 +1450,33 @@ pub(super) fn parse_save_command(
                 let start = stream.peek().span.start;
                 stream.advance();
                 first_token = false;
+                // A device pattern, `@*[id]` or `@**.*[*]`, is read as written:
+                // its stars are no operators.
+                if matches!(stream.peek().kind, TokenKind::Star) {
+                    let end = logical_line
+                        .get(start..)
+                        .and_then(|rest| rest.find(char::is_whitespace))
+                        .map_or(logical_line.len(), |length| start + length);
+                    while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof)
+                        && stream.peek().span.start < end
+                    {
+                        stream.advance();
+                    }
+                    let written = logical_line.get(start..end).unwrap_or_default();
+                    let Some(signal) = parse_save_probe(written) else {
+                        return Err(ParseError::Syntax {
+                            line: line_num,
+                            message: format!("'{written}' names no device value to save"),
+                        });
+                    };
+                    saves.signals.push(signal.clone());
+                    operands.push(OutputOperand {
+                        authored: authored_slice(start, end, written),
+                        kind: OutputOperandKind::Probe(signal),
+                    });
+                    parsed_any = true;
+                    continue;
+                }
                 // @dev[param]: device then bracketed parameter name.
                 let (device, mut end) = match &stream.peek().kind {
                     TokenKind::Ident(s) => {

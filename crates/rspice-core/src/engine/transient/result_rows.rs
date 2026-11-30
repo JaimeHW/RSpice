@@ -231,6 +231,74 @@ impl TransientRowLayout {
     }
 }
 
+/// The device operating-point values a run keeps when its save list alone asks for them: the ones
+/// the list names (`@m1[gm]`, `@*[id]`, `@**[*]`). Which of a device's values those are is worked
+/// out the first time the device reports, since a device reports the same values in the same
+/// order at every point.
+pub(super) struct SavedDeviceOps<'s> {
+    saves: &'s crate::netlist::SaveSet,
+    /// Per device, whether each of its values (its own, then its module's) is kept.
+    kept: std::cell::RefCell<std::collections::HashMap<String, Vec<bool>>>,
+}
+
+impl<'s> SavedDeviceOps<'s> {
+    pub(super) fn new(saves: &'s crate::netlist::SaveSet) -> Self {
+        Self {
+            saves,
+            kept: Default::default(),
+        }
+    }
+
+    /// `report` with only the values `saved` keeps; all of it without `saved`. A device left with
+    /// no value leaves the report.
+    pub(super) fn keep(saved: Option<&Self>, mut report: DeviceOpReport) -> DeviceOpReport {
+        let Some(saved) = saved else {
+            return report;
+        };
+        let mut kept = saved.kept.borrow_mut();
+        report.entries.retain_mut(|entry| {
+            let module_count = entry
+                .module
+                .as_ref()
+                .map_or(0, |module| module.quantities.len());
+            let count = entry.params.len() + module_count;
+            if kept.get(&entry.name).is_none_or(|mask| mask.len() != count) {
+                let module_names = entry.module.iter().flat_map(|module| {
+                    module
+                        .quantities
+                        .iter()
+                        .map(|quantity| quantity.name.as_str())
+                });
+                let mask = entry
+                    .params
+                    .iter()
+                    .map(|(parameter, _)| *parameter)
+                    .chain(module_names)
+                    .map(|parameter| saved.saves.selects_device_param(&entry.name, parameter))
+                    .collect();
+                kept.insert(entry.name.clone(), mask);
+            }
+            let mask = &kept[&entry.name];
+            let (own, module) = mask.split_at(entry.params.len());
+            let mut own = own.iter();
+            entry
+                .params
+                .retain(|_| own.next().copied().unwrap_or(false));
+            if let Some(report) = &mut entry.module {
+                let mut module = module.iter();
+                report
+                    .quantities
+                    .retain(|_| module.next().copied().unwrap_or(false));
+                if report.quantities.is_empty() {
+                    entry.module = None;
+                }
+            }
+            !entry.params.is_empty() || entry.module.is_some()
+        });
+        report
+    }
+}
+
 /// Each `(device, parameter, value)` a device report and the observables beside it name, in the
 /// order the run records them: each device's own values, then its module's quantities, then the
 /// observables, which replace a reported value they name again.

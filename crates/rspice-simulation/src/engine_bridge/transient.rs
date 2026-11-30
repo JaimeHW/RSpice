@@ -506,6 +506,41 @@ fn convert_transient_result(
         );
     }
 
+    for trace in &tran_result.device_op_traces {
+        ensure_not_aborted(abort)?;
+        let power = trace.parameter.eq_ignore_ascii_case("P")
+            && netlist.saves.selects_power(&trace.device_name);
+        if trace.values.is_empty()
+            || !(power
+                || netlist
+                    .saves
+                    .selects_device_param(&trace.device_name, &trace.parameter))
+        {
+            continue;
+        }
+        let (name, unit) = if power {
+            (format!("P({})", trace.device_name), "W")
+        } else {
+            device_value_waveform(&trace.device_name, &trace.parameter)
+        };
+        waveforms.insert(
+            name.clone(),
+            SampledWaveform::new_time_domain_in_unit(
+                &name,
+                filtered_time.clone(),
+                filtered_transient_values(
+                    &tran_result.time,
+                    &trace.values,
+                    start_idx,
+                    sample_count,
+                    start_time,
+                    interpolate_start,
+                )?,
+                unit,
+            ),
+        );
+    }
+
     let measurements = evaluate_transient_measurements(
         netlist,
         &tran_result,
@@ -557,6 +592,26 @@ fn node_waveform(
         Some(InstanceUnknown::BranchCurrent) => Some((format!("I({node})"), "A")),
         Some(InstanceUnknown::Private) => None,
     }
+}
+
+/// The waveform a device's operating-point value becomes when the deck saves it: `@m1[gm]`, in
+/// the unit an operating point reports it in.
+fn device_value_waveform(device: &str, parameter: &str) -> (String, &'static str) {
+    // A subcircuit or Verilog-A instance reports the currents at its terminals under names its
+    // ports decide; every other device reports in the fixed vocabulary.
+    let leaf = device.rsplit(['.', ':']).next().unwrap_or(device);
+    let family = match leaf
+        .chars()
+        .next()
+        .map(|initial| initial.to_ascii_lowercase())
+    {
+        Some('x' | 'n' | 'y' | 'u') => "",
+        _ => "MOSFET",
+    };
+    (
+        format!("@{device}[{parameter}]"),
+        rspice_results::operating_point::report::device_param_unit(family, parameter),
+    )
 }
 
 /// The waveform name of a branch's current: `I(branch)`, unless the branch already says so.
@@ -725,7 +780,7 @@ fn convert_stored_transient(
     };
     let events = collect_event_history(&stored.shell, start_time, Some(&stored), abort)?;
     let spectra = super::recorded_fft::recorded_spectra(netlist, &stored.shell.fft_results, abort)?;
-    let (time, waveforms) = stored.waveforms(&window, abort)?;
+    let (time, waveforms) = stored.waveforms(&window, &netlist.saves, abort)?;
     let result = SimulationResult::Transient {
         time,
         waveforms,

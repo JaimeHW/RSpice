@@ -607,10 +607,12 @@ impl StoredTransient {
     }
 
     /// The result's waveforms: a window of each saved node's and branch's column over the
-    /// output window, every one on one window of the time column.
+    /// output window, and of each device value `saves` names, every one on one window of the
+    /// time column.
     pub(super) fn waveforms(
         &self,
         window: &OutputWindow,
+        saves: &rspice_core::netlist::SaveSet,
         abort: &dyn AbortSignal,
     ) -> Result<
         (
@@ -655,6 +657,17 @@ impl StoredTransient {
                     super::branch_waveform_name(&self.shell.branch_names[branch]),
                     "A".to_owned(),
                 ),
+                SlotTarget::DeviceOp(index) => {
+                    let Some(trace) = self.shell.device_op_traces.get(index) else {
+                        continue;
+                    };
+                    if !saves.selects_device_param(&trace.device_name, &trace.parameter) {
+                        continue;
+                    }
+                    let (name, unit) =
+                        super::device_value_waveform(&trace.device_name, &trace.parameter);
+                    (name, unit.to_owned())
+                }
                 _ => continue,
             };
             let values = stored(Some(slot), name.clone(), value_lead)?;

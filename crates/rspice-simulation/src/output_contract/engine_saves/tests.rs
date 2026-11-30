@@ -17,6 +17,18 @@ fn policy(mode: OutputSelectionMode) -> SimulationSavePolicy {
     }
 }
 
+/// The save card of "Save all" (or "Selected only" when `selected`) narrowed
+/// by `choose`, for a plan whose one output reads `V(out)`.
+fn narrowed(selected: bool, choose: impl FnOnce(&mut SimulationSavePolicy)) -> Option<String> {
+    let mut policy = policy(if selected {
+        OutputSelectionMode::ExplicitOnly
+    } else {
+        OutputSelectionMode::SaveAll
+    });
+    choose(&mut policy);
+    engine_save_list(&policy, &[output("swing", "V(out)")], &[]).map(|list| list.card())
+}
+
 fn selected(outputs: &[SavedOutput], analyses: &[AnalysisSpec]) -> Option<EngineSaveList> {
     engine_save_list(
         &policy(OutputSelectionMode::ExplicitOnly),
@@ -190,4 +202,217 @@ fn a_large_transient_saving_two_signals_holds_less_memory_and_disk_than_saving_a
         assert!(kept.len() > 1000, "{node} holds {} samples", kept.len());
         assert_eq!(kept, every, "{node} is the same either way");
     }
+}
+
+#[test]
+fn a_depth_keeps_every_signal_of_that_many_levels_and_the_outputs_operands() {
+    assert_eq!(
+        narrowed(false, |policy| policy.levels = Some(0)).as_deref(),
+        Some(".SAVE V(*) I(*) V(out)")
+    );
+    assert_eq!(
+        narrowed(false, |policy| policy.levels = Some(2)).as_deref(),
+        Some(".SAVE V(*) V(*.*) V(*.*.*) I(*) I(*.*) I(*.*.*) V(out)")
+    );
+    assert_eq!(
+        narrowed(true, |policy| policy.levels = Some(0)).as_deref(),
+        Some(".SAVE V(out)"),
+        "selected only keeps its outputs' operands at any level"
+    );
+}
+
+#[test]
+fn sources_only_keeps_no_other_device_current() {
+    assert_eq!(
+        narrowed(false, |policy| policy.currents = SavedCurrents::Sources).as_deref(),
+        Some(".SAVE V(**) I(v*) I(i*) I(**.v*) I(**.i*) V(out)")
+    );
+    assert_eq!(
+        narrowed(false, |policy| {
+            policy.currents = SavedCurrents::Sources;
+            policy.levels = Some(1);
+        })
+        .as_deref(),
+        Some(".SAVE V(*) V(*.*) I(v*) I(i*) I(*.v*) I(*.i*) V(out)")
+    );
+    assert_eq!(
+        narrowed(true, |policy| {
+            policy.currents = SavedCurrents::Sources;
+            policy.power = true;
+            policy.device_quantities = true;
+        })
+        .as_deref(),
+        Some(".SAVE V(out)"),
+        "selected only keeps its outputs alone"
+    );
+}
+
+#[test]
+fn every_terminal_adds_each_current_a_device_reports() {
+    assert_eq!(
+        narrowed(false, |policy| policy.currents =
+            SavedCurrents::AllTerminals)
+        .as_deref(),
+        Some(".SAVE ALL @**[i*] V(out)")
+    );
+    assert_eq!(
+        narrowed(false, |policy| {
+            policy.currents = SavedCurrents::AllTerminals;
+            policy.levels = Some(0);
+        })
+        .as_deref(),
+        Some(".SAVE V(*) I(*) @*[i*] V(out)")
+    );
+}
+
+#[test]
+fn power_and_device_quantities_add_each_devices() {
+    assert_eq!(
+        narrowed(false, |policy| policy.power = true).as_deref(),
+        Some(".SAVE ALL P(**) V(out)")
+    );
+    assert_eq!(
+        narrowed(false, |policy| {
+            policy.device_quantities = true;
+            policy.levels = Some(1);
+        })
+        .as_deref(),
+        Some(".SAVE V(*) V(*.*) I(*) I(*.*) @*[*] @*.*[*] V(out)")
+    );
+}
+
+/// A source driving a resistor, a capacitor, a diode and a MOSFET's gate at
+/// the top level, and a subcircuit `X1` holding a net `mid`, a current source
+/// and a subcircuit `X2` holding a net `deep`.
+const NESTED: &str = "Nested saves
+V1 in 0 PULSE(0 1 0 1n 1n 2u 4u)
+R1 in a 1k
+C1 a 0 1p
+D1 a 0 dm
+Vdd vdd 0 2
+M1 vdd a 0 0 nm
+X1 a b sub
+.model dm d
+.model nm nmos level=1
+.subckt sub p q
+R2 p mid 1k
+R4 mid q 1k
+Is1 mid 0 DC 1u
+X2 mid 0 deep
+.ends
+.subckt deep m n
+R3 m deep 1k
+R5 deep n 1k
+.ends
+.end
+";
+
+/// The names of the waveforms the nested deck's transient keeps under "Save
+/// all" (or "Selected only" when `selected`) narrowed by `choose`, with one
+/// output reading `V(b)`; lower case and sorted.
+fn kept(selected: bool, choose: impl FnOnce(&mut SimulationSavePolicy)) -> Vec<String> {
+    use rspice_simulation_contract::config::{AnalysisConfig, TransientAnalysisConfig};
+
+    let mut policy = policy(if selected {
+        OutputSelectionMode::ExplicitOnly
+    } else {
+        OutputSelectionMode::SaveAll
+    });
+    choose(&mut policy);
+    let deck = match engine_save_list(&policy, &[output("b", "V(b)")], &[]) {
+        Some(list) => {
+            crate::netlist_preparation::splice_before_terminal_end_card(NESTED, &list.card())
+        }
+        None => NESTED.to_owned(),
+    };
+    let config = AnalysisConfig::Transient(TransientAnalysisConfig {
+        stop_time: 1e-6,
+        step_time: 1e-8,
+        max_timestep: Some(1e-8),
+        ..TransientAnalysisConfig::default()
+    });
+    let waveforms = match crate::engine_bridge::EngineBridge::new().run(&config, &deck) {
+        Ok(crate::results::SimulationResult::Transient { waveforms, .. }) => waveforms,
+        Ok(_) => panic!("a transient result"),
+        Err(error) => panic!(
+            "{error} running {}",
+            deck.lines().rev().nth(1).unwrap_or("")
+        ),
+    };
+    let mut names = waveforms
+        .keys()
+        .map(|name| name.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+fn holds(names: &[String], name: &str) -> bool {
+    names.iter().any(|held| held == name)
+}
+
+#[test]
+fn a_depth_stores_the_signals_of_that_many_levels() {
+    let every = kept(false, |_| {});
+    for name in ["x1.mid", "x1.x2.deep", "i(x1.r2)", "i(x1.x2.r3)", "i(r1)"] {
+        assert!(holds(&every, name), "{name} in {every:?}");
+    }
+    let top = kept(false, |policy| policy.levels = Some(0));
+    assert!(holds(&top, "a") && holds(&top, "i(r1)"), "{top:?}");
+    assert!(
+        top.iter().all(|name| !name.contains("x1.")),
+        "the top level alone: {top:?}"
+    );
+    let one = kept(false, |policy| policy.levels = Some(1));
+    assert!(holds(&one, "x1.mid") && holds(&one, "i(x1.r2)"), "{one:?}");
+    assert!(
+        one.iter().all(|name| !name.contains("x2.")),
+        "one level down: {one:?}"
+    );
+}
+
+#[test]
+fn sources_only_stores_no_other_device_current() {
+    let names = kept(false, |policy| policy.currents = SavedCurrents::Sources);
+    for name in ["a", "x1.x2.deep", "i(v1)", "i(vdd)", "i(x1.is1)"] {
+        assert!(holds(&names, name), "{name} in {names:?}");
+    }
+    for name in ["i(r1)", "i(c1)", "i(d1)", "i(x1.r2)"] {
+        assert!(!holds(&names, name), "{name} in {names:?}");
+    }
+}
+
+#[test]
+fn every_terminal_power_and_device_quantities_store_what_each_device_reports() {
+    let terminals = kept(false, |policy| {
+        policy.currents = SavedCurrents::AllTerminals
+    });
+    assert!(holds(&terminals, "@m1[id]"), "{terminals:?}");
+    assert!(
+        terminals
+            .iter()
+            .filter(|name| name.starts_with('@'))
+            .all(|name| name.contains("[i")),
+        "currents alone: {terminals:?}"
+    );
+    let power = kept(false, |policy| policy.power = true);
+    for name in ["p(m1)", "p(r1)", "p(x1.x2.r3)"] {
+        assert!(holds(&power, name), "{name} in {power:?}");
+    }
+    let quantities = kept(false, |policy| {
+        policy.device_quantities = true;
+        policy.levels = Some(0);
+    });
+    for name in ["@m1[gm]", "@m1[id]", "@d1[cd]", "a"] {
+        assert!(holds(&quantities, name), "{name} in {quantities:?}");
+    }
+    assert!(
+        quantities.iter().all(|name| !name.contains("x1.")),
+        "the top level alone: {quantities:?}"
+    );
+    let selected = kept(true, |_| {});
+    assert!(
+        selected.iter().all(|name| !name.starts_with('@')),
+        "no device quantity unless asked for: {selected:?}"
+    );
 }

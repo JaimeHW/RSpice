@@ -3,7 +3,9 @@
 
 use egui::accesskit::Role;
 use rspice_app_state::state::SimulationRun;
-use rspice_simulation_contract::output_policy::{OutputSelectionMode, SimulationSavePolicy};
+use rspice_simulation_contract::output_policy::{
+    OutputSelectionMode, SavedCurrents, SimulationSavePolicy,
+};
 
 use crate::feature_tests::engineer::Engineer;
 
@@ -195,6 +197,53 @@ fn saving_everything_writes_no_save_list() {
     );
     let names = held(&run, AnalysisType::Transient);
     for name in ["gain", "v(in)", "v(mid)", "v(out)", "i(vin)"] {
+        assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
+    }
+}
+
+/// Sources-only currents and power reach the deck's save list and change what
+/// the transient stores: sources only keeps the source's current and no
+/// resistor's, and power adds each device's.
+#[test]
+fn a_narrowing_choice_reaches_the_deck_and_changes_what_is_stored() {
+    use rspice_results::analysis_type::AnalysisType;
+
+    let mut engineer = Engineer::new_project("narrowed");
+    let e = &mut engineer;
+    divider(e);
+    let every = e.run();
+    let names = held(&every, AnalysisType::Transient);
+    for name in ["v(mid)", "i(vin)", "i(r1)"] {
+        assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
+    }
+
+    save_policy(e, |policy| policy.currents = SavedCurrents::Sources);
+    let sources = e.run();
+    let deck = executed_deck(e, &sources);
+    assert!(
+        deck.lines()
+            .any(|line| line.starts_with(".SAVE V(**) I(v*) I(i*)")),
+        "the deck's save list keeps the sources' currents:\n{deck}"
+    );
+    let names = held(&sources, AnalysisType::Transient);
+    assert!(
+        names.iter().any(|held| held == "v(mid)") && names.iter().any(|held| held == "i(vin)"),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|held| held == "i(r1)"), "{names:?}");
+
+    save_policy(e, |policy| {
+        policy.currents = SavedCurrents::Selected;
+        policy.power = true;
+    });
+    let power = e.run();
+    let deck = executed_deck(e, &power);
+    assert!(
+        deck.lines().any(|line| line == ".SAVE ALL P(**)"),
+        "the deck's save list adds each device's power:\n{deck}"
+    );
+    let names = held(&power, AnalysisType::Transient);
+    for name in ["p(r1)", "p(r3)", "v(mid)"] {
         assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
     }
 }

@@ -47,7 +47,7 @@ pub(super) struct LeadPowerRequest {
 
 /// Whether any transient output or measure names `P(dev)` or `W(dev)`.
 pub(super) fn requests_lead_power(netlist: &Netlist) -> bool {
-    !requested_devices(netlist).is_empty()
+    !requested_devices(netlist).is_empty() || netlist.saves.requests_power()
 }
 
 fn is_power_operator(operator: &str) -> bool {
@@ -100,12 +100,25 @@ fn requested_devices(netlist: &Netlist) -> Vec<String> {
 pub(super) fn requested_lead_power(
     netlist: &Netlist,
 ) -> Result<Vec<LeadPowerRequest>, SimulationError> {
-    let devices = requested_devices(netlist);
-    if devices.is_empty() {
+    let mut devices = requested_devices(netlist);
+    let saved = netlist.saves.requests_power();
+    if devices.is_empty() && !saved {
         return Ok(Vec::new());
     }
     let elements = crate::netlist::flatten_netlist(netlist)
         .map_err(|error| SimulationError::Netlist(error.to_string()))?;
+    // A `.SAVE P(pattern)` asks for each device it names, after the ones
+    // outputs and measures name.
+    if saved {
+        for element in &elements {
+            let key = canonical_symbol(&element.name);
+            if netlist.saves.selects_power(&element.name)
+                && !devices.iter().any(|known| canonical_symbol(known) == key)
+            {
+                devices.push(element.name.clone());
+            }
+        }
+    }
     let mut requests = Vec::new();
     for device in devices {
         let key = canonical_symbol(&device);

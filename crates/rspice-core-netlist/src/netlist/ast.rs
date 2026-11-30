@@ -1140,8 +1140,11 @@ impl SaveSet {
             match signal {
                 SaveSignal::All => return true,
                 SaveSignal::Voltage(node) => {
+                    // A voltage names a node, `v(out)` or the bare `out`;
+                    // never a current, whatever its pattern.
                     let node = node.to_ascii_lowercase();
-                    if pattern_selects(&node, inner_v.unwrap_or(var.as_str())) {
+                    let current = inner_i.is_some() || branch.is_some();
+                    if !current && pattern_selects(&node, inner_v.unwrap_or(var.as_str())) {
                         return true;
                     }
                 }
@@ -1162,17 +1165,18 @@ impl SaveSet {
                     }
                 }
                 SaveSignal::DeviceParam { device, param } => {
-                    let bracket_probe = format!(
-                        "@{}[{}]",
-                        device.to_ascii_lowercase(),
-                        param.to_ascii_lowercase()
-                    );
-                    let xyce_probe = format!(
-                        "n({}:{})",
-                        device.to_ascii_lowercase(),
-                        param.to_ascii_lowercase()
-                    );
-                    if var == bracket_probe || var == xyce_probe {
+                    let probe = var
+                        .strip_prefix('@')
+                        .and_then(|rest| rest.strip_suffix(']'))
+                        .and_then(|rest| rest.split_once('['))
+                        .or_else(|| {
+                            var.strip_prefix("n(")
+                                .and_then(|rest| rest.strip_suffix(')'))
+                                .and_then(|rest| rest.rsplit_once(':'))
+                        });
+                    if probe.is_some_and(|(probed_device, probed_param)| {
+                        device_param_selects(device, param, probed_device, probed_param)
+                    }) {
                         return true;
                     }
                 }
@@ -1187,6 +1191,40 @@ impl SaveSet {
             }
         }
         false
+    }
+
+    /// Whether a device-parameter save names `device`'s operating-point
+    /// `param`: `@m1[gm]`, or a pattern such as `@*[id]` or `@**[*]`.
+    /// Unlike [`Self::selects`], an empty set or `all` selects none: device
+    /// quantities are kept only when asked for.
+    pub fn selects_device_param(&self, device: &str, param: &str) -> bool {
+        self.signals.iter().any(|signal| match signal {
+            SaveSignal::DeviceParam {
+                device: saved_device,
+                param: saved_param,
+            } => device_param_selects(saved_device, saved_param, device, param),
+            _ => false,
+        })
+    }
+
+    /// Whether a power save names `device`: `P(m1)` or Xyce's `W(m1)`, or a
+    /// pattern such as `P(*)` or `P(**)`.
+    pub fn selects_power(&self, device: &str) -> bool {
+        let device = device.trim().to_ascii_lowercase();
+        self.signals.iter().any(|signal| match signal {
+            SaveSignal::Raw(name) => {
+                power_save_pattern(name).is_some_and(|pattern| pattern_selects(&pattern, &device))
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether any save names a device's power.
+    pub fn requests_power(&self) -> bool {
+        self.signals.iter().any(|signal| match signal {
+            SaveSignal::Raw(name) => power_save_pattern(name).is_some(),
+            _ => false,
+        })
     }
 
     /// Whether a bare/raw output vector name is selected by a raw save entry.
@@ -1222,12 +1260,48 @@ pub fn flat_instance_path(name: &str) -> Option<&str> {
     .then_some(path)
 }
 
+/// Whether the save pattern `pattern` names `text`, in any case: `*` within
+/// one level, `**` across them.
+pub(crate) fn save_pattern_selects(pattern: &str, text: &str) -> bool {
+    pattern_selects(&pattern.to_ascii_lowercase(), &text.to_ascii_lowercase())
+}
+
+/// The device pattern of a power save, `P(pattern)` or `W(pattern)`, in lower
+/// case.
+fn power_save_pattern(name: &str) -> Option<String> {
+    let name = name.trim().to_ascii_lowercase();
+    let inner = name
+        .strip_prefix("p(")
+        .or_else(|| name.strip_prefix("w("))?
+        .strip_suffix(')')?
+        .trim();
+    (!inner.is_empty() && !inner.contains(',')).then(|| inner.to_owned())
+}
+
+/// Whether the device-parameter save `device[param]` names `probed_device`'s
+/// `probed_param`, each side a pattern as [`pattern_selects`] reads it.
+fn device_param_selects(
+    device: &str,
+    param: &str,
+    probed_device: &str,
+    probed_param: &str,
+) -> bool {
+    pattern_selects(
+        &device.trim().to_ascii_lowercase(),
+        &probed_device.trim().to_ascii_lowercase(),
+    ) && pattern_selects(
+        &param.trim().to_ascii_lowercase(),
+        &probed_param.trim().to_ascii_lowercase(),
+    )
+}
+
 /// Match a save selection against a vector name, honoring `*` wildcards.
 ///
 /// Without a `*` this is plain equality. With one, `*` matches any run of
 /// characters except the `.` hierarchy separator (Spectre `save` semantics),
-/// so `x1.*` covers `x1.ntail` but not `x1.xb.nref`. Inputs are expected
-/// pre-lowercased by the caller.
+/// so `x1.*` covers `x1.ntail` but not `x1.xb.nref`; `**` matches any run
+/// across levels too, so `**` is every name at every level and `x1.**` every
+/// name inside `X1`. Inputs are expected pre-lowercased by the caller.
 fn pattern_selects(pattern: &str, text: &str) -> bool {
     // Xyce prints hierarchical nodes with ':', while RSpice's flattened
     // solution vectors use '.'. Treat the two separators as aliases at the
@@ -1239,6 +1313,9 @@ fn pattern_selects(pattern: &str, text: &str) -> bool {
     let text = text.as_ref();
     if !pattern.contains('*') {
         return pattern == text;
+    }
+    if pattern.contains("**") {
+        return levels_pattern_selects(pattern.as_bytes(), text.as_bytes());
     }
 
     // Iterative glob with single-star backtracking; the star is forbidden
@@ -1268,6 +1345,32 @@ fn pattern_selects(pattern: &str, text: &str) -> bool {
         p += 1;
     }
     p == pattern.len()
+}
+
+/// [`pattern_selects`] of a pattern holding `**`: each split a star may take
+/// is tried in turn, a `*` stopping at a `.` and a `**` not.
+fn levels_pattern_selects(pattern: &[u8], text: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => text.is_empty(),
+        Some((b'*', rest)) => {
+            let (crosses, rest) = match rest.split_first() {
+                Some((b'*', rest)) => (true, rest),
+                _ => (false, rest),
+            };
+            for taken in 0..=text.len() {
+                if levels_pattern_selects(rest, &text[taken..]) {
+                    return true;
+                }
+                if !crosses && text.get(taken) == Some(&b'.') {
+                    return false;
+                }
+            }
+            false
+        }
+        Some((&byte, rest)) => {
+            text.first() == Some(&byte) && levels_pattern_selects(rest, &text[1..])
+        }
+    }
 }
 
 fn canonical_hierarchy_separators(name: &str) -> std::borrow::Cow<'_, str> {
@@ -1311,6 +1414,95 @@ mod save_set_tests {
     fn hierarchical_wildcard_does_not_cross_colon_separator() {
         assert!(pattern_selects("x1:*", "x1:out"));
         assert!(!pattern_selects("x1:*", "x1:inner:out"));
+    }
+
+    #[test]
+    fn a_double_star_save_matches_across_levels() {
+        for (pattern, text) in [
+            ("**", "out"),
+            ("**", "x1.x2.n3"),
+            ("x1.**", "x1.x2.n3"),
+            ("**.v*", "x1.x2.vdd"),
+            ("**.*", "x1.x2.n3"),
+            ("*.**", "x1.n3"),
+        ] {
+            assert!(pattern_selects(pattern, text), "{pattern} selects {text}");
+        }
+        for (pattern, text) in [
+            ("x1.**", "x2.n3"),
+            ("**.v*", "vdd"),
+            ("**.*", "out"),
+            ("*.**.v*", "x1.vdd"),
+        ] {
+            assert!(!pattern_selects(pattern, text), "{pattern} leaves {text}");
+        }
+        let saves = SaveSet {
+            signals: vec![
+                SaveSignal::Voltage("**".into()),
+                SaveSignal::Current("**.v*".into()),
+            ],
+            ..SaveSet::default()
+        };
+        assert!(saves.selects("V(x1.x2.n3)"));
+        assert!(saves.selects("I(x1.vdd)"));
+        assert!(
+            !saves.selects("I(r1)"),
+            "a voltage pattern names no current"
+        );
+        assert!(!saves.selects("I(vdd)"));
+        assert!(!saves.selects("I(x1.r1)"));
+    }
+
+    #[test]
+    fn a_power_save_names_devices_by_pattern() {
+        let saves = SaveSet {
+            signals: vec![
+                SaveSignal::Raw("P(*)".into()),
+                SaveSignal::Raw("w(x1.**)".into()),
+            ],
+            ..SaveSet::default()
+        };
+        assert!(saves.requests_power());
+        assert!(saves.selects_power("R1"));
+        assert!(saves.selects_power("x1.x2.m3"));
+        assert!(!saves.selects_power("x2.r1"));
+        for other in ["P(a,b)", "P()", "power", "V(p)"] {
+            let saves = SaveSet {
+                signals: vec![SaveSignal::Raw(other.into())],
+                ..SaveSet::default()
+            };
+            assert!(!saves.requests_power(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_device_parameter_save_takes_patterns_and_selects_only_what_it_names() {
+        let saves = SaveSet {
+            signals: vec![
+                SaveSignal::DeviceParam {
+                    device: "*".into(),
+                    param: "id".into(),
+                },
+                SaveSignal::DeviceParam {
+                    device: "X1.**".into(),
+                    param: "*".into(),
+                },
+            ],
+            ..SaveSet::default()
+        };
+        assert!(saves.selects_device_param("M1", "ID"));
+        assert!(saves.selects_device_param("x1.x2.m3", "gm"));
+        assert!(!saves.selects_device_param("M1", "gm"));
+        assert!(!saves.selects_device_param("x2.m1", "id"));
+        assert!(saves.selects("@m1[id]"));
+        assert!(saves.selects("n(x1.m2:vth)"));
+        assert!(!saves.selects("@m1[vth]"));
+        assert!(!SaveSet::default().selects_device_param("m1", "id"));
+        let all = SaveSet {
+            signals: vec![SaveSignal::All],
+            ..SaveSet::default()
+        };
+        assert!(!all.selects_device_param("m1", "id"));
     }
 
     #[test]

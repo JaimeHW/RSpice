@@ -295,9 +295,16 @@ impl OutputRequest {
         }
         let device = canonical_symbol(device);
         self.dependencies.iter().any(|dependency| {
+            let symbol = canonical_symbol(&dependency.symbol);
             dependency.kind == OutputSymbolKind::Device
                 && is_transient_device_current_operator(&dependency.operator)
-                && hierarchy_pattern_matches(&canonical_symbol(&dependency.symbol), &device)
+                && if self.directive == OutputDirectiveKind::Save {
+                    // A save statement's `*` stays within one level, as its
+                    // node voltages' does; `**` crosses them.
+                    super::ast::save_pattern_selects(&symbol, &device)
+                } else {
+                    hierarchy_pattern_matches(&symbol, &device)
+                }
         })
     }
 
@@ -1709,30 +1716,33 @@ pub fn validate_output_symbols_with_abort(
             {
                 continue;
             }
-            let matched =
-                if analysis_owned_output_vector_exists(netlist, request, dependency, &canonical) {
-                    true
-                } else {
-                    let namespace = match dependency.kind {
-                        OutputSymbolKind::Node => &nodes,
-                        OutputSymbolKind::Device => &devices,
-                    };
-                    if dependency.kind == OutputSymbolKind::Node {
-                        let node_match =
-                            namespace_matches_with_aliases(namespace, &node_aliases, &canonical);
-                        if node_match {
-                            true
-                        } else if is_internal_node_accessor(
-                            &dependency.operator.to_ascii_uppercase(),
-                        ) {
-                            n_operator_device_vector_exists(&devices, &canonical)
-                        } else {
-                            false
-                        }
-                    } else {
-                        namespace_matches(namespace, &canonical)
-                    }
+            // A save statement's pattern is a filter: one that names
+            // nothing keeps nothing, as Spectre's `save` does.
+            let saved_pattern = request.directive == OutputDirectiveKind::Save
+                && (canonical.contains('*') || canonical.contains('?'));
+            let matched = if saved_pattern
+                || analysis_owned_output_vector_exists(netlist, request, dependency, &canonical)
+            {
+                true
+            } else {
+                let namespace = match dependency.kind {
+                    OutputSymbolKind::Node => &nodes,
+                    OutputSymbolKind::Device => &devices,
                 };
+                if dependency.kind == OutputSymbolKind::Node {
+                    let node_match =
+                        namespace_matches_with_aliases(namespace, &node_aliases, &canonical);
+                    if node_match {
+                        true
+                    } else if is_internal_node_accessor(&dependency.operator.to_ascii_uppercase()) {
+                        n_operator_device_vector_exists(&devices, &canonical)
+                    } else {
+                        false
+                    }
+                } else {
+                    namespace_matches(namespace, &canonical)
+                }
+            };
             if !matched {
                 unresolved.push(UnresolvedOutputSymbol {
                     directive: request.directive,
@@ -4526,6 +4536,35 @@ R1 out ref 1k\n\
         assert!(hierarchy_pattern_matches("X1.*.*", "X1.X2.N1"));
         assert!(hierarchy_pattern_matches("X?.N1", "X1.N1"));
         assert!(!hierarchy_pattern_matches("X?.N1", "X12.N1"));
+    }
+
+    #[test]
+    fn a_save_statements_patterns_parse_validate_and_keep_within_their_levels() {
+        let netlist = Netlist::parse_validated(
+            "save patterns\n\
+             V1 in 0 1\n\
+             R1 in a 1k\n\
+             X1 a 0 sub\n\
+             .subckt sub p q\n\
+             R2 p q 1k\n\
+             .ends\n\
+             .SAVE V(**) I(*) I(**.v*) I(i*) @**[i*] @*.*[gm]\n\
+             .TRAN 1n 10n\n\
+             .END\n",
+        )
+        .expect("a save pattern that names nothing keeps nothing");
+        let saves = &netlist.saves;
+        assert!(saves.selects_device_param("x1.m3", "id"));
+        assert!(saves.selects_device_param("x1.m3", "gm"));
+        assert!(!saves.selects_device_param("m3", "gm"));
+        let current = |device: &str| {
+            netlist
+                .output_requests
+                .iter()
+                .any(|request| request.selects_transient_device_current(device))
+        };
+        assert!(current("R1"), "I(*) names a top-level device");
+        assert!(!current("X1.R2"), "I(*) stays on the top level");
     }
 
     #[test]

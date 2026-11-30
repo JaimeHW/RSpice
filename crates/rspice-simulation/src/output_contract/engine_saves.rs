@@ -10,11 +10,22 @@
 //! signal an analysis reading another's waveforms takes from it (Fourier, FFT).
 //! An analysis that ignores the list stores everything and the plan's outputs
 //! are cut from it after the solve.
+//!
+//! The plan's narrowing choices shape "Save all" with save statements too, as
+//! Spectre's `nestlvl`, `currents` and `pwr` options do: a depth keeps the
+//! signals of that many subcircuit levels (`V(*)`, `V(*.*)`), sources-only
+//! currents keep the sources' (`I(v*)`), every terminal adds each device's
+//! reported currents (`@*[i*]`), power adds each device's (`P(*)`), and device
+//! quantities add every value a device reports (`@*[*]`). A `**` names every
+//! level. "Selected only" keeps the plan's outputs and nothing else, so the
+//! choices add nothing to it.
 
 use rspice_results::calculator::ast::CalculatorExpr;
 use rspice_results::saved_output::SavedOutputKind;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
-use rspice_simulation_contract::output_policy::{OutputSelectionMode, SimulationSavePolicy};
+use rspice_simulation_contract::output_policy::{
+    OutputSelectionMode, SavedCurrents, SimulationSavePolicy,
+};
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
 
@@ -31,10 +42,14 @@ pub fn engine_save_list<'a>(
     outputs: &[SavedOutput],
     analyses: impl IntoIterator<Item = &'a AnalysisSpec>,
 ) -> Option<EngineSaveList> {
-    if policy.output_selection_mode == OutputSelectionMode::SaveAll {
+    let selected = policy.output_selection_mode == OutputSelectionMode::ExplicitOnly;
+    if !selected && !policy.narrows() {
         return None;
     }
     let mut list = EngineSaveList::default();
+    if !selected {
+        list.add_choices(policy);
+    }
     for output in outputs {
         list.add_output(output, outputs, &mut Vec::new()).ok()?;
     }
@@ -42,6 +57,32 @@ pub fn engine_save_list<'a>(
         list.add_reader(analysis).ok()?;
     }
     (!list.signals.is_empty()).then_some(list)
+}
+
+/// The name patterns of the levels a plan keeps: `*` for the top level, then
+/// `*.*` for the one below, and so on; `**` for every level.
+fn level_patterns(levels: Option<u32>) -> Vec<String> {
+    match levels {
+        None => vec!["**".to_owned()],
+        Some(below) => (0..=below)
+            .map(|depth| vec!["*"; depth as usize + 1].join("."))
+            .collect(),
+    }
+}
+
+/// The name patterns of the voltage and current sources at the levels a plan
+/// keeps.
+fn source_patterns(levels: Option<u32>) -> Vec<String> {
+    let inside: Vec<String> = match levels {
+        None => vec![String::new(), "**.".to_owned()],
+        Some(below) => (0..=below)
+            .map(|depth| "*.".repeat(depth as usize))
+            .collect(),
+    };
+    inside
+        .iter()
+        .flat_map(|path| [format!("{path}v*"), format!("{path}i*")])
+        .collect()
 }
 
 /// The signals a deck's save statement names, in the order first asked for.
@@ -74,6 +115,52 @@ impl EngineSaveList {
             .any(|known| known.eq_ignore_ascii_case(&signal))
         {
             self.signals.push(signal);
+        }
+    }
+
+    /// What "Save all" keeps as the plan's choices narrow it: every node
+    /// voltage and the chosen currents at the chosen levels, and each device's
+    /// power and quantities when chosen.
+    fn add_choices(&mut self, policy: &SimulationSavePolicy) {
+        let levels = level_patterns(policy.levels);
+        if policy.levels.is_none() && policy.currents != SavedCurrents::Sources {
+            // Every signal at every level, as the engine keeps with no list.
+            self.push("ALL".to_owned());
+        } else {
+            for level in &levels {
+                self.push(format!("V({level})"));
+            }
+            if policy.currents == SavedCurrents::Selected {
+                for level in &levels {
+                    self.push(format!("I({level})"));
+                }
+            }
+        }
+        match policy.currents {
+            SavedCurrents::Selected => {}
+            SavedCurrents::Sources => {
+                for source in source_patterns(policy.levels) {
+                    self.push(format!("I({source})"));
+                }
+            }
+            SavedCurrents::AllTerminals => {
+                for level in &levels {
+                    if policy.levels.is_some() {
+                        self.push(format!("I({level})"));
+                    }
+                    self.push(format!("@{level}[i*]"));
+                }
+            }
+        }
+        if policy.power {
+            for level in &levels {
+                self.push(format!("P({level})"));
+            }
+        }
+        if policy.device_quantities {
+            for level in &levels {
+                self.push(format!("@{level}[*]"));
+            }
         }
     }
 
