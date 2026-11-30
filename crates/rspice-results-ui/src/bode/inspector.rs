@@ -311,13 +311,12 @@ fn response_card(
 
 /// A family's response figures, one row per member: its value in the
 /// quantity the family steps, its gain at the bottom of the sweep, and the
-/// frequencies its gain falls 3 dB at and crosses unity at, under one band
-/// that names their unit once, so each frequency reads `1.592k` and four
-/// columns fit the narrowest inspector. A frequency the sweep never reaches
-/// reads as a faint dash that says so on hover. The member column takes the
-/// width the figures leave, so the table fills the panel at every width;
-/// it gives up width before any figure does, its names then shown whole on
-/// hover.
+/// frequencies its gain falls 3 dB at and crosses unity at, each reading
+/// with its unit muted, under one head row. A frequency the sweep never
+/// reaches reads as a faint dash that says so on hover. The member column
+/// takes the width the figures leave, so the table fills the panel at every
+/// width; it gives up width before any figure does, its names then shown
+/// whole on hover.
 fn member_table(
     ui: &mut Ui,
     quantity: &str,
@@ -326,44 +325,36 @@ fn member_table(
     significant_digits: usize,
 ) {
     use rspice_ui_kit::widgets::table::{
-        CELL_PAD, Cell, Column, DataTable, SortKey, Span, TABLE_EDGE_INSET, TextRun,
+        CELL_PAD, Cell, Column, DataTable, SortKey, TABLE_EDGE_INSET, TextRun,
         fitted_standard_width,
+    };
+    // `4.121 kHz`: the figure in primary text, its unit muted.
+    let reading = |words: String, sort: f64| {
+        let runs = match words.rsplit_once(' ') {
+            Some((number, unit)) => vec![
+                TextRun::Value(number.to_owned()),
+                TextRun::Muted(format!(" {unit}")),
+            ],
+            None => vec![TextRun::Value(words)],
+        };
+        Cell::runs(runs).sort_by(SortKey::Number(sort))
     };
     let adc_is_dc = members.iter().all(|member| member.metrics.adc_is_dc);
     let (low, bandwidth) = low_frequency_labels(adc_is_dc);
-    let (_, _, unit) = quantity_policy.frequency_axis_transform();
     let frequency = |value: Option<f64>| match value {
-        Some(hertz) => {
-            let words = frequency_readout(quantity_policy, hertz, significant_digits);
-            let runs = match words.rsplit_once(' ') {
-                Some((number, prefixed)) => {
-                    let prefix = prefixed.strip_suffix(unit).unwrap_or(prefixed);
-                    let mut runs = vec![TextRun::Value(number.to_owned())];
-                    if !prefix.is_empty() {
-                        runs.push(TextRun::Muted(prefix.to_owned()));
-                    }
-                    runs
-                }
-                None => vec![TextRun::Value(words)],
-            };
-            Cell::runs(runs).sort_by(SortKey::Number(hertz))
-        }
+        Some(hertz) => reading(
+            frequency_readout(quantity_policy, hertz, significant_digits),
+            hertz,
+        ),
         None => Cell::faint("\u{2014}")
             .hint(NOT_REACHED)
             .sort_by(SortKey::Number(f64::INFINITY)),
     };
     let gain = |decibels: Option<f64>| match decibels {
-        Some(decibels) => {
-            let words = fmt_column_reading(decibels, "dB", significant_digits);
-            let runs = match words.rsplit_once(' ') {
-                Some((number, suffix)) => vec![
-                    TextRun::Value(number.to_owned()),
-                    TextRun::Muted(format!(" {suffix}")),
-                ],
-                None => vec![TextRun::Value(words)],
-            };
-            Cell::runs(runs).sort_by(SortKey::Number(decibels))
-        }
+        Some(decibels) => reading(
+            fmt_column_reading(decibels, "dB", significant_digits),
+            decibels,
+        ),
         None => Cell::faint("\u{2014}").sort_by(SortKey::Number(f64::NEG_INFINITY)),
     };
     let rows: Vec<Vec<Cell>> = members
@@ -401,11 +392,9 @@ fn member_table(
         Column::number("\u{2212}3 dB", widths[2]).tooltip(bandwidth),
         Column::number("Unity", widths[3]).tooltip("Unity-gain frequency"),
     ];
-    let bands = [vec![Span::new(format!("Frequency \u{b7} {unit}"), 2, 3)]];
     crate::presentation::with_table_state(ui, "bode-family", |ui, state| {
         DataTable::new("rspice.results.bode.family", &columns, rows.len())
             .state(state)
-            .bands(&bands)
             .standard_rows()
             .show(ui, |index| rows[index].clone())
     });
@@ -807,18 +796,166 @@ mod tests {
         found
     }
 
-    /// A Monte Carlo family whose responses never fall 3 dB or cross unity,
-    /// beside members that do at the widest frequencies four digits print,
-    /// reads whole in the default inspector, a 300 px one and the narrowest
-    /// the app allows, with and without its scroll bar: its four columns
-    /// fill the panel from its left edge to its right, the member column
-    /// taking what the figures leave, and no word is cut short or clipped.
-    #[test]
-    fn a_family_table_fits_a_narrow_inspector_with_members_that_reach_nothing() {
+    /// Every horizontal rule a frame painted, as its height and its span.
+    fn painted_rules(output: &egui::FullOutput) -> Vec<(f32, egui::Rangef)> {
+        fn collect(shape: &egui::Shape, found: &mut Vec<(f32, egui::Rangef)>) {
+            match shape {
+                egui::Shape::LineSegment {
+                    points: [from, to], ..
+                } if from.y == to.y => {
+                    found.push((
+                        from.y,
+                        egui::Rangef::new(from.x.min(to.x), from.x.max(to.x)),
+                    ));
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut found);
+        }
+        found
+    }
+
+    /// `members` drawn in a `width` px inspector, its frame and probes.
+    fn drawn_family(
+        ctx: &egui::Context,
+        members: &[MemberResponse],
+        width: f32,
+    ) -> (egui::FullOutput, rspice_ui_kit::probe::Geometry) {
+        let policy = QuantityPresentationPolicy::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 900.0),
+            )),
+            ..Default::default()
+        };
+        let draw = |ui: &mut Ui| {
+            rspice_ui_kit::panels::panel_body(ui, |ui| {
+                member_table(ui, "Member", members, &policy, 4);
+            });
+        };
+        let _ = rspice_ui_kit::probe::pass(ctx, input(), draw);
+        rspice_ui_kit::probe::pass(ctx, input(), draw)
+    }
+
+    /// The family table drawn at `width`: one head row ruled above and below
+    /// across the panel, four columns that fill it from edge to edge, the
+    /// member column taking what the figures leave, `whole` painted whole
+    /// and no word cut short or clipped.
+    fn assert_fits(members: &[MemberResponse], width: f32, whole: &[&str]) {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
-        let policy = QuantityPresentationPolicy::default();
-        let members: Vec<MemberResponse> = (0..13)
+        let (output, geometry) = drawn_family(&ctx, members, width);
+        let columns: Vec<Vec<egui::Rect>> = (0..5)
+            .map(|column| geometry.all(&format!("table.cell.{column}")))
+            .collect();
+        assert!(
+            columns[..4]
+                .iter()
+                .all(|cells| cells.len() == members.len())
+                && columns[4].is_empty(),
+            "at {width} px every member draws a row in four columns and no more"
+        );
+        let edges = |column: usize| {
+            let cells = &columns[column];
+            (
+                cells
+                    .iter()
+                    .map(|cell| cell.left())
+                    .fold(f32::INFINITY, f32::min),
+                cells
+                    .iter()
+                    .map(|cell| cell.right())
+                    .fold(f32::NEG_INFINITY, f32::max),
+            )
+        };
+        assert_eq!(
+            edges(0).0,
+            0.0,
+            "at {width} px the table starts at the panel's edge"
+        );
+        assert_eq!(
+            edges(3).1,
+            width,
+            "at {width} px the last column ends at the panel's edge"
+        );
+        for column in 0..3 {
+            let (left, right) = edges(column);
+            assert!(
+                (right - edges(column + 1).0).abs() <= 0.5 && left < right,
+                "at {width} px column {column} runs {left}..{right}, not up to its neighbour"
+            );
+        }
+
+        // One head row, ruled above and below from edge to edge.
+        assert!(
+            geometry.all("table.band").is_empty(),
+            "at {width} px the head has no band"
+        );
+        let heads: Vec<egui::Rect> = (0..4)
+            .flat_map(|column| geometry.all(&format!("table.head.{column}")))
+            .collect();
+        assert_eq!(
+            heads.len(),
+            4,
+            "at {width} px the head is one row of four cells"
+        );
+        let head = heads[0];
+        assert!(
+            heads.iter().all(|cell| cell.y_range() == head.y_range()),
+            "at {width} px the head cells share one row: {heads:?}"
+        );
+        assert_eq!(
+            heads[3].right(),
+            width,
+            "at {width} px the last head cell ends at the panel's edge"
+        );
+        let rules = painted_rules(&output);
+        for (edge, y) in [("above", head.top() + 0.5), ("below", head.bottom() - 0.5)] {
+            assert!(
+                rules.iter().any(|(at, span)| (at - y).abs() <= 0.5
+                    && span.min <= 0.0
+                    && span.max >= width),
+                "at {width} px the head is ruled {edge} across the panel: {rules:?}"
+            );
+        }
+
+        let texts = painted_text(&output);
+        for figure in whole {
+            assert!(
+                texts.iter().any(|(text, _, _, _)| text == figure),
+                "at {width} px {figure} is painted whole: {texts:?}"
+            );
+        }
+        for (text, landed, clip, elided) in &texts {
+            assert!(!elided, "at {width} px {text:?} is cut short");
+            assert!(
+                landed.left() >= clip.left() - 0.5
+                    && landed.right() <= clip.right() + 0.5
+                    && landed.left() >= 0.0
+                    && landed.right() <= width,
+                "at {width} px {text:?} at {landed:?} is clipped by {clip:?}"
+            );
+        }
+    }
+
+    /// A Monte Carlo family of a buffer, some of whose trials never fall
+    /// 3 dB in the sweep and none of which cross unity, beside dead trials
+    /// with no gain at all, reads whole in the default inspector, a 300 px
+    /// one and the narrowest the app allows, with and without its scroll
+    /// bar. A family of an amplifier, every figure reached, reads whole from
+    /// 300 px.
+    #[test]
+    fn a_family_table_fits_a_narrow_inspector_with_members_that_reach_nothing() {
+        let trials: Vec<MemberResponse> = (0..13)
             .map(|index| MemberResponse {
                 name: if index == 0 {
                     "nominal".to_owned()
@@ -829,98 +966,45 @@ mod tests {
                     adc_db: Some(if index % 2 == 0 {
                         f64::NEG_INFINITY
                     } else {
-                        -123.456
+                        -6.444
                     }),
                     adc_is_dc: index != 3,
                     f3db: (index % 3 == 1).then_some(123.456e6),
-                    ugf: (index % 4 == 1).then_some(456.789e3),
                     ..Default::default()
                 },
             })
             .collect();
         for width in [265.0, 278.0, 300.0, 312.0] {
-            let input = || egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width, 900.0),
-                )),
-                ..Default::default()
-            };
-            let draw = |ui: &mut Ui| {
-                rspice_ui_kit::panels::panel_body(ui, |ui| {
-                    member_table(ui, "Member", &members, &policy, 4);
-                });
-            };
-            let _ = rspice_ui_kit::probe::pass(&ctx, input(), draw);
-            let (output, geometry) = rspice_ui_kit::probe::pass(&ctx, input(), draw);
-            let columns: Vec<Vec<egui::Rect>> = (0..5)
-                .map(|column| geometry.all(&format!("table.cell.{column}")))
-                .collect();
-            assert!(
-                columns[..4]
-                    .iter()
-                    .all(|cells| cells.len() == members.len())
-                    && columns[4].is_empty(),
-                "at {width} px every member draws a row in four columns and no more"
-            );
-            let edges = |column: usize| {
-                let cells = &columns[column];
-                (
-                    cells
-                        .iter()
-                        .map(|cell| cell.left())
-                        .fold(f32::INFINITY, f32::min),
-                    cells
-                        .iter()
-                        .map(|cell| cell.right())
-                        .fold(f32::NEG_INFINITY, f32::max),
-                )
-            };
-            assert_eq!(
-                edges(0).0,
-                0.0,
-                "at {width} px the table starts at the panel's edge"
-            );
-            assert_eq!(
-                edges(3).1,
+            assert_fits(
+                &trials,
                 width,
-                "at {width} px the last column ends at the panel's edge"
+                &[
+                    "\u{2212}inf dB",
+                    "\u{2212}6.44 dB",
+                    "123.5 MHz",
+                    "nominal",
+                    "trial 12",
+                ],
             );
-            let head = geometry.all("table.head.3");
-            assert!(
-                !head.is_empty() && head.iter().all(|cell| cell.right() == width),
-                "at {width} px the last head cell ends at the panel's edge: {head:?}"
+        }
+        let amplifier: Vec<MemberResponse> = (1..=13)
+            .map(|index| MemberResponse {
+                name: format!("trial {index}"),
+                metrics: AcBodeMetrics {
+                    adc_db: Some(40.0),
+                    adc_is_dc: true,
+                    f3db: Some(123.456e3),
+                    ugf: (index % 4 != 1).then_some(12.3456e6),
+                    ..Default::default()
+                },
+            })
+            .collect();
+        for width in [300.0, 312.0] {
+            assert_fits(
+                &amplifier,
+                width,
+                &["40.00 dB", "123.5 kHz", "12.35 MHz", "trial 13"],
             );
-            for column in 0..3 {
-                let (left, right) = edges(column);
-                assert!(
-                    (right - edges(column + 1).0).abs() <= 0.5 && left < right,
-                    "at {width} px column {column} runs {left}..{right}, not up to its neighbour"
-                );
-            }
-            let texts = painted_text(&output);
-            for figure in [
-                "\u{2212}inf dB",
-                "\u{2212}123.46 dB",
-                "123.5M",
-                "456.8k",
-                "trial 12",
-            ] {
-                assert!(
-                    texts.iter().any(|(text, _, _, _)| text == figure),
-                    "at {width} px {figure} is painted whole: {texts:?}"
-                );
-            }
-            for (text, landed, clip, elided) in &texts {
-                assert!(!elided, "at {width} px {text:?} is cut short");
-                assert!(
-                    landed.left() >= clip.left() - 0.5
-                        && landed.right() <= clip.right() + 0.5
-                        && landed.left() >= 0.0
-                        && landed.right() <= width,
-                    "at {width} px {text:?} at {landed:?} is clipped by {clip:?}"
-                );
-            }
         }
     }
 }
