@@ -46,10 +46,22 @@ pub struct BodeResponse<'a> {
     /// Every response of the analysis the card can measure, the measured one
     /// among them. With two or more the card offers the choice.
     pub candidates: &'a [String],
-    /// Every member's response, when the analysis is one of a family: the
-    /// quantity the members step, which heads their column, and each one's
-    /// figures, a row each.
-    pub family: Option<(&'a str, &'a [MemberResponse])>,
+    /// Every member's response, when the analysis is one of a family, a
+    /// row each.
+    pub family: Option<MemberFamily<'a>>,
+}
+
+/// A family's members as the card's table reads them.
+#[derive(Debug, Clone, Copy)]
+pub struct MemberFamily<'a> {
+    /// The quantities the members step, `temp, rload`, which head their
+    /// column where they fit it; none when no quantities name every member.
+    pub quantities: Option<&'a str>,
+    /// What one member is called, `Point`, which heads the column where the
+    /// quantities do not fit it or there are none.
+    pub noun: &'a str,
+    /// Each member's figures, in family order.
+    pub members: &'a [MemberResponse],
 }
 
 /// One member of a family's responses, as the card's table reads it.
@@ -259,13 +271,13 @@ fn response_card(
     }
     // A family's figures are a row per member under the response they
     // measure, not the first member's alone.
-    let family = family.filter(|(_, members)| !loop_gain && members.len() > 1);
+    let family = family.filter(|family| !loop_gain && family.members.len() > 1);
     if family.is_some() {
         rows.truncate(usize::from(candidates.len() <= 1));
     }
     crate::presentation::stat_table(ui, &rows);
-    if let Some((quantity, members)) = family {
-        member_table(ui, quantity, members, quantity_policy, significant_digits);
+    if let Some(family) = family {
+        member_table(ui, family, quantity_policy, significant_digits);
     }
 
     if !loop_gain {
@@ -310,17 +322,18 @@ fn response_card(
 }
 
 /// A family's response figures, one row per member: its value in the
-/// quantity the family steps, its gain at the bottom of the sweep, and the
+/// quantities the family steps, its gain at the bottom of the sweep, and the
 /// frequencies its gain falls 3 dB at and crosses unity at, each reading
 /// with its unit muted, under one head row. A frequency the sweep never
 /// reaches reads as a faint dash that says so on hover. The member column
 /// takes the width the figures leave, so the table fills the panel at every
-/// width; it gives up width before any figure does, its names then shown
-/// whole on hover.
+/// width. It is headed by the quantities where they fit it, sorted or not,
+/// and by what one member is called where they do not, the quantities then
+/// shown on hover; its names give up width before any figure does, then
+/// shown whole on hover.
 fn member_table(
     ui: &mut Ui,
-    quantity: &str,
-    members: &[MemberResponse],
+    family: MemberFamily<'_>,
     quantity_policy: &QuantityPresentationPolicy,
     significant_digits: usize,
 ) {
@@ -328,6 +341,11 @@ fn member_table(
         CELL_PAD, Cell, Column, DataTable, SortKey, TABLE_EDGE_INSET, TextRun,
         fitted_standard_width,
     };
+    let MemberFamily {
+        quantities,
+        noun,
+        members,
+    } = family;
     // `4.121 kHz`: the figure in primary text, its unit muted.
     let reading = |words: String, sort: f64| {
         let runs = match words.rsplit_once(' ') {
@@ -370,27 +388,35 @@ fn member_table(
             ]
         })
         .collect();
-    let heads = [quantity, low, "\u{2212}3 dB", "Unity"];
-    let mut widths: Vec<f32> = heads
-        .iter()
-        .enumerate()
-        .map(|(column, head)| {
-            fitted_standard_width(ui, head, rows.iter().filter_map(|cells| cells.get(column)))
-        })
-        .collect();
+    let fitted = |column: usize, head: &str| {
+        fitted_standard_width(ui, head, rows.iter().filter_map(|cells| cells.get(column)))
+    };
     // The first column's words start on the panel inset, not a cell's pad,
     // and the last column's end on it.
-    widths[0] += TABLE_EDGE_INSET - CELL_PAD;
-    widths[3] += TABLE_EDGE_INSET - CELL_PAD;
-    // The table runs out to the panel's edges, past the body's inset.
+    let edge = TABLE_EDGE_INSET - CELL_PAD;
+    let figures = [
+        fitted(1, low),
+        fitted(2, "\u{2212}3 dB"),
+        fitted(3, "Unity") + edge,
+    ];
+    // The table runs out to the panel's edges, past the body's inset; the
+    // member column takes what the figures leave.
     let across = rspice_ui_kit::panels::panel_bleed(ui, ui.available_rect_before_wrap());
-    let figures: f32 = widths[1..].iter().sum();
-    widths[0] = widths[0].min(across.width() - figures).max(0.0);
+    let room = (across.width() - figures.iter().sum::<f32>()).max(0.0);
+    let head = quantities
+        .filter(|quantities| {
+            fitted_standard_width(ui, quantities, std::iter::empty()) + edge <= room
+        })
+        .unwrap_or(noun);
+    let mut member = Column::name(head, (fitted(0, head) + edge).min(room));
+    if let Some(quantities) = quantities.filter(|quantities| *quantities != head) {
+        member = member.tooltip(quantities);
+    }
     let columns = [
-        Column::name(quantity, widths[0]),
-        Column::number(low, widths[1]),
-        Column::number("\u{2212}3 dB", widths[2]).tooltip(bandwidth),
-        Column::number("Unity", widths[3]).tooltip("Unity-gain frequency"),
+        member,
+        Column::number(low, figures[0]),
+        Column::number("\u{2212}3 dB", figures[1]).tooltip(bandwidth),
+        Column::number("Unity", figures[2]).tooltip("Unity-gain frequency"),
     ];
     crate::presentation::with_table_state(ui, "bode-family", |ui, state| {
         DataTable::new("rspice.results.bode.family", &columns, rows.len())
@@ -823,10 +849,10 @@ mod tests {
         found
     }
 
-    /// `members` drawn in a `width` px inspector, its frame and probes.
+    /// `family` drawn in a `width` px inspector, its frame and probes.
     fn drawn_family(
         ctx: &egui::Context,
-        members: &[MemberResponse],
+        family: MemberFamily<'_>,
         width: f32,
     ) -> (egui::FullOutput, rspice_ui_kit::probe::Geometry) {
         let policy = QuantityPresentationPolicy::default();
@@ -839,7 +865,7 @@ mod tests {
         };
         let draw = |ui: &mut Ui| {
             rspice_ui_kit::panels::panel_body(ui, |ui| {
-                member_table(ui, "Member", members, &policy, 4);
+                member_table(ui, family, &policy, 4);
             });
         };
         let _ = rspice_ui_kit::probe::pass(ctx, input(), draw);
@@ -850,10 +876,11 @@ mod tests {
     /// across the panel, four columns that fill it from edge to edge, the
     /// member column taking what the figures leave, `whole` painted whole
     /// and no word cut short or clipped.
-    fn assert_fits(members: &[MemberResponse], width: f32, whole: &[&str]) {
+    fn assert_fits(family: MemberFamily<'_>, width: f32, whole: &[&str]) {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
-        let (output, geometry) = drawn_family(&ctx, members, width);
+        let members = family.members;
+        let (output, geometry) = drawn_family(&ctx, family, width);
         let columns: Vec<Vec<egui::Rect>> = (0..5)
             .map(|column| geometry.all(&format!("table.cell.{column}")))
             .collect();
@@ -951,8 +978,8 @@ mod tests {
     /// 3 dB in the sweep and none of which cross unity, beside dead trials
     /// with no gain at all, reads whole in the default inspector, a 300 px
     /// one and the narrowest the app allows, with and without its scroll
-    /// bar. A family of an amplifier, every figure reached, reads whole from
-    /// 300 px.
+    /// bar, its members headed "Trial". A family of an amplifier, every
+    /// figure reached, reads whole from 300 px.
     #[test]
     fn a_family_table_fits_a_narrow_inspector_with_members_that_reach_nothing() {
         let trials: Vec<MemberResponse> = (0..13)
@@ -974,11 +1001,17 @@ mod tests {
                 },
             })
             .collect();
+        let trials = MemberFamily {
+            quantities: None,
+            noun: "Trial",
+            members: &trials,
+        };
         for width in [265.0, 278.0, 300.0, 312.0] {
             assert_fits(
-                &trials,
+                trials,
                 width,
                 &[
+                    "Trial",
                     "\u{2212}inf dB",
                     "\u{2212}6.44 dB",
                     "123.5 MHz",
@@ -999,11 +1032,71 @@ mod tests {
                 },
             })
             .collect();
+        let amplifier = MemberFamily {
+            quantities: None,
+            noun: "Trial",
+            members: &amplifier,
+        };
         for width in [300.0, 312.0] {
             assert_fits(
-                &amplifier,
+                amplifier,
                 width,
                 &["40.00 dB", "123.5 kHz", "12.35 MHz", "trial 13"],
+            );
+        }
+    }
+
+    /// A sweep over temperature and load heads its member column with the
+    /// two quantities where they fit it, sorted or not, and with "Point"
+    /// where they do not: in the narrowest inspector, scroll bar shown or
+    /// not. No head is ever cut short.
+    #[test]
+    fn a_two_quantity_sweep_heads_its_members_by_what_fits() {
+        let values = [
+            "\u{2212}40, 1k",
+            "\u{2212}40, 10k",
+            "27, 1k",
+            "27, 10k",
+            "125, 1k",
+            "125, 10k",
+        ];
+        let points: Vec<MemberResponse> = values
+            .iter()
+            .map(|value| MemberResponse {
+                name: (*value).to_owned(),
+                metrics: AcBodeMetrics {
+                    adc_db: Some(-6.6),
+                    adc_is_dc: false,
+                    f3db: Some(4.121e3),
+                    ..Default::default()
+                },
+            })
+            .collect();
+        let sweep = MemberFamily {
+            quantities: Some("temp, rload"),
+            noun: "Point",
+            members: &points,
+        };
+        for (width, head) in [
+            (265.0, "Point"),
+            (278.0, "Point"),
+            (300.0, "temp, rload"),
+            (312.0, "temp, rload"),
+        ] {
+            assert_fits(sweep, width, &[head, "\u{2212}40, 10k", "4.121 kHz"]);
+            let ctx = egui::Context::default();
+            rspice_ui_kit::Theme::default().apply(&ctx);
+            let (output, _) = drawn_family(&ctx, sweep, width);
+            let other = if head == "Point" {
+                "temp, rload"
+            } else {
+                "Point"
+            };
+            assert!(
+                painted_text(&output)
+                    .iter()
+                    .all(|(text, _, _, _)| text != other),
+                "at {width} px the member column is headed {head:?} alone"
             );
         }
     }

@@ -731,7 +731,7 @@ fn a_family_is_named_by_its_quantity_and_each_members_value() {
     assert_eq!(
         family.by_value(),
         (
-            "c".to_owned(),
+            Some("c".to_owned()),
             vec!["1n".to_owned(), "2n".to_owned(), "5n".to_owned()]
         )
     );
@@ -813,6 +813,7 @@ fn a_run_set_family_is_counted_as_corners_only_when_its_points_are_corners() {
     ]);
     assert_eq!(corners.pane_name("AC"), "AC (3\u{a0}corners)");
     assert_eq!(labels(&corners), ["nominal", "slow", "fast"]);
+    assert_eq!(corners.noun(), "Corner");
     let mix = family(vec![
         at(27.0, true, None),
         at(-40.0, false, Some("cold")),
@@ -835,6 +836,7 @@ fn a_run_set_family_is_counted_as_corners_only_when_its_points_are_corners() {
         loaded(125.0, "1k"),
     ]);
     assert_eq!(grid.pane_name("AC"), "AC (3\u{a0}points)");
+    assert_eq!(grid.noun(), "Point");
     assert_eq!(
         labels(&grid),
         [
@@ -846,7 +848,7 @@ fn a_run_set_family_is_counted_as_corners_only_when_its_points_are_corners() {
     assert_eq!(
         grid.by_value(),
         (
-            "temp, rload".to_owned(),
+            Some("temp, rload".to_owned()),
             vec![
                 "\u{2212}40, 1k".to_owned(),
                 "\u{2212}40, 10k".to_owned(),

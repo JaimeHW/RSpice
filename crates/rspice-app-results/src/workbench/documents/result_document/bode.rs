@@ -430,7 +430,11 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             candidates: &model.candidates,
             family: family
                 .as_deref()
-                .map(|(quantity, members)| (quantity.as_str(), members.as_slice())),
+                .map(|(quantities, noun, members)| inspector::MemberFamily {
+                    quantities: quantities.as_deref(),
+                    noun,
+                    members: members.as_slice(),
+                }),
         })),
         Err(NoMargins::NoResponse) => BodeInspector::NoResponse,
         Err(NoMargins::AnalysisFailed(reason)) => BodeInspector::AnalysisFailed(reason.as_deref()),
@@ -449,16 +453,19 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
+/// A family as the card's table reads it: the quantities its members
+/// step, what one member is called, and each member's figures.
+type FamilyResponses = (Option<String>, &'static str, Vec<inspector::MemberResponse>);
+
 /// The measured response of every member of the family the card's
-/// analysis is one of, each read off its own sweep: the quantity the
-/// members step and each member's figures, kept with the window until the
-/// run history's samples or the measured response change. None for an
-/// analysis drawn on its own.
+/// analysis is one of, each read off its own sweep, kept with the window
+/// until the run history's samples or the measured response change. None
+/// for an analysis drawn on its own.
 fn family_responses(
     ui: &Ui,
     state: ResultsReads<'_>,
     model: &BodeModel,
-) -> Option<std::sync::Arc<(String, Vec<inspector::MemberResponse>)>> {
+) -> Option<std::sync::Arc<FamilyResponses>> {
     let run = state.model.simulation.active_run()?;
     let family = rspice_results_ui::waves::family_of(&run.analyses, model.margins.analysis_index)?;
     let key = egui::Id::new((
@@ -475,7 +482,7 @@ fn family_responses(
     if let Some(held) = ui.data(|data| data.get_temp(key)) {
         return Some(held);
     }
-    let (quantity, names) = family.by_value();
+    let (quantities, names) = family.by_value();
     let members = family
         .members
         .iter()
@@ -498,7 +505,7 @@ fn family_responses(
             Some(inspector::MemberResponse { name, metrics })
         })
         .collect();
-    let held = std::sync::Arc::new((quantity, members));
+    let held = std::sync::Arc::new((quantities, family.noun(), members));
     ui.data_mut(|data| data.insert_temp(key, std::sync::Arc::clone(&held)));
     Some(held)
 }

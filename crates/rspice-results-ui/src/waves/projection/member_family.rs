@@ -73,6 +73,15 @@ impl MemberKind {
             Self::Corner => "corner",
         }
     }
+
+    /// What one member is called at the head of a column of them.
+    const fn head(self) -> &'static str {
+        match self {
+            Self::Trial => "Trial",
+            Self::Point => "Point",
+            Self::Corner => "Corner",
+        }
+    }
 }
 
 /// A family of members drawn on one strip.
@@ -381,6 +390,13 @@ impl FamilyMembers {
         member_count(self.kind, self.members.len())
     }
 
+    /// What one member is called at the head of a column of them, the noun
+    /// [`Self::count`] counts in: `Point`, `Trial`, `Corner`.
+    #[must_use]
+    pub const fn noun(&self) -> &'static str {
+        self.kind.head()
+    }
+
     /// The quantity the members are stepped in and the values they run
     /// from and to, `C1 = 1n … 5n`, when one quantity names them.
     #[must_use]
@@ -393,11 +409,11 @@ impl FamilyMembers {
     }
 
     /// The quantities the members step and each member's values in them,
-    /// `("C1", ["1n", "2n"])`, or `("temp, rload", ["−40, 1k", …])` for
-    /// a sweep over two; `"Member"` and their labels when the same
-    /// quantities do not name every member.
+    /// `(Some("C1"), ["1n", "2n"])`, or `(Some("temp, rload"), ["−40, 1k",
+    /// …])` for a sweep over two; no quantities and the members' labels
+    /// when the same quantities do not name every member.
     #[must_use]
-    pub fn by_value(&self) -> (String, Vec<String>) {
+    pub fn by_value(&self) -> (Option<String>, Vec<String>) {
         let values: Option<Vec<Vec<(&str, String)>>> = self
             .members
             .iter()
@@ -416,7 +432,7 @@ impl FamilyMembers {
             {
                 let quantity = quantities(&values[0]).join(", ");
                 (
-                    quantity,
+                    Some(quantity),
                     values
                         .into_iter()
                         .map(|member| {
@@ -430,7 +446,7 @@ impl FamilyMembers {
                 )
             }
             _ => (
-                "Member".to_owned(),
+                None,
                 self.members
                     .iter()
                     .map(|(_, label)| label.clone())
