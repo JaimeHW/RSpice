@@ -491,7 +491,9 @@ fn kept_trials_of_another_campaign_are_refused_naming_what_differs() {
         .expect("a run that kept its trials exports them");
     let refused = "These trials were drawn for another campaign, so a run of this plan cannot \
                    adopt them: ";
-    let changes: [(fn(&mut MonteCarloSetup), &str); 4] = [
+    // A change to the plan's campaign, and the part the refusal names.
+    type Change = (fn(&mut MonteCarloSetup), &'static str);
+    let changes: [Change; 4] = [
         (
             |setup| setup.seed = 54321,
             "their seed is 12345 where this plan's is 54321.",
