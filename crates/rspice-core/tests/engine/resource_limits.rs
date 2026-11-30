@@ -752,6 +752,7 @@ fn dcmatch_bounds_all_candidate_contributors_before_report_truncation() {
                 })
                 .collect(),
             correlations: vec![],
+            ..Default::default()
         };
         let AnalysisCommand::DcMatch(mut card) = netlist.analyses[0].clone() else {
             panic!("DCMATCH card");
@@ -832,6 +833,7 @@ fn dcmatch_preserves_statistical_moment_resource_errors() {
                 } else {
                     vec![]
                 },
+                ..Default::default()
             };
             let AnalysisCommand::DcMatch(mut card) = netlist.analyses[0].clone() else {
                 panic!("DCMATCH card")

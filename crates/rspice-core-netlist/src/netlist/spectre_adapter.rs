@@ -3341,6 +3341,7 @@ mod tests {
                     monte_carlo_run: 2,
                     temperature_celsius: 27.0,
                     axes: vec![],
+                    sampling: Default::default(),
                 },
             )
             .expect("native process plan samples");
@@ -3362,6 +3363,7 @@ mod tests {
             monte_carlo_run: 11,
             temperature_celsius: 125.0,
             axes: vec![("corner".into(), 1.0)],
+            sampling: Default::default(),
         };
         let process = deck
             .spectre_statistics

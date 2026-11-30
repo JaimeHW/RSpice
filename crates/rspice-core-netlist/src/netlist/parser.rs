@@ -1252,6 +1252,8 @@ fn prescan_spectre_statistics_with_abort(
         })?;
         combined.variations.extend(decoded.variations);
         combined.correlations.extend(decoded.correlations);
+        combined.trial = decoded.trial.or(combined.trial);
+        combined.model_variations.extend(decoded.model_variations);
     }
     combined
         .validate_structure()

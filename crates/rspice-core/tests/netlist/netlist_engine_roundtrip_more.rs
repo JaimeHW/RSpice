@@ -353,12 +353,14 @@ fn statistical_parameter_expansion_reaches_the_built_circuit() {
             percent: false,
         }],
         correlations: vec![],
+        ..Default::default()
     };
     let coordinate = SpectreStatisticalCoordinate {
         seed: 41,
         monte_carlo_run: 9,
         temperature_celsius: 27.0,
         axes: vec![],
+        sampling: Default::default(),
     };
     for (variation_scope, function_count) in [
         (SpectreVariationScope::Process, 0),

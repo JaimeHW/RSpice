@@ -292,6 +292,15 @@ impl ParseState {
             &mut subcircuits,
             &self.models,
         );
+        let mut models = self.models;
+        let unmatched = self.spectre_statistics.apply_model_variations(&mut models);
+        if let Some(missing) = unmatched.first() {
+            return Err(ParseError::Syntax {
+                line: 0,
+                message: format!("{missing} is not a parameter of a model card the deck reads"),
+            }
+            .into());
+        }
         let mut netlist = Netlist {
             title,
             elements,
@@ -300,7 +309,7 @@ impl ParseState {
             fft_analyses: self.fft_analyses,
             small_signal_states,
             data_tables,
-            models: self.models,
+            models,
             subcircuits,
             params,
             spectre_statistics: self.spectre_statistics,

@@ -871,10 +871,25 @@ fn map_build_parse_error(context: &str, error: ParseWithAbortError) -> Simulatio
     }
 }
 
+/// The statistical coordinate a build draws at: the one the caller set, or
+/// the trial the deck names, at the deck's temperature or the engine's.
 fn spectre_statistical_coordinate_for_build(
     netlist: &Netlist,
+    temperature_kelvin: Value,
 ) -> Option<crate::netlist::SpectreStatisticalCoordinate> {
-    netlist.spectre_statistical_coordinate.clone()
+    netlist.spectre_statistical_coordinate.clone().or_else(|| {
+        let trial = netlist.spectre_statistics.trial?;
+        Some(crate::netlist::SpectreStatisticalCoordinate {
+            seed: trial.seed,
+            monte_carlo_run: trial.run,
+            temperature_celsius: netlist
+                .options
+                .temp
+                .unwrap_or_else(|| crate::constants::kelvin_to_celsius(temperature_kelvin)),
+            axes: Vec::new(),
+            sampling: trial.sampling,
+        })
+    })
 }
 
 fn statistical_expression_context(
@@ -6694,7 +6709,24 @@ impl Engine {
         let mut statistical_base;
         let mut statistical_process = BTreeMap::new();
         let mut statistical_coordinate = None;
-        let requested_coordinate = spectre_statistical_coordinate_for_build(netlist);
+        let requested_coordinate =
+            spectre_statistical_coordinate_for_build(netlist, self.config.temperature);
+        // A trial the deck names draws only the variations it asks for.
+        let scoped_trial;
+        let netlist = match netlist.spectre_statistics.trial {
+            Some(trial)
+                if netlist.spectre_statistical_coordinate.is_none()
+                    && !(trial.process && trial.mismatch) =>
+            {
+                let mut scoped = netlist.clone();
+                scoped
+                    .spectre_statistics
+                    .retain_scopes(trial.process, trial.mismatch);
+                scoped_trial = scoped;
+                &scoped_trial
+            }
+            _ => netlist,
+        };
         let netlist = if netlist.spectre_statistics.variations.is_empty() {
             netlist
         } else if let Some(coordinate) = requested_coordinate {
@@ -13235,12 +13267,14 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = crate::netlist::SpectreStatisticalCoordinate {
             seed: 831,
             monte_carlo_run: 2,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         for nested in [false, true] {
             for override_ic in [false, true] {
@@ -13289,12 +13323,14 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = crate::netlist::SpectreStatisticalCoordinate {
             seed: 41,
             monte_carlo_run: 9,
             temperature_celsius: 27.0,
             axes: vec![("corner".into(), 2.0)],
+            sampling: Default::default(),
         };
         let deck = format!(
             "native process materialization\n.param rv=100\n.RSPICE_SPECTRE_STAT {}\nR1 in 0 {{rv}}\nV1 in 0 1\n.end\n",
@@ -13326,6 +13362,7 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let deck = format!(
             "nominal statistical declaration\n.param rv=100\n.RSPICE_SPECTRE_STAT {}\nR1 in 0 {{rv}}\nV1 in 0 1\n.end\n",
@@ -13355,12 +13392,14 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = crate::netlist::SpectreStatisticalCoordinate {
             seed: 8,
             monte_carlo_run: 12,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let deck = format!(
             "statistical model parameter\n.param factor=3\n.RSPICE_SPECTRE_STAT {}\nV1 in 0 1\nR1 in 0 8 RMOD\n.model RMOD R (R={{factor}})\n.end\n",
@@ -13399,12 +13438,14 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = crate::netlist::SpectreStatisticalCoordinate {
             seed: 81,
             monte_carlo_run: 2,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let deck = format!(
             "statistical source\n.param bias=1\n.RSPICE_SPECTRE_STAT {}\nV1 out 0 {{bias}}\nR1 out 0 1k\n.end\n",
@@ -13452,12 +13493,14 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = crate::netlist::SpectreStatisticalCoordinate {
             seed: 64,
             monte_carlo_run: 9,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let deck = format!(
             "process model cache\n.param factor=3\n.RSPICE_SPECTRE_STAT {}\nV1 in 0 1\nR1 in mid 8 RMOD\nR2 mid 0 8 RMOD\n.model RMOD R (R={{factor}})\n.end\n",
@@ -13507,12 +13550,14 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = crate::netlist::SpectreStatisticalCoordinate {
             seed: 65,
             monte_carlo_run: 10,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let deck = format!(
             "mismatch model cache\n.param factor=3\n.RSPICE_SPECTRE_STAT {}\n.subckt pair a b\nR1 a mid 8 RMOD\nR2 mid b 8 RMOD\n.ends\n.model RMOD R (R={{factor}})\nV1 in 0 1\nX1 in 0 pair\n.end\n",
@@ -13591,12 +13636,14 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = crate::netlist::SpectreStatisticalCoordinate {
             seed: 72,
             monte_carlo_run: 4,
             temperature_celsius: -40.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let deck = format!(
             "native mismatch materialization\n.param rv=100\n.RSPICE_SPECTRE_STAT {}\n.subckt pair a b\n.param local={{rv*2}}\nR1 a mid {{local}}\nR2 mid b {{local}}\n.ends\nV1 in 0 1\nX1 in 0 pair\nX2 in 0 pair\n.end\n",

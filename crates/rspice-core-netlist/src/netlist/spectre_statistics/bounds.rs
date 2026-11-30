@@ -219,6 +219,7 @@ mod tests {
         let mut plan = SpectreStatisticsPlan {
             variations: vec![gaussian.clone()],
             correlations: vec![],
+            ..Default::default()
         };
         let decoded = SpectreStatisticsPlan::decode_internal(&plan.encode_internal()).unwrap();
         assert_eq!(decoded, plan);
@@ -329,6 +330,7 @@ mod tests {
             let mut plan = SpectreStatisticsPlan {
                 variations: vec![variation],
                 correlations: vec![],
+                ..Default::default()
             };
             for index in 0..32 {
                 let coordinate = SpectreStatisticalCoordinate {
@@ -375,6 +377,7 @@ mod tests {
         let mut plan = SpectreStatisticsPlan {
             variations: vec![uniform],
             correlations: vec![],
+            ..Default::default()
         };
         assert!(
             plan.sample_process(&params, &Default::default())

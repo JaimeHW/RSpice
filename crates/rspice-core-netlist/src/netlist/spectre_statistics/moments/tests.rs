@@ -71,6 +71,7 @@ fn bounded_moments_condition_unbounded_correlated_partners() {
             correlation("A", "C", -0.3),
             correlation("B", "C", 0.2),
         ],
+        ..Default::default()
     };
     let result = evaluate(&plan, &params);
     // Cov(Y|a<X<b) = Cov(Y) + (Var(X|a<X<b)-1) Cov(Y,X)Cov(X,Y).
@@ -128,6 +129,7 @@ fn bounded_moments_match_mixed_copula_density_integrals_and_singular_constraints
             ),
         ],
         correlations: vec![correlation("U", "L", target)],
+        ..Default::default()
     };
     // Independent oracle: direct Simpson integration of the bivariate normal
     // density over a rectangle, without the production conditional transform.
@@ -190,6 +192,7 @@ fn bounded_moments_match_mixed_copula_density_integrals_and_singular_constraints
             ),
         ],
         correlations: vec![correlation("A", "B", -1.0)],
+        ..Default::default()
     };
     let result = evaluate(&singular, &params);
     let marginal = evaluate(
@@ -200,6 +203,7 @@ fn bounded_moments_match_mixed_copula_density_integrals_and_singular_constraints
                 0.7,
             )],
             correlations: vec![],
+            ..Default::default()
         },
         &params,
     );
@@ -239,6 +243,7 @@ fn bounded_moments_handle_tails_limits_and_cancellation() {
             11.0,
         )],
         correlations: vec![],
+        ..Default::default()
     };
     // Tail oracle integrates exp(-(x²-100)/2) using offsets from10 to avoid
     // subtracting almost equal raw second moments near100.

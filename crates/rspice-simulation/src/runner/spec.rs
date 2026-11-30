@@ -2485,6 +2485,7 @@ R2 out 0 {r2v}\n";
                 }),
             }],
             correlations: Vec::new(),
+            ..Default::default()
         };
         let deck = format!(
             "bounded resistor\n{}\n.param r=1000\nI1 0 out 1m\nR1 out 0 {{r}}\n.end\n",

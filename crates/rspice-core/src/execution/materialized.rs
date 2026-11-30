@@ -467,6 +467,7 @@ impl<'a> DeckPlanMaterializer<'a> {
             monte_carlo_run: 0,
             temperature_celsius,
             axes,
+            sampling: Default::default(),
         })
     }
 }

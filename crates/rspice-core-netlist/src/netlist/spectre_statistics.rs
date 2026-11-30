@@ -40,11 +40,15 @@ const STATISTICS_ENCODING_VERSION: &str = "S1";
 
 mod bounds;
 mod moments;
+mod sampling;
 pub use bounds::SpectreVariationBounds;
 use bounds::{ResolvedBounds, bounded_groups, retry_stream};
 #[doc(hidden)]
 pub use moments::SpectreScopeMoments;
 pub use moments::StatisticalMomentOptions;
+pub use sampling::{
+    SpectreSampling, latin_hypercube_uniform, nth_prime, permute, radical_inverse, scrambled_halton,
+};
 const PSD_TOLERANCE: Value = 1.0e-10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,6 +151,34 @@ pub struct SpectreCorrelation {
 pub struct SpectreStatisticsPlan {
     pub variations: Vec<SpectreVariation>,
     pub correlations: Vec<SpectreCorrelation>,
+    /// The Monte Carlo trial a single build of this deck draws, where the
+    /// deck names one.
+    pub trial: Option<SpectreTrial>,
+    /// Model card parameters that follow a varied parameter.
+    pub model_variations: Vec<SpectreModelVariation>,
+}
+
+/// The Monte Carlo trial a deck's single build draws: the seed, the trial
+/// from 0, and how the trials spread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpectreTrial {
+    pub seed: u64,
+    pub run: u64,
+    pub sampling: SpectreSampling,
+    /// Whether the trial draws the process variations.
+    pub process: bool,
+    /// Whether the trial draws the mismatch variations.
+    pub mismatch: bool,
+}
+
+/// A model card's parameter that follows a varied parameter: its nominal
+/// value plus the variable (`relative` false), or times one plus it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpectreModelVariation {
+    pub model: String,
+    pub parameter: String,
+    pub variable: String,
+    pub relative: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -159,6 +191,8 @@ pub struct SpectreStatisticalCoordinate {
     /// Authored sweep coordinates.  Names are canonicalized and sorted before
     /// hashing, so loop nesting and materialization order are immaterial.
     pub axes: Vec<(String, Value)>,
+    /// How the trials spread over each variable's distribution.
+    pub sampling: SpectreSampling,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -507,15 +541,20 @@ impl SpectreStatisticsPlan {
             // factorizing it would add quadratic storage and cubic work
             // without changing a single draw.
             let mut samples = BTreeMap::new();
-            for variation in &variations {
+            for (dimension, variation) in variations.iter().enumerate() {
                 let attempts = variation
                     .bounds
                     .as_ref()
                     .map_or(1, |bounds| bounds.max_attempts);
                 let mut accepted = None;
                 for attempt in 0..attempts {
-                    let draw = keyed_standard_normal(
+                    let draw = latent_draw(
+                        coordinate,
+                        scope,
+                        instance,
+                        dimension,
                         retry_stream(stream, attempt),
+                        attempt,
                         variation_identity(variation.source.parameter.as_str()),
                     );
                     let candidate = sample_resolved_variation(variation, draw);
@@ -570,9 +609,15 @@ impl SpectreStatisticsPlan {
             for attempt in 0..attempts {
                 let independent = variations
                     .iter()
-                    .map(|variation| {
-                        keyed_standard_normal(
+                    .enumerate()
+                    .map(|(dimension, variation)| {
+                        latent_draw(
+                            coordinate,
+                            scope,
+                            instance,
+                            dimension,
                             retry_stream(stream, attempt),
+                            attempt,
                             variation_identity(&variation.source.parameter),
                         )
                     })
@@ -741,7 +786,87 @@ impl SpectreStatisticsPlan {
                 hex_encode(&correlation.coefficient)
             ));
         }
+        if let Some(trial) = &self.trial {
+            let sampling = match trial.sampling {
+                SpectreSampling::Random => "R".to_owned(),
+                SpectreSampling::LatinHypercube { strata } => format!("L{strata}"),
+                SpectreSampling::LowDiscrepancy { strata } => format!("Q{strata}"),
+            };
+            let scopes = match (trial.process, trial.mismatch) {
+                (true, true) => "PM",
+                (true, false) => "P",
+                (false, true) => "M",
+                (false, false) => "-",
+            };
+            records.push(format!(
+                "T,{},{},{sampling},{scopes}",
+                trial.seed, trial.run
+            ));
+        }
+        for row in &self.model_variations {
+            records.push(format!(
+                "M,{},{},{},{}",
+                hex_encode(&row.model),
+                hex_encode(&row.parameter),
+                hex_encode(&row.variable),
+                if row.relative { "R" } else { "A" }
+            ));
+        }
         records.join("~")
+    }
+
+    /// Keep only the variations and correlations of the scopes a trial
+    /// draws; the rest stay at their nominal values.
+    pub fn retain_scopes(&mut self, process: bool, mismatch: bool) {
+        let kept = |scope: SpectreVariationScope| match scope {
+            SpectreVariationScope::Process => process,
+            SpectreVariationScope::Mismatch => mismatch,
+        };
+        self.variations.retain(|variation| kept(variation.scope));
+        self.correlations
+            .retain(|correlation| kept(correlation.scope));
+    }
+
+    /// Point each model card parameter a model variation names at its
+    /// variable: `nominal + variable`, or `nominal * (1 + variable)` where
+    /// relative. A card is named exactly or as a bin of it (`nch.3`). Returns
+    /// the variations no card took, as "parameter of model".
+    pub fn apply_model_variations(&self, models: &mut [super::ModelDef]) -> Vec<String> {
+        let mut unmatched = Vec::new();
+        for row in &self.model_variations {
+            let mut applied = false;
+            for model in models
+                .iter_mut()
+                .filter(|model| names_model_or_bin(&model.name, &row.model))
+            {
+                let nominal = if let Some(position) = model
+                    .params
+                    .iter()
+                    .position(|(name, _)| name.eq_ignore_ascii_case(&row.parameter))
+                {
+                    format!("{:e}", model.params.remove(position).1)
+                } else if let Some(position) = model
+                    .expr_params
+                    .iter()
+                    .position(|(name, _)| name.eq_ignore_ascii_case(&row.parameter))
+                {
+                    format!("({})", model.expr_params.remove(position).1)
+                } else {
+                    continue;
+                };
+                let expression = if row.relative {
+                    format!("{nominal}*(1+{})", row.variable)
+                } else {
+                    format!("{nominal}+{}", row.variable)
+                };
+                model.expr_params.push((row.parameter.clone(), expression));
+                applied = true;
+            }
+            if !applied {
+                unmatched.push(format!("{} of {}", row.parameter, row.model));
+            }
+        }
+        unmatched
     }
 
     /// Decode one `.RSPICE_SPECTRE_STAT` line, or report that the line is not
@@ -850,6 +975,61 @@ impl SpectreStatisticsPlan {
                                 "invalid sampling attempt limit".into(),
                             )
                         })?,
+                    });
+                }
+                Some("T") if fields.len() == 5 => {
+                    let number = |field: &str, what: &str| {
+                        field.parse::<u64>().map_err(|_| {
+                            SpectreStatisticsError::InvalidEncoding(format!("invalid trial {what}"))
+                        })
+                    };
+                    let sampling = match fields[3].split_at_checked(1) {
+                        Some(("R", "")) => SpectreSampling::Random,
+                        Some(("L", rest)) => SpectreSampling::LatinHypercube {
+                            strata: number(rest, "strata")?,
+                        },
+                        Some(("Q", rest)) => SpectreSampling::LowDiscrepancy {
+                            strata: number(rest, "strata")?,
+                        },
+                        _ => {
+                            return Err(SpectreStatisticsError::InvalidEncoding(
+                                "unknown trial sampling".to_owned(),
+                            ));
+                        }
+                    };
+                    let (process, mismatch) = match fields[4] {
+                        "PM" => (true, true),
+                        "P" => (true, false),
+                        "M" => (false, true),
+                        "-" => (false, false),
+                        _ => {
+                            return Err(SpectreStatisticsError::InvalidEncoding(
+                                "unknown trial scopes".to_owned(),
+                            ));
+                        }
+                    };
+                    plan.trial = Some(SpectreTrial {
+                        seed: number(fields[1], "seed")?,
+                        run: number(fields[2], "number")?,
+                        sampling,
+                        process,
+                        mismatch,
+                    });
+                }
+                Some("M") if fields.len() == 5 => {
+                    plan.model_variations.push(SpectreModelVariation {
+                        model: hex_decode(fields[1])?,
+                        parameter: hex_decode(fields[2])?,
+                        variable: hex_decode(fields[3])?,
+                        relative: match fields[4] {
+                            "A" => false,
+                            "R" => true,
+                            _ => {
+                                return Err(SpectreStatisticsError::InvalidEncoding(
+                                    "model variation must be A or R".to_owned(),
+                                ));
+                            }
+                        },
                     });
                 }
                 Some("C") if fields.len() == 6 => {
@@ -1097,6 +1277,45 @@ fn coordinate_stream_key(
     hash
 }
 
+/// Whether a card named `name` is the model `model` or one of its bins.
+fn names_model_or_bin(name: &str, model: &str) -> bool {
+    if name.eq_ignore_ascii_case(model) {
+        return true;
+    }
+    name.get(..model.len())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(model))
+        && name[model.len()..]
+            .strip_prefix('.')
+            .is_some_and(|bin| !bin.is_empty() && bin.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// A variable's latent standard normal draw for the coordinate's trial, by
+/// the coordinate's sampling method. A bounded variable's redraws (attempt 1
+/// on) are random whatever the method: a stratum's rejected point has no
+/// stratified replacement.
+fn latent_draw(
+    coordinate: &SpectreStatisticalCoordinate,
+    scope: SpectreVariationScope,
+    instance: Option<&str>,
+    dimension: usize,
+    stream: u64,
+    attempt: u32,
+    identity: u64,
+) -> Value {
+    let key = |instance| sampling::design_key(coordinate.seed, scope, instance, identity);
+    let uniform = match coordinate.sampling {
+        _ if attempt > 0 => return keyed_standard_normal(stream, identity),
+        SpectreSampling::Random => return keyed_standard_normal(stream, identity),
+        SpectreSampling::LowDiscrepancy { .. } if scope == SpectreVariationScope::Process => {
+            sampling::scrambled_halton(dimension, coordinate.monte_carlo_run, key(None))
+        }
+        SpectreSampling::LatinHypercube { strata } | SpectreSampling::LowDiscrepancy { strata } => {
+            sampling::latin_hypercube_uniform(key(instance), coordinate.monte_carlo_run, strata)
+        }
+    };
+    inverse_standard_normal_cdf(uniform)
+}
+
 fn keyed_standard_normal(stream: u64, identity: u64) -> Value {
     let first = splitmix64(stream ^ identity.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let second = splitmix64(stream ^ identity.wrapping_mul(0xD1B5_4A32_D192_ED03) ^ 1);
@@ -1324,6 +1543,7 @@ mod tests {
                 ..variation("dvth", SpectreDistribution::Gaussian, 1.0)
             }],
             correlations: vec![],
+            ..Default::default()
         };
         assert_eq!(
             SpectreStatisticsPlan::decode_internal(&plan.encode_internal()).unwrap(),
@@ -1416,6 +1636,7 @@ mod tests {
                 parameters: vec!["constant".into(), "random".into()],
                 coefficient: "0.5".into(),
             }],
+            ..Default::default()
         };
         let mut params = ParamContext::new();
         params.set("constant", 1.0);
@@ -1439,6 +1660,7 @@ mod tests {
                 variation("c", SpectreDistribution::Lognormal, 0.2),
             ],
             correlations: vec![],
+            ..Default::default()
         };
         let mut params = ParamContext::new();
         params.set("a", 10.0);
@@ -1449,6 +1671,7 @@ mod tests {
             monte_carlo_run: 7,
             temperature_celsius: 85.0,
             axes: vec![("W".into(), 2.0), ("L".into(), 1.0)],
+            sampling: Default::default(),
         };
         let reordered = SpectreStatisticalCoordinate {
             axes: vec![("l".into(), 1.0), ("w".into(), 2.0)],
@@ -1488,6 +1711,7 @@ mod tests {
                 variation("c", SpectreDistribution::Uniform, 2.0),
             ],
             correlations: vec![],
+            ..Default::default()
         };
         let mut extended = base.clone();
         extended
@@ -1502,6 +1726,7 @@ mod tests {
             monte_carlo_run: 8,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let base_sample = base.sample_process(&params, &coordinate).unwrap();
         let extended_sample = extended.sample_process(&params, &coordinate).unwrap();
@@ -1522,12 +1747,14 @@ mod tests {
         let plan = SpectreStatisticsPlan {
             variations,
             correlations: vec![],
+            ..Default::default()
         };
         let coordinate = SpectreStatisticalCoordinate {
             seed: 0x1020_3040,
             monte_carlo_run: 55,
             temperature_celsius: 27.0,
             axes: vec![("outer".into(), 2.0)],
+            sampling: Default::default(),
         };
 
         let first = plan.sample_process(&params, &coordinate).unwrap();
@@ -1551,6 +1778,7 @@ mod tests {
                 parameters: vec!["g".into(), "u".into(), "l".into()],
                 coefficient: "0.35".into(),
             }],
+            ..Default::default()
         };
         let mut params = ParamContext::new();
         params.set("g", 10.0);
@@ -1569,6 +1797,7 @@ mod tests {
                         monte_carlo_run: run,
                         temperature_celsius: 27.0,
                         axes: vec![],
+                        sampling: Default::default(),
                     },
                 )
                 .unwrap();
@@ -1610,6 +1839,7 @@ mod tests {
                 },
             ],
             correlations: vec![],
+            ..Default::default()
         };
         let mut params = ParamContext::new();
         params.set("x", 10.0);
@@ -1618,6 +1848,7 @@ mod tests {
             monte_carlo_run: 3,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let process = plan.sample_process(&params, &coordinate).unwrap();
         let first = plan
@@ -1653,6 +1884,7 @@ mod tests {
                 parameters: vec!["x".into(), "y".into()],
                 coefficient: "0.6".into(),
             }],
+            ..Default::default()
         };
         let mut params = ParamContext::new();
         params.set("x", 10.0);
@@ -1662,6 +1894,7 @@ mod tests {
             monte_carlo_run: 7,
             temperature_celsius: 27.0,
             axes: vec![],
+            sampling: Default::default(),
         };
         let process = plan.sample_process(&params, &coordinate).unwrap();
         let mut x = Vec::with_capacity(20_000);

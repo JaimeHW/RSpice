@@ -561,6 +561,7 @@ impl Engine {
                                         crate::constants::kelvin_to_celsius(self.config.temperature)
                                     }),
                                 axes: inherited_statistical_axes.clone(),
+                                sampling: Default::default(),
                             });
                     }
                     return Ok(std::borrow::Cow::Owned(materialized));
@@ -587,6 +588,7 @@ impl Engine {
                                 monte_carlo_run: run_index as u64,
                                 temperature_celsius,
                                 axes: inherited_statistical_axes.clone(),
+                                sampling: Default::default(),
                             });
                     }
                     return Ok(std::borrow::Cow::Owned(materialized));
@@ -620,6 +622,7 @@ impl Engine {
                             monte_carlo_run: run_index as u64,
                             temperature_celsius,
                             axes: inherited_statistical_axes.clone(),
+                            sampling: Default::default(),
                         });
                 }
                 Ok(std::borrow::Cow::Owned(perturbed))
@@ -1162,6 +1165,7 @@ mod tests {
                 percent: false,
             }],
             correlations: vec![],
+            ..Default::default()
         };
         let deck = Netlist::parse(&format!(
             "native Spectre Monte Carlo\n.param rtop=1k\n.RSPICE_SPECTRE_STAT {}\nV1 in 0 1\nR1 in out {{rtop}}\nR2 out 0 1k\n.end\n",

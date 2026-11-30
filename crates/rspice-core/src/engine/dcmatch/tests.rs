@@ -37,6 +37,7 @@ fn plan(variations: Vec<SpectreVariation>) -> SpectreStatisticsPlan {
     SpectreStatisticsPlan {
         variations,
         correlations: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -224,6 +225,7 @@ fn correlated_process_divider(r2: Value, coefficient: &str) -> Netlist {
                 &["r1v", "r2v"],
                 coefficient,
             )],
+            ..Default::default()
         },
         &format!(
             ".param r1v={DIVIDER_R1} r2v={r2}\nV1 in 0 {DIVIDER_SOURCE}\nR1 in out {{r1v}}\n\
@@ -325,6 +327,7 @@ fn correlated_mismatch_ladder(coefficient: &str) -> Netlist {
                 &["da", "db"],
                 coefficient,
             )],
+            ..Default::default()
         },
         ".param rnom=1k da=0 db=0\nI1 0 top DC 1m\nR1 top mid {rnom+da+db}\n\
          R2 mid 0 {rnom+da+db}",
@@ -441,6 +444,7 @@ fn correlated_process_ladder(coefficient: &str) -> Netlist {
                 &["rav", "rbv"],
                 coefficient,
             )],
+            ..Default::default()
         },
         ".param rav=1k rbv=1k\nI1 0 out DC 1m\nR1 out mid {rav}\nR2 mid 0 {rbv}",
     )
@@ -517,6 +521,7 @@ fn an_invalid_correlation_matrix_is_refused_in_the_samplers_own_words() {
                 correlate(SpectreVariationScope::Process, &["pb", "pc"], "0.9"),
                 correlate(SpectreVariationScope::Process, &["pa", "pc"], "-0.9"),
             ],
+            ..Default::default()
         },
         ".param pa=1k pb=1k pc=1k\nI1 0 out DC 1m\nR1 out mid {pa}\nR2 mid low {pb}\n\
          R3 low 0 {pc}",
@@ -1015,6 +1020,7 @@ fn bounded_moments_reach_process_and_instance_mismatch_circuit_variances() {
         let statistics = SpectreStatisticsPlan {
             variations: vec![first, variation(1, scope, "db", "20")],
             correlations: vec![correlate(scope, &["da", "db"], "0.5")],
+            ..Default::default()
         };
         let circuit = deck(
             &statistics,

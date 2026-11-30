@@ -33,6 +33,7 @@ fn deck(arguments: &str, scope: SpectreVariationScope) -> Netlist {
             })
             .collect(),
         correlations: vec![],
+        ..Default::default()
     };
     netlist
 }
