@@ -278,7 +278,7 @@ fn model_rows(ui: &mut Ui, suffix: &str, source: &mut String, names: &DcSweepNam
         },
         ui.is_enabled(),
     );
-    input_row(ui, &format!("Parameter{suffix}"), &mut parameter);
+    name_input_row(ui, &format!("Parameter{suffix}"), &mut parameter);
     let spelled = if model.trim().is_empty() && parameter.trim().is_empty() {
         String::new()
     } else {
