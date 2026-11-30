@@ -147,7 +147,10 @@ impl AnalysisKind {
     /// The catalogue's order: group by group, in [`Self::group`]'s order, and
     /// within a group the order a designer reaches for them. This is separate
     /// from [`Self::ALL`] so the historical singleton indices remain stable.
-    pub const MANIFEST_ORDER: [Self; 30] = [
+    ///
+    /// Monte Carlo is not offered: it is a run mode of Corners & sweeps, where
+    /// every analysis of the plan runs per trial.
+    pub const MANIFEST_ORDER: [Self; 29] = [
         // Core
         Self::OperatingPoint,
         Self::DcSweep,
@@ -182,7 +185,6 @@ impl AnalysisKind {
         // On another analysis
         Self::Fourier,
         Self::Fft,
-        Self::MonteCarlo,
     ];
 
     /// Stable canonical manifest ID.
@@ -789,7 +791,8 @@ mod tests {
     #[test]
     fn canonical_manifest_order_and_metadata_are_complete() {
         let manifest = AnalysisKind::MANIFEST_ORDER;
-        assert_eq!(manifest.len(), AnalysisKind::ALL.len());
+        assert_eq!(manifest.len(), AnalysisKind::ALL.len() - 1);
+        assert!(!manifest.contains(&AnalysisKind::MonteCarlo));
         assert_eq!(manifest[0], AnalysisKind::OperatingPoint);
         assert_eq!(manifest[12], AnalysisKind::AcData);
         assert_eq!(manifest[22], AnalysisKind::Envelope);
@@ -799,7 +802,7 @@ mod tests {
             .into_iter()
             .map(AnalysisKind::stable_id)
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(identities.len(), AnalysisKind::ALL.len());
+        assert_eq!(identities.len(), manifest.len());
         for kind in manifest {
             assert!(!kind.code().is_empty());
             assert!(!kind.glyph().is_empty());
