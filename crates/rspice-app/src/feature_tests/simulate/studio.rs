@@ -8,7 +8,7 @@ use crate::workbench::RSpiceApp;
 use egui::Rect;
 use egui::vec2;
 use rspice_app_simulate::workbench::simulate::SimulateFeature;
-use rspice_app_simulate::workbench::state::workflow_drafts::SavedOutputDraft;
+use rspice_app_simulate::workbench::state::workflow_drafts::DesignVariableImportDraft;
 use rspice_app_simulate::workbench::surfaces::simulate::workflows::finish_workflow_choice;
 use rspice_app_workbench::ui::widgets::DialogChoice;
 use rspice_app_workbench::workbench::framework::feature::Cx;
@@ -17,15 +17,26 @@ use rspice_app_workbench::workbench::framework::feature::Cx;
 /// gesture and is looking at its result, so nothing is toasted.
 #[test]
 fn a_committed_simulation_workflow_answers_on_the_status_bar() {
-    fn commit(_: &mut Cx<'_, SimulateFeature>, _: &SavedOutputDraft) -> Result<String, String> {
-        Ok("Output saved.".to_owned())
+    fn commit(
+        _: &mut Cx<'_, SimulateFeature>,
+        _: &DesignVariableImportDraft,
+    ) -> Result<String, String> {
+        Ok("Variables imported.".to_owned())
     }
     let mut app = RSpiceApp::test_instance();
 
     finish_workflow_choice(
         &mut crate::workbench::features::cx(&mut app),
         DialogChoice::Primary,
-        SavedOutputDraft::default(),
+        DesignVariableImportDraft {
+            source_name: "sheet.csv".to_owned(),
+            headers: Vec::new(),
+            cells: Vec::new(),
+            binding: Vec::new(),
+            rows: Vec::new(),
+            sheet_refusal: None,
+            validation_error: None,
+        },
         commit,
     );
     app.state.drain_notices(&egui::Context::default());

@@ -350,6 +350,7 @@ fn a_duplicate_copies_every_part_of_the_setup() {
             library_name: "foundry-models".to_owned(),
             source_digest: rspice_vocabulary::product::ContentDigest::from_bytes([7; 32]),
             selected_corner: Some("TT".to_owned()),
+            enabled: false,
         });
     setup.run_set.dimensions[0].enabled = !setup.run_set.dimensions[0].enabled;
     setup.set_plan_enabled(source, false).unwrap();

@@ -66,10 +66,11 @@ const APPLICATION_GATE: &[GateRow] = &[
             .expect("the test instance has a plan")
             .id();
         state.simulate.simulation_workflow = Some(
-            rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog::ClonePlan(
-                rspice_app_simulate::workbench::state::workflow_drafts::ClonePlanDraft::for_source(
-                    plan, "Test",
-                ),
+            rspice_app_simulate::workbench::state::workflow_drafts::SimulationWorkflowDialog::CompareTests(
+                rspice_app_simulate::workbench::state::workflow_drafts::CompareTestsDraft {
+                    first: plan,
+                    second: plan,
+                },
             ),
         );
     }),

@@ -10,7 +10,6 @@ mod commit;
 pub use commit::*;
 
 use super::*;
-use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -176,30 +175,6 @@ pub(super) fn workflow_section_heading(ui: &mut Ui, label: &str) {
         label,
         theme::sans(tokens::FS_0, FontWeight::SemiBold),
         t.color.text,
-    );
-}
-
-/// One boolean, at the module's row height and against the column's leading
-/// edge.
-///
-/// The row spans the whole track so a column of these keeps one vertical
-/// rhythm, but the switch itself keeps its natural compact width at the left.
-/// `add_sized` centres a widget in the space it is given, which put labels of
-/// different lengths at different left edges and read as a broken list rather
-/// than as several choices about the same thing.
-///
-/// Named for what it paints. It was `workflow_checkbox`, and it painted egui's
-/// tick box; the dialogs are part of the simulation stage, where the mockup's
-/// every boolean is a `label.switch`, so it paints the studio's own switch and
-/// says so.
-pub(super) fn workflow_switch(ui: &mut Ui, label: &str, value: &mut bool) {
-    let height = Tokens::get(ui.ctx()).metrics.row_h;
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            super::page_kit::switch_row(ui, label, value);
-        },
     );
 }
 

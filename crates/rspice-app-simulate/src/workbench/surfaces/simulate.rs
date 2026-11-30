@@ -69,9 +69,7 @@ use crate::state::SimulationPage;
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{
-    Button, Dialog, DialogChoice, DialogInitialFocus, DialogSize, Problem, mono_input, select,
-};
+use crate::ui::widgets::{Button, Dialog, DialogChoice, DialogInitialFocus, DialogSize, Problem};
 use crate::workbench::app_state::{Model, SimSetupState};
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::{CommandSet, Cx};

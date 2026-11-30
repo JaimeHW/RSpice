@@ -39,13 +39,6 @@ fn name_every_pss_tone(plan: &mut crate::simulation::plan::SimulationPlan) {
     }
 }
 
-/// An output naming a signal, added through the Outputs page's new row.
-fn add_named_output(
-    harness: &mut crate::workbench::framework::feature::harness::FeatureHarness<SimulateFeature>,
-) {
-    super::page_outputs::add_output(&mut harness.cx(), "V(out)", "V(out)").expect("source output");
-}
-
 #[test]
 fn run_set_workload_counts_generated_pss_spectrum_task() {
     let mut harness = SimulateTestHost::harness();

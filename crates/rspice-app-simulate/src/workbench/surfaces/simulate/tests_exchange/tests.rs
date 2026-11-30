@@ -95,6 +95,7 @@ fn what_cannot_be_read_is_left_out_and_said() {
         library_name: "foundry-models".to_owned(),
         source_digest: ContentDigest::from_bytes([3; 32]),
         selected_corner: Some("TT".to_owned()),
+        enabled: true,
     }])
     .unwrap();
     file["test"]["options"] = serde_json::json!("unreadable");

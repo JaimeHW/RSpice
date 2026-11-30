@@ -8,7 +8,6 @@
 pub(crate) mod capture_groups;
 mod field_editing;
 mod plan_removal;
-mod settings_switch;
 mod solver_options;
 
 use super::fixtures::plan_id;
