@@ -26,6 +26,28 @@ pub struct FileStatistic {
     pub varies_in: VariesIn,
 }
 
+/// The unit of `parameter` on a `.MODEL` card of `spice_type` at `level`, as
+/// the model parameter table states it. A type the table holds at one level
+/// matches a card of any level; one it holds at a stated level matches only
+/// a card at that level, a card stating none being at SPICE's level 1.
+/// `None` when the table has no such device or parameter, or no unit for it.
+#[must_use]
+pub fn model_parameter_unit(
+    spice_type: &str,
+    level: Option<u32>,
+    parameter: &str,
+) -> Option<&'static str> {
+    rspice_core::library::DEVICE_MODEL_DEFAULTS
+        .iter()
+        .filter(|device| device.spice_type.eq_ignore_ascii_case(spice_type))
+        .find(|device| device.level.is_none_or(|table| table == level.unwrap_or(1)))?
+        .parameters
+        .iter()
+        .find(|row| row.name.eq_ignore_ascii_case(parameter))
+        .map(|row| row.unit)
+        .filter(|unit| !unit.is_empty())
+}
+
 /// The variations the statistics blocks of the model file at `path` state,
 /// one row per parameter in the order the file states them; a parameter
 /// varied in both blocks is one row that varies in both. `Err` says why the

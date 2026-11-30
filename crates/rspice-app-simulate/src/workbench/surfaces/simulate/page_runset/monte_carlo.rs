@@ -427,26 +427,49 @@ fn switch_row(ui: &mut Ui, label: &str, held: bool) -> Option<bool> {
     changed.then_some(on)
 }
 
-/// A sigma as its cell shows it: the number bright, a percent sign or a
-/// prefix muted.
-fn sigma_text(row: &StatisticalParameter, digits: usize) -> String {
+/// A sigma as its cell shows it: the number bright, its unit muted. A
+/// percentage reads as one; an absolute sigma in its parameter's unit
+/// (`4.2 mV`), or, where no unit is known, with the SPICE prefix of its
+/// decade alone (`4.2m`).
+fn sigma_text(row: &StatisticalParameter, unit: Option<&str>, digits: usize) -> String {
     use rspice_results::number_format::{fmt_si_significant, prefixed_number};
-    // A sigma is a setting, so it reads as short as it was set: a percentage
-    // as one, and a value in a unit the row does not know with the SPICE
-    // prefix of its decade (4.2m).
     if row.percent {
         fmt_si_significant(row.sigma, "%", digits)
+    } else if let Some(unit) = unit {
+        fmt_si_significant(row.sigma, unit, digits)
     } else {
         prefixed_number(row.sigma, digits)
     }
 }
 
+/// The unit of a row's parameter: what the model parameter table states for
+/// its card's device type and level, the card read from the bound file that
+/// defines it. A variable's row, a card no bound file defines, and a
+/// parameter the table does not list have none.
+fn parameter_unit(model: &Model, row: &StatisticalParameter) -> Option<&'static str> {
+    let card = row.model.as_deref()?;
+    model.sim_setup.model_bindings.iter().find_map(|binding| {
+        let library = model
+            .model_library_manager
+            .get_library(&binding.library_name)?;
+        let (_, device) = library
+            .models
+            .iter()
+            .find(|(name, _)| base_name(name).eq_ignore_ascii_case(card))?;
+        rspice_simulation::monte_carlo::model_parameter_unit(
+            device.spice_type.as_deref()?,
+            device.spice_level,
+            &row.parameter,
+        )
+    })
+}
+
 /// Every row's sigma as its cell shows it, each to the decimals of the most
 /// precise, so the column's decimal points line up: `2.0 %` under `2.5 %`.
-fn sigma_column(rows: &[StatisticalParameter], digits: usize) -> Vec<String> {
+fn sigma_column(model: &Model, rows: &[StatisticalParameter], digits: usize) -> Vec<String> {
     let texts = rows
         .iter()
-        .map(|row| sigma_text(row, digits))
+        .map(|row| sigma_text(row, parameter_unit(model, row), digits))
         .collect::<Vec<_>>();
     let decimals = texts.iter().map(|text| decimals_of(text)).max();
     texts
@@ -512,7 +535,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
         .picker
         .as_ref()
         .is_some_and(|picker| picker.row.is_none());
-    let sigmas = sigma_column(&setup.parameters, digits);
+    let sigmas = sigma_column(model, &setup.parameters, digits);
     let mut cells: Vec<Vec<Cell>> = setup
         .parameters
         .iter()
@@ -891,3 +914,6 @@ pub(super) fn add_parameter(cx: &mut Cx<'_, SimulateFeature>, at: egui::Pos2) {
 fn edit(cx: &mut Cx<'_, SimulateFeature>, change: MonteCarloEdit) {
     let _ = commit_one(cx, RunSetAction::MonteCarlo(change));
 }
+
+#[cfg(test)]
+mod tests;
