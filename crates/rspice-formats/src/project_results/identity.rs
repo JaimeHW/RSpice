@@ -1,10 +1,12 @@
 //! Retained results as a dirty check compares them: each run by who it is.
 //!
-//! A run is immutable once written. Its samples, evidence and per-signal
-//! presentation never change after it is kept, so what tells one retained
-//! history from another is which runs it holds, where each stands in its
-//! lifecycle, what the reader made of each (its label, retention and note),
-//! and each analysis by its header. A record holding a run's every column and
+//! A run changes once written only when some of its tasks run again in it,
+//! which replaces their results and records when. Otherwise its samples,
+//! evidence and per-signal presentation never change after it is kept, so
+//! what tells one retained history from another is which runs it holds, where
+//! each stands in its lifecycle, what the reader made of each (its label,
+//! retention and note), the tasks run again in each, and each analysis by its
+//! header. A record holding a run's every column and
 //! one holding only its headers ([`ProjectSimulationRun::header_of`]) are the
 //! same run, and compare equal here; reading either never walks its signals.
 
@@ -52,6 +54,7 @@ struct RunIdentity<'a> {
     note: &'a str,
     results_storage_stop: Option<&'a rspice_results::run::ResultsStorageStop>,
     facts: Option<&'a rspice_results::run_facts::RunFacts>,
+    reruns: &'a [rspice_results::run::RunRerun],
 }
 
 #[derive(Serialize)]
@@ -124,6 +127,7 @@ impl<'a> RunIdentity<'a> {
             note: &run.note,
             results_storage_stop: run.results_storage_stop.as_ref(),
             facts: run.facts.as_ref(),
+            reruns: &run.reruns,
         }
     }
 }

@@ -264,6 +264,20 @@ pub struct SimulationRun<A = AnalysisResult> {
     /// temperatures, design variables, options and simulator. `None` for a
     /// run that recorded none. Not result content: no digest reads it.
     pub facts: Option<crate::run_facts::RunFacts>,
+    /// Each time some of its tasks ran again in it, oldest first: which
+    /// tasks, and when. Not result content: no digest reads it.
+    pub reruns: Vec<RunRerun>,
+}
+
+/// Some of a run's tasks, run again in it with the design and the test as
+/// they stood when it ran, their new results in place of the old.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRerun {
+    /// When they started again, in seconds since the Unix epoch.
+    pub at: f64,
+    /// The prepared tasks run again, in the order the run declares them.
+    pub tasks: Vec<AnalysisInstanceId>,
 }
 
 /// A transient its results storage stopped: the volume holding the run's results store filled,
@@ -354,6 +368,7 @@ impl<A> SimulationRun<A> {
             note,
             results_storage_stop,
             facts,
+            reruns,
         } = self;
         SimulationRun {
             job_id,
@@ -375,6 +390,7 @@ impl<A> SimulationRun<A> {
             note,
             results_storage_stop,
             facts,
+            reruns,
         }
     }
 
@@ -408,6 +424,7 @@ impl<A> SimulationRun<A> {
             note: String::new(),
             results_storage_stop: None,
             facts: None,
+            reruns: Vec::new(),
         }
     }
 
@@ -452,6 +469,7 @@ impl<A> SimulationRun<A> {
             note: String::new(),
             results_storage_stop: None,
             facts: None,
+            reruns: Vec::new(),
         }
     }
 
@@ -520,6 +538,21 @@ impl<A> SimulationRun<A> {
     /// acknowledges it.
     pub fn mark_cancelling(&mut self) -> Result<(), String> {
         self.transition_lifecycle(SimulationRunLifecycle::Cancelling)
+    }
+
+    /// Open an ended run to run some of its tasks again in it: it runs
+    /// again, and its judgments are made again when it ends. Its results
+    /// stay until the tasks run again replace them.
+    pub fn reopen_to_run_again(&mut self) -> Result<(), String> {
+        if !self.lifecycle.is_terminal() {
+            return Err(format!(
+                "simulation run {} has not ended, so none of its tasks can run again",
+                self.id
+            ));
+        }
+        self.lifecycle = SimulationRunLifecycle::Running;
+        self.specification_verdicts = None;
+        Ok(())
     }
 
     /// Seal a terminal lifecycle and its monotonic elapsed duration together.

@@ -1,7 +1,6 @@
 //! Application run ownership with a live monotonic clock and provisional display.
 
 use super::*;
-#[cfg(test)]
 use crate::product::AnalysisInstanceId;
 use rspice_formats::project_results::ProjectSimulationRun;
 use rspice_results::run::SimulationRun as RetainedRun;
@@ -13,6 +12,9 @@ pub use rspice_results::run::{ResultsStorageBudget, ResultsStorageStop};
 pub struct SimulationRun {
     pub data: RetainedRun<AnalysisResult>,
     elapsed_started_at: Option<crate::time_compat::Instant>,
+    /// The tasks running again in the run, while they do: each one's new
+    /// result takes the place of its old one.
+    running_again: Vec<AnalysisInstanceId>,
 }
 
 impl Deref for SimulationRun {
@@ -50,6 +52,7 @@ impl SimulationRun {
         Self {
             data,
             elapsed_started_at: None,
+            running_again: Vec::new(),
         }
     }
 
@@ -60,6 +63,7 @@ impl SimulationRun {
             data: RetainedRun::new(run_number, timestamp, ExecutionTarget::current())
                 .with_local_start_label(Self::local_offset(timestamp)),
             elapsed_started_at: Some(crate::time_compat::Instant::now()),
+            running_again: Vec::new(),
         }
     }
 
@@ -74,23 +78,43 @@ impl SimulationRun {
             )
             .with_local_start_label(Self::local_offset(timestamp)),
             elapsed_started_at: Some(crate::time_compat::Instant::now()),
+            running_again: Vec::new(),
         }
     }
 
     /// Seal retained judgments and duration before releasing the live clock.
+    /// A run some of whose tasks ran again took the time it took before and
+    /// the time they took.
     pub fn finish_lifecycle(&mut self, terminal: SimulationRunLifecycle) -> Result<(), String> {
         let was_terminal = self.lifecycle.is_terminal();
         let started = self.elapsed_started_at;
         let id = self.id;
+        let before = std::time::Duration::try_from_secs_f64(self.elapsed_time).unwrap_or_default();
         self.data.finish_lifecycle(terminal, || {
             started
                 .ok_or_else(|| format!("simulation run {id} has no recorded start time"))
-                .map(|started| started.elapsed())
+                .map(|started| before + started.elapsed())
         })?;
         if !was_terminal {
             self.elapsed_started_at = None;
+            self.running_again.clear();
         }
         Ok(())
+    }
+
+    /// Open the ended run to run `tasks` of it again: it runs again from
+    /// now, and each task's new result takes the place of its old one.
+    pub fn reopen_to_run_again(&mut self, tasks: Vec<AnalysisInstanceId>) -> Result<(), String> {
+        self.data.reopen_to_run_again()?;
+        self.elapsed_started_at = Some(crate::time_compat::Instant::now());
+        self.running_again = tasks;
+        Ok(())
+    }
+
+    /// Whether `instance` is a task running again in the run.
+    #[must_use]
+    pub fn runs_again(&self, instance: AnalysisInstanceId) -> bool {
+        self.running_again.contains(&instance)
     }
 
     pub fn restore_lifecycle(
@@ -174,7 +198,7 @@ impl SimulationRun {
                 .provenance()
                 .is_some_and(|provenance| provenance.source_instance_id() == instance)
         }) {
-            if !self.analyses[index].is_live_partial() {
+            if !self.analyses[index].is_live_partial() && !self.runs_again(instance) {
                 return Err(format!(
                     "prepared task {instance} already has a terminal retained result"
                 ));
@@ -230,10 +254,13 @@ impl SimulationRun {
         &mut self,
         mut analysis: AnalysisResult,
     ) -> Option<AnalysisResult> {
+        // A task running again replaces the result it had, wherever the
+        // run keeps it.
         let matching_live = analysis.provenance().and_then(|provenance| {
             let instance = provenance.source_instance_id();
+            let again = self.runs_again(instance);
             self.analyses.iter().position(|existing| {
-                existing.is_live_partial()
+                (again || existing.is_live_partial())
                     && existing
                         .provenance()
                         .is_some_and(|provenance| provenance.source_instance_id() == instance)
