@@ -1,7 +1,6 @@
 //! A live complex preview, read by the calculator the results viewer evaluates
 //! with; and the samples a default run keeps.
 
-use egui::accesskit::Role;
 use rspice_simulation::output_contract::PreparedSavedOutput;
 
 use rspice_app_results::analysis::calculator;
@@ -91,7 +90,7 @@ fn a_default_run_keeps_every_point_its_transient_accepted() {
     edge(e);
     let automatic = out(&e.run());
 
-    save_all(e);
+    e.save_all_signals();
     let everything = out(&e.run());
     assert!(
         automatic.0.len() > 11,
@@ -113,7 +112,7 @@ fn a_save_all_run_cross_probes_and_badges_its_nodes() {
     let mut engineer = Engineer::new_project("save-all-names");
     let e = &mut engineer;
     edge(e);
-    save_all(e);
+    e.save_all_signals();
     let run = e.run();
     let names = run
         .analyses
@@ -211,11 +210,4 @@ fn edge(e: &mut Engineer) {
     );
     e.connect(&pins, &["out", "0"]);
     e.transient("1u", "10u");
-}
-
-/// The plan's output selection set to Save all on its Save page.
-fn save_all(e: &mut Engineer) {
-    e.setup_page("Save");
-    e.press("Plan output selection mode", Role::ComboBox);
-    e.press("Save all", Role::ListBoxOption);
 }

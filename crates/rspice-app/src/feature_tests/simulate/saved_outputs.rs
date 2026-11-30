@@ -265,7 +265,7 @@ fn add_expression(e: &mut Engineer, name: &str, expression: &str, save: bool) {
 /// and its expression a frame after the Enter. Its kind is read from what
 /// `expression` says. An output not `save`d has its Save tick taken off
 /// through the store, the tick being one of several named Save.
-fn add_output(e: &mut Engineer, name: &str, expression: &str, save: bool) {
+pub(super) fn add_output(e: &mut Engineer, name: &str, expression: &str, save: bool) {
     e.setup_page("Outputs");
     e.press("Add output", Role::Button);
     e.step(Vec::new());

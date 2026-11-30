@@ -497,6 +497,29 @@ impl Engineer {
         self.press(page, Role::MenuItem);
     }
 
+    /// Every node voltage and source current saved, from the Save menu on
+    /// the plan's Outputs page, whose button names what is saved now.
+    pub(super) fn save_all_signals(&mut self) {
+        use rspice_simulation_contract::output_policy::OutputSelectionMode;
+
+        self.setup_page("Outputs");
+        let saved = match self
+            .replay
+            .app
+            .state
+            .model
+            .sim_setup
+            .save_policy
+            .output_selection_mode
+        {
+            OutputSelectionMode::SaveAll => "Save: all signals",
+            OutputSelectionMode::ExplicitOnly => "Save: selected only",
+        };
+        self.press(saved, Role::Button);
+        self.press("All node voltages and source currents", Role::MenuItemRadio);
+        self.escape();
+    }
+
     /// A new cell `cell` with a schematic, from File > New cell…, its sheet
     /// open.
     pub(super) fn schematic_cell(&mut self, cell: &str) {

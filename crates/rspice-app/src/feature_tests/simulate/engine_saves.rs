@@ -1,7 +1,6 @@
 //! What a plan saves is what its engine keeps, through the real store and the
 //! real run path.
 
-use egui::accesskit::Role;
 use rspice_app_state::state::SimulationRun;
 use rspice_simulation_contract::output_policy::{
     OutputSelectionMode, SavedCurrents, SimulationSavePolicy,
@@ -44,16 +43,10 @@ fn divider(e: &mut Engineer) {
     e.transient("1u", "10u");
 }
 
-/// Outputs > Add output…: `name` evaluating `expression`, saved at every
+/// Outputs > Add output: `name` evaluating `expression`, saved at every
 /// point.
 fn add_output(e: &mut Engineer, name: &str, expression: &str) {
-    e.setup_page("Outputs");
-    e.press("Add output\u{2026}", Role::Button);
-    e.press("Name", Role::TextInput);
-    e.type_text(name);
-    e.press("Source or expression", Role::MultilineTextInput);
-    e.type_text(expression);
-    e.press("Add output", Role::Button);
+    super::saved_outputs::add_output(e, name, expression, true);
 }
 
 /// An enabled AC analysis, its defaults, added to the plan.

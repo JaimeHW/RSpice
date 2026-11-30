@@ -759,8 +759,6 @@ mod c06 {
 /// sheet; and the testbench's verdict measured by a `.MEAS` card the plan
 /// defines on Verify.
 mod c12 {
-    use egui::accesskit::Role;
-
     use super::*;
 
     /// When the testbench raises its verdict, after sixteen trim steps of
@@ -1102,9 +1100,7 @@ mod c12 {
         }
 
         e.plan_measurement("okt", OKT);
-        e.setup_page("Save");
-        e.press("Plan output selection mode", Role::ComboBox);
-        e.press("Save all", Role::ListBoxOption);
+        e.save_all_signals();
         e.transient("0.5u", "1.65m");
         let designed = e.run();
         let deck = deck.join().expect("the deck route");
@@ -1152,8 +1148,6 @@ mod c12 {
 /// phase-frequency detector as a Verilog view; and the reference, the
 /// bridges, the XSPICE divide-by-2 and the plotting D/As on the top sheet.
 mod c02 {
-    use egui::accesskit::Role;
-
     use super::*;
 
     /// The run stops at 2 us: the loop's lock and the divider's measured
@@ -1402,9 +1396,7 @@ mod c02 {
             }
         }
 
-        e.setup_page("Save");
-        e.press("Plan output selection mode", Role::ComboBox);
-        e.press("Save all", Role::ListBoxOption);
+        e.save_all_signals();
         e.transient("0.1n", STOP);
         e.initial_conditions();
         let designed = e.run();
