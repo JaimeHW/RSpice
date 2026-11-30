@@ -7,10 +7,7 @@
 
 use super::stage::show_on_stage;
 use egui::{Rect, vec2};
-use rspice_app_simulate::workbench::surfaces::simulate::ANALYSIS_CATEGORY_ORDER;
-use rspice_app_simulate::workbench::surfaces::simulate::lifecycle::{
-    analysis_catalog_group, insert_analysis_instance,
-};
+use rspice_app_simulate::workbench::surfaces::simulate::lifecycle::insert_analysis_instance;
 
 use crate::workbench::RSpiceApp;
 use rspice_app_state::simulation::plan::AnalysisKind;
@@ -201,7 +198,7 @@ impl AnalysesRoute {
 }
 
 /// A plan holding one instance of every kind it accepts, which is far more
-/// than a 900-point window shows, with its transient analysis selected: the
+/// than a 700-point window shows, with its transient analysis selected: the
 /// longest form, and one that runs past the window too.
 fn crowded_plan() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
@@ -272,40 +269,15 @@ fn an_analysis_made_active_below_the_stacks_view_is_scrolled_into_it() {
         plan.set_instance_name(top, first_row)
             .expect("the first analysis takes a name");
     }
-    let mut route = AnalysesRoute::open(app, 900.0);
+    let mut route = AnalysesRoute::open(app, 700.0);
     let first = route.settle(Vec::new());
     let top = top_of(&first, first_row);
-    // The lowest group the plan holds a kind in, and of its kinds the one the
-    // plan took last: Monte Carlo, which hangs from no other analysis, so its
-    // new instance lands at the list's foot rather than under a transient.
-    let last_kind = {
-        let plan = route
-            .app
-            .state
-            .model
-            .sim_setup
-            .stable_analysis_plan()
-            .expect("the test plan resolves");
-        let insertable = plan
-            .instances()
-            .iter()
-            .map(|instance| instance.kind())
-            .collect::<Vec<_>>();
-        ANALYSIS_CATEGORY_ORDER
-            .into_iter()
-            .rev()
-            .find_map(|group| {
-                insertable
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|kind| analysis_catalog_group(*kind) == group)
-            })
-            .expect("the plan holds an analysis")
-    };
+    // An operating point uses no other analysis, so its new instance takes
+    // the plan's last place and hangs from no row: it lands at the list's
+    // foot. A kind that uses another would hang under it, near the head.
     let inserted = insert_analysis_instance(
         &mut crate::workbench::features::cx(&mut route.app),
-        last_kind,
+        AnalysisKind::OperatingPoint,
     )
     .expect("a second instance of the kind inserts");
     route.app.state.simulate.active_analysis_instance = Some(inserted);
