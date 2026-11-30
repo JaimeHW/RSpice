@@ -351,7 +351,11 @@ impl DesignNames {
                         // A card no library holds is the engine's to check,
                         // which refuses a parameter the model does not have
                         // by name.
-                        self.stale_model_parameter(part, parameter)
+                        if parameter.trim().is_empty() {
+                            Some(format!("No parameter of model {} is chosen", part.trim()))
+                        } else {
+                            self.stale_model_parameter(part, parameter)
+                        }
                     } else {
                         Some(format!(
                             "No part or model {} in {}",
@@ -632,6 +636,10 @@ mod tests {
         assert_eq!(
             modelled.stale(DesignNameKind::Swept, false, "QX:BF", &[]),
             None
+        );
+        assert_eq!(
+            modelled.stale(DesignNameKind::Swept, false, "NM:", &[]),
+            Some("No parameter of model NM is chosen".to_owned())
         );
         assert_eq!(modelled.stale_model("nm"), None);
         assert_eq!(
