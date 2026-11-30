@@ -16,19 +16,23 @@ pub enum RunMode {
     /// Run every point the axes and named corners make.
     #[default]
     SweepsAndCorners,
+    /// Run the test once per trial, each trial drawing the statistical
+    /// parameters afresh.
+    MonteCarlo,
     /// Tune the Tunable variables toward the goals.
     Optimization,
 }
 
 impl RunMode {
     /// Every mode, in the order the mode strip shows them.
-    pub const ALL: [Self; 2] = [Self::SweepsAndCorners, Self::Optimization];
+    pub const ALL: [Self; 3] = [Self::SweepsAndCorners, Self::MonteCarlo, Self::Optimization];
 
     /// The mode as the strip and the Run control name it.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::SweepsAndCorners => "Sweeps and corners",
+            Self::MonteCarlo => "Monte Carlo",
             Self::Optimization => "Optimization",
         }
     }

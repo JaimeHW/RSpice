@@ -12,8 +12,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OptimizationSetup, ReferencePoint, RunMode, RunSetComposition, RunSetCorner, RunSetDimension,
-    RunSetDimensionKind, RunSetReceipt,
+    MonteCarloSetup, OptimizationSetup, ReferencePoint, RunMode, RunSetComposition, RunSetCorner,
+    RunSetDimension, RunSetDimensionKind, RunSetReceipt,
 };
 
 /// The complete run-set working state.
@@ -36,6 +36,8 @@ pub struct RunSetState {
     pub mode: RunMode,
     /// What an Optimization run searches and aims for.
     pub optimization: OptimizationSetup,
+    /// What a Monte Carlo run samples and how.
+    pub monte_carlo: MonteCarloSetup,
     /// Transaction receipts, oldest first. Session evidence: a receipt records
     /// what a user did in this sitting, not a property of the saved plan.
     pub receipts: Vec<RunSetReceipt>,
@@ -55,6 +57,8 @@ struct StoredRunSet {
     mode: RunMode,
     #[serde(default, skip_serializing_if = "OptimizationSetup::is_default")]
     optimization: OptimizationSetup,
+    #[serde(default, skip_serializing_if = "MonteCarloSetup::is_default")]
+    monte_carlo: MonteCarloSetup,
 }
 
 fn is_default_mode(mode: &RunMode) -> bool {
@@ -71,6 +75,7 @@ impl From<StoredRunSet> for RunSetState {
             composition: stored.composition,
             mode: stored.mode,
             optimization: stored.optimization,
+            monte_carlo: stored.monte_carlo,
             receipts: Vec::new(),
         };
         state.read_corners();
@@ -88,6 +93,7 @@ impl From<RunSetState> for StoredRunSet {
             composition: state.composition,
             mode: state.mode,
             optimization: state.optimization,
+            monte_carlo: state.monte_carlo,
         }
     }
 }
@@ -104,6 +110,7 @@ pub struct RunSetSnapshot {
     pub composition: RunSetComposition,
     pub mode: RunMode,
     pub optimization: OptimizationSetup,
+    pub monte_carlo: MonteCarloSetup,
 }
 
 impl Default for RunSetState {
@@ -117,6 +124,7 @@ impl Default for RunSetState {
             composition: RunSetComposition::default(),
             mode: RunMode::default(),
             optimization: OptimizationSetup::default(),
+            monte_carlo: MonteCarloSetup::default(),
             receipts: Vec::new(),
         }
     }
@@ -166,6 +174,7 @@ impl RunSetState {
             composition: RunSetComposition::default(),
             mode: RunMode::default(),
             optimization: OptimizationSetup::default(),
+            monte_carlo: MonteCarloSetup::default(),
             receipts: Vec::new(),
         }
     }
@@ -276,6 +285,7 @@ impl RunSetState {
             composition: self.composition.clone(),
             mode: self.mode,
             optimization: self.optimization.clone(),
+            monte_carlo: self.monte_carlo.clone(),
         }
     }
 
@@ -290,5 +300,6 @@ impl RunSetState {
         self.composition = snapshot.composition;
         self.mode = snapshot.mode;
         self.optimization = snapshot.optimization;
+        self.monte_carlo = snapshot.monte_carlo;
     }
 }

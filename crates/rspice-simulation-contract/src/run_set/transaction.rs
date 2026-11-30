@@ -56,6 +56,8 @@ pub enum RunSetAction {
     SetMode(super::RunMode),
     /// Change what an Optimization run searches or aims for.
     Optimization(super::OptimizationEdit),
+    /// Change what a Monte Carlo run samples and how.
+    MonteCarlo(super::MonteCarloEdit),
 }
 
 impl RunSetAction {
@@ -80,6 +82,7 @@ impl RunSetAction {
             Self::RemoveCorner { .. } => "remove-corner",
             Self::SetMode(_) => "set-run-mode",
             Self::Optimization(edit) => edit.name(),
+            Self::MonteCarlo(edit) => edit.name(),
         }
     }
 
@@ -188,6 +191,7 @@ impl RunSetAction {
             Self::RemoveCorner { id } => format!("Removed corner {}", corner(before, id)),
             Self::SetMode(mode) => format!("Run mode: {}", mode.label()),
             Self::Optimization(edit) => edit.describe(),
+            Self::MonteCarlo(edit) => edit.describe(),
         }
     }
 
@@ -220,6 +224,7 @@ impl RunSetAction {
             Self::RemoveCorner { .. } => "Removed a corner".to_owned(),
             Self::SetMode(mode) => format!("Run mode: {}", mode.label()),
             Self::Optimization(edit) => edit.describe(),
+            Self::MonteCarlo(edit) => edit.describe(),
         }
     }
 
@@ -242,6 +247,7 @@ impl RunSetAction {
             Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
             Self::SetMode(mode) => mode.label().to_owned(),
             Self::Optimization(edit) => edit.goal_id().unwrap_or("optimization").to_owned(),
+            Self::MonteCarlo(edit) => edit.parameter_id().unwrap_or("monte-carlo").to_owned(),
         }
     }
 }
@@ -493,6 +499,17 @@ pub fn dispatch_for_plan(
             };
             if let Err(reason) = edit.apply(&mut next.optimization, id) {
                 refusal = Some(missing("RUNSET-OPTIMIZATION", reason));
+            }
+        }
+        RunSetAction::MonteCarlo(edit) => {
+            let sequence = &mut next.sequence;
+            let id = || {
+                let id = format!("statistic-{:03}", *sequence);
+                *sequence += 1;
+                id
+            };
+            if let Err(reason) = edit.apply(&mut next.monte_carlo, id) {
+                refusal = Some(missing("RUNSET-MONTE-CARLO", reason));
             }
         }
     }
