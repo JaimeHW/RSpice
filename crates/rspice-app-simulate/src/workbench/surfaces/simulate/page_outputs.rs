@@ -409,33 +409,35 @@ pub fn save_label(policy: &SimulationSavePolicy) -> &'static str {
     }
 }
 
-/// The Save menu's button hover: under "Save all" with a choice changed,
-/// what a run keeps, each choice that differs from its default in a few
-/// words; else what the menu sets.
+/// The Save menu's button hover: under "Save all" with a choice changed, a
+/// sentence of what a run keeps, its levels and currents always and power
+/// and operating-point quantities when kept; else what the menu sets.
 #[must_use]
 pub fn save_hover(policy: &SimulationSavePolicy) -> String {
     if policy.output_selection_mode == OutputSelectionMode::ExplicitOnly || !policy.narrows() {
         return "What a run keeps beside the outputs, and what it keeps of its waveforms"
             .to_owned();
     }
-    let levels = policy.levels.map(|below| match below {
-        0 => "top level".to_owned(),
-        1 => "1 level down".to_owned(),
-        below => format!("{below} levels down"),
-    });
-    let currents = match policy.currents {
-        SavedCurrents::Selected => None,
-        SavedCurrents::Sources => Some("source currents".to_owned()),
-        SavedCurrents::AllTerminals => Some("terminal currents".to_owned()),
+    let levels = match policy.levels {
+        None => "at every level".to_owned(),
+        Some(0) => "at the top level only".to_owned(),
+        Some(1) => "down to 1 level below the top".to_owned(),
+        Some(below) => format!("down to {below} levels below the top"),
     };
-    let power = policy.power.then(|| "device power".to_owned());
-    let quantities = policy
-        .device_quantities
-        .then(|| "operating points".to_owned());
-    std::iter::once("All signals".to_owned())
-        .chain([levels, currents, power, quantities].into_iter().flatten())
-        .collect::<Vec<_>>()
-        .join(", ")
+    let currents = match policy.currents {
+        SavedCurrents::Selected => "source and two-terminal currents",
+        SavedCurrents::Sources => "source currents only",
+        SavedCurrents::AllTerminals => "every terminal current",
+    };
+    let mut kept = vec![format!("node voltages {levels}"), currents.to_owned()];
+    if policy.power {
+        kept.push("each device's power".to_owned());
+    }
+    if policy.device_quantities {
+        kept.push("each device's operating-point quantities".to_owned());
+    }
+    let last = kept.pop().unwrap_or_default();
+    format!("Keeps {} and {last}.", kept.join(", "))
 }
 
 /// The Save menu: what a run keeps beside the outputs, how "Save all" is
