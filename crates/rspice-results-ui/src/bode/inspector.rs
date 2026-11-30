@@ -388,8 +388,10 @@ fn member_table(
         .collect();
     // The first column's words start on the panel inset, not a cell's pad.
     widths[0] += TABLE_EDGE_INSET - CELL_PAD;
+    // The table runs out to the panel's edges, past the body's inset.
+    let across = rspice_ui_kit::panels::panel_bleed(ui, ui.available_rect_before_wrap());
     let figures: f32 = widths[1..].iter().sum();
-    widths[0] = widths[0].min(ui.available_width() - figures).max(0.0);
+    widths[0] = widths[0].min(across.width() - figures).max(0.0);
     let columns = [
         Column::words(quantity, widths[0]),
         Column::number(low, widths[1]),
@@ -405,6 +407,13 @@ fn member_table(
             .standard_rows()
             .show(ui, |index| rows[index].clone())
     });
+    // The head stands under the response's select, not on a header's band,
+    // so it is ruled above as well as below.
+    ui.painter().hline(
+        across.x_range(),
+        across.top() + 0.5,
+        egui::Stroke::new(1.0, Tokens::get(ui.ctx()).color.border),
+    );
 }
 
 /// The choice of which response the card measures: a label, then a select
@@ -799,8 +808,9 @@ mod tests {
     /// A Monte Carlo family whose responses never fall 3 dB or cross unity,
     /// beside members that do at the widest frequencies four digits print,
     /// reads whole in a 300 px inspector and in the narrowest the app
-    /// allows: the table runs from the panel's left edge to its right with
-    /// no column past it, and no word is cut short or clipped.
+    /// allows, with and without its scroll bar: the table runs from the
+    /// panel's left edge to its right with no column past it, and no word
+    /// is cut short or clipped.
     #[test]
     fn a_family_table_fits_a_narrow_inspector_with_members_that_reach_nothing() {
         let ctx = egui::Context::default();
@@ -826,7 +836,7 @@ mod tests {
                 },
             })
             .collect();
-        for width in [278.0, 300.0] {
+        for width in [265.0, 278.0, 300.0] {
             let input = || egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -834,14 +844,22 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let draw = |ui: &mut Ui| member_table(ui, "Member", &members, &policy, 4);
+            let draw = |ui: &mut Ui| {
+                rspice_ui_kit::panels::panel_body(ui, |ui| {
+                    member_table(ui, "Member", &members, &policy, 4);
+                });
+            };
             let _ = rspice_ui_kit::probe::pass(&ctx, input(), draw);
             let (output, geometry) = rspice_ui_kit::probe::pass(&ctx, input(), draw);
+            // The member and its three figures; the width they leave, when
+            // they leave any, is a blank column after them.
             let columns: Vec<Vec<egui::Rect>> = (0..5)
                 .map(|column| geometry.all(&format!("table.cell.{column}")))
                 .collect();
             assert!(
-                columns.iter().all(|cells| cells.len() == members.len()),
+                columns[..4]
+                    .iter()
+                    .all(|cells| cells.len() == members.len()),
                 "at {width} px every member draws a row in every column"
             );
             let edges = |column: usize| {
@@ -863,14 +881,19 @@ mod tests {
                 "at {width} px the table starts at the panel's edge"
             );
             assert_eq!(
-                edges(4).1,
+                edges(if columns[4].is_empty() { 3 } else { 4 }).1,
                 width,
                 "at {width} px the table ends at the panel's edge"
             );
             for column in 0..4 {
                 let (left, right) = edges(column);
+                let next = if column == 3 && columns[4].is_empty() {
+                    width
+                } else {
+                    edges(column + 1).0
+                };
                 assert!(
-                    right <= edges(column + 1).0 + 0.5 && left < right,
+                    right <= next + 0.5 && left < right,
                     "at {width} px column {column} runs {left}..{right}, into its neighbour"
                 );
             }
