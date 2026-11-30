@@ -926,47 +926,41 @@ pub fn tick_label_with_step(value: f64, step: f64) -> String {
     trimmed(format!("{:.*}", decimals, si_scaled(value, index))) + &tick_scale(index)
 }
 
-/// The labels of evenly spaced axis ticks `step` apart, under one prefix.
+/// The labels of evenly spaced axis ticks `step` apart, each under its own
+/// engineering prefix, as a decade axis's `1k 10k 100k 1M` are.
 ///
-/// A prefix chosen tick by tick put three scales on one axis ("999.8, 1k,
-/// 1.0002k", or "0, 50m, 0.1, 0.15"), which a reader has to convert before
-/// comparing two neighbours. The axis takes one: the prefix of its largest
-/// tick, or the one either side of it when that states every tick in fewer
-/// characters or with fewer leading zeros, so a window across 1000 reads
-/// `999.8, 1000, 1000.2` and one from zero to 150 m reads `0, 50m, 100m,
-/// 150m`. Where the axis reaches the next prefix, the ticks that reach it
-/// read in it, as [`across_prefix_boundary`] says: one from 200 to 1000
-/// reads `200, 400, … 800, 1k`, never `0.2k` and never `1000`.
+/// One prefix for the whole axis left "1000k" and "1200k" on a window
+/// across a megahertz, a thousand of a prefix, which reads as a decade
+/// error. Each tick takes the prefix that puts its number in 1 to 999, so a
+/// window from 800 kHz to 1.2 MHz reads `800k 850k 900k 950k 1M 1.05M 1.1M
+/// 1.15M 1.2M`, and one from 0.6 to 1.4 reads `600m 800m 1 1.2 1.4`. Each
+/// keeps the fewest places that resolve one step under its prefix, which is
+/// exactly enough for neighbours to read differently.
 pub fn axis_tick_labels(values: &[f64], step: f64) -> Vec<String> {
-    let largest = values
-        .iter()
-        .map(|value| value.abs())
-        .filter(|value| value.is_finite())
-        .fold(0.0_f64, f64::max);
-    if !(step.is_finite() && step > 0.0) || largest == 0.0 {
+    if !(step.is_finite() && step > 0.0) {
         return values.iter().map(|value| tick_label(*value)).collect();
     }
-    let base = si_index(largest);
-    // The shortest labels, then the fewest that start "0.", then the
-    // largest tick's own prefix.
-    let cost = |labels: &Vec<String>| {
-        let widest = labels
-            .iter()
-            .map(|label| label.chars().count())
-            .max()
-            .unwrap_or(0);
-        let fractional = labels
-            .iter()
-            .filter(|label| label.trim_start_matches('\u{2212}').starts_with("0."))
-            .count();
-        (widest, fractional)
-    };
-    [base, base + 1, base - 1]
-        .into_iter()
-        .map(|index| (index, labels_under(values, step, index)))
-        .min_by_key(|(_, labels)| cost(labels))
-        .map(|(index, labels)| across_prefix_boundary(values, step, index, labels))
-        .unwrap_or_default()
+    values
+        .iter()
+        .map(|value| own_prefix_tick(*value, step))
+        .collect()
+}
+
+/// One tick `step` from its neighbours, under the engineering prefix of its
+/// own magnitude (999.96k at a tenth's places is 1M).
+fn own_prefix_tick(value: f64, step: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return tick_label(value);
+    }
+    let magnitude = value.abs();
+    let mut index = si_index(magnitude);
+    let mut decimals = step_decimals(si_scaled(step, index));
+    let promoted = placed(magnitude, index, decimals);
+    if promoted != index {
+        index = promoted;
+        decimals = step_decimals(si_scaled(step, index));
+    }
+    trimmed(format!("{:.*}", decimals, si_scaled(value, index))) + &tick_scale(index)
 }
 
 /// The labels of `values`, ticks `step` apart, under the prefix `index`.
@@ -1002,37 +996,8 @@ pub fn unprefixed_tick_labels(values: &[f64], step: f64) -> Vec<String> {
         .collect()
 }
 
-/// `labels`, ticks `step` apart under the prefix `index`, with every tick
-/// that reads a thousand or more of that prefix restated in the next one
-/// up, where each such tick reads shorter so: the top of a current axis
-/// that reaches a milliampere reads `1m`, not `1000µ`, and its other ticks
-/// keep `800µ`. A window only just across a boundary keeps its digits
-/// (`999.9, 1000, 1000.1`), since `1.0001k` would read longer.
-fn across_prefix_boundary(
-    values: &[f64],
-    step: f64,
-    index: i32,
-    labels: Vec<String>,
-) -> Vec<String> {
-    let decimals = step_decimals(si_scaled(step, index));
-    let thousand = 1_000.0 - 0.5 * 10f64.powi(-(decimals as i32));
-    let up = index + 1;
-    let mut restated = labels.clone();
-    for ((value, label), slot) in values.iter().zip(&labels).zip(restated.iter_mut()) {
-        if !value.is_finite() || si_scaled(value.abs(), index) < thousand {
-            continue;
-        }
-        let shorter = labels_under(&[*value], step, up).remove(0);
-        if shorter.chars().count() >= label.chars().count() {
-            return labels;
-        }
-        *slot = shorter;
-    }
-    restated
-}
-
 /// The labels of an offset axis' ticks, each a signed distance from the
-/// anchor, under one prefix as [`axis_tick_labels`] chooses it.
+/// anchor, each under its own prefix as [`axis_tick_labels`] gives it.
 pub fn offset_tick_labels(deltas: &[f64], step: f64) -> Vec<String> {
     let magnitudes = deltas.iter().map(|delta| delta.abs()).collect::<Vec<_>>();
     axis_tick_labels(&magnitudes, step)
@@ -1312,70 +1277,47 @@ mod tests {
         assert_eq!(fmt_si_significant(999.999_99, "V", 4), "1.000 kV");
     }
 
-    /// Every tick on an axis carries the same prefix, across six decades of
-    /// axis span and either side of a prefix boundary.
+    /// Each tick reads under its own engineering prefix, never a thousand of
+    /// one: a window across a megahertz, and one across unity from
+    /// millivolts.
     #[test]
-    fn an_axis_carries_one_prefix() {
-        let ticks = |values: &[f64], step: f64| axis_tick_labels(values, step);
-        assert_eq!(
-            ticks(&[0.0, 0.05, 0.1, 0.15], 0.05),
-            ["0", "50m", "100m", "150m"]
-        );
-        assert_eq!(
-            ticks(&[999.8, 999.9, 1000.0, 1000.1, 1000.2], 0.1),
-            ["999.8", "999.9", "1000", "1000.1", "1000.2"]
-        );
-        assert_eq!(
-            ticks(&[200.0, 400.0, 600.0, 800.0, 1000.0], 200.0),
-            ["200", "400", "600", "800", "1k"]
-        );
-        assert_eq!(
-            ticks(&[-1.0, -0.5, 0.0, 0.5, 1.0], 0.5),
-            ["\u{2212}1", "\u{2212}0.5", "0", "0.5", "1"]
-        );
-        for decade in -9..=3 {
-            let step = 2.0 * 10f64.powi(decade);
-            let values = (0..=5)
-                .map(|index| f64::from(index) * step)
+    fn each_tick_reads_under_its_own_prefix() {
+        let ticks = |first: f64, step: f64, count: i32| {
+            let values = (0..count)
+                .map(|index| first + f64::from(index) * step)
                 .collect::<Vec<_>>();
-            let labels = ticks(&values, step);
-            // Every tick but one the next prefix up names whole.
-            let prefixes = labels[1..labels.len() - 1]
-                .iter()
-                .map(|label| label.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.'))
-                .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(prefixes.len(), 1, "{labels:?}");
+            axis_tick_labels(&values, step)
+        };
+        assert_eq!(
+            ticks(800.0e3, 50.0e3, 9),
+            [
+                "800k", "850k", "900k", "950k", "1M", "1.05M", "1.1M", "1.15M", "1.2M"
+            ]
+        );
+        assert_eq!(ticks(0.6, 0.2, 5), ["600m", "800m", "1", "1.2", "1.4"]);
+        assert_eq!(ticks(0.0, 0.05, 4), ["0", "50m", "100m", "150m"]);
+        assert_eq!(
+            ticks(-1.0, 0.5, 5),
+            ["\u{2212}1", "\u{2212}500m", "0", "500m", "1"]
+        );
+        // Neighbours a ten-thousandth of their prefix apart still differ.
+        assert_eq!(
+            ticks(999.8, 0.1, 5),
+            ["999.8", "999.9", "1k", "1.0001k", "1.0002k"]
+        );
+        // No tick reads a thousand or more of its prefix, across twelve
+        // decades of step.
+        for decade in -9..=3 {
+            let labels = ticks(0.0, 2.0 * 10f64.powi(decade), 6);
             for label in &labels {
-                let digits = label.trim_end_matches(|c: char| !c.is_ascii_digit());
+                let digits = label.trim_start_matches('\u{2212}');
+                let digits = digits.trim_end_matches(|c: char| !c.is_ascii_digit());
                 assert!(digits.parse::<f64>().unwrap() < 1_000.0, "{labels:?}");
             }
         }
         assert_eq!(
             offset_tick_labels(&[-0.0002, 0.0, 0.0002], 0.0002),
             ["\u{2212}200\u{b5}", "0", "+200\u{b5}"]
-        );
-    }
-
-    /// A current axis that reaches a milliampere names its top tick 1 m, as
-    /// its other ticks stay in microamperes; a window just across a
-    /// thousand keeps its digits.
-    #[test]
-    fn a_tick_that_reaches_the_next_prefix_reads_in_it() {
-        let values = (-4..=5)
-            .map(|index| f64::from(index) * 2.0e-4)
-            .collect::<Vec<_>>();
-        let labels = axis_tick_labels(&values, 2.0e-4);
-        assert_eq!(labels.last().unwrap(), "1m");
-        assert_eq!(labels[labels.len() - 2], "800\u{b5}");
-        assert_eq!(labels[0], "\u{2212}800\u{b5}");
-        assert_eq!(
-            axis_tick_labels(&[999.9, 1000.0, 1000.1], 0.1),
-            ["999.9", "1000", "1000.1"]
-        );
-        // An axis its largest tick's own prefix states as briefly keeps it.
-        assert_eq!(
-            axis_tick_labels(&[-1.0e-3, -5.0e-4, 0.0, 5.0e-4, 1.0e-3], 5.0e-4),
-            ["\u{2212}1m", "\u{2212}0.5m", "0", "0.5m", "1m"]
         );
     }
 

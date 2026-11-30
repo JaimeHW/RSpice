@@ -132,10 +132,22 @@ fn drag(ctx: &egui::Context, state: &mut ResultsTestHost, from: egui::Pos2, to: 
     frame(ctx, state, vec![button(to, false)]);
 }
 
-/// `text` read as an axis tick: a bare number, its minus the typographic
-/// one.
+/// `text` read as an axis tick: a number under its own engineering prefix
+/// (`500m`), its minus the typographic one.
 fn tick(text: &str) -> Option<f64> {
-    text.replace('\u{2212}', "-").parse().ok()
+    let text = text.replace('\u{2212}', "-");
+    let (number, scale) = match text.chars().last()? {
+        'f' => (&text[..text.len() - 1], 1.0e-15),
+        'p' => (&text[..text.len() - 1], 1.0e-12),
+        'n' => (&text[..text.len() - 1], 1.0e-9),
+        '\u{b5}' => (&text[..text.len() - '\u{b5}'.len_utf8()], 1.0e-6),
+        'm' => (&text[..text.len() - 1], 1.0e-3),
+        'k' => (&text[..text.len() - 1], 1.0e3),
+        'M' => (&text[..text.len() - 1], 1.0e6),
+        'G' => (&text[..text.len() - 1], 1.0e9),
+        _ => (text.as_str(), 1.0),
+    };
+    number.parse::<f64>().ok().map(|value| value * scale)
 }
 
 /// The top of the strip whose header reads `subtitle`.
