@@ -123,6 +123,14 @@ impl AnalysisType {
         self.is_bode_response() || self.is_raw_frequency_curve() || self.is_network_response()
     }
 
+    /// Whether the abscissa is a frequency read on a linear axis: a
+    /// quasi-periodic analysis's probe offset or output frequency, which
+    /// steps through sidebands a fixed spacing apart rather than sweeping
+    /// decades.
+    pub const fn has_linear_frequency_axis(self) -> bool {
+        matches!(self, Self::Qpac | Self::Qpnoise | Self::Qpxf)
+    }
+
     /// Get SPICE directive keyword for this analysis type.
     pub fn spice_command(&self) -> &'static str {
         match self {

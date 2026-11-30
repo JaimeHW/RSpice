@@ -281,8 +281,23 @@ impl VisualizationDocument {
         self.provision_display_traces(pane_id, binding, (x_axis_id, y_axis_id), created)
     }
 
+    /// The kind of the analysis pane `pane_id` draws, as its run names it.
+    fn pane_analysis_type(&self, pane_id: PaneId) -> Option<crate::analysis_type::AnalysisType> {
+        let binding = self.panes.iter().find(|pane| pane.id == pane_id)?.binding?;
+        self.datasets
+            .iter()
+            .find(|dataset| dataset.binding == binding.dataset)?
+            .run
+            .as_ref()?
+            .analyses()
+            .iter()
+            .find(|analysis| analysis.id() == binding.analysis_id)
+            .map(RunSourceAnalysis::analysis_type)
+    }
+
     /// The pane's horizontal and first vertical axis, made as its viewer
-    /// labels and scales them when the pane has none.
+    /// labels and scales them when the pane has none: a frequency on a
+    /// decade axis, unless the pane's analysis reads its frequency linearly.
     pub(super) fn provision_axes(
         &mut self,
         pane_id: PaneId,
@@ -297,7 +312,11 @@ impl VisualizationDocument {
             })?;
         let x_label = viewer.x_axis.to_owned();
         let y_label = viewer.y_axis.to_owned();
-        let x_scale = if viewer.x_axis.to_ascii_lowercase().contains("frequency") {
+        let x_scale = if viewer.x_axis.to_ascii_lowercase().contains("frequency")
+            && !self
+                .pane_analysis_type(pane_id)
+                .is_some_and(crate::analysis_type::AnalysisType::has_linear_frequency_axis)
+        {
             AxisScale::Logarithmic
         } else {
             AxisScale::Linear

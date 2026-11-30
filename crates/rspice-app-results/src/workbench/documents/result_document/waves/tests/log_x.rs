@@ -461,3 +461,67 @@ fn windowed_levels_read_their_ends_where_the_cursor_reads_them_on_either_axis() 
         }
     }
 }
+
+/// The X scale the run's view keeps for the pane a transfer function of
+/// `kind` opens in, over `x`, and the scale its strip is drawn on.
+fn transfer_pane_scale(
+    kind: AnalysisType,
+    x: Vec<f64>,
+) -> (
+    String,
+    crate::results::visualization_document::AxisScale,
+    XScale,
+) {
+    use crate::results::visualization_document::AxisOrientation;
+    let magnitude = vec![1.0, 0.9, 0.5, 0.1];
+    let mut run = crate::state::SimulationRun::new(1);
+    run.add_analysis(
+        AnalysisResult::new(1, kind, "Transfer").with_waveforms(vec![
+            RetainedTrace::new("|V(out)/VIN|", x, magnitude.clone(), "#fff").with_complex_components(
+                "V(out)/VIN",
+                magnitude,
+                vec![0.0, -0.1, -0.4, -0.2],
+            ),
+        ]),
+    );
+    let mut state = ResultsTestHost::default();
+    state.model.simulation.retained.runs = vec![run].into();
+    assert!(state.model.simulation.select_run(0));
+    state.quick_frame();
+
+    let view = state.working_view().expect("the run opens a view");
+    let pane = &view.panes()[0];
+    let kept = view
+        .axes()
+        .iter()
+        .find(|axis| axis.pane_id == pane.id && axis.orientation == AxisOrientation::Horizontal)
+        .expect("the pane has an X axis")
+        .scale;
+    let viewer = pane.viewer_id.clone();
+    (viewer, kept, model(&mut state)[0].x_scale)
+}
+
+/// A periodic transfer function sweeps decades of frequency as a swept one
+/// does: its run opens a Bode pane on a logarithmic axis.
+#[test]
+fn a_periodic_transfer_function_opens_on_bode_on_a_decade_axis() {
+    use crate::results::visualization_document::AxisScale;
+    let (viewer, kept, drawn) =
+        transfer_pane_scale(AnalysisType::Pxf, vec![1.0e3, 1.0e4, 1.0e5, 1.0e6]);
+    assert_eq!(viewer, "viewer-bode");
+    assert_eq!(kept, AxisScale::Logarithmic);
+    assert_eq!(drawn, XScale::Log10);
+}
+
+/// A quasi-periodic transfer function is read against its sidebands' output
+/// frequency, a fixed spacing apart: its run opens a Bode pane on a linear
+/// axis, though every frequency is positive and a decade axis could draw it.
+#[test]
+fn a_quasi_periodic_transfer_function_opens_on_bode_on_a_linear_output_frequency_axis() {
+    use crate::results::visualization_document::AxisScale;
+    let (viewer, kept, drawn) =
+        transfer_pane_scale(AnalysisType::Qpxf, vec![0.9e6, 1.0e6, 1.1e6, 1.2e6]);
+    assert_eq!(viewer, "viewer-bode");
+    assert_eq!(kept, AxisScale::Linear);
+    assert_eq!(drawn, XScale::Linear);
+}

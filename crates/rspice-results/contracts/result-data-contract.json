@@ -72,7 +72,9 @@
           "hbnoise",
           "qpac",
           "qpnoise",
-          "xf"
+          "xf",
+          "pxf",
+          "qpxf"
         ],
         "externalCapabilityId": null
       }
