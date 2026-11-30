@@ -520,11 +520,11 @@ fn a_run_control_press_is_answered_and_the_next_frame_draws_what_it_left() {
     desk.assert_chips_paint_the_model();
 }
 
-/// While a run goes Run is unavailable, as runs do not queue; pressed, by
-/// pointer or touch alike, it says so and what to do instead in the status
-/// bar, and starts and stops nothing.
+/// While a run goes Run stays available: pressed, by pointer or touch alike,
+/// it is checked as any press is, to wait behind the running run, and
+/// refuses and stops nothing.
 #[test]
-fn an_unavailable_run_pressed_says_why_in_the_status_bar() {
+fn run_pressed_while_a_run_goes_is_checked_to_wait_behind_it() {
     for by_touch in [false, true] {
         let mut app = RSpiceApp::test_instance();
         app.state.open_project_session();
@@ -540,10 +540,11 @@ fn an_unavailable_run_pressed_says_why_in_the_status_bar() {
         app.state.model.simulation.execution.is_running = false;
         let mut desk = Desk::new(app);
         assert!(
-            desk.disabled
+            !desk
+                .disabled
                 .iter()
                 .any(|name| name.starts_with("Run the test at ")),
-            "Run is unavailable while a run goes: {:?}",
+            "Run is available while a run goes: {:?}",
             desk.disabled
         );
 
@@ -552,12 +553,12 @@ fn an_unavailable_run_pressed_says_why_in_the_status_bar() {
         } else {
             desk.press("Run the test at ");
         }
-        assert_eq!(
-            desk.app.state.prompt_text(),
-            Some("Runs do not queue yet: stop this run to start another."),
-            "by touch: {by_touch}"
+        assert_eq!(desk.app.state.prompt_text(), None, "by touch: {by_touch}");
+        let preflight = &desk.app.state.runs.preflight;
+        assert!(
+            preflight.checking.is_some() || preflight.report.is_some(),
+            "the press was checked, by touch: {by_touch}"
         );
         assert!(!desk.app.state.model.simulation.cancellation_is_pending());
-        assert!(desk.app.state.runs.preflight.checking.is_none());
     }
 }

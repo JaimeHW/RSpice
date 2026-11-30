@@ -147,8 +147,9 @@ pub(in crate::workbench) fn run_controls(
                     node.set_keyboard_shortcut(shortcut.as_str());
                 });
             }
-            // While a run goes Run looks unavailable, as runs do not queue;
-            // a press then says so and what to do instead.
+            // Run looks unavailable only while the last press is prepared; a
+            // press then says why. While a run goes it stays lit: a press
+            // waits behind the running run.
             let lit = enabled;
             let base_fill = if lit {
                 t.color.accent

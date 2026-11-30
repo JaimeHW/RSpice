@@ -1093,22 +1093,22 @@ fn open_recent_lists_the_recent_files_newest_first_then_all_projects() {
     );
 }
 
-/// Run is grey only while a run is in progress: an unrunnable plan stays
-/// enabled on purpose, so the run itself can say why it cannot start. The
-/// grey row said the plan was not runnable, which was never the reason.
+/// Run is grey only while the last Run is still starting: an unrunnable plan
+/// stays enabled on purpose, so the run itself can say why it cannot start,
+/// and a run going does not grey it, as a press waits behind it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_grey_run_row_says_a_run_is_already_in_progress() {
+fn a_grey_run_row_says_the_last_run_is_still_starting() {
     let mut app = title_test_app();
     app.state.model.simulation.execution.trigger_simulation = true;
     assert_eq!(
         app.command_availability(SimulateCommand::Run.key()),
-        CommandAvailability::Disabled("a run is already in progress")
+        CommandAvailability::Disabled("the last Run is still starting")
     );
     let rows = menu_pin(application_menu_entries(ApplicationMenu::Simulate), &app);
     assert!(
         rows.iter()
-            .any(|row| row == "Run | start-run | F5 | off: a run is already in progress"),
+            .any(|row| row == "Run | start-run | F5 | off: the last Run is still starting"),
         "{rows:?}"
     );
 }

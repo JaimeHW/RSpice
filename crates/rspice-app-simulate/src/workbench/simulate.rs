@@ -104,12 +104,13 @@ impl CommandSet for SimulateCommand {
             Self::ManagePlans | Self::AddAnalysis | Self::Page(_) if runs_its_deck => {
                 (false, "this project runs its deck, not a test")
             }
+            // A Run pressed while a run goes waits behind it; only a press
+            // not yet prepared holds the next one back.
             Self::Run => (
-                !simulation.execution.has_active_execution()
-                    && !simulation.execution.trigger_simulation
+                !simulation.execution.trigger_simulation
                     && reads.runs.preparing_deck.is_none()
                     && reads.runs.preflight.held_for_memory.is_none(),
-                "a run is already in progress",
+                "the last Run is still starting",
             ),
             Self::Stop => (
                 reads.runs.preflight.checking.is_some()

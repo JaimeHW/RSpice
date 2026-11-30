@@ -191,10 +191,10 @@ fn no_command_asks_for_a_validation_before_run() {
     }
 }
 
-/// While a run is going, Run on the Netlist workspace is refused in Simulate's
-/// words, through the part the source feature takes in Run.
+/// While the last Run is still starting, Run on the Netlist workspace waits in
+/// Simulate's words, through the part the source feature takes in Run.
 #[test]
-fn run_is_refused_while_a_run_is_going_on_the_netlist_workspace() {
+fn run_waits_while_the_last_run_starts_on_the_netlist_workspace() {
     let mut app = netlist_session_with_deck(DECK, "amp_tb.cir");
     app.state.model.simulation.execution.trigger_simulation = true;
 
@@ -204,7 +204,7 @@ fn run_is_refused_while_a_run_is_going_on_the_netlist_workspace() {
     );
     assert_eq!(
         app.command_availability(ids::RUN_SIMULATION),
-        CommandAvailability::Disabled("a run is already in progress")
+        CommandAvailability::Disabled("the last Run is still starting")
     );
 }
 
