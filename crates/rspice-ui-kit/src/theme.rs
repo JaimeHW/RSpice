@@ -377,18 +377,21 @@ fn build_style(t: &Tokens) -> egui::Style {
     style.spacing.icon_width_inner = 8.0;
     style.spacing.icon_spacing = 6.0;
     style.spacing.tooltip_width = 360.0;
-    // A thin bar over its own reserved gutter: the thumb shows whenever a list
-    // overflows, widens under the pointer, and its track appears only while
-    // it is dragged or hovered. egui's solid bar paints its thumb in the
-    // inactive widget fill, which is `bg-inset`, the track's own colour, so
-    // no list ever showed that it scrolled; and its opaque track cut every
-    // row fill short of the edge. The gutter keeps the solid bar's 13 points,
-    // so nothing laid out beside a bar moves.
+    // A thin bar floating over the content's right edge, with no gutter of
+    // its own: the thumb shows whenever a list overflows, widens under the
+    // pointer, and its track appears only while it is dragged or hovered.
+    // A band, a table head, a rule or a row's fill runs under it to the
+    // pane's edge; text keeps clear of it on the pane's own right inset,
+    // which is as wide as the widened thumb (`scroll_thumb_room`). egui's
+    // solid bar paints its thumb in the inactive widget fill, which is
+    // `bg-inset`, the track's own colour, so no list ever showed that it
+    // scrolled; and a reserved gutter, solid or floating, cut every fill and
+    // rule short of the edge beside a strip of bare pane.
     style.spacing.scroll = ScrollStyle {
         floating: true,
         bar_width: 10.0,
         floating_width: 6.0,
-        floating_allocated_width: 13.0,
+        floating_allocated_width: 0.0,
         handle_min_length: 30.0,
         bar_inner_margin: 3.0,
         bar_outer_margin: 0.0,
@@ -492,6 +495,20 @@ fn build_style(t: &Tokens) -> egui::Style {
     style.animation_time = 0.16;
 
     style
+}
+
+/// How much of a scroll area's right edge its bar covers at its widest,
+/// under the pointer: the room text laid out against that edge keeps clear
+/// of. A floating bar takes no gutter, so content runs under it; a solid one
+/// takes its gutter, and the room is that gutter.
+#[must_use]
+pub fn scroll_thumb_room(ui: &egui::Ui) -> f32 {
+    let scroll = ui.spacing().scroll;
+    if scroll.floating {
+        scroll.bar_width + scroll.bar_outer_margin
+    } else {
+        scroll.allocated_width()
+    }
 }
 
 fn corner_radius(radius: f32) -> CornerRadius {
