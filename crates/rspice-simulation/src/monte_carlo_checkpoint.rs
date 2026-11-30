@@ -1,7 +1,5 @@
 //! Immutable checkpoint requests and bounded delivery of the latest snapshot.
 
-pub mod preparation;
-
 use crate::error::SimulationError;
 use rspice_core::{NoAbort, ResourceKind, ResourceLimits, abort_signal::AbortSignal};
 use rspice_results::monte_carlo_checkpoint::{StudyMonteCarloCheckpoint, checkpoint_digest};

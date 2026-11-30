@@ -51,7 +51,6 @@ struct CachedHeaders {
 struct ResultKey {
     history: RunHistoryRevision,
     decks: ExecutedDeckArchive,
-    imported_checkpoints: crate::state::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints:
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     next_run_id: u64,
@@ -67,7 +66,6 @@ impl ResultKey {
         Self {
             history: state.retained.runs.revision(),
             decks: state.retained.executed_decks.clone(),
-            imported_checkpoints: state.retained.imported_monte_carlo_checkpoints.clone(),
             imported_transient_checkpoints: state.retained.imported_transient_checkpoints.clone(),
             next_run_id: state.retained.next_run_id,
             retained_dataset_limit: state.retained.retained_dataset_limit,
@@ -85,7 +83,6 @@ impl ResultKey {
                 crate::state::RetainedSimulationState {
                     runs,
                     executed_decks,
-                    imported_monte_carlo_checkpoints,
                     imported_transient_checkpoints,
                     next_run_id,
                     retained_dataset_limit,
@@ -150,9 +147,6 @@ impl ResultKey {
         } = state;
         self.history == runs.revision()
             && self.decks.shares_content_with(executed_decks)
-            && self
-                .imported_checkpoints
-                .shares_content_with(imported_monte_carlo_checkpoints)
             && self
                 .imported_transient_checkpoints
                 .shares_content_with(imported_transient_checkpoints)

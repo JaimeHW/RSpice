@@ -297,7 +297,6 @@ fn studio_monte_carlo_checkpoint_reuses_trials_after_report_card_edits() {
 #[test]
 fn studio_monte_carlo_legacy_unitless_checkpoints_remain_readable_but_cannot_resume() {
     use crate::monte_carlo_checkpoint::MonteCarloCheckpointInput;
-    use rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointEvidence;
     let base = base();
     let limits = ResourceLimits::default();
     let mut typed = None;
@@ -324,13 +323,6 @@ fn studio_monte_carlo_legacy_unitless_checkpoints_remain_readable_but_cannot_res
         let restored =
             StudyMonteCarloCheckpoint::from_bytes_with_limits(&bytes, limits, &NoAbort).unwrap();
         assert_eq!(restored, legacy);
-        assert_eq!(
-            MonteCarloCheckpointEvidence::from_bytes(bytes.clone().into())
-                .unwrap()
-                .bytes(),
-            bytes.as_slice(),
-            "historical evidence remains byte-for-byte intact",
-        );
         let old_value = &restored.observations()[&3][0];
         assert_eq!(old_value.value_in_unit("mV").unwrap(), old_value.value);
         let typed_value = &typed.observations()[&3][0];

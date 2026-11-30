@@ -51,13 +51,11 @@ pub use engine_refusals::{
 };
 mod hierarchy_map;
 mod monte_carlo;
-mod transient_checkpoint;
-use crate::monte_carlo_checkpoint::preparation::PreparedMonteCarloResume;
-use crate::monte_carlo_checkpoint::preparation::digest_with_resumes;
 mod participation;
 mod pvt_preparation;
 mod run_facts;
 mod run_set_room;
+mod transient_checkpoint;
 pub(crate) use run_facts::stated_facts;
 pub use run_set_room::run_set_machine;
 pub(crate) use run_set_room::{RunSetRoom, proven_results_bytes};
@@ -387,8 +385,6 @@ pub struct PreparedTask {
     /// bound state card. Who reads a state does not change the solve; the
     /// cards do, and they are in `bound_observation_cards`.
     bound_state_readers: Vec<bound_cards::BoundStateReader>,
-    /// Checked selections are routed only after per-point source materialization.
-    monte_carlo_resumes: Arc<[PreparedMonteCarloResume]>,
     transient_resumes: Arc<[rspice_results::transient_checkpoint::TransientCheckpointEvidence]>,
     /// The transient state a small-signal card with `ACTIMES=` or
     /// `CHECKPOINT=` linearizes around: the transient dependency whose state
@@ -461,7 +457,6 @@ impl PreparedTask {
             run_at: rspice_simulation_contract::analysis_run_at::AnalysisRunAt::default(),
             bound_observation_cards: Vec::new(),
             bound_state_readers: Vec::new(),
-            monte_carlo_resumes: Arc::from([]),
             transient_resumes: Arc::from([]),
             transient_state: None,
             deck_facts: None,
@@ -623,7 +618,6 @@ impl PreparedTask {
             ),
             &self.bound_observation_cards,
         );
-        let analysis_digest = digest_with_resumes(analysis_digest, &self.monte_carlo_resumes);
         let analysis_digest =
             transient_checkpoint::digest_with_resumes(analysis_digest, &self.transient_resumes);
         let Some(environment) = self.execution_environment.as_ref() else {
@@ -1631,8 +1625,8 @@ impl PreparedRunSnapshot {
             }
         }
 
-        monte_carlo::route_resumes(
-            &mut parts.tasks,
+        monte_carlo::check_resumes(
+            &parts.tasks,
             &parts.executable_netlist,
             &parts.data_files,
             crate::engine_services::ServiceContext {

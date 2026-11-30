@@ -89,12 +89,6 @@ pub struct ProjectSimulationResultsData {
     pub runs: Vec<ProjectSimulationRun>,
     #[serde(
         default,
-        skip_serializing_if = "rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary::is_empty"
-    )]
-    pub imported_monte_carlo_checkpoints:
-        rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
-    #[serde(
-        default,
         skip_serializing_if = "rspice_results::transient_checkpoint::TransientCheckpointLibrary::is_empty"
     )]
     pub imported_transient_checkpoints:
@@ -133,7 +127,6 @@ impl Default for ProjectSimulationResultsData {
         Self {
             schema_version: PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION,
             runs: Vec::new(),
-            imported_monte_carlo_checkpoints: Default::default(),
             imported_transient_checkpoints: Default::default(),
             next_run_id: 0,
             retained_dataset_limit: None,
@@ -150,7 +143,6 @@ impl Default for ProjectSimulationResultsData {
 impl ProjectSimulationResultsData {
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
-            && self.imported_monte_carlo_checkpoints.is_empty()
             && self.imported_transient_checkpoints.is_empty()
             && self.next_run_id == 0
             && self.active_run_stable_id.is_none()
@@ -483,9 +475,7 @@ impl ProjectSimulationRun {
             for analysis in &mut analyses {
                 let analysis = analysis.as_mut();
                 if analysis.is_live_partial() {
-                    analysis.error_message = Some(if analysis.monte_carlo_checkpoint.is_some() {
-                        "Monte Carlo was interrupted; committed trials are retained in its checkpoint"
-                    } else if analysis.transient_checkpoint.is_some() {
+                    analysis.error_message = Some(if analysis.transient_checkpoint.is_some() {
                         "Transient was interrupted; accepted state is retained in its checkpoint"
                     } else {
                         "Simulation was interrupted before completion; retained waveforms are accepted partial samples"
@@ -884,10 +874,6 @@ pub struct ProjectAnalysisResult {
     #[serde(default, skip_serializing_if = "PersistedField::is_missing")]
     pub native_scalar_units:
         PersistedField<std::collections::BTreeMap<String, rspice_core::analysis::MeasurementUnit>>,
-    /// Exact portable trial journal, introduced in result schema v35.
-    #[serde(default, skip_serializing_if = "PersistedField::is_missing")]
-    pub monte_carlo_checkpoint:
-        PersistedField<rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointEvidence>,
     /// Accepted transient continuation state, introduced in result schema v44.
     #[serde(default, skip_serializing_if = "PersistedField::is_missing")]
     pub transient_checkpoint:
@@ -1124,12 +1110,6 @@ impl ProjectAnalysisResult {
                 self.id
             ));
         }
-        if self.monte_carlo_checkpoint.is_null() {
-            return Err(format!(
-                "analysis sequence {} has an explicitly null Monte Carlo checkpoint",
-                self.id
-            ));
-        }
         if self.convergence.is_null() {
             return Err(format!(
                 "analysis sequence {} has explicitly null convergence evidence",
@@ -1183,7 +1163,6 @@ impl ProjectAnalysisResult {
             family_metadata: self.family_metadata,
             result_payload: self.result_payload.into_value(),
             native_scalar_units: self.native_scalar_units.into_value(),
-            monte_carlo_checkpoint: self.monte_carlo_checkpoint.into_value(),
             transient_checkpoint: self.transient_checkpoint.into_value(),
             measurements: self
                 .measurements
@@ -1351,7 +1330,6 @@ impl ProjectAnalysisResult {
             native_scalar_units: PersistedField::Missing,
             result_payload: PersistedField::Missing,
             transient_checkpoint: PersistedField::Missing,
-            monte_carlo_checkpoint: PersistedField::Missing,
             measurements: Vec::new(),
             checks: PersistedField::Missing,
             saved_output_receipts: Vec::new(),
@@ -1400,10 +1378,6 @@ impl ProjectAnalysisResult {
                 .map_or(PersistedField::Missing, PersistedField::Value),
             transient_checkpoint: analysis
                 .transient_checkpoint
-                .clone()
-                .map_or(PersistedField::Missing, PersistedField::Value),
-            monte_carlo_checkpoint: analysis
-                .monte_carlo_checkpoint
                 .clone()
                 .map_or(PersistedField::Missing, PersistedField::Value),
             measurements: analysis

@@ -57,16 +57,6 @@ const INERT_FIELDS: &[(AnalysisKind, &str, &str)] = &[
         "touchstone_version",
         "post-run export format, not an engine input",
     ),
-    // A resume names retained checkpoints by digest. The queue resolves them
-    // against the run's retained or imported evidence when it prepares the
-    // task, so the draft's execution options carry no resume at all;
-    // `monte_carlo_checkpoint_controls_resolve_evidence_before_preparation`
-    // follows a selected digest into the prepared task's resume input.
-    (
-        AnalysisKind::MonteCarlo,
-        "checkpoint.resume",
-        "resolved against retained evidence when the task is queued",
-    ),
 ];
 
 /// Fields that name something in the user's own circuit, and the fixture name
@@ -179,8 +169,7 @@ const ARRAY_SEEDS: &[(AnalysisKind, &str, &str)] = &[
         r#"{"name": "RLOAD", "values": "1k 2k 3k 4k 5k"}"#,
     ),
     // One statistical variation of a design parameter and one correlation,
-    // in the Monte Carlo form's own row shapes, and one retained checkpoint to
-    // resume from.
+    // in the Monte Carlo form's own row shapes.
     (
         AnalysisKind::MonteCarlo,
         "variations",
@@ -190,11 +179,6 @@ const ARRAY_SEEDS: &[(AnalysisKind, &str, &str)] = &[
         AnalysisKind::MonteCarlo,
         "correlations",
         r#"{"scope": 0, "parameters": "p1, p2", "coefficient": "0.5"}"#,
-    ),
-    (
-        AnalysisKind::MonteCarlo,
-        "checkpoint.resume",
-        r#""abababababababababababababababababababababababababababababababab""#,
     ),
 ];
 

@@ -165,7 +165,3 @@ pub enum CampaignMemberRefusal {
     /// recorded, or the run it was authorized for could not be opened.
     Start,
 }
-
-pub use rspice_results::monte_carlo_checkpoint::{
-    MonteCarloCheckpointEvidence, MonteCarloCheckpointLibrary,
-};

@@ -17,8 +17,6 @@ use super::*;
 #[derive(Serialize)]
 pub struct ProjectResultsIdentity<'a> {
     runs: Vec<RunIdentity<'a>>,
-    imported_monte_carlo_checkpoints:
-        &'a rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints:
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     next_run_id: u64,
@@ -73,7 +71,6 @@ impl ProjectSimulationResultsData {
     pub fn identity(&self) -> ProjectResultsIdentity<'_> {
         ProjectResultsIdentity {
             runs: self.runs.iter().map(RunIdentity::of).collect(),
-            imported_monte_carlo_checkpoints: &self.imported_monte_carlo_checkpoints,
             imported_transient_checkpoints: &self.imported_transient_checkpoints,
             next_run_id: self.next_run_id,
             retained_dataset_limit: self.retained_dataset_limit,

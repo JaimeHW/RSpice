@@ -826,11 +826,10 @@ struct LookedOver {
     /// The digest of its data, which the digest of its run's is taken of.
     /// None for a result whose samples the run has still to store.
     digest: Option<crate::product::ContentDigest>,
-    /// The task it was validated as, and whether it held a transient and a
-    /// Monte Carlo checkpoint then: kept otherwise, the verdict is not the
-    /// kept result's.
+    /// The task it was validated as, and whether it held a transient
+    /// checkpoint then: kept otherwise, the verdict is not the kept result's.
     provenance: AnalysisResultProvenance,
-    checkpoints: (bool, bool),
+    checkpoint: bool,
 }
 
 impl LookedOver {
@@ -857,16 +856,13 @@ impl LookedOver {
                     .is_err_and(|cause| rspice_results::waveform::is_pending_read(cause))
             });
         let digest = stored.then(|| crate::state::run_store::analysis_digest(&analysis.data));
-        let checkpoints = (
-            analysis.transient_checkpoint.is_some(),
-            analysis.monte_carlo_checkpoint.is_some(),
-        );
+        let checkpoint = analysis.transient_checkpoint.is_some();
         Self {
             index,
             verdict,
             digest,
             provenance,
-            checkpoints,
+            checkpoint,
         }
     }
 
@@ -874,15 +870,12 @@ impl LookedOver {
     /// `run`, which the run kept this result as.
     ///
     /// Keeping a result changes no more of what was found than its
-    /// checkpoints, which it fills only where the result held none: kept
-    /// with the ones it held, it is the result looked over.
+    /// checkpoint, which it fills only where the result held none: kept with
+    /// the one it held, it is the result looked over.
     fn found_of(self, run: &crate::state::SimulationRun, index: usize) -> RunEvent {
         let kept = &run.analyses[index];
         let as_validated = kept.provenance() == Some(&self.provenance)
-            && (
-                kept.transient_checkpoint.is_some(),
-                kept.monte_carlo_checkpoint.is_some(),
-            ) == self.checkpoints;
+            && kept.transient_checkpoint.is_some() == self.checkpoint;
         RunEvent::AnalysisLookedOver {
             analysis: AnalysisPresentationKey::new(run.dataset_id, kept),
             index: self.index,

@@ -8,7 +8,6 @@ use crate::analysis_type::AnalysisType;
 use crate::convergence_attribution::ConvergenceAttribution;
 use crate::convergence_quality::TransientConvergenceEvidence;
 use crate::family_metadata::AnalysisResultFamilyMetadata;
-use crate::monte_carlo_checkpoint::MonteCarloCheckpointEvidence;
 use crate::noise::NoiseSummary;
 use crate::operating_point::DcOpResult;
 use crate::provenance::AnalysisResultProvenance;
@@ -26,8 +25,6 @@ mod validation;
 
 pub const LIVE_TRANSIENT_PARTIAL_MESSAGE: &str =
     "Transient analysis is running; displayed samples are provisional";
-pub const LIVE_MONTE_CARLO_PARTIAL_MESSAGE: &str =
-    "Monte Carlo analysis is running; committed trials are checkpointed";
 
 /// What a run's checks reported beside its results. Like measurements, they
 /// are observations of the run, kept and saved with the analysis they were
@@ -202,9 +199,6 @@ pub struct AnalysisResult<W = RetainedWaveform> {
     /// Exact units for native payload scalars. Absent on historical results;
     /// explicit Unknown is distinct from their original numeric semantics.
     pub native_scalar_units: Option<BTreeMap<String, rspice_core::analysis::MeasurementUnit>>,
-    /// Portable committed trials retained even when the task is interrupted.
-    /// This is never a substitute for a completed statistical result.
-    pub monte_carlo_checkpoint: Option<MonteCarloCheckpointEvidence>,
     /// Last complete accepted continuation state, independent of displayed output.
     pub transient_checkpoint: Option<crate::transient_checkpoint::TransientCheckpointEvidence>,
     /// Evaluated `.MEAS` results for this analysis (specs-matrix rows).
@@ -256,7 +250,6 @@ impl<W> AnalysisResult<W> {
             family_metadata,
             result_payload,
             native_scalar_units,
-            monte_carlo_checkpoint,
             transient_checkpoint,
             measurements,
             checks,
@@ -281,7 +274,6 @@ impl<W> AnalysisResult<W> {
             family_metadata: family_metadata.clone(),
             result_payload: result_payload.clone(),
             native_scalar_units: native_scalar_units.clone(),
-            monte_carlo_checkpoint: monte_carlo_checkpoint.clone(),
             transient_checkpoint: transient_checkpoint.clone(),
             measurements: measurements.clone(),
             checks: checks.clone(),
@@ -381,7 +373,6 @@ impl<W> AnalysisResult<W> {
             family_metadata,
             result_payload,
             native_scalar_units,
-            monte_carlo_checkpoint,
             transient_checkpoint,
             measurements,
             checks,
@@ -406,7 +397,6 @@ impl<W> AnalysisResult<W> {
             family_metadata,
             result_payload,
             native_scalar_units,
-            monte_carlo_checkpoint,
             transient_checkpoint,
             measurements,
             checks,
@@ -434,27 +424,13 @@ impl<W> AsMut<AnalysisResult<W>> for AnalysisResult<W> {
     }
 }
 
-impl<'a, W> From<&'a AnalysisResult<W>>
-    for crate::monte_carlo_checkpoint::MonteCarloCheckpointValidationRef<'a>
-{
-    fn from(analysis: &'a AnalysisResult<W>) -> Self {
-        Self {
-            analysis_type: analysis.analysis_type,
-            provenance: analysis.provenance.as_ref(),
-            import_source: analysis.import_source.as_ref(),
-            success: analysis.success,
-            family_metadata: analysis.family_metadata.as_ref(),
-        }
-    }
-}
-
 impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
     #[must_use]
     pub fn is_live_partial(&self) -> bool {
         !self.success
             && matches!(
                 self.error_message.as_deref(),
-                Some(LIVE_TRANSIENT_PARTIAL_MESSAGE | LIVE_MONTE_CARLO_PARTIAL_MESSAGE)
+                Some(LIVE_TRANSIENT_PARTIAL_MESSAGE)
             )
     }
 
@@ -568,7 +544,6 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             family_metadata: None,
             result_payload: None,
             native_scalar_units: None,
-            monte_carlo_checkpoint: None,
             transient_checkpoint: None,
             measurements: Vec::new(),
             checks: RunChecks::default(),
@@ -603,7 +578,6 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             family_metadata: None,
             result_payload: None,
             native_scalar_units: None,
-            monte_carlo_checkpoint: None,
             transient_checkpoint: None,
             measurements: Vec::new(),
             checks: RunChecks::default(),
@@ -720,7 +694,6 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             measurements: &self.measurements,
             checks: &self.checks,
             saved_output_receipts: &self.saved_output_receipts,
-            monte_carlo_checkpoint: self.monte_carlo_checkpoint.as_ref(),
             transient_checkpoint: self.transient_checkpoint.as_ref(),
             native_scalar_units: self.native_scalar_units.as_ref(),
         }

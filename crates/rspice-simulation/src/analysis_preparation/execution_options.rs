@@ -32,7 +32,6 @@ pub fn analysis_spec_execution_options(
             draft.ensure_initialized();
             let config = draft.to_config()?;
             Ok(SpecExecutionOptions {
-                mc_checkpoint: request_from_config(config.checkpoint.as_ref()),
                 mc_histogram_bins: config
                     .base_analysis
                     .is_none()
@@ -112,18 +111,4 @@ pub fn analysis_spec_execution_options(
             soa_checks: None,
         }),
     }
-}
-
-/// Capture cadence is shared across points; selected trial data is routed after
-/// the Run Set has materialized each point's source and numerical environment.
-fn request_from_config(
-    config: Option<&rspice_simulation_contract::mc_checkpoint::McCheckpointConfig>,
-) -> Option<crate::monte_carlo_checkpoint::MonteCarloCheckpointRequest> {
-    config.map(
-        |config| crate::monte_carlo_checkpoint::MonteCarloCheckpointRequest {
-            publish_every: config.publish_every,
-            trial_range: None,
-            resume: None,
-        },
-    )
 }

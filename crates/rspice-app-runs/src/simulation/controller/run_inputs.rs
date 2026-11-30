@@ -36,14 +36,8 @@ use super::*;
 use crate::product::ContentDigest;
 use crate::simulation::execution::{PreparationError, PreparationStage, PreparedRunSnapshot};
 use crate::simulation::plan::AnalysisDraft;
-use crate::state::{AnalysisResultFamilyMetadata, MonteCarloCheckpointEvidence};
 use rspice_design::stimulus_library::definition::RetainedPwlFile;
-use rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointValidationRef;
-use rspice_results::result_import::ResultImportSource;
 use rspice_results::transient_checkpoint::TransientCheckpointEvidence;
-use rspice_simulation::monte_carlo_checkpoint::preparation::{
-    SelectedCheckpoint, selected_checkpoints,
-};
 use rspice_simulation::netlist_gen::{NetlistSourceHost, TableRoute};
 
 /// The status a run set's dispatch refused for moved inputs leaves, and the
@@ -145,7 +139,6 @@ struct RunSetReads {
     design_management: rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: rspice_design::configuration_set::ConfigurationSetCatalog,
     stimulus_library: Option<rspice_design::stimulus_library::library::StimulusLibrary>,
-    imported_checkpoints: rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints:
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     operating_points: Vec<Result<AnalysisSpec, String>>,
@@ -183,7 +176,6 @@ struct LiveInputs<'a> {
     design_management: &'a rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: &'a rspice_design::configuration_set::ConfigurationSetCatalog,
     stimulus_library: Option<&'a rspice_design::stimulus_library::library::StimulusLibrary>,
-    imported_checkpoints: &'a rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints:
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     design_checks: rspice_design::drc::DrcConfig,
@@ -210,7 +202,6 @@ impl<'a> LiveInputs<'a> {
             source_data,
             schematic_file: _,
             schematic_topology_revision,
-            imported_checkpoints,
             imported_transient_checkpoints,
             max_parallel_workers,
             // The machine's memory bounds what a run may hold, not what it
@@ -268,7 +259,6 @@ impl<'a> LiveInputs<'a> {
             design_management,
             configuration_sets,
             stimulus_library,
-            imported_checkpoints,
             imported_transient_checkpoints,
             design_checks,
             schematic,
@@ -290,13 +280,9 @@ impl RunInputIdentity {
             design_management: live.design_management.clone(),
             configuration_sets: live.configuration_sets.clone(),
             stimulus_library: live.stimulus_library.cloned(),
-            imported_checkpoints: live.imported_checkpoints.clone(),
             imported_transient_checkpoints: live.imported_transient_checkpoints.clone(),
             operating_points: operating_point_reads(model),
-            checkpoint_resumes: checkpoint_resume_reads(model, &live)
-                .into_iter()
-                .map(CheckpointResume::held)
-                .collect(),
+            checkpoint_resumes: checkpoint_resume_reads(model, &live),
             design_checks: design_check_digest(&live.design_checks),
             added_lines: live.added_lines.to_vec(),
         }));
@@ -458,8 +444,7 @@ impl RunSetReads {
                 "the stimulus library",
             ),
             (
-                self.imported_checkpoints == *live.imported_checkpoints
-                    && self.imported_transient_checkpoints == *live.imported_transient_checkpoints,
+                self.imported_transient_checkpoints == *live.imported_transient_checkpoints,
                 "the imported checkpoints",
             ),
             (
@@ -467,10 +452,7 @@ impl RunSetReads {
                 "the devices or results the operating point reports",
             ),
             (
-                CheckpointResume::all_resume_as(
-                    &self.checkpoint_resumes,
-                    &checkpoint_resume_reads(model, live),
-                ),
+                self.checkpoint_resumes == checkpoint_resume_reads(model, live),
                 "the retained runs a checkpoint resumes from",
             ),
             (
@@ -575,19 +557,14 @@ fn operating_point_reads(model: &Model) -> Vec<Result<AnalysisSpec, String>> {
         .collect()
 }
 
-/// What every analysis in the plan that resumes from checkpoints resumes
-/// from, in plan order, read as its preparation reads it.
-///
-/// Preparation looks retained results up only for the checkpoints a draft
-/// resumes from, and asks of them only what is read here: for a transient,
-/// the images its selection resolves, each checked against every result that
-/// holds it; for a Monte Carlo, each checkpoint beside the result its
-/// selection takes it from, which preparation checks it against. Capturing
-/// checkpoints reads no retained result. A run added to the history moves
-/// nothing here unless it holds a checkpoint a draft resumes from, so a run
-/// prepared to resume is not expired by the run its own dispatch starts,
+/// What every transient in the plan that resumes from checkpoints resumes
+/// from, in plan order, read as its preparation reads it: the images its
+/// selection resolves, each checked against every result that holds it.
+/// Capturing checkpoints reads no retained result. A run added to the history
+/// moves nothing here unless it holds a checkpoint a draft resumes from, so a
+/// run prepared to resume is not expired by the run its own dispatch starts,
 /// though that run captures checkpoints of its own.
-fn checkpoint_resume_reads<'a>(model: &'a Model, live: &LiveInputs<'a>) -> Vec<ResumeRead<'a>> {
+fn checkpoint_resume_reads(model: &Model, live: &LiveInputs<'_>) -> Vec<CheckpointResume> {
     let Some(plan) = model.sim_setup.analysis_plan.as_ref() else {
         return Vec::new();
     };
@@ -605,7 +582,7 @@ fn checkpoint_resume_reads<'a>(model: &'a Model, live: &LiveInputs<'a>) -> Vec<R
                     .checkpoint
                     .as_ref()
                     .filter(|checkpoint| !checkpoint.resume.is_empty())?;
-                Some(ResumeRead::Transient(
+                Some(
                     rspice_simulation::transient_checkpoint::selected_images(
                         results(),
                         live.imported_transient_checkpoints,
@@ -617,173 +594,16 @@ fn checkpoint_resume_reads<'a>(model: &'a Model, live: &LiveInputs<'a>) -> Vec<R
                             .map(TransientCheckpointEvidence::digest)
                             .collect()
                     }),
-                ))
-            }
-            // A draft that does not lower prepares no run, and reads no
-            // retained result to find so.
-            AnalysisDraft::MonteCarlo(draft) => {
-                let checkpoint = draft
-                    .to_config()
-                    .ok()?
-                    .checkpoint
-                    .filter(|checkpoint| !checkpoint.resume.is_empty())?;
-                Some(ResumeRead::MonteCarlo(selected_checkpoints(
-                    results(),
-                    live.imported_checkpoints,
-                    Some(&checkpoint),
-                )))
+                )
             }
             _ => None,
         })
         .collect()
 }
 
-/// What one analysis that resumes from checkpoints resumes from, read from
-/// the session.
-enum ResumeRead<'a> {
-    /// A transient's images, by digest, or why they do not resolve.
-    Transient(Result<Vec<ContentDigest>, String>),
-    /// A Monte Carlo's checkpoints, each beside the result it is taken from,
-    /// or why they do not resolve.
-    MonteCarlo(Result<Vec<SelectedCheckpoint<'a, RetainedTrace>>, String>),
-}
-
-/// What one analysis that resumes from checkpoints resumed from, held past
-/// the frame it was read in.
-enum CheckpointResume {
-    Transient(Result<Vec<ContentDigest>, String>),
-    MonteCarlo(Result<Vec<MonteCarloResume>, String>),
-}
-
-impl CheckpointResume {
-    fn held(read: ResumeRead<'_>) -> Self {
-        match read {
-            ResumeRead::Transient(images) => Self::Transient(images),
-            ResumeRead::MonteCarlo(selected) => Self::MonteCarlo(selected.map(|selected| {
-                selected
-                    .into_iter()
-                    .map(|(holder, image)| MonteCarloResume {
-                        image: image.clone(),
-                        holder: holder.map(|holder| CheckpointHolder::of(holder.into())),
-                    })
-                    .collect()
-            })),
-        }
-    }
-
-    /// Whether every analysis `live` reads resumes from what the one held
-    /// beside it resumed from.
-    fn all_resume_as(held: &[Self], live: &[ResumeRead<'_>]) -> bool {
-        held.len() == live.len()
-            && held
-                .iter()
-                .zip(live)
-                .all(|(held, live)| held.resumes_as(live))
-    }
-
-    fn resumes_as(&self, live: &ResumeRead<'_>) -> bool {
-        match (self, live) {
-            (Self::Transient(held), ResumeRead::Transient(live)) => held == live,
-            (Self::MonteCarlo(Ok(held)), ResumeRead::MonteCarlo(Ok(live))) => {
-                held.len() == live.len()
-                    && held
-                        .iter()
-                        .zip(live)
-                        .all(|(held, &live)| held.resumes_as(live))
-            }
-            (Self::MonteCarlo(Err(held)), ResumeRead::MonteCarlo(Err(live))) => held == live,
-            _ => false,
-        }
-    }
-}
-
-/// A checkpoint a Monte Carlo resumed from, and what checking it read of the
-/// result it was taken from; `None` when it was taken from the imported
-/// library, where it is not checked.
-struct MonteCarloResume {
-    image: MonteCarloCheckpointEvidence,
-    holder: Option<CheckpointHolder>,
-}
-
-impl MonteCarloResume {
-    /// Whether `live`, the same checkpoint selected again, resumes alike: the
-    /// same image, checked alike against what it is taken from.
-    ///
-    /// Mostly it is taken from the same result, read alike, and nothing is
-    /// checked. Taken from another result, as when a newer run holds the same
-    /// image, or from the library instead of a result, it resumes alike when
-    /// it checks alike against each, which reads the image.
-    fn resumes_as(&self, (holder, image): SelectedCheckpoint<'_, RetainedTrace>) -> bool {
-        if self.image.digest() != image.digest() {
-            return false;
-        }
-        match (&self.holder, holder) {
-            (None, None) => true,
-            (Some(held), Some(live)) if held.reads_as(live.into()) => true,
-            (held, live) => {
-                held.as_ref()
-                    .map_or(Ok(()), |held| self.image.validate_for(held.read()))
-                    == live.map_or(Ok(()), |live| image.validate_for(live.into()))
-            }
-        }
-    }
-}
-
-/// What checking a Monte Carlo checkpoint reads of the retained result it is
-/// taken from, held by value.
-struct CheckpointHolder {
-    analysis_type: AnalysisType,
-    provenance: Option<AnalysisResultProvenance>,
-    import_source: Option<ResultImportSource>,
-    success: bool,
-    family_metadata: Option<AnalysisResultFamilyMetadata>,
-}
-
-impl CheckpointHolder {
-    fn of(result: MonteCarloCheckpointValidationRef<'_>) -> Self {
-        let MonteCarloCheckpointValidationRef {
-            analysis_type,
-            provenance,
-            import_source,
-            success,
-            family_metadata,
-        } = result;
-        Self {
-            analysis_type,
-            provenance: provenance.cloned(),
-            import_source: import_source.cloned(),
-            success,
-            family_metadata: family_metadata.cloned(),
-        }
-    }
-
-    fn read(&self) -> MonteCarloCheckpointValidationRef<'_> {
-        MonteCarloCheckpointValidationRef {
-            analysis_type: self.analysis_type,
-            provenance: self.provenance.as_ref(),
-            import_source: self.import_source.as_ref(),
-            success: self.success,
-            family_metadata: self.family_metadata.as_ref(),
-        }
-    }
-
-    /// Whether checking a checkpoint against `result` reads what it read of
-    /// this one.
-    fn reads_as(&self, result: MonteCarloCheckpointValidationRef<'_>) -> bool {
-        let MonteCarloCheckpointValidationRef {
-            analysis_type,
-            provenance,
-            import_source,
-            success,
-            family_metadata,
-        } = result;
-        self.analysis_type == analysis_type
-            && self.provenance.as_ref() == provenance
-            && self.import_source.as_ref() == import_source
-            && self.success == success
-            && self.family_metadata.as_ref() == family_metadata
-    }
-}
+/// What one transient that resumes from checkpoints resumes from: its
+/// images, by digest, or why they do not resolve.
+type CheckpointResume = Result<Vec<ContentDigest>, String>;
 
 /// SHA-256 over `value`'s `Debug` text, streamed into the hash rather than
 /// held. `Debug` prints every field, a float as the shortest text that reads
@@ -1104,6 +924,3 @@ fn refused_if_moved(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

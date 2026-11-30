@@ -2,28 +2,19 @@
 //! it and the runs that produce its evidence.
 //!
 //! Each case here needs the whole application: a layout made through the
-//! session, a session restored from its own serialization, or a Monte Carlo
-//! checkpoint a run completed.
+//! session, or a session restored from its own serialization.
 
 use crate::workbench::app_state::AppState;
-use rspice_app_services::io::project_io::fixtures::{
-    project_with_execution_context, seal_prepared_run,
-};
+use rspice_app_services::io::project_io::fixtures::project_with_execution_context;
 use rspice_app_services::io::project_io::*;
-use rspice_app_state::product::ObjectRevision;
+use rspice_app_state::state::ProjectWorkspace;
 use rspice_app_state::state::{
-    AnalysisResult, AnalysisResultProvenance, AnalysisType, Cell, CellViewRef, LayoutEdit,
-    LayoutInstance, LayoutObjectId, LayoutOrientation, LayoutPoint, LayoutTransform,
-    PreparedSourceCheckReceipt, SimulationRun, SimulationRunLifecycle, SimulationState, View,
-    ViewType,
+    Cell, CellViewRef, LayoutEdit, LayoutInstance, LayoutObjectId, LayoutOrientation, LayoutPoint,
+    LayoutTransform, View, ViewType,
 };
-use rspice_app_state::state::{LibraryManager, ProjectWorkspace};
-use rspice_results::provenance::AnalysisResultSourceDomain;
 use rspice_vocabulary::hierarchy_path::InstancePath;
-use rspice_vocabulary::product::ContentDigest;
 
 mod annotation;
-mod monte_carlo;
 
 fn project_with_two_authoritative_layout_documents() -> (ProjectSnapshot, CellViewRef, CellViewRef)
 {

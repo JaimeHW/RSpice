@@ -24,9 +24,6 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
         if let Some(checkpoint) = &self.transient_checkpoint {
             checkpoint.validate_for(self)?;
         }
-        if let Some(checkpoint) = &self.monte_carlo_checkpoint {
-            checkpoint.validate_for(self.into())?;
-        }
         let retained_basis = self
             .result_payload
             .as_ref()

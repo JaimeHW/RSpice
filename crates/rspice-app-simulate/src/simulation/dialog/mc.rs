@@ -1,7 +1,6 @@
 //! App-facing aliases for the portable Monte Carlo draft.
 
 #[cfg(test)]
-pub(crate) mod checkpoint;
 #[cfg(test)]
 pub(crate) mod statistics;
 

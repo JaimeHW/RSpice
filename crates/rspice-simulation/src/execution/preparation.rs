@@ -52,8 +52,6 @@ pub struct RunPreparationInputs<'a, R, A> {
     /// The open schematic's topology revision, which a manual deck's run is
     /// recorded against.
     pub schematic_topology_revision: u64,
-    pub imported_checkpoints:
-        &'a rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     pub imported_transient_checkpoints:
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     /// Ceiling on concurrent solver workers for this run, device-local.
@@ -340,7 +338,6 @@ where
     let tasks = prepare_plan_tasks(
         inputs.analysis,
         &plan,
-        inputs.imported_checkpoints,
         inputs.imported_transient_checkpoints,
         inputs.schematic_file,
     )
@@ -1538,7 +1535,6 @@ mod tests {
         project_sources: rspice_design::project_sources::ProjectSourceRegistry,
         design_management: rspice_design_model::design_management::DesignManagementCatalog,
         configuration_sets: rspice_design::configuration_set::ConfigurationSetCatalog,
-        monte_carlo: rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
         transient: rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     }
 
@@ -1570,7 +1566,6 @@ mod tests {
                 source_data: NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
                 schematic_file: None,
                 schematic_topology_revision: 0,
-                imported_checkpoints: &self.monte_carlo,
                 imported_transient_checkpoints: &self.transient,
                 max_parallel_workers: None,
                 machine_memory: None,

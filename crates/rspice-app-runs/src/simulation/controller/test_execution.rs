@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub mod dc_history;
-pub mod monte_carlo;
 pub mod pvt;
 pub mod saved_outputs;
 

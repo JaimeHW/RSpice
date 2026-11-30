@@ -72,7 +72,6 @@ impl SimulationController {
         crate::simulation::execution::prepare_plan_tasks(
             analysis_inputs(model),
             plan,
-            &model.simulation.retained.imported_monte_carlo_checkpoints,
             &model.simulation.retained.imported_transient_checkpoints,
             model.schematic.session.current_file.as_deref(),
         )

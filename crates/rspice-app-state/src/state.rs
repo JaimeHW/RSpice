@@ -263,7 +263,6 @@ pub use workspace::{
     new_stored_deck_name,
 };
 
-pub use simulation::{MonteCarloCheckpointEvidence, MonteCarloCheckpointLibrary};
 #[cfg(any(test, feature = "test-support"))]
 pub use workspace::{SavedOutputDisplayIntent, SpecificationComparison};
 

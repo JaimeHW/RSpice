@@ -22,7 +22,6 @@ use crate::floquet::{
     FloquetStabilityVerdictEvidence, PstbStabilityClassificationEvidence,
 };
 use crate::monte_carlo::MonteCarloMeanConfidence;
-use crate::monte_carlo_checkpoint::MonteCarloCheckpointEvidence;
 use crate::noise::NoiseSummary;
 use crate::operating_point::{
     DcOpResult, OperatingPointAccuracyEvidence, OperatingPointAnnotationEvidence,
@@ -294,7 +293,6 @@ pub struct AnalysisResultDataRef<'a, W> {
     pub measurements: &'a [rspice_core::MeasureResult],
     pub checks: &'a crate::analysis_result::RunChecks,
     pub saved_output_receipts: &'a [SavedOutputReceipt],
-    pub monte_carlo_checkpoint: Option<&'a MonteCarloCheckpointEvidence>,
     pub transient_checkpoint: Option<&'a crate::transient_checkpoint::TransientCheckpointEvidence>,
     pub native_scalar_units: Option<&'a BTreeMap<String, rspice_core::analysis::MeasurementUnit>>,
 }
@@ -439,18 +437,9 @@ where
             });
         }
 
-        // Tagged extensions below are written only when present. A journal
+        // Tagged extensions below are written only when present. A checkpoint
         // binds exact binary bits, including signed zero, through the
         // validated content digest and accounts for the full blob.
-        if let Some(checkpoint) = self.monte_carlo_checkpoint {
-            writer.string("monte-carlo-checkpoint/v1");
-            writer.digest(checkpoint.digest());
-            writer.usize(checkpoint.bytes().len());
-            writer.retained_bytes = writer
-                .retained_bytes
-                .saturating_add(checkpoint.bytes().len() as u64);
-        }
-
         if let Some(checkpoint) = self.transient_checkpoint {
             writer.string("transient-checkpoint/v1");
             writer.digest(checkpoint.digest());

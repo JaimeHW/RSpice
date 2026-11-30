@@ -5,7 +5,6 @@ use super::{PreparationError, PreparationStage, PreparedTask};
 use crate::analysis_preparation::AnalysisInputs;
 use crate::execution_artifact::PreparedDependencyBinding;
 use crate::execution_identity::{analysis_kind_tag, manual_deck_analysis_instance_id};
-use crate::monte_carlo_checkpoint::preparation::resume_inputs_from_config;
 use crate::preparation::QueuedAnalysis;
 use crate::prepared_dependency::ExecutionArtifactKind;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
@@ -19,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 pub fn prepare_plan_tasks<'a, R, A, W>(
     inputs: AnalysisInputs<'a, R, A>,
     plan: &FrozenSimulationPlan,
-    imported_checkpoints: &'a rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints: &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     source_path: Option<&std::path::Path>,
 ) -> Result<Vec<PreparedTask>, Vec<String>>
@@ -91,27 +89,6 @@ where
                 }
             }
         }
-
-        let monte_carlo_resumes = if let AnalysisDraft::MonteCarlo(draft) = instance.draft() {
-            match draft.to_config().and_then(|config| {
-                resume_inputs_from_config(
-                    inputs
-                        .runs
-                        .iter()
-                        .flat_map(|run| run.as_ref().analyses.iter().map(AsRef::as_ref)),
-                    imported_checkpoints,
-                    config.checkpoint.as_ref(),
-                )
-            }) {
-                Ok(resumes) => resumes,
-                Err(error) => {
-                    errors.push(format!("{}: {error}", instance.display_name()));
-                    continue;
-                }
-            }
-        } else {
-            Vec::new()
-        };
 
         let transient_resumes = if let AnalysisDraft::Transient(draft) = instance.draft() {
             match crate::transient_checkpoint::preparation::selected_images(
@@ -265,7 +242,6 @@ where
             task,
         )
         .with_run_at(run_at.clone())
-        .with_monte_carlo_resumes(monte_carlo_resumes)
         .with_transient_resumes(transient_resumes);
         if let AnalysisDraft::SParameter(sp) = instance.draft() {
             match crate::preparation::touchstone::touchstone_export_policy_for_dialog(

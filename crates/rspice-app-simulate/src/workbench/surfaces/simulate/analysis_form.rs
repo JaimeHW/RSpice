@@ -16,7 +16,6 @@ mod envelope;
 mod fourier;
 mod harmonic_balance;
 mod monte_carlo;
-pub(super) use monte_carlo::checkpoint_sources;
 pub(super) use small_signal_at::TransientChoice;
 pub(super) use transient::AccuracyFacts;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;

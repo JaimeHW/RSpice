@@ -38,7 +38,6 @@ fn analysis(label: &str, waveforms: Vec<RetainedTrace>) -> AnalysisResult {
             family_metadata: None,
             result_payload: None,
             native_scalar_units: None,
-            monte_carlo_checkpoint: None,
             transient_checkpoint: None,
             measurements: Vec::new(),
             checks: Default::default(),

@@ -10,9 +10,7 @@ use rspice_results::analysis_result::AnalysisResult as RetainedAnalysisResult;
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
-use rspice_results::analysis_result::{
-    LIVE_MONTE_CARLO_PARTIAL_MESSAGE, LIVE_TRANSIENT_PARTIAL_MESSAGE,
-};
+use rspice_results::analysis_result::LIVE_TRANSIENT_PARTIAL_MESSAGE;
 
 /// A retained analysis whose waveforms include application display choices.
 #[derive(Debug, Clone)]
@@ -43,14 +41,6 @@ impl DerefMut for AnalysisResult {
     }
 }
 
-impl<'a> From<&'a AnalysisResult>
-    for rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointValidationRef<'a>
-{
-    fn from(analysis: &'a AnalysisResult) -> Self {
-        (&analysis.data).into()
-    }
-}
-
 /// A retained trace in the portable project form, keeping its colour and visibility.
 pub(super) fn capture_waveform(waveform: &RetainedTrace) -> ProjectWaveformData {
     ProjectWaveformData::from_waveform(&waveform.data, waveform.color.clone(), waveform.visible)
@@ -73,20 +63,6 @@ impl AnalysisResult {
         label: impl Into<String>,
     ) -> Self {
         Self::failed(id, analysis_type, label, LIVE_TRANSIENT_PARTIAL_MESSAGE)
-    }
-
-    pub fn live_monte_carlo_partial(
-        label: impl Into<String>,
-        checkpoint: MonteCarloCheckpointEvidence,
-    ) -> Self {
-        let mut result = Self::failed(
-            1,
-            AnalysisType::MonteCarlo,
-            label,
-            LIVE_MONTE_CARLO_PARTIAL_MESSAGE,
-        );
-        result.monte_carlo_checkpoint = Some(checkpoint);
-        result
     }
 
     /// Get current timestamp as Unix epoch seconds

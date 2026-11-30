@@ -910,9 +910,6 @@ fn analysis_form_body(
             // Under the analysis's own parameters, because that is what
             // they are: a bound this analysis states, in the same grid and
             // with the same label over the same well.
-            if let AnalysisDraft::MonteCarlo(setup) = draft {
-                analysis_form::checkpoint_sources(ui, setup, &model.simulation, selected);
-            }
             if let AnalysisDraft::Transient(setup) = draft {
                 *checkpoint_action = analysis_form::transient_checkpoint_sources(
                     ui,

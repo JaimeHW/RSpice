@@ -84,7 +84,6 @@ mod machine_memory;
 pub use machine_memory::machine_memory;
 #[cfg(test)]
 mod manual_deck_tests;
-mod monte_carlo_checkpoint;
 mod monte_carlo_run;
 mod optimization_run;
 pub mod prepared_run;
@@ -512,7 +511,6 @@ impl SimulationController {
         let model = state.model_mut();
         self.publish_engine_log(model);
         self.publish_live_transient_samples(model);
-        self.publish_monte_carlo_checkpoint(model);
         self.publish_transient_checkpoint(model);
         self.poll_completion(state, export_io);
         // A task started early that finished frees its core for the next.
@@ -1611,17 +1609,12 @@ impl SimulationController {
         // prefix exists, or when the full terminal result exceeded the budget.
         // Seal it as interrupted instead of leaving a stale running marker.
         for analysis in &mut run.analyses {
-            if analysis.is_live_partial()
-                && (analysis.monte_carlo_checkpoint.is_some()
-                    || analysis.transient_checkpoint.is_some())
-            {
+            if analysis.is_live_partial() && analysis.transient_checkpoint.is_some() {
                 analysis.error_message = Some(
                     if terminal == Some(SimulationRunLifecycle::Aborted) {
                         "Simulation aborted by user"
-                    } else if analysis.transient_checkpoint.is_some() {
-                        "Transient ended before its result could be retained"
                     } else {
-                        "Monte Carlo ended before its result could be retained"
+                        "Transient ended before its result could be retained"
                     }
                     .into(),
                 );
@@ -1668,19 +1661,6 @@ impl SimulationController {
         if let Some(checkpoint) = &analysis.transient_checkpoint {
             checkpoint.validate_for(&analysis.data)?;
         }
-        if analysis.success
-            && analysis.analysis_type == AnalysisType::MonteCarlo
-            && self
-                .current_spec_options
-                .as_ref()
-                .is_some_and(|options| options.mc_checkpoint.is_some())
-            && analysis.monte_carlo_checkpoint.is_none()
-        {
-            return Err("Monte Carlo completed without its requested retained checkpoint".into());
-        }
-        if let Some(checkpoint) = &analysis.monte_carlo_checkpoint {
-            checkpoint.validate_for((&analysis).into())?;
-        }
         self.validate_analysis_retention(run, &analysis)?;
         Ok(match samples {
             Samples::Stored => run.replace_live_or_add_stored_analysis(analysis),
@@ -1697,13 +1677,9 @@ impl SimulationController {
             && let Some(live) = task_result(run, provenance)
             && live.is_live_partial()
             && live.provenance() == Some(provenance)
+            && analysis.transient_checkpoint.is_none()
         {
-            if analysis.monte_carlo_checkpoint.is_none() {
-                analysis.monte_carlo_checkpoint = live.monte_carlo_checkpoint.clone();
-            }
-            if analysis.transient_checkpoint.is_none() {
-                analysis.transient_checkpoint = live.transient_checkpoint.clone();
-            }
+            analysis.transient_checkpoint = live.transient_checkpoint.clone();
         }
     }
 
@@ -2606,7 +2582,6 @@ impl SimulationController {
             // taking provenance or dispatching the next task (which clears the
             // runner queue): the task's sink has dropped by now, so the row
             // closing a bounded log is in the queue too.
-            self.publish_monte_carlo_checkpoint(model);
             self.publish_transient_checkpoint(model);
             self.publish_engine_log(model);
             self.absorb_engine_log_tally(model);

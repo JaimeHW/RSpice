@@ -119,7 +119,6 @@ fn run_preparation_inputs_reading<'a>(
         },
         schematic_file: schematic.current_file,
         schematic_topology_revision: schematic.schematic.topology_version(),
-        imported_checkpoints: &model.simulation.retained.imported_monte_carlo_checkpoints,
         imported_transient_checkpoints: &model.simulation.retained.imported_transient_checkpoints,
         max_parallel_workers: model.preferences.solver_worker_limit(),
         machine_memory: super::machine_memory::machine_memory(),
@@ -167,7 +166,6 @@ struct FrozenRunInputs {
     design_management: rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: rspice_design::configuration_set::ConfigurationSetCatalog,
     stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary,
-    imported_checkpoints: rspice_results::monte_carlo_checkpoint::MonteCarloCheckpointLibrary,
     imported_transient_checkpoints:
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     max_parallel_workers: Option<usize>,
@@ -296,11 +294,6 @@ impl FrozenRunInputs {
             design_management: (*model.workspace.content.design_management).clone(),
             configuration_sets,
             stimulus_library: model.workspace.content.stimulus_library.clone(),
-            imported_checkpoints: model
-                .simulation
-                .retained
-                .imported_monte_carlo_checkpoints
-                .clone(),
             imported_transient_checkpoints: model
                 .simulation
                 .retained
@@ -353,7 +346,6 @@ impl FrozenRunInputs {
             },
             schematic_file: self.schematic_file.as_deref(),
             schematic_topology_revision: self.schematic_topology_revision,
-            imported_checkpoints: &self.imported_checkpoints,
             imported_transient_checkpoints: &self.imported_transient_checkpoints,
             max_parallel_workers: self.max_parallel_workers,
             machine_memory: self.machine_memory,
