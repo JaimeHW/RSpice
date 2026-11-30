@@ -477,11 +477,8 @@ fn transfer_pane_scale(
     let mut run = crate::state::SimulationRun::new(1);
     run.add_analysis(
         AnalysisResult::new(1, kind, "Transfer").with_waveforms(vec![
-            RetainedTrace::new("|V(out)/VIN|", x, magnitude.clone(), "#fff").with_complex_components(
-                "V(out)/VIN",
-                magnitude,
-                vec![0.0, -0.1, -0.4, -0.2],
-            ),
+            RetainedTrace::new("|V(out)/VIN|", x, magnitude.clone(), "#fff")
+                .with_complex_components("V(out)/VIN", magnitude, vec![0.0, -0.1, -0.4, -0.2]),
         ]),
     );
     let mut state = ResultsTestHost::default();
