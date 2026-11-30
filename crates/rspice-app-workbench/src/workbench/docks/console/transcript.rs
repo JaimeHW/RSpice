@@ -187,9 +187,10 @@ fn body(ui: &mut Ui, state: &impl ConsoleHost, view: &mut ConsoleView) -> Intent
     let source = source(state, view);
     let mut rows = Rows::take(ui.ctx());
     rows.sync(source, view);
-    // The bar's width is kept whether or not it shows, so a log that grows
-    // past the body does not rewrap every row the frame its bar appears.
-    let width = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(1.0);
+    // The room the bar's thumb takes is kept whether or not it shows, so a
+    // log that grows past the body does not rewrap every row the frame its
+    // bar appears, and no line runs under the thumb.
+    let width = (ui.available_width() - theme::scroll_thumb_room(ui)).max(1.0);
     let columns = Columns::measure(ui, width);
     rows.sync_heights(source, columns.metrics);
     if rows.is_empty() {

@@ -584,7 +584,7 @@ pub(super) fn show_scrolled_menu_rows(
     let rows_height = menu_rows_height(ui, rows);
     let max_height = menu_popup_max_height(ui);
     if rows_height > max_height {
-        let width = menu_rows_width(ui, rows) + ui.spacing().scroll.allocated_width();
+        let width = menu_rows_width(ui, rows) + theme::scroll_thumb_room(ui);
         ui.set_min_width(width);
         ui.set_max_width(width);
     }

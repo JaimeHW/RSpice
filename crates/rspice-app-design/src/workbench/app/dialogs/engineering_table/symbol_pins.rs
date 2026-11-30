@@ -271,7 +271,7 @@ pub(super) fn pin_grid(
             )
         })
         .collect::<Vec<_>>();
-    let gutter = ui.spacing().scroll.allocated_width() + GAP;
+    let gutter = theme::scroll_thumb_room(ui) + GAP;
     let room = (ui.available_width() - CHECK_WIDTH - GAP * headings.len() as f32 - gutter).max(0.0);
     let column_widths = content_column_widths(ui, projection, &headings, room);
     let mut action = None;

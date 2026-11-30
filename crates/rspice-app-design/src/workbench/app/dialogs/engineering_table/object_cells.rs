@@ -241,9 +241,9 @@ pub(super) fn object_grid(
             )
         })
         .collect::<Vec<_>>();
-    // The rows' scroll bar has a gutter of its own at the table's right: the
-    // columns stop short of it rather than run under the bar.
-    let gutter = ui.spacing().scroll.allocated_width() + GAP;
+    // The rows' scroll bar floats over the table's right edge: the columns
+    // stop short of its thumb rather than run under it.
+    let gutter = theme::scroll_thumb_room(ui) + GAP;
     let room = (ui.available_width() - CHECK_WIDTH - GAP * headings.len() as f32 - gutter).max(0.0);
     let column_widths = content_column_widths(ui, projection, &headings, room);
     let mut action = None;

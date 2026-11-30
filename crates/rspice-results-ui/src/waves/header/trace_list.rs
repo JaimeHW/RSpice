@@ -687,8 +687,8 @@ fn list_width(
             indent + measure(name, &font) + value
         })
         .fold(0.0, f32::max);
-    // The scroll bar takes its width from the rows when the list scrolls.
-    (2.0 * INSET + marks + widest + ui.spacing().scroll.allocated_width()).max(MIN_WIDTH)
+    // The rows keep clear of the scroll bar's thumb when the list scrolls.
+    (2.0 * INSET + marks + widest + theme::scroll_thumb_room(ui)).max(MIN_WIDTH)
 }
 
 /// The rule under the list's head, the list's whole width.

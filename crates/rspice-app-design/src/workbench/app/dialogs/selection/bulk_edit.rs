@@ -1013,10 +1013,8 @@ fn selection_results(
     // A check box is never narrower than a control is tall, so its column
     // is as wide as the box the rows actually lay out.
     let check_w = RESULT_CHECK_W.max(ui.spacing().interact_size.y);
-    let [object_w, path_w, value_w, lock_w] = result_columns(
-        ui.available_width(),
-        check_w + ui.spacing().scroll.allocated_width(),
-    );
+    let [object_w, path_w, value_w, lock_w] =
+        result_columns(ui.available_width(), check_w + theme::scroll_thumb_room(ui));
     Grid::new("selection-bulk-result-header")
         .num_columns(5)
         .striped(false)
