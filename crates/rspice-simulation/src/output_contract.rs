@@ -14,6 +14,7 @@ use rspice_vocabulary::product::{
 use std::sync::Arc;
 
 mod bindings;
+pub mod engine_saves;
 pub mod materialization;
 mod preflight;
 pub mod selection;

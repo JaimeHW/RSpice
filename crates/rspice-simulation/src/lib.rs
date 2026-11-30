@@ -52,3 +52,5 @@ pub mod point_family;
 pub mod runner;
 pub mod soa_duration;
 pub mod status;
+#[cfg(test)]
+mod test_memory;

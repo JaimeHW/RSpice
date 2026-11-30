@@ -10,6 +10,7 @@ mod capture_groups;
 mod checkpoint_exchange;
 mod clicks;
 mod commit_rule;
+mod engine_saves;
 mod excitations;
 mod field_editing;
 mod frame_cost;

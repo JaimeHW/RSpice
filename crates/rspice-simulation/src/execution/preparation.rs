@@ -508,6 +508,17 @@ where
         &netlist,
         &inputs.analysis.sim_setup.options_block(),
     );
+    // What the plan keeps is what the engine keeps: an analysis that honours
+    // the deck's save list never stores the rest, and the others are cut to
+    // the plan's outputs after they solve.
+    if let Some(saves) = crate::output_contract::engine_saves::engine_save_list(
+        &inputs.analysis.sim_setup.save_policy,
+        &effective_saved_outputs,
+        tasks.iter().map(|task| &task.queued_analysis().spec),
+    ) {
+        netlist =
+            crate::netlist_preparation::splice_before_terminal_end_card(&netlist, &saves.card());
+    }
     let (expanded_netlist, sealed_source_dependencies) =
         expand_generated_dependencies_with_sealed_sources(
             &netlist,

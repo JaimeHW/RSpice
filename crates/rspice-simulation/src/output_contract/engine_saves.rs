@@ -1,0 +1,237 @@
+//! What a plan's engine keeps while it solves: the deck's save list.
+//!
+//! A plan that keeps every node voltage and source current at every level
+//! writes no save statement, and the engine keeps everything it computes. A
+//! plan that keeps less says so in the deck, as Spectre's `save` statements
+//! do, so an analysis that honours a save list (the transient, the envelope)
+//! never stores what the plan does not keep. Every signal an output's
+//! expression reads is in the list, whatever the output's own Save tick says,
+//! because an output evaluated on demand reads its operands later; so is every
+//! signal an analysis reading another's waveforms takes from it (Fourier, FFT).
+//! An analysis that ignores the list stores everything and the plan's outputs
+//! are cut from it after the solve.
+
+use rspice_results::calculator::ast::CalculatorExpr;
+use rspice_results::saved_output::SavedOutputKind;
+use rspice_simulation_contract::analysis_spec::AnalysisSpec;
+use rspice_simulation_contract::output_policy::{OutputSelectionMode, SimulationSavePolicy};
+use rspice_simulation_contract::saved_output::SavedOutput;
+use rspice_vocabulary::hierarchy_path::ProbeTarget;
+
+/// The deck's save list for a plan, or `None` when the engine keeps
+/// everything it computes.
+///
+/// `outputs` are the plan's effective outputs as the deck spells them, and
+/// `analyses` every analysis the run solves. A reader whose signals cannot be
+/// read off it (an expression that does not parse, a braced FFT expression)
+/// keeps everything: a narrower list could drop what it reads.
+#[must_use]
+pub fn engine_save_list<'a>(
+    policy: &SimulationSavePolicy,
+    outputs: &[SavedOutput],
+    analyses: impl IntoIterator<Item = &'a AnalysisSpec>,
+) -> Option<EngineSaveList> {
+    if policy.output_selection_mode == OutputSelectionMode::SaveAll {
+        return None;
+    }
+    let mut list = EngineSaveList::default();
+    for output in outputs {
+        list.add_output(output, outputs, &mut Vec::new()).ok()?;
+    }
+    for analysis in analyses {
+        list.add_reader(analysis).ok()?;
+    }
+    (!list.signals.is_empty()).then_some(list)
+}
+
+/// The signals a deck's save statement names, in the order first asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EngineSaveList {
+    signals: Vec<String>,
+}
+
+/// A reader whose signals cannot be read off it.
+struct Unreadable;
+
+impl EngineSaveList {
+    /// The signals, as the deck spells them: `V(out)`, `V(x1.n1)`, `I(vin)`,
+    /// `@m1[gm]`.
+    #[must_use]
+    pub fn signals(&self) -> &[String] {
+        &self.signals
+    }
+
+    /// The deck's `.SAVE` statement.
+    #[must_use]
+    pub fn card(&self) -> String {
+        format!(".SAVE {}", self.signals.join(" "))
+    }
+
+    fn push(&mut self, signal: String) {
+        if !self
+            .signals
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&signal))
+        {
+            self.signals.push(signal);
+        }
+    }
+
+    /// Every signal `output` reads, and through any other output it names,
+    /// every signal that one reads. `naming` holds the outputs being read
+    /// above this one, so a loop of names ends.
+    fn add_output(
+        &mut self,
+        output: &SavedOutput,
+        outputs: &[SavedOutput],
+        naming: &mut Vec<String>,
+    ) -> Result<(), Unreadable> {
+        if matches!(
+            output.kind(),
+            SavedOutputKind::NoiseContributor
+                | SavedOutputKind::RfPortQuantity
+                | SavedOutputKind::DeviceOperatingPointQuantity
+        ) {
+            // Read from analyses that keep their own results whole: a noise
+            // summary, a network, an operating point.
+            return Ok(());
+        }
+        let key = output.name.to_ascii_lowercase();
+        if naming.contains(&key) {
+            return Ok(());
+        }
+        naming.push(key);
+        let expression = rspice_results::calculator::parser::try_parse(
+            &output.source_expression,
+            rspice_results::spice_value::parse_spice_value_checked,
+        )
+        .map_err(|_| Unreadable)?;
+        let mut signals = Vec::new();
+        waveform_signals(&expression, &mut signals);
+        for signal in signals {
+            if let Some(named) = outputs
+                .iter()
+                .find(|other| other.name.eq_ignore_ascii_case(&signal))
+            {
+                self.add_output(named, outputs, naming)?;
+            } else if let Some(signal) = deck_signal(&signal) {
+                self.push(signal);
+            }
+        }
+        naming.pop();
+        Ok(())
+    }
+
+    /// The signals `analysis` reads from another analysis's waveforms.
+    fn add_reader(&mut self, analysis: &AnalysisSpec) -> Result<(), Unreadable> {
+        match analysis {
+            AnalysisSpec::Fourier {
+                output_node,
+                output_ref,
+                additional_outputs,
+                ..
+            } => {
+                let first = if output_node.contains('(') {
+                    output_node.clone()
+                } else if output_ref.trim().is_empty() || output_ref.trim() == "0" {
+                    format!("V({output_node})")
+                } else {
+                    format!("V({output_node},{output_ref})")
+                };
+                for signal in std::iter::once(&first).chain(additional_outputs) {
+                    self.push(deck_signal(signal).ok_or(Unreadable)?);
+                }
+                Ok(())
+            }
+            AnalysisSpec::Fft { request } => {
+                let output = request.output.trim();
+                if let Some(braced) = output.strip_prefix('{').and_then(|o| o.strip_suffix('}')) {
+                    let expression = rspice_results::calculator::parser::try_parse(
+                        braced,
+                        rspice_results::spice_value::parse_spice_value_checked,
+                    )
+                    .map_err(|_| Unreadable)?;
+                    let mut signals = Vec::new();
+                    waveform_signals(&expression, &mut signals);
+                    signals
+                        .iter()
+                        .filter_map(|signal| deck_signal(signal))
+                        .for_each(|signal| self.push(signal));
+                } else {
+                    self.push(deck_signal(output).ok_or(Unreadable)?);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Every signal an expression reads from the run it is evaluated on, as the
+/// calculator spells it. A signal read from another run is that run's.
+fn waveform_signals(expression: &CalculatorExpr, out: &mut Vec<String>) {
+    match expression {
+        CalculatorExpr::WaveformRef {
+            signal,
+            dataset: None,
+        } => out.push(signal.clone()),
+        CalculatorExpr::BinaryOp { left, right, .. } => {
+            waveform_signals(left, out);
+            waveform_signals(right, out);
+        }
+        CalculatorExpr::UnaryOp { operand, .. } => waveform_signals(operand, out),
+        CalculatorExpr::FunctionCall { args, .. } => {
+            for argument in args {
+                waveform_signals(argument, out);
+            }
+        }
+        CalculatorExpr::WaveformRef { .. }
+        | CalculatorExpr::Number(_)
+        | CalculatorExpr::Constant(_)
+        | CalculatorExpr::Keyword(_) => {}
+    }
+}
+
+/// `signal` as the deck's save statement names it: a voltage or current
+/// with its hierarchical names in the engine's spelling, a device quantity
+/// as written, a bare name as written. `None` for a digital net, which the
+/// engine keeps whatever the save list says, and for ground.
+fn deck_signal(signal: &str) -> Option<String> {
+    let signal = signal.trim();
+    let probe = |prefix: &str| {
+        signal
+            .get(..2)
+            .filter(|head| head.eq_ignore_ascii_case(prefix))
+            .and_then(|_| signal[2..].strip_suffix(')'))
+    };
+    if probe("D(").is_some() {
+        return None;
+    }
+    if let Some(nodes) = probe("V(") {
+        let nodes = nodes
+            .split(',')
+            .map(|node| engine_name(node.trim()))
+            .collect::<Vec<_>>();
+        if nodes.iter().all(|node| node == "0") {
+            return None;
+        }
+        return Some(format!("V({})", nodes.join(",")));
+    }
+    if let Some(device) = probe("I(") {
+        return Some(format!("I({})", engine_name(device.trim())));
+    }
+    (!signal.is_empty()).then(|| signal.to_owned())
+}
+
+/// A node or device name in the engine's hierarchical spelling: `/X1/n1` is
+/// `x1.n1`, as the deck writes it; a name already so spelled stays.
+fn engine_name(name: &str) -> String {
+    let name = name.trim_matches('"');
+    ProbeTarget::parse(name)
+        .ok()
+        .and_then(|target| target.engine_name().ok())
+        .unwrap_or_else(|| name.to_owned())
+}
+
+#[cfg(test)]
+mod tests;
