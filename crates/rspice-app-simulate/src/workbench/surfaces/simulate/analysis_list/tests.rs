@@ -108,6 +108,115 @@ fn runs_at_and_last_run_read_the_plan_and_the_newest_run() {
     );
 }
 
+/// An analysis the test's newest run left out reads how it ran in the run
+/// before, as it does after a run of some of the test's tasks again.
+#[test]
+fn an_analysis_the_newest_run_left_out_reads_the_run_that_ran_it() {
+    use crate::simulation::controller::test_execution::{
+        pvt::run_set_divider, run_generated_batches,
+    };
+    use rspice_simulation_contract::drafts::TranSetup;
+
+    let mut state = run_set_divider(
+        AnalysisDraft::Transient(TranSetup {
+            stop: "100n".into(),
+            step: "1n".into(),
+            ..Default::default()
+        }),
+        &["27", "125"],
+    );
+    let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
+    let tran = plan
+        .instances()
+        .iter()
+        .find(|instance| instance.kind() == AnalysisKind::Transient && instance.enabled())
+        .expect("the fixture's transient")
+        .id();
+    let (op, _) = plan
+        .insert(AnalysisKind::OperatingPoint)
+        .expect("OP inserts");
+    let mut state = run_generated_batches(state, 1);
+    state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .unwrap()
+        .set_enabled(op, false)
+        .expect("the OP switches off");
+    let state = run_generated_batches(state, 1);
+
+    let runs = &state.model.simulation.retained.runs;
+    assert_eq!(runs.len(), 2, "the second run is kept beside the first");
+    let holds_op = |run: &crate::state::SimulationRun| {
+        run.analyses.iter().any(|result| {
+            result
+                .provenance()
+                .is_some_and(|provenance| provenance.authored_source_instance_id() == op)
+        })
+    };
+    assert!(!holds_op(&runs[0]) && holds_op(&runs[1]));
+    let shown = rows(&state.model);
+    for id in [tran, op] {
+        assert!(
+            matches!(row(&shown, id).last_run, LastRun::Passed(_)),
+            "{:?}",
+            row(&shown, id).last_run
+        );
+    }
+}
+
+/// A task run again in its run a minute after the run ended counts the time
+/// it took toward its analysis, and the results kept before it keep theirs.
+#[test]
+fn a_task_run_again_in_its_run_counts_only_its_own_time() {
+    use crate::simulation::controller::test_execution::{
+        pvt::run_set_divider, run_generated_batches,
+    };
+    use rspice_simulation_contract::drafts::TranSetup;
+
+    let state = run_set_divider(
+        AnalysisDraft::Transient(TranSetup {
+            stop: "100n".into(),
+            step: "1n".into(),
+            ..Default::default()
+        }),
+        &["27", "125"],
+    );
+    let mut state = run_generated_batches(state, 1);
+    let run = &mut state.model.simulation.retained.runs[0];
+    let start = run.timestamp;
+    // Each result took a second, and the first ran again a minute on,
+    // taking two.
+    for (index, result) in run.analyses.iter_mut().enumerate() {
+        result.timestamp = start + (index + 1) as f64;
+    }
+    run.analyses[0].timestamp = start + 62.0;
+    let again = run.analyses[0]
+        .provenance()
+        .expect("a prepared result")
+        .source_instance_id();
+    run.reruns.push(rspice_results::run::RunRerun {
+        started: start + 60.0,
+        ended: start + 62.0,
+        tasks: vec![again],
+    });
+
+    let shown = rows(&state.model);
+    let times = shown
+        .iter()
+        .filter_map(|row| match row.last_run {
+            LastRun::Passed(seconds) => Some(seconds),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!times.is_empty());
+    assert!(
+        times.iter().all(|seconds| (1.0..=20.0).contains(seconds)),
+        "{times:?}"
+    );
+}
+
 /// While a run goes, an analysis is running while a task of it has started
 /// and its result is not kept yet, beside another analysis or alone, and
 /// queued while none of its tasks still to solve has started.

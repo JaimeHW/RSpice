@@ -227,16 +227,45 @@ fn authored(task: &rspice_results::run_receipt::PreparedRunTaskReceipt) -> Analy
         .map_or(task.instance_id(), |derived| derived.authored())
 }
 
-/// How each analysis last ran, in the test's newest run.
+/// How each analysis last ran: in the test's newest run that holds a task
+/// of it. A run of some of the test's tasks again holds only those, so the
+/// analyses it leaves out read the run before it that ran them.
+fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
+    let Some((newest, executing)) = newest_run(model) else {
+        return Vec::new();
+    };
+    let plan_id = model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .map(|plan| plan.id());
+    let mut last = run_states(model, newest, executing);
+    let older = model.simulation.retained.runs.iter().enumerate();
+    for (index, run) in older.skip(newest + 1) {
+        let of_test = run
+            .prepared_receipt()
+            .and_then(crate::state::PreparedRunReceipt::simulation_plan_id)
+            == plan_id;
+        if !of_test {
+            continue;
+        }
+        for (id, state) in run_states(model, index, false) {
+            if !last.iter().any(|(other, _)| *other == id) {
+                last.push((id, state));
+            }
+        }
+    }
+    last
+}
+
+/// How each analysis ran in the run at `index` of the history; `executing`
+/// when an execution is still writing that run.
 ///
 /// A result is attributed by the analysis it was authored from, never by its
 /// position. Its time is the time between the result before it and itself,
 /// summed over its results: results enter the run one after another, in the
 /// order it declares them, so that is the time the run spent reaching it.
-fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
-    let Some((index, executing)) = newest_run(model) else {
-        return Vec::new();
-    };
+fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInstanceId, LastRun)> {
     let Some(run) = model.simulation.retained.runs.get(index) else {
         return Vec::new();
     };
@@ -254,7 +283,14 @@ fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
     let mut running = vec![false; ids.len()];
     let mut failure: Vec<Option<String>> = vec![None; ids.len()];
     let mut previous = run.timestamp;
-    for result in &run.analyses {
+    // A result kept as some of the run's tasks ran again in it took its time
+    // from when they began, not from the result kept before it, so the
+    // results are read in the order they were kept.
+    let mut kept: Vec<_> = run.analyses.iter().collect();
+    if !run.reruns.is_empty() {
+        kept.sort_by(|a, b| a.timestamp.total_cmp(&b.timestamp));
+    }
+    for result in kept {
         let source = result
             .provenance
             .as_ref()
@@ -267,6 +303,14 @@ fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
             continue;
         }
         seen[at] += 1;
+        if let Some(rerun) = run
+            .reruns
+            .iter()
+            .rev()
+            .find(|rerun| (rerun.started..=rerun.ended).contains(&result.timestamp))
+        {
+            previous = previous.max(rerun.started);
+        }
         elapsed[at] += (result.timestamp - previous).max(0.0);
         previous = result.timestamp.max(previous);
         if !result.success && failure[at].is_none() {

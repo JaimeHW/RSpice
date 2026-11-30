@@ -39,6 +39,8 @@ impl RunAgain {
 pub(super) struct Filling {
     before: Box<crate::state::SimulationRun>,
     tasks: Vec<crate::product::AnalysisInstanceId>,
+    /// When they began, in seconds since the Unix epoch.
+    started: f64,
 }
 
 fn refused(error: impl Into<String>) -> PreparationError {
@@ -184,7 +186,11 @@ impl SimulationController {
             .map(crate::simulation::execution::AuthorizedTaskDispatch::instance_id)
             .collect::<Vec<_>>();
         run.reopen_to_run_again(tasks.clone()).map_err(refused)?;
-        self.filling = Some(Filling { before, tasks });
+        self.filling = Some(Filling {
+            before,
+            tasks,
+            started: crate::time_compat::unix_epoch().as_secs_f64(),
+        });
         Ok(Some(again.source))
     }
 
@@ -252,7 +258,8 @@ impl SimulationController {
         let flipped = run.success != success;
         run.success = success;
         run.reruns.push(rspice_results::run::RunRerun {
-            at: crate::time_compat::unix_epoch().as_secs_f64(),
+            started: filling.started,
+            ended: crate::time_compat::unix_epoch().as_secs_f64(),
             tasks: filling.tasks,
         });
         // What reads the run's verdict reads it again.

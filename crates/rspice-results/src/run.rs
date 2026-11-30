@@ -274,8 +274,10 @@ pub struct SimulationRun<A = AnalysisResult> {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRerun {
-    /// When they started again, in seconds since the Unix epoch.
-    pub at: f64,
+    /// When they started again and when the last of them ended, in seconds
+    /// since the Unix epoch: what their results took is read from these.
+    pub started: f64,
+    pub ended: f64,
     /// The prepared tasks run again, in the order the run declares them.
     pub tasks: Vec<AnalysisInstanceId>,
 }
