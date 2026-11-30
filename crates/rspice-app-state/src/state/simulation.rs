@@ -151,7 +151,7 @@ pub use state_model::{
     QueuedRun, RetainedSimulationState, RunEnded, ShownWaveforms, SimulationExecutionState,
     SimulationSourceState, SimulationState, SimulationViewState, StartedTask,
 };
-pub use task_progress::{PlannedTask, TaskProgress, point_corner};
+pub use task_progress::{PlannedTask, RunningTask, TaskProgress, point_corner};
 
 /// Why one of the enabled tests never became a run: what the run controller
 /// reports when it files the test's refusal with the diagnostic store.

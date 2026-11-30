@@ -1099,6 +1099,7 @@ mod run_checks;
 mod run_log;
 mod simultaneous_tasks;
 mod small_signal_bias;
+mod task_progress;
 
 mod pvt_family;
 mod step_family;

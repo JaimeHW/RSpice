@@ -191,7 +191,7 @@ pub use simulation::{
     OperatingPointValue, PlannedTask, PreparedRunReceipt, PreparedSpecification,
     PstbStabilityClassificationEvidence, QueuedRun, RealEventPointEvidence, RealEventTraceEvidence,
     ResultImportFormat, ResultImportSource, ResultsStorageBudget, ResultsStorageStop,
-    RetainedSimulationState, RetainedTrace, RunEnded, RunHistory, RunRetention,
+    RetainedSimulationState, RetainedTrace, RunEnded, RunHistory, RunRetention, RunningTask,
     SavedOutputMaterializationStatus, SharedWaveformValues, ShownWaveforms,
     SimulationCampaignMembership, SimulationExecutionState, SimulationRun, SimulationRunIntent,
     SimulationRunLifecycle, SimulationRunProvenance, SimulationSourceState, SimulationState,

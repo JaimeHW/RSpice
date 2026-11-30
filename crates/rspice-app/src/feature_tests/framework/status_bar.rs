@@ -363,12 +363,20 @@ fn engine_status_follows_execution_lifecycle_not_worker_activity() {
 }
 
 /// A run of several tasks states which task of how many runs, the analysis
-/// and point it solves, and how long the rest will take at the pace of the
-/// tasks it has finished: nothing until one has.
+/// and point it solves, and how long the rest will take at the pace it has
+/// measured: nothing until there is one.
 #[test]
 fn a_run_of_several_tasks_states_its_place_and_its_measured_time_left() {
-    use rspice_app_state::state::TaskProgress;
+    use rspice_app_state::product::AnalysisInstanceId;
+    use rspice_app_state::state::{RunningTask, TaskProgress};
     use std::time::Duration;
+
+    let tran = AnalysisInstanceId::new();
+    let starting = RunningTask {
+        analysis: tran,
+        elapsed: Duration::ZERO,
+        done: None,
+    };
 
     let mut simulation = rspice_app_state::state::SimulationState::default();
     let run = simulation.start_run();
@@ -381,7 +389,7 @@ fn a_run_of_several_tasks_states_its_place_and_its_measured_time_left() {
         tasks: 90,
         analysis: "tran1".to_owned(),
         point: Some("SS, 0.9 V, 125 °C".to_owned()),
-        left: TaskProgress::measured_left(Duration::from_secs(5), 0, 90),
+        left: TaskProgress::estimated_left(&[], Some(starting), [tran; 89]),
     });
     assert_eq!(
         simulation_engine_status(&simulation, &EngineAvailability::Ready).as_deref(),
@@ -389,13 +397,14 @@ fn a_run_of_several_tasks_states_its_place_and_its_measured_time_left() {
         "no task has finished, so nothing is measured"
     );
 
-    // Sixteen tasks took 32 s: 2 s each, over the 74 not finished.
+    // Sixteen tasks took 2 s each: 2 s for the one starting and 73 waiting.
+    let finished = [(tran, Duration::from_secs(2)); 16];
     simulation.execution.task_progress = Some(TaskProgress {
         task: 17,
         tasks: 90,
         analysis: "tran1".to_owned(),
         point: Some("SS, 0.9 V, 125 °C".to_owned()),
-        left: TaskProgress::measured_left(Duration::from_secs(32), 16, 90),
+        left: TaskProgress::estimated_left(&finished, Some(starting), [tran; 73]),
     });
     assert_eq!(
         simulation_engine_status(&simulation, &EngineAvailability::Ready).as_deref(),

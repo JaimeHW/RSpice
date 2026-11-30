@@ -300,9 +300,12 @@ pub struct SimulationController {
     pub current_analysis_idx: usize,
     /// Total number of analyses in current batch
     pub total_analyses: usize,
-    /// When the batch's first task started: what its finished tasks are
-    /// timed from.
-    task_clock: Option<crate::time_compat::Instant>,
+    /// The batch's finished tasks the engine solved: the analysis each
+    /// solves and the time it took, which the time left is measured by.
+    task_paces: Vec<(crate::product::AnalysisInstanceId, std::time::Duration)>,
+    /// The analysis of the task followed, while the engine solves it: its
+    /// time, by [`Self::current_task_clock`], is measured against it.
+    running_task: Option<crate::product::AnalysisInstanceId>,
     /// Cached netlist for multi-analysis runs (avoids regeneration)
     cached_netlist: Option<std::sync::Arc<str>>,
     /// Runtime coordinator for transient-derived viewer data (eye/FFT).
@@ -400,7 +403,8 @@ impl SimulationController {
             view_current_for: None,
             current_analysis_idx: 0,
             total_analyses: 0,
-            task_clock: None,
+            task_paces: Vec::new(),
+            running_task: None,
             cached_netlist: None,
             transient_post: transient_post::TransientPostCoordinator::default(),
             design_execution_epoch: 0,
@@ -530,6 +534,10 @@ impl SimulationController {
             .progress_fraction()
             .filter(|_| is_running)
             .map(|fraction| f64::from(fraction).clamp(0.0, 1.0));
+        // The time left moves with the running task, not only as tasks start.
+        if let Some(progress) = execution.task_progress.as_mut() {
+            progress.left = self.time_left(execution.reported_progress);
+        }
         execution.phase = match (is_running, stopping) {
             (false, _) => None,
             (true, true) => Some("stopping".to_owned()),
@@ -749,7 +757,8 @@ impl SimulationController {
         self.runner.begin_hdl_run();
         self.total_analyses = dispatch.task_count();
         self.current_analysis_idx = 0;
-        self.task_clock = None;
+        self.task_paces.clear();
+        self.running_task = None;
         self.cached_netlist = Some(std::sync::Arc::clone(dispatch.shared_executable_netlist()));
 
         // The design a schematic run solves is the cell its cross-probe map
@@ -1007,9 +1016,10 @@ impl SimulationController {
         self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
         self.current_analysis_idx = 0;
         self.total_analyses = 0;
-        self.task_clock = None;
         self.current_task_clock = None;
         self.ended_tasks.clear();
+        self.task_paces.clear();
+        self.running_task = None;
         self.transient_post = transient_post::TransientPostCoordinator::default();
         self.active_campaign = None;
     }
@@ -1211,6 +1221,10 @@ impl SimulationController {
         };
 
         self.current_analysis_idx += 1;
+        // The engine solves every task but a family's, which gathers its
+        // points' results at once.
+        self.running_task =
+            (!self.point_families.declares(instance_id)).then_some(authored_instance_id);
         self.state_task_progress(
             state,
             authored_instance_id,
@@ -2137,7 +2151,8 @@ impl SimulationController {
         self.clear_live_preview();
         model.simulation.execution.task_progress = None;
         model.simulation.execution.planned_tasks.clear();
-        self.task_clock = None;
+        self.task_paces.clear();
+        self.running_task = None;
         model.simulation.execution.ended =
             completed_run_id.map(|run| rspice_app_state::state::RunEnded {
                 run,
@@ -2439,10 +2454,58 @@ impl SimulationController {
         canonical_analysis_kind(spec).result_analysis_type()
     }
 
+    /// How long the rest of the batch will take, by what it has measured:
+    /// the task followed by the share `done` it reports, a task started
+    /// before its turn by its analysis's pace less the time it has solved,
+    /// and each task still waiting by the pace of its analysis. A family's
+    /// turn takes no time. The tasks solve as many at once as the run allows,
+    /// so the work left is shared over that many, and the rest takes no less
+    /// than the task followed has left.
+    fn time_left(&self, done: Option<f64>) -> Option<std::time::Duration> {
+        use rspice_app_state::state::RunningTask;
+        let followed = self.running_task.map(|analysis| RunningTask {
+            analysis,
+            elapsed: self
+                .current_task_clock
+                .as_ref()
+                .map_or(std::time::Duration::ZERO, task_pool::TaskClock::elapsed),
+            done,
+        });
+        let mut waiting = Vec::new();
+        let mut solved_early = std::time::Duration::ZERO;
+        for task in &self.pending_analyses {
+            match task {
+                task_pool::PendingTask::Queued(task) => {
+                    if !self.point_families.declares(task.instance_id()) {
+                        waiting.push(task.authored_instance_id());
+                    }
+                }
+                task_pool::PendingTask::Started(early) => {
+                    // One that has finished is waiting only for its turn.
+                    if let Ok(run) = &early.start
+                        && run.clock.finished.is_none()
+                    {
+                        waiting.push(early.turn.authored_instance_id);
+                        solved_early += run.clock.elapsed();
+                    }
+                }
+            }
+        }
+        let tasks = usize::from(followed.is_some()) + waiting.len();
+        let work = TaskProgress::estimated_left(&self.task_paces, followed, waiting)?
+            .saturating_sub(solved_early);
+        let at_once = u32::try_from(self.pool.width.min(tasks).max(1)).unwrap_or(u32::MAX);
+        let shared = work / at_once;
+        Some(
+            followed
+                .and_then(|task| TaskProgress::estimated_left(&self.task_paces, Some(task), []))
+                .map_or(shared, |own| own.max(shared)),
+        )
+    }
+
     /// Where the run stands as task `current_analysis_idx` starts: its place,
-    /// the analysis and point it solves, and how long the rest will take at
-    /// the pace of the tasks already finished. A run of one task has no
-    /// place to state.
+    /// the analysis and point it solves, and how long the rest will take. A
+    /// run of one task has no place to state.
     fn state_task_progress(
         &mut self,
         state: &mut impl RunHost,
@@ -2450,10 +2513,6 @@ impl SimulationController {
         point: Option<&rspice_results::provenance::AnalysisResultPvtPoint>,
         label: &str,
     ) {
-        let clock = *self
-            .task_clock
-            .get_or_insert_with(crate::time_compat::Instant::now);
-        let finished = self.current_analysis_idx.saturating_sub(1);
         let analysis = state
             .model()
             .sim_setup
@@ -2469,7 +2528,7 @@ impl SimulationController {
             tasks: self.total_analyses,
             analysis,
             point: point.map(rspice_results::provenance::AnalysisResultPvtPoint::words),
-            left: TaskProgress::measured_left(clock.elapsed(), finished, self.total_analyses),
+            left: self.time_left(None),
         });
         state.model_mut().simulation.execution.task_progress = progress;
     }
@@ -2508,6 +2567,12 @@ impl SimulationController {
 
         // Check for completion
         if let Some(result) = self.runner.poll_result() {
+            // What the task took is what the tasks after it are measured by.
+            if let Some(analysis) = self.running_task.take()
+                && let Some(clock) = &self.current_task_clock
+            {
+                self.task_paces.push((analysis, clock.elapsed()));
+            }
             // Polling may observe completion after the frame's first stream
             // drain. Adopt its final journal and its last engine lines before
             // taking provenance or dispatching the next task (which clears the
