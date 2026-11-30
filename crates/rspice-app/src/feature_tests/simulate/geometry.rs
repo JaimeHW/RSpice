@@ -275,7 +275,9 @@ fn an_analysis_made_active_below_the_stacks_view_is_scrolled_into_it() {
     let mut route = AnalysesRoute::open(app, 900.0);
     let first = route.settle(Vec::new());
     let top = top_of(&first, first_row);
-    // The lowest group the plan holds a kind in.
+    // The lowest group the plan holds a kind in, and of its kinds the one the
+    // plan took last: Monte Carlo, which hangs from no other analysis, so its
+    // new instance lands at the list's foot rather than under a transient.
     let last_kind = {
         let plan = route
             .app
@@ -295,6 +297,7 @@ fn an_analysis_made_active_below_the_stacks_view_is_scrolled_into_it() {
             .find_map(|group| {
                 insertable
                     .iter()
+                    .rev()
                     .copied()
                     .find(|kind| analysis_catalog_group(*kind) == group)
             })
