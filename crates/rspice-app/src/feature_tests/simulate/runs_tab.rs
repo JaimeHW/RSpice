@@ -488,7 +488,13 @@ fn tasks_solving_together_each_read_their_own_percent() {
     frames_until(&mut host, &mut controller, |host, controller| {
         let rows = runs::task_rows(&host.model);
         let shares: Vec<u8> = rows.iter().filter_map(percent).collect();
-        if shares.len() == 2 && shares.iter().all(|share| *share >= 10) {
+        // Read once the leader is well on, where the long task trails by
+        // about half: just past the start, a thread scheduled a moment
+        // sooner can put either a point ahead.
+        if shares.len() == 2
+            && shares.iter().all(|share| *share >= 10)
+            && shares.iter().any(|share| *share >= 40)
+        {
             seen = Some((rows, host.model.simulation.execution.task_progress.clone()));
             return true;
         }
