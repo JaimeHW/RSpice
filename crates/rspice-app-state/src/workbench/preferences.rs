@@ -860,7 +860,9 @@ impl TogglePreference {
 pub enum ScalarPreference {
     LocalParallelSlots,
     DisplayedSignificantDigits,
-    ParallelTaskCeiling,
+    /// How many tasks of a run solve at once: zero is Auto, as many as the
+    /// machine's cores and memory allow.
+    SimultaneousTasks,
     RunsKept,
     RecentFilesListed,
     /// The disk space, in MiB, a project's automatic checkpoints are kept
@@ -872,7 +874,7 @@ impl ScalarPreference {
     const ALL: [Self; 6] = [
         Self::LocalParallelSlots,
         Self::DisplayedSignificantDigits,
-        Self::ParallelTaskCeiling,
+        Self::SimultaneousTasks,
         Self::RunsKept,
         Self::RecentFilesListed,
         Self::CheckpointBudgetMib,
@@ -882,7 +884,7 @@ impl ScalarPreference {
         match self {
             Self::LocalParallelSlots => "local-parallel-slots",
             Self::DisplayedSignificantDigits => "displayed-significant-digits",
-            Self::ParallelTaskCeiling => "parallel-task-ceiling",
+            Self::SimultaneousTasks => "simultaneous-tasks",
             Self::RunsKept => "runs-kept",
             Self::RecentFilesListed => "recent-files-listed",
             Self::CheckpointBudgetMib => "recovery.checkpoint-budget-mib",
@@ -898,7 +900,9 @@ impl ScalarPreference {
             // between; `solver_worker_limit` resolves it.
             Self::LocalParallelSlots => 0,
             Self::DisplayedSignificantDigits => 7,
-            Self::ParallelTaskCeiling => 64,
+            // Auto, for the reason the solver's threads default to every
+            // core: a session moves between machines.
+            Self::SimultaneousTasks => 0,
             Self::RunsKept => 20,
             // The conventional depth of an EDA File menu.
             Self::RecentFilesListed => 8,
@@ -910,7 +914,7 @@ impl ScalarPreference {
         match self {
             Self::LocalParallelSlots => (0, 1024),
             Self::DisplayedSignificantDigits => (3, 17),
-            Self::ParallelTaskCeiling => (1, 4096),
+            Self::SimultaneousTasks => (0, 1024),
             Self::RunsKept => (1, 100),
             Self::RecentFilesListed => (1, 50),
             // From one MiB to what a u32 count of MiB can say: the budget
@@ -1481,6 +1485,16 @@ impl UserPreferences {
         match self.scalar(ScalarPreference::LocalParallelSlots) {
             0 => None,
             slots => Some(slots as usize),
+        }
+    }
+
+    /// How many tasks of a run may solve at once, when the reader capped it;
+    /// `None` is Auto: as many as the machine's cores and memory allow.
+    #[must_use]
+    pub fn simultaneous_tasks(&self) -> Option<usize> {
+        match self.scalar(ScalarPreference::SimultaneousTasks) {
+            0 => None,
+            tasks => Some(tasks as usize),
         }
     }
 

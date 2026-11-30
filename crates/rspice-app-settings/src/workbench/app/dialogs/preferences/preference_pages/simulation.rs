@@ -1,9 +1,11 @@
 //! The Simulation page: what a new plan starts from, how much of the machine
-//! one run may use, how many runs a plan keeps, and how an imported deck is
-//! read.
+//! one run may use, how many of a run's tasks solve at once, how many runs a
+//! plan keeps, and how an imported deck is read.
 
 use egui::Ui;
 
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::select;
 use crate::workbench::{ChoicePreference, ScalarPreference};
 
@@ -28,7 +30,75 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     solver_threads_row(ui, state);
 
     section_heading(ui, "Runs");
+    simultaneous_tasks_row(ui, state);
     runs_kept_row(ui, state);
+}
+
+/// How many of a run's tasks solve at once: Auto, as many as the machine's
+/// cores and memory allow, or at most the number given. A browser runs one
+/// task at a time, which the row says in place of a number.
+fn simultaneous_tasks_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let help = if cfg!(target_arch = "wasm32") {
+        "Tasks of one run solved at once.".to_owned()
+    } else {
+        format!(
+            "Tasks of one run solved at once. Auto runs up to {cores}, one a core, fewer when memory is short."
+        )
+    };
+    searchable_row(
+        ui,
+        "Simultaneous tasks",
+        &help,
+        &["parallel", "jobs", "corners", "cores"],
+        |ui| {
+            value_column(ui, |ui| {
+                if cfg!(target_arch = "wasm32") {
+                    let t = Tokens::get(ui.ctx());
+                    ui.label(
+                        egui::RichText::new("The browser runs one task at a time")
+                            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                            .color(t.color.text_dim),
+                    );
+                    return;
+                }
+                let mut value = state
+                    .model
+                    .preferences
+                    .scalar(ScalarPreference::SimultaneousTasks);
+                let response = ui.add_sized(
+                    [
+                        super::NUMERIC_FIELD_WIDTH.min(control_width(ui)),
+                        Tokens::get(ui.ctx()).metrics.ctl_h,
+                    ],
+                    egui::DragValue::new(&mut value)
+                        .range(0..=u32::try_from(cores).unwrap_or(u32::MAX))
+                        .speed(1.0)
+                        .custom_formatter(|value, _| {
+                            if value < 1.0 {
+                                "Auto".to_owned()
+                            } else {
+                                format!("{value:.0}")
+                            }
+                        }),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::DragValue,
+                        true,
+                        "Simultaneous tasks",
+                    )
+                });
+                if response.changed() {
+                    state
+                        .model
+                        .preferences
+                        .set_scalar(ScalarPreference::SimultaneousTasks, value)
+                        .expect("the detected core count is inside the preference domain");
+                }
+            });
+        },
+    );
 }
 
 /// How many runs a new plan keeps before it discards the oldest.

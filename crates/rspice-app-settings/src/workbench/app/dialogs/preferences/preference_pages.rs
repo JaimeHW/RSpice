@@ -1052,6 +1052,7 @@ pub fn restore_defaults(
             &[],
             &[
                 ScalarPreference::LocalParallelSlots,
+                ScalarPreference::SimultaneousTasks,
                 ScalarPreference::RunsKept,
             ],
         ),
