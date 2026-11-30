@@ -860,13 +860,14 @@ fn a_run_set_family_is_counted_as_corners_only_when_its_points_are_corners() {
 
 /// Corners & sweeps' Monte Carlo run is counted in trials: each trial is
 /// named by its number, and the nominal point the run solves first, which
-/// is no trial, is named as the nominal and counted beside them. Every
-/// point sits on the run's own conditions, so each is attributed as the
-/// nominal by them; a trial is told by the trial it drew.
+/// is no trial, is named as the nominal and counted beside them, in the
+/// pane's name, the strip's subtitle and the legend's entry for a signal
+/// that is the same at every member. The run set names each trial's point
+/// as its corner ("Trial 3"); the trial it drew is what makes it a trial.
 #[test]
 fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
     use rspice_results::provenance::{AnalysisResultPvtPoint, AnalysisResultTrial};
-    let family = |nominal_first: bool, trials: u64| {
+    let run_of = |nominal_first: bool, trials: u64| {
         let authored = AnalysisInstanceId::new();
         let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
         let numbers = nominal_first
@@ -874,7 +875,9 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
             .into_iter()
             .chain((1..=trials).map(Some));
         for (index, trial) in numbers.enumerate() {
-            let point = AnalysisResultPvtPoint::new("tt", Some(1.8), 27.0, None, true)
+            let point = AnalysisResultPvtPoint::new("tt", Some(1.8), 27.0, None, trial.is_none())
+                .unwrap()
+                .with_corner(trial.map(|number| format!("Trial {number}")))
                 .unwrap()
                 .with_trial(trial.map(|number| AnalysisResultTrial {
                     number,
@@ -883,7 +886,7 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
             run.analyses
                 .push(run_set_point(index as u64 + 1, authored, point));
         }
-        family_of(&run.analyses, 0).expect("the trials draw as one family")
+        run
     };
     let labels = |family: &FamilyMembers| {
         family
@@ -892,7 +895,8 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
             .map(|(_, label)| label.clone())
             .collect::<Vec<_>>()
     };
-    let with_nominal = family(true, 12);
+    let run = run_of(true, 12);
+    let with_nominal = family_of(&run.analyses, 0).expect("the trials draw as one family");
     assert_eq!(
         with_nominal.pane_name("AC"),
         "AC (nominal and 12\u{a0}trials)"
@@ -905,7 +909,46 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
     assert_eq!(labels(&with_nominal), expected);
     assert_eq!(with_nominal.by_value().0, None);
 
-    let trials_alone = family(false, 3);
+    // Every member's response is the same curve, so the legend names the
+    // signal once for all of them, or for those of them a reader shows.
+    let built = models(&run, &HashSet::new());
+    let [strip] = built.as_slice() else {
+        panic!("one strip for the family, got {}", built.len());
+    };
+    assert_eq!(strip.subtitle, "AC \u{b7} nominal and 12 trials");
+    let curve: Vec<usize> = strip
+        .traces
+        .iter()
+        .enumerate()
+        .filter(|(_, trace)| trace.name.starts_with("|V(out)| \u{b7} "))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        curve.len(),
+        13,
+        "{:?}",
+        strip
+            .traces
+            .iter()
+            .map(|trace| &trace.name)
+            .collect::<Vec<_>>()
+    );
+    let named = |members: &[usize]| {
+        crate::waves::header::coincident_name(strip, members, &|name: &str| {
+            std::borrow::Cow::Borrowed(name)
+        })
+    };
+    for (members, words) in [
+        (&curve[..], "same at the nominal and all 12 trials"),
+        (&curve[..2], "same at the nominal and 1 trial"),
+        (&curve[1..4], "same at 3 trials"),
+    ] {
+        let name = named(members);
+        assert!(name.ends_with(&format!(" \u{b7} {words}")), "{name}");
+    }
+
+    let run = run_of(false, 3);
+    let trials_alone = family_of(&run.analyses, 0).expect("the trials draw as one family");
     assert_eq!(trials_alone.pane_name("AC"), "AC (3\u{a0}trials)");
     assert_eq!(labels(&trials_alone), ["trial 1", "trial 2", "trial 3"]);
 }

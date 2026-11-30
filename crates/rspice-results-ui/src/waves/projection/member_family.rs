@@ -276,8 +276,8 @@ fn pvt_point(analysis: &AnalysisResult<RetainedTrace>) -> Option<&AnalysisResult
 fn pvt_kind(points: &[&AnalysisResult<RetainedTrace>]) -> MemberKind {
     let points: Vec<&AnalysisResultPvtPoint> =
         points.iter().filter_map(|point| pvt_point(point)).collect();
-    // A trial is drawn at the run's own conditions, so it reads as nominal
-    // by them; what it drew is what makes it a trial.
+    // The run set names a trial's point as its corner, "Trial 3"; the
+    // trial it drew is what makes it a trial, not a corner.
     if points.iter().any(|point| point.trial().is_some())
         && points
             .iter()

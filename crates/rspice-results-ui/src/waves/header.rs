@@ -962,10 +962,28 @@ pub(crate) fn coincident_name(
         || family_noun(model).to_owned(),
         |quantity| format!("values of {quantity}"),
     );
-    if family.len() >= members {
-        format!("{title} \u{b7} same at all {} {noun}", family.len())
+    let all = if family.len() >= members { "all " } else { "" };
+    // A Monte Carlo run's nominal point is no trial: it is named beside the
+    // trials it coincides with.
+    let nominal = noun == "trials"
+        && family.iter().any(|&index| {
+            let member = &model.traces[index];
+            family_member(
+                member,
+                &curve_words(&display_name(&member.name), member.kind),
+            )
+            .is_some_and(|(_, _, label)| label == "nominal")
+        });
+    if nominal {
+        let trials = family.len() - 1;
+        let (all, noun) = if trials == 1 {
+            ("", "trial")
+        } else {
+            (all, "trials")
+        };
+        format!("{title} \u{b7} same at the nominal and {all}{trials} {noun}")
     } else {
-        format!("{title} \u{b7} same at {} {noun}", family.len())
+        format!("{title} \u{b7} same at {all}{} {noun}", family.len())
     }
 }
 
