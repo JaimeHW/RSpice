@@ -130,9 +130,39 @@ fn paint_progress(
         t.color.text_dim
     };
     if shown.width() > 0.0 {
-        painter.rect_filled(shown, radius, ink);
+        paint_fill(&painter, bar, shown, ink);
     }
     egui::Rangef::new(span.max - room, span.max)
+}
+
+/// The part `shown` of a progress `bar`, in `ink`, rounded as the bar is.
+/// A part shorter than the bar is thick, a small share or a sweep entering or
+/// leaving, would draw as a square sliver over the bar's round end; it is
+/// drawn instead as that round end, a dot as wide as the bar is thick, cut
+/// off where the part ends.
+fn paint_fill(painter: &egui::Painter, bar: Rect, shown: Rect, ink: egui::Color32) {
+    let thick = bar.height();
+    let radius = thick * 0.5;
+    if shown.width() >= thick {
+        painter.rect_filled(shown, radius, ink);
+        return;
+    }
+    // The cut keeps the dot's outer edge whole, its soft rim included.
+    let (dot, cut) = if shown.left() <= bar.left() {
+        (
+            shown.with_max_x(shown.left() + thick),
+            egui::Rangef::new(shown.left() - 1.0, shown.right()),
+        )
+    } else {
+        (
+            shown.with_min_x(shown.right() - thick),
+            egui::Rangef::new(shown.left(), shown.right() + 1.0),
+        )
+    };
+    let clip = painter
+        .clip_rect()
+        .intersect(Rect::from_x_y_ranges(cut, bar.expand(1.0).y_range()));
+    painter.with_clip_rect(clip).rect_filled(dot, radius, ink);
 }
 
 /// Radius of the selection mark a coarse pointer finds before each row.
