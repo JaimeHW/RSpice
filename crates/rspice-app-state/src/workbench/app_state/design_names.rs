@@ -97,20 +97,15 @@ pub fn card_parameters(card: &rspice_model_library::DeviceModel) -> Vec<ModelPar
     stated
 }
 
-/// `value` in engineering notation with `unit` after it: `700mV`, `0 V`,
-/// `1.2`.
+/// `value` as every readout in the app spells it, to the readout's default
+/// digits: `700 mV`, `1 mA/V²`, `0 V`, `1.2`.
 fn with_unit(value: f64, unit: &str) -> String {
-    let digits = rspice_vocabulary::quantity::format_engineering_display_with(
+    use rspice_results::display_preferences::DisplayedSignificantDigits;
+    rspice_results::number_format::fmt_reading(
         value,
-        rspice_vocabulary::quantity::EngineeringPrecision::Adaptive,
-    );
-    if unit.is_empty() {
-        digits
-    } else if digits.ends_with(|last: char| last.is_ascii_digit()) {
-        format!("{digits} {unit}")
-    } else {
-        format!("{digits}{unit}")
-    }
+        unit,
+        usize::from(DisplayedSignificantDigits::DEFAULT),
+    )
 }
 
 /// The names of the design a test runs, by kind, in the address the engine
@@ -707,12 +702,14 @@ mod tests {
         let names: Vec<&str> = parameters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(&names[..3], ["VTO", "KP", "LAMBDA"], "{names:?}");
         assert!(!names.contains(&"LEVEL"));
-        assert_eq!(named("VTO").value, "700mV");
+        assert_eq!(named("VTO").value, "700 mV");
         assert!(!named("VTO").defaulted);
         assert_eq!(named("KP").value, "{kp_n}");
-        assert_eq!(named("GAMMA").value, "0 √V");
+        assert_eq!(named("GAMMA").value, "0 V^½");
         assert!(named("GAMMA").defaulted);
-        assert_eq!(named("PHI").value, "600mV");
+        assert_eq!(named("PHI").value, "600 mV");
+        assert_eq!(named("IS").value, "10 fA");
+        assert_eq!(named("RSH").value, "0 Ω/sq");
 
         // A card at another level is another parameter set: only what it
         // states is offered.

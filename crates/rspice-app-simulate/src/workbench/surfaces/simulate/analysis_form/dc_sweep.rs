@@ -680,7 +680,7 @@ mod tests {
                 "NM".to_owned(),
                 vec![
                     parameter("VTO", "700mV", false),
-                    parameter("GAMMA", "0 √V", true),
+                    parameter("GAMMA", "0 V^½", true),
                 ],
             )]);
         let names = FormNames {
@@ -706,7 +706,7 @@ mod tests {
                 node.role() == egui::accesskit::Role::ListBoxOption && node.label() == Some("GAMMA")
             })
             .expect("the card's parameter the card leaves out is listed");
-        assert_eq!(listed.description(), Some("0 √V, default"));
+        assert_eq!(listed.description(), Some("0 V^½, default"));
 
         let mut setup = DcSetup::default();
         pressed(&mut setup, names, &[&picking[..], &[down, enter]].concat());
