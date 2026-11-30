@@ -159,9 +159,11 @@ fn an_added_output_leaves_its_run_current_and_a_save_tick_does_not() {
     e.measure(PHASE_MARGIN);
 
     e.setup_page("Outputs");
-    // Its row's tick, with no output selected to show it twice.
+    // Its row's Save tick, the table's only one: the test has no other
+    // output. No row is selected, so the tick turns this row alone.
     e.replay.app.state.simulate.selected_saved_output = None;
-    e.press(&format!("Save {MARGIN_NAME}"), Role::CheckBox);
+    assert_eq!(outputs(e).len(), 1, "{:?}", outputs(e));
+    e.press("Save", Role::CheckBox);
     e.step(Vec::new());
     assert!(
         results_say_out_of_date(e),
