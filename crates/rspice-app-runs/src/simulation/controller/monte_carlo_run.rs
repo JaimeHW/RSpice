@@ -8,6 +8,13 @@
 //! are folded in trial order; once every limit's yield is known at the run's
 //! confidence, the trials not yet started are not run, and the run's log
 //! (which the Console shows) says why and after how many trials.
+//!
+//! A run that keeps its trials for resume seals its campaign's identity
+//! (seed, sampling, statistical parameters and the deck they vary) into its
+//! facts. A later run of the same identity adopts every point an earlier
+//! one kept whole as its own member rather than solve it again, and the
+//! yield it stops on counts the adopted trials; any change to the identity
+//! starts afresh.
 
 use rspice_results::specification::{
     MonteCarloSpecificationGate, PreparedSpecification, SpecPointScope,
@@ -17,6 +24,29 @@ use rspice_simulation::monte_carlo::auto_stop::TrialFold;
 use rspice_simulation_contract::run_set::{MonteCarloSetup, RunMode};
 
 use super::*;
+use crate::simulation::execution::AuthorizedTaskDispatch;
+
+/// What a Run press adopted from an earlier run of its campaign: the points,
+/// by trial (`None` for the nominal point), whose kept analyses stand in for
+/// their tasks.
+#[derive(Debug, Default)]
+pub(crate) struct Adopted {
+    points: Vec<Option<u64>>,
+}
+
+impl Adopted {
+    fn covers(&self, task: &AuthorizedTaskDispatch) -> bool {
+        task.pvt_point()
+            .is_some_and(|point| self.points.contains(&trial_of(Some(point))))
+    }
+}
+
+/// The campaign `run` kept its trials for, where it kept them.
+fn kept_campaign(
+    run: &crate::state::SimulationRun,
+) -> Option<&rspice_results::run_facts::MonteCarloCampaign> {
+    run.facts.as_ref()?.monte_carlo.as_ref()
+}
 
 /// The Monte Carlo run a Run press started, where it stops once its yield
 /// is known.
@@ -117,7 +147,160 @@ impl SimulationController {
         self.active_monte_carlo = Some(active);
     }
 
+    /// Before a Monte Carlo run that keeps its trials for resume starts:
+    /// seal its campaign into the run's facts, and adopt into the run every
+    /// point an earlier run of the same campaign kept whole, as `tasks`
+    /// would solve it. The run's log says where it resumes, or that it
+    /// starts afresh because the campaign changed.
+    pub(super) fn adopt_kept_trials<'t>(
+        &mut self,
+        state: &mut impl RunHost,
+        run_id: u64,
+        tasks: impl Iterator<Item = &'t AuthorizedTaskDispatch>,
+    ) -> Adopted {
+        let model = state.model();
+        let setup = &model.sim_setup.run_set;
+        if setup.mode != RunMode::MonteCarlo || !setup.monte_carlo.retain_trials {
+            return Adopted::default();
+        }
+        let setup = &setup.monte_carlo;
+        let retained = &model.simulation.retained;
+        let Some(receipt) = retained
+            .run_by_sequence(run_id)
+            .and_then(|run| run.prepared_receipt())
+        else {
+            return Adopted::default();
+        };
+        let mut deck = receipt.source_content_digest().to_string();
+        for source in receipt.project_model_sources() {
+            deck.push(' ');
+            deck.push_str(&source.content_digest().to_string());
+        }
+        let campaign = setup.campaign(deck);
+        // How many tasks solve each point of the new run.
+        let mut wanted: std::collections::BTreeMap<Option<u64>, usize> = Default::default();
+        for task in tasks {
+            if let Some(point) = task.pvt_point() {
+                *wanted.entry(trial_of(Some(point))).or_default() += 1;
+            }
+        }
+        // The history holds its newest run first.
+        let earlier = || retained.runs.iter().filter(|run| run.id != run_id);
+        let kept = earlier().find(|run| kept_campaign(run) == Some(&campaign));
+        let changed = earlier()
+            .find(|run| kept_campaign(run).is_some())
+            .filter(|_| kept.is_none())
+            .map(|run| run.id);
+        let mut adopted = Adopted::default();
+        let mut analyses = Vec::new();
+        if let Some(kept) = kept {
+            let mut by_point: std::collections::BTreeMap<Option<u64>, Vec<_>> = Default::default();
+            for analysis in &kept.analyses {
+                if let Some(point) = analysis.provenance().and_then(|p| p.pvt_point()) {
+                    by_point
+                        .entry(trial_of(Some(point)))
+                        .or_default()
+                        .push(analysis);
+                }
+            }
+            for (point, count) in &wanted {
+                let Some(solved) = by_point.get(point) else {
+                    continue;
+                };
+                if solved.len() == *count
+                    && solved
+                        .iter()
+                        .all(|analysis| analysis.error_message.is_none())
+                {
+                    adopted.points.push(*point);
+                    analyses.extend(solved.iter().map(|analysis| (*analysis).clone()));
+                }
+            }
+        }
+        let first = u64::from(setup.first_trial);
+        let trials = setup.trials;
+        let resumes_at = (first..first + u64::from(trials))
+            .find(|trial| !adopted.points.contains(&Some(*trial)));
+        let line = match (kept.map(|run| run.id), changed) {
+            (Some(from), _) if adopted.points.iter().any(Option::is_some) => {
+                let count = adopted.points.iter().flatten().count();
+                Some(match resumes_at {
+                    Some(at) => format!(
+                        "Monte Carlo resumed at trial {at} of {trials}: the {count} trials Run \
+                         {from} kept for this campaign are adopted, not solved again."
+                    ),
+                    None => format!(
+                        "Monte Carlo solves no trial again: Run {from} kept all {trials} of this \
+                         campaign's trials."
+                    ),
+                })
+            }
+            (None, Some(other)) => Some(format!(
+                "Monte Carlo starts afresh: Run {other} kept its trials for a different seed, \
+                 sampling, parameter set or deck."
+            )),
+            _ => None,
+        };
+        let model = state.model_mut();
+        if let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id) {
+            run.facts.get_or_insert_with(Default::default).monte_carlo = Some(campaign);
+            run.analyses.extend(analyses);
+        }
+        if let Some(line) = line {
+            write_run_line(model, Some(run_id), LogSeverity::Info, line);
+        }
+        adopted
+    }
+
+    /// Once the run's tasks are queued: drop those of the points it
+    /// adopted, and count the adopted trials toward the yield it stops on.
+    pub(super) fn skip_adopted_trials(&mut self, state: &mut impl RunHost, adopted: Adopted) {
+        if adopted.points.is_empty() {
+            return;
+        }
+        let queued = self.pending_analyses.len();
+        self.pending_analyses
+            .retain(|task| !task.queued().is_some_and(|task| adopted.covers(task)));
+        self.current_analysis_idx += queued - self.pending_analyses.len();
+        let Some(mut active) = self.active_monte_carlo.take() else {
+            return;
+        };
+        for trial in adopted.points.iter().flatten() {
+            if active.ended {
+                break;
+            }
+            self.fold_trial(state, &mut active, *trial);
+        }
+        self.active_monte_carlo = Some(active);
+    }
+
     fn judge_finished_trial(&mut self, state: &mut impl RunHost, active: &mut ActiveMonteCarlo) {
+        let Some(run) = self
+            .current_run_id
+            .and_then(|run_id| state.model().simulation.retained.run_by_sequence(run_id))
+        else {
+            return;
+        };
+        let Some(trial) = run
+            .analyses
+            .last()
+            .and_then(|analysis| trial_of(analysis.provenance()?.pvt_point()))
+        else {
+            return;
+        };
+        if self
+            .pending_analyses
+            .iter()
+            .any(|task| pending_trial(task) == Some(trial))
+        {
+            return;
+        }
+        self.fold_trial(state, active, trial);
+    }
+
+    /// Judge `trial`, every analysis of which the run now holds, and stop
+    /// the run once every yield is known.
+    fn fold_trial(&mut self, state: &mut impl RunHost, active: &mut ActiveMonteCarlo, trial: u64) {
         let Some(run) = self
             .current_run_id
             .and_then(|run_id| state.model().simulation.retained.run_by_sequence(run_id))
@@ -141,27 +324,10 @@ impl SimulationController {
         let Some(judged) = active.judged.as_ref() else {
             return;
         };
-        let Some(trial) = run
-            .analyses
-            .last()
-            .and_then(|analysis| trial_of(analysis.provenance()?.pvt_point()))
-        else {
-            return;
-        };
-        if self
-            .pending_analyses
-            .iter()
-            .any(|task| pending_trial(task) == Some(trial))
-        {
-            return;
-        }
-        // The run lays its trials out one after another, so the finished
-        // trial's analyses are the last the run kept.
         let analyses = run
             .analyses
             .iter()
-            .rev()
-            .take_while(|analysis| {
+            .filter(|analysis| {
                 trial_of(
                     analysis
                         .provenance()

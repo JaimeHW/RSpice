@@ -261,3 +261,165 @@ fn monte_carlo_keeps_each_trial_s_parameters_where_asked() {
         }
     }
 }
+
+/// The divider's campaign keeping its trials for resume, its engine work
+/// on `slots` solver workers, writing each trial's draw into the run's log
+/// so the log shows which trials the engine solved.
+fn kept_campaign_on(slots: u32) -> RunTestHost {
+    crate::diagnostics::engine_log::studio_logger_for_tests();
+    let mut state = divider_trials();
+    let setup = &mut state.model.sim_setup.run_set.monte_carlo;
+    setup.retain_trials = true;
+    setup.save_parameters = true;
+    state
+        .model
+        .preferences
+        .set_scalar(
+            rspice_app_state::workbench::preferences::ScalarPreference::LocalParallelSlots,
+            slots,
+        )
+        .expect("a worker count");
+    state
+}
+
+/// Raise the plan's yield gate to `percent`, which leaves the campaign as
+/// it was.
+fn gate_at(state: &mut RunTestHost, percent: f64) {
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .expect("a plan")
+        .id();
+    state
+        .model
+        .workspace
+        .content
+        .ensure_active_plan_data(plan)
+        .specification_policy
+        .monte_carlo = MonteCarloSpecificationGate::YieldAtLeast { percent };
+}
+
+/// The trials the engine solved in `run`, by the draws its log kept.
+fn solved(run: &SimulationRun) -> Vec<u64> {
+    run.log
+        .lines()
+        .iter()
+        .filter_map(|line| {
+            let rest = line.message.strip_prefix("Trial ")?;
+            let (number, _) = rest.split_once(" drew ")?;
+            number.parse().ok()
+        })
+        .collect()
+}
+
+fn log_of(run: &SimulationRun) -> Vec<String> {
+    run.log
+        .lines()
+        .iter()
+        .map(|line| line.message.clone())
+        .collect()
+}
+
+/// A run that stopped at trial 36 and is run again adopts trials 1 to 36
+/// and its nominal point, solves only the trials after them, and counts
+/// the adopted trials toward the yield it stops on; its members are those
+/// of one run straight through, at one solver worker and at four.
+#[test]
+fn monte_carlo_resumes_a_kept_campaign_and_solves_only_the_rest() {
+    let mut straight = divider_trials();
+    gate_at(&mut straight, 95.0);
+    run(&mut straight);
+    let whole = members(&straight.model.simulation.retained.runs[0]);
+    // A 95 % yield of trials that all pass is known once 0.025^(1/n)
+    // clears 0.95: after 72 trials.
+    assert_eq!(whole.len(), 73, "the nominal point and 72 trials");
+
+    for slots in [1, 4] {
+        let mut state = kept_campaign_on(slots);
+        run(&mut state);
+        let first = &state.model.simulation.retained.runs[0];
+        assert_eq!(solved(first), (1..=36).collect::<Vec<_>>());
+        assert!(
+            first
+                .facts
+                .as_ref()
+                .and_then(|facts| facts.monte_carlo.as_ref())
+                .is_some_and(|campaign| campaign.seed == 12345),
+            "the run keeps its campaign"
+        );
+
+        gate_at(&mut state, 95.0);
+        run(&mut state);
+        let resumed = &state.model.simulation.retained.runs[0];
+        let lines = log_of(resumed);
+        assert!(
+            lines.iter().any(|line| line
+                == "Monte Carlo resumed at trial 37 of 100: the 36 trials Run 1 kept for this \
+                    campaign are adopted, not solved again."),
+            "{lines:#?}"
+        );
+        assert_eq!(
+            solved(resumed),
+            (37..=72).collect::<Vec<_>>(),
+            "{slots} workers"
+        );
+        assert!(
+            lines.iter().any(|line| line
+                == "Monte Carlo stopped after 72 of 100 trials: at 95 % confidence, every \
+                    specification's yield is known to lie above or below 95 %."),
+            "{lines:#?}"
+        );
+        assert_eq!(members(resumed), whole, "{slots} workers");
+    }
+}
+
+/// A changed seed, or a changed parameter row, is another campaign: the
+/// next run adopts nothing, solves every trial, and says it starts afresh.
+#[test]
+fn monte_carlo_starts_afresh_when_its_campaign_changes() {
+    let changes: [fn(&mut MonteCarloSetup); 2] = [
+        |setup| setup.seed = 54321,
+        |setup| setup.parameters[0].sigma = 5.0,
+    ];
+    for change in changes {
+        let mut state = kept_campaign_on(1);
+        let setup = &mut state.model.sim_setup.run_set.monte_carlo;
+        setup.trials = 4;
+        setup.stop_when_known = false;
+        run(&mut state);
+        change(&mut state.model.sim_setup.run_set.monte_carlo);
+        run(&mut state);
+        let again = &state.model.simulation.retained.runs[0];
+        assert_eq!(solved(again), vec![1, 2, 3, 4]);
+        let lines = log_of(again);
+        assert!(
+            lines.iter().any(|line| line
+                == "Monte Carlo starts afresh: Run 1 kept its trials for a different seed, \
+                    sampling, parameter set or deck."),
+            "{lines:#?}"
+        );
+    }
+}
+
+/// A project saved mid-campaign keeps its runs' campaigns: the runs read
+/// back from their project records resume where the saved run stopped.
+#[test]
+fn monte_carlo_resumes_a_campaign_a_reopened_project_kept() {
+    let mut state = kept_campaign_on(1);
+    let setup = &mut state.model.sim_setup.run_set.monte_carlo;
+    setup.trials = 6;
+    setup.stop_when_known = false;
+    run(&mut state);
+    let saved = &mut state.model.simulation.retained.runs[0];
+    let record = rspice_formats::project_results::ProjectSimulationRun::from(&*saved);
+    let text = serde_json::to_string(&record).expect("the run's record writes");
+    let read = serde_json::from_str(&text).expect("and reads back");
+    *saved = crate::io::restore_project_run(read).expect("the run restores");
+
+    state.model.sim_setup.run_set.monte_carlo.trials = 10;
+    run(&mut state);
+    let resumed = &state.model.simulation.retained.runs[0];
+    assert_eq!(solved(resumed), vec![7, 8, 9, 10], "{:#?}", log_of(resumed));
+}

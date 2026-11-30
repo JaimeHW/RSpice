@@ -838,6 +838,9 @@ impl SimulationController {
             queued_names
         );
 
+        // Before the run's plan prunes its history: the trials an earlier
+        // run of a Monte Carlo campaign kept.
+        let adopted = self.adopt_kept_trials(state, run_id, dispatch.tasks());
         if let (Some(plan_id), Some(limit)) = (
             dispatched_plan_id,
             dispatched_save_policy.retained_dataset_limit(),
@@ -909,6 +912,7 @@ impl SimulationController {
             .into_iter()
             .map(task_pool::PendingTask::Queued)
             .collect();
+        self.skip_adopted_trials(state, adopted);
         self.start_next_analysis(state);
         Ok(())
     }

@@ -263,6 +263,34 @@ fn sentence_words(sentence: &str) -> String {
     sentence.strip_suffix('.').unwrap_or(sentence).to_owned()
 }
 
+/// Where the next Run of a Monte Carlo campaign that keeps its trials
+/// resumes: the first of its trials the last run of the same campaign did
+/// not keep, past its first. Read from what the setup draws; a changed
+/// deck, which only preparing the run reads, starts afresh when Run finds
+/// it, and the Console says so.
+fn resumes_at(model: &Model) -> Option<u64> {
+    let setup = &model.sim_setup.run_set.monte_carlo;
+    if !setup.retain_trials {
+        return None;
+    }
+    let run = model.simulation.retained.runs.iter().find(|run| {
+        run.facts
+            .as_ref()
+            .and_then(|facts| facts.monte_carlo.as_ref())
+            .is_some_and(|kept| setup.campaign(kept.deck_digest.clone()) == *kept)
+    })?;
+    let kept = run
+        .analyses
+        .iter()
+        .filter(|analysis| analysis.error_message.is_none())
+        .filter_map(|analysis| Some(analysis.provenance()?.pvt_point()?.trial()?.number))
+        .collect::<std::collections::BTreeSet<_>>();
+    let first = u64::from(setup.first_trial);
+    (first..first + u64::from(setup.trials))
+        .find(|trial| !kept.contains(trial))
+        .filter(|at| *at > first)
+}
+
 /// What Run runs at, as the chip's second line says it: an optimization
 /// by its steps; the reference, as every control names it, where a plain
 /// Run runs at that one point; how many points otherwise.
@@ -273,7 +301,11 @@ fn pvt_summary(model: &Model) -> String {
             return run_set.optimization.run_label();
         }
         rspice_simulation_contract::run_set::RunMode::MonteCarlo => {
-            return run_set.monte_carlo.run_label();
+            let setup = &run_set.monte_carlo;
+            return match resumes_at(model) {
+                Some(at) => format!("Monte Carlo, resuming at trial {at} of {}", setup.trials),
+                None => setup.run_label(),
+            };
         }
         rspice_simulation_contract::run_set::RunMode::SweepsAndCorners => {}
     }
