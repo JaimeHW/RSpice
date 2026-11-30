@@ -707,7 +707,7 @@ fn target_cell(kind: GoalKind, target: f64, unit: &str) -> Cell {
 
 /// `text` as runs: its numbers bright and what stands around them (a sign,
 /// a prefix and a unit) muted.
-fn muted_runs(text: &str) -> Vec<TextRun> {
+pub(super) fn muted_runs(text: &str) -> Vec<TextRun> {
     let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, '.' | '-' | '\u{2212}');
     let mut runs = Vec::new();
     let mut rest = text;
@@ -956,7 +956,12 @@ fn edit(cx: &mut Cx<'_, SimulateFeature>, change: OptimizationEdit) {
 
 /// Columns as wide as the widest of their head and cells; the last takes
 /// the rest.
-fn fitted_columns(ui: &Ui, heads: &[&str], numeric: &[bool], cells: &[Vec<Cell>]) -> Vec<Column> {
+pub(super) fn fitted_columns(
+    ui: &Ui,
+    heads: &[&str],
+    numeric: &[bool],
+    cells: &[Vec<Cell>],
+) -> Vec<Column> {
     let last = heads.len() - 1;
     heads
         .iter()

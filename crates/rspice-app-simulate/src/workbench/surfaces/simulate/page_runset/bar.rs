@@ -1,6 +1,7 @@
 //! The page's buttons in Simulate's bar: the run mode, then for sweeps and
 //! corners Add row, Add corner, how the axes combine, Import… and Export…,
-//! and for an optimization Add goal and Use best values.
+//! for Monte Carlo Add parameter, and for an optimization Add goal and Use
+//! best values.
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
@@ -12,7 +13,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
 use super::axes::{add_corner, select_axis};
-use super::{commit_edit, commit_one, exchange, optimization};
+use super::{commit_edit, commit_one, exchange, monte_carlo, optimization};
 
 /// What was pressed in Simulate's bar for this page.
 #[derive(Debug, Clone, Default)]
@@ -26,6 +27,8 @@ pub(crate) struct BarPresses {
     /// Add goal, and where its button stands, for the new goal's picker.
     add_goal: Option<egui::Pos2>,
     use_best: bool,
+    /// Add parameter, and where its button stands, for the new row's picker.
+    add_parameter: Option<egui::Pos2>,
 }
 
 /// A row Add row adds.
@@ -84,6 +87,16 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
                 )
                 .on_disabled_hover_text("No optimization of this test has a best point yet.")
                 .clicked();
+            return;
+        }
+        if mode == RunMode::MonteCarlo {
+            let add = Button::new("Add parameter").show(ui).on_hover_text(
+                "Add a statistical parameter, picked from the bound model files or the test's \
+                 variables.",
+            );
+            if add.clicked() {
+                presses.add_parameter = Some(add.rect.left_bottom());
+            }
             return;
         }
         let add = Button::new("Add row").menu().show(ui);
@@ -251,6 +264,9 @@ pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, press
     }
     if presses.use_best {
         optimization::use_best_values(cx);
+    }
+    if let Some(at) = presses.add_parameter {
+        monte_carlo::add_parameter(cx, at);
     }
     if let Some(row) = presses.add {
         add_row(cx, row);

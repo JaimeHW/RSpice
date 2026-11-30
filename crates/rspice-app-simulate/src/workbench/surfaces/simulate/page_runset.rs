@@ -29,6 +29,7 @@ use super::run_points::{PointTable, axis_units};
 mod axes;
 mod bar;
 mod exchange;
+mod monte_carlo;
 mod optimization;
 mod points;
 #[cfg(test)]
@@ -46,6 +47,7 @@ pub struct RunSetPage {
     axes: axes::AxesTable,
     points: points::PointsTable,
     optimization: optimization::OptimizationPage,
+    monte_carlo: monte_carlo::MonteCarloPage,
     /// What was pressed on the page's buttons in Simulate's bar this frame,
     /// applied once the tables have been drawn.
     pressed: BarPresses,
@@ -54,12 +56,14 @@ pub struct RunSetPage {
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     exchange::poll(ui.ctx(), cx);
     let pressed = std::mem::take(&mut cx.state.run_set.pressed);
-    if cx.model.sim_setup.run_set.mode == RunMode::Optimization {
-        optimization::show(ui, cx);
-    } else {
-        let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
-        axes::show(ui, cx, &frame.validation);
-        points::show(ui, cx, &frame);
+    match cx.model.sim_setup.run_set.mode {
+        RunMode::Optimization => optimization::show(ui, cx),
+        RunMode::MonteCarlo => monte_carlo::show(ui, cx),
+        RunMode::SweepsAndCorners => {
+            let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
+            axes::show(ui, cx, &frame.validation);
+            points::show(ui, cx, &frame);
+        }
     }
     // After the tables, so a cell the press took the keyboard from has been
     // committed first.
