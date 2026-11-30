@@ -86,7 +86,6 @@ fn prepared_manual_run(source: &str, origin: &Path) -> Vec<Observation> {
         source_data: NetlistSourceData::new(&NoSchematicFiles),
         schematic_file: None,
         schematic_topology_revision: 0,
-        imported_checkpoints: &Default::default(),
         imported_transient_checkpoints: &Default::default(),
         max_parallel_workers: None,
         machine_memory: None,
