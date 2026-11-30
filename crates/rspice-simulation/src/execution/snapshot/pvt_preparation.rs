@@ -48,6 +48,7 @@ pub(super) fn temperature_point(
         corner_contract: None,
         run_set_point_key: None,
         corner: None,
+        monte_carlo: None,
     }
 }
 
@@ -89,6 +90,9 @@ pub(super) fn attributed_pvt_point(
     )?
     .with_swept_values(swept_values)?
     .with_corner(point.corner.clone())
+    .map(|attributed| {
+        attributed.with_trial(point.monte_carlo.as_ref().and_then(|(trial, _)| *trial))
+    })
 }
 
 /// Expand every task that is declared over the run set's PVT points into one
@@ -392,6 +396,7 @@ pub(super) fn prepare_pvt_point_source(
         let source =
             materialize_source_overrides(executable_netlist, &point.source_overrides, limits)?;
         let source = materialize_parameter_overrides(&source, &point.parameter_overrides);
+        let source = materialize_trial(source, point);
         let source = materialize_point_draws(source, point);
         return Ok(((source != executable_netlist).then_some(source), None));
     };
@@ -447,6 +452,7 @@ pub(super) fn prepare_pvt_point_source(
 
     let source = materialize_source_overrides(&source, &point.source_overrides, limits)?;
     let source = materialize_parameter_overrides(&source, &point.parameter_overrides);
+    let source = materialize_trial(source, point);
     let source = materialize_point_draws(source, point);
     let source_override = (source != executable_netlist).then_some(source);
     Ok((source_override, nominal_supply_voltage))
@@ -613,11 +619,25 @@ fn materialize_parameter_overrides(
     splice_before_terminal_end_card(executable_netlist, block.trim_end())
 }
 
+/// A Monte Carlo trial's deck carries its trial: the lines that name the
+/// trial and the statistical parameters it draws.
+fn materialize_trial(source: String, point: &PreparedPvtPoint) -> String {
+    match &point.monte_carlo {
+        Some((_, lines)) => splice_before_terminal_end_card(&source, lines.trim_end()),
+        None => source,
+    }
+}
+
 /// A deck whose random functions draw takes its own sample at each Run Set
 /// point. The seed follows the point's identity, so replaying a point redraws
 /// the same sample.
 fn materialize_point_draws(source: String, point: &PreparedPvtPoint) -> String {
-    let Some(key) = point.run_set_point_key.as_deref() else {
+    // A Monte Carlo point's draws are its run's: its own lines seed them.
+    let Some(key) = point
+        .run_set_point_key
+        .as_deref()
+        .filter(|_| point.monte_carlo.is_none())
+    else {
         return source;
     };
     if !source

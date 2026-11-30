@@ -31,7 +31,7 @@ pub use optimization::{
     GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup, RunMode,
 };
 pub use participation::{nominal_point_key, participating_point_keys};
-pub use points::{RunSetPoint, compose, point_key_label, resolve, retained};
+pub use points::{RunSetPoint, compose, point_key_label, resolve, retained, trial_label};
 pub use target::{AxisTarget, RunSetTargets, quantities_of};
 pub use transaction::{RunSetAction, RunSetTransaction, dispatch, dispatch_for_plan};
 pub use validate::{

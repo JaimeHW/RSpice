@@ -138,6 +138,19 @@ pub fn validate_with_task_count(
 ) -> RunSetValidation {
     #[cfg(any(test, feature = "derivation-test-observation"))]
     crate::cost_probe::record(crate::cost_probe::Derivation::RunSetValidation);
+    // A Monte Carlo run draws trials at the nominal point: the declared axes
+    // and corners wait for a sweep and cannot refuse it.
+    let trials_only;
+    let state = if state.mode == super::RunMode::MonteCarlo {
+        trials_only = RunSetState {
+            dimensions: Vec::new(),
+            corners: Vec::new(),
+            ..state.clone()
+        };
+        &trials_only
+    } else {
+        state
+    };
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -566,6 +579,9 @@ fn reckoned_count(lengths: &[usize], mode: RunSetCompositionMode) -> f64 {
 /// longest. Nothing here expands anything.
 #[must_use]
 fn composed_point_count(state: &RunSetState) -> usize {
+    if let Some(count) = monte_carlo_point_count(state) {
+        return count;
+    }
     let mode = state.composition.mode;
     state
         .enabled_corners()
@@ -585,10 +601,22 @@ pub fn space_refusal(state: &RunSetState, machine: &super::RunSetMachine) -> Opt
     machine.refusal("This run set makes", reckoned_point_count(state), "points")
 }
 
+/// A Monte Carlo run's points: its trials, and the nominal point where the
+/// run runs it first. `None` for a sweep.
+fn monte_carlo_point_count(state: &RunSetState) -> Option<usize> {
+    (state.mode == super::RunMode::MonteCarlo).then(|| {
+        let setup = &state.monte_carlo;
+        (setup.trials as usize).saturating_add(usize::from(setup.nominal_first))
+    })
+}
+
 /// [`deterministic_point_count`] as a number however large it is, for what a
 /// machine is asked to hold: a count past what a `usize` holds is still a
 /// count.
 fn reckoned_point_count(state: &RunSetState) -> f64 {
+    if let Some(count) = monte_carlo_point_count(state) {
+        return count as f64;
+    }
     let mode = state.composition.mode;
     let composed = reckoned_count(&axis_lengths(state), mode)
         + state
@@ -622,6 +650,11 @@ pub fn forecast_point_count(state: &RunSetState) -> usize {
 /// current space and the ones that no longer name one.
 fn classify_exclusions(state: &RunSetState) -> ExclusionStanding {
     let mut standing = ExclusionStanding::default();
+    if monte_carlo_point_count(state).is_some() {
+        // A Monte Carlo run's trials are not the declared space's points, so
+        // the points switched off there wait for the sweep.
+        return standing;
+    }
     for key in &state.composition.excluded_points {
         if super::points::contains_point_key(state, key) {
             standing.applied += 1;

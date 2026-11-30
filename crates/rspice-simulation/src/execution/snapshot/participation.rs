@@ -350,7 +350,7 @@ pub(super) fn expand_global_run_set_tasks(
         .iter()
         .map(|task| (task.instance_id, (task.source_revision, task.config_digest)))
         .collect::<HashMap<_, _>>();
-    for (task, (_, point_index)) in expanded.iter_mut().zip(task_points) {
+    for (task, &(_, point_index)) in expanded.iter_mut().zip(&task_points) {
         let consumer_label = task.label.clone();
         for binding in &mut task.dependency_bindings {
             let producer = identities
@@ -367,6 +367,21 @@ pub(super) fn expand_global_run_set_tasks(
             let (revision, digest) = producer_details[&producer];
             binding.rebind_producer(producer, revision, digest);
         }
+    }
+
+    // A Monte Carlo run's trials run in trial order, each with every analysis
+    // it makes, so the first trials to finish are the run's first trials and
+    // the run can stop once its yield is known. Within a trial the analyses
+    // keep the plan's order, so a prerequisite still runs before its
+    // dependents.
+    if pvt_points.iter().any(|point| point.monte_carlo.is_some()) {
+        let mut ordered: Vec<(usize, PreparedTask)> = task_points
+            .into_iter()
+            .map(|(_, point_index)| point_index)
+            .zip(expanded)
+            .collect();
+        ordered.sort_by_key(|(point_index, _)| *point_index);
+        expanded = ordered.into_iter().map(|(_, task)| task).collect();
     }
 
     Ok(expanded)

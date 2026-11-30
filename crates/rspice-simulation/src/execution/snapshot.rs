@@ -669,8 +669,16 @@ struct PreparedPvtPoint {
     run_set_point_key: Option<String>,
     /// The name the run set gives this point where a named corner made it:
     /// the corner's name, then the coordinates that tell it from the
-    /// corner's other points.
+    /// corner's other points. A Monte Carlo trial's point is named by its
+    /// trial.
     corner: Option<String>,
+    /// A Monte Carlo run's point: the trial it draws (`None` for the run's
+    /// nominal point) and the lines that make the deck that trial, or
+    /// nominal, spliced before its `.end`. `None` for every other point.
+    monte_carlo: Option<(
+        Option<rspice_results::provenance::AnalysisResultTrial>,
+        String,
+    )>,
 }
 
 /// Read-only fields rendered by the existing mockup preflight surface.
@@ -2379,9 +2387,13 @@ fn derive_pvt_points(
             &run_set.targets,
         );
         if let Some(error) = validation.errors.first() {
+            let what = match run_set.state.mode {
+                rspice_simulation_contract::run_set::RunMode::MonteCarlo => "Monte Carlo",
+                _ => "Corners and sweeps",
+            };
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                format!("Corners and sweeps will not run: {}", error.message),
+                format!("{what} will not run: {}", error.message),
             )
             .about(crate::preparation::PreparationSubject::RunSet {
                 dimension_id: error.dimension_id.clone(),
@@ -2406,7 +2418,32 @@ fn derive_pvt_points(
         let mut prepared = Vec::with_capacity(points.len());
         for point in points {
             let run_set_point_key = point.point_key();
-            let corner = point.corner.map(|_| point.label());
+            let corner = (point.corner.is_some() || point.trial.is_some()).then(|| point.label());
+            // A Monte Carlo run's nominal point reads the deck's random
+            // functions at their nominal value; each trial draws them.
+            let monte_carlo_mode =
+                run_set.state.mode == rspice_simulation_contract::run_set::RunMode::MonteCarlo;
+            let monte_carlo = monte_carlo_mode
+                .then(|| {
+                    let setup = &run_set.state.monte_carlo;
+                    match point.trial {
+                        Some(trial) => crate::monte_carlo::trial_lines(setup, trial).map(|lines| {
+                            let drawn = rspice_results::provenance::AnalysisResultTrial {
+                                number: trial,
+                                seed: setup.seed,
+                            };
+                            (Some(drawn), lines)
+                        }),
+                        None => Ok((None, crate::monte_carlo::NOMINAL_LINES.to_owned())),
+                    }
+                })
+                .transpose()
+                .map_err(|error| {
+                    PreparationError::new(
+                        PreparationStage::AnalysisPlan,
+                        format!("Monte Carlo will not run: {error}"),
+                    )
+                })?;
             let mut process = reference_process;
             let mut voltage = None;
             let mut supply_source_names = Vec::new();
@@ -2464,6 +2501,7 @@ fn derive_pvt_points(
                 corner_contract: Some(run_set.corner_contract.clone()),
                 run_set_point_key: Some(run_set_point_key),
                 corner,
+                monte_carlo,
             });
         }
         if prepared.is_empty() {
@@ -2574,6 +2612,7 @@ fn reference_pvt_point(process: ProcessCorner, temperature_celsius: f64) -> Prep
         corner_contract: None,
         run_set_point_key: None,
         corner: None,
+        monte_carlo: None,
     }
 }
 

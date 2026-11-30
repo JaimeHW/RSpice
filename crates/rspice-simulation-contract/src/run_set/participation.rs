@@ -44,7 +44,7 @@ pub use crate::analysis_run_at::AnalysisRunAt;
 pub fn nominal_point_key(points: &[RunSetPoint<'_>], reference: ReferencePoint) -> Option<String> {
     points
         .iter()
-        .filter(|point| point.corner.is_none())
+        .filter(|point| point.corner.is_none() && point.trial.is_none())
         .find(|point| point_is_reference(point, reference))
         .map(RunSetPoint::point_key)
 }

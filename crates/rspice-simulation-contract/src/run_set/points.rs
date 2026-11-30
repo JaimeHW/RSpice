@@ -19,6 +19,9 @@ pub struct RunSetPoint<'a> {
     pub coordinates: Vec<(&'a RunSetDimension, &'a RunSetValue)>,
     /// The named corner that made the point; `None` for a swept combination.
     pub corner: Option<&'a RunSetCorner>,
+    /// The Monte Carlo trial the point draws, numbered from 1; `None` for a
+    /// point of the declared space and for a Monte Carlo run's nominal point.
+    pub trial: Option<u64>,
 }
 
 /// Separator between the value identities a point key is built from. Value
@@ -64,6 +67,11 @@ fn names_corner_point(corner: &RunSetCorner, dimension: &RunSetDimension) -> boo
 pub fn point_key_label(state: &RunSetState, key: &str) -> String {
     if key.is_empty() {
         return String::new();
+    }
+    if state.mode == super::RunMode::MonteCarlo
+        && let Some(trial) = key.strip_prefix("trial-").and_then(|n| n.parse().ok())
+    {
+        return trial_label(trial);
     }
     let parts: Vec<&str> = key.split(POINT_KEY_SEPARATOR).collect();
     let corner = state
@@ -117,6 +125,9 @@ impl RunSetPoint<'_> {
     /// from the parsed value would drift from the row it labels.
     #[must_use]
     pub fn label(&self) -> String {
+        if let Some(trial) = self.trial {
+            return trial_label(trial);
+        }
         let coordinates = self
             .coordinates
             .iter()
@@ -145,6 +156,9 @@ impl RunSetPoint<'_> {
     /// every exclusion.
     #[must_use]
     pub fn point_key(&self) -> String {
+        if let Some(trial) = self.trial {
+            return format!("trial-{trial}");
+        }
         let mut ids: Vec<&str> = self
             .coordinates
             .iter()
@@ -269,7 +283,7 @@ pub fn retained<'a>(
     composed: &[RunSetPoint<'a>],
 ) -> Option<Vec<RunSetPoint<'a>>> {
     let mut points = composed.to_vec();
-    if state.composition.filters() {
+    if state.composition.filters() && state.mode != super::RunMode::MonteCarlo {
         points.retain(|point| {
             !state
                 .composition
@@ -289,6 +303,9 @@ pub fn retained<'a>(
 pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     #[cfg(any(test, feature = "derivation-test-observation"))]
     crate::cost_probe::record(crate::cost_probe::Derivation::SpaceExpansion);
+    if state.mode == super::RunMode::MonteCarlo {
+        return monte_carlo_points(state);
+    }
     let dimensions: Vec<&RunSetDimension> = expandable_dimensions(state);
     let corners: Vec<&RunSetCorner> = state.enabled_corners().collect();
     let unread = |value: &RunSetValue| value.canonical.is_none();
@@ -322,6 +339,7 @@ pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
             points.push(RunSetPoint {
                 coordinates,
                 corner: Some(corner),
+                trial: None,
             });
         }
     }
@@ -330,8 +348,39 @@ pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     points.extend(swept.into_iter().map(|coordinates| RunSetPoint {
         coordinates,
         corner: None,
+        trial: None,
     }));
     Some(points)
+}
+
+/// A Monte Carlo run's points: the nominal point first where the setup runs
+/// it, then one point per trial, in trial order. The declared axes and
+/// corners do not take part.
+fn monte_carlo_points(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
+    let setup = &state.monte_carlo;
+    let mut points = Vec::new();
+    points
+        .try_reserve_exact(setup.trials as usize + usize::from(setup.nominal_first))
+        .ok()?;
+    if setup.nominal_first {
+        points.push(RunSetPoint {
+            coordinates: Vec::new(),
+            corner: None,
+            trial: None,
+        });
+    }
+    points.extend(setup.trial_numbers().map(|trial| RunSetPoint {
+        coordinates: Vec::new(),
+        corner: None,
+        trial: Some(trial),
+    }));
+    Some(points)
+}
+
+/// How a trial is named wherever its point is: "Trial 7".
+#[must_use]
+pub fn trial_label(trial: u64) -> String {
+    format!("Trial {trial}")
 }
 
 /// One coordinate of each of `dimensions`.
