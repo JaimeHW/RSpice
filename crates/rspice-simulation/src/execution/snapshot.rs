@@ -1428,7 +1428,7 @@ impl PreparedRunSnapshot {
         let global_run_set_has_axes = parts
             .run_set
             .as_ref()
-            .is_some_and(|run_set| run_set.state.enabled_dimensions().next().is_some());
+            .is_some_and(|run_set| run_set.state.spans_points());
         parts.tasks = if global_run_set_has_axes {
             // Resolved before anything is minted, and from the run set's own
             // resolver rather than from a second reading of it here, so the

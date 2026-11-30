@@ -34,9 +34,7 @@ pub fn plan_capture_workload<'a>(
         .unwrap_or(u64::MAX)
         .max(1);
     let points = match run_set::resolve(run_set) {
-        Some(points) if run_set.enabled_dimensions().next().is_some() && !points.is_empty() => {
-            points
-        }
+        Some(points) if run_set.spans_points() && !points.is_empty() => points,
         _ => return CaptureWorkload::uniform(matrix, tasks.len()),
     };
 

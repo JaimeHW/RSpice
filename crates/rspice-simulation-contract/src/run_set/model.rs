@@ -196,6 +196,13 @@ impl RunSetState {
         self.dimensions.iter().filter(|dimension| dimension.enabled)
     }
 
+    /// Whether the run set runs its analyses at points of its own: an
+    /// enabled axis, or Monte Carlo's trials, which need none.
+    #[must_use]
+    pub fn spans_points(&self) -> bool {
+        self.mode == super::RunMode::MonteCarlo || self.enabled_dimensions().next().is_some()
+    }
+
     /// The enabled dimension of a kind, if the run set declares one.
     #[must_use]
     pub fn enabled_dimension_of(&self, kind: RunSetDimensionKind) -> Option<&RunSetDimension> {
