@@ -1323,8 +1323,10 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
             });
         }
     }
+    // Corners & sweeps in Monte Carlo mode judges the gate over its trials.
     if let MonteCarloSpecificationGate::YieldAtLeast { percent } =
         payload.specification_policy.monte_carlo
+        && model.sim_setup.run_set.mode != rspice_simulation_contract::run_set::RunMode::MonteCarlo
         && !plan
             .instances()
             .iter()
@@ -1332,8 +1334,8 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
     {
         advisories.push(PreflightAdvisory {
             message: format!(
-                "The plan accepts a Monte Carlo yield of at least {percent}%, and no Monte Carlo \
-                 analysis is enabled to judge it"
+                "The plan accepts a Monte Carlo yield of at least {percent}%, and Corners & \
+                 sweeps does not run Monte Carlo to judge it"
             ),
             // With no row selected, the view's inspector is the plan's
             // acceptance, where the gate is set.

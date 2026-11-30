@@ -126,8 +126,9 @@ fn a_specification_read_from_a_disabled_analysis_is_advised_on_its_row() {
     );
 }
 
-/// A Monte Carlo yield gate with no Monte Carlo analysis to judge is advised,
+/// A Monte Carlo yield gate with no Monte Carlo run to judge it is advised,
 /// and opens the view with no row selected, which is where the gate is set.
+/// Corners & sweeps in Monte Carlo mode judges it.
 #[test]
 fn a_yield_gate_with_no_monte_carlo_is_advised_on_the_acceptance() {
     let mut state = session_of(runnable_state());
@@ -156,7 +157,6 @@ fn a_yield_gate_with_no_monte_carlo_is_advised_on_the_acceptance() {
     let app = follow(advisory.remediation.unwrap(), Some("gain"));
     assert_eq!(app.state.simulate.selected_specification, None);
 
-    let plan = state.model.sim_setup.analysis_plan.as_mut().unwrap();
-    plan.insert(AnalysisKind::MonteCarlo).unwrap();
+    state.model.sim_setup.run_set.mode = rspice_simulation_contract::run_set::RunMode::MonteCarlo;
     assert_eq!(gate(&state), None);
 }
