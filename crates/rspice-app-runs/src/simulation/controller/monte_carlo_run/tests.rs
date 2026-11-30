@@ -14,7 +14,7 @@ use rspice_results::saved_output::SavedOutputMaterializationStatus;
 use rspice_results::specification::{SpecEntry, SpecificationDefinition};
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::run_set::{
-    StatisticalDistribution, StatisticalParameter, VariesIn,
+    SamplingMethod, StatisticalDistribution, StatisticalParameter, Variation, VariesIn,
 };
 use rspice_simulation_contract::saved_output::SavedOutput;
 
@@ -411,6 +411,120 @@ fn monte_carlo_starts_afresh_when_its_campaign_changes() {
                     sampling, parameter set or deck."),
             "{lines:#?}"
         );
+    }
+}
+
+/// The divider's campaign keeping its trials for resume, run straight
+/// through `trials` trials.
+fn kept_through(trials: u32) -> RunTestHost {
+    let mut state = kept_campaign_on(1);
+    let setup = &mut state.model.sim_setup.run_set.monte_carlo;
+    setup.trials = trials;
+    setup.stop_when_known = false;
+    state
+}
+
+/// Trials one project kept, exported and imported into another, are adopted
+/// by that project's next run of the campaign as its own kept trials are:
+/// it resumes where the exporting run stopped, and its trials hold the
+/// values of one run straight through.
+#[test]
+fn monte_carlo_resumes_trials_another_project_kept() {
+    let mut straight = kept_through(10);
+    run(&mut straight);
+    let whole = members(&straight.model.simulation.retained.runs[0]);
+
+    let mut exporting = kept_through(6);
+    run(&mut exporting);
+    let file = crate::simulation::kept_trials::export(&exporting.model.simulation.retained.runs[0])
+        .expect("a run that kept its trials exports them");
+
+    let mut importing = kept_through(10);
+    let said = crate::simulation::kept_trials::import(
+        &mut importing.model,
+        "divider.rspice-trials",
+        &file,
+    )
+    .expect("trials of the plan's campaign import");
+    assert_eq!(
+        said,
+        "Imported 6 kept trials from divider.rspice-trials as Run 1; the next run of this \
+         campaign adopts them rather than solving them again."
+    );
+    assert_saves(&importing);
+
+    run(&mut importing);
+    let resumed = &importing.model.simulation.retained.runs[0];
+    let lines = log_of(resumed);
+    assert!(
+        lines.iter().any(|line| line
+            == "Monte Carlo resumed at trial 7 of 10: the 6 trials Run 1 kept for this \
+                campaign are adopted, not solved again."),
+        "{lines:#?}"
+    );
+    assert_eq!(solved(resumed), vec![7, 8, 9, 10], "{lines:#?}");
+    assert_eq!(members(resumed), whole);
+    // The adopted trials answer this project's outputs, as the solved ones
+    // do, so its limits judge every trial.
+    let outputs = resumed
+        .analyses
+        .iter()
+        .map(|analysis| {
+            analysis
+                .saved_output_receipts
+                .iter()
+                .map(|receipt| receipt.output_id)
+                .collect::<Vec<_>>()
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    assert_saves(&importing);
+}
+
+/// Trials of another campaign are refused, with a sentence naming the part
+/// that differs, and the run history is left as it was.
+#[test]
+fn kept_trials_of_another_campaign_are_refused_naming_what_differs() {
+    let mut exporting = kept_through(2);
+    run(&mut exporting);
+    let file = crate::simulation::kept_trials::export(&exporting.model.simulation.retained.runs[0])
+        .expect("a run that kept its trials exports them");
+    let refused = "These trials were drawn for another campaign, so a run of this plan cannot \
+                   adopt them: ";
+    let changes: [(fn(&mut MonteCarloSetup), &str); 4] = [
+        (
+            |setup| setup.seed = 54321,
+            "their seed is 12345 where this plan's is 54321.",
+        ),
+        (
+            |setup| setup.parameters[0].sigma = 5.0,
+            "their statistical parameters differ from this plan's.",
+        ),
+        (
+            |setup| setup.method = SamplingMethod::LatinHypercube,
+            "their sampling is Random where this plan's is Latin hypercube.",
+        ),
+        (
+            |setup| {
+                setup.seed = 7;
+                setup.variation = Variation::Mismatch;
+            },
+            "their seed is 12345 where this plan's is 7 and their variation is Both where \
+             this plan's is Mismatch.",
+        ),
+    ];
+    for (change, differs) in changes {
+        let mut importing = kept_through(4);
+        change(&mut importing.model.sim_setup.run_set.monte_carlo);
+        assert_eq!(
+            crate::simulation::kept_trials::import(
+                &mut importing.model,
+                "other.rspice-trials",
+                &file
+            ),
+            Err(format!("{refused}{differs}"))
+        );
+        assert!(importing.model.simulation.retained.runs.is_empty());
     }
 }
 

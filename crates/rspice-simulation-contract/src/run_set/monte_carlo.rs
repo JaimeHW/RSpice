@@ -260,6 +260,73 @@ impl MonteCarloSetup {
         }
     }
 
+    /// Why trials `kept` for a campaign cannot be adopted by a run of this
+    /// setup: a sentence naming each part of the campaign that differs.
+    /// `None` where only the deck can still differ, which a run compares
+    /// once it has prepared its own.
+    #[must_use]
+    pub fn unlike(&self, kept: &rspice_results::run_facts::MonteCarloCampaign) -> Option<String> {
+        let plan = self.campaign(String::new());
+        let mut parts = Vec::new();
+        if kept.seed != plan.seed {
+            parts.push(format!(
+                "their seed is {} where this plan's is {}",
+                kept.seed, plan.seed
+            ));
+        }
+        if kept.method != plan.method {
+            let label = |method: &str| {
+                SamplingMethod::ALL
+                    .into_iter()
+                    .find(|known| format!("{known:?}") == method)
+                    .map_or_else(|| method.to_owned(), |known| known.label().to_owned())
+            };
+            parts.push(format!(
+                "their sampling is {} where this plan's is {}",
+                label(&kept.method),
+                self.method.label()
+            ));
+        }
+        if kept.variation != plan.variation {
+            let label = |variation: &str| {
+                Variation::ALL
+                    .into_iter()
+                    .find(|known| format!("{known:?}") == variation)
+                    .map_or_else(|| variation.to_owned(), |known| known.label().to_owned())
+            };
+            parts.push(format!(
+                "their variation is {} where this plan's is {}",
+                label(&kept.variation),
+                self.variation.label()
+            ));
+        }
+        if kept.parameters != plan.parameters {
+            let rows = |count: usize| match count {
+                1 => "1 statistical parameter".to_owned(),
+                count => format!("{count} statistical parameters"),
+            };
+            parts.push(if kept.parameters.len() == plan.parameters.len() {
+                "their statistical parameters differ from this plan's".to_owned()
+            } else {
+                format!(
+                    "they vary {} where this plan varies {}",
+                    rows(kept.parameters.len()),
+                    plan.parameters.len()
+                )
+            });
+        }
+        let last = parts.pop()?;
+        let parts = if parts.is_empty() {
+            last
+        } else {
+            format!("{} and {last}", parts.join(", "))
+        };
+        Some(format!(
+            "These trials were drawn for another campaign, so a run of this plan cannot adopt \
+             them: {parts}."
+        ))
+    }
+
     /// The parameter `id` names.
     #[must_use]
     pub fn parameter(&self, id: &str) -> Option<&StatisticalParameter> {

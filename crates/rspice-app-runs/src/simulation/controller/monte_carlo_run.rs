@@ -273,8 +273,9 @@ impl SimulationController {
 
     /// `analysis`, kept by an earlier run, as the result of `task` of the
     /// run now starting: the task's identity, plan revision and snapshot,
-    /// at the task's point. `None` where the task cannot be identified,
-    /// which leaves it to be solved.
+    /// at the task's point, its saved outputs the task's own. `None` where
+    /// the task cannot be identified, or asks for an output the kept
+    /// analysis does not answer, which leaves it to be solved.
     fn as_result_of(
         &self,
         analysis: &crate::state::AnalysisResult,
@@ -294,8 +295,34 @@ impl SimulationController {
                 .with_family_member(task.family_member().cloned())
         })
         .ok()?;
+        // Each output the kept analysis evaluated is the task's output of
+        // the same expression: the trials of another project name that
+        // project's outputs, and this run's specifications read its own.
+        let contracts = task.saved_output_contracts();
+        if analysis.saved_output_receipts.len() != contracts.len() {
+            return None;
+        }
+        let receipts = analysis
+            .saved_output_receipts
+            .iter()
+            .map(|kept| {
+                contracts
+                    .iter()
+                    .find(|contract| {
+                        contract.name() == kept.name
+                            && contract.source_expression() == kept.source_expression
+                            && contract.kind() == kept.output_kind
+                            && contract.complex_policy() == kept.complex_policy
+                            && contract.save() == kept.save
+                    })
+                    .map(|contract| {
+                        contract.receipt(kept.status.clone(), kept.source_bindings.clone())
+                    })
+            })
+            .collect::<Option<Vec<_>>>()?;
         let mut own = analysis.clone();
         own.id = 0;
+        own.saved_output_receipts = receipts;
         Some(own.with_provenance(provenance))
     }
 

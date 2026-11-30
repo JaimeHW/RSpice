@@ -56,6 +56,7 @@ pub mod simulation {
     pub use rspice_simulation_contract::config;
     pub mod controller;
     pub use rspice_simulation::execution;
+    pub mod kept_trials;
     #[cfg(test)]
     pub use rspice_simulation_contract::cost_probe;
     pub(crate) mod manual_run;
