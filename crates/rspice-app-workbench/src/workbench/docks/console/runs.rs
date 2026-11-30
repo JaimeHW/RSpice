@@ -878,8 +878,8 @@ impl RunsCommand {
             _ => return None,
         };
         Some(format!(
-            "Runs {what} of Run {run} again: into Run {run} while its design and test stand \
-             as it ran them, and otherwise into a new run named after it.",
+            "Runs {what} of Run {run} again. If the design and test have not changed since \
+             Run {run}, the results fill Run {run}; otherwise they go into a new run.",
             run = row.run
         ))
     }

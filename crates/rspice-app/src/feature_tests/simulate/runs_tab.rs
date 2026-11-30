@@ -696,7 +696,7 @@ fn rerun_failed_runs_the_failed_task_again_into_its_run() {
         RunsCommand::RerunFailed
             .hint(Some(&failed), &before)
             .as_deref()
-            .and_then(|hint| hint.split(':').next()),
+            .and_then(|hint| hint.split('.').next()),
         Some("Runs the 1 failed point of Run 1 again")
     );
     runs::act_on_selected(&mut app, RunsCommand::RerunFailed);
