@@ -19,7 +19,7 @@
 
 use egui::{Rect, Ui, Vec2, pos2, vec2};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-use rspice_simulation_contract::run_set::RunSetDimensionKind;
+use rspice_simulation_contract::run_set::{RunMode, RunSetDimensionKind};
 
 use super::{reference_processes, reference_pvt_label};
 use crate::product::{AnalysisInstanceId, ProcessCorner, SimulationPlanId};
@@ -143,7 +143,12 @@ const SEE_RUNS: &str = " \u{00b7} Runs tab";
 
 fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCopy {
     let test = model.sim_setup.active_plan_name().as_str().to_owned();
-    let runs = || format!("{} \u{00b7} {}", analysis_count(model), pvt_summary(model));
+    // Where Run resumes a Monte Carlo campaign, that is the whole line:
+    // beside the analyses' count it would run past the chip's cap.
+    let runs = || match resumes_at(model) {
+        Some(_) if model.sim_setup.run_set.mode == RunMode::MonteCarlo => pvt_summary(model),
+        _ => format!("{} \u{00b7} {}", analysis_count(model), pvt_summary(model)),
+    };
     let (lead, title, summary) = match state {
         ChipState::Idle => (ChipLead::Icon(WorkbenchIcon::Sliders), test.clone(), runs()),
         ChipState::Checking => (ChipLead::Busy, format!("Checking {test}\u{2026}"), runs()),
