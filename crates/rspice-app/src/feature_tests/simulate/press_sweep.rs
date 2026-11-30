@@ -746,7 +746,10 @@ const DEAD_CONTROLS: &[&str] = &[];
 /// Four since the operating point's temperature became three side-by-side
 /// choices: its selected "Follow run set" holds its selection like the
 /// Options page's preset does.
-const HELD_SELECTION_CEILING: usize = 4;
+///
+/// Five since Corners & sweeps chooses its run mode: its selected "Sweeps and
+/// corners" holds its selection the same way.
+const HELD_SELECTION_CEILING: usize = 5;
 
 /// Presses whose whole product leaves this process.
 ///
@@ -812,6 +815,7 @@ const MODAL_OPENERS_FLOOR: usize = 1;
 /// neither total can be quietly re-cut.
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Analyses/Transient", 1, 1),
+    ("RunSet", 1, 0),
     ("Solver", 1, 0),
     ("analysis options · Operating point", 2, 0),
 ];
