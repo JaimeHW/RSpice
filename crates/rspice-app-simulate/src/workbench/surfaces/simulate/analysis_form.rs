@@ -15,7 +15,6 @@ mod disto;
 mod envelope;
 mod fourier;
 mod harmonic_balance;
-mod monte_carlo;
 pub(super) use small_signal_at::TransientChoice;
 pub(super) use transient::AccuracyFacts;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;
@@ -53,7 +52,6 @@ mod variable_sweep;
 
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
-use prerequisites::study_base_row;
 #[cfg(test)]
 pub(super) use prerequisites::uses_field;
 pub(crate) use rows::*;
@@ -116,7 +114,6 @@ pub(super) fn form(
     // `None` for every analysis that is not a transfer function.
     tf_inference: Option<&Result<TfRunConfig, String>>,
     op_context: OpContextAvailability,
-    study_bases: &[(crate::product::AnalysisInstanceId, String)],
     facts: &TestFacts,
 ) {
     // Each row keeps its own form gap above it.
@@ -148,7 +145,6 @@ pub(super) fn form(
             );
             small_signal_at::rows(ui, &mut setup.at, &facts.transients, refusal);
         }
-        AnalysisDraft::MonteCarlo(setup) => monte_carlo::fields(ui, setup, study_bases),
         AnalysisDraft::Pss(setup) => pss::fields(
             ui,
             setup,

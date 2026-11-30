@@ -132,7 +132,6 @@ fn a_specification_read_from_a_disabled_analysis_is_advised_on_its_row() {
 #[test]
 fn a_yield_gate_with_no_monte_carlo_is_advised_on_the_acceptance() {
     let mut state = session_of(runnable_state());
-    without(&mut state, AnalysisKind::MonteCarlo);
     let plan_id = state.model.sim_setup.analysis_plan.as_ref().unwrap().id();
     state
         .model

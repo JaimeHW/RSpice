@@ -105,52 +105,6 @@ fn hb_transient_startup_controls_reach_the_solver_and_follow_mode_changes() {
 }
 
 #[test]
-fn configured_study_form_writer_shares_base_ownership() {
-    let (mut harness, id) = studio(AnalysisKind::MonteCarlo);
-    let plan = harness.model.sim_setup.stable_analysis_plan_mut().unwrap();
-    let ac = plan.insert(AnalysisKind::Ac).unwrap().0;
-    let tran = plan.insert(AnalysisKind::Transient).unwrap().0;
-    plan.edit(id, |draft| {
-        let AnalysisDraft::MonteCarlo(state) = draft else {
-            unreachable!()
-        };
-        state.base_analysis = Some(ac);
-    })
-    .unwrap();
-    assert!(
-        !offered(&harness, id)
-            .iter()
-            .any(|(option, _)| *option == O::Itl4)
-    );
-    assert!(
-        super::super::page_solver::write_numeric_record(&mut harness.cx(), id, O::Itl4, "91")
-            .is_err()
-    );
-    super::super::page_solver::write_numeric_record(&mut harness.cx(), id, O::Itl1, "60").unwrap();
-    assert_eq!(row_of(&harness, id, O::Itl1).origin, STUDY_DEFAULT_ORIGIN);
-    assert!(offered(&harness, id).contains(&(O::Itl1, STUDY_DEFAULT_ORIGIN)));
-    harness
-        .model
-        .sim_setup
-        .stable_analysis_plan_mut()
-        .unwrap()
-        .edit(id, |draft| {
-            let AnalysisDraft::MonteCarlo(state) = draft else {
-                unreachable!()
-            };
-            state.base_analysis = Some(tran);
-        })
-        .unwrap();
-    assert!(
-        offered(&harness, id)
-            .iter()
-            .any(|(option, _)| *option == O::Itl4)
-    );
-    super::super::page_solver::write_numeric_record(&mut harness.cx(), id, O::Itl4, "91").unwrap();
-    assert_eq!(authored(&harness, id, O::Itl4).as_deref(), Some("91"));
-}
-
-#[test]
 fn time_stepped_forms_can_author_and_clear_their_step_ceiling() {
     for kind in [AnalysisKind::Pss, AnalysisKind::Envelope] {
         let (mut harness, instance) = studio(kind);

@@ -1255,7 +1255,6 @@ fn unread_output(
 }
 
 fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightAdvisory>) {
-    use crate::simulation::plan::AnalysisKind;
     use crate::state::MonteCarloSpecificationGate;
     use rspice_simulation::netlist_preparation::measurements::append_to_generated_source;
 
@@ -1327,10 +1326,6 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
     if let MonteCarloSpecificationGate::YieldAtLeast { percent } =
         payload.specification_policy.monte_carlo
         && model.sim_setup.run_set.mode != rspice_simulation_contract::run_set::RunMode::MonteCarlo
-        && !plan
-            .instances()
-            .iter()
-            .any(|instance| instance.enabled() && instance.kind() == AnalysisKind::MonteCarlo)
     {
         advisories.push(PreflightAdvisory {
             message: format!(

@@ -11,7 +11,6 @@ use crate::envelope_draft::EnvelopeDialogState;
 use crate::fourier_draft::FourierDialogState;
 use crate::hb_draft::HbDialogState;
 use crate::hbnoise_draft::{HbNoiseDraft, validate_hbnoise};
-use crate::mc_draft::McDialogState;
 use crate::op_draft::OpDialogState;
 use crate::pac_draft::PacDialogState;
 use crate::periodic_carrier::PeriodicCarrier;
@@ -59,8 +58,6 @@ pub enum AnalysisDraft {
     PoleZero(PzDialogState),
     #[serde(rename = "sens")]
     Sensitivity(SensDialogState),
-    #[serde(rename = "mc")]
-    MonteCarlo(McDialogState),
     #[serde(rename = "pss")]
     Pss(PssDialogState),
     #[serde(rename = "stb")]
@@ -129,7 +126,6 @@ impl AnalysisDraft {
             AnalysisKind::Noise => Self::Noise(NoiseDraft::default()),
             AnalysisKind::PoleZero => Self::PoleZero(initialized_default!(PzDialogState)),
             AnalysisKind::Sensitivity => Self::Sensitivity(initialized_default!(SensDialogState)),
-            AnalysisKind::MonteCarlo => Self::MonteCarlo(initialized_default!(McDialogState)),
             AnalysisKind::Pss => Self::Pss(initialized_default!(PssDialogState)),
             AnalysisKind::Stb => Self::Stb(initialized_default!(StbDialogState)),
             AnalysisKind::HarmonicBalance => {
@@ -187,10 +183,6 @@ impl AnalysisDraft {
                 homotopy: None,
                 ..SolverOwnership::NONE
             },
-            Self::MonteCarlo(state) if state.base_analysis.is_none() => SolverOwnership {
-                time_integration: Some(false),
-                ..SolverOwnership::NONE
-            },
             Self::Envelope(state) => SolverOwnership {
                 multirate_envelope_dc: state
                     .multirate_enabled
@@ -236,7 +228,6 @@ impl AnalysisDraft {
             Self::Noise(_) => AnalysisKind::Noise,
             Self::PoleZero(_) => AnalysisKind::PoleZero,
             Self::Sensitivity(_) => AnalysisKind::Sensitivity,
-            Self::MonteCarlo(_) => AnalysisKind::MonteCarlo,
             Self::Pss(_) => AnalysisKind::Pss,
             Self::Stb(_) => AnalysisKind::Stb,
             Self::HarmonicBalance(_) => AnalysisKind::HarmonicBalance,
@@ -386,7 +377,6 @@ impl AnalysisDraft {
             Self::OperatingPoint(state) => state.prepare_after_restore(),
             Self::PoleZero(state) => state.initialized = true,
             Self::Sensitivity(state) => state.initialized = true,
-            Self::MonteCarlo(state) => state.initialized = true,
             Self::Pss(state) => state.initialized = true,
             Self::Stb(state) => state.initialized = true,
             Self::HarmonicBalance(state) => state.initialized = true,

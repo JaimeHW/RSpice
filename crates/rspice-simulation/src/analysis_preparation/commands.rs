@@ -12,12 +12,6 @@ pub fn analysis_spec_to_spice_line<R, A>(
     spec: &AnalysisSpec,
 ) -> Result<String, String> {
     match spec {
-        AnalysisSpec::MonteCarlo { .. } => {
-            let AnalysisDraft::MonteCarlo(draft) = draft else {
-                return Err("Monte Carlo specification requires its authored draft".into());
-            };
-            build_monte_carlo_command(draft)
-        }
         AnalysisSpec::Pss { .. } => {
             let AnalysisDraft::Pss(draft) = draft else {
                 return Err("PSS specification requires its authored draft".into());
@@ -102,52 +96,6 @@ pub fn analysis_spec_to_spice_line<R, A>(
         AnalysisSpec::Qpnoise { .. } => Ok(spec.qpnoise_card()?.to_spice()),
         _ => crate::analysis_preparation::analysis_spec_to_config(spec).map(|cfg| cfg.to_spice()),
     }
-}
-
-fn build_monte_carlo_command(
-    draft: &rspice_simulation_contract::mc_draft::McDialogState,
-) -> Result<String, String> {
-    let mut mc_state = draft.clone();
-    mc_state.ensure_initialized();
-    let mc_cfg = mc_state
-        .to_config()
-        .map_err(|e| format!("invalid Monte Carlo settings: {}", e))?;
-
-    let mut cmd = format!(".mc {}", mc_cfg.num_runs);
-    if mc_cfg.first_trial != 0 {
-        cmd.push_str(&format!(" START {}", mc_cfg.first_trial));
-    }
-    if mc_cfg.variation_source.uses_stated_spread() {
-        let dist_keyword = match mc_cfg.distribution {
-            rspice_simulation_contract::mc_draft::McDistribution::Gaussian => "GAUSS",
-            rspice_simulation_contract::mc_draft::McDistribution::Uniform => "UNIFORM",
-            rspice_simulation_contract::mc_draft::McDistribution::WorstCase => "WORSTCASE",
-        };
-        let relative_spread = mc_cfg.variation_pct / 100.0;
-        cmd.push_str(&format!(" DIST {dist_keyword} SPREAD {relative_spread}"));
-    }
-    if let Some(seed) = mc_cfg.seed {
-        cmd.push_str(&format!(" SEED {seed}"));
-    }
-    if mc_cfg.confidence_pct != 95.0 {
-        cmd.push_str(&format!(" CONFIDENCE {}", mc_cfg.confidence_pct));
-    }
-    if let rspice_results::monte_carlo::MonteCarloMeanMethod::PercentileBootstrap {
-        resamples,
-        seed,
-    } = mc_cfg.confidence_method
-    {
-        cmd.push_str(&format!(
-            " CI BOOTSTRAP RESAMPLES {resamples} BOOTSEED {seed}"
-        ));
-    }
-    // `PARAMS` is written only when a subset was named. The card refuses
-    // the keyword with an empty list, and an absent keyword is how it
-    // spells "every eligible parameter", so this stays a conditional tail.
-    if !mc_cfg.params.is_empty() {
-        cmd.push_str(&format!(" PARAMS {}", mc_cfg.params.join(" ")));
-    }
-    Ok(cmd)
 }
 
 fn build_pss_command(
@@ -666,141 +614,6 @@ const fn yes_or_no(value: bool) -> &'static str {
 mod tests {
     use super::*;
 
-    #[test]
-    fn monte_carlo_trial_range_persists_and_reaches_the_generated_card() {
-        use rspice_simulation_contract::mc_draft::{McConfig, McDialogState};
-        let mut mc = McDialogState::from_config(&McConfig {
-            first_trial: 37,
-            num_runs: 5,
-            ..Default::default()
-        });
-        for restored in [
-            serde_json::from_str::<McDialogState>(&serde_json::to_string(&mc).unwrap()).unwrap(),
-            ron::from_str::<McDialogState>(&ron::to_string(&mc).unwrap()).unwrap(),
-        ] {
-            assert_eq!(restored.to_config().unwrap().first_trial, 37);
-        }
-        let command = build_monte_carlo_command(&mc).unwrap();
-        let parsed = rspice_core::Netlist::parse(&format!("range\n{command}\n.end\n")).unwrap();
-        let rspice_core::netlist::AnalysisCommand::MonteCarlo(card) = &parsed.analyses[0] else {
-            panic!("MC");
-        };
-        assert_eq!((card.first_trial, card.runs), (37, 5));
-        let legacy: McDialogState = serde_json::from_str(r#"{"num_runs":"5"}"#).unwrap();
-        assert_eq!(legacy.first_trial, "0");
-        mc.first_trial = u32::MAX.to_string();
-        assert!(mc.to_config().is_err());
-    }
-
-    #[test]
-    fn monte_carlo_seed_draft_reaches_the_engine_at_full_width_including_zero() {
-        for seed in [
-            0_u64,
-            (1_u64 << 32) + 1,
-            (1_u64 << 53) + 1,
-            u64::MAX - 1,
-            u64::MAX,
-        ] {
-            let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
-            mc.ensure_initialized();
-            mc.seed = seed.to_string();
-            let command = build_monte_carlo_command(&mc).expect("all u64 seeds are authorable");
-            let netlist =
-                rspice_core::netlist::Netlist::parse(&format!("MC seed\n{command}\n.end\n"))
-                    .unwrap();
-            let rspice_core::netlist::AnalysisCommand::MonteCarlo(mc) = &netlist.analyses[0] else {
-                panic!("missing MC command")
-            };
-            assert_eq!(mc.seed, Some(seed), "{command}");
-        }
-    }
-
-    #[test]
-    fn monte_carlo_confidence_draft_emits_exact_reproducible_card() {
-        use rspice_results::monte_carlo::MonteCarloMeanMethod;
-        use rspice_simulation_contract::mc_draft::McConfig;
-        use rspice_simulation_contract::mc_draft::McDialogState;
-        for method in [
-            MonteCarloMeanMethod::StudentT,
-            MonteCarloMeanMethod::PercentileBootstrap {
-                resamples: 257,
-                seed: u64::MAX,
-            },
-        ] {
-            let mc = McDialogState::from_config(&McConfig {
-                confidence_pct: 90.12345678912345,
-                confidence_method: method,
-                params: vec!["rload".into()],
-                ..Default::default()
-            });
-            let command = build_monte_carlo_command(&mc).unwrap();
-            let parsed =
-                rspice_core::Netlist::parse(&format!("MC confidence\n{command}\n.end\n")).unwrap();
-            let rspice_core::netlist::AnalysisCommand::MonteCarlo(card) = &parsed.analyses[0]
-            else {
-                panic!("MC")
-            };
-            assert_eq!(card.confidence_pct, 90.12345678912345);
-            assert_eq!(card.params, ["RLOAD"]);
-            match (method, card.confidence_method) {
-                (
-                    MonteCarloMeanMethod::StudentT,
-                    rspice_core::netlist::MonteCarloMeanConfidenceMethod::StudentT,
-                ) => (),
-                (
-                    MonteCarloMeanMethod::PercentileBootstrap { resamples, seed },
-                    rspice_core::netlist::MonteCarloMeanConfidenceMethod::PercentileBootstrap {
-                        resamples: actual,
-                        seed: actual_seed,
-                    },
-                ) => {
-                    assert_eq!(actual, resamples);
-                    assert_eq!(actual_seed, seed);
-                }
-                _ => panic!("method changed"),
-            }
-        }
-    }
-
-    #[test]
-    fn monte_carlo_spread_preserves_the_computed_engine_value() {
-        let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
-        mc.ensure_initialized();
-        mc.variation_pct = "1.234567891234567".to_owned();
-        let command = build_monte_carlo_command(&mc).unwrap();
-        let netlist =
-            rspice_core::netlist::Netlist::parse(&format!("MC spread\n{command}\n.end\n")).unwrap();
-        let rspice_core::netlist::AnalysisCommand::MonteCarlo(mc) = &netlist.analyses[0] else {
-            panic!("missing MC command")
-        };
-        assert_eq!(
-            mc.relative_spread.to_bits(),
-            (1.234567891234567_f64 / 100.0).to_bits(),
-            "{command}"
-        );
-    }
-
-    #[test]
-    fn monte_carlo_deck_statistics_preserve_inactive_buffers_without_emitting_them() {
-        let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
-        mc.ensure_initialized();
-        mc.variation_source_idx = 1;
-        mc.variation_pct = "unfinished(".to_owned();
-        mc.distribution_idx = usize::MAX;
-        let command = build_monte_carlo_command(&mc).unwrap();
-        assert!(!command.contains("DIST"), "{command}");
-        assert!(!command.contains("SPREAD"), "{command}");
-        assert!(!command.contains("SEED"), "{command}");
-        assert_eq!(mc.variation_pct, "unfinished(");
-        assert_eq!(mc.distribution_idx, usize::MAX);
-        mc.variation_source_idx = 0;
-        assert!(build_monte_carlo_command(&mc).is_err());
-    }
-
-    /// The directive builder is the one path every surface takes, so it is
-    /// where a stale probe reference has to be caught. Checking only in the
-    /// form would leave a plan built before the probe was deleted still able
-    /// to write a deck naming it.
     #[test]
     fn a_plan_referencing_a_deleted_loop_probe_is_refused_by_name() {
         use rspice_design::schematic::{component::Component, component_type::ComponentType};

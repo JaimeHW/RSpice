@@ -80,16 +80,6 @@ where
             }
         };
 
-        if matches!(instance.draft(), AnalysisDraft::MonteCarlo(_)) {
-            match crate::analysis_preparation::compile_study_base(&inputs, plan, instance.draft()) {
-                Ok(base) => spec_options.study_base = base,
-                Err(error) => {
-                    errors.push(format!("{}: {error}", instance.display_name()));
-                    continue;
-                }
-            }
-        }
-
         let transient_resumes = if let AnalysisDraft::Transient(draft) = instance.draft() {
             match crate::transient_checkpoint::preparation::selected_images(
                 inputs

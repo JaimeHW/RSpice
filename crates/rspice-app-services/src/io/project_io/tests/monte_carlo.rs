@@ -1,42 +1,6 @@
-//! Monte Carlo draft and retained statistical evidence persistence.
+//! Retained Monte Carlo statistical evidence persistence.
 
 use super::*;
-
-#[test]
-fn monte_carlo_project_restore_distinguishes_legacy_default_from_explicit_zero() {
-    let project = project_with_execution_context();
-    let serialized = serialize_project_file(&project).unwrap();
-    for (field, text, expected) in [
-        ("seed", "0", None),
-        ("seed", "7", Some(7)),
-        ("explicit_seed", "0", Some(0)),
-        ("explicit_seed", "18446744073709551615", Some(u64::MAX)),
-    ] {
-        let mut value: serde_json::Value = serde_json::from_str(&serialized).unwrap();
-        let draft = serialized_analysis_instance_mut(&mut value, "mc")["draft"]["draft"]
-            .as_object_mut()
-            .unwrap();
-        // This fixture's inactive MC editor starts empty. Supply a runnable
-        // analysis before testing which random stream survives project load.
-        draft.insert("num_runs".to_owned(), serde_json::json!("2"));
-        draft.insert("variation_pct".to_owned(), serde_json::json!("5"));
-        draft.remove("explicit_seed");
-        draft.insert(field.to_owned(), serde_json::json!(text));
-        let loaded = load_project_text(&value.to_string(), None).unwrap();
-        let context = loaded.file.execution_context.unwrap();
-        let stable = context.simulation_plan.stable_analysis_plan().unwrap();
-        let instance = stable
-            .instances()
-            .iter()
-            .find(|instance| instance.kind() == AnalysisKind::MonteCarlo)
-            .unwrap();
-        let AnalysisDraft::MonteCarlo(mut draft) = instance.draft().clone() else {
-            panic!("wrong draft");
-        };
-        draft.ensure_initialized();
-        assert_eq!(draft.to_config().unwrap().seed, expected, "{field}={text}");
-    }
-}
 
 #[test]
 fn project_file_round_trips_exact_result_family_metadata() {

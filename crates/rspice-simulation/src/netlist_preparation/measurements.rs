@@ -12,23 +12,17 @@ fn failure(message: impl Into<String>) -> PreparationError {
 }
 
 /// Families whose Studio executors evaluate native `.MEAS` statements.
-/// Study owners inherit their exact configured base's family.
 fn family(
-    mut id: AnalysisInstanceId,
+    id: AnalysisInstanceId,
     drafts: &HashMap<AnalysisInstanceId, &AnalysisDraft>,
 ) -> Option<&'static str> {
-    let mut visited = HashSet::new();
-    while visited.insert(id) {
-        match *drafts.get(&id)? {
-            AnalysisDraft::Transient(_) => return Some("TRAN"),
-            AnalysisDraft::Ac(_) => return Some("AC"),
-            AnalysisDraft::DcSweep(_) => return Some("DC"),
-            AnalysisDraft::Noise(_) => return Some("NOISE"),
-            AnalysisDraft::MonteCarlo(config) => id = config.base_analysis?,
-            _ => return None,
-        }
+    match *drafts.get(&id)? {
+        AnalysisDraft::Transient(_) => Some("TRAN"),
+        AnalysisDraft::Ac(_) => Some("AC"),
+        AnalysisDraft::DcSweep(_) => Some("DC"),
+        AnalysisDraft::Noise(_) => Some("NOISE"),
+        _ => None,
     }
-    None
 }
 
 /// Append the plan's authored measurements to `source`, the design's deck,

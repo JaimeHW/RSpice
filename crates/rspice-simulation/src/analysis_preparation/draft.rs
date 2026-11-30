@@ -111,17 +111,6 @@ where
                 modes: config.modes,
             }
         }
-        AnalysisDraft::MonteCarlo(draft) => {
-            let mut draft = draft.clone();
-            draft.ensure_initialized();
-            let config = draft
-                .to_config()
-                .map_err(|error| format!("invalid Monte Carlo settings: {error}"))?;
-            AnalysisSpec::MonteCarlo {
-                variation_source: config.variation_source,
-                params: config.params,
-            }
-        }
         AnalysisDraft::Pss(draft) => crate::analysis_preparation::build_pss_spec(draft)?,
         AnalysisDraft::HarmonicBalance(draft) => {
             crate::analysis_preparation::build_harmonic_balance_spec(draft)?

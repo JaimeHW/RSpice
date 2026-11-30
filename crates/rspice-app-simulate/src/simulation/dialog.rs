@@ -16,9 +16,6 @@
 // RF/Microwave
 pub(crate) mod sp;
 
-// Statistical/Parametric
-pub(crate) mod mc;
-
 // Envelope/Fourier
 pub(crate) mod envelope;
 pub(crate) mod soa;
@@ -55,9 +52,6 @@ pub use rspice_simulation_contract::xf_draft::XfDialogState;
 // Re-exports - Stability/Sensitivity
 pub use rspice_simulation_contract::sens_draft::SensDialogState;
 pub use rspice_simulation_contract::stb_draft::{StbDialogState, StbProbeReference};
-
-// Re-exports - Statistical/Parametric
-pub use mc::McDialogState;
 
 // Re-exports - Temperature
 

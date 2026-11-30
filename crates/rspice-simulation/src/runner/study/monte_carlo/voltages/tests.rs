@@ -179,13 +179,4 @@ fn all_node_monte_carlo_roster_does_not_require_a_nominal_operating_point() {
         basis.observe(changed),
         Err(SimulationError::InvalidConfig(_))
     ));
-    let mut draft = rspice_simulation_contract::mc_draft::McDialogState::from_config(
-        &rspice_simulation_contract::mc_draft::McConfig::default(),
-    );
-    draft.histogram_bins = "7".into();
-    let config = draft.to_config().unwrap();
-    assert!(config.base_analysis.is_none());
-    assert_eq!(config.histogram_bins, 7);
-    draft.histogram_bins = "0".into();
-    assert!(draft.to_config().is_err());
 }

@@ -24,22 +24,6 @@ pub fn analysis_spec_execution_options(
                 ..Default::default()
             })
         }
-        AnalysisSpec::MonteCarlo { .. } => {
-            let AnalysisDraft::MonteCarlo(draft) = draft else {
-                return Err("Monte Carlo specification requires its authored draft".into());
-            };
-            let mut draft = draft.clone();
-            draft.ensure_initialized();
-            let config = draft.to_config()?;
-            Ok(SpecExecutionOptions {
-                mc_histogram_bins: config
-                    .base_analysis
-                    .is_none()
-                    .then_some(config.histogram_bins),
-                mc_statistics: config.statistics,
-                ..Default::default()
-            })
-        }
         AnalysisSpec::Pac => {
             let AnalysisDraft::Pac(draft) = draft else {
                 return Err("PAC specification requires its authored draft".into());

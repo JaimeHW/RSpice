@@ -32,8 +32,6 @@ pub enum AnalysisKind {
     PoleZero,
     #[serde(rename = "sens")]
     Sensitivity,
-    #[serde(rename = "mc")]
-    MonteCarlo,
     #[serde(rename = "pss")]
     Pss,
     #[serde(rename = "stb")]
@@ -111,7 +109,7 @@ impl AnalysisKind {
     }
 
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 29] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -119,7 +117,6 @@ impl AnalysisKind {
         Self::Noise,
         Self::PoleZero,
         Self::Sensitivity,
-        Self::MonteCarlo,
         Self::Pss,
         Self::Stb,
         Self::HarmonicBalance,
@@ -197,7 +194,6 @@ impl AnalysisKind {
             Self::Noise => "noise",
             Self::PoleZero => "pz",
             Self::Sensitivity => "sens",
-            Self::MonteCarlo => "mc",
             Self::Pss => "pss",
             Self::Stb => "stb",
             Self::HarmonicBalance => "hb",
@@ -234,29 +230,28 @@ impl AnalysisKind {
             Self::Noise => 4,
             Self::PoleZero => 5,
             Self::Sensitivity => 6,
-            Self::MonteCarlo => 7,
-            Self::Pss => 8,
-            Self::Stb => 9,
-            Self::HarmonicBalance => 10,
-            Self::SParameter => 11,
-            Self::Pac => 12,
-            Self::Pnoise => 13,
-            Self::Pxf => 14,
-            Self::Pstb => 15,
-            Self::TransferFunction => 16,
-            Self::Envelope => 17,
-            Self::Fourier => 18,
-            Self::Disto => 19,
-            Self::Qpss => 20,
-            Self::Hbsp => 21,
-            Self::Hbnoise => 22,
-            Self::Psp => 23,
-            Self::Qpac => 24,
-            Self::Qpnoise => 25,
-            Self::Qpxf => 26,
-            Self::DcMismatch => 27,
-            Self::AcData => 28,
-            Self::Fft => 29,
+            Self::Pss => 7,
+            Self::Stb => 8,
+            Self::HarmonicBalance => 9,
+            Self::SParameter => 10,
+            Self::Pac => 11,
+            Self::Pnoise => 12,
+            Self::Pxf => 13,
+            Self::Pstb => 14,
+            Self::TransferFunction => 15,
+            Self::Envelope => 16,
+            Self::Fourier => 17,
+            Self::Disto => 18,
+            Self::Qpss => 19,
+            Self::Hbsp => 20,
+            Self::Hbnoise => 21,
+            Self::Psp => 22,
+            Self::Qpac => 23,
+            Self::Qpnoise => 24,
+            Self::Qpxf => 25,
+            Self::DcMismatch => 26,
+            Self::AcData => 27,
+            Self::Fft => 28,
         }
     }
 
@@ -270,7 +265,6 @@ impl AnalysisKind {
             Self::Noise => "Noise",
             Self::PoleZero => "Pole-zero",
             Self::Sensitivity => "Sensitivity",
-            Self::MonteCarlo => "Monte Carlo",
             Self::Pss => "Periodic steady state",
             Self::Stb => "Stability",
             Self::HarmonicBalance => "Harmonic balance",
@@ -313,7 +307,6 @@ impl AnalysisKind {
             Self::Noise => ".noise",
             Self::PoleZero => ".pz",
             Self::Sensitivity => ".sens",
-            Self::MonteCarlo => ".mc",
             Self::Pss => ".pss",
             Self::Stb => ".stb",
             Self::HarmonicBalance => ".hb",
@@ -362,7 +355,6 @@ impl AnalysisKind {
             Self::Qpac => "QPAC",
             Self::Qpnoise => "QPNOISE",
             Self::Qpxf => "QPXF",
-            Self::MonteCarlo => "MC",
             Self::DcMismatch => "DCMATCH",
             Self::Fourier => "FOUR",
             Self::Disto => "DISTO",
@@ -424,7 +416,6 @@ impl AnalysisKind {
             Self::Qpac => "Small-signal response around a QPSS",
             Self::Qpnoise => "Noise around a quasi-periodic steady state",
             Self::Qpxf => "Gain from one input to one output around a QPSS",
-            Self::MonteCarlo => "Outputs over random samples of the parameters' spread",
             Self::DcMismatch => "Output offset from device mismatch, by contributor",
             Self::Fourier => "Harmonics and distortion of a transient's waveform",
             Self::Fft => "Spectrum of a transient's waveform",
@@ -458,7 +449,7 @@ impl AnalysisKind {
             | Self::Hbnoise
             | Self::Envelope => "Periodic",
             Self::Qpss | Self::Qpac | Self::Qpnoise | Self::Qpxf => "Quasi-periodic",
-            Self::Fourier | Self::Fft | Self::MonteCarlo => "On another analysis",
+            Self::Fourier | Self::Fft => "On another analysis",
         }
     }
 
@@ -505,7 +496,6 @@ impl AnalysisKind {
             Self::Pxf => CanonicalAnalysisKind::Pxf,
             Self::Pstb => CanonicalAnalysisKind::Pstb,
             Self::Stb => CanonicalAnalysisKind::Stb,
-            Self::MonteCarlo => CanonicalAnalysisKind::MonteCarlo,
             Self::SParameter => CanonicalAnalysisKind::SParameter,
             Self::Envelope => CanonicalAnalysisKind::Envelope,
             Self::Fourier => CanonicalAnalysisKind::Fourier,
@@ -553,10 +543,7 @@ impl AnalysisKind {
     /// list includes studies whose selected base or stress window can run a
     /// transient.
     pub const fn advances_time(self) -> bool {
-        matches!(
-            self,
-            Self::Transient | Self::Pss | Self::Envelope | Self::MonteCarlo
-        )
+        matches!(self, Self::Transient | Self::Pss | Self::Envelope)
     }
 
     /// These analyses linearize the exact retained periodic circuit. Its deck
@@ -604,7 +591,6 @@ impl AnalysisKind {
             | Self::Noise
             | Self::PoleZero
             | Self::Sensitivity
-            | Self::MonteCarlo
             | Self::Stb
             | Self::SParameter
             | Self::TransferFunction
@@ -791,8 +777,7 @@ mod tests {
     #[test]
     fn canonical_manifest_order_and_metadata_are_complete() {
         let manifest = AnalysisKind::MANIFEST_ORDER;
-        assert_eq!(manifest.len(), AnalysisKind::ALL.len() - 1);
-        assert!(!manifest.contains(&AnalysisKind::MonteCarlo));
+        assert_eq!(manifest.len(), AnalysisKind::ALL.len());
         assert_eq!(manifest[0], AnalysisKind::OperatingPoint);
         assert_eq!(manifest[12], AnalysisKind::AcData);
         assert_eq!(manifest[22], AnalysisKind::Envelope);
@@ -849,7 +834,7 @@ mod tests {
             .filter(|kind| kind.advances_time())
             .map(AnalysisKind::stable_id)
             .collect::<Vec<_>>();
-        assert_eq!(stepping, ["tran", "mc", "pss", "envelope"]);
+        assert_eq!(stepping, ["tran", "pss", "envelope"]);
     }
 
     /// An optimization is a run mode on Corners & sweeps, not an analysis of
@@ -863,6 +848,18 @@ mod tests {
             assert!(!kind.group().to_lowercase().contains("optimi"), "{kind}");
         }
         assert!(serde_json::from_str::<AnalysisKind>(r#""opt""#).is_err());
+    }
+
+    /// Monte Carlo is a run mode on Corners & sweeps, not an analysis: the
+    /// catalogue offers no such kind, by name or by code, and a plan saved
+    /// with one is refused rather than read as some other kind.
+    #[test]
+    fn monte_carlo_is_not_an_analysis_kind() {
+        for kind in AnalysisKind::ALL {
+            assert_ne!(kind.stable_id(), "mc");
+            assert!(!kind.label().to_lowercase().contains("monte"), "{kind}");
+        }
+        assert!(serde_json::from_str::<AnalysisKind>(r#""mc""#).is_err());
     }
 
     /// A catalog entry is a promise the reader will go looking for.

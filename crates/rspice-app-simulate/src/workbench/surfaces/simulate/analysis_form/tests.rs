@@ -202,7 +202,6 @@ fn render_analysis_form_knowing(
                         noise_domain,
                         tf_inference,
                         OpContextAvailability::default(),
-                        &[],
                         facts,
                     );
                     height = ui.cursor().top() - top;
@@ -690,7 +689,6 @@ fn xf_form_frames(
                             noise_domain,
                             Some(inference),
                             OpContextAvailability::default(),
-                            &[],
                             &TestFacts::default(),
                         );
                     });

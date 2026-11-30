@@ -170,14 +170,6 @@ fn base(kind: usize) -> StudyRunConfig {
     }
 }
 fn dispatch(spec: AnalysisSpec, base: StudyRunConfig, deck: &str) -> SimulationResult {
-    let editor = rspice_simulation_contract::mc_draft::McDialogState::from_config(
-        &rspice_simulation_contract::mc_draft::McConfig {
-            base_analysis: Some(base.instance_id),
-            measurements: base.measurements.clone(),
-            ..Default::default()
-        },
-    );
-    assert_eq!(editor.to_config().unwrap().measurements, base.measurements);
     let StudyAnalysis::Qpss(expected_producer) = &base.analysis else {
         unreachable!()
     };

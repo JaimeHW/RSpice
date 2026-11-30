@@ -256,7 +256,6 @@ impl AnalysisDraft {
             Self::OperatingPoint(_)
             | Self::Transient(_)
             | Self::Ac(_)
-            | Self::MonteCarlo(_)
             | Self::SParameter(_)
             | Self::Disto(_)
             | Self::AcData(_) => Vec::new(),

@@ -251,20 +251,6 @@ pub(super) fn hinted_name_input_row(
     })
 }
 
-/// [`hinted_name_input_row`], offered or withheld by the mode that reads it.
-pub(super) fn hinted_name_input_row_enabled(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut String,
-    hint: &str,
-    enabled: bool,
-) -> Response {
-    field_cell(ui, label, Some(hint), |ui| {
-        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, name_width(ui)))
-            .inner
-    })
-}
-
 pub(in crate::workbench::surfaces) fn input_row_enabled(
     ui: &mut Ui,
     label: &str,

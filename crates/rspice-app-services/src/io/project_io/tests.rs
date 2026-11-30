@@ -736,8 +736,6 @@ fn unfinished_analysis_drafts_are_project_data_not_file_corruption() {
     let mut value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
     serialized_analysis_instance_mut(&mut value, "tran")["draft"]["draft"]["stop"] =
         serde_json::json!("unfinished(");
-    serialized_analysis_instance_mut(&mut value, "mc")["draft"]["draft"]["explicit_seed"] =
-        serde_json::json!("not-an-integer-yet");
 
     let loaded = load_project_text(&value.to_string(), None)
         .expect("draft syntax is validated by run preflight, not project loading");
@@ -756,21 +754,8 @@ fn unfinished_analysis_drafts_are_project_data_not_file_corruption() {
         panic!("transient instance owns transient draft");
     };
     assert_eq!(transient.stop, "unfinished(");
-    let monte_carlo = stable
-        .instances()
-        .iter()
-        .find(|instance| instance.kind() == AnalysisKind::MonteCarlo)
-        .expect("Monte Carlo instance");
-    let AnalysisDraft::MonteCarlo(monte_carlo) = monte_carlo.draft() else {
-        panic!("Monte Carlo instance owns Monte Carlo draft");
-    };
-    assert_eq!(monte_carlo.seed, "not-an-integer-yet");
     assert!(
         plan.analysis_draft_validation_error(&AnalysisDraft::Transient(transient.clone(),))
-            .is_some()
-    );
-    assert!(
-        plan.analysis_draft_validation_error(&AnalysisDraft::MonteCarlo(monte_carlo.clone()),)
             .is_some()
     );
 }

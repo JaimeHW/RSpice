@@ -1,35 +1,8 @@
 //! The rows an analysis form draws for the analyses it builds on: the
-//! prerequisite bindings its Uses rows show, the operating point a
-//! periodic solve starts from, and the base-analysis choice of the study
-//! forms.
+//! prerequisite bindings its Uses rows show and the operating point a
+//! periodic solve starts from.
 
 use egui::Ui;
-
-pub(super) fn study_base_row(
-    ui: &mut Ui,
-    selected_base: &mut Option<crate::product::AnalysisInstanceId>,
-    bases: &[(crate::product::AnalysisInstanceId, String)],
-    default_label: &str,
-) {
-    let mut choices = vec![(None, default_label.to_owned())];
-    choices.extend(bases.iter().map(|(id, label)| (Some(*id), label.clone())));
-    if let Some(id) = *selected_base
-        && !choices.iter().any(|(candidate, _)| *candidate == Some(id))
-    {
-        choices.push((Some(id), "Missing analysis".to_owned()));
-    }
-    let mut selected = choices
-        .iter()
-        .position(|(id, _)| *id == *selected_base)
-        .unwrap_or(0);
-    let labels = choices
-        .iter()
-        .map(|(_, label)| label.as_str())
-        .collect::<Vec<_>>();
-    if super::choice_row(ui, "Base analysis", &labels, &mut selected) {
-        *selected_base = choices[selected].0;
-    }
-}
 
 pub(in crate::workbench::surfaces::simulate) fn prerequisite_rows(
     ui: &mut Ui,

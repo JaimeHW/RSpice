@@ -451,7 +451,6 @@ fn validate_choice_indices(draft: &AnalysisDraft) -> Result<(), String> {
             ("analysis_idx", pz.analysis_idx, 2),
         ],
         AnalysisDraft::Sensitivity(sens) => vec![("sens_type_idx", sens.sens_type_idx, 1)],
-        AnalysisDraft::MonteCarlo(mc) => vec![("distribution_idx", mc.distribution_idx, 2)],
         // The chooser's positions are the engine's methods plus the leading
         // "engine default", so the bound is the draft's own answer rather than
         // a number written down beside it.

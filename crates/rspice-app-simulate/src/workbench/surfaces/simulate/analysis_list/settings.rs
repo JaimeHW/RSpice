@@ -267,15 +267,6 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             runs.next().value(sens.output_expr.trim());
             runs.labelled("at", &sens.ac_freq, "Hz");
         }
-        AnalysisDraft::MonteCarlo(mc) => {
-            runs.next().value(mc.num_runs.trim()).muted(" runs");
-            let distribution = ["Gaussian", "uniform", "worst case"]
-                .get(mc.distribution_idx)
-                .copied()
-                .unwrap_or("Gaussian");
-            runs.next().value(distribution);
-            runs.named("seed", &mc.seed);
-        }
         AnalysisDraft::Pss(pss) => {
             let tones = pss.tone_sources.trim();
             if !tones.is_empty() {

@@ -74,11 +74,6 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
         ),
         AnalysisDraft::PoleZero(pz) => format!("{} -> {}", pz.input_pos, pz.output_pos),
         AnalysisDraft::Sensitivity(sens) => sens.output_expr.clone(),
-        AnalysisDraft::MonteCarlo(mc) => format!(
-            "{} runs · {}",
-            mc.num_runs,
-            ["gaussian", "uniform", "worst-case"][mc.distribution_idx.min(2)]
-        ),
         AnalysisDraft::Pss(pss) => {
             format!("f0 {} · {} harmonics", pss.fund_freq, pss.num_harmonics)
         }
@@ -222,7 +217,6 @@ fn draft_validation_error(draft: &AnalysisDraft, reference_celsius: f64) -> Opti
         }
         AnalysisDraft::PoleZero(pz) => pz.to_config().err(),
         AnalysisDraft::Sensitivity(sens) => sens.to_config().err(),
-        AnalysisDraft::MonteCarlo(mc) => mc.to_config().err(),
         AnalysisDraft::Pss(pss) => pss.to_config().err(),
         AnalysisDraft::Stb(stb) => stb.to_config().err(),
         AnalysisDraft::HarmonicBalance(hb) => hb.to_config().err(),

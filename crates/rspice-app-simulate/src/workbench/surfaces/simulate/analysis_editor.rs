@@ -760,7 +760,6 @@ struct FormContext {
     design_variables: Vec<String>,
     placed_rf_ports: Vec<crate::simulation::placed_sources::PlacedRfPort>,
     tf_inference: Option<TfInferenceCatalog>,
-    study_bases: Vec<(AnalysisInstanceId, String)>,
     facts: analysis_form::TestFacts,
 }
 
@@ -821,31 +820,12 @@ impl FormContext {
         // unmeasured.
         let tf_inference = matches!(draft, AnalysisDraft::TransferFunction(_))
             .then(|| tf_inference_catalog(ui, model));
-        let study_bases = if matches!(draft, AnalysisDraft::MonteCarlo(_)) {
-            model
-                .sim_setup
-                .analysis_plan
-                .as_ref()
-                .map(|plan| {
-                    plan.instances()
-                        .iter()
-                        .filter(|instance| {
-                            instance.enabled() && instance.kind().supports_study_base()
-                        })
-                        .map(|instance| (instance.id(), instance.display_name().to_owned()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
         Self {
             op_context,
             design_names,
             design_variables,
             placed_rf_ports,
             tf_inference,
-            study_bases,
             facts: test_facts(model, draft, selected),
         }
     }
@@ -872,7 +852,6 @@ impl FormContext {
             },
             self.tf_inference.as_ref().map(|catalog| &catalog.inference),
             self.op_context,
-            &self.study_bases,
             &self.facts,
         );
     }

@@ -11,15 +11,11 @@ use std::collections::HashMap;
 #[test]
 fn authored_plan_measurements_validate_context_ownership_and_duplicate_names() {
     let base = AnalysisInstanceId::new();
-    let study = AnalysisInstanceId::new();
     let ac = AnalysisDraft::for_kind(AnalysisKind::Ac);
-    let mut mc = rspice_simulation_contract::mc_draft::McDialogState::default();
-    mc.base_analysis = Some(base);
-    let mc = AnalysisDraft::MonteCarlo(mc);
-    let drafts = HashMap::from([(base, &ac), (study, &mc)]);
+    let drafts = HashMap::from([(base, &ac)]);
     let source = "Measurement context\n.param freq=1000\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nC1 out 0 1u\n.end\n";
     let mut measurement = definition("gain", ".MEAS AC gain FIND VM(out) AT={freq}");
-    measurement.producing_analysis = Some(study);
+    measurement.producing_analysis = Some(base);
     let composed = materialize(
         source,
         &[measurement.clone()],

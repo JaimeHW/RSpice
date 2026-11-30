@@ -655,19 +655,7 @@ impl SimulationPlan {
                         Ok(AnalysisDependency::new(dependency.prerequisite(), target))
                     })
                     .collect::<Result<Vec<_>, AnalysisPlanError>>()?;
-                let mut draft = source.draft.clone();
-                let base = match &mut draft {
-                    AnalysisDraft::MonteCarlo(state) => Some(&mut state.base_analysis),
-                    _ => None,
-                };
-                if let Some(Some(target)) = base {
-                    *target = identity_map.get(target).copied().ok_or(
-                        AnalysisPlanError::DependencyTargetMissing {
-                            dependent: id,
-                            target: *target,
-                        },
-                    )?;
-                }
+                let draft = source.draft.clone();
                 Ok(AnalysisInstance::fresh(
                     id,
                     draft,
@@ -953,7 +941,6 @@ impl SimulationPlan {
             detail: detail.to_owned(),
         };
         candidate.ensure_structurally_valid()?;
-        candidate.validate_study_solver_options()?;
         *self = candidate;
         Ok(receipt)
     }
@@ -1168,11 +1155,10 @@ impl SimulationPlan {
                     instance.numeric_override = None;
                 }
             }
-            // Older drafts offered time-integration controls for DC-only
-            // studies.
-            // Retire only those fields; preserve effective solver departures.
-            if (matches!(instance.kind, AnalysisKind::MonteCarlo)
-                || matches!(&instance.draft, AnalysisDraft::Envelope(state) if state.multirate_enabled))
+            // Older drafts offered time-integration controls a multirate
+            // envelope owns. Retire only those fields; preserve effective
+            // solver departures.
+            if matches!(&instance.draft, AnalysisDraft::Envelope(state) if state.multirate_enabled)
                 && let Some(record) = instance.numeric_override.as_mut()
             {
                 let ownership = instance.draft.solver_ownership();
@@ -1220,7 +1206,6 @@ impl SimulationPlan {
                 };
             }
         }
-        self.restore_study_solver_options();
     }
 
     /// All deterministic validation diagnostics, including unresolved required
@@ -1586,7 +1571,6 @@ impl SimulationPlan {
             detail,
         };
         candidate.ensure_structurally_valid()?;
-        candidate.validate_study_solver_options()?;
         *self = candidate;
         Ok((result, receipt))
     }
@@ -2039,7 +2023,6 @@ impl SimulationPlan {
     /// Freeze a dispatchable deterministic projection. Any unresolved or
     /// structural diagnostic blocks the projection.
     pub fn freeze(&self) -> Result<FrozenSimulationPlan, AnalysisPlanError> {
-        self.validate_study_solver_options()?;
         let issues = self.validation_issues();
         if !issues.is_empty() {
             return Err(AnalysisPlanError::InvalidPlan(issues));

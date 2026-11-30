@@ -284,7 +284,6 @@ const fn saved_output_kind_supports_analysis(
                 | AnalysisKind::Ac
                 | AnalysisKind::DcSweep
                 | AnalysisKind::Noise
-                | AnalysisKind::MonteCarlo
                 | AnalysisKind::Pss
                 | AnalysisKind::HarmonicBalance
                 | AnalysisKind::SParameter

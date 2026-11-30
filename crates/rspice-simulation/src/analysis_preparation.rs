@@ -27,4 +27,4 @@ pub use spec::{
 mod execution_options;
 mod study;
 pub use execution_options::analysis_spec_execution_options;
-pub use study::{bound_periodic_producer, compile_study_base};
+pub use study::bound_periodic_producer;

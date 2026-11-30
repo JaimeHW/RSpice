@@ -1007,22 +1007,6 @@ fn plan_validation_accepts_spec_driven_analysis_across_active_pvt_axes() {
 }
 
 #[test]
-fn plan_validation_accepts_monte_carlo_across_active_pvt_axes() {
-    let mut state = RunSetState::pvt_fixture_off();
-    enable(&mut state, RunSetDimensionKind::Temperature, true);
-
-    let validation = validate_for_plan(
-        &state,
-        &[AnalysisKind::MonteCarlo],
-        Some(3),
-        &RunSetTargets::unchecked(),
-    );
-
-    assert!(validation.is_ready(), "{:?}", validation.errors);
-    assert_eq!(validation.forecast.task_count, 3);
-}
-
-#[test]
 fn plan_validation_accepts_periodic_analysis_composition() {
     let mut state = bound_default();
     enable(&mut state, RunSetDimensionKind::ProcessSection, false);

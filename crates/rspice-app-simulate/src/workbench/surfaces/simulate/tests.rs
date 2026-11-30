@@ -951,18 +951,6 @@ fn phase_noise_guides_autonomous_pss_authoring_when_it_cannot_be_inferred() {
     );
 }
 
-/// Monte Carlo is a run mode of Corners & sweeps: the catalogue offers no
-/// Monte Carlo analysis, by name, card or code.
-#[test]
-fn the_catalogue_offers_no_monte_carlo_analysis() {
-    for query in ["", "monte carlo", ".mc", "mc"] {
-        assert!(
-            !filtered_catalog_kinds(query).contains(&AnalysisKind::MonteCarlo),
-            "{query:?}"
-        );
-    }
-}
-
 #[test]
 fn analysis_catalog_search_preserves_canonical_group_order() {
     let all = filtered_catalog_kinds("");

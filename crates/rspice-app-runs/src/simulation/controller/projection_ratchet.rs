@@ -168,18 +168,6 @@ const ARRAY_SEEDS: &[(AnalysisKind, &str, &str)] = &[
         "parameter_columns",
         r#"{"name": "RLOAD", "values": "1k 2k 3k 4k 5k"}"#,
     ),
-    // One statistical variation of a design parameter and one correlation,
-    // in the Monte Carlo form's own row shapes.
-    (
-        AnalysisKind::MonteCarlo,
-        "variations",
-        r#"{"parameter": "p1", "scope": 0, "distribution": 0, "spread": "5", "percent": true}"#,
-    ),
-    (
-        AnalysisKind::MonteCarlo,
-        "correlations",
-        r#"{"scope": 0, "parameters": "p1, p2", "coefficient": "0.5"}"#,
-    ),
 ];
 
 /// Object-valued fields that default to absent.
@@ -191,17 +179,10 @@ const OBJECT_SEEDS: &[(AnalysisKind, &str, &str)] = &[
     // design that resolves to an empty roster where the unchosen default reads
     // the ad-hoc table, so the spec's port list moves.
     (AnalysisKind::SParameter, "port_source_idx", "0"),
-    // A study's base analysis, which a fresh study does not name. Any instance
-    // identity is a value the projection has to carry; whether the plan holds
-    // that instance is the frozen plan's question, not the draft's.
-    (AnalysisKind::MonteCarlo, "base_analysis", STUDY_BASE),
     // A differential loop probe's loop. `None` is the one probe; naming a
     // loop splits the probe into its two halves and writes `loop=cm`.
     (AnalysisKind::Stb, "pair", r#""CommonMode""#),
 ];
-
-/// The instance identity [`OBJECT_SEEDS`] names as a study's base analysis.
-const STUDY_BASE: &str = r#""6f2b1c34-0d5e-4a7b-9c18-3e4f5a6b7c8d""#;
 
 /// The engine-facing projection of one draft.
 ///
@@ -567,13 +548,6 @@ fn every_draft_field_moves_the_engine_facing_projection() {
             shooting.insert("initial_periodic_solve_idx".into(), Value::from(1));
             bodies.push(shooting);
         }
-        // Bootstrap-only editors are active under this explicit estimator.
-        // Seed it directly instead of exhaustively trying unrelated modes.
-        if kind == AnalysisKind::MonteCarlo {
-            let mut bootstrap = body.clone();
-            bootstrap.insert("confidence_method_idx".into(), Value::from(1));
-            bodies.push(bootstrap);
-        }
         // A secondary logarithmic density needs three choices together:
         // nesting on, a logarithmic mode, and a positive start. The generic
         // one-sibling search cannot open that conjunction. Exercise valid
@@ -615,19 +589,6 @@ fn every_draft_field_moves_the_engine_facing_projection() {
                 ("sampling.mode_idx", Value::from(3)),
                 ("sampling.reference_node", Value::String("n_ref".into())),
             ],
-            AnalysisKind::MonteCarlo => vec![
-                ("variation_source_idx", Value::from(2)),
-                (
-                    "variations",
-                    serde_json::from_str(
-                        r#"[
-                            {"parameter": "p1", "scope": 0, "distribution": 0, "spread": "5", "percent": true},
-                            {"parameter": "p2", "scope": 0, "distribution": 0, "spread": "5", "percent": true}
-                        ]"#,
-                    )
-                    .expect("the Monte Carlo variation rows are JSON"),
-                ),
-            ],
             _ => Vec::new(),
         };
         if !conjunctions.is_empty() {
@@ -638,14 +599,6 @@ fn every_draft_field_moves_the_engine_facing_projection() {
                         with_value_at(&configured, path, value.clone())
                     }),
             );
-        }
-        // A Monte Carlo study measures its base analysis, so its measurement
-        // editors are read only once a base is named. The sibling search
-        // walks scalar and list siblings, not an absent identity, so the
-        // named base is a starting point here.
-        if kind == AnalysisKind::MonteCarlo {
-            let base = serde_json::from_str(STUDY_BASE).expect("the study base seed is JSON");
-            bodies.push(with_value_at(&body, "base_analysis", base));
         }
 
         let mut paths = Vec::new();
