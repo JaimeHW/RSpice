@@ -815,14 +815,15 @@ impl Engine {
             .map(|(name, _)| name)
             .chain(model.expr_params.iter().map(|(name, _)| name))
             .any(|name| name.eq_ignore_ascii_case(parameter));
-        if !stated {
+        // A parameter the card leaves out is swept from its default: the
+        // sweep writes it onto the card at each point.
+        if !stated && !model_parameter_has_default(model, parameter) {
             return Err(SimulationError::Circuit(format!(
-                "Model {} has no parameter {} on its card, so a DC sweep of {}:{} would move \
-                 nothing; sweep a parameter the card states, or state {} on the card",
+                "Model {} has no parameter {} to sweep: its card does not state it, and the \
+                 engine gives {} cards no default for it; state {} on the card to sweep it",
                 model.name,
                 parameter.to_ascii_uppercase(),
-                model.name,
-                parameter.to_ascii_uppercase(),
+                model.model_type.to_ascii_uppercase(),
                 parameter.to_ascii_uppercase(),
             )));
         }
@@ -2687,6 +2688,35 @@ impl Engine {
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case(param_name))
     }
+}
+
+/// Whether a card of `model`'s device type that leaves `parameter` out runs
+/// it at the engine's default: one of the parameters a new card of that type
+/// starts with, at the level the type's defaults are for.
+fn model_parameter_has_default(model: &crate::netlist::ModelDef, parameter: &str) -> bool {
+    // A level the card reads from an expression is not known here.
+    if model
+        .expr_params
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("LEVEL"))
+    {
+        return false;
+    }
+    let level = match model
+        .params
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("LEVEL"))
+    {
+        None => None,
+        Some((_, level)) if level.fract() == 0.0 && *level >= 0.0 => Some(*level as u32),
+        Some(_) => return false,
+    };
+    crate::library::card_defaults(&model.model_type, level).is_some_and(|defaults| {
+        defaults
+            .parameters
+            .iter()
+            .any(|default| default.name.eq_ignore_ascii_case(parameter))
+    })
 }
 
 #[cfg(test)]

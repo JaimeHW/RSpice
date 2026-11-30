@@ -25,7 +25,8 @@ pub use lib_parser::{
 };
 pub use manager::ModelType;
 pub use model_defaults::{
-    DEVICE_MODEL_DEFAULTS, DeviceModelDefaults, ModelParameterDefault, device_model_defaults,
+    DEVICE_MODEL_DEFAULTS, DeviceModelDefaults, ModelParameterDefault, card_defaults,
+    device_model_defaults,
 };
 // The Spectre model-library adapter is source text in, canonical SPICE source
 // text out — a dialect front-end, so it lives in the parsing layer beside the

@@ -458,6 +458,17 @@ pub fn device_model_defaults(spice_type: &str) -> Option<&'static DeviceModelDef
         .find(|defaults| defaults.spice_type.eq_ignore_ascii_case(spice_type))
 }
 
+/// The defaults a card of `spice_type` at `level` (`None` when the card
+/// states none, which SPICE reads as level 1) runs the parameters it leaves
+/// out at: its type's, when they are for that level. A card at another
+/// level, a BSIM card or a VBIC transistor, is another parameter set, which
+/// this table does not hold.
+#[must_use]
+pub fn card_defaults(spice_type: &str, level: Option<u32>) -> Option<&'static DeviceModelDefaults> {
+    device_model_defaults(spice_type)
+        .filter(|defaults| level.unwrap_or(1) == defaults.level.unwrap_or(1))
+}
+
 impl DeviceModelDefaults {
     /// The bare card of this type for `name`: the level when the type has
     /// more than one, and no parameter, so the engine takes every default.
@@ -486,5 +497,24 @@ impl DeviceModelDefaults {
         }
         card.push_str(" )");
         card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_takes_its_types_defaults_only_at_the_level_they_are_for() {
+        assert!(
+            card_defaults("nmos", None).is_some(),
+            "a bare card is level 1"
+        );
+        assert!(card_defaults("NMOS", Some(1)).is_some());
+        assert!(card_defaults("NMOS", Some(54)).is_none(), "a BSIM4 card");
+        assert!(card_defaults("D", None).is_some());
+        assert!(card_defaults("D", Some(3)).is_none());
+        assert!(card_defaults("NPN", Some(4)).is_none(), "a VBIC card");
+        assert!(card_defaults("XYZ", None).is_none());
     }
 }
