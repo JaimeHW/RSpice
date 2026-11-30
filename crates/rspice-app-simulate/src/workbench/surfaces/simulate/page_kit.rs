@@ -574,7 +574,10 @@ fn field(ui: &mut Ui, width: f32, label: &str, control: FieldControl<'_>) {
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 4.0;
-        let (label_rect, _) = ui.allocate_exact_size(vec2(width, 14.0), Sense::hover());
+        let (label_rect, caption) = ui.allocate_exact_size(vec2(width, 14.0), Sense::hover());
+        caption.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), label)
+        });
         paint_text(
             ui,
             label_rect,
