@@ -1766,7 +1766,9 @@ impl Engine {
     }
 
     /// [`Self::run_dc_sweep2_spec_with_report_and_abort`], with `linearize`
-    /// run against every converged point before it is accepted.
+    /// run against every converged point before it is accepted, and of each
+    /// point only what the deck's save list names when `keep_saves` is set.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn run_dc_sweep2_spec_with_linearization_and_abort(
         &self,
         netlist: &Netlist,
