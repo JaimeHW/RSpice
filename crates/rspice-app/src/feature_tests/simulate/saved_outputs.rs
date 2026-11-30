@@ -138,7 +138,7 @@ const RUNG_NETS: usize = 99;
 /// The sheet on show drawn as a ladder of `nets` internal nets: a resistor
 /// between each pair of neighbouring nets from `a` to `n<nets>`, laid in
 /// through the store's own editing calls, and a 0 V source `vm` on to `b`.
-fn ladder(e: &mut Engineer, nets: usize) {
+pub(super) fn ladder(e: &mut Engineer, nets: usize) {
     use rspice_app_state::state::ComponentType;
     let net = |index: usize| {
         if index == 0 {

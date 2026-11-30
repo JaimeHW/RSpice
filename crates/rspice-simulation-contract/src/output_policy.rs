@@ -52,11 +52,13 @@ pub enum SavedCurrents {
 impl SavedCurrents {
     pub const ALL: [Self; 3] = [Self::Selected, Self::Sources, Self::AllTerminals];
 
+    /// The choice as the Save menu names it under "Save all", where it
+    /// applies, saying of what it keeps that it is currents.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Selected => "Selected",
-            Self::Sources => "Sources only",
-            Self::AllTerminals => "Every device terminal",
+            Self::Selected => "Source and two-terminal currents",
+            Self::Sources => "Source currents only",
+            Self::AllTerminals => "Every terminal current",
         }
     }
 }

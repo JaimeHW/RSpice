@@ -1,6 +1,7 @@
 //! Every change the Outputs page makes to the test, each one step of Undo.
 
 use rspice_results::specification::SpecificationComparison;
+use rspice_simulation_contract::output_policy::{SavedCurrents, SavedPrecision};
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 
 use crate::product::{AnalysisInstanceId, SavedOutputId, SimulationPlanId};
@@ -26,6 +27,19 @@ use super::{Col, NewRow, OpenCell, RefusedCell, Row};
 pub enum SaveChoice {
     /// What a run keeps beside the outputs.
     Mode(OutputSelectionMode),
+    /// How many levels below the top "Save all" keeps signals of: `Some(0)`
+    /// the top level alone, `None` every level.
+    Levels(Option<u32>),
+    /// Words typed for the levels below the top that are not a count.
+    UnreadableLevels,
+    /// Which currents "Save all" keeps.
+    Currents(SavedCurrents),
+    /// Whether "Save all" keeps each device's power.
+    Power(bool),
+    /// Whether "Save all" keeps each device's operating-point quantities.
+    DeviceQuantities(bool),
+    /// The precision a run keeps its waveforms in.
+    Precision(SavedPrecision),
     /// Whether a run plots as it goes.
     PlotWhileRunning(bool),
     /// Whether a failed or stopped run keeps the waveforms it had.
@@ -74,25 +88,79 @@ pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
             policy.output_selection_mode = mode;
             match mode {
                 OutputSelectionMode::SaveAll => {
-                    "A run saves every node voltage and source current."
+                    "A run saves every node voltage and source current.".to_owned()
                 }
-                OutputSelectionMode::ExplicitOnly => "A run saves the outputs alone.",
+                OutputSelectionMode::ExplicitOnly => "A run saves the outputs alone.".to_owned(),
             }
+        }
+        SaveChoice::Levels(levels) => {
+            policy.levels = levels;
+            match levels {
+                None => "A run saves signals at every level.".to_owned(),
+                Some(0) => "A run saves the top level's signals alone.".to_owned(),
+                Some(1) => "A run saves signals down to one level below the top.".to_owned(),
+                Some(below) => {
+                    format!("A run saves signals down to {below} levels below the top.")
+                }
+            }
+        }
+        SaveChoice::UnreadableLevels => {
+            record_plan_refusal(
+                cx,
+                "Type a whole number of levels below the top, such as 2.",
+            );
+            return;
+        }
+        SaveChoice::Currents(currents) => {
+            policy.currents = currents;
+            match currents {
+                SavedCurrents::Selected => {
+                    "A run saves source and two-terminal currents.".to_owned()
+                }
+                SavedCurrents::Sources => "A run saves source currents alone.".to_owned(),
+                SavedCurrents::AllTerminals => {
+                    "A run saves the current of every device terminal.".to_owned()
+                }
+            }
+        }
+        SaveChoice::Power(on) => {
+            policy.power = on;
+            if on {
+                "A run saves each device's power.".to_owned()
+            } else {
+                "A run saves no device's power.".to_owned()
+            }
+        }
+        SaveChoice::DeviceQuantities(on) => {
+            policy.device_quantities = on;
+            if on {
+                "A run saves each device's operating-point quantities.".to_owned()
+            } else {
+                "A run saves no device's operating-point quantities.".to_owned()
+            }
+        }
+        SaveChoice::Precision(precision) => {
+            policy.precision = precision;
+            match precision {
+                SavedPrecision::Double => "A run keeps its waveforms in double precision.",
+                SavedPrecision::Single => "A run keeps its waveforms in single precision.",
+            }
+            .to_owned()
         }
         SaveChoice::PlotWhileRunning(on) => {
             policy.live_streaming_enabled = on;
             if on {
-                "A run plots while it runs."
+                "A run plots while it runs.".to_owned()
             } else {
-                "A run plots once it ends."
+                "A run plots once it ends.".to_owned()
             }
         }
         SaveChoice::KeepFailedWaveforms(on) => {
             policy.retain_failure_diagnostics = on;
             if on {
-                "A failed or stopped run keeps its waveforms."
+                "A failed or stopped run keeps its waveforms.".to_owned()
             } else {
-                "A failed or stopped run keeps no waveforms."
+                "A failed or stopped run keeps no waveforms.".to_owned()
             }
         }
     };

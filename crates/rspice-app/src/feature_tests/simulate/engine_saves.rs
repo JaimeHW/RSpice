@@ -479,3 +479,174 @@ fn single_precision_keeps_an_acs_values_rounded_reopened_and_exported() {
     assert_eq!(out.real, real, "the rawfile's real part");
     assert_eq!(bits(&read.coordinate), bits(&axis), "its frequency axis");
 }
+
+/// The plan's save choices, as the plan holds them.
+fn policy(e: &Engineer) -> SimulationSavePolicy {
+    e.replay.app.state.model.sim_setup.save_policy
+}
+
+/// One step of Undo leaves the plan's save choices as `before`.
+fn undo_restores(e: &mut Engineer, before: SimulationSavePolicy, what: &str) {
+    assert!(
+        matches!(
+            e.replay.app.state.model.undo_simulation_setup(),
+            Some(Ok(_))
+        ),
+        "{what} is a step of Undo"
+    );
+    assert_eq!(policy(e), before, "one step of Undo takes {what} back");
+}
+
+/// Each row of the Save menu on the Outputs page sets its choice in the
+/// plan, and one step of Undo takes it back: the levels, the currents,
+/// power, device quantities and single precision. The count of levels below
+/// the top is typed into its field. Under "Selected only" the rows that
+/// shape "Save all" are greyed and take no press, and single precision still
+/// applies.
+#[test]
+fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
+    use egui::accesskit::Role;
+    use rspice_simulation_contract::output_policy::SavedPrecision;
+
+    let mut engineer = Engineer::new_project("menu");
+    let e = &mut engineer;
+    divider(e);
+    e.setup_page("Outputs");
+    /// A row's label and role, and the choice pressing it makes.
+    type MenuPress = (&'static str, Role, fn(&mut SimulationSavePolicy));
+
+    let rows: [MenuPress; 7] = [
+        ("Top level only", Role::MenuItemRadio, |policy| {
+            policy.levels = Some(0);
+        }),
+        ("Levels below the top", Role::MenuItemRadio, |policy| {
+            policy.levels = Some(1);
+        }),
+        ("Source currents only", Role::MenuItemRadio, |policy| {
+            policy.currents = SavedCurrents::Sources;
+        }),
+        ("Every terminal current", Role::MenuItemRadio, |policy| {
+            policy.currents = SavedCurrents::AllTerminals;
+        }),
+        ("Device power", Role::MenuItemCheckBox, |policy| {
+            policy.power = true;
+        }),
+        (
+            "Device operating-point quantities",
+            Role::MenuItemCheckBox,
+            |policy| policy.device_quantities = true,
+        ),
+        (
+            "Keep waveforms in single precision",
+            Role::MenuItemCheckBox,
+            |policy| policy.precision = SavedPrecision::Single,
+        ),
+    ];
+    for (row, role, set) in rows {
+        let before = policy(e);
+        let mut expected = before;
+        set(&mut expected);
+        e.open_save_menu();
+        e.press(row, role);
+        assert_eq!(policy(e), expected, "{row} sets its choice");
+        e.escape();
+        undo_restores(e, before, row);
+    }
+
+    // The count typed, then Every level over it.
+    let before = policy(e);
+    e.open_save_menu();
+    e.press("Number of levels below the top", Role::TextInput);
+    e.retype("3", true);
+    assert_eq!(policy(e).levels, Some(3), "the typed count is kept");
+    e.escape();
+    undo_restores(e, before, "the typed count");
+    e.open_save_menu();
+    e.press("Number of levels below the top", Role::TextInput);
+    e.retype("3", true);
+    let three = policy(e);
+    e.press("Every level", Role::MenuItemRadio);
+    assert_eq!(policy(e).levels, None, "every level");
+    e.escape();
+    undo_restores(e, three, "Every level");
+
+    // Selected only greys the rows that shape "Save all".
+    save_policy(e, |policy| {
+        policy.output_selection_mode = OutputSelectionMode::ExplicitOnly;
+    });
+    let before = policy(e);
+    e.open_save_menu();
+    e.press("Top level only", Role::MenuItemRadio);
+    e.press("Device power", Role::MenuItemCheckBox);
+    assert_eq!(policy(e), before, "a greyed row takes no press");
+    e.press("Keep waveforms in single precision", Role::MenuItemCheckBox);
+    assert_eq!(policy(e).precision, SavedPrecision::Single);
+    e.escape();
+    undo_restores(e, before, "single precision under Selected only");
+}
+
+/// Top level only, chosen from the Save menu, keeps the top level's signals
+/// and none inside a subcircuit: a 1 V source across one instance of a
+/// two-resistor ladder, whose own nets and 0 V source the default run keeps
+/// and the narrowed run does not. The menu's button says the narrowing.
+#[test]
+fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
+    use egui::accesskit::Role;
+    use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::save_label;
+    use rspice_results::analysis_type::AnalysisType;
+
+    let mut engineer = Engineer::new_project("levels");
+    let e = &mut engineer;
+    e.schematic_cell("ladder");
+    super::saved_outputs::ladder(e, 2);
+    e.pins("a", "Input", &[(100, 400)]);
+    e.pins("b", "Output", &[(250, 400)]);
+    e.symbol_from_schematic("ladder");
+    e.top_sheet();
+    let pins = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Instance", "vin"), ("DC voltage, V", "1")],
+    );
+    e.connect(&pins, &["in", "0"]);
+    let pins = e.place("ladder", "ladder", (500, 100), &[("Instance", "x1")]);
+    for (port, at) in &pins {
+        if port.eq_ignore_ascii_case("a") {
+            e.label(*at, "in");
+        } else {
+            e.ground(*at);
+        }
+    }
+    e.transient("1u", "2u");
+
+    let every = e.run();
+    let names = held(&every, AnalysisType::Transient);
+    for name in ["v(in)", "i(vin)", "v(x1.n1)", "i(x1.vm)"] {
+        assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
+    }
+
+    e.setup_page("Outputs");
+    e.open_save_menu();
+    e.press("Top level only", Role::MenuItemRadio);
+    e.escape();
+    assert_eq!(policy(e).levels, Some(0));
+    let label = save_label(&policy(e));
+    assert_eq!(label, "Save: all signals, top level");
+    assert!(
+        e.step(Vec::new())
+            .iter()
+            .any(|control| control.role == Role::Button && control.label == label),
+        "the button says the narrowing"
+    );
+
+    let top = e.run();
+    let names = held(&top, AnalysisType::Transient);
+    for name in ["v(in)", "i(vin)"] {
+        assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
+    }
+    assert!(
+        names.iter().all(|held| !held.contains("x1.")),
+        "nothing inside x1: {names:?}"
+    );
+}
