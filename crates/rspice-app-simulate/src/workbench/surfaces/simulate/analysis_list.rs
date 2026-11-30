@@ -232,8 +232,8 @@ fn authored(task: &rspice_results::run_receipt::PreparedRunTaskReceipt) -> Analy
 ///
 /// A result is attributed by the analysis it was authored from, never by its
 /// position. Its time is the time between the result before it and itself,
-/// summed over its results: tasks finish one after another, so that is the
-/// time the run spent on it.
+/// summed over its results: results enter the run one after another, in the
+/// order it declares them, so that is the time the run spent reaching it.
 fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
     let Some((index, executing)) = newest_run(model) else {
         return Vec::new();
@@ -279,12 +279,13 @@ fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
             );
         }
     }
-    // Tasks run one after another, so while the run goes its first unfinished
-    // task is the one running and every later unfinished task waits, as the
-    // Runs tab reads it. An analysis with points done and points to come is
-    // waiting, not running.
+    // Several tasks solve at once, so while the run goes an analysis is
+    // running while a task of it has started and its result is not kept yet,
+    // as the run's record of the tasks it started says, and waits while it
+    // has tasks to solve and none of them has started.
     let mut waiting = vec![false; ids.len()];
     if executing {
+        let started = &model.simulation.execution.started_tasks;
         let finished = |task: &rspice_results::run_receipt::PreparedRunTaskReceipt| {
             run.analyses.iter().any(|result| {
                 !result.is_live_partial()
@@ -293,16 +294,17 @@ fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
                     })
             })
         };
-        let mut running_seen = false;
         for task in receipt.tasks().iter().filter(|task| !finished(task)) {
             let Some(at) = ids.iter().position(|id| *id == authored(task)) else {
                 continue;
             };
-            if running_seen {
-                waiting[at] = true;
-            } else {
-                running_seen = true;
+            if started
+                .iter()
+                .any(|started| started.instance == task.instance_id())
+            {
                 running[at] = true;
+            } else {
+                waiting[at] = true;
             }
         }
     }

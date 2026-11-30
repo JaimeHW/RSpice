@@ -108,29 +108,53 @@ fn runs_at_and_last_run_read_the_plan_and_the_newest_run() {
     );
 }
 
-/// Tasks run one at a time, so while a run goes one analysis at most is
-/// running: one with points done and points still to come waits.
+/// While a run goes, an analysis is running while a task of it has started
+/// and its result is not kept yet, beside another analysis or alone, and
+/// queued while none of its tasks still to solve has started.
 #[test]
-fn a_run_under_way_shows_one_analysis_running() {
+fn analyses_solving_together_are_each_running_and_one_not_started_is_queued() {
     use crate::simulation::controller::SimulationController;
     use crate::simulation::controller::test_execution::{
         MockExportWorkflowIo, pvt::run_set_divider,
     };
     use rspice_app_state::state::SimulationRunIntent;
     use rspice_app_state::time_compat::Instant;
+    use rspice_app_state::workbench::preferences::ScalarPreference;
     use rspice_simulation_contract::drafts::TranSetup;
 
-    let mut host = run_set_divider(
+    let long = || {
         AnalysisDraft::Transient(TranSetup {
-            stop: "100n".into(),
-            step: "1n".into(),
+            stop: "20m".into(),
+            step: "1u".into(),
             ..Default::default()
-        }),
-        &["27", "125"],
-    );
+        })
+    };
+    let mut host = run_set_divider(long(), &["27", "125"]);
+    host.model
+        .preferences
+        .set_scalar(ScalarPreference::SimultaneousTasks, 2)
+        .expect("the count is one the preference holds");
+    // Three transients, each at the nominal point alone: one task each.
     let plan = host.model.sim_setup.analysis_plan.as_mut().unwrap();
-    plan.insert(AnalysisKind::OperatingPoint)
-        .expect("OP inserts");
+    let first = plan
+        .instances()
+        .iter()
+        .find(|instance| instance.kind() == AnalysisKind::Transient && instance.enabled())
+        .expect("the fixture's transient")
+        .id();
+    let mut transients = vec![first];
+    for _ in 0..2 {
+        let (added, _) = plan
+            .insert(AnalysisKind::Transient)
+            .expect("a transient inserts");
+        plan.edit(added, |draft| *draft = long())
+            .expect("the transient takes its settings");
+        transients.push(added);
+    }
+    for id in &transients {
+        plan.set_run_at(*id, AnalysisRunAt::NominalPoint)
+            .expect("the transient runs at the nominal point");
+    }
     host.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
     host.sync_active_schematic_to_workspace();
     let export_io = MockExportWorkflowIo::default();
@@ -139,51 +163,59 @@ fn a_run_under_way_shows_one_analysis_running() {
         .preflight_run_set(&host)
         .expect("prepare the fixture plan");
     host.model.simulation.execution.trigger_simulation = true;
-    controller.update(&mut host, &export_io);
+
+    // Two solve at once where the machine has the cores, the third waiting.
+    let at_once = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(2);
     let deadline = Instant::now() + std::time::Duration::from_secs(60);
-    let ended = |host: &crate::simulation::controller::test_host::RunTestHost| {
-        host.model
-            .simulation
-            .retained
-            .runs
-            .first()
-            .is_some_and(|run| run.lifecycle.is_terminal())
-    };
-    let mut under_way = Vec::new();
-    while !ended(&host) {
+    let mut under_way = None;
+    while !host
+        .model
+        .simulation
+        .retained
+        .runs
+        .first()
+        .is_some_and(|run| run.lifecycle.is_terminal())
+    {
         assert!(Instant::now() < deadline, "fixture batch timed out");
-        let done = host
-            .model
-            .simulation
-            .retained
-            .runs
-            .first()
-            .map_or(0, |run| {
-                run.analyses
-                    .iter()
-                    .filter(|result| !result.is_live_partial())
-                    .count()
-            });
-        if done > 0 {
-            under_way.push(
-                rows(&host.model)
-                    .into_iter()
-                    .map(|row| row.last_run)
-                    .collect::<Vec<_>>(),
-            );
+        controller.update(&mut host, &export_io);
+        if under_way.is_none() && host.model.simulation.execution.started_tasks.len() >= at_once {
+            under_way = Some((
+                host.model.simulation.execution.started_tasks.len(),
+                rows(&host.model),
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
-        controller.update(&mut host, &export_io);
     }
-    assert!(
-        !under_way.is_empty(),
-        "the run was seen after its first task"
+    let (started, shown) = under_way.expect("the run was seen with its first tasks started");
+    assert_eq!(
+        started, at_once,
+        "the first frame starts as many as solve at once"
     );
-    for states in &under_way {
-        let running = states
-            .iter()
-            .filter(|state| **state == LastRun::Running)
-            .count();
-        assert!(running <= 1, "one task runs at a time: {states:?}");
+    let states = transients
+        .iter()
+        .map(|id| row(&shown, *id).last_run)
+        .collect::<Vec<_>>();
+    let running = states
+        .iter()
+        .filter(|state| **state == LastRun::Running)
+        .count();
+    let queued = states
+        .iter()
+        .filter(|state| **state == LastRun::Queued)
+        .count();
+    assert_eq!(
+        (running, queued),
+        (at_once, 3 - at_once),
+        "each analysis solving is running and each not started is queued: {states:?}"
+    );
+    let ended = rows(&host.model);
+    for id in &transients {
+        assert!(
+            matches!(row(&ended, *id).last_run, LastRun::Passed(_)),
+            "{:?}",
+            row(&ended, *id).last_run
+        );
     }
 }
