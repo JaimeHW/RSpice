@@ -314,8 +314,10 @@ fn response_card(
 /// frequencies its gain falls 3 dB at and crosses unity at, under one band
 /// that names their unit once, so each frequency reads `1.592k` and four
 /// columns fit the narrowest inspector. A frequency the sweep never reaches
-/// reads as a faint dash that says so on hover. The member column gives up
-/// width before any figure does, its names then shown whole on hover.
+/// reads as a faint dash that says so on hover. The member column takes the
+/// width the figures leave, so the table fills the panel at every width;
+/// it gives up width before any figure does, its names then shown whole on
+/// hover.
 fn member_table(
     ui: &mut Ui,
     quantity: &str,
@@ -374,7 +376,6 @@ fn member_table(
                 gain(m.adc_db),
                 frequency(m.f3db),
                 frequency(m.ugf),
-                Cell::empty(),
             ]
         })
         .collect();
@@ -386,18 +387,19 @@ fn member_table(
             fitted_standard_width(ui, head, rows.iter().filter_map(|cells| cells.get(column)))
         })
         .collect();
-    // The first column's words start on the panel inset, not a cell's pad.
+    // The first column's words start on the panel inset, not a cell's pad,
+    // and the last column's end on it.
     widths[0] += TABLE_EDGE_INSET - CELL_PAD;
+    widths[3] += TABLE_EDGE_INSET - CELL_PAD;
     // The table runs out to the panel's edges, past the body's inset.
     let across = rspice_ui_kit::panels::panel_bleed(ui, ui.available_rect_before_wrap());
     let figures: f32 = widths[1..].iter().sum();
     widths[0] = widths[0].min(across.width() - figures).max(0.0);
     let columns = [
-        Column::words(quantity, widths[0]),
+        Column::name(quantity, widths[0]),
         Column::number(low, widths[1]),
         Column::number("\u{2212}3 dB", widths[2]).tooltip(bandwidth),
         Column::number("Unity", widths[3]).tooltip("Unity-gain frequency"),
-        Column::name("", 0.0).unsortable(),
     ];
     let bands = [vec![Span::new(format!("Frequency \u{b7} {unit}"), 2, 3)]];
     crate::presentation::with_table_state(ui, "bode-family", |ui, state| {
@@ -807,10 +809,10 @@ mod tests {
 
     /// A Monte Carlo family whose responses never fall 3 dB or cross unity,
     /// beside members that do at the widest frequencies four digits print,
-    /// reads whole in a 300 px inspector and in the narrowest the app
-    /// allows, with and without its scroll bar: the table runs from the
-    /// panel's left edge to its right with no column past it, and no word
-    /// is cut short or clipped.
+    /// reads whole in the default inspector, a 300 px one and the narrowest
+    /// the app allows, with and without its scroll bar: its four columns
+    /// fill the panel from its left edge to its right, the member column
+    /// taking what the figures leave, and no word is cut short or clipped.
     #[test]
     fn a_family_table_fits_a_narrow_inspector_with_members_that_reach_nothing() {
         let ctx = egui::Context::default();
@@ -836,7 +838,7 @@ mod tests {
                 },
             })
             .collect();
-        for width in [265.0, 278.0, 300.0] {
+        for width in [265.0, 278.0, 300.0, 312.0] {
             let input = || egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -851,16 +853,15 @@ mod tests {
             };
             let _ = rspice_ui_kit::probe::pass(&ctx, input(), draw);
             let (output, geometry) = rspice_ui_kit::probe::pass(&ctx, input(), draw);
-            // The member and its three figures; the width they leave, when
-            // they leave any, is a blank column after them.
             let columns: Vec<Vec<egui::Rect>> = (0..5)
                 .map(|column| geometry.all(&format!("table.cell.{column}")))
                 .collect();
             assert!(
                 columns[..4]
                     .iter()
-                    .all(|cells| cells.len() == members.len()),
-                "at {width} px every member draws a row in every column"
+                    .all(|cells| cells.len() == members.len())
+                    && columns[4].is_empty(),
+                "at {width} px every member draws a row in four columns and no more"
             );
             let edges = |column: usize| {
                 let cells = &columns[column];
@@ -881,20 +882,20 @@ mod tests {
                 "at {width} px the table starts at the panel's edge"
             );
             assert_eq!(
-                edges(if columns[4].is_empty() { 3 } else { 4 }).1,
+                edges(3).1,
                 width,
-                "at {width} px the table ends at the panel's edge"
+                "at {width} px the last column ends at the panel's edge"
             );
-            for column in 0..4 {
+            let head = geometry.all("table.head.3");
+            assert!(
+                !head.is_empty() && head.iter().all(|cell| cell.right() == width),
+                "at {width} px the last head cell ends at the panel's edge: {head:?}"
+            );
+            for column in 0..3 {
                 let (left, right) = edges(column);
-                let next = if column == 3 && columns[4].is_empty() {
-                    width
-                } else {
-                    edges(column + 1).0
-                };
                 assert!(
-                    right <= next + 0.5 && left < right,
-                    "at {width} px column {column} runs {left}..{right}, into its neighbour"
+                    (right - edges(column + 1).0).abs() <= 0.5 && left < right,
+                    "at {width} px column {column} runs {left}..{right}, not up to its neighbour"
                 );
             }
             let texts = painted_text(&output);
