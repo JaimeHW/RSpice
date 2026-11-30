@@ -232,8 +232,8 @@ fn the_calculator_adds_its_expression_and_a_second_add_selects_it() {
     one_pole_amplifier(e, &["1000"]);
     e.run();
     let before = outputs(e);
-    // The calculator opens over Results, as E opens it.
-    e.replay.app.state.results.waveform_calculator_dialog = true;
+    // The calculator opens on its page of the Results dock, as E opens it.
+    e.replay.app.state.workbench.show_calculator_page();
     e.replay.app.state.results.calculator_panel.expression = PHASE_MARGIN.to_owned();
 
     e.press("Add to outputs", Role::Button);
