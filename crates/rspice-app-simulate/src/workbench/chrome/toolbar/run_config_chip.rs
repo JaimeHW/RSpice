@@ -72,11 +72,14 @@ pub(in crate::workbench) enum ChipState<'a> {
     Finding(&'a PreflightIssue),
     /// A run is going, at the task it has reached once one has started.
     Running(Option<&'a TaskProgress>),
-    /// The test's last run finished: its number, its tasks and their time.
+    /// The test's last run finished: its number, its tasks and their time,
+    /// and, for a Monte Carlo run that stopped once its yield was known, the
+    /// trials it ran of those it would have.
     Finished {
         run: u64,
         tasks: usize,
         seconds: f64,
+        known_after: Option<(usize, u32)>,
     },
     /// The test's last run failed: how many of its tasks, and the first
     /// error its log holds.
@@ -161,12 +164,16 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
             run,
             tasks,
             seconds,
+            known_after,
         } => (
             ChipLead::Icon(WorkbenchIcon::Check),
             format!("Run {run} \u{00b7} {test}"),
             format!(
                 "{} \u{00b7} {}",
-                counted(*tasks, "task", "tasks"),
+                known_after.map_or_else(
+                    || counted(*tasks, "task", "tasks"),
+                    |(ran, trials)| format!("Yield known after {ran} of {trials} trials"),
+                ),
                 rspice_vocabulary::quantity::format_elapsed(*seconds)
             ),
         ),
@@ -261,8 +268,14 @@ fn sentence_words(sentence: &str) -> String {
 /// Run runs at that one point; how many points otherwise.
 fn pvt_summary(model: &Model) -> String {
     let run_set = &model.sim_setup.run_set;
-    if run_set.mode == rspice_simulation_contract::run_set::RunMode::Optimization {
-        return run_set.optimization.run_label();
+    match run_set.mode {
+        rspice_simulation_contract::run_set::RunMode::Optimization => {
+            return run_set.optimization.run_label();
+        }
+        rspice_simulation_contract::run_set::RunMode::MonteCarlo => {
+            return run_set.monte_carlo.run_label();
+        }
+        rspice_simulation_contract::run_set::RunMode::SweepsAndCorners => {}
     }
     let points = configured_pvt_count(model);
     let at_reference = points == 1
@@ -1300,6 +1313,7 @@ mod tests {
                 run: 6,
                 tasks: 90,
                 seconds: 252.0,
+                known_after: None,
             },
         );
         assert_eq!(finished.title, format!("Run 6 \u{00b7} {test}"));

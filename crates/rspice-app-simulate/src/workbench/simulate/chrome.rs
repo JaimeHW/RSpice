@@ -250,6 +250,7 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
             run: run.id,
             tasks,
             seconds: run.elapsed_time,
+            known_after: known_after(model, run),
         };
     }
     let solved = run
@@ -268,6 +269,24 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
             .find(|line| line.severity == crate::diagnostics::LogSeverity::Error)
             .map(|line| error_lead(&line.message).to_owned()),
     }
+}
+
+/// The trials a Monte Carlo run ran of those its setup asks for, where it
+/// stopped once its yield was known.
+fn known_after(model: &Model, run: &crate::state::SimulationRun) -> Option<(usize, u32)> {
+    use rspice_simulation_contract::run_set::RunMode;
+    let setup = &model.sim_setup.run_set;
+    if setup.mode != RunMode::MonteCarlo || !setup.monte_carlo.stop_when_known {
+        return None;
+    }
+    let ran = run
+        .analyses
+        .iter()
+        .filter_map(|analysis| Some(analysis.provenance()?.pvt_point()?.trial()?.number))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let trials = setup.monte_carlo.trials;
+    (ran > 0 && ran < trials as usize).then_some((ran, trials))
 }
 
 /// What Run reads as wherever it runs a deck: the run menu's entry, the run
