@@ -21,8 +21,6 @@ use rspice_ui_kit::widgets::table::{
 };
 use rspice_ui_kit::widgets::{Button, FormRows, search_field};
 
-/// The digits a value of the calculator is read to.
-const DIGITS: usize = 4;
 /// A list row's height and its words' inset from the pane's edges.
 const ROW: f32 = 24.0;
 const INSET: f32 = 10.0;
@@ -226,6 +224,7 @@ impl CalculatorPanel {
 
     /// The result in words: one value, or a family's spread.
     fn result_words(&self, simulation: &SimulationState) -> Option<String> {
+        let digits = self.digits();
         if let Some(members) = &self.members {
             let unit = result_unit(&self.expression, simulation);
             let values: Vec<f64> = members
@@ -239,8 +238,8 @@ impl CalculatorPanel {
                 "{} {} \u{b7} {} to {}",
                 members.rows.len(),
                 members.noun,
-                fmt_si_significant(low, unit, DIGITS),
-                fmt_si_significant(high, unit, DIGITS)
+                fmt_si_significant(low, unit, digits),
+                fmt_si_significant(high, unit, digits)
             ));
         }
         match &self.outcome {
@@ -558,6 +557,7 @@ impl CalculatorPanel {
     /// The value on every member of the family, in a table, the family's
     /// spread in one line over it. Returns whether there was one.
     pub(super) fn member_table(&mut self, ui: &mut Ui, simulation: &SimulationState) -> bool {
+        let digits = self.digits();
         let Some(members) = &self.members else {
             return false;
         };
@@ -599,7 +599,7 @@ impl CalculatorPanel {
                             ),
                         );
                         job.append(
-                            &fmt_si_significant(value, unit, DIGITS),
+                            &fmt_si_significant(value, unit, digits),
                             0.0,
                             egui::TextFormat::simple(mono(), t.color.text),
                         );
@@ -621,7 +621,7 @@ impl CalculatorPanel {
                 vec![
                     Cell::text(name.clone()),
                     match value {
-                        Ok(value) => Cell::quantity(fmt_si_significant(*value, unit, DIGITS)),
+                        Ok(value) => Cell::quantity(fmt_si_significant(*value, unit, digits)),
                         Err(reason) => Cell::faint(reason.clone()),
                     },
                 ]

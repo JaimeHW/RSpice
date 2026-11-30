@@ -12,13 +12,6 @@ use crate::analysis::calculator::{
 use crate::state::SimulationState;
 use crate::ui::plot::{CursorPair, fmt_si_significant};
 
-/// How many significant digits the readout shows.
-///
-/// Five was not enough to tell two nearby operating points apart, which is
-/// most of what a calculator over simulation results is asked to do. Eight
-/// keeps the readout compact; the full retained precision is one click away.
-const READOUT_DIGITS: usize = 8;
-
 /// A successful evaluation: the rounded readout, and the exact number behind
 /// it.
 ///
@@ -51,19 +44,19 @@ impl CalcResult {
         })
     }
 
-    fn complex(value: num_complex::Complex64, samples: Option<usize>) -> Self {
+    fn complex(value: num_complex::Complex64, samples: Option<usize>, digits: usize) -> Self {
         let number = if !value.re.is_finite() || !value.im.is_finite() {
             "unavailable".to_owned()
         } else {
             format!(
                 "{} {} {}j",
-                fmt_si_significant(value.re, "", READOUT_DIGITS),
+                fmt_si_significant(value.re, "", digits),
                 if value.im.is_sign_negative() {
                     "−"
                 } else {
                     "+"
                 },
-                fmt_si_significant(value.im.abs(), "", READOUT_DIGITS)
+                fmt_si_significant(value.im.abs(), "", digits)
             )
         };
         Self {
@@ -90,8 +83,6 @@ pub struct CalculatorPanel {
     pub(in crate::workbench) stash: String,
     /// Last evaluation outcome.
     pub(in crate::workbench) outcome: Option<Result<CalcResult, String>>,
-    /// Selected function category.
-    pub(in crate::workbench) category: FunctionCategory,
     /// Signal list filter.
     pub(in crate::workbench) signal_filter: String,
     /// The function search's words.
@@ -108,6 +99,9 @@ pub struct CalculatorPanel {
     pub(in crate::workbench) kept: Vec<(String, String)>,
     /// Where a waveform result is plotted.
     pub(in crate::workbench) plot_into: PlotInto,
+    /// The significant digits results read to: the reader's preference,
+    /// which the page sets as it draws. Copying takes the exact value.
+    pub(in crate::workbench) digits: Option<usize>,
 }
 
 /// A catalogued measurement's argument form: one field per argument.
@@ -150,29 +144,17 @@ impl PlotInto {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
-pub(in crate::workbench) enum FunctionCategory {
-    #[default]
-    Math,
-    Signal,
-    Measure,
-}
-
 impl CalculatorPanel {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Footer hint for the dialog: what the expression evaluates against.
-    #[allow(
-        dead_code,
-        reason = "the window's old footer, kept until a calculator design is chosen"
-    )]
-    pub fn context_hint(&self, simulation: &SimulationState) -> String {
-        match simulation.active_run() {
-            Some(run) => format!("Evaluates against run #{}", run.id),
-            None => "Run a simulation to evaluate against its signals".to_owned(),
-        }
+    /// The significant digits a result reads to: the reader's preference,
+    /// or its default before the page has drawn.
+    pub(in crate::workbench) fn digits(&self) -> usize {
+        self.digits.unwrap_or_else(|| {
+            usize::from(rspice_results::display_preferences::DisplayedSignificantDigits::DEFAULT)
+        })
     }
 
     /// Evaluate the current expression against the live waveform set.
@@ -182,6 +164,7 @@ impl CalculatorPanel {
     /// cleanly, printed `= 0.0000` in the success colour, and joined the
     /// recall history — a wrong answer indistinguishable from a right one.
     pub fn evaluate(&mut self, simulation: &SimulationState, cursors: CursorPair) {
+        let digits = self.digits();
         let text = self.expression.trim();
         self.error_at = None;
         self.members = None;
@@ -203,7 +186,7 @@ impl CalculatorPanel {
         let ctx = SimulationContext::new(simulation).with_cursors(cursors.a, cursors.b);
         self.outcome = Some(match evaluator::evaluate(&expr, &ctx) {
             Ok(CalcValue::Real(RealValue::Scalar(value))) => Ok(CalcResult {
-                readout: format!("= {}", fmt_si_significant(value, "", READOUT_DIGITS)),
+                readout: format!("= {}", fmt_si_significant(value, "", digits)),
                 exact: value,
                 exact_imaginary: None,
                 exact_is_last_sample: false,
@@ -215,7 +198,7 @@ impl CalculatorPanel {
                         "= waveform · {} pts · last {}",
                         x.len(),
                         if last.is_finite() {
-                            fmt_si_significant(last, "", READOUT_DIGITS)
+                            fmt_si_significant(last, "", digits)
                         } else {
                             "unavailable".to_owned()
                         }
@@ -226,14 +209,14 @@ impl CalculatorPanel {
                 })
             }
             Ok(CalcValue::Complex(ComplexValue::Scalar(value))) => {
-                Ok(CalcResult::complex(value, None))
+                Ok(CalcResult::complex(value, None, digits))
             }
             Ok(CalcValue::Complex(ComplexValue::Waveform(x, y))) => {
                 let last = y
                     .last()
                     .copied()
                     .unwrap_or(num_complex::Complex64::new(f64::NAN, f64::NAN));
-                Ok(CalcResult::complex(last, Some(x.len())))
+                Ok(CalcResult::complex(last, Some(x.len()), digits))
             }
             Err(error) => Err(error.to_string()),
         });
@@ -401,9 +384,10 @@ mod tests {
     }
 
     #[test]
-    fn the_readout_carries_eight_significant_digits() {
+    fn the_readout_carries_the_preferred_significant_digits() {
         let simulation = simulation_with_a_ramp();
         let mut panel = CalculatorPanel::new();
+        panel.digits = Some(6);
         panel.expression = "1/3".to_owned();
         panel.evaluate(&simulation, CursorPair::default());
 
@@ -411,7 +395,11 @@ mod tests {
             Ok(value) => value.clone(),
             Err(error) => panic!("1/3 failed: {error}"),
         };
-        assert_eq!(result.readout, "= 0.33333333", "eight significant digits");
+        assert_eq!(result.readout, "= 0.333333", "six significant digits");
+        assert!(
+            (result.exact - 1.0 / 3.0).abs() < 1e-15,
+            "the exact value is kept"
+        );
     }
 
     #[test]

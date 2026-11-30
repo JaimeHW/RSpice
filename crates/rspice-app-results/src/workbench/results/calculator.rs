@@ -40,6 +40,14 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
     use rspice_app_workbench::workbench::docks::console;
     let t = Tokens::get(ui.ctx());
     let cursors = state.results.session.cursors;
+    // Results read to the reader's digits, as every other readout does.
+    panel.digits = Some(usize::from(
+        state
+            .results_reads()
+            .presentation_policy()
+            .displayed_significant_digits()
+            .get(),
+    ));
     let mut asks = composer::Asks::default();
     console::toolbar(ui, |ui| {
         ui.horizontal(|ui| {
