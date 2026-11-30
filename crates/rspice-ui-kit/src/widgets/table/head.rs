@@ -306,6 +306,14 @@ impl DataTable<'_> {
                 resize = Some((index, geometry.width(index) + delta));
             }
         }
+        // The head is ruled above as well as below. The rule above stands on
+        // the pixel row over the head, where a bar or a band that closes on
+        // a rule draws its own, so the two are one line, not two side by side.
+        ui.painter().hline(
+            rect.x_range(),
+            block.top() - 0.5,
+            egui::Stroke::new(1.0, t.color.border),
+        );
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
