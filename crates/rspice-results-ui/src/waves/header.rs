@@ -490,8 +490,9 @@ pub fn show_header(
         .copied()
         .filter(|index| !coincidence.folded.contains(index))
         .collect();
-    // Every pane with a curve ends its row with its trace list's control,
-    // in one place, so the row's entries run up to it and stop there.
+    // A pane whose row cannot show every curve it has ends the row with its
+    // trace list's control, in one place, so the row's entries run up to it
+    // and stop there.
     let hidden_count = order.hidden.len() + hidden_expressions.len();
     let mut counts = trace_list::Counts {
         total: plotted.len() + drawn_expressions.len() + hidden_count,
@@ -507,22 +508,25 @@ pub fn show_header(
         row.with_min_x((row.right() - width).max(row.left()))
     });
 
-    // The legend starts at the row's inset and runs to the control; on the
-    // strip's top pane, after the strip's analysis tag, which its hover
-    // follows with what the strip shows of the run, and after what a strip
-    // drawn against a signal plots its curves against.
-    let legend_rect = legend_region(row, 0.0);
-    let legend_rect = match section {
-        Some(section) => legend_rect.with_max_x(
-            (section.left() - CONTROL_GAP).clamp(legend_rect.left(), legend_rect.right()),
-        ),
-        None => legend_rect,
+    // The legend starts at the row's inset and runs to the control, or to
+    // the row's end when the row has no control; on the strip's top pane,
+    // after the strip's analysis tag, which its hover follows with what the
+    // strip shows of the run, and after what a strip drawn against a signal
+    // plots its curves against.
+    let whole_row = legend_region(row, 0.0);
+    let short_of_control = match section {
+        Some(section) => whole_row
+            .with_max_x((section.left() - CONTROL_GAP).clamp(whole_row.left(), whole_row.right())),
+        None => whole_row,
     };
-    let legend_rect = if tag {
-        let width = strip_tag(ui, model, rect, legend_rect, against.as_deref());
-        legend_rect.with_min_x((legend_rect.left() + width + TAG_GAP).min(legend_rect.right()))
+    let (whole_row, short_of_control) = if tag {
+        let width = strip_tag(ui, model, rect, short_of_control, against.as_deref());
+        let after_tag = |legend: egui::Rect| {
+            legend.with_min_x((legend.left() + width + TAG_GAP).min(legend.right()))
+        };
+        (after_tag(whole_row), after_tag(short_of_control))
     } else {
-        legend_rect
+        (whole_row, short_of_control)
     };
     // The pane names every curve it draws: its signals, then the strip's
     // expressions routed to it. Only the entries the row has room for are
@@ -540,8 +544,10 @@ pub fn show_header(
             .map_or(&[], |merged| merged.also.as_slice())
     };
     // A name gives way only past a share of the row: hierarchical names keep
-    // their leaf, cut from the middle as ViVA cuts them.
-    let name_budget = (legend_rect.width() * 0.4).max(72.0);
+    // their leaf, cut from the middle as ViVA cuts them. The share is of
+    // the row short of the control, so a name reads the same whether the
+    // control stands or not.
+    let name_budget = (short_of_control.width() * 0.4).max(72.0);
     // The row names the entries that fit and counts the rest, so the entries
     // are measured in order only until the measured ones fill it: a pane of a
     // million curves measures the handful of names its row can hold.
@@ -553,7 +559,7 @@ pub fn show_header(
     let mut measured = 0.0;
     let mut family: Option<(String, Option<String>)> = None;
     for at in 0..entry_count {
-        if measured > legend_rect.width() {
+        if measured > whole_row.width() {
             break;
         }
         let mut member = false;
@@ -592,6 +598,27 @@ pub fn show_header(
         measured += chip.width;
         chips.push(chip);
     }
+    // A row that names every curve of the pane, with none hidden and every
+    // axis drawn, has nothing behind a control: it runs to the row's end.
+    // An open list keeps its control until it closes, so a toggle in it
+    // that brings the last curve back onto the row does not shut it.
+    let list_open_id = ui
+        .id()
+        .with(("pane-trace-list-open", model.analysis_key, pane.unit));
+    let list_open = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(list_open_id))
+        .unwrap_or(false);
+    let names_all = !list_open
+        && counts.hidden == 0
+        && counts.folded == 0
+        && fitted_chips(&chips, whole_row.width()) == entry_count;
+    let section = section.filter(|_| !names_all);
+    let legend_rect = if section.is_some() {
+        short_of_control
+    } else {
+        whole_row
+    };
 
     // The row names the entries that fit whole; the rest wait in the trace
     // list behind the control.
@@ -663,7 +690,7 @@ pub fn show_header(
             .chain(listed.into_iter().map(Entry::Expression))
             .collect();
         let max_height = trace_list::max_height(ui.ctx(), list.rect);
-        egui::Popup::menu(&list)
+        let open = egui::Popup::menu(&list)
             .align(egui::RectAlign::BOTTOM_END)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -684,7 +711,12 @@ pub fn show_header(
                     host,
                     &mut output,
                 );
-            });
+            })
+            .is_some();
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(list_open_id, open));
+    } else {
+        ui.ctx().data_mut(|data| data.remove::<bool>(list_open_id));
     }
     let pane_entries = host.offers_pane_menu();
     if abscissa.is_some() || arrange || pane_entries || closable {

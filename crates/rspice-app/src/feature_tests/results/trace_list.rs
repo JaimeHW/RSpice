@@ -154,7 +154,10 @@ impl Desk {
             .named
             .iter()
             .find(|(named, _)| named == name)
-            .unwrap_or_else(|| panic!("no control named {name:?}"))
+            .unwrap_or_else(|| {
+                let names: Vec<&str> = self.named.iter().map(|(named, _)| named.as_str()).collect();
+                panic!("no control named {name:?} among {names:?}")
+            })
             .1;
         self.click_at(rect.center(), Modifiers::NONE);
     }
@@ -255,8 +258,19 @@ fn zooming_where_the_steps_part_splits_the_entry_and_back_joins_it() {
 #[test]
 fn the_trace_list_hides_shows_and_solos_through_the_store() {
     let mut desk = Desk::new();
-    // The pane's box opens every curve of the pane: the input once, the
-    // output's three steps.
+    // A row that names every curve has no box at its end; hiding the input
+    // from its swatch brings the box, which opens every curve of the pane:
+    // the input once, the output's three steps.
+    let has_box = |desk: &Desk| {
+        desk.named
+            .iter()
+            .any(|(name, _)| name == "Curves of the V pane")
+    };
+    assert!(!has_box(&desk), "every curve is on the row");
+    // The input's one entry stands for its three steps, its swatch named
+    // after the first and hiding all three.
+    desk.press_named("Toggle IN \u{b7} r=1k visibility");
+    assert!(has_box(&desk), "a hidden curve waits behind the box");
     desk.press_named("Curves of the V pane");
     let shown = |desk: &Desk, count: &str| desk.painted(|text| text == count);
     assert_eq!(shown(&desk, "3 of 3"), 1, "{:?}", desk.words());
