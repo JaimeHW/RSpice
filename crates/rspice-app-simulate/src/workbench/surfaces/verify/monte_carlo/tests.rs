@@ -322,8 +322,8 @@ fn trials_at_one_point_offer_no_select() {
     assert!(geometry.one("toolbar.run").is_none());
 }
 
-/// A run with no Monte Carlo analysis is one line and the action that adds
-/// one; a run whose trials no specification measures says so.
+/// A run with no Monte Carlo trials is one line and the action that sets
+/// Monte Carlo up; a run whose trials no specification measures says so.
 #[test]
 fn no_monte_carlo_analysis_is_one_line_and_its_action() {
     let ctx = context();
@@ -339,13 +339,9 @@ fn no_monte_carlo_analysis_is_one_line_and_its_action() {
     assert!(
         words
             .iter()
-            .any(|(words, _)| words == "This run has no Monte Carlo analysis.")
+            .any(|(words, _)| words == "This run has no Monte Carlo trials.")
     );
-    assert!(
-        words
-            .iter()
-            .any(|(words, _)| words == "Add a Monte Carlo analysis")
-    );
+    assert!(words.iter().any(|(words, _)| words == "Set up Monte Carlo"));
 
     let mut harness = monte_carlo_app();
     super::super::raster::set_limits(&mut harness.model, Vec::new());
