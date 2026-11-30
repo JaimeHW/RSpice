@@ -98,7 +98,8 @@ fn run_controls_follow_stable_execution_ownership_through_cancellation() {
     app.state.model.simulation.execution.active_execution = Some(identity);
     app.state.model.simulation.execution.is_running = false;
 
-    assert!(!app.command_key_enabled(SimulateCommand::Run.key()));
+    // A Run pressed while a run goes waits behind it.
+    assert!(app.command_key_enabled(SimulateCommand::Run.key()));
     assert!(app.command_key_enabled(SimulateCommand::Stop.key()));
 
     app.state
@@ -106,6 +107,7 @@ fn run_controls_follow_stable_execution_ownership_through_cancellation() {
         .simulation
         .request_abort_active_run()
         .unwrap();
+    assert!(app.command_key_enabled(SimulateCommand::Run.key()));
     assert!(!app.command_key_enabled(SimulateCommand::Stop.key()));
     assert_eq!(
         app.command_availability(SimulateCommand::Stop.key()),
