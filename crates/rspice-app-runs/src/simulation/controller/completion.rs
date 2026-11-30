@@ -181,9 +181,9 @@ impl SimulationController {
                     .unwrap_or_else(|| "Analysis".to_owned());
                 let figures = super::run_lines::analysis_figures(
                     &current_label,
-                    self.current_task_started
-                        .take()
-                        .map(|started| started.elapsed()),
+                    self.current_task_clock
+                        .as_ref()
+                        .map(task_pool::TaskClock::elapsed),
                     &sim_result,
                 );
                 self.run_line(state.model_mut(), LogSeverity::Info, figures);
@@ -220,7 +220,11 @@ impl SimulationController {
                         producer.capture_with_transient_checkpoints(
                             &sim_result,
                             &transient_checkpoints,
-                            &self.pending_analyses,
+                            // A task started early had its needs met
+                            // already, so none of them reads this result.
+                            self.pending_analyses
+                                .iter()
+                                .filter_map(task_pool::PendingTask::queued),
                         )
                     })
                     .map_err(|error| format!(
@@ -340,7 +344,7 @@ impl SimulationController {
                 if let Some(run_sequence) = self.current_run_id {
                     super::run_lines::announce_run_end(state.model_mut(), run_sequence);
                 }
-                self.pending_analyses.clear();
+                self.clear_pending_tasks();
                 self.successful_analysis_instances.clear();
                 self.execution_artifacts.clear();
                 self.point_families.clear();
@@ -360,6 +364,7 @@ impl SimulationController {
                 self.current_save_policy =
                     crate::simulation::execution::SavePolicy::RetainEngineProducedResults;
                 self.live_transient.clear();
+                self.current_task_clock = None;
                 self.current_source_domain = AnalysisResultSourceDomain::SimulationPlan;
                 self.current_deck_outputs = Default::default();
                 self.current_run_id = None;
@@ -580,7 +585,7 @@ impl SimulationController {
                     );
                     let errors = self.seal_failed_run(state.model_mut(), target_run_id, None, None);
                     self.report_seal_errors(state.model_mut(), errors);
-                    self.pending_analyses.clear();
+                    self.clear_pending_tasks();
                 }
             }
         } else {
@@ -648,7 +653,7 @@ impl SimulationController {
             && !self.pending_analyses.is_empty()
         {
             let unstarted = self.pending_analyses.len();
-            self.pending_analyses.clear();
+            self.clear_pending_tasks();
             self.run_line(
                 state.model_mut(),
                 LogSeverity::Error,

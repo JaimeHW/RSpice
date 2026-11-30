@@ -1,0 +1,400 @@
+//! The tasks of a run solving together.
+//!
+//! The run's first unfinished task, in the order the run declares them, is
+//! the one the controller follows: its runner is [`SimulationController::runner`],
+//! its live plot and engine lines are the ones drawn, and its result is the
+//! next one the run keeps. Beside it, every later task whose needs are met
+//! starts on a runner of its own, as many at once as the machine's cores and
+//! memory and the reader's preference allow. A task that started early keeps
+//! its place in the queue; when its turn comes its runner becomes the one
+//! followed, and its lines and its result enter the run then. So results,
+//! the Console and the run's log keep the declared order whatever order the
+//! tasks finish in, and a run solves the same at any width.
+
+use super::*;
+use crate::simulation::execution::AuthorizedTaskDispatch;
+use rspice_simulation::execution_artifact::PreparedArtifactProducer;
+
+/// A task of the running run that its run has not kept a result for yet.
+pub(super) enum PendingTask {
+    /// Waiting for its turn, or for the tasks it needs.
+    Queued(AuthorizedTaskDispatch),
+    /// Started before its turn, on a runner of its own.
+    Started(Box<StartedEarly>),
+}
+
+impl PendingTask {
+    /// The prepared task, when it has not started.
+    pub(super) const fn queued(&self) -> Option<&AuthorizedTaskDispatch> {
+        match self {
+            Self::Queued(task) => Some(task),
+            Self::Started(_) => None,
+        }
+    }
+}
+
+/// A task started before its turn: what its turn needs of it, and how its
+/// start went.
+pub(super) struct StartedEarly {
+    pub(super) turn: TaskTurn,
+    pub(super) start: Result<EarlyRun, Box<SimulationError>>,
+}
+
+/// A task solving, or solved, on a runner of its own before its turn.
+pub(super) struct EarlyRun {
+    pub(super) runner: SimulationRunner,
+    pub(super) artifact_producer: PreparedArtifactProducer,
+    pub(super) periodic_carrier_hz: Option<f64>,
+    pub(super) clock: TaskClock,
+}
+
+/// When a task started and finished: by the frame clock, which a task's
+/// time in its run's log is measured by, and by the wall clock, which the
+/// run's tables show.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TaskClock {
+    pub(super) started: crate::time_compat::Instant,
+    pub(super) started_unix: f64,
+    pub(super) finished: Option<(crate::time_compat::Instant, f64)>,
+}
+
+impl TaskClock {
+    pub(super) fn now() -> Self {
+        Self {
+            started: crate::time_compat::Instant::now(),
+            started_unix: unix_seconds(),
+            finished: None,
+        }
+    }
+
+    /// Note that the task finished, the first time it is seen finished.
+    pub(super) fn finish(&mut self) {
+        if self.finished.is_none() {
+            self.finished = Some((crate::time_compat::Instant::now(), unix_seconds()));
+        }
+    }
+
+    /// How long the task solved for: to when it finished, or to now.
+    pub(super) fn elapsed(&self) -> std::time::Duration {
+        match self.finished {
+            Some((finished, _)) => finished.duration_since(self.started),
+            None => self.started.elapsed(),
+        }
+    }
+}
+
+fn unix_seconds() -> f64 {
+    crate::time_compat::checked_unix_time_ms().unwrap_or_default() as f64 / 1000.0
+}
+
+/// What a task's turn reads of the prepared task, kept apart from it: a task
+/// started early hands the prepared task itself to its runner.
+pub(super) struct TaskTurn {
+    pub(super) label: String,
+    pub(super) spec: AnalysisSpec,
+    pub(super) config: Option<AnalysisConfig>,
+    pub(super) instance_id: crate::product::AnalysisInstanceId,
+    pub(super) authored_instance_id: crate::product::AnalysisInstanceId,
+    pub(super) source_revision: crate::product::ObjectRevision,
+    pub(super) snapshot_digest: crate::product::ContentDigest,
+    pub(super) dependencies: Vec<crate::product::AnalysisInstanceId>,
+    pub(super) pvt_point: Option<rspice_results::provenance::AnalysisResultPvtPoint>,
+    pub(super) family_member: Option<rspice_results::provenance::AnalysisResultFamilyMember>,
+    pub(super) touchstone_export: TouchstoneExportPolicy,
+    pub(super) config_digest: crate::product::ContentDigest,
+    pub(super) spec_options: SpecExecutionOptions,
+    pub(super) execution_limits: rspice_core::ResourceLimits,
+    pub(super) executable_netlist_digest: crate::product::ContentDigest,
+    pub(super) saved_output_contracts: Vec<PreparedSavedOutput>,
+}
+
+impl TaskTurn {
+    pub(super) fn of(task: &AuthorizedTaskDispatch) -> Self {
+        Self {
+            label: task.label().to_owned(),
+            spec: task.spec().clone(),
+            config: task.config().cloned(),
+            instance_id: task.instance_id(),
+            authored_instance_id: task.authored_instance_id(),
+            source_revision: task.source_revision(),
+            snapshot_digest: task.snapshot_digest(),
+            dependencies: task.dependencies().to_vec(),
+            pvt_point: task.pvt_point().cloned(),
+            family_member: task.family_member().cloned(),
+            touchstone_export: task.touchstone_export_policy().clone(),
+            config_digest: task.config_digest(),
+            spec_options: task.spec_options().clone(),
+            execution_limits: task.execution_limits(),
+            executable_netlist_digest: task.executable_netlist_digest(),
+            saved_output_contracts: task.saved_output_contracts().to_vec(),
+        }
+    }
+}
+
+/// The runners a run's tasks solve on beside the one followed, and how many
+/// of its tasks may solve at once.
+#[derive(Default)]
+pub(super) struct TaskPool {
+    /// How many of the running run's tasks may solve at once.
+    pub(super) width: usize,
+    /// Runners free to take a task.
+    pub(super) idle: Vec<SimulationRunner>,
+    /// Runners whose task was stopped, until their threads end.
+    pub(super) stopping: Vec<SimulationRunner>,
+}
+
+impl TaskPool {
+    /// A runner for a task of the run `head` solves, solving inside the
+    /// threads every task of the run shares.
+    pub(super) fn runner_for_run_of(&mut self, head: &SimulationRunner) -> SimulationRunner {
+        let mut runner = self.idle.pop().unwrap_or_default();
+        runner.share_run_with(head);
+        runner.run_in_shared_pool(true);
+        runner
+    }
+
+    /// Stop `runner`'s task, and keep the runner until its thread ends.
+    pub(super) fn stop(&mut self, runner: SimulationRunner) {
+        runner.abort();
+        self.stopping.push(runner);
+    }
+
+    /// Take back every stopped runner whose thread has ended.
+    pub(super) fn collect_stopped(&mut self) {
+        let mut index = 0;
+        while index < self.stopping.len() {
+            if self.stopping[index].is_running() {
+                index += 1;
+                continue;
+            }
+            let mut runner = self.stopping.swap_remove(index);
+            // What a stopped task returned is not kept: its run has moved on.
+            drop(runner.poll_result());
+            self.idle.push(runner);
+        }
+    }
+
+    /// Let go of every runner a replaced design's run held: their threads
+    /// are told to stop and left to end on their own.
+    pub(super) fn reset_for_design_replacement(&mut self) {
+        for runner in self.stopping.iter_mut().chain(self.idle.iter_mut()) {
+            runner.reset_for_design_replacement();
+        }
+        self.idle.append(&mut self.stopping);
+    }
+}
+
+/// How many tasks of a run may solve at once on this machine: one a core,
+/// no more than the reader's preference, and no more than the memory free as
+/// the run starts holds tasks of `task_bytes` each. At least one: a run the
+/// memory free cannot hold two tasks of runs them one at a time and still
+/// finishes. A browser runs one task at a time.
+pub(super) fn pool_width(preference: Option<usize>, task_bytes: u64) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (preference, task_bytes);
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let cores = usize::try_from(
+            rspice_simulation::execution::ExecutionTargetCapabilities::current()
+                .max_parallel_tasks(),
+        )
+        .unwrap_or(usize::MAX);
+        let memory = super::machine_memory().map_or(usize::MAX, |memory| {
+            usize::try_from(memory.free_bytes / task_bytes.max(1)).unwrap_or(usize::MAX)
+        });
+        cores
+            .min(preference.unwrap_or(usize::MAX))
+            .min(memory)
+            .max(1)
+    }
+}
+
+impl SimulationController {
+    /// Start every task whose needs are met on a runner of its own, in the
+    /// order the run declares them, while the run has room for another.
+    ///
+    /// A task waits for its turn when it needs another task's result (an
+    /// analysis reading its parent's operating point or waveforms, a card
+    /// linearized at a transient's state) until that result is kept; when it
+    /// runs a Verilog-A or Verilog design, whose file writes are ordered
+    /// across the run; and when it is a sweep's family, assembled from its
+    /// points' results at its turn.
+    pub(super) fn fill_pool(&mut self, state: &impl RunHost) {
+        if self.pool.width <= 1
+            || self.current_run_id.is_none()
+            || state.model().simulation.cancellation_is_pending()
+        {
+            return;
+        }
+        let mut solving = usize::from(self.runner.is_running())
+            + self
+                .pending_analyses
+                .iter()
+                .filter(|task| match task {
+                    PendingTask::Started(early) => early
+                        .start
+                        .as_ref()
+                        .is_ok_and(|run| run.runner.is_running()),
+                    PendingTask::Queued(_) => false,
+                })
+                .count();
+        let mut index = 0;
+        while solving < self.pool.width && index < self.pending_analyses.len() {
+            let ready = self.pending_analyses[index]
+                .queued()
+                .is_some_and(|task| self.may_start_early(task));
+            if !ready {
+                index += 1;
+                continue;
+            }
+            let Some(PendingTask::Queued(task)) = self.pending_analyses.remove(index) else {
+                unreachable!("the task was checked to be waiting");
+            };
+            let started = self.start_early(task);
+            self.pending_analyses
+                .insert(index, PendingTask::Started(Box::new(started)));
+            solving += 1;
+            index += 1;
+        }
+    }
+
+    fn may_start_early(&self, task: &AuthorizedTaskDispatch) -> bool {
+        let kept = |instance: &crate::product::AnalysisInstanceId| {
+            self.successful_analysis_instances.contains(instance)
+        };
+        !self.point_families.declares(task.instance_id())
+            && !task.runs_hdl()
+            && task.dependencies().iter().all(kept)
+            && task
+                .transient_state()
+                .is_none_or(|state| kept(&state.parent))
+    }
+
+    /// Start `task` before its turn on a runner of its own.
+    fn start_early(&mut self, task: AuthorizedTaskDispatch) -> StartedEarly {
+        let turn = TaskTurn::of(&task);
+        let streams = self.streams_live_for(&turn.saved_output_contracts);
+        let mut runner = self.pool.runner_for_run_of(&self.runner);
+        let clock = TaskClock::now();
+        let start = match Self::start_on(&mut runner, task, &self.execution_artifacts, streams) {
+            Ok((artifact_producer, periodic_carrier_hz)) => Ok(EarlyRun {
+                runner,
+                artifact_producer,
+                periodic_carrier_hz,
+                clock,
+            }),
+            Err(error) => {
+                self.pool.idle.push(runner);
+                Err(error)
+            }
+        };
+        log::info!(
+            "Started {} before its turn ({} of the run's tasks solving at once at most)",
+            turn.label,
+            self.pool.width
+        );
+        StartedEarly { turn, start }
+    }
+
+    /// Resolve `task`'s needs from `artifacts` and start it on `runner`: the
+    /// producer its result is passed on through, and the fundamental of the
+    /// periodic carrier it is solved against, when it has one.
+    pub(super) fn start_on(
+        runner: &mut SimulationRunner,
+        task: AuthorizedTaskDispatch,
+        artifacts: &HashMap<crate::product::AnalysisInstanceId, ExecutionArtifactEnvelope>,
+        stream_transient_samples: bool,
+    ) -> Result<(PreparedArtifactProducer, Option<f64>), Box<SimulationError>> {
+        let dispatch = task
+            .resolve_dependency_artifacts(artifacts)
+            .map_err(|error| Box::new(SimulationError::InvalidConfig(error.to_string())))?;
+        let producer = dispatch
+            .artifact_producer()
+            .map_err(|error| Box::new(SimulationError::InvalidConfig(error.to_string())))?;
+        // The carrier this task is about to be solved against, taken from the
+        // resolved artifact rather than from the request: the shooting
+        // solver moves an autonomous period off the authored guess, so only
+        // the retained result says what the basis is.
+        let carrier = dispatch
+            .dependencies()
+            .periodic_state()
+            .ok()
+            .map(|state| state.operating_point().analysis().result.frequency);
+        runner
+            .start_prepared(dispatch, stream_transient_samples)
+            .map_err(Box::new)?;
+        Ok((producer, carrier))
+    }
+
+    /// Note when each task started early finished, as a frame first sees it.
+    pub(super) fn note_finished_tasks(&mut self) {
+        for task in &mut self.pending_analyses {
+            if let PendingTask::Started(early) = task
+                && let Ok(run) = &mut early.start
+                && !run.runner.is_running()
+            {
+                run.clock.finish();
+            }
+        }
+        if let Some(clock) = self.current_task_clock.as_mut()
+            && !self.runner.is_running()
+        {
+            clock.finish();
+        }
+    }
+
+    /// Drop every task of the run not yet started, and stop every task
+    /// started before its turn: nothing more of the run starts.
+    pub(super) fn clear_pending_tasks(&mut self) {
+        for task in self.pending_analyses.drain(..) {
+            if let PendingTask::Started(early) = task
+                && let Ok(run) = early.start
+            {
+                self.pool.stop(run.runner);
+            }
+        }
+    }
+
+    /// Whether any task of the run solves on a runner of its own, or a
+    /// stopped one has not ended yet.
+    pub(super) fn pool_is_solving(&self) -> bool {
+        !self.pool.stopping.is_empty()
+            || self.pending_analyses.iter().any(|task| match task {
+                PendingTask::Started(early) => early
+                    .start
+                    .as_ref()
+                    .is_ok_and(|run| run.runner.is_running()),
+                PendingTask::Queued(_) => false,
+            })
+    }
+
+    /// The tasks of the running run that have started and whose results it
+    /// does not hold yet, in declared order, as the run's tables show them.
+    pub(super) fn started_tasks(&self) -> Vec<crate::state::StartedTask> {
+        let followed = self
+            .current_provenance
+            .as_ref()
+            .zip(self.current_task_clock)
+            .map(|(provenance, clock)| (provenance.source_instance_id(), clock));
+        let early = self.pending_analyses.iter().filter_map(|task| match task {
+            PendingTask::Started(early) => early
+                .start
+                .as_ref()
+                .ok()
+                .map(|run| (early.turn.instance_id, run.clock)),
+            PendingTask::Queued(_) => None,
+        });
+        followed
+            .into_iter()
+            .chain(early)
+            .map(|(instance, clock)| crate::state::StartedTask {
+                instance,
+                started: clock.started_unix,
+                finished: clock.finished.map(|(_, unix)| unix),
+            })
+            .collect()
+    }
+}

@@ -112,7 +112,9 @@ fn point_words(point: &rspice_results::provenance::AnalysisResultPvtPoint) -> St
     );
     words.join(", ")
 }
+mod run_queue;
 mod stored_results;
+mod task_pool;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_execution;
 #[cfg(any(test, feature = "test-support"))]
@@ -155,6 +157,19 @@ pub struct SimulationCampaignDispatchReceipt {
 //=============================================================================
 // Simulation Controller
 //=============================================================================
+
+/// The task whose turn has come: one waiting, or one started before its turn.
+enum NextTask {
+    Waiting(crate::simulation::execution::AuthorizedTaskDispatch),
+    Early(Box<task_pool::StartedEarly>),
+}
+
+/// How the task whose turn has come starts: now, on the followed runner, or
+/// as it already did, on a runner of its own.
+enum TaskStart {
+    Now(crate::simulation::execution::AuthorizedTaskDispatch),
+    Early(Result<task_pool::EarlyRun, Box<SimulationError>>),
+}
 
 /// Where a result's samples are as the run keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,8 +239,9 @@ pub struct SimulationController {
     current_deck_outputs: crate::simulation::execution::DeckOutputs,
     /// Stable run ID that owns the in-flight batch.
     pub current_run_id: Option<u64>,
-    /// When the runner took the active task, for its line in the run's log.
-    current_task_started: Option<crate::time_compat::Instant>,
+    /// When the followed task started and finished, for its line in the
+    /// run's log and its row in the run's tables.
+    current_task_clock: Option<task_pool::TaskClock>,
     /// What the run advised when it started, which its tasks' engine logs
     /// repeat and its log states once.
     current_advisories: Vec<String>,
@@ -250,8 +266,15 @@ pub struct SimulationController {
     // =========================================================================
     // Multi-Analysis Queue
     // =========================================================================
-    /// Queue of pending analyses to run in current simulation batch
-    pending_analyses: VecDeque<crate::simulation::execution::AuthorizedTaskDispatch>,
+    /// The run's tasks whose results it does not hold yet, in the order it
+    /// declares them: waiting, or started before their turn.
+    pending_analyses: VecDeque<task_pool::PendingTask>,
+    /// The runners the run's tasks solve on beside [`Self::runner`].
+    pool: task_pool::TaskPool,
+    /// The runs and campaigns waiting for the running one to end.
+    run_queue: VecDeque<run_queue::QueuedWork>,
+    /// The number the next run queued is named by while it waits.
+    next_queue_ticket: u64,
     /// Exact prepared instances that completed successfully in this batch.
     /// A dependent task is dispatchable only when every frozen prerequisite
     /// appears here; failed and skipped tasks never grant dependency authority.
@@ -336,7 +359,7 @@ impl SimulationController {
             current_source_domain: AnalysisResultSourceDomain::SimulationPlan,
             current_deck_outputs: Default::default(),
             current_run_id: None,
-            current_task_started: None,
+            current_task_clock: None,
             current_advisories: Vec::new(),
             current_engine_lines: HashMap::new(),
             live_transient: LiveTransientAccumulator::default(),
@@ -346,6 +369,9 @@ impl SimulationController {
             live_publish_due: false,
             stored_segments: HashMap::new(),
             pending_analyses: VecDeque::new(),
+            pool: task_pool::TaskPool::default(),
+            run_queue: VecDeque::new(),
+            next_queue_ticket: 1,
             successful_analysis_instances: HashSet::new(),
             execution_artifacts: HashMap::new(),
             point_families: crate::simulation::point_family::PointFamilyRegistry::default(),
@@ -427,11 +453,12 @@ impl SimulationController {
                     );
                 } else {
                     self.runner.abort();
-                    // Stop the batch from dispatching any additional task, but
-                    // retain the active task metadata until the runner returns
-                    // its abort acknowledgement. That acknowledgement is the
+                    // Stop the batch from dispatching any additional task, and
+                    // every task started before its turn, but retain the
+                    // followed task's metadata until its runner returns its
+                    // abort acknowledgement. That acknowledgement is the
                     // authority for the terminal lifecycle and duration.
-                    self.pending_analyses.clear();
+                    self.clear_pending_tasks();
                     if let Some(campaign) = self.active_campaign.as_mut() {
                         campaign.pending.clear();
                         campaign.cancelled = true;
@@ -444,13 +471,24 @@ impl SimulationController {
             }
         }
 
+        self.cancel_queued_run_asked(state);
+
         // Poll for completion
+        self.note_finished_tasks();
         let model = state.model_mut();
         self.publish_engine_log(model);
         self.publish_live_transient_samples(model);
         self.publish_monte_carlo_checkpoint(model);
         self.publish_transient_checkpoint(model);
         self.poll_completion(state, export_io);
+        // A task started early that finished frees its core for the next.
+        self.fill_pool(&*state);
+        self.pool.collect_stopped();
+        self.start_queued_work(state);
+        // What is published as solving is what solves as the frame ends: a
+        // task that ended while the frame ran is stated as finished.
+        self.note_finished_tasks();
+        self.publish_pool(state.model_mut());
 
         // Apply/cancel background transient post-processing work after any
         // selection changes that happened during the previous frame.
@@ -458,7 +496,7 @@ impl SimulationController {
         self.sync_transient_post_views(state);
 
         // Update running state
-        let is_running = self.runner.is_running();
+        let is_running = self.runner.is_running() || self.pool_is_solving();
         let live_window = self
             .live_window()
             .filter(|_| is_running && self.streams_live());
@@ -557,11 +595,8 @@ impl SimulationController {
     }
 
     fn start_authorized_snapshot(&mut self, state: &mut impl RunHost) {
-        if self.has_active_batch() {
-            state.prompt("A run is already in progress. Wait for it to finish, or cancel it.");
-            return;
-        }
-
+        // A run asked for while another goes waits behind it.
+        let behind_another = self.has_active_batch() || self.active_campaign.is_some();
         let (dispatch, prepared_deck) = match self.consume_snapshot_and_deck(state) {
             Ok(consumed) => consumed,
             Err(error) => {
@@ -579,6 +614,10 @@ impl SimulationController {
             // permit has been consumed, leaving that report reusable would
             // advertise authority the controller no longer owns.
             state.runs_mut().preflight.invalidate();
+        }
+        if behind_another {
+            self.queue_run(state, dispatch, prepared_deck);
+            return;
         }
         if let Err(error) = self.start_authorized_dispatch(state, dispatch, None, prepared_deck) {
             let model = state.model_mut();
@@ -674,7 +713,7 @@ impl SimulationController {
             .execution_identity()
             .expect("current simulation runs always allocate job identity");
 
-        self.pending_analyses.clear();
+        self.clear_pending_tasks();
         self.successful_analysis_instances.clear();
         self.execution_artifacts.clear();
         self.current_source_domain = source_domain;
@@ -814,7 +853,18 @@ impl SimulationController {
             manual_run.pending_run_buffer = Some(manual_source);
         }
 
-        self.pending_analyses = dispatch.into_tasks();
+        // How many of its tasks solve at once is settled as it starts: the
+        // memory free now is what its tasks will share.
+        self.pool.width = task_pool::pool_width(
+            state.model().preferences.simultaneous_tasks(),
+            dispatch.task_memory_bytes(),
+        );
+        self.runner.run_in_shared_pool(self.pool.width > 1);
+        self.pending_analyses = dispatch
+            .into_tasks()
+            .into_iter()
+            .map(task_pool::PendingTask::Queued)
+            .collect();
         self.start_next_analysis(state);
         Ok(())
     }
@@ -823,6 +873,12 @@ impl SimulationController {
     /// authoritative. In particular, `is_running()` alone is insufficient: a
     /// native worker can have finished while its result is still unpolled.
     fn has_active_batch(&self) -> bool {
+        self.batch_in_flight() || !self.pool.stopping.is_empty() || !self.run_queue.is_empty()
+    }
+
+    /// Whether a run's tasks are in the controller's hands: solving, waiting
+    /// their turn, or a result not yet polled or kept.
+    fn batch_in_flight(&self) -> bool {
         self.current_run_id.is_some()
             || self.current_spec.is_some()
             || self.current_config.is_some()
@@ -893,7 +949,10 @@ impl SimulationController {
 
     fn reset_for_design_replacement(&mut self) {
         self.runner.reset_for_design_replacement();
-        self.pending_analyses.clear();
+        self.clear_pending_tasks();
+        self.pool.reset_for_design_replacement();
+        // A waiting run was prepared from the design that was replaced.
+        self.run_queue.clear();
         self.successful_analysis_instances.clear();
         self.execution_artifacts.clear();
         self.point_families.clear();
@@ -923,6 +982,7 @@ impl SimulationController {
         self.current_analysis_idx = 0;
         self.total_analyses = 0;
         self.task_clock = None;
+        self.current_task_clock = None;
         self.transient_post = transient_post::TransientPostCoordinator::default();
         self.active_campaign = None;
     }
@@ -956,11 +1016,12 @@ impl SimulationController {
         self.current_config_digest = None;
         self.current_op_effective_source_content_digest = None;
         self.current_saved_output_contracts.clear();
+        self.current_task_clock = None;
         self.clear_live_preview();
         self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
 
         let mut skipped_blocked_task = false;
-        let next_analysis = loop {
+        let next = loop {
             let Some(candidate) = self.pending_analyses.pop_front() else {
                 if skipped_blocked_task {
                     self.finish_simulation_batch(state);
@@ -969,6 +1030,11 @@ impl SimulationController {
                 }
                 return;
             };
+            // A task started before its turn had every need met then.
+            let candidate = match candidate {
+                task_pool::PendingTask::Started(early) => break NextTask::Early(early),
+                task_pool::PendingTask::Queued(task) => task,
+            };
             let unavailable_dependencies = candidate
                 .dependencies()
                 .iter()
@@ -976,7 +1042,7 @@ impl SimulationController {
                 .filter(|dependency| !self.successful_analysis_instances.contains(dependency))
                 .collect::<Vec<_>>();
             if unavailable_dependencies.is_empty() {
-                break candidate;
+                break NextTask::Waiting(candidate);
             }
 
             skipped_blocked_task = true;
@@ -1031,7 +1097,7 @@ impl SimulationController {
                     let target_run_id = self.target_run_id();
                     let errors = self.seal_failed_run(state.model_mut(), target_run_id, None, None);
                     self.report_seal_errors(state.model_mut(), errors);
-                    self.pending_analyses.clear();
+                    self.clear_pending_tasks();
                     self.finish_simulation_batch(state);
                     return;
                 }
@@ -1049,32 +1115,51 @@ impl SimulationController {
             self.report_seal_errors(state.model_mut(), errors);
             self.run_line(state.model_mut(), LogSeverity::Warning, message);
         };
+        let (turn, start) = match next {
+            NextTask::Waiting(task) => (task_pool::TaskTurn::of(&task), TaskStart::Now(task)),
+            NextTask::Early(early) => (early.turn, TaskStart::Early(early.start)),
+        };
         log::info!(
             "Starting queued analysis {} ({:?}, instance {}, source revision {}, {} dependencies, config {}, snapshot {})",
-            next_analysis.label(),
-            next_analysis.spec().run_type(),
-            next_analysis.instance_id(),
-            next_analysis.source_revision().get(),
-            next_analysis.dependencies().len(),
-            next_analysis.config_digest(),
-            next_analysis.snapshot_digest(),
+            turn.label,
+            turn.spec.run_type(),
+            turn.instance_id,
+            turn.source_revision.get(),
+            turn.dependencies.len(),
+            turn.config_digest,
+            turn.snapshot_digest,
         );
-        let spec = next_analysis.spec().clone();
-        let config = next_analysis.config().cloned();
-        let analysis_name = next_analysis.label().to_owned();
-        self.touchstone_export_policy = next_analysis.touchstone_export_policy().clone();
+        let task_pool::TaskTurn {
+            label: analysis_name,
+            spec,
+            config,
+            instance_id,
+            authored_instance_id,
+            source_revision,
+            snapshot_digest,
+            dependencies,
+            pvt_point,
+            family_member,
+            touchstone_export,
+            config_digest,
+            spec_options,
+            execution_limits,
+            executable_netlist_digest,
+            saved_output_contracts,
+        } = turn;
+        self.touchstone_export_policy = touchstone_export;
         let provenance = match AnalysisResultProvenance::new_with_authored_source_domain(
             self.current_source_domain,
-            next_analysis.instance_id(),
-            next_analysis.authored_instance_id(),
-            next_analysis.source_revision(),
-            next_analysis.snapshot_digest(),
-            next_analysis.dependencies().to_vec(),
+            instance_id,
+            authored_instance_id,
+            source_revision,
+            snapshot_digest,
+            dependencies,
         )
         .and_then(|provenance| {
             provenance
-                .with_pvt_point(next_analysis.pvt_point().cloned())
-                .with_family_member(next_analysis.family_member().cloned())
+                .with_pvt_point(pvt_point.clone())
+                .with_family_member(family_member)
         }) {
             Ok(provenance) => provenance,
             Err(error) => {
@@ -1089,14 +1174,19 @@ impl SimulationController {
                 let target_run_id = self.target_run_id();
                 let errors = self.seal_failed_run(state.model_mut(), target_run_id, None, None);
                 self.report_seal_errors(state.model_mut(), errors);
-                self.pending_analyses.clear();
+                self.clear_pending_tasks();
                 self.finish_simulation_batch(state);
                 return;
             }
         };
 
         self.current_analysis_idx += 1;
-        self.state_task_progress(state, &next_analysis, &analysis_name);
+        self.state_task_progress(
+            state,
+            authored_instance_id,
+            pvt_point.as_ref(),
+            &analysis_name,
+        );
 
         // A PVT declaration's turn assembles the family from the point results
         // the queue has already retained. It never reaches the runner: the
@@ -1109,9 +1199,9 @@ impl SimulationController {
         // this dispatch expanded, so a parametric run that steps a design
         // parameter rather than a temperature is not in it and still reaches
         // the engine that sweeps it.
-        if self.point_families.declares(next_analysis.instance_id()) {
+        if self.point_families.declares(instance_id) {
             let analysis_type = self.spec_to_analysis_type(&spec);
-            self.current_saved_output_contracts = next_analysis.saved_output_contracts().to_vec();
+            self.current_saved_output_contracts = saved_output_contracts;
             self.assemble_point_family(state, &analysis_name, analysis_type, provenance);
             return;
         }
@@ -1119,22 +1209,22 @@ impl SimulationController {
         self.current_config = config.clone();
         self.current_spec = Some(spec.clone());
         self.current_analysis_label = Some(analysis_name.clone());
-        self.current_spec_options = Some(next_analysis.spec_options().clone());
-        self.current_execution_limits = Some(next_analysis.execution_limits());
+        self.current_spec_options = Some(spec_options);
+        self.current_execution_limits = Some(execution_limits);
         self.current_provenance = Some(provenance);
-        self.current_config_digest = Some(next_analysis.config_digest());
+        self.current_config_digest = Some(config_digest);
         self.current_op_effective_source_content_digest = config.as_ref().and_then(|config| {
             let AnalysisConfig::DcOp(config) = config else {
                 return None;
             };
             Some(
                 rspice_simulation::execution_identity::operating_point_effective_source_digest_of(
-                    next_analysis.executable_netlist_digest(),
+                    executable_netlist_digest,
                     config.run_point.clone(),
                 ),
             )
         });
-        self.current_saved_output_contracts = next_analysis.saved_output_contracts().to_vec();
+        self.current_saved_output_contracts = saved_output_contracts;
 
         let status_msg = state
             .model()
@@ -1175,39 +1265,37 @@ impl SimulationController {
             let errors =
                 self.seal_failed_run(state.model_mut(), target_run_id, failed_analysis, None);
             self.report_seal_errors(state.model_mut(), errors);
-            self.pending_analyses.clear();
+            self.clear_pending_tasks();
             self.finish_simulation_batch(state);
             state.model_mut().simulation.execution.status = "Error".to_string();
             return;
         }
 
-        // Start the simulation
-        let start_result = next_analysis
-            .resolve_dependency_artifacts(&self.execution_artifacts)
-            .map_err(|error| Box::new(SimulationError::InvalidConfig(error.to_string())))
-            .and_then(|dispatch| {
-                self.current_artifact_producer = Some(
-                    dispatch
-                        .artifact_producer()
-                        .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?,
-                );
-                // The carrier this task is about to be solved against, taken
-                // from the resolved artifact rather than from the request: the
-                // shooting solver moves an autonomous period off the authored
-                // guess, so only the retained result says what the basis is.
-                self.current_periodic_carrier_hz = dispatch
-                    .dependencies()
-                    .periodic_state()
-                    .ok()
-                    .map(|state| state.operating_point().analysis().result.frequency);
-                let stream_transient_samples = self.streams_live();
-                self.runner
-                    .start_prepared(dispatch, stream_transient_samples)
-                    .map_err(Box::new)
-            });
+        // Start the task, or follow it on the runner it started on before
+        // its turn: that runner becomes the one followed, and the one that
+        // solved the task before it goes back to the pool.
+        let start_result = match start {
+            TaskStart::Now(task) => {
+                let streams = self.streams_live();
+                let clock = task_pool::TaskClock::now();
+                Self::start_on(&mut self.runner, task, &self.execution_artifacts, streams)
+                    .map(|started| (started, clock))
+            }
+            TaskStart::Early(Ok(early)) => {
+                let finished = std::mem::replace(&mut self.runner, early.runner);
+                self.pool.idle.push(finished);
+                Ok((
+                    (early.artifact_producer, early.periodic_carrier_hz),
+                    early.clock,
+                ))
+            }
+            TaskStart::Early(Err(error)) => Err(error),
+        };
         match start_result {
-            Ok(()) => {
-                self.current_task_started = Some(crate::time_compat::Instant::now());
+            Ok(((producer, carrier), clock)) => {
+                self.current_artifact_producer = Some(producer);
+                self.current_periodic_carrier_hz = carrier;
+                self.current_task_clock = Some(clock);
                 // The runner numbers each task's lines from zero again.
                 self.current_engine_lines.clear();
                 if let Some(run_id) = self.target_run_id()
@@ -1229,6 +1317,7 @@ impl SimulationController {
                     self.current_analysis_idx,
                     self.total_analyses
                 );
+                self.fill_pool(state);
             }
             Err(e) => {
                 let error_message = format!("{analysis_name} could not be started: {e}");
@@ -1676,12 +1765,16 @@ impl SimulationController {
     /// Whether the running task's samples are drawn while it runs: the outputs its plan
     /// streams, or every column of a manual deck, unless live delivery is turned off.
     fn streams_live(&self) -> bool {
+        self.streams_live_for(&self.current_saved_output_contracts)
+    }
+
+    /// Whether a task of the running run whose outputs are `contracts` is
+    /// drawn while it runs, as [`Self::streams_live`] says of the followed one.
+    fn streams_live_for(&self, contracts: &[PreparedSavedOutput]) -> bool {
         self.current_save_policy.live_streaming_enabled()
-            && (self.previews_every_column()
-                || self
-                    .current_saved_output_contracts
-                    .iter()
-                    .any(PreparedSavedOutput::streams_live))
+            && ((self.current_source_domain == AnalysisResultSourceDomain::ManualDeck
+                && contracts.is_empty())
+                || contracts.iter().any(PreparedSavedOutput::streams_live))
     }
 
     /// A manual deck's task, which no plan names outputs for: its result is every column the
@@ -2090,6 +2183,7 @@ impl SimulationController {
         self.current_source_domain = AnalysisResultSourceDomain::SimulationPlan;
         self.current_deck_outputs = Default::default();
         self.current_run_id = None;
+        self.current_task_clock = None;
         self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
         self.current_analysis_idx = 0;
         self.total_analyses = 0;
@@ -2322,7 +2416,8 @@ impl SimulationController {
     fn state_task_progress(
         &mut self,
         state: &mut impl RunHost,
-        task: &crate::simulation::execution::AuthorizedTaskDispatch,
+        authored: crate::product::AnalysisInstanceId,
+        point: Option<&rspice_results::provenance::AnalysisResultPvtPoint>,
         label: &str,
     ) {
         let clock = *self
@@ -2334,7 +2429,7 @@ impl SimulationController {
             .sim_setup
             .stable_analysis_plan()
             .ok()
-            .and_then(|plan| plan.instance(task.authored_instance_id()))
+            .and_then(|plan| plan.instance(authored))
             .map_or_else(
                 || label.to_owned(),
                 |instance| instance.display_name().to_owned(),
@@ -2343,7 +2438,7 @@ impl SimulationController {
             task: self.current_analysis_idx,
             tasks: self.total_analyses,
             analysis,
-            point: task.pvt_point().map(point_words),
+            point: point.map(point_words),
             left: TaskProgress::measured_left(clock.elapsed(), finished, self.total_analyses),
         });
         state.model_mut().simulation.execution.task_progress = progress;

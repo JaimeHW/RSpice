@@ -60,8 +60,47 @@ pub struct SimulationExecutionState {
     /// Where a run of several tasks stands, while one of them runs.
     pub task_progress: Option<TaskProgress>,
 
+    /// The tasks of the running run that have started and whose results its
+    /// run does not hold yet, in the order the run declares them. Several
+    /// solve at once; each result enters the run in that order, whatever
+    /// order they finish in.
+    pub started_tasks: Vec<StartedTask>,
+
+    /// The runs waiting for the running one to end, first to start first.
+    pub queued_runs: Vec<QueuedRun>,
+
+    /// A waiting run the reader asked to remove, by its place in the queue's
+    /// numbering ([`QueuedRun::ticket`]), for the controller to take out.
+    pub cancel_queued_run: Option<u64>,
+
     /// The last run that ended, and the test and project it ran against.
     pub ended: Option<RunEnded>,
+}
+
+/// A task of the running run that has started: which one, when, and when it
+/// finished, if it has. A finished task waits for the tasks declared before
+/// it, so its result enters the run in declared order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartedTask {
+    /// The prepared task, as its result's provenance names it.
+    pub instance: crate::product::AnalysisInstanceId,
+    /// When it started, in Unix seconds, as a result's timestamp says time.
+    pub started: f64,
+    /// When it finished, in Unix seconds; `None` while it solves.
+    pub finished: Option<f64>,
+}
+
+/// A run waiting for the running one to end: prepared when Run was pressed,
+/// so it runs the design and the test as they stood then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedRun {
+    /// Its place in the order runs were queued, which names it while it
+    /// waits: it has no run number until it starts.
+    pub ticket: u64,
+    /// The test it runs, or the deck; a campaign's name for a campaign.
+    pub name: String,
+    /// How many tasks it holds.
+    pub tasks: usize,
 }
 
 /// A run that ended, by its number, with the test it ran at the revision the

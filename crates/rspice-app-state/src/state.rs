@@ -189,15 +189,16 @@ pub use simulation::{
     FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, KeptCrossProbe,
     MonteCarloVariableMetadata, OccurrenceProbeSpelling, OperatingPointAnnotationEvidence,
     OperatingPointValue, PreparedRunReceipt, PreparedSpecification,
-    PstbStabilityClassificationEvidence, RealEventPointEvidence, RealEventTraceEvidence,
+    PstbStabilityClassificationEvidence, QueuedRun, RealEventPointEvidence, RealEventTraceEvidence,
     ResultImportFormat, ResultImportSource, ResultsStorageBudget, ResultsStorageStop,
     RetainedSimulationState, RetainedTrace, RunEnded, RunHistory, RunRetention,
     SavedOutputMaterializationStatus, SharedWaveformValues, ShownWaveforms,
     SimulationCampaignMembership, SimulationExecutionState, SimulationRun, SimulationRunIntent,
     SimulationRunLifecycle, SimulationRunProvenance, SimulationSourceState, SimulationState,
     SimulationViewState, SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
-    SpecificationVerdictStatus, TaskProgress, absent_deck_reason, ac_bode_shape_for_analysis,
-    ac_bode_shape_for_selection, ac_bode_summary_for_analysis, ac_bode_summary_for_selection,
+    SpecificationVerdictStatus, StartedTask, TaskProgress, absent_deck_reason,
+    ac_bode_shape_for_analysis, ac_bode_shape_for_selection, ac_bode_summary_for_analysis,
+    ac_bode_summary_for_selection,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use simulation::{

@@ -1049,7 +1049,10 @@ fn failed_prerequisite_skips_dependent_prepared_task_with_exact_provenance() {
     controller.current_run_id = Some(run_sequence);
     controller.current_analysis_idx = 1;
     controller.total_analyses = 2;
-    controller.pending_analyses = tasks;
+    controller.pending_analyses = tasks
+        .into_iter()
+        .map(task_pool::PendingTask::Queued)
+        .collect();
     controller.start_next_analysis(&mut state);
 
     let run = state

@@ -130,6 +130,9 @@ impl ResultKey {
                     live_preview_note: _,
                     task_progress: _,
                     ended: _,
+                    started_tasks: _,
+                    queued_runs: _,
+                    cancel_queued_run: _,
                 },
             source:
                 crate::state::SimulationSourceState {
