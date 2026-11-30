@@ -396,16 +396,17 @@ fn campaign(seed: u64, trials: Vec<Vec<(&str, &str, f64)>>) -> AnalysisResult {
     )
 }
 
-/// The Monte Carlo fixture's seeding: forty trials of one Monte Carlo
-/// campaign in a run of the plan, and the plan's 40 dB gain floor, judged as
-/// the frame judges them.
+/// The Monte Carlo fixture's seeding: forty trials of the plan's Monte Carlo
+/// analysis and its 40 dB gain floor, judged as the frame judges them.
 pub fn seed_monte_carlo(model: &mut Model) {
-    let plan_id = model
+    let plan = model
         .sim_setup
-        .stable_analysis_plan()
-        .expect("default plan")
-        .id();
-    let source = (AnalysisInstanceId::new(), ObjectRevision::INITIAL);
+        .stable_analysis_plan_mut()
+        .expect("default plan");
+    let (source, _) = plan
+        .insert(AnalysisKind::MonteCarlo)
+        .expect("the plan takes a Monte Carlo analysis");
+    let (plan_id, revision) = (plan.id(), plan.revision());
     let samples = (0..40)
         .map(|index| match index {
             7 => 39.2,
@@ -417,8 +418,8 @@ pub fn seed_monte_carlo(model: &mut Model) {
     let mut run = sealed_run_at(
         3,
         plan_id,
-        source,
-        rspice_results::analysis_tag::CanonicalAnalysisKind::MonteCarlo.tag(),
+        (source, revision),
+        AnalysisKind::MonteCarlo.canonical_kind().tag(),
         gain_campaign(samples),
     );
     run.restore_lifecycle(SimulationRunLifecycle::Completed, 12.4)
