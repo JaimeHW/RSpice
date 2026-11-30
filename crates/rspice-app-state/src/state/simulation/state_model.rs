@@ -73,6 +73,10 @@ pub struct SimulationExecutionState {
     /// numbering ([`QueuedRun::ticket`]), for the controller to take out.
     pub cancel_queued_run: Option<u64>,
 
+    /// Tasks of an ended run the reader asked to run again, for the
+    /// controller to start.
+    pub run_again: Option<RunAgainRequest>,
+
     /// The tasks the running run planned when it started, in its order: what
     /// each task that has not finished will solve. Empty while nothing runs.
     pub planned_tasks: Vec<PlannedTask>,
@@ -109,6 +113,19 @@ pub struct QueuedRun {
     pub name: String,
     /// How many tasks it holds.
     pub tasks: usize,
+}
+
+/// Some tasks of an ended run to run again, without editing its test: one
+/// task, or every task of it that failed or stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAgainRequest {
+    /// The run.
+    pub run: RunId,
+    /// The tasks, as its record names them.
+    pub tasks: Vec<crate::product::AnalysisInstanceId>,
+    /// What they are, as a run of them alone is named after its source:
+    /// `TT, 27 °C, r = 1k` or `3 failed points`.
+    pub words: String,
 }
 
 /// A run that ended, by its number, with the test it ran at the revision the

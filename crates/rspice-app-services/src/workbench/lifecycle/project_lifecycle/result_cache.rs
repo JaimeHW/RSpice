@@ -137,6 +137,7 @@ impl ResultKey {
                     started_tasks: _,
                     queued_runs: _,
                     cancel_queued_run: _,
+                    run_again: _,
                 },
             source:
                 crate::state::SimulationSourceState {

@@ -809,6 +809,44 @@ impl AuthorizedRunDispatch {
         self.tasks
     }
 
+    /// Keep only the tasks `chosen` names, each with every task it needs:
+    /// the tasks whose results it reads, and the family its point is one of,
+    /// its declaration and every other point of it, since a family is
+    /// assembled from what its points solve as they solve it. `Err` names the
+    /// first of `chosen` the run does not hold, and leaves every task in
+    /// place.
+    pub fn keep_tasks(&mut self, chosen: &[AnalysisInstanceId]) -> Result<(), AnalysisInstanceId> {
+        if let Some(missing) = chosen
+            .iter()
+            .find(|id| !self.tasks.iter().any(|task| task.instance_id == **id))
+        {
+            return Err(*missing);
+        }
+        let mut kept: HashSet<AnalysisInstanceId> = chosen.iter().copied().collect();
+        // A declaration comes after its points and a need before what needs
+        // it, so the needs are gathered until a pass adds none.
+        loop {
+            let before = kept.len();
+            for task in &self.tasks {
+                let family = task
+                    .declared_point
+                    .is_some()
+                    .then_some(task.authored_instance_id);
+                if kept.contains(&task.instance_id) {
+                    kept.extend(task.dependencies.iter().copied());
+                    kept.extend(family);
+                } else if family.is_some_and(|declaration| kept.contains(&declaration)) {
+                    kept.insert(task.instance_id);
+                }
+            }
+            if kept.len() == before {
+                break;
+            }
+        }
+        self.tasks.retain(|task| kept.contains(&task.instance_id));
+        Ok(())
+    }
+
     pub fn executable_netlist(&self) -> &str {
         &self.executable_netlist
     }

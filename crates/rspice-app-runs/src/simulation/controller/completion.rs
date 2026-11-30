@@ -347,11 +347,15 @@ impl SimulationController {
                     self.materialize_current_saved_outputs(&mut analysis);
                     analysis
                 });
-                self.seal_aborted_run(state.model_mut(), partial.take());
-                let aborted_run = self.current_run_id;
-                if let Some(run_sequence) = self.current_run_id {
-                    super::run_lines::announce_run_end(state.model_mut(), run_sequence);
+                // A run whose tasks were running again in it is put back as
+                // it was; any other is sealed with what it kept.
+                if !self.put_filled_run_back(state.model_mut()) {
+                    self.seal_aborted_run(state.model_mut(), partial.take());
+                    if let Some(run_sequence) = self.current_run_id {
+                        super::run_lines::announce_run_end(state.model_mut(), run_sequence);
+                    }
                 }
+                let aborted_run = self.current_run_id;
                 self.clear_pending_tasks();
                 self.successful_analysis_instances.clear();
                 self.execution_artifacts.clear();

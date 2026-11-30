@@ -473,7 +473,7 @@ impl RunWatch {
     }
 }
 
-fn activate_campaign_plan(
+pub(super) fn activate_campaign_plan(
     model: &mut Model,
     plan_id: crate::product::SimulationPlanId,
 ) -> Result<String, String> {
@@ -1109,6 +1109,7 @@ impl SimulationController {
                 state,
                 dispatch,
                 Some((membership, &member_name)),
+                None,
                 None,
             ) {
                 Ok(()) => return Ok(()),

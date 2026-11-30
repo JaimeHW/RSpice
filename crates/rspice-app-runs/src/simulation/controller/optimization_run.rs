@@ -362,7 +362,7 @@ impl SimulationController {
         let started = prepared
             .and_then(|snapshot| self.run_authorization.authorize_campaign_member(snapshot))
             .and_then(|dispatch| {
-                self.start_authorized_dispatch(state, dispatch, None, None)
+                self.start_authorized_dispatch(state, dispatch, None, None, None)
                     .map_err(|error| error.to_string())
             });
         if let Err(reason) = started {

@@ -148,8 +148,9 @@ pub use rspice_results::run_history::RunHistoryRevision;
 pub use rspice_results::waveform::{DEFAULT_DISPLAY_WAVEFORM_CACHE_SAMPLES, RetainedTrace};
 pub use rspice_simulation::execution::SimulationRunIntent;
 pub use state_model::{
-    QueuedRun, RetainedSimulationState, RunEnded, ShownWaveforms, SimulationExecutionState,
-    SimulationSourceState, SimulationState, SimulationViewState, StartedTask,
+    QueuedRun, RetainedSimulationState, RunAgainRequest, RunEnded, ShownWaveforms,
+    SimulationExecutionState, SimulationSourceState, SimulationState, SimulationViewState,
+    StartedTask,
 };
 pub use task_progress::{PlannedTask, RunningTask, TaskProgress, point_corner};
 

@@ -20,6 +20,8 @@ pub(super) enum QueuedWork {
         name: String,
         dispatch: AuthorizedRunDispatch,
         prepared_deck: Option<run_inputs::PreparedDeck>,
+        /// Some tasks of an ended run, run again.
+        again: Option<super::run_again::RunAgain>,
     },
     Campaign {
         ticket: u64,
@@ -101,6 +103,7 @@ impl SimulationController {
             name,
             dispatch,
             prepared_deck,
+            again: None,
         });
         self.publish_pool(state.model_mut());
     }
@@ -144,10 +147,11 @@ impl SimulationController {
             QueuedWork::Run {
                 dispatch,
                 prepared_deck,
+                again,
                 ..
             } => {
                 if let Err(error) =
-                    self.start_authorized_dispatch(state, dispatch, None, prepared_deck)
+                    self.start_authorized_dispatch(state, dispatch, None, prepared_deck, again)
                 {
                     let model = state.model_mut();
                     model.record(

@@ -92,8 +92,11 @@ mod projection_ratchet;
 mod results_convert;
 pub mod results_post;
 mod results_update;
+mod run_again;
 mod run_inputs;
 mod run_lines;
+#[cfg(test)]
+mod subset_run_tests;
 use rspice_app_state::state::{PlannedTask, TaskProgress};
 use run_lines::write_run_line;
 
@@ -291,6 +294,9 @@ pub struct SimulationController {
     point_families: crate::simulation::point_family::PointFamilyRegistry,
     /// The completion whose result is being converted away from the frame.
     finishing: Option<completion::Finishing>,
+    /// The ended run some of whose tasks are running again in it, as it was
+    /// before they began.
+    filling: Option<run_again::Filling>,
     /// What looking a result over away from the frame found of the analysis
     /// a completion kept it as, told to the viewers at the end of the update
     /// that kept it, once the runs have changed for the last time.
@@ -405,6 +411,7 @@ impl SimulationController {
             execution_artifacts: HashMap::new(),
             point_families: crate::simulation::point_family::PointFamilyRegistry::default(),
             finishing: None,
+            filling: None,
             looked_over: None,
             view_current_for: None,
             current_analysis_idx: 0,
@@ -505,6 +512,7 @@ impl SimulationController {
         }
 
         self.cancel_queued_run_asked(state);
+        self.run_again_asked(state);
 
         // Poll for completion
         self.note_finished_tasks();
@@ -655,7 +663,9 @@ impl SimulationController {
             self.queue_run(state, dispatch, prepared_deck);
             return;
         }
-        if let Err(error) = self.start_authorized_dispatch(state, dispatch, None, prepared_deck) {
+        if let Err(error) =
+            self.start_authorized_dispatch(state, dispatch, None, prepared_deck, None)
+        {
             let model = state.model_mut();
             model.record(
                 LogSeverity::Error,
@@ -671,13 +681,15 @@ impl SimulationController {
     /// One of the enabled tests names its membership and the test. A manual
     /// deck's run keeps the text of `prepared_deck`, the deck its snapshot
     /// was prepared from, as the text it ran, and is named by it when a Run
-    /// press took it.
+    /// press took it. Some tasks of an ended run, `again`, fill that run
+    /// when its setup is unchanged, and otherwise open a run named after it.
     fn start_authorized_dispatch(
         &mut self,
         state: &mut impl RunHost,
         mut dispatch: crate::simulation::execution::AuthorizedRunDispatch,
         campaign_member: Option<(crate::state::SimulationCampaignMembership, &str)>,
         prepared_deck: Option<run_inputs::PreparedDeck>,
+        again: Option<run_again::RunAgain>,
     ) -> Result<(), crate::simulation::execution::PreparationError> {
         let (campaign_membership, member_plan) = campaign_member.unzip();
         if let Some(membership) = campaign_membership.as_ref() {
@@ -717,33 +729,47 @@ impl SimulationController {
         model.hold_document_datasets();
         // Allocate before changing controller queues, cross-probe mappings, or
         // manual-deck publication state: exhaustion must leave no partial batch.
-        let run = model
-            .simulation
-            .start_prepared_run(run_receipt)
-            .map_err(|error| {
-                crate::simulation::execution::PreparationError::new(
-                    crate::simulation::execution::PreparationStage::Authorization,
-                    error,
-                )
-            })?;
+        let filled = self.open_to_run_again(model, again.as_ref(), &dispatch)?;
+        let run = match filled {
+            Some(filled) => model
+                .simulation
+                .retained
+                .run_by_sequence_mut(filled)
+                .expect("the run was opened to run again just now"),
+            None => model
+                .simulation
+                .start_prepared_run(run_receipt)
+                .map_err(|error| {
+                    crate::simulation::execution::PreparationError::new(
+                        crate::simulation::execution::PreparationStage::Authorization,
+                        error,
+                    )
+                })?,
+        };
         if let Some(membership) = campaign_membership.as_ref() {
             run.set_campaign_membership(membership.clone())
                 .expect("campaign membership was validated before run creation");
         }
         // What the run sets the engine to, read where it was prepared, and
-        // the plan and the simulator that run it.
-        run.facts = dispatch.facts().cloned().map(|mut facts| {
-            facts.simulator = run_lines::product_version();
-            facts.plan = plan_name.unwrap_or_default();
-            facts.deck = manual_deck
-                .as_ref()
-                .map(|deck| match &deck.origin {
-                    crate::simulation::DeckOriginCopy::File(path) => path.display().to_string(),
-                    crate::simulation::DeckOriginCopy::Stored(_) => deck.name.clone(),
-                })
-                .unwrap_or_default();
-            facts
-        });
+        // the plan and the simulator that run it. A run filled again keeps
+        // what it said of itself.
+        if filled.is_none() {
+            run.facts = dispatch.facts().cloned().map(|mut facts| {
+                facts.simulator = run_lines::product_version();
+                facts.plan = plan_name.unwrap_or_default();
+                facts.deck = manual_deck
+                    .as_ref()
+                    .map(|deck| match &deck.origin {
+                        crate::simulation::DeckOriginCopy::File(path) => path.display().to_string(),
+                        crate::simulation::DeckOriginCopy::Stored(_) => deck.name.clone(),
+                    })
+                    .unwrap_or_default();
+                facts
+            });
+            if let Some(again) = again.as_ref() {
+                run.rename(&again.name());
+            }
+        }
         let run_id = run.id;
         let execution_identity = run
             .execution_identity()
@@ -797,7 +823,12 @@ impl SimulationController {
                 analyses.push(analysis);
             }
         }
-        run_lines::announce_run_start(state, run_id, design.as_deref(), &analyses);
+        if filled.is_none() {
+            run_lines::announce_run_start(state, run_id, design.as_deref(), &analyses);
+        }
+        if let Some(again) = again.as_ref() {
+            Self::announce_run_again(state, run_id, again, filled.is_some());
+        }
         if let (Some(membership), Some(plan)) = (campaign_membership.as_ref(), member_plan) {
             write_run_line(
                 state.model_mut(),
@@ -837,12 +868,19 @@ impl SimulationController {
         );
 
         // Before the run's plan prunes its history: the trials an earlier
-        // run of a Monte Carlo campaign kept.
-        let adopted = self.adopt_kept_trials(state, run_id, dispatch.tasks());
-        if let (Some(plan_id), Some(limit)) = (
-            dispatched_plan_id,
-            dispatched_save_policy.retained_dataset_limit(),
-        ) {
+        // run of a Monte Carlo campaign kept. Tasks run again run, whatever
+        // an earlier run kept of them.
+        let adopted = if again.is_some() {
+            monte_carlo_run::Adopted::default()
+        } else {
+            self.adopt_kept_trials(state, run_id, dispatch.tasks())
+        };
+        if filled.is_none()
+            && let (Some(plan_id), Some(limit)) = (
+                dispatched_plan_id,
+                dispatched_save_policy.retained_dataset_limit(),
+            )
+        {
             let model = state.model_mut();
             model.hold_document_datasets();
             model.simulation.prune_plan_runs(plan_id, limit);
@@ -866,26 +904,29 @@ impl SimulationController {
         // it exists exactly once — here, between authorization and the queue
         // that consumes it. The manual baseline below is a different artifact
         // for a different question: it is the deck somebody *typed*, which the
-        // working copy is diffed against.
-        model
-            .simulation
-            .retained
-            .executed_decks
-            .retain(crate::state::ExecutedDeck {
-                run_id,
-                points: dispatch
-                    .tasks()
-                    .map(|task| {
-                        // Read out of this very deck where the run was prepared.
-                        crate::state::ExecutedDeckPoint::digested(
-                            task.label(),
-                            std::sync::Arc::clone(task.executable_netlist()),
-                            task.sealed_model_sources().to_vec(),
-                            task.executable_netlist_digest(),
-                        )
-                    })
-                    .collect(),
-            });
+        // working copy is diffed against. A run filled again ran these decks
+        // already.
+        if filled.is_none() {
+            model
+                .simulation
+                .retained
+                .executed_decks
+                .retain(crate::state::ExecutedDeck {
+                    run_id,
+                    points: dispatch
+                        .tasks()
+                        .map(|task| {
+                            // Read out of this very deck where the run was prepared.
+                            crate::state::ExecutedDeckPoint::digested(
+                                task.label(),
+                                std::sync::Arc::clone(task.executable_netlist()),
+                                task.sealed_model_sources().to_vec(),
+                                task.executable_netlist_digest(),
+                            )
+                        })
+                        .collect(),
+                });
+        }
         if dispatch.intent() == SimulationRunIntent::ManualDeck {
             // The text the run read, shared with the deck it was prepared
             // from; copied from the snapshot only when none was kept.
@@ -952,7 +993,9 @@ impl SimulationController {
                 .run_by_sequence(*run_sequence)
                 .is_some_and(|run| !run.lifecycle.is_terminal())
         });
-        if let Some(run_sequence) = interrupted {
+        if interrupted.is_some() && self.put_filled_run_back(model) {
+            // The run some tasks were running again in is as it was.
+        } else if let Some(run_sequence) = interrupted {
             // An interruption is a run failure like any other: the verdict
             // flips, a terminal lifecycle is sealed, and the generation moves
             // once, after both. The run's log says which happened: the
@@ -1696,7 +1739,8 @@ impl SimulationController {
                 .analyses
                 .iter()
                 .filter(|existing| {
-                    !(existing.is_live_partial()
+                    !((existing.is_live_partial()
+                        || replacing_instance.is_some_and(|instance| run.runs_again(instance)))
                         && replacing_instance.is_some_and(|replacing_instance| {
                             existing.provenance().is_some_and(|existing_provenance| {
                                 existing_provenance.source_instance_id() == replacing_instance
@@ -2141,6 +2185,9 @@ impl SimulationController {
         let completed_run_id = self.target_run_id();
         self.point_families.clear();
         let model = state.model_mut();
+        // A run its tasks were running again in, stopped as the last of them
+        // finished, is put back as it was.
+        let put_back = self.finish_filling(model, completed_run_id);
         let completed_run =
             completed_run_id.and_then(|run_id| model.simulation.retained.run_by_sequence(run_id));
         let run_success = completed_run.is_some_and(|run| run.success);
@@ -2166,6 +2213,7 @@ impl SimulationController {
             });
 
         if let Some(run_id) = completed_run_id
+            && !put_back
             && let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id)
         {
             let terminal = if run_success {
@@ -2191,7 +2239,9 @@ impl SimulationController {
                 if self.view_current_for.take() != Some(run_id) {
                     model.simulation.complete_run();
                 }
-                run_lines::announce_run_end(model, run_id);
+                if !put_back {
+                    run_lines::announce_run_end(model, run_id);
+                }
             } else {
                 model.record(
                     LogSeverity::Error,
@@ -2240,6 +2290,7 @@ impl SimulationController {
         execution.abort_request = None;
 
         execution.status = match storage_stop {
+            _ if put_back => "Aborted".to_string(),
             Some(true) => "Stopped: storage budget reached".to_string(),
             Some(false) => "Stopped: results storage full".to_string(),
             None if run_success => "Complete".to_string(),
