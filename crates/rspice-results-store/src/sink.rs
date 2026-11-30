@@ -27,6 +27,13 @@ pub struct StoreSink<I: RunIo> {
     /// A sink appending to a segment a resumed run continues: the x of the segment's last kept
     /// row, which the run's own rows and changes at or before it repeat.
     seam: Option<Seam>,
+    /// Whether the run keeps its waveforms in single precision.
+    single_precision: bool,
+    /// Per value slot of a row, whether it is kept in single precision: each waveform's, and
+    /// not a step size or an instance parameter. Set when the run begins.
+    single_slots: Vec<bool>,
+    /// A row's values as kept, reused across rows.
+    kept_row: Vec<f64>,
 }
 
 /// Where a resumed run meets the segment it continues.
@@ -48,6 +55,26 @@ impl<I: RunIo> StoreSink<I> {
             receipt: None,
             changes: Vec::new(),
             seam: None,
+            single_precision: false,
+            single_slots: Vec::new(),
+            kept_row: Vec::new(),
+        }
+    }
+
+    /// This sink keeping each waveform value in single precision, as Spectre's `psfbinf` does:
+    /// half the bytes. The x axis, each step size and each instance parameter stay double.
+    #[must_use]
+    pub fn in_single_precision(mut self) -> Self {
+        self.single_precision = true;
+        self
+    }
+
+    /// `value` as the sink keeps it in `slot`.
+    fn kept(&self, slot: usize, value: f64) -> f64 {
+        if self.single_slots.get(slot).copied().unwrap_or(false) {
+            f64::from(value as f32)
+        } else {
+            value
         }
     }
 
@@ -70,6 +97,9 @@ impl<I: RunIo> StoreSink<I> {
             closing: None,
             receipt: None,
             changes: Vec::new(),
+            single_precision: false,
+            single_slots: Vec::new(),
+            kept_row: Vec::new(),
         })
     }
 
@@ -125,6 +155,19 @@ impl<I: RunIo> StoreSink<I> {
 
 impl<I: RunIo> ResultSink for StoreSink<I> {
     fn begin(&mut self, schema: &sink::ResultSchema, meta: &sink::RunMeta) -> Result<(), SinkStop> {
+        self.single_slots = if self.single_precision {
+            store_schema(schema)
+                .signals
+                .iter()
+                .flat_map(|signal| {
+                    let waveform =
+                        !matches!(signal.quantity.as_str(), "step_size" | "instance_parameter");
+                    std::iter::repeat_n(waveform, signal.kind.slots())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if self.seam.is_some() {
             let mut bytes = Vec::new();
             store_schema(schema).encode(&mut bytes);
@@ -155,7 +198,22 @@ impl<I: RunIo> ResultSink for StoreSink<I> {
             seam.repeated += 1;
             return Ok(());
         }
-        self.writer()?.push_row(x, values).map_err(sink_stop)
+        if self.single_slots.is_empty() {
+            return self.writer()?.push_row(x, values).map_err(sink_stop);
+        }
+        let mut kept = std::mem::take(&mut self.kept_row);
+        kept.clear();
+        kept.extend(
+            values
+                .iter()
+                .enumerate()
+                .map(|(slot, &value)| self.kept(slot, value)),
+        );
+        let pushed = self
+            .writer()
+            .and_then(|writer| writer.push_row(x, &kept).map_err(sink_stop));
+        self.kept_row = kept;
+        pushed
     }
 
     fn amend_open_row(&mut self, row: u64, column: u32, value: f64) -> Result<(), SinkStop> {
@@ -172,6 +230,7 @@ impl<I: RunIo> ResultSink for StoreSink<I> {
                 })?,
             None => row,
         };
+        let value = self.kept(column as usize, value);
         self.writer()?
             .amend_open_row(row, column as usize, value)
             .map_err(sink_stop)

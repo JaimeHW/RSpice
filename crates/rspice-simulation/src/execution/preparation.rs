@@ -519,6 +519,11 @@ where
         netlist =
             crate::netlist_preparation::splice_before_terminal_end_card(&netlist, &saves.card());
     }
+    if let Some(options) = crate::output_contract::engine_saves::engine_save_options(
+        &inputs.analysis.sim_setup.save_policy,
+    ) {
+        netlist = crate::netlist_preparation::splice_before_terminal_end_card(&netlist, options);
+    }
     let (expanded_netlist, sealed_source_dependencies) =
         expand_generated_dependencies_with_sealed_sources(
             &netlist,

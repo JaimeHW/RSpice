@@ -1143,6 +1143,10 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     )?;
                     append_canonical_time_points(&mut options.output_time_points, values);
                 }
+                OptionId::SavePrecision => {
+                    options.single_precision_saves =
+                        Some(parse_save_precision_option(stream, line_num)?);
+                }
                 OptionId::OutputSnapshots => {
                     options.output_snapshots =
                         Some(parse_boolean_option(stream, line_num, params, has_equals)?);

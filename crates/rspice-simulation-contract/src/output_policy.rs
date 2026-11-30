@@ -61,6 +61,29 @@ impl SavedCurrents {
     }
 }
 
+/// The precision a plan's waveforms are kept in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedPrecision {
+    /// Every value as the engine computed it.
+    #[default]
+    Double,
+    /// Each waveform value in single precision, as Spectre's `psfbinf`
+    /// keeps them: half the bytes. The time axis stays double.
+    Single,
+}
+
+impl SavedPrecision {
+    pub const ALL: [Self; 2] = [Self::Double, Self::Single];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Double => "Double precision",
+            Self::Single => "Single precision",
+        }
+    }
+}
+
 /// Plan-owned result delivery and retention policy. These controls are part of
 /// the executable plan rather than project-global UI preferences: switching a
 /// plan switches the policy, and a prepared snapshot authenticates it.
@@ -97,6 +120,9 @@ pub struct SimulationSavePolicy {
     /// every point.
     #[serde(default)]
     pub device_quantities: bool,
+    /// The precision the engine keeps waveforms in.
+    #[serde(default)]
+    pub precision: SavedPrecision,
 }
 
 impl Default for SimulationSavePolicy {
@@ -111,6 +137,7 @@ impl Default for SimulationSavePolicy {
             currents: SavedCurrents::Selected,
             power: false,
             device_quantities: false,
+            precision: SavedPrecision::Double,
         }
     }
 }

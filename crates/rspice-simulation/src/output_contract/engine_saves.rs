@@ -24,7 +24,7 @@ use rspice_results::calculator::ast::CalculatorExpr;
 use rspice_results::saved_output::SavedOutputKind;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::output_policy::{
-    OutputSelectionMode, SavedCurrents, SimulationSavePolicy,
+    OutputSelectionMode, SavedCurrents, SavedPrecision, SimulationSavePolicy,
 };
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
@@ -83,6 +83,13 @@ fn source_patterns(levels: Option<u32>) -> Vec<String> {
         .iter()
         .flat_map(|path| [format!("{path}v*"), format!("{path}i*")])
         .collect()
+}
+
+/// The deck's save options for a plan: `.OPTIONS SAVEPRECISION=SINGLE` when it
+/// keeps its waveforms in single precision, else `None`.
+#[must_use]
+pub fn engine_save_options(policy: &SimulationSavePolicy) -> Option<&'static str> {
+    (policy.precision == SavedPrecision::Single).then_some(".OPTIONS SAVEPRECISION=SINGLE")
 }
 
 /// The signals a deck's save statement names, in the order first asked for.

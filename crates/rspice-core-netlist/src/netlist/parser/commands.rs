@@ -2362,6 +2362,33 @@ fn parse_damping_option(
 /// an environment override read the same. `AUTO` is an explicit request for
 /// measured routing, which is not the same as saying nothing: an unstated
 /// backend also lets the dialect profile force a choice.
+/// `.OPTIONS SAVEPRECISION=SINGLE|DOUBLE`: whether the run keeps its
+/// waveforms in single precision.
+fn parse_save_precision_option(
+    stream: &mut TokenStream,
+    line_num: usize,
+) -> Result<bool, ParseError> {
+    let precision = match &stream.peek().kind {
+        TokenKind::Ident(name) => match name.to_ascii_uppercase().as_str() {
+            "SINGLE" => Some(true),
+            "DOUBLE" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(single) = precision else {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!(
+                ".OPTIONS SAVEPRECISION expects SINGLE or DOUBLE, found {:?}",
+                stream.peek().kind
+            ),
+        });
+    };
+    stream.advance();
+    Ok(single)
+}
+
 fn parse_matrix_solver_option(
     stream: &mut TokenStream,
     line_num: usize,

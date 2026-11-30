@@ -416,3 +416,91 @@ fn every_terminal_power_and_device_quantities_store_what_each_device_reports() {
         "no device quantity unless asked for: {selected:?}"
     );
 }
+
+#[test]
+fn single_precision_is_a_deck_option_and_double_writes_none() {
+    let mut policy = policy(OutputSelectionMode::SaveAll);
+    assert_eq!(engine_save_options(&policy), None);
+    policy.precision = SavedPrecision::Single;
+    assert_eq!(
+        engine_save_options(&policy),
+        Some(".OPTIONS SAVEPRECISION=SINGLE")
+    );
+    assert_eq!(
+        engine_save_list(&policy, &[], &[]),
+        None,
+        "it narrows nothing"
+    );
+}
+
+/// The 300-rung ladder kept in single precision: the store holds about half
+/// the bytes of the same run kept double, every waveform value is the double
+/// run's rounded to single precision, and the time axis is the double run's
+/// bit for bit.
+#[test]
+fn single_precision_halves_a_large_transients_store() {
+    use rspice_simulation_contract::config::{AnalysisConfig, TransientAnalysisConfig};
+
+    let deck = ladder_deck(300);
+    let single = crate::netlist_preparation::splice_before_terminal_end_card(
+        &deck,
+        ".OPTIONS SAVEPRECISION=SINGLE",
+    );
+    let config = AnalysisConfig::Transient(TransientAnalysisConfig {
+        stop_time: 8e-6,
+        step_time: 2e-9,
+        max_timestep: Some(2e-9),
+        ..TransientAnalysisConfig::default()
+    });
+    let run = |deck: &str| {
+        crate::engine_bridge::EngineBridge::new()
+            .run(&config, deck)
+            .expect("the transient runs")
+    };
+    let (double, single) = (run(&deck), run(&single));
+    let bytes = |result: &crate::results::SimulationResult| {
+        result
+            .transient_store()
+            .expect("the transient writes its results store")
+            .bytes
+    };
+    let (double_bytes, single_bytes) = (bytes(&double), bytes(&single));
+    assert!(
+        single_bytes * 100 <= double_bytes * 55,
+        "single precision stores {single_bytes} bytes, double {double_bytes}"
+    );
+    let crate::results::SimulationResult::Transient {
+        time: double_time, ..
+    } = &double
+    else {
+        panic!("a transient result");
+    };
+    let crate::results::SimulationResult::Transient {
+        time: single_time, ..
+    } = &single
+    else {
+        panic!("a transient result");
+    };
+    let bits = |values: Vec<f64>| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bits(single_time.samples(..).collect()),
+        bits(double_time.samples(..).collect()),
+        "the time axis stays double"
+    );
+    for node in ["n1", "n150", "n300"] {
+        let rounded = voltage(&double, node)
+            .into_iter()
+            .map(|value| f64::from(value as f32))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            bits(voltage(&single, node)),
+            bits(rounded),
+            "{node} is the double run's, rounded to single precision"
+        );
+    }
+}

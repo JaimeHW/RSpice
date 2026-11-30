@@ -247,3 +247,138 @@ fn a_narrowing_choice_reaches_the_deck_and_changes_what_is_stored() {
         assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
     }
 }
+
+/// A 1 V source driving `in`, and resistors of 1 kΩ, 3 kΩ and 7 kΩ in series
+/// to ground through `mid` and `out`: `out` is 7/11 V, which no single
+/// precision float holds exactly; a 10 µs transient over them.
+fn odd_divider(e: &mut Engineer) {
+    e.top_sheet();
+    let pins = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Instance", "vin"), ("DC voltage, V", "1")],
+    );
+    e.connect(&pins, &["in", "0"]);
+    for (instance, at, value, nets) in [
+        ("r1", (250, 100), "1k", ["in", "mid"]),
+        ("r2", (400, 100), "3k", ["mid", "out"]),
+        ("r3", (550, 100), "7k", ["out", "0"]),
+    ] {
+        let pins = e.place(
+            "resistor",
+            "Resistor",
+            at,
+            &[("Instance", instance), ("Resistance, \u{3a9}", value)],
+        );
+        e.connect(&pins, &nets);
+    }
+    e.transient("1u", "10u");
+}
+
+/// The samples of `name` in the transient `run` holds, and its time axis.
+fn transient_samples(run: &SimulationRun, name: &str) -> (Vec<f64>, Vec<f64>) {
+    run.analyses
+        .iter()
+        .filter(|analysis| {
+            analysis.analysis_type == rspice_results::analysis_type::AnalysisType::Transient
+        })
+        .flat_map(|analysis| &analysis.waveforms)
+        .find(|wave| wave.name.eq_ignore_ascii_case(name))
+        .map(|wave| (wave.y.samples(..).collect(), wave.x.samples(..).collect()))
+        .unwrap_or_else(|| panic!("{name} in the transient"))
+}
+
+/// Single precision reaches the deck, and the transient keeps `out` as the
+/// single-precision float nearest 7/11 V at every point, on the double run's
+/// own time axis; the saved and reopened project reads the same samples, and
+/// so does a rawfile of the run.
+#[test]
+fn single_precision_keeps_each_value_rounded_and_reads_back_reopened_and_exported() {
+    use rspice_simulation_contract::output_policy::SavedPrecision;
+
+    let mut engineer = Engineer::new_project("single");
+    let e = &mut engineer;
+    odd_divider(e);
+    let double = e.run();
+    save_policy(e, |policy| policy.precision = SavedPrecision::Single);
+    let single = e.run();
+    let deck = executed_deck(e, &single);
+    assert!(
+        deck.lines()
+            .any(|line| line == ".OPTIONS SAVEPRECISION=SINGLE"),
+        "the deck keeps single precision:\n{deck}"
+    );
+
+    let seven_elevenths = 7.0 / 11.0;
+    let (doubled, double_time) = transient_samples(&double, "V(out)");
+    assert!(
+        doubled
+            .iter()
+            .all(|value| (value - seven_elevenths).abs() < 1e-12)
+    );
+    let (kept, single_time) = transient_samples(&single, "V(out)");
+    assert_eq!(kept.len(), doubled.len());
+    for value in &kept {
+        assert_eq!(*value, f64::from(seven_elevenths as f32), "out is rounded");
+    }
+    let bits = |values: Vec<f64>| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bits(single_time.clone()),
+        bits(double_time),
+        "the time axis stays double"
+    );
+
+    let reopened = e.reopened();
+    let run = reopened
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| run.run_id == single.run_id)
+        .expect("the single-precision run reopens");
+    assert_eq!(transient_samples(run, "V(out)").0, kept, "the reopened run");
+
+    let analysis = single
+        .analyses
+        .iter()
+        .find(|analysis| {
+            analysis.analysis_type == rspice_results::analysis_type::AnalysisType::Transient
+        })
+        .expect("a transient");
+    let waveforms = analysis.waveforms.iter().collect::<Vec<_>>();
+    let raw = rspice_formats::spice_raw::result::encode_result_raw(
+        analysis,
+        &waveforms,
+        &|_| false,
+        rspice_core::io::RawFormat::Binary,
+        rspice_results::result_import::waveforms::WaveformImportLimits {
+            min_rows: 1,
+            max_rows: usize::MAX,
+            max_columns: usize::MAX,
+            max_values: usize::MAX,
+            max_signal_name_bytes: usize::MAX,
+        },
+    )
+    .expect("the run writes a rawfile");
+    let read = rspice_formats::spice_raw::decode_spice_raw(&raw.bytes, Default::default())
+        .expect("the rawfile reads");
+    let out = read
+        .signals
+        .iter()
+        .find(|signal| signal.name.eq_ignore_ascii_case("V(out)"))
+        .expect("out in the rawfile");
+    assert_eq!(out.real, kept, "the rawfile");
+    assert_eq!(
+        bits(read.coordinate.clone()),
+        bits(single_time),
+        "its time axis"
+    );
+}

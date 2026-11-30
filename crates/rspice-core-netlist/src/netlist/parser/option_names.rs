@@ -268,6 +268,7 @@ pub(in crate::netlist::parser) enum OptionId {
     OutputInitialInterval,
     OutputTimePoints,
     OutputSnapshots,
+    SavePrecision,
     OutputPrintHeader,
     OutputPrintFooter,
     OutputPhaseRadians,
@@ -588,6 +589,7 @@ pub static OPTION_NAMES: &[OptionName] = &[
     ),
     row(Id::OutputTimePoints, In(&["OUTPUT"]), &["OUTPUTTIMEPOINTS"]),
     row(Id::OutputSnapshots, In(&["OUTPUT"]), &["SNAPSHOTS"]),
+    row(Id::SavePrecision, Open, &["SAVEPRECISION"]),
     row(Id::OutputPrintHeader, In(&["OUTPUT"]), &["PRINTHEADER"]),
     row(Id::OutputPrintFooter, In(&["OUTPUT"]), &["PRINTFOOTER"]),
     row(

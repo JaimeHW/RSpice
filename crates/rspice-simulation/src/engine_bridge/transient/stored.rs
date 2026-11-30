@@ -93,8 +93,14 @@ impl EngineBridge {
         let dir = path.parent().unwrap_or(&path).to_path_buf();
         let free = crate::results_store::free_space(&path);
         let budget = crate::results_store::storage_budget();
+        let store = StoreSink::new(WatchedIo::new(io, free.clone()).with_budget(budget.clone()));
+        let store = if netlist.options.single_precision_saves == Some(true) {
+            store.in_single_precision()
+        } else {
+            store
+        };
         let mut sink = WatchedSink::new(
-            StoreSink::new(WatchedIo::new(io, free.clone()).with_budget(budget.clone())),
+            store,
             free,
             span.tstop / span.max_step,
             span.tstop / span.max_step.min(span.tstep),

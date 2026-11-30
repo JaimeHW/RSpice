@@ -5345,6 +5345,10 @@ pub struct SimulationOptions {
     /// contract parsing, while the transient engine retains the complete
     /// solution-variable set needed by Xyce's snapshot writer.
     pub output_snapshots: Option<bool>,
+    /// RSpice `.OPTIONS SAVEPRECISION=SINGLE`: the run keeps its waveforms
+    /// in single precision, as Spectre's `psfbinf` does; its time axis stays
+    /// double. `None` or `Some(false)` keeps them double.
+    pub single_precision_saves: Option<bool>,
     /// ngspice `.OPTIONS INTERP`: ngspice prints a transient on the TSTEP
     /// grid, interpolated from its accepted points, instead of at them. The
     /// solved state is unchanged; a printed INTERP table is not where the
@@ -5768,6 +5772,9 @@ impl SimulationOptions {
         }
         if other.output_snapshots.is_some() {
             self.output_snapshots = other.output_snapshots;
+        }
+        if other.single_precision_saves.is_some() {
+            self.single_precision_saves = other.single_precision_saves;
         }
         if other.interp.is_some() {
             self.interp = other.interp;

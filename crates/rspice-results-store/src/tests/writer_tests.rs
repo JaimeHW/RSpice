@@ -46,6 +46,49 @@ fn float_blocks_round_trip_bit_for_bit() {
     assert_eq!(decoded, bytes);
 }
 
+#[test]
+fn a_single_precision_column_is_written_at_half_the_width_and_reads_back_exactly() {
+    let (_, smooth) = rows(3000, 1, 11);
+    let single: Vec<f64> = smooth
+        .iter()
+        .map(|value| f64::from(*value as f32))
+        .collect();
+    let mut rng = Rng(7);
+    let noise: Vec<f64> = (0..3000)
+        .map(|_| f64::from(f32::from_bits(rng.next_u64() as u32 & 0x7f7f_ffff)))
+        .collect();
+    let mut planes = vec![0; 3000 * 8];
+    let encode = |values: &[f64], planes: &mut [u8]| {
+        let mut out = vec![0; codec::max_encoded_len(values.len() * 8)];
+        let (codec, len) = codec::encode_f64(values, planes, &mut out, true);
+        out.truncate(len);
+        (codec, out)
+    };
+    let (double, double_bytes) = encode(&smooth, &mut planes);
+    assert_eq!(double, Codec::XorShuffleLz4);
+    for (values, expected) in [
+        (&single, Codec::XorShuffleLz4F32),
+        (&noise, Codec::PlainF32),
+    ] {
+        let (codec, bytes) = encode(values, &mut planes);
+        assert_eq!(codec, expected);
+        let mut decoded = vec![0.0; values.len()];
+        codec::decode_f64(codec, &bytes, &mut decoded, &mut Vec::new(), 0).unwrap();
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&decoded), bits(values));
+        if codec == Codec::PlainF32 {
+            assert_eq!(bytes.len(), values.len() * 4);
+        } else {
+            assert!(
+                bytes.len() * 2 <= double_bytes.len() + double_bytes.len() / 10,
+                "{} bytes in single precision, {} in double",
+                bytes.len(),
+                double_bytes.len()
+            );
+        }
+    }
+}
+
 /// Write `count` rows with `push`, calling `sync` before the rows `syncs` names.
 fn segment(
     count: usize,
