@@ -92,6 +92,10 @@ pub struct StartedTask {
     pub started: f64,
     /// When it finished, in Unix seconds; `None` while it solves.
     pub finished: Option<f64>,
+    /// The share of it its own engine reports done (0 to 1), while it
+    /// solves: `None` for an analysis that states no share, such as an
+    /// operating point, before its engine has said, and once it finished.
+    pub progress: Option<f64>,
 }
 
 /// A run waiting for the running one to end: prepared when Run was pressed,

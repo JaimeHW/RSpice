@@ -27,27 +27,16 @@ use super::CONSOLE_BODY_PADDING_TOP;
 /// What the bar's commands say while no task is selected.
 const NOTHING_SELECTED: &str = "Select a task first.";
 
-/// What a solving task's State cell shows of how far it has gone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    /// The task its run follows, the first it has not kept a result for:
-    /// the one whose live plot and engine lines are drawn. Its cell is a bar,
-    /// this far through in percent while the engine says how far.
-    Followed(Option<u8>),
-    /// A task solving beside the followed one, whose engine reports nothing
-    /// of how far it has gone: its cell is words alone.
-    Beside,
-}
-
 /// What became of one task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
     /// Not started: waiting for a core, or for the tasks it needs.
     Waiting,
-    /// Solving, beside others or alone.
-    Running(Reach),
-    /// Solving while its run is being stopped.
-    Stopping(Reach),
+    /// Solving, beside others or alone: this far through in percent, as its
+    /// own engine says, while it says.
+    Running(Option<u8>),
+    /// Solving while its run is being stopped, this far through.
+    Stopping(Option<u8>),
     /// Solved: kept by its run, or waiting to be kept until the tasks
     /// declared before it are.
     Done,
@@ -66,10 +55,10 @@ impl TaskState {
     pub fn words(self) -> String {
         match self {
             Self::Waiting => "Waiting".to_owned(),
-            Self::Running(Reach::Followed(Some(percent))) => format!("Running, {percent}%"),
-            Self::Running(_) => "Running".to_owned(),
-            Self::Stopping(Reach::Followed(Some(percent))) => format!("Stopping, {percent}%"),
-            Self::Stopping(_) => "Stopping".to_owned(),
+            Self::Running(Some(percent)) => format!("Running, {percent}%"),
+            Self::Running(None) => "Running".to_owned(),
+            Self::Stopping(Some(percent)) => format!("Stopping, {percent}%"),
+            Self::Stopping(None) => "Stopping".to_owned(),
             Self::Done => "Done".to_owned(),
             Self::Failed => "Failed".to_owned(),
             Self::Stopped => "Stopped".to_owned(),
@@ -364,9 +353,8 @@ fn recorded_run(model: &Model) -> Option<crate::product::RunId> {
 /// Several tasks of a run solve at once, and each result enters the run in
 /// the order the run declares them, whatever order they finish in. So a
 /// task's state is read from the run's record of the tasks it started: one
-/// started with no end is running, one ended whose result is not kept yet is
-/// done. The first task without a kept result is the one the run follows,
-/// and its cell alone is a bar.
+/// started with no end is running, as far through as its own engine says,
+/// and one ended whose result is not kept yet is done.
 fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
     let first = rows.len();
     let simulation = &model.simulation;
@@ -397,9 +385,6 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
             .get(index)
             .is_some_and(|result| !result.is_live_partial())
     };
-    let percent = execution
-        .reported_progress
-        .map(crate::simulation::status::simulation_progress_percent);
     // What a task of the running run will solve, as the run planned it.
     let planned_corner = |instance: Option<crate::product::AnalysisInstanceId>| {
         instance
@@ -413,13 +398,12 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
             .map(|task| task.corner.clone())
             .unwrap_or_default()
     };
-    let mut followed_seen = false;
-    let mut push = |rows: &mut Vec<TaskRow>,
-                    task: usize,
-                    instance: Option<crate::product::AnalysisInstanceId>,
-                    authored: Option<crate::product::AnalysisInstanceId>,
-                    result: Option<usize>,
-                    fallback: String| {
+    let push = |rows: &mut Vec<TaskRow>,
+                task: usize,
+                instance: Option<crate::product::AnalysisInstanceId>,
+                authored: Option<crate::product::AnalysisInstanceId>,
+                result: Option<usize>,
+                fallback: String| {
         let analysis = authored
             .and_then(|authored| analysis_name(model, plan, authored))
             .unwrap_or(fallback);
@@ -446,7 +430,6 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
                     .unwrap_or(outcome.timestamp);
                 (state, corner_of(outcome), Some(ended), message)
             } else {
-                let followed = !std::mem::replace(&mut followed_seen, true);
                 let corner = result
                     .map(|index| corner_of(&run.analyses[index]))
                     .filter(|corner| !corner.is_empty())
@@ -454,17 +437,15 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
                 let state = match clock {
                     Some(_) if !live => TaskState::Stopped,
                     Some(clock) => {
-                        let reach = if followed && clock.finished.is_none() {
-                            Reach::Followed(percent)
-                        } else {
-                            Reach::Beside
-                        };
+                        let percent = clock
+                            .progress
+                            .map(crate::simulation::status::simulation_progress_percent);
                         if stopping {
-                            TaskState::Stopping(reach)
+                            TaskState::Stopping(percent)
                         } else if clock.finished.is_some() {
                             TaskState::Done
                         } else {
-                            TaskState::Running(reach)
+                            TaskState::Running(percent)
                         }
                     }
                     None if !live => TaskState::NotRun,
@@ -623,12 +604,10 @@ fn rows_key(model: &Model) -> u64 {
     for task in &simulation.execution.started_tasks {
         task.instance.hash(&mut hasher);
         task.finished.is_some().hash(&mut hasher);
+        task.progress
+            .map(crate::simulation::status::simulation_progress_percent)
+            .hash(&mut hasher);
     }
-    simulation
-        .execution
-        .reported_progress
-        .map(crate::simulation::status::simulation_progress_percent)
-        .hash(&mut hasher);
     simulation
         .execution
         .task_progress
@@ -871,31 +850,31 @@ const HEADS: [&str; 7] = [
     "Run", "Test", "Analysis", "Corner", "State", "Time", "Message",
 ];
 
-/// A solving task's State. The followed task's is a bar as far across as it
-/// has gone, the share beside it, or a sweep while the engine does not say;
-/// while it is stopped, the same bar dimmed beside "Stopping". Its words read
-/// out "Running, 4%". A task solving beside it reads "Running" behind the
-/// busy mark, dimmed while it is stopped.
+/// A solving task's State. Every task whose engine says how far it has gone
+/// is a bar as far across as that, the share beside it; while it is stopped,
+/// the same bar dimmed beside "Stopping". Its words read out "Running, 4%".
+/// A task whose engine states no share, an operating point's or one that has
+/// not said yet, reads "Running" behind the busy mark, dimmed while it is
+/// stopped.
 fn progress_cell(state: TaskState) -> Option<Cell> {
-    let (reach, stopping) = match state {
-        TaskState::Running(reach) => (reach, false),
-        TaskState::Stopping(reach) => (reach, true),
+    let (percent, stopping) = match state {
+        TaskState::Running(percent) => (percent, false),
+        TaskState::Stopping(percent) => (percent, true),
         _ => return None,
     };
-    let Reach::Followed(percent) = reach else {
+    let Some(percent) = percent else {
         let cell = Cell::text(state.words()).busy();
         return Some(if stopping { cell.dimmed() } else { cell });
     };
-    let figures = match percent {
-        _ if stopping => vec![TextRun::Value("Stopping".to_owned())],
-        Some(percent) => vec![
+    let figures = if stopping {
+        vec![TextRun::Value("Stopping".to_owned())]
+    } else {
+        vec![
             TextRun::Value(percent.to_string()),
             TextRun::Muted("%".to_owned()),
-        ],
-        None => Vec::new(),
+        ]
     };
-    let done = percent.map(|percent| f32::from(percent) / 100.0);
-    let cell = Cell::progress(state.words(), done, figures);
+    let cell = Cell::progress(state.words(), Some(f32::from(percent) / 100.0), figures);
     Some(if stopping { cell.dimmed() } else { cell })
 }
 

@@ -89,13 +89,26 @@ impl TaskClock {
         }
     }
 
-    /// The task's row in the run's tables.
+    /// The task's row in the run's tables, once it has ended.
     fn row(&self) -> crate::state::StartedTask {
         crate::state::StartedTask {
             instance: self.instance,
             started: self.started_unix,
             finished: self.finished.map(|(_, unix)| unix),
+            progress: None,
         }
+    }
+
+    /// The task's row while `runner` may still solve it: how far it has
+    /// gone is what its own runner reports, until it has finished.
+    fn row_on(&self, runner: &SimulationRunner) -> crate::state::StartedTask {
+        let mut row = self.row();
+        if self.finished.is_none() {
+            row.progress = runner
+                .progress_fraction()
+                .map(|fraction| f64::from(fraction).clamp(0.0, 1.0));
+        }
+        row
     }
 }
 
@@ -405,16 +418,25 @@ impl SimulationController {
 
     /// Every task of the latest run that has started, in declared order, as
     /// the run's tables show them: those whose turn has passed, the one
-    /// followed, and those started before their turn.
+    /// followed, and those started before their turn. Each one solving
+    /// states how far it has gone by its own runner.
     pub(super) fn started_tasks(&self) -> Vec<crate::state::StartedTask> {
         let early = self.pending_analyses.iter().filter_map(|task| match task {
-            PendingTask::Started(early) => early.start.as_ref().ok().map(|run| run.clock.row()),
+            PendingTask::Started(early) => early
+                .start
+                .as_ref()
+                .ok()
+                .map(|run| run.clock.row_on(&run.runner)),
             PendingTask::Queued(_) => None,
         });
         self.ended_tasks
             .iter()
             .cloned()
-            .chain(self.current_task_clock.as_ref().map(TaskClock::row))
+            .chain(
+                self.current_task_clock
+                    .as_ref()
+                    .map(|clock| clock.row_on(&self.runner)),
+            )
             .chain(early)
             .collect()
     }

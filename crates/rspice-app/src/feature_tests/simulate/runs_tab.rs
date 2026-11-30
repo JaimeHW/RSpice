@@ -14,7 +14,7 @@ use rspice_app_state::time_compat::Instant;
 use rspice_app_state::workbench::preferences::ScalarPreference;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::docks::console::runs::{
-    self, Reach, RunsCommand, TaskRow, TaskState,
+    self, RunsCommand, TaskRow, TaskState,
 };
 use rspice_app_workbench::workbench::framework::requests::RevealExecutedDeck;
 use rspice_app_workbench::workbench::state::ConsoleChannel;
@@ -256,8 +256,8 @@ fn a_run_under_way_lists_its_done_running_and_waiting_tasks() {
     let states: Vec<TaskState> = under_way.iter().map(|row| row.state).collect();
     assert_eq!(states.len(), TASKS, "every task is a row before it runs");
     assert!(
-        matches!(states[0], TaskState::Running(Reach::Followed(_))),
-        "the task solving leads, with the bar: {states:?}"
+        matches!(states[0], TaskState::Running(_)),
+        "the task solving leads: {states:?}"
     );
     assert_eq!(
         under_way[0].task.task, done,
@@ -364,10 +364,10 @@ fn a_running_run_names_the_corner_of_every_task_still_waiting() {
     );
 }
 
-/// Tasks solving together each read Running from when each started, and the
-/// task the run follows alone carries the bar and its share. Stop turns every
-/// one of them to Stopping at once; once the run has ended they read Stopped,
-/// and the tasks it never started Not run.
+/// Tasks solving together each read Running from when each started. Stop
+/// turns every one of them to Stopping at once, each keeping its share; once
+/// the run has ended they read Stopped, and the tasks it never started Not
+/// run.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn tasks_solving_together_each_read_running_and_stop_together() {
@@ -402,16 +402,6 @@ fn tasks_solving_together_each_read_running_and_stop_together() {
             "a running task started when the run recorded it: {row:?} {record:?}"
         );
     }
-    let followed: Vec<&&TaskRow> = running
-        .iter()
-        .filter(|row| matches!(row.state, TaskState::Running(Reach::Followed(_))))
-        .collect();
-    assert_eq!(followed.len(), 1, "one bar: {under_way:#?}");
-    assert_eq!(
-        Some(followed[0].task.task),
-        running.iter().map(|row| row.task.task).min(),
-        "the bar is on the first task solving, the one the run follows"
-    );
     assert!(
         under_way
             .iter()
@@ -421,7 +411,7 @@ fn tasks_solving_together_each_read_running_and_stop_together() {
     );
 
     // Stop: every task solving reads Stopping at once, before the run has
-    // answered, the followed one keeping its bar.
+    // answered, each keeping its bar.
     host.model
         .simulation
         .request_abort_active_run()
@@ -433,7 +423,7 @@ fn tasks_solving_together_each_read_running_and_stop_together() {
             .find(|other| other.task == row.task)
             .expect("the task is still a row");
         let expected = match row.state {
-            TaskState::Running(reach) => TaskState::Stopping(reach),
+            TaskState::Running(percent) => TaskState::Stopping(percent),
             state => state,
         };
         assert_eq!(now.state, expected, "{stopping:#?}");
@@ -471,6 +461,62 @@ fn tasks_solving_together_each_read_running_and_stop_together() {
             "a task solving when Stop was pressed was stopped: {stopped:#?}"
         );
     }
+}
+
+/// Two tasks solving at once each read their own percent, as far as each has
+/// gone: the first, half as long, ahead of the second. The toolbar's chip
+/// still follows the first, the task the run follows.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn tasks_solving_together_each_read_their_own_percent() {
+    const SHORT_AND_LONG: &str = "* a task and one twice as long\n\
+        V1 in 0 DC 0 SIN(0 1 1k)\n\
+        R1 in out 1k\n\
+        C1 out 0 100n\n\
+        R2 out 0 1k\n\
+        .tran 10u 200m\n\
+        .tran 10u 400m\n\
+        .end\n";
+    let percent = |row: &TaskRow| match row.state {
+        TaskState::Running(percent) => percent,
+        _ => None,
+    };
+    let mut host = deck_host(SHORT_AND_LONG, 2);
+    let mut controller = SimulationController::new();
+    press_run(&mut host, &mut controller);
+    let mut seen = None;
+    frames_until(&mut host, &mut controller, |host, controller| {
+        let rows = runs::task_rows(&host.model);
+        let shares: Vec<u8> = rows.iter().filter_map(percent).collect();
+        if shares.len() == 2 && shares.iter().all(|share| *share >= 10) {
+            seen = Some((rows, host.model.simulation.execution.task_progress.clone()));
+            return true;
+        }
+        ended(host, controller)
+    });
+    let (rows, chip) =
+        seen.expect("both tasks were seen solving at once, each a tenth of the way or more");
+    let share_of = |task: usize| {
+        rows.iter()
+            .find(|row| row.task.task == task)
+            .and_then(percent)
+            .unwrap_or_else(|| panic!("task {task} reads a percent: {rows:#?}"))
+    };
+    assert!(
+        share_of(0) > share_of(1),
+        "each task reads how far it has gone, the shorter one ahead: {rows:#?}"
+    );
+    assert_eq!(
+        chip.as_ref().map(|chip| chip.task),
+        Some(1),
+        "the chip follows the first task: {chip:?}"
+    );
+
+    host.model
+        .simulation
+        .request_abort_active_run()
+        .expect("the run is stoppable");
+    frames_until(&mut host, &mut controller, ended);
 }
 
 /// A Run pressed while a run goes waits under the Runs tab's bar, by its name
