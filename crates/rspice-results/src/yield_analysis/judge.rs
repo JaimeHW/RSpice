@@ -65,13 +65,38 @@ pub fn judge_monte_carlo<'a, W: AsRef<RetainedWaveform> + 'a>(
 ) -> Vec<YieldResult> {
     specifications
         .iter()
-        .filter_map(|specification| judge(analysis, specification))
+        .filter_map(|specification| {
+            judge(&[analysis], specification, || {
+                specification.judge_trials(analysis)
+            })
+        })
+        .collect()
+}
+
+/// The yield of every bounded requirement over Monte Carlo trials that are
+/// analyses of their own, as Corners & sweeps' Monte Carlo mode keeps them:
+/// each trial an analysis at its own point, the nominal point none of them.
+/// Judged as a family's trials are, so the yield beside a limit is the
+/// population the sign-off and the run's own stop rule count.
+#[must_use]
+pub fn judge_monte_carlo_trials<'a, W: AsRef<RetainedWaveform> + 'a>(
+    analyses: &[&'a AnalysisResult<W>],
+    specifications: &[PreparedSpecification],
+) -> Vec<YieldResult> {
+    specifications
+        .iter()
+        .filter_map(|specification| {
+            judge(analyses, specification, || {
+                specification.judge_trials_of(analyses.iter().copied())
+            })
+        })
         .collect()
 }
 
 fn judge<'a, W: AsRef<RetainedWaveform> + 'a>(
-    analysis: &'a AnalysisResult<W>,
+    analyses: &[&'a AnalysisResult<W>],
     specification: &PreparedSpecification,
+    trials: impl FnOnce() -> Vec<crate::specification_verdict::TrialJudgment>,
 ) -> Option<YieldResult> {
     let entry = specification.entry();
     let limit_type = match (entry.min, entry.max) {
@@ -80,12 +105,12 @@ fn judge<'a, W: AsRef<RetainedWaveform> + 'a>(
         (None, Some(_)) => SpecLimitType::Upper,
         (None, None) => return None,
     };
-    let trials = specification.judge_trials(analysis);
+    let trials = trials();
     if trials.is_empty() {
         return None;
     }
     let spec = YieldSpec {
-        target: output_name(analysis, &entry.measurement),
+        target: output_name(analyses, &entry.measurement),
         limit_type,
         min: entry.min,
         max: entry.max,
@@ -114,13 +139,55 @@ fn judge<'a, W: AsRef<RetainedWaveform> + 'a>(
 
 /// The output as the trials spell it, which is the name every other reader
 /// of the run looks it up by; the requirement may spell it in another case.
-fn output_name<W>(analysis: &AnalysisResult<W>, measurement: &str) -> String {
-    analysis
-        .family_metadata
+fn output_name<W>(analyses: &[&AnalysisResult<W>], measurement: &str) -> String {
+    analyses
         .iter()
-        .flat_map(AnalysisResultFamilyMetadata::member_measurements)
-        .find_map(|member| member.evidence_for(measurement))
-        .map_or_else(|| measurement.to_owned(), |evidence| evidence.name.clone())
+        .find_map(|analysis| {
+            analysis
+                .family_metadata
+                .iter()
+                .flat_map(AnalysisResultFamilyMetadata::member_measurements)
+                .find_map(|member| member.evidence_for(measurement))
+                .map(|evidence| evidence.name.clone())
+                .or_else(|| {
+                    analysis
+                        .measurements
+                        .iter()
+                        .find(|measured| measured.name.eq_ignore_ascii_case(measurement))
+                        .map(|measured| measured.name.clone())
+                })
+        })
+        .unwrap_or_else(|| measurement.to_owned())
+}
+
+/// The Monte Carlo campaign whose trials are `analyses`, bound to their run:
+/// Corners & sweeps' trials, each an analysis of its own. A run keeps only
+/// the trials it completed, so those are the trials it requested as far as
+/// the run can say. `None` where no analysis is a trial.
+#[must_use]
+pub fn monte_carlo_trials_provenance<W: AsRef<RetainedWaveform>>(
+    source_run_id: RunId,
+    source_dataset_id: DatasetId,
+    analyses: &[&AnalysisResult<W>],
+) -> Option<YieldAnalysisProvenance> {
+    let trials = analyses
+        .iter()
+        .filter_map(|analysis| analysis.provenance()?.pvt_point()?.trial())
+        .collect::<Vec<_>>();
+    let seed = trials.first()?.seed;
+    let completed = trials
+        .iter()
+        .map(|trial| trial.number)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    Some(YieldAnalysisProvenance {
+        source_run_id,
+        source_dataset_id,
+        seed,
+        runs_requested: completed,
+        runs_completed: completed,
+        sampling_mode: MonteCarloSamplingMode::PseudoRandom,
+    })
 }
 
 /// The Monte Carlo campaign one analysis retained, bound to its run.
@@ -204,6 +271,93 @@ mod tests {
                 )
                 .expect("valid provenance"),
             )
+    }
+
+    /// Corners & sweeps' trials: one analysis per trial, at its own point,
+    /// measuring `gain`, after the nominal point's analysis.
+    fn trial_analyses(nominal: f64, values: &[Option<f64>]) -> Vec<AnalysisResult> {
+        let at = |trial: Option<u64>, value: Option<f64>| {
+            let point = crate::provenance::AnalysisResultPvtPoint::new(
+                "TT",
+                Some(1.8),
+                27.0,
+                None,
+                trial.is_none(),
+            )
+            .expect("valid point")
+            .with_trial(
+                trial.map(|number| crate::provenance::AnalysisResultTrial { number, seed: 37 }),
+            );
+            let mut analysis = AnalysisResult::new(1, AnalysisType::Ac, "AC", 0.0).with_provenance(
+                AnalysisResultProvenance::new(
+                    AnalysisInstanceId::new(),
+                    ObjectRevision::INITIAL,
+                    ContentDigest::from_bytes([0x37; 32]),
+                    Vec::new(),
+                )
+                .expect("valid provenance")
+                .with_pvt_point(Some(point)),
+            );
+            analysis.success = value.is_some();
+            analysis.measurements = vec![rspice_core::MeasureResult {
+                name: "Gain".to_owned(),
+                value,
+                raw_value: value,
+                error: value.is_none().then(|| "did not converge".to_owned()),
+                passed: value.is_some(),
+                expected: None,
+                tolerance: None,
+                failure_limit: None,
+                failure_limit_exceeded: false,
+                event_axis: None,
+                units: None,
+            }];
+            analysis
+        };
+        std::iter::once(at(None, Some(nominal)))
+            .chain(
+                values
+                    .iter()
+                    .zip(1..)
+                    .map(|(value, number)| at(Some(number), *value)),
+            )
+            .collect()
+    }
+
+    /// A run's own trials yield as a family's do; the nominal point is no
+    /// trial.
+    #[test]
+    fn corners_and_sweeps_trials_yield_as_a_familys_do() {
+        let analyses = trial_analyses(9.0, &[Some(12.0), None, Some(10.5), Some(9.0)]);
+        let analyses = analyses.iter().collect::<Vec<_>>();
+        let specifications = [governed(&limit(Some(10.0), None), None)];
+        let results = judge_monte_carlo_trials(&analyses, &specifications);
+
+        assert_eq!(results.len(), 1);
+        let result = &results[0];
+        assert_eq!(result.spec.target, "Gain", "named as the trials name it");
+        assert_eq!((result.total_runs, result.pass_count), (4, 2));
+        assert_eq!(result.trail, [true, false, true, false]);
+        assert_eq!(result.samples, [12.0, 10.5, 9.0], "no value is invented");
+        let family = trials(&[Some(12.0), None, Some(10.5), Some(9.0)]);
+        let family = &judge_monte_carlo(&family, &specifications)[0];
+        assert_eq!(
+            (result.trail.clone(), result.samples.clone()),
+            (family.trail.clone(), family.samples.clone()),
+            "the same trials judge the same"
+        );
+
+        let provenance = monte_carlo_trials_provenance(RunId::new(), DatasetId::new(), &analyses)
+            .expect("a run of trials");
+        assert_eq!(provenance.seed, 37);
+        assert_eq!(
+            (provenance.runs_requested, provenance.runs_completed),
+            (4, 4)
+        );
+        assert!(
+            monte_carlo_trials_provenance(RunId::new(), DatasetId::new(), &analyses[..1]).is_none(),
+            "the nominal point alone is no campaign"
+        );
     }
 
     fn limit(min: Option<f64>, max: Option<f64>) -> SpecEntry {

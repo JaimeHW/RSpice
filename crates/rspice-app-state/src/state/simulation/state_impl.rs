@@ -151,7 +151,20 @@ impl SimulationState {
             (&[][..], &[][..])
         };
         let judged = self.active_run().zip(self.yield_analysis());
-        let key = judged.map(|(run, analysis)| (run.dataset_id, analysis.id));
+        // Corners & sweeps' Monte Carlo keeps each trial as an analysis of its
+        // own, at its own point; a run with no campaign analysis is judged
+        // over those.
+        let trials = self
+            .active_run()
+            .filter(|_| judged.is_none())
+            .map(|run| (run, run_mode_trials(run)))
+            .filter(|(_, trials)| !trials.is_empty());
+        let key = judged
+            .map(|(run, analysis)| (run.dataset_id, analysis.id))
+            .or_else(|| {
+                let (run, trials) = trials.as_ref()?;
+                Some((run.dataset_id, trials.iter().map(|trial| trial.id).max()?))
+            });
         if self
             .retained
             .yield_evidence
@@ -159,22 +172,34 @@ impl SimulationState {
         {
             return;
         }
-        let (results, provenance) = judged.map_or_else(
-            || (Vec::new(), None),
-            |(run, analysis)| {
+        let (results, provenance) = match (judged, &trials) {
+            (Some((run, analysis)), _) => (
+                rspice_results::yield_analysis::judge_monte_carlo(
+                    &analysis.data,
+                    &prepared_limits(specs, definitions),
+                ),
+                rspice_results::yield_analysis::monte_carlo_provenance(
+                    run.run_id,
+                    run.dataset_id,
+                    &analysis.data,
+                ),
+            ),
+            (None, Some((run, trials))) => {
+                let trials = trials.iter().map(|trial| &trial.data).collect::<Vec<_>>();
                 (
-                    rspice_results::yield_analysis::judge_monte_carlo(
-                        &analysis.data,
+                    rspice_results::yield_analysis::judge_monte_carlo_trials(
+                        &trials,
                         &prepared_limits(specs, definitions),
                     ),
-                    rspice_results::yield_analysis::monte_carlo_provenance(
+                    rspice_results::yield_analysis::monte_carlo_trials_provenance(
                         run.run_id,
                         run.dataset_id,
-                        &analysis.data,
+                        &trials,
                     ),
                 )
-            },
-        );
+            }
+            (None, None) => (Vec::new(), None),
+        };
         self.retained.yield_evidence.replace_judged(
             results,
             provenance,
@@ -1107,6 +1132,21 @@ impl SimulationState {
             self.replace_yield_evidence(Vec::new(), None);
         }
     }
+}
+
+/// The analyses of `run` that are Monte Carlo trials of Corners & sweeps:
+/// each at a point that drew a trial. The nominal point's are none of them.
+fn run_mode_trials(run: &SimulationRun) -> Vec<&AnalysisResult> {
+    run.analyses
+        .iter()
+        .filter(|analysis| {
+            analysis
+                .provenance()
+                .and_then(|provenance| provenance.pvt_point())
+                .and_then(rspice_results::provenance::AnalysisResultPvtPoint::trial)
+                .is_some()
+        })
+        .collect()
 }
 
 /// A plan's limits as the judge holds them: its governed definitions when it
@@ -2171,6 +2211,84 @@ mod tests {
         state.retained.runs = vec![run].into();
         state.view.active_run_idx = Some(0);
         state
+    }
+
+    /// Corners & sweeps' Monte Carlo run: the nominal point measured
+    /// `nominal`, then one analysis per trial, each at its own point.
+    fn run_mode_trials(nominal: f64, values: &[f64]) -> SimulationRun {
+        let mut run = SimulationRun::new(1);
+        let source = crate::product::AnalysisInstanceId::new();
+        for (trial, value) in
+            std::iter::once((None, nominal)).chain((1..).map(Some).zip(values.iter().copied()))
+        {
+            let point =
+                rspice_results::provenance::AnalysisResultPvtPoint::new(
+                    "TT",
+                    Some(1.8),
+                    27.0,
+                    None,
+                    trial.is_none(),
+                )
+                .expect("valid point")
+                .with_trial(trial.map(|number| {
+                    rspice_results::provenance::AnalysisResultTrial { number, seed: 31 }
+                }));
+            let mut analysis = AnalysisResult::new(1, AnalysisType::Ac, "AC").with_provenance(
+                AnalysisResultProvenance::new(
+                    source,
+                    crate::product::ObjectRevision::INITIAL,
+                    crate::product::ContentDigest::from_bytes([0x31; 32]),
+                    Vec::new(),
+                )
+                .expect("valid provenance")
+                .with_pvt_point(Some(point)),
+            );
+            analysis.success = true;
+            analysis.measurements = vec![rspice_core::MeasureResult {
+                name: "gain".to_owned(),
+                value: Some(value),
+                raw_value: Some(value),
+                error: None,
+                passed: true,
+                expected: None,
+                tolerance: None,
+                failure_limit: None,
+                failure_limit_exceeded: false,
+                event_axis: None,
+                units: None,
+            }];
+            run.add_analysis(analysis);
+        }
+        run
+    }
+
+    /// Corners & sweeps' Monte Carlo keeps each trial as an analysis of its
+    /// own; its run's yield is judged over those trials as a campaign
+    /// analysis's are, the nominal point none of them.
+    #[test]
+    fn a_corners_and_sweeps_monte_carlo_run_yields_over_its_trials() {
+        let mut state = state_with(run_mode_trials(8.0, &[12.0, 8.5, 11.0, 10.5]));
+        let setup = rspice_simulation_contract::setup_state::SimulationSetup::default();
+        let mut workspace = rspice_project::ProjectWorkspace::default();
+        workspace.specs = vec![gain_floor(10.0)];
+
+        state.refresh_yield_evidence(&setup, &workspace);
+        let results = state
+            .yield_results_for_active_dataset()
+            .expect("the run's trials were judged");
+        assert_eq!((results[0].pass_count, results[0].total_runs), (3, 4));
+        assert_eq!(results[0].trail, [true, false, true, true]);
+        let provenance = state.retained.yield_provenance().expect("provenance");
+        assert_eq!((provenance.seed, provenance.runs_completed), (31, 4));
+
+        workspace.specs = vec![gain_floor(11.0)];
+        state.refresh_yield_evidence(&setup, &workspace);
+        let results = state.yield_results_for_active_dataset().expect("judged");
+        assert_eq!(
+            (results[0].pass_count, results[0].total_runs),
+            (2, 4),
+            "a tightened limit judges the same trials again"
+        );
     }
 
     /// A Monte Carlo run and the limits beside it are the yield: entering,

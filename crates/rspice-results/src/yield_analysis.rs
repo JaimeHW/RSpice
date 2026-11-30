@@ -300,4 +300,7 @@ pub use evidence::YieldEvidence;
 #[cfg(feature = "engine-evidence")]
 mod judge;
 #[cfg(feature = "engine-evidence")]
-pub use judge::{YieldBasis, judge_monte_carlo, monte_carlo_provenance};
+pub use judge::{
+    YieldBasis, judge_monte_carlo, judge_monte_carlo_trials, monte_carlo_provenance,
+    monte_carlo_trials_provenance,
+};

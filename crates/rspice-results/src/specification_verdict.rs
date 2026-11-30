@@ -217,8 +217,22 @@ impl PreparedSpecification {
         if analysis.analysis_type != AnalysisType::MonteCarlo {
             return Vec::new();
         }
-        candidates_for(self, std::iter::once(analysis))
+        self.judge_trials_of(std::iter::once(analysis))
+    }
+
+    /// Every Monte Carlo trial among `analyses` that answers this
+    /// requirement, in retained order, judged as [`Self::judge_trials`]
+    /// judges a family's: a family's members and Corners & sweeps' trials,
+    /// each an analysis at a point of its own, alike. An analysis that is no
+    /// trial, such as the nominal point's, is none of them.
+    #[must_use]
+    pub fn judge_trials_of<'a, W: AsRef<RetainedWaveform> + 'a>(
+        &self,
+        analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
+    ) -> Vec<TrialJudgment> {
+        candidates_for(self, analyses)
             .iter()
+            .filter(|candidate| candidate.is_monte_carlo)
             .map(|candidate| TrialJudgment {
                 value: candidate.value,
                 passing: candidate_is_passing(candidate),
