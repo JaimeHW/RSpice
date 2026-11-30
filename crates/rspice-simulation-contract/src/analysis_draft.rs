@@ -13,7 +13,6 @@ use crate::hb_draft::HbDialogState;
 use crate::hbnoise_draft::{HbNoiseDraft, validate_hbnoise};
 use crate::mc_draft::McDialogState;
 use crate::op_draft::OpDialogState;
-use crate::optimization_draft::OptimizationDialogState;
 use crate::pac_draft::PacDialogState;
 use crate::periodic_carrier::PeriodicCarrier;
 use crate::periodic_network_draft::{
@@ -84,8 +83,6 @@ pub enum AnalysisDraft {
     Envelope(Box<EnvelopeDialogState>),
     #[serde(rename = "fourier")]
     Fourier(FourierDialogState),
-    #[serde(rename = "opt")]
-    Optimization(OptimizationDialogState),
     #[serde(rename = "disto")]
     Disto(DistoDraft),
     #[serde(rename = "qpss")]
@@ -150,9 +147,6 @@ impl AnalysisDraft {
                 Self::Envelope(Box::new(initialized_default!(EnvelopeDialogState)))
             }
             AnalysisKind::Fourier => Self::Fourier(initialized_default!(FourierDialogState)),
-            AnalysisKind::Optimization => {
-                Self::Optimization(initialized_default!(OptimizationDialogState))
-            }
             AnalysisKind::Disto => Self::Disto(DistoDraft::default()),
             AnalysisKind::Qpss => Self::Qpss(QpssDraft::default()),
             AnalysisKind::Hbsp => Self::Hbsp(PeriodicNetworkDraft::default()),
@@ -194,10 +188,6 @@ impl AnalysisDraft {
                 ..SolverOwnership::NONE
             },
             Self::MonteCarlo(state) if state.base_analysis.is_none() => SolverOwnership {
-                time_integration: Some(false),
-                ..SolverOwnership::NONE
-            },
-            Self::Optimization(state) if state.base_analysis.is_none() => SolverOwnership {
                 time_integration: Some(false),
                 ..SolverOwnership::NONE
             },
@@ -258,7 +248,6 @@ impl AnalysisDraft {
             Self::TransferFunction(_) => AnalysisKind::TransferFunction,
             Self::Envelope(_) => AnalysisKind::Envelope,
             Self::Fourier(_) => AnalysisKind::Fourier,
-            Self::Optimization(_) => AnalysisKind::Optimization,
             Self::Disto(_) => AnalysisKind::Disto,
             Self::Qpss(_) => AnalysisKind::Qpss,
             Self::Hbsp(_) => AnalysisKind::Hbsp,
@@ -409,7 +398,6 @@ impl AnalysisDraft {
             Self::TransferFunction(state) => state.prepare_after_restore(),
             Self::Envelope(state) => state.initialized = true,
             Self::Fourier(state) => state.initialized = true,
-            Self::Optimization(state) => state.initialized = true,
             Self::Transient(_)
             | Self::Ac(_)
             | Self::DcSweep(_)

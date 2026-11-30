@@ -136,12 +136,6 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
             "f0 {} · {}h @ {}",
             fourier.fundamental, fourier.harmonics, fourier.output_node
         ),
-        AnalysisDraft::Optimization(optimization) => format!(
-            "{} {} · {}",
-            ["minimize", "maximize", "target"][optimization.goal_mode.min(2)],
-            optimization.objective_node,
-            ["gradient", "pattern", "anneal"][optimization.algorithm.min(2)]
-        ),
         AnalysisDraft::Disto(disto) => {
             let ratio = disto.f2_over_f1.trim();
             if ratio.is_empty() {
@@ -243,7 +237,6 @@ fn draft_validation_error(draft: &AnalysisDraft, reference_celsius: f64) -> Opti
         AnalysisDraft::TransferFunction(xf) => xf.to_config().err(),
         AnalysisDraft::Envelope(envelope) => envelope.to_config().err(),
         AnalysisDraft::Fourier(fourier) => fourier.to_config().err(),
-        AnalysisDraft::Optimization(optimization) => optimization.to_config().err(),
         AnalysisDraft::Disto(disto) => {
             if let Some(error) = sweep_error(&disto.sweep) {
                 return Some(error);

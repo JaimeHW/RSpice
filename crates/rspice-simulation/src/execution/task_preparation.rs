@@ -82,10 +82,7 @@ where
             }
         };
 
-        if matches!(
-            instance.draft(),
-            AnalysisDraft::MonteCarlo(_) | AnalysisDraft::Optimization(_)
-        ) {
+        if matches!(instance.draft(), AnalysisDraft::MonteCarlo(_)) {
             match crate::analysis_preparation::compile_study_base(&inputs, plan, instance.draft()) {
                 Ok(base) => spec_options.study_base = base,
                 Err(error) => {

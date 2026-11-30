@@ -258,7 +258,6 @@ impl AnalysisDraft {
             | Self::Ac(_)
             | Self::MonteCarlo(_)
             | Self::SParameter(_)
-            | Self::Optimization(_)
             | Self::Disto(_)
             | Self::AcData(_) => Vec::new(),
         }

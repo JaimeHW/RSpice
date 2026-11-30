@@ -54,12 +54,10 @@ pub fn analysis_spec_to_spice_line<R, A>(
             };
             build_fourier_command(draft)
         }
-        AnalysisSpec::Optimization { .. } => {
-            let AnalysisDraft::Optimization(draft) = draft else {
-                return Err("Optimization specification requires its authored draft".into());
-            };
-            build_optimization_command(draft)
-        }
+        AnalysisSpec::Optimization { .. } => Err(
+            "An optimization is a run mode on Corners & sweeps, not an analysis of the test."
+                .into(),
+        ),
         AnalysisSpec::Disto { .. } => build_disto_command(spec),
         AnalysisSpec::Pac => {
             let AnalysisDraft::Pac(draft) = draft else {
@@ -252,17 +250,6 @@ fn build_fourier_command(
         .to_config()
         .map_err(|e| format!("invalid Fourier settings: {}", e))?;
     Ok(fourier_cfg.to_spice())
-}
-
-fn build_optimization_command(
-    draft: &rspice_simulation_contract::optimization_draft::OptimizationDialogState,
-) -> Result<String, String> {
-    let mut optimization_state = draft.clone();
-    optimization_state.ensure_initialized();
-    let optimization_cfg = optimization_state
-        .to_config()
-        .map_err(|e| format!("invalid optimization settings: {}", e))?;
-    Ok(optimization_cfg.to_spice())
 }
 
 fn build_pac_command(

@@ -16,7 +16,6 @@ fn study(
 fn select(plan: &mut SimulationPlan, id: AnalysisInstanceId, base: AnalysisInstanceId) {
     plan.edit(id, |draft| match draft {
         AnalysisDraft::MonteCarlo(state) => state.base_analysis = Some(base),
-        AnalysisDraft::Optimization(state) => state.base_analysis = Some(base),
         _ => unreachable!(),
     })
     .unwrap();
@@ -107,96 +106,95 @@ fn multirate_envelope_owns_numerics_and_keeps_reporting_and_dc_guess_options() {
 #[test]
 fn configured_study_defaults_follow_base_ownership_and_restore_without_history_edits() {
     assert!(O::all().count() <= 64);
-    for kind in [AnalysisKind::MonteCarlo, AnalysisKind::Optimization] {
-        let mut plan = SimulationPlan::empty();
-        let ac = plan.insert(AnalysisKind::Ac).unwrap().0;
-        let tran = plan.insert(AnalysisKind::Transient).unwrap().0;
-        let id = study(&mut plan, kind, ac);
-        assert!(accepts(&plan, id, O::Itl1));
-        assert!(!accepts(&plan, id, O::Itl4));
-        assert!(set(&mut plan, id, O::Itl4, "99").is_err());
-        set(&mut plan, id, O::Itl1, "60").unwrap();
-        select(&mut plan, id, tran);
-        set(&mut plan, id, O::MaximumTimestep, "2n").unwrap();
-        set(&mut plan, id, O::OutputTimePoints, "0 1n").unwrap();
-        set(&mut plan, tran, O::OutputTimePoints, "0 2n").unwrap();
-        let defaults = plan
-            .instance(id)
-            .unwrap()
-            .numeric_override()
-            .unwrap()
-            .to_spice_options();
-        let overrides = plan
-            .instance(tran)
-            .unwrap()
-            .numeric_override()
-            .unwrap()
-            .to_spice_options();
-        let circuit = rspice_core::Netlist::parse(&format!(
-            "study timing\nV1 n 0 1\nR1 n 0 1k\n.tran 1n 3n\n{defaults}\n{overrides}\n.end\n"
-        ))
-        .unwrap();
-        assert_eq!(circuit.options.output_time_points, [0.0, 1e-9, 2e-9]);
-        let merged = plan
-            .instance(id)
-            .unwrap()
-            .numeric_override()
-            .unwrap()
-            .clone()
-            .with_base_options(plan.instance(tran).unwrap().numeric_override().unwrap());
-        let merged_circuit = rspice_core::Netlist::parse(&format!(
-            "study timing\nV1 n 0 1\nR1 n 0 1k\n.tran 1n 3n\n{}\n.end\n",
-            merged.to_spice_options(),
-        ))
-        .unwrap();
-        assert_eq!(
-            merged_circuit.options.output_time_points,
-            circuit.options.output_time_points
-        );
-        assert_eq!(
-            rspice_core::Engine::default()
-                .resolved_for_netlist(&circuit)
-                .config()
-                .transient_timeint_max_timestep,
-            Some(2e-9)
-        );
-        let mut restored = plan.clone();
-        restored.prepare_after_restore();
-        assert_eq!(
-            restored.instance(id).unwrap().numeric_override(),
-            plan.instance(id).unwrap().numeric_override()
-        );
-        plan.set_numeric_override(tran, None).unwrap();
-        set(&mut plan, id, O::Itl4, "99").unwrap();
-        let before = serde_json::to_value(&plan).unwrap();
-        assert!(set(&mut plan, tran, O::Itl4, "88").is_err());
-        assert_eq!(serde_json::to_value(&plan).unwrap(), before);
-        plan.set_numeric_override(id, None).unwrap();
-        set(&mut plan, tran, O::Itl4, "88").unwrap();
-        assert!(!accepts(&plan, id, O::Itl4));
-        set(&mut plan, tran, O::StrobeInterval, "1n").unwrap();
-        assert!(!accepts(&plan, id, O::OutputTimePoints));
-        assert!(set(&mut plan, id, O::OutputTimePoints, "0 1n").is_err());
-        select(&mut plan, id, ac);
-        // A restored record bypassed the current authoring gate.
-        let index = plan.index_of(id).unwrap();
-        plan.instances[index].numeric_override =
-            Some(serde_json::from_str(r#"{"itl1":60,"itl4":99}"#).unwrap());
-        let carrier = plan.instance(tran).unwrap().numeric_override().cloned();
-        let mut restored: SimulationPlan =
-            serde_json::from_value(serde_json::to_value(&plan).unwrap()).unwrap();
-        restored.prepare_after_restore();
-        let record = restored.instance(id).unwrap().numeric_override().unwrap();
-        assert!(record.stated(O::Itl1).is_some());
-        assert!(record.stated(O::Itl4).is_none());
-        assert_eq!(
-            restored.instance(tran).unwrap().numeric_override(),
-            carrier.as_ref()
-        );
-        let once = serde_json::to_value(&restored).unwrap();
-        restored.prepare_after_restore();
-        assert_eq!(serde_json::to_value(&restored).unwrap(), once);
-    }
+    let kind = AnalysisKind::MonteCarlo;
+    let mut plan = SimulationPlan::empty();
+    let ac = plan.insert(AnalysisKind::Ac).unwrap().0;
+    let tran = plan.insert(AnalysisKind::Transient).unwrap().0;
+    let id = study(&mut plan, kind, ac);
+    assert!(accepts(&plan, id, O::Itl1));
+    assert!(!accepts(&plan, id, O::Itl4));
+    assert!(set(&mut plan, id, O::Itl4, "99").is_err());
+    set(&mut plan, id, O::Itl1, "60").unwrap();
+    select(&mut plan, id, tran);
+    set(&mut plan, id, O::MaximumTimestep, "2n").unwrap();
+    set(&mut plan, id, O::OutputTimePoints, "0 1n").unwrap();
+    set(&mut plan, tran, O::OutputTimePoints, "0 2n").unwrap();
+    let defaults = plan
+        .instance(id)
+        .unwrap()
+        .numeric_override()
+        .unwrap()
+        .to_spice_options();
+    let overrides = plan
+        .instance(tran)
+        .unwrap()
+        .numeric_override()
+        .unwrap()
+        .to_spice_options();
+    let circuit = rspice_core::Netlist::parse(&format!(
+        "study timing\nV1 n 0 1\nR1 n 0 1k\n.tran 1n 3n\n{defaults}\n{overrides}\n.end\n"
+    ))
+    .unwrap();
+    assert_eq!(circuit.options.output_time_points, [0.0, 1e-9, 2e-9]);
+    let merged = plan
+        .instance(id)
+        .unwrap()
+        .numeric_override()
+        .unwrap()
+        .clone()
+        .with_base_options(plan.instance(tran).unwrap().numeric_override().unwrap());
+    let merged_circuit = rspice_core::Netlist::parse(&format!(
+        "study timing\nV1 n 0 1\nR1 n 0 1k\n.tran 1n 3n\n{}\n.end\n",
+        merged.to_spice_options(),
+    ))
+    .unwrap();
+    assert_eq!(
+        merged_circuit.options.output_time_points,
+        circuit.options.output_time_points
+    );
+    assert_eq!(
+        rspice_core::Engine::default()
+            .resolved_for_netlist(&circuit)
+            .config()
+            .transient_timeint_max_timestep,
+        Some(2e-9)
+    );
+    let mut restored = plan.clone();
+    restored.prepare_after_restore();
+    assert_eq!(
+        restored.instance(id).unwrap().numeric_override(),
+        plan.instance(id).unwrap().numeric_override()
+    );
+    plan.set_numeric_override(tran, None).unwrap();
+    set(&mut plan, id, O::Itl4, "99").unwrap();
+    let before = serde_json::to_value(&plan).unwrap();
+    assert!(set(&mut plan, tran, O::Itl4, "88").is_err());
+    assert_eq!(serde_json::to_value(&plan).unwrap(), before);
+    plan.set_numeric_override(id, None).unwrap();
+    set(&mut plan, tran, O::Itl4, "88").unwrap();
+    assert!(!accepts(&plan, id, O::Itl4));
+    set(&mut plan, tran, O::StrobeInterval, "1n").unwrap();
+    assert!(!accepts(&plan, id, O::OutputTimePoints));
+    assert!(set(&mut plan, id, O::OutputTimePoints, "0 1n").is_err());
+    select(&mut plan, id, ac);
+    // A restored record bypassed the current authoring gate.
+    let index = plan.index_of(id).unwrap();
+    plan.instances[index].numeric_override =
+        Some(serde_json::from_str(r#"{"itl1":60,"itl4":99}"#).unwrap());
+    let carrier = plan.instance(tran).unwrap().numeric_override().cloned();
+    let mut restored: SimulationPlan =
+        serde_json::from_value(serde_json::to_value(&plan).unwrap()).unwrap();
+    restored.prepare_after_restore();
+    let record = restored.instance(id).unwrap().numeric_override().unwrap();
+    assert!(record.stated(O::Itl1).is_some());
+    assert!(record.stated(O::Itl4).is_none());
+    assert_eq!(
+        restored.instance(tran).unwrap().numeric_override(),
+        carrier.as_ref()
+    );
+    let once = serde_json::to_value(&restored).unwrap();
+    restored.prepare_after_restore();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), once);
 }
 
 #[test]

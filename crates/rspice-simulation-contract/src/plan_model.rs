@@ -658,7 +658,6 @@ impl SimulationPlan {
                 let mut draft = source.draft.clone();
                 let base = match &mut draft {
                     AnalysisDraft::MonteCarlo(state) => Some(&mut state.base_analysis),
-                    AnalysisDraft::Optimization(state) => Some(&mut state.base_analysis),
                     _ => None,
                 };
                 if let Some(Some(target)) = base {
@@ -1172,10 +1171,8 @@ impl SimulationPlan {
             // Older drafts offered time-integration controls for DC-only
             // studies.
             // Retire only those fields; preserve effective solver departures.
-            if (matches!(
-                instance.kind,
-                AnalysisKind::MonteCarlo | AnalysisKind::Optimization
-            ) || matches!(&instance.draft, AnalysisDraft::Envelope(state) if state.multirate_enabled))
+            if (matches!(instance.kind, AnalysisKind::MonteCarlo)
+                || matches!(&instance.draft, AnalysisDraft::Envelope(state) if state.multirate_enabled))
                 && let Some(record) = instance.numeric_override.as_mut()
             {
                 let ownership = instance.draft.solver_ownership();

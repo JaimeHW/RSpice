@@ -152,26 +152,8 @@ fn configured_study_form_writer_shares_base_ownership() {
 
 #[test]
 fn time_stepped_forms_can_author_and_clear_their_step_ceiling() {
-    for kind in [
-        AnalysisKind::Pss,
-        AnalysisKind::Envelope,
-        AnalysisKind::Optimization,
-    ] {
+    for kind in [AnalysisKind::Pss, AnalysisKind::Envelope] {
         let (mut harness, instance) = studio(kind);
-        let plan = harness.model.sim_setup.stable_analysis_plan_mut().unwrap();
-        if kind == AnalysisKind::Optimization {
-            let op = plan.insert(AnalysisKind::OperatingPoint).unwrap().0;
-            let pss = plan.insert(AnalysisKind::Pss).unwrap().0;
-            plan.bind_dependency(pss, AnalysisKind::OperatingPoint, op)
-                .unwrap();
-            plan.edit(instance, |draft| {
-                let AnalysisDraft::Optimization(state) = draft else {
-                    unreachable!()
-                };
-                state.base_analysis = Some(pss);
-            })
-            .unwrap();
-        }
         assert!(
             offered(&harness, instance)
                 .iter()

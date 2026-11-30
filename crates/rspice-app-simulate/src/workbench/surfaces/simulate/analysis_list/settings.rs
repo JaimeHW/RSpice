@@ -395,16 +395,6 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             runs.labelled("at", &fourier.fundamental, "Hz");
             runs.next().value(fourier.periods.trim()).muted(" periods");
         }
-        AnalysisDraft::Optimization(optimization) => {
-            let goal = ["minimize", "maximize", "target"]
-                .get(optimization.goal_mode)
-                .copied()
-                .unwrap_or("minimize");
-            runs.next()
-                .muted(format!("{goal} "))
-                .value(optimization.objective_expression.trim());
-            runs.named("up to", &optimization.max_iterations);
-        }
         AnalysisDraft::Disto(disto) => {
             runs.sweep(
                 &disto.sweep.fstart,

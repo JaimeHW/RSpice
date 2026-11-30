@@ -87,16 +87,6 @@ where
                 Vec::new(),
             )
         }
-        AnalysisDraft::Optimization(draft) if draft.base_analysis.is_some() => {
-            let config = draft.to_config()?;
-            (
-                config.base_analysis.unwrap(),
-                config.measurement_names(),
-                20,
-                config.objective_terms,
-                config.constraints,
-            )
-        }
         _ => return Ok(None),
     };
     let base = plan

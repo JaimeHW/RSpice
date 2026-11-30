@@ -25,7 +25,6 @@ fn family(
             AnalysisDraft::DcSweep(_) => return Some("DC"),
             AnalysisDraft::Noise(_) => return Some("NOISE"),
             AnalysisDraft::MonteCarlo(config) => id = config.base_analysis?,
-            AnalysisDraft::Optimization(config) => id = config.base_analysis?,
             _ => return None,
         }
     }

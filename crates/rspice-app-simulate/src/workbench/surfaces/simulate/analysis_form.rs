@@ -25,7 +25,6 @@ pub(super) use transient::window_fields as transient_window;
 mod name_domain;
 mod noise;
 mod operating_point;
-mod optimization;
 /// Kept a module of its own rather than a branch of [`form`]: an analysis's
 /// advanced options are the same fields in the same grid, but which ones an
 /// analysis owns is a question about the option catalogue, not about the kind's
@@ -182,7 +181,6 @@ pub(super) fn form(
             locale,
         ),
         AnalysisDraft::Fourier(setup) => fourier::fields(ui, setup, names, policy, locale),
-        AnalysisDraft::Optimization(setup) => optimization::fields(ui, setup, study_bases),
         AnalysisDraft::Disto(setup) => disto::fields(ui, setup, policy, locale),
         AnalysisDraft::Qpss(setup) => quasi_periodic::shooting_fields(ui, setup, names),
         AnalysisDraft::Hbsp(setup) => periodic_network::fields(ui, setup, names, policy, locale),

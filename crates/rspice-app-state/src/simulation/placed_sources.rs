@@ -996,8 +996,7 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         | AnalysisDraft::Pstb(_)
         | AnalysisDraft::Hbsp(_)
         | AnalysisDraft::Psp(_)
-        | AnalysisDraft::MonteCarlo(_)
-        | AnalysisDraft::Optimization(_) => None,
+        | AnalysisDraft::MonteCarlo(_) => None,
     };
     narrower.unwrap_or(DC_BIAS)
 }

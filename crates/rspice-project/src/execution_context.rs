@@ -479,10 +479,6 @@ fn validate_choice_indices(draft: &AnalysisDraft) -> Result<(), String> {
             ),
             ("adaptive_mode_idx", envelope.adaptive_mode_idx, 2),
         ],
-        AnalysisDraft::Optimization(optimization) => vec![
-            ("goal_mode", optimization.goal_mode, 2),
-            ("algorithm", optimization.algorithm, 2),
-        ],
         _ => Vec::new(),
     };
     if let Some((field, value, max)) = choices.into_iter().find(|(_, value, max)| value > max) {

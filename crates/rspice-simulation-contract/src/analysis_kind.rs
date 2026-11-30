@@ -56,8 +56,6 @@ pub enum AnalysisKind {
     Envelope,
     #[serde(rename = "fourier")]
     Fourier,
-    #[serde(rename = "opt")]
-    Optimization,
     #[serde(rename = "disto")]
     Disto,
     #[serde(rename = "qpss")]
@@ -113,7 +111,7 @@ impl AnalysisKind {
     }
 
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 30] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -133,7 +131,6 @@ impl AnalysisKind {
         Self::TransferFunction,
         Self::Envelope,
         Self::Fourier,
-        Self::Optimization,
         Self::Disto,
         Self::Qpss,
         Self::Hbsp,
@@ -150,7 +147,7 @@ impl AnalysisKind {
     /// The catalogue's order: group by group, in [`Self::group`]'s order, and
     /// within a group the order a designer reaches for them. This is separate
     /// from [`Self::ALL`] so the historical singleton indices remain stable.
-    pub const MANIFEST_ORDER: [Self; 31] = [
+    pub const MANIFEST_ORDER: [Self; 30] = [
         // Core
         Self::OperatingPoint,
         Self::DcSweep,
@@ -182,12 +179,10 @@ impl AnalysisKind {
         Self::Qpac,
         Self::Qpnoise,
         Self::Qpxf,
-        // On a transient
+        // On another analysis
         Self::Fourier,
         Self::Fft,
-        // Variation and optimization
         Self::MonteCarlo,
-        Self::Optimization,
     ];
 
     /// Stable canonical manifest ID.
@@ -212,7 +207,6 @@ impl AnalysisKind {
             Self::TransferFunction => "xf",
             Self::Envelope => "envelope",
             Self::Fourier => "fourier",
-            Self::Optimization => "opt",
             Self::Disto => "disto",
             Self::Qpss => "qpss",
             Self::Hbsp => "hbsp",
@@ -250,18 +244,17 @@ impl AnalysisKind {
             Self::TransferFunction => 16,
             Self::Envelope => 17,
             Self::Fourier => 18,
-            Self::Optimization => 19,
-            Self::Disto => 20,
-            Self::Qpss => 21,
-            Self::Hbsp => 22,
-            Self::Hbnoise => 23,
-            Self::Psp => 24,
-            Self::Qpac => 25,
-            Self::Qpnoise => 26,
-            Self::Qpxf => 27,
-            Self::DcMismatch => 28,
-            Self::AcData => 29,
-            Self::Fft => 30,
+            Self::Disto => 19,
+            Self::Qpss => 20,
+            Self::Hbsp => 21,
+            Self::Hbnoise => 22,
+            Self::Psp => 23,
+            Self::Qpac => 24,
+            Self::Qpnoise => 25,
+            Self::Qpxf => 26,
+            Self::DcMismatch => 27,
+            Self::AcData => 28,
+            Self::Fft => 29,
         }
     }
 
@@ -287,7 +280,6 @@ impl AnalysisKind {
             Self::TransferFunction => "Transfer function",
             Self::Envelope => "Envelope",
             Self::Fourier => "Fourier",
-            Self::Optimization => "Optimization",
             Self::Disto => "Distortion",
             Self::Qpss => "Quasi-periodic steady state",
             Self::Hbsp => "Large-signal S-parameters",
@@ -304,7 +296,7 @@ impl AnalysisKind {
 
     /// The card this kind writes into the deck, as the netlist spells it, or
     /// `None` for a kind the deck carries only as a comment the runner reads:
-    /// optimization, and the network and noise analyses taken around a
+    /// the network and noise analyses taken around a
     /// periodic or harmonic-balance steady state.
     ///
     /// Stated rather than derived because the catalogue names it before any
@@ -331,7 +323,6 @@ impl AnalysisKind {
             Self::TransferFunction => ".tf",
             Self::Envelope => ".envlp",
             Self::Fourier => ".four",
-            Self::Optimization => return None,
             Self::Disto => ".disto",
             Self::Qpss => ".qpss",
             Self::Hbsp | Self::Hbnoise | Self::Psp => return None,
@@ -373,7 +364,6 @@ impl AnalysisKind {
             Self::DcMismatch => "DCMATCH",
             Self::Fourier => "FOUR",
             Self::Disto => "DISTO",
-            Self::Optimization => "OPT",
             Self::AcData => "ACTAB",
             Self::Fft => "FFT",
         }
@@ -394,7 +384,6 @@ impl AnalysisKind {
             Self::DcMismatch => "DM",
             Self::Fourier => "FO",
             Self::Disto => "DI",
-            Self::Optimization => "OPT",
             Self::AcData => "ACT",
             Self::Fft => "FFT",
             other => other.code(),
@@ -438,7 +427,6 @@ impl AnalysisKind {
             Self::Fourier => "Harmonics and distortion of a transient's waveform",
             Self::Fft => "Spectrum of a transient's waveform",
             Self::Disto => "Second- and third-order distortion over a band, from one tone or two",
-            Self::Optimization => "Variables tuned within their bounds toward one objective",
         }
     }
 
@@ -468,19 +456,17 @@ impl AnalysisKind {
             | Self::Hbnoise
             | Self::Envelope => "Periodic",
             Self::Qpss | Self::Qpac | Self::Qpnoise | Self::Qpxf => "Quasi-periodic",
-            Self::Fourier | Self::Fft => "On a transient",
-            Self::MonteCarlo | Self::Optimization => "Variation and optimization",
+            Self::Fourier | Self::Fft | Self::MonteCarlo => "On another analysis",
         }
     }
 
     /// The catalogue's groups, in order.
-    pub const GROUPS: [&'static str; 6] = [
+    pub const GROUPS: [&'static str; 5] = [
         "Core",
         "Small-signal",
         "Periodic",
         "Quasi-periodic",
-        "On a transient",
-        "Variation and optimization",
+        "On another analysis",
     ];
 
     /// The canonical execution-tag kind a task of this analysis carries.
@@ -518,7 +504,6 @@ impl AnalysisKind {
             Self::Pstb => CanonicalAnalysisKind::Pstb,
             Self::Stb => CanonicalAnalysisKind::Stb,
             Self::MonteCarlo => CanonicalAnalysisKind::MonteCarlo,
-            Self::Optimization => CanonicalAnalysisKind::Optimization,
             Self::SParameter => CanonicalAnalysisKind::SParameter,
             Self::Envelope => CanonicalAnalysisKind::Envelope,
             Self::Fourier => CanonicalAnalysisKind::Fourier,
@@ -565,11 +550,10 @@ impl AnalysisKind {
     /// the step controller reaches a solve only if that solve takes steps. The
     /// list includes studies whose selected base or stress window can run a
     /// transient.
-    /// optimization can evaluate transient measurements for each candidate.
     pub const fn advances_time(self) -> bool {
         matches!(
             self,
-            Self::Transient | Self::Pss | Self::Envelope | Self::MonteCarlo | Self::Optimization
+            Self::Transient | Self::Pss | Self::Envelope | Self::MonteCarlo
         )
     }
 
@@ -623,7 +607,6 @@ impl AnalysisKind {
             | Self::SParameter
             | Self::TransferFunction
             | Self::Envelope
-            | Self::Optimization
             | Self::Disto
             | Self::DcMismatch
             | Self::Pss
@@ -863,7 +846,20 @@ mod tests {
             .filter(|kind| kind.advances_time())
             .map(AnalysisKind::stable_id)
             .collect::<Vec<_>>();
-        assert_eq!(stepping, ["tran", "mc", "pss", "envelope", "opt"]);
+        assert_eq!(stepping, ["tran", "mc", "pss", "envelope"]);
+    }
+
+    /// An optimization is a run mode on Corners & sweeps, not an analysis of
+    /// the test: the catalogue offers no such kind, and a plan saved with one
+    /// is refused rather than read as some other kind.
+    #[test]
+    fn an_optimization_is_not_an_analysis_kind() {
+        for kind in AnalysisKind::ALL {
+            assert_ne!(kind.stable_id(), "opt");
+            assert!(!kind.label().to_lowercase().contains("optimi"), "{kind}");
+            assert!(!kind.group().to_lowercase().contains("optimi"), "{kind}");
+        }
+        assert!(serde_json::from_str::<AnalysisKind>(r#""opt""#).is_err());
     }
 
     /// A catalog entry is a promise the reader will go looking for.

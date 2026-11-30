@@ -21,7 +21,6 @@ pub(crate) mod mc;
 
 // Envelope/Fourier
 pub(crate) mod envelope;
-pub(crate) mod optimization;
 pub(crate) mod soa;
 
 // Options
@@ -64,7 +63,6 @@ pub use mc::McDialogState;
 
 // Re-exports - Envelope/Fourier
 pub use envelope::EnvelopeDialogState;
-pub use optimization::OptimizationDialogState;
 pub use rspice_simulation_contract::fourier_draft::FourierDialogState;
 pub use soa::SoaDialogState;
 

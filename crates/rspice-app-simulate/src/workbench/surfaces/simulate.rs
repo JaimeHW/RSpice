@@ -94,7 +94,7 @@ const ANALYSIS_STACK_DESKTOP_MIN_WIDTH: f32 = 190.0;
 const ANALYSIS_EDITOR_TABLET_MIN_WIDTH: f32 = 330.0;
 const ANALYSIS_EDITOR_DESKTOP_MIN_WIDTH: f32 = 360.0;
 const STACKED_WORKSPACE_GAP: f32 = 9.0;
-pub const ANALYSIS_CATEGORY_ORDER: [&str; 6] = AnalysisKind::GROUPS;
+pub const ANALYSIS_CATEGORY_ORDER: [&str; 5] = AnalysisKind::GROUPS;
 
 #[derive(Debug, Clone, Copy)]
 pub enum AnalysisAction {

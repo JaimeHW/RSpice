@@ -26,7 +26,6 @@ impl SimulationPlan {
     ) -> Option<SolverOwnership> {
         let base_id = match draft {
             AnalysisDraft::MonteCarlo(state) => state.base_analysis?,
-            AnalysisDraft::Optimization(state) => state.base_analysis?,
             _ => return None,
         };
         let base = self.instance(base_id)?;

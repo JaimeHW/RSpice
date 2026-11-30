@@ -293,7 +293,6 @@ const fn saved_output_kind_supports_analysis(
                 | AnalysisKind::Pxf
                 | AnalysisKind::Envelope
                 | AnalysisKind::Fourier
-                | AnalysisKind::Optimization
                 | AnalysisKind::Qpss
         ),
         SavedOutputKind::DeviceOperatingPointQuantity => {

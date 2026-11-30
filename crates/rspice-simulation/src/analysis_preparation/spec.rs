@@ -1,9 +1,6 @@
 //! Lower authored analysis drafts into exact engine-facing specifications.
 
-use rspice_simulation_contract::analysis_spec::{
-    AnalysisSpec, HbToneSpec, OptimizationAlgorithm, OptimizationGoal, OptimizationVariable,
-    PssMethod, SpPort,
-};
+use rspice_simulation_contract::analysis_spec::{AnalysisSpec, HbToneSpec, PssMethod, SpPort};
 use rspice_simulation_contract::config::FrequencySweep;
 use rspice_simulation_contract::config::{
     AcAnalysisConfig, AnalysisConfig, DcSweepConfig, NoiseAnalysisConfig, NoiseSweepType,
@@ -395,119 +392,6 @@ pub fn build_fourier_spec(
         compute_thd: fourier_cfg.compute_thd,
         normalize: fourier_cfg.normalize,
     })
-}
-
-pub fn build_optimization_spec(
-    sim_setup: &SimulationSetup,
-    plan_payloads: &[rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord],
-    draft: &rspice_simulation_contract::optimization_draft::OptimizationDialogState,
-) -> Result<AnalysisSpec, String> {
-    let mut optimization_state = draft.clone();
-    optimization_state.ensure_initialized();
-    let cfg = optimization_state
-        .to_config()
-        .map_err(|e| format!("invalid optimization settings: {}", e))?;
-
-    reject_optimization_of_untunable_design_variables(sim_setup, plan_payloads, &cfg.variables)?;
-
-    Ok(AnalysisSpec::Optimization {
-        search: cfg.search,
-        variables: cfg
-            .variables
-            .into_iter()
-            .map(|var| OptimizationVariable {
-                name: var.name,
-                min: var.min,
-                max: var.max,
-                initial: var.initial,
-            })
-            .collect(),
-        objective_unit: cfg.objective_unit,
-        objective_expression: cfg.objective_expression,
-        objective_node: cfg.objective_node,
-        objective_ref: cfg.objective_ref,
-        goal: match cfg.goal_mode {
-            rspice_simulation_contract::optimization_draft::OptimizationGoalMode::Minimize => {
-                OptimizationGoal::Minimize
-            }
-            rspice_simulation_contract::optimization_draft::OptimizationGoalMode::Maximize => {
-                OptimizationGoal::Maximize
-            }
-            rspice_simulation_contract::optimization_draft::OptimizationGoalMode::Target => {
-                OptimizationGoal::Target
-            }
-        },
-        target: cfg.target_value,
-        algorithm: match cfg.algorithm {
-            rspice_simulation_contract::optimization_draft::OptimizationAlgorithmMode::GradientDescent => {
-                OptimizationAlgorithm::GradientDescent
-            }
-            rspice_simulation_contract::optimization_draft::OptimizationAlgorithmMode::PatternSearch => {
-                OptimizationAlgorithm::PatternSearch
-            }
-            rspice_simulation_contract::optimization_draft::OptimizationAlgorithmMode::SimulatedAnnealing => {
-                OptimizationAlgorithm::SimulatedAnnealing
-            }
-        },
-        max_iterations: cfg.max_iterations,
-        cost_tolerance: cfg.cost_tolerance,
-        fd_step: cfg.fd_step,
-        initial_step: cfg.initial_step,
-        min_step: cfg.min_step,
-    })
-}
-
-/// Refuse to optimize a declared variable that is not ticked Tunable.
-///
-/// The Tunable tick on the Variables page is the designer's statement about
-/// what may move. An optimizer that quietly drove a variable left unticked
-/// would make that statement decorative, and would hand back a design nobody
-/// agreed to. Names are matched case-insensitively,
-/// the way every other design-variable reference is resolved.
-fn reject_optimization_of_untunable_design_variables(
-    sim_setup: &SimulationSetup,
-    plan_payloads: &[rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord],
-    variables: &[rspice_simulation_contract::optimization_draft::OptimizationVariableConfig],
-) -> Result<(), String> {
-    let Some(payload) = sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .map(|plan| plan.id())
-        .and_then(|plan_id| {
-            plan_payloads
-                .iter()
-                .find(|record| record.plan_id == plan_id)
-                .map(|record| &record.payload)
-        })
-    else {
-        return Ok(());
-    };
-
-    let mut fixed: Vec<&str> = Vec::new();
-    for variable in variables {
-        if let Some(declared) = payload
-            .design_variables
-            .iter()
-            .find(|candidate| candidate.name.eq_ignore_ascii_case(&variable.name))
-            && !declared.tunable
-        {
-            fixed.push(declared.name.as_str());
-        }
-    }
-
-    if fixed.is_empty() {
-        return Ok(());
-    }
-    let (subject, verb) = if fixed.len() == 1 {
-        ("this design variable", "is")
-    } else {
-        ("these design variables", "are")
-    };
-    Err(format!(
-        "optimization cannot vary {subject}: {} {verb} not ticked Tunable on the Variables \
-         page. Tick Tunable, or optimize a different variable.",
-        fixed.join(", "),
-    ))
 }
 
 /// The SOA limits of `limits` as one transient checks them, over its window.

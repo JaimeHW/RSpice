@@ -827,10 +827,7 @@ impl FormContext {
         // unmeasured.
         let tf_inference = matches!(draft, AnalysisDraft::TransferFunction(_))
             .then(|| tf_inference_catalog(ui, model));
-        let study_bases = if matches!(
-            draft,
-            AnalysisDraft::MonteCarlo(_) | AnalysisDraft::Optimization(_)
-        ) {
+        let study_bases = if matches!(draft, AnalysisDraft::MonteCarlo(_)) {
             model
                 .sim_setup
                 .analysis_plan

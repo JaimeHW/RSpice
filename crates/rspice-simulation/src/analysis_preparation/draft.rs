@@ -132,11 +132,6 @@ where
         }
         AnalysisDraft::Envelope(draft) => crate::analysis_preparation::build_envelope_spec(draft)?,
         AnalysisDraft::Fourier(draft) => crate::analysis_preparation::build_fourier_spec(draft)?,
-        AnalysisDraft::Optimization(draft) => crate::analysis_preparation::build_optimization_spec(
-            state.sim_setup,
-            state.plan_payloads,
-            draft,
-        )?,
         AnalysisDraft::PoleZero(draft) => crate::analysis_preparation::build_pole_zero_spec(draft)?,
         AnalysisDraft::Sensitivity(draft) => {
             crate::analysis_preparation::build_sensitivity_spec(draft)?

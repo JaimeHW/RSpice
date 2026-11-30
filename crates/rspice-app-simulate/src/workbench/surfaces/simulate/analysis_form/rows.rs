@@ -238,19 +238,6 @@ pub(super) fn name_input_row(ui: &mut Ui, label: &str, value: &mut String) -> Re
     })
 }
 
-/// [`name_input_row`], offered or withheld by the mode that reads it.
-pub(super) fn name_input_row_enabled(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut String,
-    enabled: bool,
-) -> Response {
-    field_cell(ui, label, None, |ui| {
-        ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, name_width(ui)))
-            .inner
-    })
-}
-
 /// [`name_input_row`] whose hover states a rule, as [`hinted_input_row`]'s
 /// does.
 pub(super) fn hinted_name_input_row(

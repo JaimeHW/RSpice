@@ -196,23 +196,6 @@ const ARRAY_SEEDS: &[(AnalysisKind, &str, &str)] = &[
         "checkpoint.resume",
         r#""abababababababababababababababababababababababababababababababab""#,
     ),
-    // One weighted objective, one hard constraint and one variable domain,
-    // in the optimization form's row shapes.
-    (
-        AnalysisKind::Optimization,
-        "objective_terms",
-        r#"{"measurement": "gain", "goal": 0, "target": "0", "scale": "1", "weight": "1"}"#,
-    ),
-    (
-        AnalysisKind::Optimization,
-        "constraints",
-        r#"{"measurement": "gain", "lower": "1", "upper": "", "tolerance": "", "scale": ""}"#,
-    ),
-    (
-        AnalysisKind::Optimization,
-        "variable_domains",
-        r#"{"name": "x", "mode": 0, "step": "1", "values": ""}"#,
-    ),
 ];
 
 /// Object-valued fields that default to absent.
@@ -228,7 +211,6 @@ const OBJECT_SEEDS: &[(AnalysisKind, &str, &str)] = &[
     // identity is a value the projection has to carry; whether the plan holds
     // that instance is the frozen plan's question, not the draft's.
     (AnalysisKind::MonteCarlo, "base_analysis", STUDY_BASE),
-    (AnalysisKind::Optimization, "base_analysis", STUDY_BASE),
     // A differential loop probe's loop. `None` is the one probe; naming a
     // loop splits the probe into its two halves and writes `loop=cm`.
     (AnalysisKind::Stb, "pair", r#""CommonMode""#),
@@ -673,11 +655,11 @@ fn every_draft_field_moves_the_engine_facing_projection() {
                     }),
             );
         }
-        // A Monte Carlo or optimization study measures its base analysis, so
-        // its measurement, objective and constraint editors are read only once
-        // a base is named. The sibling search walks scalar and list siblings,
-        // not an absent identity, so the named base is a starting point here.
-        if matches!(kind, AnalysisKind::MonteCarlo | AnalysisKind::Optimization) {
+        // A Monte Carlo study measures its base analysis, so its measurement
+        // editors are read only once a base is named. The sibling search
+        // walks scalar and list siblings, not an absent identity, so the
+        // named base is a starting point here.
+        if kind == AnalysisKind::MonteCarlo {
             let base = serde_json::from_str(STUDY_BASE).expect("the study base seed is JSON");
             bodies.push(with_value_at(&body, "base_analysis", base));
         }
