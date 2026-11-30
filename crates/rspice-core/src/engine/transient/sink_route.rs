@@ -355,11 +355,18 @@ impl Engine {
     }
 
     /// Whether [`Self::finish_transient_from_rows`] leaves a result read back from its rows as
-    /// it is: the deck has no `.FFT` card and asks for no lead power, so the rows' columns are
+    /// it is: the deck has no `.FFT` card, and the rows of `result` (the run's result, its
+    /// columns read back or not) carry each lead power it asks for, so the rows' columns are
     /// every signal the result has.
-    pub fn transient_rows_are_whole(&self, netlist: &Netlist) -> bool {
+    pub fn transient_rows_are_whole(&self, netlist: &Netlist, result: &TransientResult) -> bool {
         netlist.fft_analyses.is_empty()
-            && lead_power::requested_lead_power(netlist).is_ok_and(|requests| requests.is_empty())
+            && lead_power::requested_lead_power(netlist).is_ok_and(|requests| {
+                requests.iter().all(|request| {
+                    result
+                        .try_device_op_waveform_named(request.device(), "P")
+                        .is_some()
+                })
+            })
     }
 }
 

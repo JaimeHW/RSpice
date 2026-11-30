@@ -477,24 +477,25 @@ fn a_deck_whose_outputs_read_whole_waveforms_completes_them_from_the_rows_read_b
         )
         .unwrap()
         .result;
-    assert!(shell.fft_results.is_empty() && shell.device_op_traces.is_empty());
+    // The rows sum the lead power as they are written: the shell names it before any read-back.
+    assert!(shell.fft_results.is_empty());
+    assert_eq!(traces(&shell), ["R1:P"]);
     let mut reader = SegmentReader::open(store.into_io().unwrap()).unwrap();
     read_back(&mut shell, &mut reader);
     engine
         .finish_transient_from_rows(&netlist, &mut shell, 4e-6, &NoAbort)
         .unwrap();
-    assert_eq!(traces(&shell), traces(&expected));
-    for (actual, wanted) in shell
-        .device_op_traces
-        .iter()
-        .zip(&expected.device_op_traces)
-    {
-        assert_eq!(
-            bits(&actual.values),
-            bits(&wanted.values),
-            "{}",
-            wanted.parameter
-        );
+    let sorted = |result: &TransientResult| {
+        let mut names = traces(result);
+        names.sort();
+        names
+    };
+    assert_eq!(sorted(&shell), sorted(&expected));
+    for wanted in &expected.device_op_traces {
+        let actual = shell
+            .try_device_op_waveform_named(&wanted.device_name, &wanted.parameter)
+            .unwrap();
+        assert_eq!(bits(actual), bits(&wanted.values), "{}", wanted.parameter);
     }
     assert_eq!(
         format!("{:?}", shell.fft_results),

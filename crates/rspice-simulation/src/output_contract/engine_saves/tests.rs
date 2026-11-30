@@ -799,7 +799,9 @@ fn a_dc_sweep_keeps_only_its_saved_signals_while_it_solves() {
 /// A transient whose deck saves one resistor's power keeps the two voltages
 /// and the current that power reads, not every node voltage, and holds a small
 /// part of the heap the ladder's whole transient takes. The power is the
-/// resistor's own `(V(n149) - V(n150))^2 / R` at every point.
+/// resistor's own `(V(n149) - V(n150))^2 / R` at every point, and a column of
+/// the run's store, summed as each row was written: nothing reads the rows
+/// back to sum it.
 #[test]
 fn saving_a_power_keeps_only_its_devices_leads() {
     use rspice_simulation_contract::config::{AnalysisConfig, TransientAnalysisConfig};
@@ -847,6 +849,10 @@ fn saving_a_power_keeps_only_its_devices_leads() {
     eprintln!(
         "power peak heap: {power_heap} bytes, every signal {all_heap}; stored {:?}",
         power.transient_store().map(|store| store.bytes)
+    );
+    assert!(
+        power.transient_store().is_some() && wave.y_values.is_stored(),
+        "the power is a column of the run's store"
     );
     assert!(
         power_heap * 4 < all_heap,

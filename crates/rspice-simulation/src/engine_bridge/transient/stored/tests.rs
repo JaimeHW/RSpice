@@ -191,6 +191,62 @@ fn a_stored_transient_is_checked_and_measured_from_its_store_as_the_in_memory_ro
     );
 }
 
+/// A resistor's and a transistor's saved power are summed into the store's rows as the run
+/// writes them: nothing reads the run back to sum them, and each is the in-memory route's power
+/// bit for bit.
+#[test]
+fn a_saved_power_is_a_column_of_the_store_summed_as_the_run_writes_it() {
+    let bridge = EngineBridge::new();
+    let config = config(300e-6, 0.0, None);
+    let deck = "stored power
+V1 in 0 PULSE(0 1 0 1u 1u 50u 100u)
+R1 in out 1k
+C1 out 0 10n
+VCC vcc 0 5
+RC vcc c 1k
+Q1 c out 0 QN
+.MODEL QN NPN BF=100 IS=1e-16
+.SAVE V(out) P(R1) P(Q1)
+.tran 0.1u 300u
+.end
+";
+    let (expected, _, _) = in_memory(&bridge, deck, &config);
+    READ_BACKS.with(|count| count.set(0));
+    let actual = bridge
+        .run(&AnalysisConfig::Transient(config.clone()), deck)
+        .unwrap();
+    assert_eq!(
+        READ_BACKS.with(std::cell::Cell::get),
+        0,
+        "nothing reads the run back to sum its power"
+    );
+    assert!(actual.transient_store().is_some());
+    let power = |result: &SimulationResult, name: &str| {
+        let SimulationResult::Transient { waveforms, .. } = result else {
+            panic!("a transient");
+        };
+        let wave = waveforms
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, wave)| wave)
+            .unwrap_or_else(|| panic!("{name} in {:?}", waveforms.keys().collect::<Vec<_>>()));
+        (
+            wave.y_values.is_stored(),
+            wave.y_values.samples(..).collect::<Vec<f64>>(),
+        )
+    };
+    for name in ["P(R1)", "P(Q1)"] {
+        let ((stored, actual), (_, expected)) = (power(&actual, name), power(&expected, name));
+        assert!(stored, "{name} is a column of the store");
+        assert!(
+            expected.len() > 100,
+            "{name} holds {} points",
+            expected.len()
+        );
+        assert_eq!(bits(&actual), bits(&expected), "{name}");
+    }
+}
+
 /// Stop pressed once this thread's read-back has read `chunks` chunks of the store.
 struct StopAfterChunks(usize);
 

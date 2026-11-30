@@ -11,6 +11,10 @@
 //! for a two-terminal device, the device trace for a transistor), and the
 //! voltages are the device's external nodes. A power request retains those
 //! nodes' voltages and those lead currents, not every node's and device's.
+//!
+//! A run writing its rows to a sink sums each power into the row as it
+//! writes it, from the row's own lead values, so the sink keeps the power as
+//! a column and nothing reads the rows back to sum it after the run.
 
 use crate::Value;
 use crate::analysis::transient::{TransientDeviceOpTrace, TransientResult};
@@ -231,6 +235,181 @@ pub(super) fn requested_lead_power(
         });
     }
     Ok(requests)
+}
+
+impl LeadPowerRequest {
+    /// The device whose power this is.
+    pub(super) fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// This power summed from the slots of each row, `None` when a row does
+    /// not hold one of the lead values it reads, or holds a value the device
+    /// itself names `P`, which a run publishes in its place.
+    pub(super) fn in_row(&self, slots: &RowSlots<'_>) -> Option<RowPower> {
+        if slots.device_value(&self.device, "P").is_some() {
+            return None;
+        }
+        let leads = match &self.leads {
+            Leads::TwoTerminal { positive, negative } => RowLeads::TwoTerminal {
+                current: slots.current(&self.device)?,
+                positive: slots.voltage(positive)?,
+                negative: slots.voltage(negative)?,
+            },
+            Leads::Bjt {
+                collector,
+                base,
+                emitter,
+            } => RowLeads::Bjt {
+                base_current: slots.device_value(&self.device, "ib")?,
+                collector_current: slots.device_value(&self.device, "ic")?,
+                collector: slots.voltage(collector)?,
+                base: slots.voltage(base)?,
+                emitter: slots.voltage(emitter)?,
+            },
+            Leads::Fet {
+                drain,
+                gate,
+                source,
+            } => RowLeads::Fet {
+                drain_current: slots.device_value(&self.device, "id")?,
+                gate_current: slots.device_value(&self.device, "ig")?,
+                drain: slots.voltage(drain)?,
+                gate: slots.voltage(gate)?,
+                source: slots.voltage(source)?,
+            },
+        };
+        Some(RowPower {
+            device: self.device.clone(),
+            leads,
+        })
+    }
+}
+
+/// Where a row holds the values a lead power reads, found as [`lead_power`]
+/// finds them in a result.
+pub(super) struct RowSlots<'a> {
+    pub(super) node_names: &'a [String],
+    pub(super) branch_names: &'a [String],
+    /// The node of each voltage slot, from slot 0.
+    pub(super) voltage_nodes: &'a [usize],
+    /// The branch of each current slot, after the voltages.
+    pub(super) current_branches: &'a [usize],
+    /// The first device-value slot and `(device, parameter)` of each.
+    pub(super) device_values: Option<(usize, &'a [(String, String)])>,
+}
+
+impl RowSlots<'_> {
+    /// The slot of `node`'s voltage: `Some(None)` at ground, which has none,
+    /// and `None` when the row does not hold it.
+    fn voltage(&self, node: &str) -> Option<Option<usize>> {
+        let key = canonical_symbol(node);
+        if matches!(key.as_str(), "0" | "GND" | "GND!") {
+            return Some(None);
+        }
+        let index = self
+            .node_names
+            .iter()
+            .position(|name| canonical_symbol(name) == key)?;
+        let slot = self.voltage_nodes.iter().position(|&node| node == index)?;
+        Some(Some(slot))
+    }
+
+    /// The slot of `device`'s branch current.
+    fn current(&self, device: &str) -> Option<usize> {
+        let key = canonical_symbol(device);
+        let index = self
+            .branch_names
+            .iter()
+            .position(|name| canonical_symbol(name) == key)?;
+        let slot = self
+            .current_branches
+            .iter()
+            .position(|&branch| branch == index)?;
+        Some(self.voltage_nodes.len() + slot)
+    }
+
+    /// The slot of `device`'s value `parameter`.
+    fn device_value(&self, device: &str, parameter: &str) -> Option<usize> {
+        let (first, columns) = self.device_values?;
+        let slot = columns.iter().position(|(known, known_parameter)| {
+            known.eq_ignore_ascii_case(device) && known_parameter.eq_ignore_ascii_case(parameter)
+        })?;
+        Some(first + slot)
+    }
+}
+
+/// One lead power summed from the slots of a row.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct RowPower {
+    device: String,
+    leads: RowLeads,
+}
+
+/// The slots one power reads; a lead at ground has none.
+#[derive(Debug, Clone, PartialEq)]
+enum RowLeads {
+    TwoTerminal {
+        current: usize,
+        positive: Option<usize>,
+        negative: Option<usize>,
+    },
+    Bjt {
+        base_current: usize,
+        collector_current: usize,
+        collector: Option<usize>,
+        base: Option<usize>,
+        emitter: Option<usize>,
+    },
+    Fet {
+        drain_current: usize,
+        gate_current: usize,
+        drain: Option<usize>,
+        gate: Option<usize>,
+        source: Option<usize>,
+    },
+}
+
+impl RowPower {
+    /// The device whose power this is.
+    pub(super) fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// The power at the row `row`, summed as [`lead_power`] sums a result's.
+    pub(super) fn sum(&self, row: &[Value]) -> Value {
+        let voltage = |slot: Option<usize>| slot.map_or(0.0, |slot| row[slot]);
+        let across = |positive: Option<usize>, negative: Option<usize>| {
+            voltage(positive) - voltage(negative)
+        };
+        match self.leads {
+            RowLeads::TwoTerminal {
+                current,
+                positive,
+                negative,
+            } => row[current] * across(positive, negative),
+            RowLeads::Bjt {
+                base_current,
+                collector_current,
+                collector,
+                base,
+                emitter,
+            } => {
+                (row[base_current] * across(base, emitter)).abs()
+                    + (row[collector_current] * across(collector, emitter)).abs()
+            }
+            RowLeads::Fet {
+                drain_current,
+                gate_current,
+                drain,
+                gate,
+                source,
+            } => {
+                row[drain_current] * across(drain, source)
+                    + row[gate_current] * across(gate, source)
+            }
+        }
+    }
 }
 
 /// Publish each request's power as the device trace `P`, which the signal

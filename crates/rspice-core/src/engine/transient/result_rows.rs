@@ -28,6 +28,8 @@ use crate::result_sink::{
 };
 use crate::{SimulationError, Value};
 
+use super::lead_power::{LeadPowerRequest, RowPower, RowSlots};
+
 /// What each value slot of a row records, compiled once from the run's capture plan.
 #[derive(Debug, Clone, Default)]
 pub(super) struct TransientRowLayout {
@@ -45,6 +47,8 @@ pub(super) struct TransientRowLayout {
     /// Then each device operating-point value a sink keeps, as `(device, parameter)` in the order
     /// the run's first report named them.
     device_ops: Vec<(String, String)>,
+    /// Then each lead power the deck asks for, summed from the row's own slots as it is written.
+    powers: Vec<RowPower>,
     /// Constant columns last: `(device, parameter, value)` of each instance parameter a sink
     /// keeps with the rows.
     constants: Vec<(String, String, Value)>,
@@ -74,6 +78,7 @@ impl TransientRowLayout {
             step_size: false,
             stores: Vec::new(),
             device_ops: Vec::new(),
+            powers: Vec::new(),
             constants: Vec::new(),
         }
     }
@@ -121,6 +126,54 @@ impl TransientRowLayout {
         &self.device_ops
     }
 
+    /// This layout with a column for each of `requests` whose lead values its rows hold, after
+    /// the device values: the power summed from them. The nodes and branches are named as the
+    /// result names them.
+    pub(super) fn with_lead_powers(
+        mut self,
+        requests: &[LeadPowerRequest],
+        node_names: &[String],
+        branch_names: &[String],
+    ) -> Self {
+        let slots = RowSlots {
+            node_names,
+            branch_names,
+            voltage_nodes: &self.voltage_nodes,
+            current_branches: &self.current_branches,
+            device_values: self
+                .device_op_slots()
+                .map(|first| (first, self.device_ops.as_slice())),
+        };
+        self.powers = requests
+            .iter()
+            .filter_map(|request| request.in_row(&slots))
+            .collect();
+        self
+    }
+
+    /// The device of each lead-power column.
+    pub(super) fn power_devices(&self) -> impl Iterator<Item = &str> {
+        self.powers.iter().map(RowPower::device)
+    }
+
+    /// The slot of the first lead-power column.
+    fn power_slots(&self) -> usize {
+        self.voltage_nodes.len()
+            + self.current_branches.len()
+            + usize::from(self.step_size)
+            + self.stores.len()
+            + self.device_ops.len()
+    }
+
+    /// Sum each lead power into `row` from its other slots.
+    fn fill_powers(&self, row: &mut [Value]) {
+        let first = self.power_slots();
+        for (offset, power) in self.powers.iter().enumerate() {
+            let value = power.sum(row);
+            row[first + offset] = value;
+        }
+    }
+
     /// This layout with `constants` as constant columns after the currents.
     pub(super) fn with_constants(mut self, constants: Vec<(String, String, Value)>) -> Self {
         self.constants = constants;
@@ -150,6 +203,7 @@ impl TransientRowLayout {
             + usize::from(self.step_size)
             + self.stores.len()
             + self.device_ops.len()
+            + self.powers.len()
             + self.constants.len()
     }
 
@@ -213,6 +267,12 @@ impl TransientRowLayout {
             let mut signal = ResultSignal::new(parameter.clone(), "", ResultSignalKind::Real);
             signal.quantity = "device_op".to_owned();
             signal.path = device.clone();
+            signals.push(signal);
+        }
+        for power in &self.powers {
+            let mut signal = ResultSignal::new("P", "W", ResultSignalKind::Real);
+            signal.quantity = "device_op".to_owned();
+            signal.path = power.device().to_owned();
             signals.push(signal);
         }
         for (device, parameter, _) in &self.constants {
@@ -506,7 +566,8 @@ impl<'s> TransientRows<'s> {
         if self.points == 0 {
             return Ok(());
         }
-        let (time, row) = (self.start, std::mem::take(&mut self.row));
+        let (time, mut row) = (self.start, std::mem::take(&mut self.row));
+        self.layout.fill_powers(&mut row);
         let written = self.sink().row(time, &row);
         self.row = row;
         match written {
@@ -558,6 +619,7 @@ impl<'s> TransientRows<'s> {
                 return Ok(());
             }
         }
+        self.layout.fill_powers(&mut self.next);
         let written = match &mut self.target {
             Target::Memory(sink) => sink.row(time, &self.next),
             Target::External(_) if self.stop.is_some() => return Ok(()),
@@ -786,6 +848,25 @@ impl<'s> TransientRows<'s> {
         if !self.begun {
             return Ok(());
         }
+        self.amend_open_slot(slot, value)?;
+        // A lead power summed from the amended value is amended with it.
+        let first = self.layout.power_slots();
+        let changed: Vec<(usize, Value)> = self
+            .layout
+            .powers
+            .iter()
+            .enumerate()
+            .map(|(offset, power)| (first + offset, power.sum(&self.row)))
+            .filter(|&(slot, power)| power.to_bits() != self.row[slot].to_bits())
+            .collect();
+        for (slot, power) in changed {
+            self.row[slot] = power;
+            self.amend_open_slot(slot, power)?;
+        }
+        Ok(())
+    }
+
+    fn amend_open_slot(&mut self, slot: usize, value: Value) -> Result<(), SimulationError> {
         let column = u32::try_from(slot).map_err(|_| {
             SimulationError::Circuit(format!("value slot {slot} does not fit a row index"))
         })?;

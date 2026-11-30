@@ -1174,7 +1174,7 @@ impl StoredTransient {
         };
         let in_passes = self.rows.rows() > 0
             && self.rows.parameters.is_empty()
-            && ctx.engine.transient_rows_are_whole(netlist)
+            && ctx.engine.transient_rows_are_whole(netlist, &self.shell)
             && netlist.assertions.is_empty()
             && netlist.vector_files.is_empty();
         if !in_passes {

@@ -6423,19 +6423,36 @@ impl Engine {
                             }
                         })
                         .collect();
-                    TransientRows::to_sink(
-                        layout
-                            .with_step_and_stores(
-                                result
-                                    .store_traces
-                                    .iter()
-                                    .map(|trace| trace.name.clone())
-                                    .collect(),
-                            )
-                            .with_device_ops(device_ops)
-                            .with_constants(circuit.requested_static_instance_parameters(netlist)),
-                        sink,
-                    )
+                    // Each lead power its rows can sum is a column too, so
+                    // nothing reads the rows back to sum it after the run. A
+                    // run that records its device values in its result rather
+                    // than its rows sums its powers after the run.
+                    let powers = if initial_device_ops.is_some() && device_ops.is_empty() {
+                        Vec::new()
+                    } else {
+                        lead_power::requested_lead_power(netlist)?
+                    };
+                    let layout = layout
+                        .with_step_and_stores(
+                            result
+                                .store_traces
+                                .iter()
+                                .map(|trace| trace.name.clone())
+                                .collect(),
+                        )
+                        .with_device_ops(device_ops)
+                        .with_lead_powers(&powers, &result.node_names, &result.branch_names)
+                        .with_constants(circuit.requested_static_instance_parameters(netlist));
+                    result
+                        .device_op_traces
+                        .extend(layout.power_devices().map(|device| {
+                            crate::analysis::transient::TransientDeviceOpTrace {
+                                device_name: device.to_owned(),
+                                parameter: "P".to_owned(),
+                                values: Vec::new(),
+                            }
+                        }));
+                    TransientRows::to_sink(layout, sink)
                 }
                 None => TransientRows::in_memory(layout, trace_capacity),
             }
