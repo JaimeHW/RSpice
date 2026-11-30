@@ -28,8 +28,6 @@ pub(super) const CARD_HEAD_H: f32 = 34.0;
 pub(super) const TABLE_HEAD_H: f32 = 27.0;
 /// Horizontal padding inside a card.
 pub(super) const CARD_PAD_X: f32 = 10.0;
-/// Below this width the two columns of a card row stack.
-pub(super) const TWO_COLUMN_BREAKPOINT: f32 = 780.0;
 
 /// What a card's status, or a single ledger cell, says beyond its words.
 ///
@@ -286,41 +284,6 @@ pub(super) fn card_head_row(
         theme::sans(tokens::FS_1, FontWeight::SemiBold),
         t.color.text,
     );
-}
-
-/// Two cards side by side, each sized to its own content.
-///
-/// Below [`TWO_COLUMN_BREAKPOINT`] they stack, because two half-width cards
-/// would clip their own controls before the page would.
-///
-/// The shared subject is threaded through rather than captured: both halves
-/// mutate the same application state, and two closures that each captured it
-/// would need unique access at the same time.
-pub(super) fn card_row<T>(
-    ui: &mut Ui,
-    subject: &mut T,
-    left: impl FnOnce(&mut Ui, &mut T),
-    right: impl FnOnce(&mut Ui, &mut T),
-) {
-    let available = ui.available_width();
-    if available < TWO_COLUMN_BREAKPOINT {
-        left(ui, subject);
-        ui.add_space(PAGE_GUTTER);
-        right(ui, subject);
-        return;
-    }
-    let column = ((available - PAGE_GUTTER) * 0.5).max(1.0);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = PAGE_GUTTER;
-        ui.allocate_ui_with_layout(vec2(column, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(column);
-            left(ui, subject);
-        });
-        ui.allocate_ui_with_layout(vec2(column, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(column);
-            right(ui, subject);
-        });
-    });
 }
 
 /// A ledger head row: the column labels as written, over the table's own fill.
@@ -620,37 +583,6 @@ fn field(ui: &mut Ui, width: f32, label: &str, control: FieldControl<'_>) {
             t.color.text_dim,
         );
         control(ui, width);
-    });
-}
-
-/// A read-only property row: label left, contract right, wrapping against a
-/// common left edge because these values are sentences rather than numbers.
-pub(super) fn rule_row(ui: &mut Ui, label: &str, contract: &str) {
-    let t = Tokens::get(ui.ctx());
-    let gap = 10.0;
-    let available = ui.available_width();
-    let label_width = (available * 0.38).max(1.0);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        ui.allocate_ui_with_layout(vec2(label_width, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(label_width);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(label)
-                        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                        .color(t.color.text_dim),
-                )
-                .wrap(),
-            );
-        });
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(contract)
-                    .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.text),
-            )
-            .wrap(),
-        );
     });
 }
 
