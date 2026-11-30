@@ -116,7 +116,6 @@ jobs:
           cargo test --locked -p rspice-formats --no-default-features --features result-vcd --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-digital --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-digital,fst --lib
-          cargo test --locked -p rspice-formats --no-default-features --features monte-carlo-checkpoint --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-waveform --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-hdf5 --lib
           cargo test --locked -p rspice-formats --no-default-features --features native-bundle,result-waveform --lib
@@ -864,7 +863,7 @@ jobs:
       - name: Check standalone engineering formats
         run: |
           for features in "" table-schema native-bundle result-csv result-vcd result-digital \
-            result-digital,fst monte-carlo-checkpoint result-waveform result-hdf5 \
+            result-digital,fst result-waveform result-hdf5 \
             native-bundle,result-waveform result-waveform,fst columnar fst hdf5 spice-raw xlsx; do
             cargo check --locked -p rspice-formats --no-default-features --features "$features" \
               --lib --tests --target wasm32-unknown-unknown

@@ -8,7 +8,6 @@ mod accessibility;
 mod added_outputs;
 mod analysis_kinds;
 mod capture_groups;
-mod checkpoint_exchange;
 mod clicks;
 mod commit_rule;
 #[cfg(not(target_arch = "wasm32"))]

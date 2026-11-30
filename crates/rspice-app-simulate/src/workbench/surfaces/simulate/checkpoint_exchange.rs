@@ -1,57 +1,17 @@
-//! The states a run saved, to files from the run's row in Results, and state
-//! files of either kind back in: a Monte Carlo's trials as a portable
-//! journal, a transient's state through its own module.
-use rspice_formats::monte_carlo_checkpoint as checkpoint_file;
+//! The states a run saved, to files from the run's row in Results, and a
+//! transient's state file back in; the files themselves are written through
+//! the transient's own module.
 use rspice_results::transient_checkpoint::TransientCheckpointEvidence;
 
-use crate::io::file_exchange::{self, FileKind};
+use super::transient_checkpoint_exchange::KIND;
+use crate::io::file_exchange;
 use crate::product::ProjectId;
-use crate::state::MonteCarloCheckpointEvidence;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::StateFileAction;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight};
 use rspice_app_workbench::workbench::docks::console::runs::saved_states;
 
-pub(super) enum Action {
-    Transient(super::transient_checkpoint_exchange::Action),
-    /// Let go of the imported state file with this content.
-    Remove(crate::product::ContentDigest),
-}
-pub(super) fn apply(cx: &mut Cx<'_, SimulateFeature>, action: Action) {
-    match action {
-        Action::Transient(action) => super::transient_checkpoint_exchange::apply(cx, action),
-        Action::Remove(digest) => {
-            if cx
-                .model
-                .simulation
-                .retained
-                .imported_monte_carlo_checkpoints
-                .remove(digest)
-            {
-                invalidate_preflight(cx);
-            }
-        }
-    }
-}
-
-const KIND: FileKind = FileKind {
-    label: "RSpice Monte Carlo state",
-    extensions: &["rspice-mc", "json"],
-    subject: "The Monte Carlo state",
-    fallback_name: "Monte Carlo state",
-};
-fn export_id() -> egui::Id {
-    egui::Id::new("simulation.mc.export")
-}
-
-/// Either kind of state file, as Import state… offers them.
-const STATE_KIND: FileKind = FileKind {
-    label: "RSpice state",
-    extensions: &["rspice-tran", "rspice-mc"],
-    subject: "The state file",
-    fallback_name: "State",
-};
 pub fn state_import_id() -> egui::Id {
     egui::Id::new("simulation.state.import")
 }
@@ -93,30 +53,24 @@ pub fn answer_state_file(ctx: &egui::Context, model: &mut Model, action: StateFi
                 .into_iter()
                 .find(|saved| saved.result == result)?
                 .stem;
-            let analysis = held.analyses.get(result)?;
-            Some((
-                stem,
-                analysis.transient_checkpoint.clone(),
-                analysis.monte_carlo_checkpoint.clone(),
-            ))
+            let state = held.analyses.get(result)?.transient_checkpoint.clone()?;
+            Some((stem, state))
         });
     match held {
-        Some((stem, Some(state), _)) => {
+        Some((stem, state)) => {
             super::transient_checkpoint_exchange::begin_export(ctx, model, &state, stem);
         }
-        Some((stem, None, Some(state))) => begin_export(ctx, model, &state, stem),
-        _ => model.report_failure(
+        None => model.report_failure(
             "State export failed",
             "That run no longer holds the state. Choose a run in Results that does.",
         ),
     }
 }
 
-/// Open a transient's or a Monte Carlo's state file to import.
+/// Open a transient's state file to import.
 pub fn begin_state_import(ctx: &egui::Context, model: &mut Model) {
-    let limit = checkpoint_file::size_limit()
-        .max(rspice_core::ResourceLimits::default().max_external_data_bytes);
-    match file_exchange::open_binary_file(ctx, state_import_id(), STATE_KIND, limit) {
+    let limit = rspice_core::ResourceLimits::default().max_external_data_bytes;
+    match file_exchange::open_binary_file(ctx, state_import_id(), KIND, limit) {
         Ok(()) => ctx.data_mut(|data| {
             data.insert_temp(state_owner_id(), Owner::of(model));
         }),
@@ -124,43 +78,16 @@ pub fn begin_state_import(ctx: &egui::Context, model: &mut Model) {
     }
 }
 
-/// Keep the state file `name` among the imported states of its kind, which
-/// its extension names; whether it was not kept already.
+/// Keep the state file `name` among the imported transient states; whether
+/// it was not kept already.
 fn import_state(model: &mut Model, name: String, bytes: Vec<u8>) -> Result<bool, String> {
-    let retained = &mut model.simulation.retained;
-    if name.to_ascii_lowercase().ends_with(".rspice-tran") {
-        let state = TransientCheckpointEvidence::from_bytes(bytes.into())
-            .map_err(|error| error.to_string())?;
-        return retained.imported_transient_checkpoints.insert(name, state);
-    }
-    if bytes.len() > checkpoint_file::size_limit() {
-        return Err(format!(
-            "{name} is larger than a Monte Carlo state file can be."
-        ));
-    }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| format!("{name} is not a transient's or a Monte Carlo's state file."))?;
-    let state = checkpoint_file::decode(&text).map_err(|error| error.to_string())?;
-    retained
-        .imported_monte_carlo_checkpoints
+    let state =
+        TransientCheckpointEvidence::from_bytes(bytes.into()).map_err(|error| error.to_string())?;
+    model
+        .simulation
+        .retained
+        .imported_transient_checkpoints
         .insert(name, state)
-}
-
-/// Save `checkpoint` to a file the picker offers as `stem`.
-pub fn begin_export(
-    ctx: &egui::Context,
-    model: &mut Model,
-    checkpoint: &MonteCarloCheckpointEvidence,
-    stem: String,
-) {
-    let result = checkpoint_file::encode(checkpoint)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            file_exchange::save_file(ctx, export_id(), KIND, format!("{stem}.rspice-mc"), bytes)
-        });
-    if let Err(error) = result {
-        model.report_failure("State export failed", error);
-    }
 }
 
 /// Hosted every frame, even when the user closes the analysis editor or changes
@@ -191,13 +118,6 @@ pub fn poll(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
                 Ok(None) => {}
                 Err(error) => cx.model.report_failure("State import failed", error),
             }
-        }
-    }
-    if let Some(outcome) = file_exchange::take_saved(ctx, export_id()) {
-        match outcome {
-            Ok(Some(file)) => cx.wb.prompt(format!("Saved {}.", file.name)),
-            Ok(None) => {}
-            Err(error) => cx.model.report_failure("State export failed", error),
         }
     }
 }

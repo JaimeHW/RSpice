@@ -20,8 +20,7 @@ use crate::workbench::framework::requests::{StateFile, StateFileAction};
 /// The reason Delete and Restore give while a run owns the history.
 const RUNNING: &str = "A run is in progress; the history can change when it ends.";
 
-/// Why Export state is faint on a run of a transient or a Monte Carlo that
-/// saved none.
+/// Why Export state is faint on a run of a transient that saved none.
 const NO_STATE: &str =
     "This run saved no state. Set Save state every on its analysis, and run it again.";
 
@@ -268,12 +267,10 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     let run_id = row.run_id;
     let states =
         rspice_app_workbench::workbench::docks::console::runs::saved_states(state.model, row);
-    let could_save = row.analyses.iter().any(|result| {
-        matches!(
-            result.analysis_type,
-            crate::state::AnalysisType::Transient | crate::state::AnalysisType::MonteCarlo
-        )
-    });
+    let could_save = row
+        .analyses
+        .iter()
+        .any(|result| result.analysis_type == crate::state::AnalysisType::Transient);
     let kept_trials = row
         .facts
         .as_ref()

@@ -1,7 +1,7 @@
 //! The states a run saved, as its row in Results saves them to files and
 //! brings state files back: each file is offered under the test, the
 //! analysis and the time, and the corner when the run saved the analysis at
-//! several; a saved file imports as the state it holds, of either kind.
+//! several; a saved file imports as the state it holds.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_runs::simulation::controller::test_execution::{pvt, run_generated_batches};
@@ -10,10 +10,8 @@ use rspice_app_simulate::workbench::surfaces::simulate::{
     checkpoint_exchange, transient_checkpoint_exchange,
 };
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
-use rspice_app_state::state::MonteCarloCheckpointEvidence;
 use rspice_app_workbench::workbench::docks::console::runs::{saved_states, task_rows};
 use rspice_app_workbench::workbench::framework::requests::{StateFile, StateFileAction};
-use rspice_formats::monte_carlo_checkpoint as checkpoint_file;
 use rspice_simulation_contract::tran_checkpoint::TranCheckpointDraft;
 
 /// An application holding one run of the divider's transient across two
@@ -95,7 +93,7 @@ fn a_runs_states_are_offered_under_the_test_the_analysis_the_time_and_the_corner
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_saved_state_imports_back_as_the_state_it_holds_of_either_kind() {
+fn a_saved_state_imports_back_as_the_state_it_holds() {
     let mut app = app_after_a_transient_that_saved_its_state();
     let ctx = egui::Context::default();
     let (run, saved, state) = {
@@ -137,24 +135,7 @@ fn a_saved_state_imports_back_as_the_state_it_holds_of_either_kind() {
         "the file imports as the transient's state"
     );
 
-    let (_, bytes, _) =
-        rspice_app_runs::simulation::controller::test_execution::monte_carlo::completed_checkpoint_fixture();
-    let trials = MonteCarloCheckpointEvidence::from_bytes(bytes).unwrap();
-    let path = directory.join("trials.rspice-mc");
-    std::fs::write(&path, checkpoint_file::encode(&trials).unwrap()).unwrap();
-    file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path.clone()));
-    press(&mut app, &ctx, StateFileAction::Import);
-    assert_eq!(
-        app.state
-            .model
-            .simulation
-            .retained
-            .imported_monte_carlo_checkpoints
-            .get(trials.digest()),
-        Some(&trials),
-        "a Monte Carlo's file imports as its trials"
-    );
-
+    let path = directory.join("not a state.rspice-tran");
     std::fs::write(&path, b"not a state").unwrap();
     file_exchange::script_next_choice(file_exchange::ScriptedChoice::Chose(path));
     press(&mut app, &ctx, StateFileAction::Import);
@@ -163,7 +144,7 @@ fn a_saved_state_imports_back_as_the_state_it_holds_of_either_kind() {
             .model
             .simulation
             .retained
-            .imported_monte_carlo_checkpoints
+            .imported_transient_checkpoints
             .iter()
             .count(),
         1,

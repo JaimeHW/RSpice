@@ -338,7 +338,7 @@ pub enum StateFileAction {
         run: crate::product::RunId,
         result: usize,
     },
-    /// Import a transient's or a Monte Carlo's state file.
+    /// Import a transient's state file.
     Import,
 }
 

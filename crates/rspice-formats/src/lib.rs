@@ -13,8 +13,6 @@ pub mod hspice;
 #[cfg(feature = "project-results")]
 pub mod kept_trials;
 pub mod matlab;
-#[cfg(feature = "monte-carlo-checkpoint")]
-pub mod monte_carlo_checkpoint;
 #[cfg(feature = "native-bundle")]
 pub mod native_bundle;
 pub mod numeric;

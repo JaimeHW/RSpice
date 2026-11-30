@@ -1,7 +1,6 @@
 //! A transient's saved state to a file, its packed bytes unchanged, and an
 //! imported state file let go of again. State files come in through
-//! [`super::checkpoint_exchange::begin_state_import`], which reads either
-//! kind.
+//! [`super::checkpoint_exchange::begin_state_import`].
 use crate::io::file_exchange::{self, FileKind};
 use crate::product::ContentDigest;
 use crate::workbench::app_state::Model;

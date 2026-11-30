@@ -35,7 +35,7 @@ rspice-schematic-editor.workspace = true
 rspice-results-ui.workspace = true
 rspice-design = { workspace = true, features = ["symbol-artwork"] }
 rspice-results = { workspace = true, features = ["engine-evidence"] }
-rspice-formats = { workspace = true, features = ["columnar", "fst", "hdf5", "monte-carlo-checkpoint", "native-bundle", "project-results", "result-csv", "result-digital", "result-hdf5", "result-vcd", "result-waveform", "spice-raw", "table-schema", "xlsx"] }
+rspice-formats = { workspace = true, features = ["columnar", "fst", "hdf5", "native-bundle", "project-results", "result-csv", "result-digital", "result-hdf5", "result-vcd", "result-waveform", "spice-raw", "table-schema", "xlsx"] }
 rspice-simulation-contract.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true

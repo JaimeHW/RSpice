@@ -420,7 +420,7 @@ pub(super) fn analysis_editor(
         );
     }
     if let Some(action) = checkpoint_action {
-        checkpoint_exchange::apply(cx, action);
+        transient_checkpoint_exchange::apply(cx, action);
     }
     let form_anchor_y = editor_response.inner;
     let form_anchor_content_y = content_space_anchor(form_anchor_y, scroll_content_origin_y);
@@ -891,7 +891,7 @@ fn analysis_form_body(
     held_option: Option<(NumericOverrideOption, &str)>,
     option_fields: &mut analysis_form::options::OptionFields,
     open_option_sections: &mut std::collections::BTreeSet<&'static str>,
-    checkpoint_action: &mut Option<checkpoint_exchange::Action>,
+    checkpoint_action: &mut Option<transient_checkpoint_exchange::Action>,
 ) -> f32 {
     let context = FormContext::of(ui, model, draft, selected);
     let top = ui.cursor().top();
@@ -911,8 +911,7 @@ fn analysis_form_body(
             // they are: a bound this analysis states, in the same grid and
             // with the same label over the same well.
             if let AnalysisDraft::MonteCarlo(setup) = draft {
-                *checkpoint_action =
-                    analysis_form::checkpoint_sources(ui, setup, &model.simulation, selected);
+                analysis_form::checkpoint_sources(ui, setup, &model.simulation, selected);
             }
             if let AnalysisDraft::Transient(setup) = draft {
                 *checkpoint_action = analysis_form::transient_checkpoint_sources(
@@ -920,8 +919,7 @@ fn analysis_form_body(
                     setup,
                     &model.simulation,
                     selected,
-                )
-                .map(checkpoint_exchange::Action::Transient);
+                );
                 analysis_form::transient_noise(
                     ui,
                     setup,

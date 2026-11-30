@@ -186,7 +186,6 @@ struct Source {
     /// The run's name, or the file's, and how many trials it holds.
     label: String,
     states: Vec<crate::state::MonteCarloCheckpointEvidence>,
-    imported: bool,
 }
 
 /// Every run that saved this analysis' trials, newest first, then every
@@ -218,7 +217,6 @@ fn sources(
             Some(Source {
                 label: format!("{} \u{b7} {trials} trials", run.name()),
                 states,
-                imported: false,
             })
         })
         .collect::<Vec<_>>();
@@ -234,7 +232,6 @@ fn sources(
                     entry.checkpoint().completed_trials()
                 ),
                 states: vec![entry.checkpoint().clone()],
-                imported: true,
             }),
     );
     sources
@@ -263,15 +260,13 @@ fn next_trial(states: &[crate::state::MonteCarloCheckpointEvidence]) -> Option<u
 /// this Monte Carlo continues. Choosing a run chooses every point's trials,
 /// which preparation pairs with the points by their population; the run
 /// saves its own trials too, and starts drawing after the last trial held,
-/// so no trial is drawn twice. An imported file chosen here can be let go
-/// of again.
+/// so no trial is drawn twice.
 pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
     ui: &mut Ui,
     setup: &mut McDialogState,
     simulation: &crate::state::SimulationState,
     selected: crate::product::AnalysisInstanceId,
-) -> Option<crate::workbench::surfaces::simulate::checkpoint_exchange::Action> {
-    use crate::workbench::surfaces::simulate::checkpoint_exchange::Action;
+) {
     let sources = sources(simulation, selected);
     let resume = &setup.checkpoint.resume;
     let chosen = if resume.is_empty() {
@@ -308,18 +303,7 @@ pub(in crate::workbench::surfaces::simulate) fn checkpoint_sources(
             Some(None) => {}
         }
     }
-    let mut action = None;
-    if let Some(source) = chosen
-        .and_then(|index| index.checked_sub(1))
-        .and_then(|index| sources.get(index))
-        .filter(|source| source.imported)
-        && super::action_line(ui, "Remove imported file")
-    {
-        action = Some(Action::Remove(source.states[0].digest()));
-        setup.checkpoint.resume.clear();
-    }
     if chosen.is_none() {
         super::field_advisory(ui, STATE_GONE);
     }
-    action
 }

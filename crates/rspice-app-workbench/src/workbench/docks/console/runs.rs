@@ -213,7 +213,7 @@ fn failure_message(result: &crate::state::AnalysisResult) -> String {
 }
 
 /// A state a run saved for a later run to continue from: a transient's
-/// accepted state or a Monte Carlo's trials, at one point.
+/// accepted state at one point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedState {
     /// The result among the run's analyses that holds it.
@@ -241,9 +241,7 @@ pub fn saved_states(model: &Model, run: &SimulationRun) -> Vec<SavedState> {
         .analyses
         .iter()
         .enumerate()
-        .filter(|(_, result)| {
-            result.transient_checkpoint.is_some() || result.monte_carlo_checkpoint.is_some()
-        })
+        .filter(|(_, result)| result.transient_checkpoint.is_some())
         .map(|(index, result)| {
             let analysis = result
                 .provenance()
