@@ -1,0 +1,263 @@
+//! A Monte Carlo run through the real controller, store and engine: its
+//! nominal point first, then its trials, in one run that stops once its
+//! yield is known.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::simulation::controller::SimulationRunIntent;
+use crate::simulation::controller::test_execution::{MockExportWorkflowIo, pvt};
+use crate::simulation::controller::test_host::RunTestHost;
+use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+use crate::state::{DesignVariableQuantity, SavedOutputCompatibility, SimulationRun};
+use rspice_results::saved_output::SavedOutputMaterializationStatus;
+use rspice_results::specification::{SpecEntry, SpecificationDefinition};
+use rspice_simulation_contract::design_variable::DesignVariable;
+use rspice_simulation_contract::run_set::{
+    StatisticalDistribution, StatisticalParameter, VariesIn,
+};
+use rspice_simulation_contract::saved_output::SavedOutput;
+
+/// The divider from 1 V with R2 at `{RB}` (1 kohm), one short transient,
+/// an output reading the peak of V(out) as one number, limited to at least
+/// 0.3 V, a 90 % yield gate, and a
+/// Monte Carlo run of 100 trials varying RB by 10 % that stops once the
+/// yield is known. Nominal V(out) is 0.5 V; 0.3 V is RB more than five
+/// sigma low, so every trial passes.
+fn divider_trials() -> RunTestHost {
+    let mut state = pvt::divider();
+    for component in &mut state.model.schematic.document_mut_for_test().components {
+        match component.name.as_str() {
+            "VDD" => "dc=1".clone_into(&mut component.params),
+            "R2" => "{RB}".clone_into(&mut component.value),
+            _ => {}
+        }
+    }
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let (analysis, _) = plan.insert(AnalysisKind::Transient).expect("a transient");
+    plan.edit(analysis, |draft| {
+        let AnalysisDraft::Transient(setup) = draft else {
+            unreachable!("a transient's draft")
+        };
+        "1u".clone_into(&mut setup.stop);
+        "100n".clone_into(&mut setup.step);
+        "100n".clone_into(&mut setup.max_step);
+    })
+    .expect("its settings");
+    let plan = plan.id();
+    let content = &mut state.model.workspace.content;
+    let variable = DesignVariable::new(
+        "RB",
+        "1k",
+        DesignVariableQuantity::Resistance,
+        "",
+        None,
+        true,
+    )
+    .expect("a well-formed variable");
+    content
+        .add_design_variable(plan, variable)
+        .expect("the store takes the variable");
+    let output = SavedOutput::new(
+        "vout",
+        "max(V(out))",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .expect("a well-formed output")
+    .with_save(false);
+    let output_id = output.id;
+    content
+        .add_saved_output(plan, output)
+        .expect("the store takes the output");
+    let mut definition = SpecificationDefinition::new_from_projection(&SpecEntry {
+        measurement: "vout".to_owned(),
+        expression: String::new(),
+        min: Some(0.3),
+        max: None,
+        unit: "V".to_owned(),
+        scope: Default::default(),
+    });
+    definition.output = Some(output_id);
+    let payload = content.ensure_active_plan_data(plan);
+    payload.specs.push(definition.projected_entry());
+    payload.specification_definitions.push(definition);
+    payload.specification_policy.monte_carlo =
+        MonteCarloSpecificationGate::YieldAtLeast { percent: 90.0 };
+    let run_set = &mut state.model.sim_setup.run_set;
+    run_set.mode = RunMode::MonteCarlo;
+    run_set.monte_carlo = MonteCarloSetup {
+        trials: 100,
+        stop_when_known: true,
+        confidence_pct: 95.0,
+        parameters: vec![StatisticalParameter {
+            id: "statistic-001".into(),
+            parameter: "RB".into(),
+            model: None,
+            file: String::new(),
+            distribution: StatisticalDistribution::Gaussian,
+            sigma: 10.0,
+            percent: true,
+            varies_in: VariesIn::Process,
+        }],
+        ..MonteCarloSetup::default()
+    };
+    state
+}
+
+/// Press Run and step the controller until the run ends.
+fn run(state: &mut RunTestHost) {
+    state.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    state.sync_active_schematic_to_workspace();
+    let export_io = MockExportWorkflowIo::default();
+    let mut controller = SimulationController::new();
+    controller
+        .preflight_run_set(state)
+        .expect("the Monte Carlo run prepares");
+    state.model.simulation.execution.trigger_simulation = true;
+    controller.update(state, &export_io);
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while controller.has_active_batch() {
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            state.model.simulation.execution.status
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        controller.update(state, &export_io);
+    }
+}
+
+/// Each member of `run` in order: its trial (`None` for the nominal point),
+/// whether it is the run's reference point, and V(out) there.
+fn members(run: &SimulationRun) -> Vec<(Option<u64>, bool, f64)> {
+    run.analyses
+        .iter()
+        .map(|analysis| {
+            let point = analysis
+                .provenance()
+                .and_then(|provenance| provenance.pvt_point())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} is not attributed to a point: {:?}\n{:#?}",
+                        analysis.label,
+                        analysis.error_message,
+                        run.log
+                            .lines()
+                            .iter()
+                            .map(|line| &line.message)
+                            .collect::<Vec<_>>()
+                    )
+                });
+            let value = analysis
+                .saved_output_receipts
+                .iter()
+                .find_map(|receipt| match &receipt.status {
+                    SavedOutputMaterializationStatus::Evaluated { value } => Some(value.value()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "vout read at {}: {:?}\n{:#?}",
+                        analysis.label,
+                        analysis.saved_output_receipts,
+                        run.log
+                            .lines()
+                            .iter()
+                            .map(|line| &line.message)
+                            .collect::<Vec<_>>()
+                    )
+                });
+            (trial_of(Some(point)), point.is_nominal(), value)
+        })
+        .collect()
+}
+
+#[test]
+fn monte_carlo_runs_nominal_first_then_stops_once_the_yield_is_known() {
+    let mut state = divider_trials();
+    run(&mut state);
+    let runs = &state.model.simulation.retained.runs;
+    assert_eq!(runs.len(), 1, "{}", state.model.simulation.execution.status);
+    let kept = members(&runs[0]);
+
+    // The nominal point runs first and is the run's reference member.
+    let (trial, nominal, value) = kept[0];
+    assert_eq!((trial, nominal), (None, true));
+    assert!((value - 0.5).abs() < 1e-9, "nominal V(out) {value}");
+
+    // Then the trials, in order, none of them the reference, each its own
+    // draw of RB.
+    let trials: Vec<u64> = kept[1..].iter().map(|member| member.0.unwrap()).collect();
+    assert_eq!(trials, (1..=trials.len() as u64).collect::<Vec<_>>());
+    assert!(kept[1..].iter().all(|member| !member.1));
+    let values: Vec<f64> = kept[1..].iter().map(|member| member.2).collect();
+    assert!(
+        values.windows(2).all(|pair| pair[0] != pair[1]),
+        "{values:?}"
+    );
+
+    // Every trial passes, so a 90 % yield is known at 95 % confidence once
+    // 0.025^(1/n) clears 0.9: after 36 trials, and not one before.
+    assert_eq!(trials.len(), 36);
+    let lines = runs[0]
+        .log
+        .lines()
+        .iter()
+        .map(|line| line.message.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        lines.iter().any(|line| line
+            == "Monte Carlo stopped after 36 of 100 trials: at 95 % confidence, every \
+                specification's yield is known to lie above or below 90 %."),
+        "{lines:#?}"
+    );
+
+    // The same seed draws the same trials again.
+    let mut again = divider_trials();
+    run(&mut again);
+    let replayed = members(&again.model.simulation.retained.runs[0]);
+    assert_eq!(replayed, kept);
+}
+
+/// With "Save each trial's parameters" on, the run's log keeps what each
+/// trial drew; with it off, it keeps nothing of the kind.
+#[test]
+fn monte_carlo_keeps_each_trial_s_parameters_where_asked() {
+    // The engine writes the draws through the process logger, as in the app.
+    crate::diagnostics::engine_log::studio_logger_for_tests();
+    for keep in [false, true] {
+        let mut state = divider_trials();
+        let setup = &mut state.model.sim_setup.run_set.monte_carlo;
+        setup.trials = 3;
+        setup.stop_when_known = false;
+        setup.save_parameters = keep;
+        run(&mut state);
+        let all = state.model.simulation.retained.runs[0]
+            .log
+            .lines()
+            .iter()
+            .map(|line| line.message.clone())
+            .collect::<Vec<_>>();
+        let drew = all
+            .iter()
+            .filter(|line| line.contains(" drew "))
+            .cloned()
+            .collect::<Vec<_>>();
+        if keep {
+            assert_eq!(drew.len(), 3, "{all:#?}");
+            for (trial, line) in (1..=3).zip(&drew) {
+                assert!(
+                    line.starts_with(&format!("Trial {trial} drew RB ")),
+                    "{line}"
+                );
+            }
+        } else {
+            assert!(drew.is_empty(), "{drew:#?}");
+        }
+    }
+}

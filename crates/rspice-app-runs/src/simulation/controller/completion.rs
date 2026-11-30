@@ -685,6 +685,10 @@ impl SimulationController {
             );
         }
 
+        // A Monte Carlo run that stops once its yield is known stops here
+        // once it is.
+        self.stop_monte_carlo_once_known(state);
+
         // =========================================================
         // Multi-analysis chaining: start next or finish batch
         // =========================================================

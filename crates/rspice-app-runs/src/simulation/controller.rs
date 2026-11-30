@@ -85,6 +85,7 @@ pub use machine_memory::machine_memory;
 #[cfg(test)]
 mod manual_deck_tests;
 mod monte_carlo_checkpoint;
+mod monte_carlo_run;
 mod optimization_run;
 pub mod prepared_run;
 #[cfg(test)]
@@ -339,6 +340,9 @@ pub struct SimulationController {
     pub active_campaign: Option<ActiveSimulationCampaign>,
     /// The optimization a Run press started, between its candidates' runs.
     active_optimization: Option<optimization_run::ActiveOptimization>,
+    /// The Monte Carlo run a Run press started, where it stops once its
+    /// yield is known.
+    active_monte_carlo: Option<monte_carlo_run::ActiveMonteCarlo>,
 }
 
 impl Default for SimulationController {
@@ -423,6 +427,7 @@ impl SimulationController {
             touchstone_export_policy: TouchstoneExportPolicy::disabled(),
             active_campaign: None,
             active_optimization: None,
+            active_monte_carlo: None,
         }
     }
 
@@ -1028,6 +1033,7 @@ impl SimulationController {
         self.transient_post = transient_post::TransientPostCoordinator::default();
         self.active_campaign = None;
         self.active_optimization = None;
+        self.active_monte_carlo = None;
     }
 
     fn start_manual_deck_simulation(&mut self, state: &mut impl RunHost) {
@@ -1044,6 +1050,7 @@ impl SimulationController {
             self.start_optimization(state);
             return;
         }
+        self.begin_monte_carlo(state);
         self.start_authorized_snapshot(state);
     }
     /// Start the next analysis in the queue
