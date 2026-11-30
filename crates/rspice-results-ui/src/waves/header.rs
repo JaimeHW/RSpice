@@ -536,8 +536,10 @@ pub fn show_header(
     // The row names the entries that fit and counts the rest, so the entries
     // are measured in order only until the measured ones fill it: a pane of a
     // million curves measures the handful of names its row can hold.
-    // A family names its signal once, at its first member, then each
-    // member by its value: `V(out) group delay   C1 = 1n 2n 3n`.
+    // Every entry names its curve in full, `vout \u{b7} temp=-40 °C, rload=1k`,
+    // so no swatch reads as another entry's; a family's members stand closer
+    // together than the groups around them, and a family the same at every
+    // member is one entry: `V(vdd) \u{b7} same at all 6 corners`.
     let mut chips: Vec<LegendEntry> = Vec::new();
     let mut measured = 0.0;
     let mut family: Option<(String, Option<String>)> = None;
@@ -545,47 +547,39 @@ pub fn show_header(
         if measured > legend_rect.width() {
             break;
         }
-        let chip = match entry(at) {
+        let mut member = false;
+        let mut chip = match entry(at) {
             Entry::Signal(trace) => {
                 let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
                 let merged = plotted
                     .get(at)
                     .and_then(|index| coincidence.leads.get(index));
-                let (lead, name) = match merged.map(|merged| merged.words.clone()) {
-                    Some(words) => {
+                let name = match merged {
+                    Some(merged) => {
                         family = None;
-                        (None, words)
+                        merged.words.clone()
                     }
-                    None => match family_member(trace, &shown) {
-                        Some((title, quantity, value)) => {
-                            let group = (title, quantity);
-                            let lead = (family.as_ref() != Some(&group)).then(|| match &group {
-                                (title, Some(quantity)) => format!("{title}   {quantity} ="),
-                                (title, None) => title.clone(),
-                            });
-                            family = Some(group);
-                            (lead, value)
-                        }
-                        None => {
-                            family = None;
-                            (None, shown)
-                        }
-                    },
+                    None => {
+                        let group = family_member(trace, &shown)
+                            .map(|(title, quantity, _)| (title, quantity));
+                        member = group.is_some() && group == family;
+                        family = group;
+                        shown
+                    }
                 };
-                legend_entry(
-                    ui,
-                    model,
-                    trace,
-                    &cursor_a_value,
-                    name_budget,
-                    (lead, &name),
-                )
+                legend_entry(ui, model, trace, &cursor_a_value, name_budget, &name)
             }
             Entry::Expression(expression) => {
                 family = None;
                 expression_entry(ui, expression, name_budget)
             }
         };
+        chip.gap = match (chips.is_empty(), member) {
+            (true, _) => 0.0,
+            (false, true) => MEMBER_GAP,
+            (false, false) => GROUP_GAP,
+        };
+        chip.width += chip.gap;
         measured += chip.width;
         chips.push(chip);
     }
@@ -607,9 +601,11 @@ pub fn show_header(
             spacing.item_spacing.x = 3.0;
             spacing.interact_size.y = side;
             spacing.button_padding.y = spacing.button_padding.y.min(2.0);
+            spacing.button_padding.x = WORDS_PAD;
             let fitted = fitted_chips(&chips, legend_rect.width());
             counts.unnamed = entry_count - fitted;
             for (at, chip) in chips.iter().enumerate().take(fitted) {
+                ui.add_space(chip.gap);
                 entry(at).show(
                     ui,
                     (chip, also(at)),
@@ -743,10 +739,10 @@ fn pane_name<'a>(pane: &UnitPane<'a>) -> &'a str {
 /// One plotted trace's legend chip, measured before it is laid out so the
 /// row can tell how many fit.
 struct LegendEntry {
-    /// What the row reads before the chip: a family's name and the quantity
-    /// its members step, at its first member.
-    lead: Option<String>,
     label: String,
+    /// The space before the entry: wider before a new group than between
+    /// a family's members, none before the row's first.
+    gap: f32,
     width: f32,
 }
 
@@ -754,6 +750,16 @@ const LEGEND_SWATCH: egui::Vec2 = egui::vec2(18.0, 19.0);
 
 /// The gap between two items of the legend row.
 const LEGEND_GAP: f32 = 3.0;
+/// The space between a family's members, and before anything else the row
+/// names: another signal or an expression. With the gap inside an entry,
+/// three widths, so the row reads as its groups: a swatch beside its words,
+/// members apart, groups further apart.
+const MEMBER_GAP: f32 = 12.0;
+const GROUP_GAP: f32 = 24.0;
+/// An entry's words' side padding. The theme's button padding stood its
+/// words 16 px from their own swatch and 4 px from the entry before it, so
+/// a swatch read as the earlier entry's, not its words'.
+const WORDS_PAD: f32 = 3.0;
 
 /// The air between the legend's last entry and the trace list's control.
 const CONTROL_GAP: f32 = 8.0;
@@ -831,28 +837,13 @@ fn family_member(trace: &StripTrace, shown: &str) -> Option<(String, Option<Stri
     })
 }
 
-/// The width a lead of the legend row takes, its gap included.
-fn lead_width(ui: &Ui, lead: Option<&str>) -> f32 {
-    lead.map_or(0.0, |lead| {
-        ui.painter()
-            .layout_no_wrap(
-                lead.to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()),
-                egui::Color32::WHITE,
-            )
-            .size()
-            .x
-            + LEGEND_GAP
-    })
-}
-
 fn legend_entry(
     ui: &Ui,
     model: &StripModel,
     trace: &StripTrace,
     cursor_a: &Option<(f64, ReadoutPolicy, QuantityPresentationPolicy)>,
     name_budget: f32,
-    (lead, shown): (Option<String>, &str),
+    shown: &str,
 ) -> LegendEntry {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let name = rspice_ui_kit::panels::elide_middle(ui, shown, &font, name_budget);
@@ -874,12 +865,12 @@ fn legend_entry(
         }
         None => name,
     };
-    let width = lead_width(ui, lead.as_deref())
-        + LEGEND_SWATCH.x
-        + LEGEND_GAP
-        + control_width(ui, &label)
-        + LEGEND_GAP;
-    LegendEntry { lead, label, width }
+    let width = LEGEND_SWATCH.x + LEGEND_GAP + control_width(ui, &label) + LEGEND_GAP;
+    LegendEntry {
+        label,
+        gap: 0.0,
+        width,
+    }
 }
 
 /// A pane's families whose members coincide in its window, as the legend
@@ -1168,8 +1159,8 @@ fn expression_entry(ui: &Ui, expression: &PaneExpression, name_budget: f32) -> L
     };
     let width = LEGEND_SWATCH.x + LEGEND_GAP + control_width(ui, &label) + LEGEND_GAP;
     LegendEntry {
-        lead: None,
         label,
+        gap: 0.0,
         width,
     }
 }
@@ -1261,6 +1252,9 @@ fn control_width(ui: &Ui, label: &str) -> f32 {
     use egui::widget_style::{Classes, WidgetState};
     let style = ui.style();
     let classes = Classes::default();
+    // The row's labels stand at the legend's own side padding, not the
+    // theme's: the margin is measured at it.
+    let padding = 2.0 * (WORDS_PAD - style.spacing.button_padding.x);
     let margin = [
         WidgetState::Inactive,
         WidgetState::Hovered,
@@ -1269,7 +1263,7 @@ fn control_width(ui: &Ui, label: &str) -> f32 {
     .into_iter()
     .map(|state| {
         let margin = style.button_style(&classes, state).frame.inner_margin;
-        f32::from(margin.left) + f32::from(margin.right)
+        f32::from(margin.left) + f32::from(margin.right) + padding
     })
     .fold(0.0, f32::max);
     let font = style
@@ -1319,11 +1313,6 @@ fn legend_chip(
 ) {
     let t = Tokens::get(ui.ctx());
     let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
-    // A family's name and the quantity it steps, once, before its first
-    // member's swatch.
-    if let Some(lead) = &entry.lead {
-        ui.add(egui::Label::new(legend_text(ui, lead, dimmed)).selectable(false));
-    }
     let (swatch, swatch_response) = ui.allocate_exact_size(LEGEND_SWATCH, egui::Sense::click());
     paint_trace_swatch(
         ui.painter(),

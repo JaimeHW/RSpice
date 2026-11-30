@@ -168,6 +168,13 @@ impl Desk {
         self.texts.iter().filter(|(text, _)| wanted(text)).count()
     }
 
+    /// The legend's entries for `family` the same at all three steps,
+    /// each named in full.
+    fn named_once(&self, family: &str) -> usize {
+        let entry = format!("{family} \u{b7} same at all 3 ");
+        self.painted(|text| text.starts_with(&entry))
+    }
+
     /// The window of the transient's first pane set, or let go with `None`.
     fn window(&mut self, x: Option<(f64, f64)>) {
         let key = self.analysis.1;
@@ -182,11 +189,6 @@ impl Desk {
     }
 }
 
-/// The legend's entry for a family the same at all three steps.
-fn named_once(text: &str, family: &str) -> bool {
-    text.starts_with(&format!("{family} \u{b7} same at all 3 "))
-}
-
 /// The input is the same at all three steps: the legend names it once, and
 /// cursor A reads one value of it. The output parts after the pulse and
 /// keeps a chip for each step.
@@ -194,12 +196,12 @@ fn named_once(text: &str, family: &str) -> bool {
 fn a_family_alike_at_every_step_is_one_entry_with_one_value() {
     let mut desk = Desk::new();
     assert_eq!(
-        desk.painted(|text| named_once(text, "IN")),
+        desk.named_once("IN"),
         1,
         "the input named once: {:?}",
         desk.words()
     );
-    assert_eq!(desk.painted(|text| named_once(text, "OUT")), 0);
+    assert_eq!(desk.named_once("OUT"), 0);
 
     // Cursor A at 7.5 µs: the input reads 1 V once, the output one value a
     // step.
@@ -215,7 +217,9 @@ fn a_family_alike_at_every_step_is_one_entry_with_one_value() {
     );
     for step in ["1k ", "2k ", "4k "] {
         assert_eq!(
-            desk.painted(|text| text.starts_with(step) && text.ends_with(" mV")),
+            desk.painted(|text| {
+                text.starts_with("OUT \u{b7} ") && text.contains(step) && text.ends_with(" mV")
+            }),
             1,
             "a value for the output's {step}step: {:?}",
             desk.words()
@@ -228,17 +232,17 @@ fn a_family_alike_at_every_step_is_one_entry_with_one_value() {
 #[test]
 fn zooming_where_the_steps_part_splits_the_entry_and_back_joins_it() {
     let mut desk = Desk::new();
-    assert_eq!(desk.painted(|text| named_once(text, "OUT")), 0);
+    assert_eq!(desk.named_once("OUT"), 0);
     desk.window(Some((0.0, 4e-6)));
     assert_eq!(
-        desk.painted(|text| named_once(text, "OUT")),
+        desk.named_once("OUT"),
         1,
         "before the pulse the output is the same at every step: {:?}",
         desk.words()
     );
     desk.window(None);
     assert_eq!(
-        desk.painted(|text| named_once(text, "OUT")),
+        desk.named_once("OUT"),
         0,
         "the whole window shows the steps apart: {:?}",
         desk.words()
