@@ -257,8 +257,21 @@ enum PointKey {
 }
 
 impl PointKey {
-    /// Exactly the record's own equality, bit for bit.
+    /// Exactly the record's own equality, bit for bit, save that a Monte
+    /// Carlo run's trials, drawn at one point's conditions, are that one
+    /// point.
     fn attributed(record: &AnalysisResultPvtPoint) -> Self {
+        if record.trial().is_some() {
+            return Self::Attributed {
+                process: record.process().to_owned(),
+                supply_voltage: record.supply_voltage().map(f64::to_bits),
+                temperature_celsius: record.temperature_celsius().to_bits(),
+                corner_contract: record.corner_contract(),
+                nominal: false,
+                swept_values: record.swept_values().to_vec(),
+                corner: None,
+            };
+        }
         Self::Attributed {
             process: record.process().to_owned(),
             supply_voltage: record.supply_voltage().map(f64::to_bits),

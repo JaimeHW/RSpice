@@ -980,6 +980,9 @@ pub struct ProjectAnalysisResultPvtPoint {
     /// The name the run set gave the point, where a named corner made it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner: Option<String>,
+    /// The Monte Carlo trial the point drew, where it drew one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<rspice_results::provenance::AnalysisResultTrial>,
 }
 
 /// Bitwise, so a persisted point is `Eq` like the rest of the provenance wire
@@ -994,6 +997,7 @@ impl PartialEq for ProjectAnalysisResultPvtPoint {
             && self.nominal == other.nominal
             && self.swept_values == other.swept_values
             && self.corner == other.corner
+            && self.trial == other.trial
     }
 }
 
@@ -1010,6 +1014,7 @@ impl ProjectAnalysisResultPvtPoint {
         )?
         .with_swept_values(self.swept_values)?
         .with_corner(self.corner)
+        .map(|point| point.with_trial(self.trial))
     }
 }
 
@@ -1023,6 +1028,7 @@ impl From<&AnalysisResultPvtPoint> for ProjectAnalysisResultPvtPoint {
             nominal: point.is_nominal(),
             swept_values: point.swept_values().to_vec(),
             corner: point.corner().map(str::to_owned),
+            trial: point.trial(),
         }
     }
 }

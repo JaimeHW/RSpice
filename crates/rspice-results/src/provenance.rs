@@ -38,6 +38,10 @@ pub enum AnalysisResultSourceDomain {
 ///
 /// A point a named corner made keeps the name the run set gave it, which is
 /// what every reader shows the point by; the coordinates stay beside it.
+///
+/// A Monte Carlo run's trial is a point of its own, drawn at the run's
+/// conditions: the record keeps the trial, by its number and the run's seed,
+/// which together reproduce it.
 #[derive(Debug, Clone)]
 pub struct AnalysisResultPvtPoint {
     process: String,
@@ -47,6 +51,28 @@ pub struct AnalysisResultPvtPoint {
     nominal: bool,
     swept_values: Vec<AnalysisResultSweptValue>,
     corner: Option<String>,
+    trial: Option<AnalysisResultTrial>,
+}
+
+/// The Monte Carlo trial a point drew: its number, from 1, and the run's
+/// seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnalysisResultTrial {
+    pub number: u64,
+    pub seed: u64,
+}
+
+impl AnalysisResultTrial {
+    /// The trial as a family member names it, the way every judge and
+    /// reader of a Monte Carlo trial reads one.
+    #[must_use]
+    pub fn member(self) -> crate::family_measurements::FamilyMemberId {
+        crate::family_measurements::FamilyMemberId::MonteCarloTrial {
+            index: usize::try_from(self.number).unwrap_or(usize::MAX),
+            seed: self.seed,
+        }
+    }
 }
 
 /// The kind of run-set axis a swept value was set by.
@@ -111,6 +137,7 @@ impl PartialEq for AnalysisResultPvtPoint {
             && self.nominal == other.nominal
             && self.swept_values == other.swept_values
             && self.corner == other.corner
+            && self.trial == other.trial
     }
 }
 
@@ -152,7 +179,21 @@ impl AnalysisResultPvtPoint {
             nominal,
             swept_values: Vec::new(),
             corner: None,
+            trial: None,
         })
+    }
+
+    /// Record the Monte Carlo trial this point drew.
+    #[must_use]
+    pub const fn with_trial(mut self, trial: Option<AnalysisResultTrial>) -> Self {
+        self.trial = trial;
+        self
+    }
+
+    /// The Monte Carlo trial this point drew, where it drew one.
+    #[must_use]
+    pub const fn trial(&self) -> Option<AnalysisResultTrial> {
+        self.trial
     }
 
     /// Record the name the run set gave this point, where a named corner

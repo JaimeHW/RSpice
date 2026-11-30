@@ -327,7 +327,15 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
             ))
         })
         .flat_map(|(position, analysis, source_instance_id)| {
-            let is_monte_carlo = analysis.analysis_type == AnalysisType::MonteCarlo;
+            // A Monte Carlo run's trial is an analysis at a point of its own,
+            // and its evidence is that trial's, as a family member's is.
+            let trial = analysis
+                .provenance()
+                .and_then(|provenance| provenance.pvt_point())
+                .and_then(crate::provenance::AnalysisResultPvtPoint::trial)
+                .map(crate::provenance::AnalysisResultTrial::member);
+            let is_monte_carlo =
+                analysis.analysis_type == AnalysisType::MonteCarlo || trial.is_some();
             let make = move |value: Option<f64>,
                              unit: Option<&rspice_core::analysis::MeasurementUnit>,
                              measured: bool,
@@ -369,7 +377,7 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
                         evidence.unit.as_ref(),
                         evidence.passed,
                         evidence.failure,
-                        None,
+                        trial.clone(),
                     )
                 });
 
