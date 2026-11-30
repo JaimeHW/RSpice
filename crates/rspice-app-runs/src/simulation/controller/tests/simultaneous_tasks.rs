@@ -477,6 +477,80 @@ fn stop_ends_every_solving_task_and_starts_none_after_it() {
     assert!(!controller.is_running());
 }
 
+/// A run's tasks share the threads of one pool with the tasks of every other
+/// run in the process. A run let go of while it solves, as a closed window's
+/// or a finished test's is, stops its tasks: on the same two threads the next
+/// run, of more tasks than that, ends, and Stop ends the one after it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_let_go_of_frees_its_threads_and_the_next_ends_and_stops() {
+    /// Six tasks no run here waits out.
+    const ENDLESS: &str = "* six tasks far longer than a run here may take\n\
+        V1 in 0 DC 0 SIN(0 1 1k)\n\
+        R1 in out 1k\n\
+        C1 out 0 100n\n\
+        R2 out 0 1k\n\
+        .tran 10u 20\n\
+        .tran 10u 20\n\
+        .tran 10u 20\n\
+        .tran 10u 20\n\
+        .tran 10u 20\n\
+        .tran 10u 20\n\
+        .end\n";
+    let threads = rspice_simulation::runner::TestTaskPool::new(2);
+    let wanted = cores().min(2);
+
+    {
+        let mut state = deck_host(ENDLESS, 6);
+        let mut controller = SimulationController::new();
+        controller.solve_tasks_in(&threads);
+        press_run(&mut state, &mut controller);
+        frames_until(&mut state, &mut controller, |state, _| {
+            solving(state) >= wanted
+        });
+    }
+
+    let mut state = deck_host(UNEVEN, 6);
+    let mut controller = SimulationController::new();
+    controller.solve_tasks_in(&threads);
+    run_to_end(&mut state, &mut controller);
+    assert_eq!(
+        state.model.simulation.retained.runs[0].lifecycle,
+        SimulationRunLifecycle::Completed
+    );
+    assert_eq!(
+        state.model.simulation.execution.started_tasks.len(),
+        6,
+        "every task solved"
+    );
+
+    let mut state = deck_host(ENDLESS, 6);
+    let mut controller = SimulationController::new();
+    controller.solve_tasks_in(&threads);
+    press_run(&mut state, &mut controller);
+    frames_until(&mut state, &mut controller, |state, _| {
+        solving(state) >= wanted
+    });
+    state
+        .model
+        .simulation
+        .request_abort_active_run()
+        .expect("the run is stoppable");
+    frames_until(&mut state, &mut controller, |_, controller| {
+        !controller.has_active_batch()
+    });
+    assert_eq!(
+        state.model.simulation.retained.runs[0].lifecycle,
+        SimulationRunLifecycle::Aborted
+    );
+    let record = &state.model.simulation.execution.started_tasks;
+    assert!(
+        record.iter().all(|task| task.finished.is_some()),
+        "a task still solves: {record:?}"
+    );
+    assert!(!controller.is_running());
+}
+
 /// A Run pressed while a run goes waits behind it and starts once it has
 /// ended; a waiting run removed before its turn never starts.
 #[cfg(not(target_arch = "wasm32"))]

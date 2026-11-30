@@ -2526,6 +2526,13 @@ impl SimulationController {
     pub fn abort(&self) {
         self.runner.abort();
     }
+
+    /// Solve the tasks of the runs started from here on in `pool`, in place
+    /// of the pool every run of the process shares.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn solve_tasks_in(&mut self, pool: &rspice_simulation::runner::TestTaskPool) {
+        self.runner.solve_in(pool);
+    }
 }
 
 // Visible to the crate, because the shell's feature tests build from its

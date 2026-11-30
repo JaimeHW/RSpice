@@ -159,6 +159,11 @@ pub struct SimulationRunner {
     #[cfg(not(target_arch = "wasm32"))]
     shared_pool: bool,
 
+    /// The pool a test sized for this runner's tasks, in place of the one
+    /// every runner of the process shares ([`Self::solve_in`]).
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    test_pool: Option<TestTaskPool>,
+
     /// Current simulation thread handle
     thread_handle: Option<JoinHandle<Result<SimulationResult, SimulationError>>>,
 
@@ -201,6 +206,8 @@ impl SimulationRunner {
             hdl_run_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             shared_pool: false,
+            #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+            test_pool: None,
             thread_handle: None,
             pending_result: None,
             source_locator: Default::default(),
@@ -304,6 +311,8 @@ impl SimulationRunner {
             self.transient_states = Arc::clone(&run.transient_states);
             self.storage_budget.clone_from(&run.storage_budget);
         }
+        #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+        self.test_pool.clone_from(&run.test_pool);
         self.hdl_run_files = run.hdl_run_files.clone();
     }
 
@@ -320,6 +329,14 @@ impl SimulationRunner {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = shared;
+    }
+
+    /// Solve the tasks of this runner's run, and of every runner that shares
+    /// its run, in `pool` rather than in the pool every runner of the process
+    /// shares: how a test gives a run fewer threads than the machine has.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    pub fn solve_in(&mut self, pool: &TestTaskPool) {
+        self.test_pool = Some(pool.clone());
     }
 
     /// Abort current simulation
@@ -650,7 +667,7 @@ impl SimulationRunner {
                 hdl_run_files: Some(self.hdl_run_files.clone()),
                 ..RunStreams::default()
             };
-            let shared_pool = self.shared_pool.then(shared_task_pool).transpose()?;
+            let shared_pool = self.shared_pool.then(|| self.task_pool()).transpose()?;
             let handle = std::thread::spawn(move || match shared_pool {
                 Some(pool) => pool.install(|| {
                     run_simulation_thread(request, input, progress, abort_flag, streams)
@@ -687,6 +704,26 @@ impl SimulationRunner {
         }
         Ok(())
     }
+
+    /// The pool this runner's tasks solve in when they share one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn task_pool(&self) -> Result<Arc<rayon::ThreadPool>, SimulationError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pool) = &self.test_pool {
+            return Ok(Arc::clone(&pool.0));
+        }
+        shared_task_pool()
+    }
+}
+
+/// A runner let go of stops the task it started. Nothing can take that task's
+/// result any more, and solving it on would hold a thread of the pool every
+/// other run's tasks queue for until it finished.
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for SimulationRunner {
+    fn drop(&mut self) {
+        self.abort();
+    }
 }
 
 /// The one pool of threads the tasks of a run solve in when several solve at
@@ -695,18 +732,44 @@ impl SimulationRunner {
 /// and the work inside each share the machine's cores rather than each task
 /// making threads of its own.
 #[cfg(not(target_arch = "wasm32"))]
-fn shared_task_pool() -> Result<&'static rayon::ThreadPool, SimulationError> {
-    static POOL: std::sync::OnceLock<Result<rayon::ThreadPool, String>> =
+fn shared_task_pool() -> Result<Arc<rayon::ThreadPool>, SimulationError> {
+    static POOL: std::sync::OnceLock<Result<Arc<rayon::ThreadPool>, String>> =
         std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
             .num_threads(std::thread::available_parallelism().map_or(1, |cores| cores.get()))
             .thread_name(|index| format!("rspice-task-{index}"))
             .build()
+            .map(Arc::new)
             .map_err(|error| format!("the pool of task threads could not start: {error}"))
     })
-    .as_ref()
-    .map_err(|error| SimulationError::InvalidConfig(error.clone()))
+    .clone()
+    .map_err(SimulationError::InvalidConfig)
+}
+
+/// A pool of task threads a test sizes, for the runs it gives it to
+/// ([`SimulationRunner::solve_in`]) in place of the pool every runner of the
+/// process shares.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+#[derive(Clone)]
+pub struct TestTaskPool(Arc<rayon::ThreadPool>);
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+impl TestTaskPool {
+    /// A pool of `threads` threads.
+    ///
+    /// # Panics
+    ///
+    /// When the operating system refuses the threads.
+    pub fn new(threads: usize) -> Self {
+        Self(Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|index| format!("rspice-test-task-{index}"))
+                .build()
+                .unwrap_or_else(|error| panic!("the test's task threads could not start: {error}")),
+        ))
+    }
 }
 
 /// The request and input a resolved task runs as, on this host's engine
