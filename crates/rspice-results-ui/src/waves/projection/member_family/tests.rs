@@ -180,7 +180,7 @@ fn a_stepped_dc_sweep_draws_its_points_as_one_family_on_one_strip() {
     let [strip] = built.as_slice() else {
         panic!("one strip for the family, got {}", built.len());
     };
-    assert_eq!(strip.subtitle, "Sweep · 3 members");
+    assert_eq!(strip.subtitle, "Sweep · 3 points");
     let names: Vec<_> = strip
         .traces
         .iter()
@@ -295,7 +295,7 @@ fn the_runs_of_an_imported_stepped_rawfile_draw_as_one_family() {
     let [strip] = built.as_slice() else {
         panic!("one strip for the runs, got {}", built.len());
     };
-    assert_eq!(strip.subtitle, "Imported · Transient Analysis · 3 members");
+    assert_eq!(strip.subtitle, "Imported · Transient Analysis · 3 points");
     let names: Vec<_> = strip
         .traces
         .iter()
@@ -659,7 +659,7 @@ fn a_stepped_run_overlays_every_member_on_its_own_counterpart() {
     let [strip] = built.as_slice() else {
         panic!("one strip for the family, got {}", built.len());
     };
-    assert_eq!(strip.subtitle, "Transient · 3 members · +1 run overlaid");
+    assert_eq!(strip.subtitle, "Transient · 3 points · +1 run overlaid");
     let read = |overlay: bool| -> Vec<(String, f64, [u8; 4])> {
         strip
             .traces
@@ -726,7 +726,7 @@ fn a_family_is_named_by_its_quantity_and_each_members_value() {
     assert_eq!(family.span().as_deref(), Some("c = 1n \u{2026} 5n"));
     assert_eq!(
         family.pane_name(&run.analyses[0].label),
-        "Sweep · c = 1n \u{2026} 5n (3\u{a0}members)"
+        "Sweep · c = 1n \u{2026} 5n (3\u{a0}points)"
     );
     assert_eq!(
         family.by_value(),
@@ -737,4 +737,121 @@ fn a_family_is_named_by_its_quantity_and_each_members_value() {
     );
     // Each member's own title names it as the legend does.
     assert_eq!(member_title(&run.analyses[1]), "Sweep · c = 2n");
+}
+
+/// One AC analysis of the authored `authored`, solved at `point`.
+fn run_set_point(
+    id: u64,
+    authored: AnalysisInstanceId,
+    point: rspice_results::provenance::AnalysisResultPvtPoint,
+) -> AnalysisResult<RetainedTrace> {
+    let provenance = AnalysisResultProvenance::new_with_authored_source_domain(
+        rspice_results::provenance::AnalysisResultSourceDomain::SimulationPlan,
+        AnalysisInstanceId::new(),
+        authored,
+        ObjectRevision::INITIAL,
+        ContentDigest::from_bytes([7; 32]),
+        Vec::new(),
+    )
+    .unwrap()
+    .with_pvt_point(Some(point));
+    AnalysisResult::new(id, AnalysisType::Ac, "AC", 0.0)
+        .with_waveforms(vec![RetainedTrace::new(
+            "|V(out)|",
+            vec![1.0, 1e3],
+            vec![1.0, 0.1],
+            "",
+        )])
+        .with_provenance(provenance)
+}
+
+/// A run set's family is named by what its points are: a sweep over
+/// temperature is points, not corners; named corners are corners, and so is
+/// the nominal among them; a mix of corners and sweep points is points, the
+/// word both answer to. A point nothing varying names is the nominal, and a
+/// sweep over two quantities names each point by its values in both.
+#[test]
+fn a_run_set_family_is_counted_as_corners_only_when_its_points_are_corners() {
+    use rspice_results::provenance::{
+        AnalysisResultPvtPoint, AnalysisResultSweptAxis, AnalysisResultSweptValue,
+    };
+    let at = |temperature: f64, nominal: bool, corner: Option<&str>| {
+        AnalysisResultPvtPoint::new("tt", None, temperature, None, nominal)
+            .unwrap()
+            .with_corner(corner.map(str::to_owned))
+            .unwrap()
+    };
+    let family = |points: Vec<AnalysisResultPvtPoint>| {
+        let authored = AnalysisInstanceId::new();
+        let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
+        for (index, point) in points.into_iter().enumerate() {
+            run.analyses
+                .push(run_set_point(index as u64 + 1, authored, point));
+        }
+        family_of(&run.analyses, 0).expect("the points draw as one family")
+    };
+    let labels = |family: &FamilyMembers| {
+        family
+            .members
+            .iter()
+            .map(|(_, label)| label.clone())
+            .collect::<Vec<_>>()
+    };
+    let sweep = family(vec![
+        at(-40.0, false, None),
+        at(27.0, true, None),
+        at(125.0, false, None),
+    ]);
+    assert_eq!(
+        sweep.pane_name("AC"),
+        "AC \u{b7} temp = \u{2212}40 \u{2026} 125 (3\u{a0}points)"
+    );
+    let corners = family(vec![
+        at(27.0, true, None),
+        at(27.0, false, Some("slow")),
+        at(27.0, false, Some("fast")),
+    ]);
+    assert_eq!(corners.pane_name("AC"), "AC (3\u{a0}corners)");
+    assert_eq!(labels(&corners), ["nominal", "slow", "fast"]);
+    let mix = family(vec![
+        at(27.0, true, None),
+        at(-40.0, false, Some("cold")),
+        at(85.0, false, None),
+        at(125.0, false, None),
+    ]);
+    assert_eq!(mix.pane_name("AC"), "AC (4\u{a0}points)");
+    let loaded = |temperature: f64, rload: &str| {
+        at(temperature, false, None)
+            .with_swept_values(vec![AnalysisResultSweptValue {
+                axis: AnalysisResultSweptAxis::Parameter,
+                name: "rload".to_owned(),
+                value: rload.to_owned(),
+            }])
+            .unwrap()
+    };
+    let grid = family(vec![
+        loaded(-40.0, "1k"),
+        loaded(-40.0, "10k"),
+        loaded(125.0, "1k"),
+    ]);
+    assert_eq!(grid.pane_name("AC"), "AC (3\u{a0}points)");
+    assert_eq!(
+        labels(&grid),
+        [
+            "temp=\u{2212}40 °C, rload=1k",
+            "temp=\u{2212}40 °C, rload=10k",
+            "temp=125 °C, rload=1k"
+        ]
+    );
+    assert_eq!(
+        grid.by_value(),
+        (
+            "temp, rload".to_owned(),
+            vec![
+                "\u{2212}40, 1k".to_owned(),
+                "\u{2212}40, 10k".to_owned(),
+                "125, 1k".to_owned()
+            ]
+        )
+    );
 }

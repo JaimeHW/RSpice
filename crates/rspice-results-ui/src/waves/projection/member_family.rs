@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::family_projection::FamilyColorStyle;
-use rspice_results::provenance::AnalysisResultFamilyMember;
+use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultPvtPoint};
 use rspice_results::sweep_table::{point_axes, point_name};
 use rspice_results::waveform::RetainedTrace;
 
@@ -56,10 +56,23 @@ pub(super) struct MemberSlot {
 enum MemberKind {
     /// Draws of a Monte Carlo population.
     Trial,
-    /// Points of a `.STEP` sweep.
+    /// Points of a `.STEP` sweep or of the run set's sweep, or a mix of
+    /// corners and sweep points, which "points" names both.
     Point,
-    /// Points one authored analysis was solved at across PVT corners.
+    /// Points one authored analysis was solved at across PVT corners: the
+    /// run set's named corners, or process corners.
     Corner,
+}
+
+impl MemberKind {
+    /// What one member is called.
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Trial => "trial",
+            Self::Point => "point",
+            Self::Corner => "corner",
+        }
+    }
 }
 
 /// A family of members drawn on one strip.
@@ -189,19 +202,25 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             .iter()
             .map(|&analysis| analyses[analysis].as_ref())
             .collect();
+        let kind = pvt_kind(&points);
         let styles = swept_styles(&points);
         host(Family {
-            kind: MemberKind::Corner,
+            kind,
             members: family
                 .iter()
                 .zip(styles)
                 .enumerate()
                 .map(|(row, (&analysis, (style, label)))| MemberSlot {
                     analysis,
-                    label: if label.is_empty() {
-                        format!("corner {}", row + 1)
-                    } else {
+                    // A point no varying quantity names is the nominal, or
+                    // is numbered as what the family's points are.
+                    label: if !label.is_empty() {
                         label
+                    } else if pvt_point(points[row]).is_some_and(AnalysisResultPvtPoint::is_nominal)
+                    {
+                        "nominal".to_owned()
+                    } else {
+                        format!("{} {}", kind.noun(), row + 1)
                     },
                     key: stable_hash(&("pvt-family-member", authored, row)),
                     style,
@@ -210,6 +229,39 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
         });
     }
     roles
+}
+
+/// The run-set point an analysis was solved at, where it was solved at one.
+fn pvt_point(analysis: &AnalysisResult<RetainedTrace>) -> Option<&AnalysisResultPvtPoint> {
+    analysis
+        .provenance()
+        .and_then(|provenance| provenance.pvt_point())
+}
+
+/// What a family of run-set points is called: corners when every point but
+/// the nominal is a corner, the run set's named corner or one of points laid
+/// across process corners; points otherwise, for a sweep over temperature,
+/// supply or a design value is not corners, and "points" names a mix of
+/// corners and sweep points alike. The nominal is whatever its siblings are.
+fn pvt_kind(points: &[&AnalysisResult<RetainedTrace>]) -> MemberKind {
+    let points: Vec<&AnalysisResultPvtPoint> =
+        points.iter().filter_map(|point| pvt_point(point)).collect();
+    let mut unnamed = points
+        .iter()
+        .filter(|point| point.corner().is_none())
+        .map(|point| point.process());
+    let first = unnamed.next();
+    let process_corners = unnamed.any(|process| Some(process) != first);
+    let swept: Vec<_> = points.iter().filter(|point| !point.is_nominal()).collect();
+    if !swept.is_empty()
+        && swept
+            .iter()
+            .all(|point| point.corner().is_some() || process_corners)
+    {
+        MemberKind::Corner
+    } else {
+        MemberKind::Point
+    }
 }
 
 /// Each point's style and name: its value of the first swept quantity picks
@@ -232,7 +284,7 @@ fn swept_styles(points: &[&AnalysisResult<RetainedTrace>]) -> Vec<(FamilyTraceSt
 }
 
 /// What the family's strip says it holds: the host's label without its own
-/// member, then the count, `Transient · 3 trials`, `AC · 5 members`.
+/// member, then the count, `Transient · 3 trials`, `AC · 5 points`.
 pub(super) fn family_subtitle(host_label: &str, family: &Family) -> String {
     let Some(first) = family.members.first() else {
         return host_label.to_owned();
@@ -274,15 +326,14 @@ fn host_base<'l>(host_label: &'l str, member: &str) -> &'l str {
         .unwrap_or(host_label)
 }
 
-/// How many members a family has, in words: `3 trials`, `5 members` of a
+/// How many members a family has, in words: `3 trials`, `5 points` of a
 /// sweep, `7 corners`.
 fn member_count(kind: MemberKind, count: usize) -> String {
-    let noun = match kind {
-        MemberKind::Trial => "trial",
-        MemberKind::Point => "member",
-        MemberKind::Corner => "corner",
-    };
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+    format!(
+        "{count} {}{}",
+        kind.noun(),
+        if count == 1 { "" } else { "s" }
+    )
 }
 
 /// A member's label as its family's legend names it: the quantity it is
@@ -324,7 +375,7 @@ pub struct FamilyMembers {
 }
 
 impl FamilyMembers {
-    /// How many members the family has, in words: `5 members`.
+    /// How many members the family has, in words: `5 points`.
     #[must_use]
     pub fn count(&self) -> String {
         member_count(self.kind, self.members.len())
@@ -341,26 +392,41 @@ impl FamilyMembers {
         (quantity == last_quantity).then(|| format!("{quantity} = {from} \u{2026} {to}"))
     }
 
-    /// The quantity the members step and each member's value in it,
-    /// `("C1", ["1n", "2n"])`; `"Member"` and their labels when no one
-    /// quantity names them.
+    /// The quantities the members step and each member's values in them,
+    /// `("C1", ["1n", "2n"])`, or `("temp, rload", ["−40, 1k", …])` for
+    /// a sweep over two; `"Member"` and their labels when the same
+    /// quantities do not name every member.
     #[must_use]
     pub fn by_value(&self) -> (String, Vec<String>) {
-        let values: Option<Vec<(&str, String)>> = self
+        let values: Option<Vec<Vec<(&str, String)>>> = self
             .members
             .iter()
-            .map(|(_, label)| member_value(label))
+            .map(|(_, label)| label.split(", ").map(member_value).collect())
             .collect();
+        fn quantities<'l>(member: &[(&'l str, String)]) -> Vec<&'l str> {
+            member.iter().map(|(quantity, _)| *quantity).collect()
+        }
         match values {
             Some(values)
-                if values.first().is_some_and(|(first, _)| {
-                    values.iter().all(|(quantity, _)| quantity == first)
+                if values.first().is_some_and(|first| {
+                    values
+                        .iter()
+                        .all(|member| quantities(member) == quantities(first))
                 }) =>
             {
-                let quantity = values[0].0.to_owned();
+                let quantity = quantities(&values[0]).join(", ");
                 (
                     quantity,
-                    values.into_iter().map(|(_, value)| value).collect(),
+                    values
+                        .into_iter()
+                        .map(|member| {
+                            member
+                                .into_iter()
+                                .map(|(_, value)| value)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .collect(),
                 )
             }
             _ => (
@@ -374,7 +440,7 @@ impl FamilyMembers {
     }
 
     /// The pane drawing the family, named by its analysis, its span and
-    /// its count: `AC · C1 = 1n … 5n (5 members)`. `host_label` is the
+    /// its count: `AC · C1 = 1n … 5n (5 points)`. `host_label` is the
     /// host member's own label, `AC · C1=1nF`. The count's number and noun
     /// are joined by a no-break space, so a name wrapped onto two lines
     /// breaks before the count, never inside it.
