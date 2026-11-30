@@ -424,13 +424,6 @@ fn member_table(
             .standard_rows()
             .show(ui, |index| rows[index].clone())
     });
-    // The head stands under the response's select, not on a header's band,
-    // so it is ruled above as well as below.
-    ui.painter().hline(
-        across.x_range(),
-        across.top() + 0.5,
-        egui::Stroke::new(1.0, Tokens::get(ui.ctx()).color.border),
-    );
 }
 
 /// The choice of which response the card measures: a label, then a select
@@ -849,12 +842,15 @@ mod tests {
         found
     }
 
-    /// `family` drawn in a `width` px inspector, its frame and probes.
+    /// `family` drawn in a `width` px inspector, its frame and probes, and
+    /// the room its scroll bar's thumb takes at the panel's right edge. The
+    /// inspector scrolls, as the app's does, and holds more than it shows,
+    /// so its bar floats over the panel's right edge.
     fn drawn_family(
         ctx: &egui::Context,
         family: MemberFamily<'_>,
         width: f32,
-    ) -> (egui::FullOutput, rspice_ui_kit::probe::Geometry) {
+    ) -> (egui::FullOutput, rspice_ui_kit::probe::Geometry, f32) {
         let policy = QuantityPresentationPolicy::default();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -863,24 +859,34 @@ mod tests {
             )),
             ..Default::default()
         };
+        let thumb = std::cell::Cell::new(f32::NAN);
         let draw = |ui: &mut Ui| {
-            rspice_ui_kit::panels::panel_body(ui, |ui| {
-                member_table(ui, family, &policy, 4);
-            });
+            thumb.set(theme::scroll_thumb_room(ui));
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    rspice_ui_kit::panels::panel_body(ui, |ui| {
+                        member_table(ui, family, &policy, 4);
+                        ui.add_space(1200.0);
+                    });
+                });
         };
         let _ = rspice_ui_kit::probe::pass(ctx, input(), draw);
-        rspice_ui_kit::probe::pass(ctx, input(), draw)
+        let (output, geometry) = rspice_ui_kit::probe::pass(ctx, input(), draw);
+        (output, geometry, thumb.get())
     }
 
-    /// The family table drawn at `width`: one head row ruled above and below
-    /// across the panel, four columns that fill it from edge to edge, the
-    /// member column taking what the figures leave, `whole` painted whole
-    /// and no word cut short or clipped.
+    /// The family table drawn at `width` in a scrolled inspector: one head
+    /// row ruled above and below across the panel, four columns that fill
+    /// it from edge to edge under the floating scroll bar, the member column
+    /// taking what the figures leave, `whole` painted whole, no word cut
+    /// short or clipped, and every word clear of the bar's thumb.
     fn assert_fits(family: MemberFamily<'_>, width: f32, whole: &[&str]) {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
         let members = family.members;
-        let (output, geometry) = drawn_family(&ctx, family, width);
+        let (output, geometry, thumb) = drawn_family(&ctx, family, width);
+        assert!(thumb > 0.0, "the scroll bar's thumb takes room: {thumb}");
         let columns: Vec<Vec<egui::Rect>> = (0..5)
             .map(|column| geometry.all(&format!("table.cell.{column}")))
             .collect();
@@ -945,15 +951,27 @@ mod tests {
             width,
             "at {width} px the last head cell ends at the panel's edge"
         );
+        // The rule above stands on the pixel row over the head, the rule
+        // below on its last; one line each, not two side by side.
         let rules = painted_rules(&output);
-        for (edge, y) in [("above", head.top() + 0.5), ("below", head.bottom() - 0.5)] {
-            assert!(
-                rules.iter().any(|(at, span)| (at - y).abs() <= 0.5
-                    && span.min <= 0.0
-                    && span.max >= width),
-                "at {width} px the head is ruled {edge} across the panel: {rules:?}"
+        let across = |y: f32| {
+            rules
+                .iter()
+                .filter(|(at, span)| (at - y).abs() <= 0.25 && span.min <= 0.0 && span.max >= width)
+                .count()
+        };
+        for (edge, y) in [("above", head.top() - 0.5), ("below", head.bottom() - 0.5)] {
+            assert_eq!(
+                across(y),
+                1,
+                "at {width} px the head is ruled {edge} across the panel once: {rules:?}"
             );
         }
+        assert_eq!(
+            across(head.top() + 0.5),
+            0,
+            "at {width} px the rule above the head is one line: {rules:?}"
+        );
 
         let texts = painted_text(&output);
         for figure in whole {
@@ -971,15 +989,20 @@ mod tests {
                     && landed.right() <= width,
                 "at {width} px {text:?} at {landed:?} is clipped by {clip:?}"
             );
+            assert!(
+                landed.right() <= width - thumb + 0.5,
+                "at {width} px {text:?} ends at {} under the scroll bar's thumb",
+                landed.right()
+            );
         }
     }
 
     /// A Monte Carlo family of a buffer, some of whose trials never fall
     /// 3 dB in the sweep and none of which cross unity, beside dead trials
-    /// with no gain at all, reads whole in the default inspector, a 300 px
-    /// one and the narrowest the app allows, with and without its scroll
-    /// bar, its members headed "Trial". A family of an amplifier, every
-    /// figure reached, reads whole from 300 px.
+    /// with no gain at all, reads whole in the narrowest inspector the app
+    /// allows, a 300 px one, the default and the widest, under its floating
+    /// scroll bar, its members headed "Trial". A family of an amplifier,
+    /// every figure reached, reads whole from 300 px.
     #[test]
     fn a_family_table_fits_a_narrow_inspector_with_members_that_reach_nothing() {
         let trials: Vec<MemberResponse> = (0..13)
@@ -1006,7 +1029,7 @@ mod tests {
             noun: "Trial",
             members: &trials,
         };
-        for width in [265.0, 278.0, 300.0, 312.0] {
+        for width in [278.0, 300.0, 312.0, 440.0] {
             assert_fits(
                 trials,
                 width,
@@ -1037,7 +1060,7 @@ mod tests {
             noun: "Trial",
             members: &amplifier,
         };
-        for width in [300.0, 312.0] {
+        for width in [300.0, 312.0, 440.0] {
             assert_fits(
                 amplifier,
                 width,
@@ -1048,8 +1071,8 @@ mod tests {
 
     /// A sweep over temperature and load heads its member column with the
     /// two quantities where they fit it, sorted or not, and with "Point"
-    /// where they do not: in the narrowest inspector, scroll bar shown or
-    /// not. No head is ever cut short.
+    /// where they do not: in the narrowest inspector. No head is ever cut
+    /// short.
     #[test]
     fn a_two_quantity_sweep_heads_its_members_by_what_fits() {
         let values = [
@@ -1078,15 +1101,15 @@ mod tests {
             members: &points,
         };
         for (width, head) in [
-            (265.0, "Point"),
             (278.0, "Point"),
             (300.0, "temp, rload"),
             (312.0, "temp, rload"),
+            (440.0, "temp, rload"),
         ] {
             assert_fits(sweep, width, &[head, "\u{2212}40, 10k", "4.121 kHz"]);
             let ctx = egui::Context::default();
             rspice_ui_kit::Theme::default().apply(&ctx);
-            let (output, _) = drawn_family(&ctx, sweep, width);
+            let (output, _, _) = drawn_family(&ctx, sweep, width);
             let other = if head == "Point" {
                 "temp, rload"
             } else {
