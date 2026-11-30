@@ -228,7 +228,11 @@ fn stepped_rows(
             NameRow {
                 offered,
                 list: false,
-                stale: form.stale(DesignNameKind::Swept, false, &before),
+                // A section switched off says nothing about its names.
+                stale: ui
+                    .is_enabled()
+                    .then(|| form.stale(DesignNameKind::Swept, false, &before))
+                    .flatten(),
                 pick: kind.pick(),
                 repeat: false,
                 empty: format!("The design has no {}", kind.plural()),
@@ -645,6 +649,37 @@ mod tests {
             );
             assert!(says(&nodes), "{source}: the row says why there is none");
         }
+    }
+
+    /// The nested sweep's rows stand greyed while it is off, and a name there
+    /// the design does not hold is not marked: a section switched off says
+    /// nothing is wrong with it. Switched on, the same name is marked.
+    #[test]
+    fn a_nested_sweep_switched_off_marks_none_of_its_names() {
+        let design = design(&["V1"], &["V1", "R1"]);
+        let names = FormNames {
+            names: &design,
+            variables: &[],
+        };
+        let marked = |nodes: &[egui::accesskit::Node]| {
+            nodes
+                .iter()
+                .find(|node| {
+                    node.role() == egui::accesskit::Role::TextInput
+                        && node.label() == Some("Source 2")
+                })
+                .expect("the nested sweep's source is drawn")
+                .invalid()
+                .is_some()
+        };
+        let mut setup = DcSetup {
+            source: "V1".to_owned(),
+            source2: "V9".to_owned(),
+            ..DcSetup::default()
+        };
+        assert!(!marked(&pressed(&mut setup, names, &[])));
+        setup.nested = true;
+        assert!(marked(&pressed(&mut setup, names, &[])));
     }
 
     /// A name typed by hand is read as the engine reads it: TEMPER is the
