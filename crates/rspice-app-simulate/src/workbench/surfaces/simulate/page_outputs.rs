@@ -610,6 +610,8 @@ fn levels_field(
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    // A field's border, which the menu's style takes from its rows.
+    field.style_mut().visuals.widgets = ui.ctx().global_style().visuals.widgets.clone();
     if !enabled {
         field.disable();
     }
@@ -624,11 +626,18 @@ fn levels_field(
         )
         .on_disabled_hover_text(SHAPES_SAVE_ALL);
     name_control(ui, &response, "Number of levels below the top");
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(draft, text.clone()));
-    } else if !response.lost_focus() {
-        // Reached by Tab or a click, the count is selected, so the first
-        // key typed replaces it.
+    // Reached by Tab or a click, the count is selected, so the first key
+    // typed replaces it. A click places the caret as it presses, so the
+    // count is selected again as the click that brought the keyboard ends;
+    // a later click places the caret.
+    let pressing = id.with("pressing");
+    if response.gained_focus() && ui.input(|input| input.pointer.any_pressed()) {
+        ui.data_mut(|data| data.insert_temp(pressing, true));
+    }
+    let pressed = ui
+        .data(|data| data.get_temp::<bool>(pressing))
+        .unwrap_or(false);
+    if response.gained_focus() || (pressed && response.clicked()) {
         let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         state
             .cursor
@@ -637,6 +646,12 @@ fn levels_field(
                 egui::text::CCursor::new(text.chars().count()),
             )));
         egui::TextEdit::store_state(ui.ctx(), id, state);
+    }
+    if response.clicked() || response.changed() || !response.has_focus() {
+        ui.data_mut(|data| data.remove::<bool>(pressing));
+    }
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(draft, text.clone()));
     }
     if !response.lost_focus() {
         return None;

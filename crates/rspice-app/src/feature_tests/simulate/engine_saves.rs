@@ -557,13 +557,16 @@ fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
     let before = policy(e);
     e.open_save_menu();
     e.press("Number of levels below the top", Role::TextInput);
-    e.retype("3", true);
+    // The click selects the count shown, so the digit typed replaces it.
+    e.type_text("3");
+    e.key(egui::Key::Enter, egui::Modifiers::NONE);
     assert_eq!(policy(e).levels, Some(3), "the typed count is kept");
     e.escape();
     undo_restores(e, before, "the typed count");
     e.open_save_menu();
     e.press("Number of levels below the top", Role::TextInput);
-    e.retype("3", true);
+    e.type_text("3");
+    e.key(egui::Key::Enter, egui::Modifiers::NONE);
     let three = policy(e);
     e.press("Every level", Role::MenuItemRadio);
     assert_eq!(policy(e).levels, None, "every level");
