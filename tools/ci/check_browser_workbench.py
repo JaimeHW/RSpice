@@ -764,6 +764,7 @@ def configuration_opening_input(browser):
 
 
 RUN_LIST = "Datasets, "
+SIGNAL_LIST = "Signals, "
 KEPT = "kept in this browser's storage"
 HELD_ELSEWHERE = "another tab holds this project's results store"
 UNREAD = "cannot be read"
@@ -1000,6 +1001,11 @@ def exported_dataset(browser):
     for earlier in browser.downloads.glob("*.csv"):
         earlier.replace(earlier.with_name(earlier.name + ".read"))
     choose_command(browser, "Open results workspace")
+    # The data browser keeps the tab it was left on, and reading the storage left it on the run
+    # list: the signals are on their own tab.
+    tabs = wait_for(lambda: [c for c in controls(browser.snapshot()) if c["label"].startswith(SIGNAL_LIST)],
+                    "the signal list's tab")
+    click_control(browser, tabs[0])
     # The export writes what the waveform sheet shows, so every signal of the run is plotted.
     plots = wait_for(lambda: [c for c in controls(browser.snapshot())
                               if c["role"] == "checkBox" and c["label"].startswith("Plot ")],
