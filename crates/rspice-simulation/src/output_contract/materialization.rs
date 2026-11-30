@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod bindings;
 mod dc_family;
+mod events;
 mod materialize;
 mod probe;
 pub use materialize::{
@@ -35,6 +36,7 @@ fn resolve_contract_waveform<W: OutputWaveform>(
         SavedOutputKind::DerivedExpression => {
             return resolve_derived_expression(
                 contract.source_expression(),
+                analysis,
                 waveforms,
                 contract.name(),
                 contract.complex_policy(),
@@ -76,16 +78,20 @@ fn resolve_contract_waveform<W: OutputWaveform>(
     waveform.map(|waveform| (waveform, None))
 }
 
+/// `expression` over `waveforms`, the traces of `analysis`, with a logic net
+/// or bus `D(name)` read from the analysis' event histories.
 fn resolve_derived_expression<W: OutputWaveform>(
     expression: &str,
+    analysis: &AnalysisResult<W>,
     waveforms: &[W],
     output_name: &str,
     complex_policy: rspice_results::saved_output::ComplexExpressionPolicy,
 ) -> Result<Resolved<W>, String> {
+    let values = calculator::retained::WaveformsContext::with_policy(waveforms, complex_policy);
     resolve_derived_with(
         expression,
         output_name,
-        &calculator::retained::WaveformsContext::with_policy(waveforms, complex_policy),
+        &events::WithEvents::new(&values, analysis.result_payload.as_ref(), waveforms),
         waveforms.first(),
     )
 }

@@ -198,7 +198,7 @@ pub(super) fn resolve<W: OutputWaveform>(
             let (mut waveform, scalar) = resolve_derived_with(
                 contract.source_expression(),
                 contract.name(),
-                &context,
+                &super::events::WithEvents::new(&context, analysis.result_payload.as_ref(), source),
                 axis,
             )?;
             // A direct quoted trace keeps the producer's units. Composite

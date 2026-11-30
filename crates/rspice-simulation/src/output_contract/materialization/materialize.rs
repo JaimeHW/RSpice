@@ -502,6 +502,7 @@ pub fn late_scalar_receipt<W: OutputWaveform>(
         Ok(source) if Sources::new(analysis, &source).is_some() => return None,
         Ok(source) => match super::resolve_derived_expression(
             &output.source_expression,
+            analysis,
             &source,
             &output.name,
             complex_policy,
