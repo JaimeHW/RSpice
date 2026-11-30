@@ -747,7 +747,10 @@ jobs:
   check-macos-desktop:
     name: Check & test desktop UI/CLI (macOS ARM64)
     runs-on: macos-latest
-    timeout-minutes: 60
+    # A build with no cache to restore runs about 70 minutes here, and the
+    # cache is saved only by a run that finishes, so a 60-minute cap left every
+    # run after a dependency change cold and cut short.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
