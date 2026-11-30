@@ -74,6 +74,15 @@ impl MemberKind {
         }
     }
 
+    /// What several members are called.
+    const fn plural(self) -> &'static str {
+        match self {
+            Self::Trial => "trials",
+            Self::Point => "points",
+            Self::Corner => "corners",
+        }
+    }
+
     /// What one member is called at the head of a column of them.
     const fn head(self) -> &'static str {
         match self {
@@ -88,6 +97,9 @@ impl MemberKind {
 #[derive(Debug, Clone)]
 pub(super) struct Family {
     kind: MemberKind,
+    /// A Monte Carlo run's nominal point is a member beside its trials,
+    /// and is not one of them.
+    nominal: bool,
     /// The members in family order, the host first.
     pub members: Vec<MemberSlot>,
 }
@@ -172,6 +184,7 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             };
             host(Family {
                 kind: MemberKind::Trial,
+                nominal: false,
                 members: family
                     .iter()
                     .map(|&(analysis, member)| MemberSlot {
@@ -190,6 +203,7 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             let styles = swept_styles(&points);
             host(Family {
                 kind: MemberKind::Point,
+                nominal: false,
                 members: family
                     .iter()
                     .zip(styles)
@@ -213,17 +227,22 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             .collect();
         let kind = pvt_kind(&points);
         let styles = swept_styles(&points);
+        let trial = |row: usize| pvt_point(points[row]).and_then(AnalysisResultPvtPoint::trial);
         host(Family {
             kind,
+            nominal: kind == MemberKind::Trial && (0..points.len()).any(|row| trial(row).is_none()),
             members: family
                 .iter()
                 .zip(styles)
                 .enumerate()
                 .map(|(row, (&analysis, (style, label)))| MemberSlot {
                     analysis,
-                    // A point no varying quantity names is the nominal, or
-                    // is numbered as what the family's points are.
-                    label: if !label.is_empty() {
+                    // A trial is named by its number. A point no varying
+                    // quantity names is the nominal, or is numbered as what
+                    // the family's points are.
+                    label: if let Some(trial) = trial(row) {
+                        format!("trial {}", trial.number)
+                    } else if !label.is_empty() {
                         label
                     } else if pvt_point(points[row]).is_some_and(AnalysisResultPvtPoint::is_nominal)
                     {
@@ -247,14 +266,25 @@ fn pvt_point(analysis: &AnalysisResult<RetainedTrace>) -> Option<&AnalysisResult
         .and_then(|provenance| provenance.pvt_point())
 }
 
-/// What a family of run-set points is called: corners when every point but
-/// the nominal is a corner, the run set's named corner or one of points laid
+/// What a family of run-set points is called: trials when every point but
+/// the nominal is a Monte Carlo trial; corners when every point but the
+/// nominal is a corner, the run set's named corner or one of points laid
 /// across process corners; points otherwise, for a sweep over temperature,
 /// supply or a design value is not corners, and "points" names a mix of
-/// corners and sweep points alike. The nominal is whatever its siblings are.
+/// corners and sweep points alike. The nominal is whatever its siblings are,
+/// except among trials, which it is not one of.
 fn pvt_kind(points: &[&AnalysisResult<RetainedTrace>]) -> MemberKind {
     let points: Vec<&AnalysisResultPvtPoint> =
         points.iter().filter_map(|point| pvt_point(point)).collect();
+    // A trial is drawn at the run's own conditions, so it reads as nominal
+    // by them; what it drew is what makes it a trial.
+    if points.iter().any(|point| point.trial().is_some())
+        && points
+            .iter()
+            .all(|point| point.trial().is_some() || point.is_nominal())
+    {
+        return MemberKind::Trial;
+    }
     let mut unnamed = points
         .iter()
         .filter(|point| point.corner().is_none())
@@ -301,7 +331,7 @@ pub(super) fn family_subtitle(host_label: &str, family: &Family) -> String {
     format!(
         "{} · {}",
         host_base(host_label, &first.label),
-        member_count(family.kind, family.members.len())
+        member_count(family.kind, family.members.len(), family.nominal)
     )
 }
 
@@ -336,13 +366,23 @@ fn host_base<'l>(host_label: &'l str, member: &str) -> &'l str {
 }
 
 /// How many members a family has, in words: `3 trials`, `5 points` of a
-/// sweep, `7 corners`.
-fn member_count(kind: MemberKind, count: usize) -> String {
-    format!(
-        "{count} {}{}",
-        kind.noun(),
-        if count == 1 { "" } else { "s" }
-    )
+/// sweep, `7 corners`; with a Monte Carlo run's `nominal` point, which is
+/// no trial, named before them, `nominal and 12 trials`.
+fn member_count(kind: MemberKind, count: usize, nominal: bool) -> String {
+    let count = count - usize::from(nominal);
+    let counted = format!(
+        "{count} {}",
+        if count == 1 {
+            kind.noun()
+        } else {
+            kind.plural()
+        }
+    );
+    if nominal {
+        format!("nominal and {counted}")
+    } else {
+        counted
+    }
 }
 
 /// A member's label as its family's legend names it: the quantity it is
@@ -378,20 +418,30 @@ pub(crate) fn member_value(label: &str) -> Option<(&str, String)> {
 #[derive(Debug, Clone)]
 pub struct FamilyMembers {
     kind: MemberKind,
+    /// A Monte Carlo run's nominal point is a member beside its trials.
+    nominal: bool,
     /// Each member's analysis in the run and its label, in family order,
     /// the host first.
     pub members: Vec<(usize, String)>,
 }
 
 impl FamilyMembers {
-    /// How many members the family has, in words: `5 points`.
+    /// How many members the family has, in words: `5 points`, `nominal and
+    /// 12 trials`.
     #[must_use]
     pub fn count(&self) -> String {
-        member_count(self.kind, self.members.len())
+        member_count(self.kind, self.members.len(), self.nominal)
     }
 
-    /// What one member is called at the head of a column of them, the noun
-    /// [`Self::count`] counts in: `Point`, `Trial`, `Corner`.
+    /// What the members are called together, the noun [`Self::count`]
+    /// counts in: `points`, `trials`, `corners`.
+    #[must_use]
+    pub const fn plural(&self) -> &'static str {
+        self.kind.plural()
+    }
+
+    /// What one member is called at the head of a column of them:
+    /// `Point`, `Trial`, `Corner`.
     #[must_use]
     pub const fn noun(&self) -> &'static str {
         self.kind.head()
@@ -466,7 +516,10 @@ impl FamilyMembers {
             .members
             .first()
             .map_or(host_label, |(_, label)| host_base(host_label, label));
-        let count = self.count().replacen(' ', "\u{a0}", 1);
+        let mut count = self.count();
+        if let Some(space) = count.rfind(' ') {
+            count.replace_range(space..=space, "\u{a0}");
+        }
         match self.span() {
             Some(span) => format!("{base} · {span} ({count})"),
             None => format!("{base} ({count})"),
@@ -493,6 +546,7 @@ pub fn family_of<A: AsRef<AnalysisResult<RetainedTrace>>>(
         })
         .map(|family| FamilyMembers {
             kind: family.kind,
+            nominal: family.nominal,
             members: family
                 .members
                 .into_iter()

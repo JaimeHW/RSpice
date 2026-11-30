@@ -857,3 +857,55 @@ fn a_run_set_family_is_counted_as_corners_only_when_its_points_are_corners() {
         )
     );
 }
+
+/// Corners & sweeps' Monte Carlo run is counted in trials: each trial is
+/// named by its number, and the nominal point the run solves first, which
+/// is no trial, is named as the nominal and counted beside them. Every
+/// point sits on the run's own conditions, so each is attributed as the
+/// nominal by them; a trial is told by the trial it drew.
+#[test]
+fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
+    use rspice_results::provenance::{AnalysisResultPvtPoint, AnalysisResultTrial};
+    let family = |nominal_first: bool, trials: u64| {
+        let authored = AnalysisInstanceId::new();
+        let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
+        let numbers = nominal_first
+            .then_some(None)
+            .into_iter()
+            .chain((1..=trials).map(Some));
+        for (index, trial) in numbers.enumerate() {
+            let point = AnalysisResultPvtPoint::new("tt", Some(1.8), 27.0, None, true)
+                .unwrap()
+                .with_trial(trial.map(|number| AnalysisResultTrial {
+                    number,
+                    seed: 12345,
+                }));
+            run.analyses
+                .push(run_set_point(index as u64 + 1, authored, point));
+        }
+        family_of(&run.analyses, 0).expect("the trials draw as one family")
+    };
+    let labels = |family: &FamilyMembers| {
+        family
+            .members
+            .iter()
+            .map(|(_, label)| label.clone())
+            .collect::<Vec<_>>()
+    };
+    let with_nominal = family(true, 12);
+    assert_eq!(
+        with_nominal.pane_name("AC"),
+        "AC (nominal and 12\u{a0}trials)"
+    );
+    assert_eq!(with_nominal.count(), "nominal and 12 trials");
+    assert_eq!(with_nominal.noun(), "Trial");
+    assert_eq!(with_nominal.plural(), "trials");
+    let mut expected = vec!["nominal".to_owned()];
+    expected.extend((1..=12).map(|number| format!("trial {number}")));
+    assert_eq!(labels(&with_nominal), expected);
+    assert_eq!(with_nominal.by_value().0, None);
+
+    let trials_alone = family(false, 3);
+    assert_eq!(trials_alone.pane_name("AC"), "AC (3\u{a0}trials)");
+    assert_eq!(labels(&trials_alone), ["trial 1", "trial 2", "trial 3"]);
+}

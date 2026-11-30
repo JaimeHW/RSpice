@@ -283,10 +283,7 @@ fn family_values(
         return None;
     }
     // "6 corners" names the members "corners".
-    let noun = legend
-        .map(|legend| legend.count())
-        .and_then(|count| count.split_once(' ').map(|(_, noun)| noun.to_owned()))
-        .unwrap_or_else(|| "members".to_owned());
+    let noun = legend.map_or_else(|| "members".to_owned(), |legend| legend.plural().to_owned());
     Some(MemberResults {
         noun,
         rows: measured
