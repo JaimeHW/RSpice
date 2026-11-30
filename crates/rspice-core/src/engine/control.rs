@@ -1165,7 +1165,7 @@ impl ControlCircuit {
             AnalysisCommand::Tf { sweep: Some(_), .. } => {
                 return Err(command_error(
                     line,
-                    "this runner does not sweep a .TF card; run the swept card from Simulate, or name an input source in place of the sweep",
+                    "a .control run does not sweep a .TF card; run the deck without its .control block to sweep it, or name an input source in place of the sweep",
                 )
                 .into());
             }

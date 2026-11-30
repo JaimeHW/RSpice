@@ -73,6 +73,123 @@ pub(super) fn run_tf_from_command(
     finish_tf_result(ctx, &result)
 }
 
+/// Run a swept `.TF` (`.tf V(out) dec 20 10 10Meg`): the transfer from
+/// every independent source to the one output at each frequency of the band,
+/// written as the app's run keeps it, one complex curve per source named as
+/// the ratio it is (`V(out)/VIN`) on the frequency axis.
+pub(super) fn run_swept_tf_from_command(
+    ctx: &RunContext<'_>,
+    output_node: &str,
+    reference_node: Option<&str>,
+    output_is_current: bool,
+    sweep: &rspice_core::netlist::TfSweep,
+) -> Result<(), CliError> {
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "Running swept transfer function: {} to {} Hz ({} points)...",
+            sweep.start_freq, sweep.stop_freq, sweep.points
+        ))?;
+    }
+    let frequencies = generate_frequency_sweep(
+        sweep.variation,
+        sweep.points,
+        sweep.start_freq,
+        sweep.stop_freq,
+    )?;
+    let result = ctx
+        .engine
+        .run_swept_transfer_function_with_abort(
+            ctx.netlist,
+            output_node,
+            reference_node,
+            output_is_current,
+            &frequencies,
+            &crate::abort::ProcessAbort,
+        )
+        .map_err(|source| map_frequency_error(ctx, "Transfer Function", source))?;
+    finish_swept_tf(ctx, &result, is_logarithmic(sweep.variation))
+}
+
+fn finish_swept_tf(
+    ctx: &RunContext<'_>,
+    result: &rspice_core::analysis::SweptTransferResult,
+    logarithmic: bool,
+) -> Result<(), CliError> {
+    if !ctx.args.allow_nonfinite {
+        for source in &result.sources {
+            let frequencies = result.frequencies.iter();
+            if let Some((frequency, _)) = frequencies
+                .zip(&source.transfer)
+                .find(|(_, transfer)| !transfer.re.is_finite() || !transfer.im.is_finite())
+            {
+                return Err(CliError::SimulationError {
+                    message: format!(
+                        "{} is non-finite at {frequency:e} Hz; the solution is not \
+                         physical. Use --allow-nonfinite to export anyway.",
+                        result.curve_name(source)
+                    ),
+                    analysis: Some("Transfer Function".to_string()),
+                });
+            }
+        }
+    }
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "Swept transfer function: {} frequency points, {} sources to {}",
+            result.frequencies.len(),
+            result.sources.len(),
+            result.output
+        ))?;
+    }
+
+    if let Some(output) = ctx.resolve_output("tf") {
+        let analysis_id = output.analysis("tf")?;
+        use super::export::{ColumnData, ExportColumn, ExportTable};
+        let table = ExportTable {
+            scale_unit: Some(rspice_core::execution::SignalUnit::Hertz.symbol()),
+            analysis: "tf".to_string(),
+            plot_name: "Swept Transfer Function".to_string(),
+            scale_name: "frequency".to_string(),
+            scale_type: "frequency".to_string(),
+            logarithmic,
+            scale: result.frequencies.clone(),
+            columns: result
+                .sources
+                .iter()
+                .map(|source| ExportColumn {
+                    unit: Some(source.unit(result.output_is_current).symbol()),
+                    name: result.curve_name(source),
+                    var_type: "gain".to_string(),
+                    data: ColumnData::Complex {
+                        real: source.transfer.iter().map(|value| value.re).collect(),
+                        imag: source.transfer.iter().map(|value| value.im).collect(),
+                    },
+                })
+                .collect(),
+        };
+        super::document::publish_table_result(
+            ctx,
+            &output.path,
+            analysis_id,
+            table_schema(&table)?,
+            &table,
+            || {
+                rspice_core::execution::AnalysisResultDocument::from_swept_transfer_function(
+                    analysis_id,
+                    result,
+                )
+            },
+        )?;
+        if !ctx.quiet {
+            crate::console::line(format_args!(
+                "  Swept transfer function exported to: {}",
+                output.path.display()
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn finish_tf_result(
     ctx: &RunContext<'_>,
     result: &rspice_core::analysis::TransferFunctionResult,

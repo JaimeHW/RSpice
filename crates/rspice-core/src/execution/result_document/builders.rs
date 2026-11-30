@@ -61,7 +61,7 @@ use crate::analysis::pxf::PxfResult;
 use crate::analysis::s_param::{PortNoiseAssembly, SParameterResult};
 use crate::analysis::sensitivity::{AcSensitivityResult, SensitivityResult, SensitivityValue};
 use crate::analysis::stb::StbResult;
-use crate::analysis::transfer::TransferFunctionResult;
+use crate::analysis::transfer::{SweptTransferResult, TransferFunctionResult};
 use crate::circuit::DeviceOpReport;
 use crate::engine::waveform::TransientCompressionReport;
 use crate::engine::{
@@ -1674,6 +1674,71 @@ impl AnalysisResultDocument {
             input: result.input.clone(),
         };
         Ok(Self::builder(analysis, ResultPayload::Tf(payload), 0).scalars(scalars))
+    }
+
+    /// Project one swept `.TF` result as the frequency response it is: one
+    /// complex curve per independent source on the swept frequency axis,
+    /// named as the ratio it is (`V(out)/VIN`) and in the output's unit per
+    /// the source's, the shape an AC sweep is published in.
+    pub fn from_swept_transfer_function(
+        analysis: AnalysisInstanceId,
+        result: &SweptTransferResult,
+    ) -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
+        const LOCATION: &str = "swept transfer-function result";
+        let point_count = result.frequencies.len();
+        if point_count == 0 {
+            return Err(source_error(
+                LOCATION,
+                "a swept transfer function needs at least one frequency",
+            ));
+        }
+        let axis = ResultAxis::new(
+            "frequency",
+            "Frequency",
+            ResultAxisKind::Frequency,
+            SignalUnit::Hertz,
+            AxisValues::Real {
+                values: finite_axis(LOCATION, "frequency", &result.frequencies)?,
+            },
+        )?;
+        let signals = result
+            .sources
+            .iter()
+            .map(|source| {
+                let name = result.curve_name(source);
+                if source.transfer.len() != point_count {
+                    return Err(source_error(
+                        LOCATION,
+                        format!(
+                            "'{name}' has {} samples for {point_count} frequencies",
+                            source.transfer.len()
+                        ),
+                    ));
+                }
+                ResultSignal::new(
+                    analysis_descriptor(
+                        LOCATION,
+                        &name,
+                        &name,
+                        source.unit(result.output_is_current),
+                        SignalValueType::Complex,
+                        point_count,
+                    )?,
+                    None,
+                    SeriesAvailability::Available,
+                    SeriesValues::Complex {
+                        samples: finite_complex_samples(LOCATION, &name, &source.transfer)?,
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::builder(
+            analysis,
+            ResultPayload::Ac(AcPayload::default()),
+            point_count,
+        )
+        .axis(axis)
+        .signals(signals))
     }
 
     /// Project one `.DCMATCH` mismatch-variance result.

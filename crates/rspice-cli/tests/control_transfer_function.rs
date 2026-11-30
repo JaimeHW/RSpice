@@ -187,3 +187,77 @@ fn failed_transfer_after_an_ordinary_analysis_rolls_back_output() {
     assert!(!directory.join("failed.op-001.json").exists());
     assert!(!directory.join("failed.tf-001.json").exists());
 }
+
+/// A swept card runs from the deck as it runs from Simulate: one complex
+/// curve per independent source over the band, named as the ratio it is. An
+/// RC low-pass fed by a voltage source and a current source gives
+/// 1/(1 + jwRC) from the voltage and R/(1 + jwRC) ohms from the current.
+#[test]
+fn a_swept_card_runs_from_the_deck_one_curve_per_source() {
+    use rspice_core::execution::result_document::{AxisValues, SeriesValues};
+    const R: f64 = 1.0e3;
+    const C: f64 = 1.0e-9;
+    let directory = common::test_dir("tf-swept");
+    let input = directory.join("rc.cir");
+    std::fs::write(
+        &input,
+        "Swept TF\nVIN in 0 1\nR1 in out 1k\nC1 out 0 1n\nI1 0 out 0\n\
+         .tf V(out) dec 20 10 10Meg\n.end\n",
+    )
+    .unwrap();
+
+    let output = directory.join("rc.json");
+    success(run(&input, &output, "json"));
+    let document =
+        AnalysisResultDocument::from_json(&std::fs::read_to_string(&output).unwrap()).unwrap();
+    let AxisValues::Real {
+        values: frequencies,
+    } = document.axes()[0].values()
+    else {
+        panic!("the band is a real frequency axis");
+    };
+    assert_eq!(frequencies.len(), 121, "six decades at twenty points each");
+    assert!((frequencies[0] - 10.0).abs() < 1e-9);
+    assert!((frequencies[120] / 1.0e7 - 1.0).abs() < 1e-9);
+    let names: Vec<&str> = document
+        .signals()
+        .iter()
+        .map(|signal| signal.descriptor().display_name())
+        .collect();
+    // The node is spelled as the runner's AC columns spell it.
+    assert_eq!(names, ["V(OUT)/VIN", "V(OUT)/I1"]);
+    for (signal, (unit, scale)) in document
+        .signals()
+        .iter()
+        .zip([(SignalUnit::Dimensionless, 1.0), (SignalUnit::Ohm, R)])
+    {
+        assert_eq!(signal.descriptor().unit(), &unit);
+        let SeriesValues::Complex { samples } = signal.values() else {
+            panic!("a transfer is complex");
+        };
+        for (frequency, sample) in frequencies.iter().zip(samples) {
+            let sample = sample.expect("every frequency is solved");
+            let w = 2.0 * std::f64::consts::PI * frequency * R * C;
+            let (real, imaginary) = (scale / (1.0 + w * w), -scale * w / (1.0 + w * w));
+            let error = (sample.real - real).hypot(sample.imaginary - imaginary);
+            assert!(
+                error <= 1e-9 * real.hypot(imaginary),
+                "{} at {frequency} Hz: {sample:?}, not {real} {imaginary}j",
+                signal.descriptor().display_name()
+            );
+        }
+    }
+
+    // A flat table names the same curves.
+    let table = directory.join("rc.csv");
+    success(run(&input, &table, "csv"));
+    let text = std::fs::read_to_string(&table).unwrap();
+    let header = common::delimited_data_text(&text, b',')
+        .lines()
+        .next()
+        .expect("a header");
+    assert!(
+        header.contains("V(OUT)/VIN") && header.contains("V(OUT)/I1"),
+        "{header}"
+    );
+}

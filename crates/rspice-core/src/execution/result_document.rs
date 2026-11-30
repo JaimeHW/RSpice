@@ -682,7 +682,11 @@ impl AnalysisResultDocument {
         let declared = analysis_result_kind(self.analysis.kind());
         let compatible = declared == Some(self.result_kind)
             || (self.result_kind == AnalysisResultKind::PortNoise
-                && self.analysis.kind() == AnalysisKind::Sp);
+                && self.analysis.kind() == AnalysisKind::Sp)
+            // A swept `.TF` is a frequency response, one curve per source,
+            // and is published as an AC sweep is.
+            || (self.result_kind == AnalysisResultKind::Ac
+                && self.analysis.kind() == AnalysisKind::TransferFunction);
         if !compatible {
             return Err(ResultDocumentError::AnalysisFamilyMismatch {
                 declared: self.result_kind,
