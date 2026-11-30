@@ -464,11 +464,20 @@ impl MemoryShortfall {
     }
 }
 
+/// What one task of a run whose flattened deck holds `devices` needs at its
+/// peak beyond what the app already holds: the same measure
+/// [`check_fits`] weighs the run by, which is what the free memory is divided
+/// by to say how many of its tasks may solve at once.
+#[must_use]
+pub const fn task_peak_bytes(devices: usize) -> u64 {
+    (devices as u64).saturating_mul(RUN_BYTES_PER_DEVICE)
+}
+
 /// Weigh a run of `devices` against `memory`: it fits what is free, needs
 /// more than is free and fits what is installed, or needs more than is
 /// installed.
 pub fn check_fits(devices: usize, memory: MachineMemory) -> MemoryFit {
-    let needed = (devices as u64).saturating_mul(RUN_BYTES_PER_DEVICE);
+    let needed = task_peak_bytes(devices);
     if needed <= memory.free_bytes {
         return MemoryFit::Fits;
     }

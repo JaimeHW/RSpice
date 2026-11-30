@@ -44,7 +44,7 @@ fn prepared_contract(task_count: usize) -> PreparedPreflightContract {
         task_count,
         saved_output_contract_count: 0,
         pvt_point_count: 1,
-        target: "Desktop background thread",
+        target: "Up to 4 tasks at once".to_owned(),
         save_policy: "Retain engine-produced results",
         model_identity_count: 1,
         memory_warning: None,

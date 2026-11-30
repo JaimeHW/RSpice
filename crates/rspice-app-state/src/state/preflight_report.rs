@@ -363,7 +363,8 @@ pub struct PreparedPreflightContract {
     pub task_count: usize,
     pub saved_output_contract_count: usize,
     pub pvt_point_count: usize,
-    pub target: &'static str,
+    /// What the run's target does with its tasks: "Up to 12 tasks at once".
+    pub target: String,
     pub save_policy: &'static str,
     pub model_identity_count: usize,
     /// What the run needs beyond the memory free, when it needs more than

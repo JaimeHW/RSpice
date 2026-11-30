@@ -154,6 +154,11 @@ pub struct SimulationRunner {
     /// the worker, and the record it returns replaces this one's.
     hdl_run_files: rspice_core::config::HdlRunFiles,
 
+    /// Whether the tasks this runner starts solve inside the pool of threads
+    /// every task of a run shares ([`Self::run_in_shared_pool`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    shared_pool: bool,
+
     /// Current simulation thread handle
     thread_handle: Option<JoinHandle<Result<SimulationResult, SimulationError>>>,
 
@@ -194,6 +199,8 @@ impl SimulationRunner {
             #[cfg(not(target_arch = "wasm32"))]
             live_segment: Arc::default(),
             hdl_run_files: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            shared_pool: false,
             thread_handle: None,
             pending_result: None,
             source_locator: Default::default(),
@@ -284,6 +291,35 @@ impl SimulationRunner {
     /// run wrote.
     pub fn begin_hdl_run(&mut self) {
         self.hdl_run_files = Default::default();
+    }
+
+    /// Solve the tasks started from here on as one of the tasks of `run`'s
+    /// run: one count of what they write against its storage budget, one
+    /// record of the files its designs write, and one store of the states a
+    /// transient captured for the cards bound to it, whichever runner solves
+    /// each task.
+    pub fn share_run_with(&mut self, run: &SimulationRunner) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.transient_states = Arc::clone(&run.transient_states);
+            self.storage_budget.clone_from(&run.storage_budget);
+        }
+        self.hdl_run_files = run.hdl_run_files.clone();
+    }
+
+    /// Solve the tasks started from here on inside the one pool of threads
+    /// every task of a run shares, sized to the machine's cores, rather than
+    /// on a thread of its own: a task's own parallel work (a sweep's points,
+    /// a Monte Carlo's trials) then runs on the same threads as the tasks
+    /// beside it, so several tasks at once never ask for more threads than
+    /// the machine has. A browser runs one task at a time, in its worker.
+    pub fn run_in_shared_pool(&mut self, shared: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.shared_pool = shared;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = shared;
     }
 
     /// Abort current simulation
@@ -614,8 +650,12 @@ impl SimulationRunner {
                 hdl_run_files: Some(self.hdl_run_files.clone()),
                 ..RunStreams::default()
             };
-            let handle = std::thread::spawn(move || {
-                run_simulation_thread(request, input, progress, abort_flag, streams)
+            let shared_pool = self.shared_pool.then(shared_task_pool).transpose()?;
+            let handle = std::thread::spawn(move || match shared_pool {
+                Some(pool) => pool.install(|| {
+                    run_simulation_thread(request, input, progress, abort_flag, streams)
+                }),
+                None => run_simulation_thread(request, input, progress, abort_flag, streams),
             });
             self.thread_handle = Some(handle);
         }
@@ -647,6 +687,26 @@ impl SimulationRunner {
         }
         Ok(())
     }
+}
+
+/// The one pool of threads the tasks of a run solve in when several solve at
+/// once, one thread a core, made the first time a run asks for it. A task's
+/// own parallel work runs on the pool it is solved in, so the tasks of a run
+/// and the work inside each share the machine's cores rather than each task
+/// making threads of its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_task_pool() -> Result<&'static rayon::ThreadPool, SimulationError> {
+    static POOL: std::sync::OnceLock<Result<rayon::ThreadPool, String>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(std::thread::available_parallelism().map_or(1, |cores| cores.get()))
+            .thread_name(|index| format!("rspice-task-{index}"))
+            .build()
+            .map_err(|error| format!("the pool of task threads could not start: {error}"))
+    })
+    .as_ref()
+    .map_err(|error| SimulationError::InvalidConfig(error.clone()))
 }
 
 /// The request and input a resolved task runs as, on this host's engine

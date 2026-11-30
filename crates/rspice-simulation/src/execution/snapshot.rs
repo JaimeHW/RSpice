@@ -198,11 +198,11 @@ pub struct ExecutionTargetCapabilities {
 }
 
 impl ExecutionTargetCapabilities {
-    pub const fn current() -> Self {
+    pub fn current() -> Self {
         #[cfg(target_arch = "wasm32")]
         let label = "Browser module worker";
         #[cfg(not(target_arch = "wasm32"))]
-        let label = "Desktop background thread";
+        let label = "Desktop task pool";
 
         Self {
             label,
@@ -212,13 +212,25 @@ impl ExecutionTargetCapabilities {
             // analysis service and core long-running loop.
             cancellable: true,
             sealed_netlist_input: true,
-            // The controller intentionally preserves ordered task semantics.
-            max_parallel_tasks: 1,
+            max_parallel_tasks: machine_parallel_tasks(),
         }
     }
 
     pub const fn label(&self) -> &'static str {
         self.label
+    }
+
+    /// The most tasks of one run this target solves at once: a desktop's
+    /// cores, the browser's one worker. The controller narrows it to what
+    /// memory and the reader's preference allow.
+    pub const fn max_parallel_tasks(&self) -> u64 {
+        self.max_parallel_tasks
+    }
+
+    /// What the target does with a run's tasks, in the reader's words:
+    /// "Up to 12 tasks at once", or "One task at a time".
+    pub fn pool_words(&self) -> String {
+        pool_words(usize::try_from(self.max_parallel_tasks).unwrap_or(usize::MAX))
     }
 
     fn encode(&self, writer: &mut CanonicalWriter) {
@@ -228,6 +240,31 @@ impl ExecutionTargetCapabilities {
         writer.bool(self.cancellable);
         writer.bool(self.sealed_netlist_input);
         writer.u64(self.max_parallel_tasks);
+    }
+}
+
+/// How many tasks of one run this machine solves at once: one a core on a
+/// desktop, where each task's own parallel work shares the same cores (see
+/// [`crate::runner::SimulationRunner::run_in_shared_pool`]); one in a
+/// browser, whose run has one worker.
+fn machine_parallel_tasks() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::available_parallelism().map_or(1, |cores| cores.get() as u64)
+    }
+}
+
+/// `width` tasks at once in the reader's words: "Up to 12 tasks at once", or
+/// "One task at a time".
+pub fn pool_words(width: usize) -> String {
+    if width <= 1 {
+        "One task at a time".to_owned()
+    } else {
+        format!("Up to {width} tasks at once")
     }
 }
 
@@ -639,7 +676,8 @@ pub struct PreparedRunMetadata {
     pub task_count: usize,
     pub saved_output_contract_count: usize,
     pub pvt_point_count: usize,
-    pub target: &'static str,
+    /// What the target does with the run's tasks: "Up to 12 tasks at once".
+    pub target: String,
     pub save_policy: &'static str,
     pub model_identity_count: usize,
     pub advisories: Vec<String>,
@@ -678,6 +716,8 @@ pub struct AuthorizedRunDispatch {
     configuration: Option<rspice_results::run_receipt::RunConfiguration>,
     /// What the run sets the engine to, as its run records it.
     facts: Option<rspice_results::run_facts::RunFacts>,
+    /// What one of its tasks needs of the machine's memory at its peak.
+    task_memory_bytes: u64,
 }
 
 /// Opaque task/netlist pair accepted by the runner's sole production start.
@@ -790,6 +830,12 @@ impl AuthorizedRunDispatch {
     pub fn facts(&self) -> Option<&rspice_results::run_facts::RunFacts> {
         self.facts.as_ref()
     }
+
+    /// What one of the run's tasks needs of the machine's memory at its
+    /// peak, read off its flattened deck: what bounds how many run at once.
+    pub const fn task_memory_bytes(&self) -> u64 {
+        self.task_memory_bytes
+    }
 }
 
 impl AuthorizedTaskDispatch {
@@ -848,6 +894,13 @@ impl AuthorizedTaskDispatch {
 
     pub const fn source_basis_digest(&self) -> ContentDigest {
         self.source_basis_digest
+    }
+
+    /// Whether the task runs Verilog-A or Verilog designs. Their file writes
+    /// are ordered across the run (an analysis appends to what an earlier one
+    /// wrote, LRM 9.5.1.1), so two such tasks never solve at once.
+    pub fn runs_hdl(&self) -> bool {
+        !self.project_veriloga_runtimes.is_empty()
     }
 
     pub fn resolve_dependency_artifacts(
@@ -1131,6 +1184,10 @@ pub struct PreparedRunSnapshot {
     /// needs more than is free and fits what is installed. Not sealed: it
     /// says what the machine had as the run was prepared, not what runs.
     memory_warning: Option<super::run_memory::MemoryWarning>,
+    /// What one task of the run needs of the machine's memory at its peak,
+    /// read off the flattened deck: how many of its tasks the free memory
+    /// lets run at once. Not sealed: it is read from what is sealed.
+    task_memory_bytes: u64,
     /// What the run sets the engine to, once its preparation has read it.
     /// Not sealed: it is read from what is sealed.
     facts: Option<rspice_results::run_facts::RunFacts>,
@@ -1730,6 +1787,9 @@ impl PreparedRunSnapshot {
         let memory_warning = hierarchy
             .as_ref()
             .and_then(crate::netlist_preparation::ExecutableHierarchy::memory_warning);
+        let task_devices = hierarchy
+            .as_ref()
+            .map(crate::netlist_preparation::ExecutableHierarchy::devices);
         let (parsed_netlist, flattened) = match hierarchy {
             Some(hierarchy) => {
                 let (parsed, flattened) = hierarchy.into_parts();
@@ -1941,6 +2001,9 @@ impl PreparedRunSnapshot {
             configuration: parts.configuration,
             source_lines: None,
             memory_warning,
+            task_memory_bytes: super::run_memory::task_peak_bytes(
+                task_devices.unwrap_or(parsed_netlist.elements.len()),
+            ),
             facts: None,
         };
 
@@ -2012,7 +2075,7 @@ impl PreparedRunSnapshot {
                 .map(|task| task.saved_output_contracts.len())
                 .sum(),
             pvt_point_count: self.pvt_points.len(),
-            target: self.target.label(),
+            target: self.target.pool_words(),
             save_policy: self.save_policy.label(),
             model_identity_count: self.model_identities.len(),
             advisories: self.advisories.clone(),
@@ -2138,6 +2201,7 @@ impl PreparedRunSnapshot {
             hierarchy_map,
             configuration: self.configuration,
             facts: self.facts,
+            task_memory_bytes: self.task_memory_bytes,
         })
     }
 }

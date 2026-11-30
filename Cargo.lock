@@ -6181,6 +6181,7 @@ dependencies = [
  "libc",
  "log",
  "num-complex",
+ "rayon",
  "ron",
  "rspice-core",
  "rspice-core-netlist",
