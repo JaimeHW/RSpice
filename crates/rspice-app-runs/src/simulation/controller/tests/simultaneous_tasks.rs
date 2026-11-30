@@ -434,6 +434,7 @@ fn a_run_whose_memory_holds_two_tasks_solves_at_most_two_at_once() {
 /// their turn, and starts none of those still waiting.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+#[allow(clippy::print_stderr, reason = "the latency is the measurement")]
 fn stop_ends_every_solving_task_and_starts_none_after_it() {
     // Two at once, so four wait when Stop is pressed.
     let mut state = deck_host(LONG, 2);
@@ -573,6 +574,7 @@ fn a_second_run_waits_behind_the_first_and_a_removed_one_never_starts() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[ignore = "a measurement, run by hand"]
+#[allow(clippy::print_stderr, reason = "the times are the measurement")]
 fn ninety_task_corner_plan_wall_time() {
     use super::super::test_execution::pvt::run_set_divider;
     use crate::simulation::plan::AnalysisDraft;

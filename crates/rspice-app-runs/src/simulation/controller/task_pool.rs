@@ -16,6 +16,10 @@ use crate::simulation::execution::AuthorizedTaskDispatch;
 use rspice_simulation::execution_artifact::PreparedArtifactProducer;
 
 /// A task of the running run that its run has not kept a result for yet.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one is moved a few times per task, beside a solve; a box per task buys nothing"
+)]
 pub(super) enum PendingTask {
     /// Waiting for its turn, or for the tasks it needs.
     Queued(AuthorizedTaskDispatch),

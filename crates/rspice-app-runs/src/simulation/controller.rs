@@ -159,6 +159,10 @@ pub struct SimulationCampaignDispatchReceipt {
 //=============================================================================
 
 /// The task whose turn has come: one waiting, or one started before its turn.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one is moved a few times per task, beside a solve; a box per task buys nothing"
+)]
 enum NextTask {
     Waiting(crate::simulation::execution::AuthorizedTaskDispatch),
     Early(Box<task_pool::StartedEarly>),
@@ -166,6 +170,10 @@ enum NextTask {
 
 /// How the task whose turn has come starts: now, on the followed runner, or
 /// as it already did, on a runner of its own.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one is moved a few times per task, beside a solve; a box per task buys nothing"
+)]
 enum TaskStart {
     Now(crate::simulation::execution::AuthorizedTaskDispatch),
     Early(Result<task_pool::EarlyRun, Box<SimulationError>>),

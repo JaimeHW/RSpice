@@ -10,6 +10,10 @@ use super::*;
 use crate::simulation::execution::AuthorizedRunDispatch;
 
 /// A run, or a campaign of runs, waiting for the running one to end.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a waiting run is moved once, into the queue and out of it"
+)]
 pub(super) enum QueuedWork {
     Run {
         ticket: u64,
