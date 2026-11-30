@@ -396,12 +396,27 @@ const MENU_FIELD_INSET: f32 = 7.0;
 /// The widest count the levels field shows whole.
 const LEVELS_FIELD_DIGITS: &str = "0000";
 
-/// The Save menu's button label: what a run keeps, the mode first, and under
-/// "Save all" each choice that changes what it keeps, in a few words.
+/// The Save menu's button label: the mode, and under "Save all" whether a
+/// choice there differs from its default. It is as wide whatever the
+/// choices are, so the bar's neighbours keep their places; its hover names
+/// them ([`save_hover`]).
 #[must_use]
-pub fn save_label(policy: &SimulationSavePolicy) -> String {
-    if policy.output_selection_mode == OutputSelectionMode::ExplicitOnly {
-        return "Save: selected only".to_owned();
+pub fn save_label(policy: &SimulationSavePolicy) -> &'static str {
+    match policy.output_selection_mode {
+        OutputSelectionMode::ExplicitOnly => "Save: selected only",
+        OutputSelectionMode::SaveAll if policy.narrows() => "Save: all signals, custom",
+        OutputSelectionMode::SaveAll => "Save: all signals",
+    }
+}
+
+/// The Save menu's button hover: under "Save all" with a choice changed,
+/// what a run keeps, each choice that differs from its default in a few
+/// words; else what the menu sets.
+#[must_use]
+pub fn save_hover(policy: &SimulationSavePolicy) -> String {
+    if policy.output_selection_mode == OutputSelectionMode::ExplicitOnly || !policy.narrows() {
+        return "What a run keeps beside the outputs, and what it keeps of its waveforms"
+            .to_owned();
     }
     let levels = policy.levels.map(|below| match below {
         0 => "top level".to_owned(),
@@ -417,7 +432,7 @@ pub fn save_label(policy: &SimulationSavePolicy) -> String {
     let quantities = policy
         .device_quantities
         .then(|| "operating points".to_owned());
-    std::iter::once("Save: all signals".to_owned())
+    std::iter::once("All signals".to_owned())
         .chain([levels, currents, power, quantities].into_iter().flatten())
         .collect::<Vec<_>>()
         .join(", ")
@@ -425,15 +440,14 @@ pub fn save_label(policy: &SimulationSavePolicy) -> String {
 
 /// The Save menu: what a run keeps beside the outputs, how "Save all" is
 /// narrowed or added to, and the choices about a run's waveforms. Its label
-/// says the first two. Each row stays open, so several are set in one
-/// visit.
+/// says the first and whether the second is changed; its hover names how.
+/// Each row stays open, so several are set in one visit.
 fn save_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SaveChoice> {
     let policy = cx.model.sim_setup.save_policy;
-    let label = save_label(&policy);
-    let response = Button::new(&label)
+    let response = Button::new(save_label(&policy))
         .menu()
         .show(ui)
-        .on_hover_text("What a run keeps beside the outputs, and what it keeps of its waveforms");
+        .on_hover_text(save_hover(&policy));
     let mut choice = None;
     let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
     let modes = [

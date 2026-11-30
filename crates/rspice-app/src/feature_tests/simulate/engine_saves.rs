@@ -591,11 +591,15 @@ fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
 /// Top level only, chosen from the Save menu, keeps the top level's signals
 /// and none inside a subcircuit: a 1 V source across one instance of a
 /// two-resistor ladder, whose own nets and 0 V source the default run keeps
-/// and the narrowed run does not. The menu's button says the narrowing.
+/// and the narrowed run does not. The menu's button says a choice under
+/// "Save all" is changed, and its hover names it; with every choice changed
+/// the label is the same and the hover names each.
 #[test]
 fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
     use egui::accesskit::Role;
-    use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::save_label;
+    use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::{
+        save_hover, save_label,
+    };
     use rspice_results::analysis_type::AnalysisType;
 
     let mut engineer = Engineer::new_project("levels");
@@ -635,12 +639,25 @@ fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
     e.escape();
     assert_eq!(policy(e).levels, Some(0));
     let label = save_label(&policy(e));
-    assert_eq!(label, "Save: all signals, top level");
+    assert_eq!(label, "Save: all signals, custom");
+    assert_eq!(save_hover(&policy(e)), "All signals, top level");
     assert!(
         e.step(Vec::new())
             .iter()
             .any(|control| control.role == Role::Button && control.label == label),
-        "the button says the narrowing"
+        "the button says a choice is changed"
+    );
+    let everything = SimulationSavePolicy {
+        levels: Some(12),
+        currents: SavedCurrents::AllTerminals,
+        power: true,
+        device_quantities: true,
+        ..policy(e)
+    };
+    assert_eq!(save_label(&everything), label, "the label keeps its width");
+    assert_eq!(
+        save_hover(&everything),
+        "All signals, 12 levels down, terminal currents, device power, operating points"
     );
 
     let top = e.run();

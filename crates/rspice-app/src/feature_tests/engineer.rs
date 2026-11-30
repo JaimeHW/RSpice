@@ -507,12 +507,12 @@ impl Engineer {
     }
 
     /// The Save menu on the plan's Outputs page opened from its button,
-    /// which names what is saved now; the page is open.
+    /// whose label says what is saved now; the page is open.
     pub(super) fn open_save_menu(&mut self) {
         use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::save_label;
 
         let saved = save_label(&self.replay.app.state.model.sim_setup.save_policy);
-        self.press(&saved, Role::Button);
+        self.press(saved, Role::Button);
     }
 
     /// A new cell `cell` with a schematic, from File > New cell…, its sheet
