@@ -869,6 +869,23 @@ impl SpectreStatisticsPlan {
         unmatched
     }
 
+    /// The statistics blocks a model file states, as a deck that includes
+    /// the file reads them. A file that states none, or is not a Spectre
+    /// source, states an empty plan.
+    pub fn of_model_source(path: &std::path::Path, source: &str) -> Result<Self, String> {
+        let adapted = super::spectre_adapter::adapt_spectre_model_library(path, source)
+            .map_err(|error| error.to_string())?;
+        let mut plan = Self::default();
+        for line in adapted.lines() {
+            if let Some(decoded) = Self::decode_directive(line) {
+                let decoded = decoded.map_err(|error| error.to_string())?;
+                plan.variations.extend(decoded.variations);
+                plan.correlations.extend(decoded.correlations);
+            }
+        }
+        Ok(plan)
+    }
+
     /// Decode one `.RSPICE_SPECTRE_STAT` line, or report that the line is not
     /// one.
     ///
