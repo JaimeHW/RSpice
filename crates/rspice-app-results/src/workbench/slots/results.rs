@@ -24,8 +24,6 @@ pub struct ResultsState {
     /// manifest it carries would otherwise outgrow the slot's stack budget.
     pub run_details: Option<Box<crate::workbench::docks::RunDetailsDialogState>>,
 
-    /// Waveform calculator dialog open
-    pub waveform_calculator_dialog: bool,
     /// The expression and unit diagnostics tool.
     pub expression_diagnostics_dialog: bool,
     /// Clear result history…, while it asks what to delete.

@@ -49,7 +49,6 @@ pub mod workbench {
         TogglePreference,
     };
     pub(crate) use rspice_app_workbench::workbench::framework;
-    pub(crate) use rspice_app_workbench::workbench::layout;
     pub(crate) use rspice_app_workbench::workbench::localization;
     pub(crate) use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
     pub(crate) use rspice_ui_kit::panels as design_system;

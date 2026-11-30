@@ -533,9 +533,6 @@ fn each_term_of_the_dialog_gate_makes_the_application_modal_on_its_own() {
 /// as it stands rather than ruling on each; a change to any row is a
 /// behaviour change and is made on purpose.
 const OUTSIDE_THE_DIALOG_GATE: &[DialogRow] = &[
-    ("waveform_calculator_dialog", |dialogs| {
-        dialogs.results.waveform_calculator_dialog = true;
-    }),
     ("expression_diagnostics_dialog", |dialogs| {
         dialogs.results.expression_diagnostics_dialog = true;
     }),
@@ -572,16 +569,6 @@ fn what_is_drawn_outside_the_dialog_gate_leaves_the_application_modeless() {
             "`{term}` is not a term of the gate today"
         );
     }
-}
-
-#[test]
-fn modeless_waveform_calculator_does_not_block_workspace_shortcuts() {
-    let mut dialogs = AppState::default();
-    dialogs.results.waveform_calculator_dialog = true;
-    assert!(
-        !dialogs.dialog_modal_open(),
-        "the modeless calculator must leave plot and workspace shortcuts active"
-    );
 }
 
 #[test]

@@ -26,6 +26,9 @@ const DIGITS: usize = 4;
 /// A list row's height and its words' inset from the pane's edges.
 const ROW: f32 = 24.0;
 const INSET: f32 = 10.0;
+/// The narrowest the expression field gets beside its result: a call and
+/// its arguments in view while they are typed.
+const MIN_FIELD: f32 = 280.0;
 
 /// What a press asks of the home the calculator stands in: the parts that
 /// reach beyond the panel.
@@ -144,7 +147,43 @@ impl CalculatorPanel {
         let c = &t.color;
         let id = Self::expression_id();
         let result = self.result_words(simulation);
-        let result_width = (width * 0.34).clamp(160.0, 360.0);
+        let (text, color, font) = match (&self.outcome, &result) {
+            (Some(Err(error)), _) => (
+                error.clone(),
+                c.err,
+                theme::sans(tokens::FS_1, FontWeight::Regular),
+            ),
+            (_, Some(words)) => (
+                words.clone(),
+                c.text,
+                theme::mono(tokens::FS_1, FontWeight::Regular),
+            ),
+            _ => (
+                String::new(),
+                c.text,
+                theme::sans(tokens::FS_1, FontWeight::Regular),
+            ),
+        };
+        // The result reads whole beside the field, which keeps room to type
+        // in. A result wider than the room left drops its last parts, so no
+        // reading is cut in half; only a first part wider than the room is
+        // cut. The whole result reads on hover.
+        let room = (width - MIN_FIELD - 8.0).max(0.0);
+        let measure = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), color)
+                .size()
+                .x
+        };
+        let mut shown = text.clone();
+        while measure(&shown) > room {
+            match shown.rfind(" \u{b7} ") {
+                Some(at) => shown.truncate(at),
+                None => break,
+            }
+        }
+        let result_width = measure(&shown).min(room).ceil();
+        let whole = (shown != text).then_some(text);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let output = egui::TextEdit::singleline(&mut self.expression)
@@ -175,27 +214,13 @@ impl CalculatorPanel {
                     egui::Stroke::new(2.0, c.err),
                 );
             }
-            let (text, color, font) = match (&self.outcome, &result) {
-                (Some(Err(error)), _) => (
-                    error.clone(),
-                    c.err,
-                    theme::sans(tokens::FS_1, FontWeight::Regular),
-                ),
-                (_, Some(words)) => (
-                    words.clone(),
-                    c.text,
-                    theme::mono(tokens::FS_1, FontWeight::Regular),
-                ),
-                _ => (
-                    String::new(),
-                    c.text,
-                    theme::sans(tokens::FS_1, FontWeight::Regular),
-                ),
-            };
-            ui.add_sized(
+            let label = ui.add_sized(
                 egui::vec2(result_width, response.rect.height()),
-                egui::Label::new(egui::RichText::new(text).font(font).color(color)).truncate(),
+                egui::Label::new(egui::RichText::new(shown).font(font).color(color)).truncate(),
             );
+            if let Some(whole) = whole {
+                label.on_hover_text(whole);
+            }
         });
     }
 
@@ -330,8 +355,21 @@ impl CalculatorPanel {
                         ui.close();
                     }
                 });
+            let width = ui.min_rect().width();
+            ui.data_mut(|data| data.insert_temp(Self::verbs_id(), width));
         });
         asks
+    }
+
+    fn verbs_id() -> egui::Id {
+        egui::Id::new("rspice.calculator.verbs-width")
+    }
+
+    /// How wide the verbs were last drawn, so the expression line takes the
+    /// rest of the bar; a first frame guesses.
+    pub(super) fn verbs_width(ui: &Ui) -> f32 {
+        ui.data(|data| data.get_temp(Self::verbs_id()))
+            .unwrap_or(440.0)
     }
 
     /// The catalogue: a search over every name and summary, then the

@@ -72,13 +72,14 @@ fn incompatible_result_viewer_command_is_disabled_and_cannot_navigate() {
 }
 
 #[test]
-fn exposed_results_calculator_opens_the_real_editor_dialog() {
+fn exposed_results_calculator_opens_the_dock_page_over_results() {
     let mut app = RSpiceApp::test_instance();
-    assert!(!app.state.results.waveform_calculator_dialog);
+    assert!(!app.state.workbench.dock_shows(ConsolePage::Calculator));
 
     app.execute_command_key(ResultsCommand::WaveformCalculator.key());
 
-    assert!(app.state.results.waveform_calculator_dialog);
+    assert!(app.state.workbench.dock_shows(ConsolePage::Calculator));
+    assert_eq!(app.state.workbench.workspace, Workspace::Results);
 }
 
 #[test]

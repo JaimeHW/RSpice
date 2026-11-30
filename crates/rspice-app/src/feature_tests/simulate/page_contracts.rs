@@ -445,7 +445,9 @@ fn every_expression_editor_handoff_opens_the_surface_it_names() {
     // The shell answers the hand-off once the page has drawn.
     app.after_contribution();
     assert!(
-        app.state.results.waveform_calculator_dialog,
+        app.state.workbench.dock_shows(
+            rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Calculator
+        ),
         "the calculator hand-off opens the calculator"
     );
 

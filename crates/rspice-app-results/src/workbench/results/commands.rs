@@ -450,7 +450,7 @@ impl ResultsCommand {
                 NONE,
             ),
             Self::WaveformCalculator => (
-                "Calculator…",
+                "Calculator",
                 "Results",
                 PROJECT,
                 ShortcutContext::ResultsWorkspace,

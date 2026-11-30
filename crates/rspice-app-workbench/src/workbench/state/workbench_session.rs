@@ -983,6 +983,15 @@ impl WorkbenchSession {
         self.plot_put_away = false;
     }
 
+    /// Open the dock on its Calculator page over Results, the one place the
+    /// calculator stands, as the Calculator command and Send to calculator
+    /// ask.
+    pub fn show_calculator_page(&mut self) {
+        self.activate(Workspace::Results);
+        self.open_console();
+        self.console_page = ConsolePage::Calculator;
+    }
+
     /// Collapse the dock the reader asked to collapse. On a page that plots
     /// in the dock, a run then leaves it collapsed until the reader opens
     /// the plot again.

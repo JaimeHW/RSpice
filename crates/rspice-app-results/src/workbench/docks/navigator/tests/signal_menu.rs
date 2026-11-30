@@ -34,7 +34,10 @@ fn a_signal_sent_to_the_calculator_opens_it_holding_the_signal_and_its_spectrum_
     ));
 
     host.run_command(ResultsCommand::SendTraceToCalculator);
-    assert!(host.results.waveform_calculator_dialog);
+    assert!(
+        host.workbench
+            .dock_shows(crate::workbench::state::ConsolePage::Calculator)
+    );
     assert_eq!(host.results.calculator_panel.expression, "V(in)");
 
     host.run_command(ResultsCommand::TraceSpectrum);

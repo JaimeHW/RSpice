@@ -267,11 +267,6 @@ const DIALOGS: &[FeatureDialog<ResultsFeature>] = &[
         render: render_result_import,
     },
     FeatureDialog {
-        key: DialogKey("results.calculator"),
-        is_open: |results| results.waveform_calculator_dialog,
-        render: calculator::show,
-    },
-    FeatureDialog {
         key: DialogKey("results.expression_diagnostics"),
         is_open: |results| results.expression_diagnostics_dialog,
         render: expression_diagnostics::show,
@@ -927,7 +922,7 @@ impl CommandSet for ResultsCommand {
                     &mut results_parts(cx),
                 );
             }
-            Self::WaveformCalculator => cx.state.waveform_calculator_dialog = true,
+            Self::WaveformCalculator => cx.wb.show_calculator_page(),
             Self::ExpressionDiagnostics => cx.state.expression_diagnostics_dialog = true,
             Self::CompareResultDatasets => {
                 crate::workbench::documents::result_document::open_compare(&mut results_parts(cx));
@@ -986,7 +981,7 @@ impl CommandSet for ResultsCommand {
                     let panel = &mut cx.state.calculator_panel;
                     panel.clear();
                     panel.expression = name;
-                    cx.state.waveform_calculator_dialog = true;
+                    cx.wb.show_calculator_page();
                 }
             }
             Self::TraceSpectrum => {
