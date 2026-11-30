@@ -1122,8 +1122,10 @@ fn statistical_deferred_file_waveforms_are_rejected_before_dispatch() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+/// A run authorized while a batch goes takes its authorization into the
+/// queue and waits; the batch going is left as it was.
 #[test]
-fn active_batch_reentry_preserves_prepared_authorization_and_batch_metadata() {
+fn a_run_authorized_while_a_batch_goes_waits_and_leaves_the_batch_alone() {
     let mut state = RunTestHost::default();
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
     state
@@ -1136,7 +1138,6 @@ fn active_batch_reentry_preserves_prepared_authorization_and_batch_metadata() {
     let snapshot =
         SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::ManualDeck)
             .expect("prepare replacement request");
-    let prepared_digest = snapshot.digest();
     controller
         .retain_prepared_from(&state, snapshot)
         .expect("authorize replacement request");
@@ -1159,17 +1160,22 @@ fn active_batch_reentry_preserves_prepared_authorization_and_batch_metadata() {
         Some("existing sealed batch")
     );
     assert_eq!(state.model.simulation.retained.runs.len(), 1);
+    assert!(controller.run_authorization.retained_snapshot().is_none());
     assert_eq!(
-        controller
-            .run_authorization
-            .retained_snapshot()
-            .map(|snapshot| snapshot.digest()),
-        Some(prepared_digest)
+        state.model.simulation.execution.queued_runs.len(),
+        1,
+        "the authorized run waits"
     );
+    assert!(matches!(
+        controller.run_queue.front(),
+        Some(crate::simulation::controller::run_queue::QueuedWork::Run { .. })
+    ));
 }
 
+/// A run authorized while a finished task waits to be polled waits behind
+/// it, rather than replacing the runner that holds the task's result.
 #[test]
-fn unpolled_completion_reentry_does_not_consume_or_replace_authorization() {
+fn a_run_authorized_while_a_finished_task_is_unpolled_waits_behind_it() {
     let mut state = RunTestHost::default();
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
     state
@@ -1182,7 +1188,6 @@ fn unpolled_completion_reentry_does_not_consume_or_replace_authorization() {
     let snapshot =
         SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::ManualDeck)
             .expect("prepare replacement request");
-    let prepared_digest = snapshot.digest();
     controller
         .retain_prepared_from(&state, snapshot)
         .expect("authorize replacement request");
@@ -1195,13 +1200,12 @@ fn unpolled_completion_reentry_does_not_consume_or_replace_authorization() {
 
     assert!(state.model.simulation.retained.runs.is_empty());
     assert_eq!(controller.total_analyses, 0);
-    assert_eq!(
-        controller
-            .run_authorization
-            .retained_snapshot()
-            .map(|snapshot| snapshot.digest()),
-        Some(prepared_digest)
-    );
+    assert!(controller.run_authorization.retained_snapshot().is_none());
+    assert_eq!(state.model.simulation.execution.queued_runs.len(), 1);
+    assert!(matches!(
+        controller.run_queue.front(),
+        Some(crate::simulation::controller::run_queue::QueuedWork::Run { .. })
+    ));
     assert!(!controller.runner.can_accept_prepared_task());
 }
 

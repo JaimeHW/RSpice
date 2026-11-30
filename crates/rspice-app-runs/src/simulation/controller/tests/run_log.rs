@@ -3,6 +3,7 @@
 use super::*;
 use crate::diagnostics::LogSource;
 use crate::simulation::controller::test_execution;
+use rspice_app_state::workbench::preferences::ScalarPreference;
 
 /// Two analyses, so the first task's completion dispatches the second in the
 /// same call.
@@ -15,7 +16,18 @@ const TWO_ANALYSES: &str = "* run log fixture\n\
     .end\n";
 
 fn start_manual_batch(source: &str) -> (RunTestHost, SimulationController) {
+    start_manual_batch_at(source, 0)
+}
+
+/// As [`start_manual_batch`], with Simultaneous tasks at `simultaneous`
+/// (0 for Auto).
+fn start_manual_batch_at(source: &str, simultaneous: u32) -> (RunTestHost, SimulationController) {
     let mut state = RunTestHost::default();
+    state
+        .model
+        .preferences
+        .set_scalar(ScalarPreference::SimultaneousTasks, simultaneous)
+        .expect("the count is one the preference holds");
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
     state
         .model
@@ -61,13 +73,15 @@ fn inventory_lines(state: &RunTestHost, run_sequence: u64) -> usize {
 
 /// A task that finishes between the frame's drain and its poll still has its
 /// last lines in the engine queue. Dispatching the next task clears that
-/// queue, so the poll takes them into the run first.
+/// queue, so the poll takes them into the run first. One task at a time, so
+/// the next task is dispatched by that poll; at several, it started early
+/// with lines of its own (the simultaneous tasks tests read those).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_tasks_last_engine_lines_land_in_its_run_before_the_next_task_dispatches() {
     crate::diagnostics::engine_log::studio_logger_for_tests();
     let export_io = MockExportWorkflowIo::default();
-    let (mut state, mut controller) = start_manual_batch(TWO_ANALYSES);
+    let (mut state, mut controller) = start_manual_batch_at(TWO_ANALYSES, 1);
     let run_sequence = controller.current_run_id.expect("the batch has a run");
     assert_eq!(controller.total_analyses, 2);
 
