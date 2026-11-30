@@ -364,7 +364,7 @@ impl SimulationController {
                 self.current_save_policy =
                     crate::simulation::execution::SavePolicy::RetainEngineProducedResults;
                 self.live_transient.clear();
-                self.current_task_clock = None;
+                self.retire_followed_task();
                 self.current_source_domain = AnalysisResultSourceDomain::SimulationPlan;
                 self.current_deck_outputs = Default::default();
                 self.current_run_id = None;

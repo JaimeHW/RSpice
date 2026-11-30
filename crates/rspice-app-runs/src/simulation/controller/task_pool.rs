@@ -53,14 +53,17 @@ pub(super) struct EarlyRun {
 /// run's tables show.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TaskClock {
+    /// The prepared task, as its result's provenance names it.
+    pub(super) instance: crate::product::AnalysisInstanceId,
     pub(super) started: crate::time_compat::Instant,
     pub(super) started_unix: f64,
     pub(super) finished: Option<(crate::time_compat::Instant, f64)>,
 }
 
 impl TaskClock {
-    pub(super) fn now() -> Self {
+    pub(super) fn now(instance: crate::product::AnalysisInstanceId) -> Self {
         Self {
+            instance,
             started: crate::time_compat::Instant::now(),
             started_unix: unix_seconds(),
             finished: None,
@@ -79,6 +82,15 @@ impl TaskClock {
         match self.finished {
             Some((finished, _)) => finished.duration_since(self.started),
             None => self.started.elapsed(),
+        }
+    }
+
+    /// The task's row in the run's tables.
+    fn row(&self) -> crate::state::StartedTask {
+        crate::state::StartedTask {
+            instance: self.instance,
+            started: self.started_unix,
+            finished: self.finished.map(|(_, unix)| unix),
         }
     }
 }
@@ -229,6 +241,9 @@ impl SimulationController {
         {
             return;
         }
+        // A task this frame finds ended is noted ended before another takes
+        // its core, so no two clocks say more solved at once than did.
+        self.note_finished_tasks();
         let mut solving = usize::from(self.runner.is_running())
             + self
                 .pending_analyses
@@ -278,7 +293,7 @@ impl SimulationController {
         let turn = TaskTurn::of(&task);
         let streams = self.streams_live_for(&turn.saved_output_contracts);
         let mut runner = self.pool.runner_for_run_of(&self.runner);
-        let clock = TaskClock::now();
+        let clock = TaskClock::now(turn.instance_id);
         let start = match Self::start_on(&mut runner, task, &self.execution_artifacts, streams) {
             Ok((artifact_producer, periodic_carrier_hz)) => Ok(EarlyRun {
                 runner,
@@ -351,10 +366,21 @@ impl SimulationController {
     pub(super) fn clear_pending_tasks(&mut self) {
         for task in self.pending_analyses.drain(..) {
             if let PendingTask::Started(early) = task
-                && let Ok(run) = early.start
+                && let Ok(mut run) = early.start
             {
+                run.clock.finish();
+                self.ended_tasks.push(run.clock.row());
                 self.pool.stop(run.runner);
             }
+        }
+    }
+
+    /// Note the task followed until now among the run's ended tasks, as its
+    /// turn passes or the run ends.
+    pub(super) fn retire_followed_task(&mut self) {
+        if let Some(mut clock) = self.current_task_clock.take() {
+            clock.finish();
+            self.ended_tasks.push(clock.row());
         }
     }
 
@@ -371,30 +397,19 @@ impl SimulationController {
             })
     }
 
-    /// The tasks of the running run that have started and whose results it
-    /// does not hold yet, in declared order, as the run's tables show them.
+    /// Every task of the latest run that has started, in declared order, as
+    /// the run's tables show them: those whose turn has passed, the one
+    /// followed, and those started before their turn.
     pub(super) fn started_tasks(&self) -> Vec<crate::state::StartedTask> {
-        let followed = self
-            .current_provenance
-            .as_ref()
-            .zip(self.current_task_clock)
-            .map(|(provenance, clock)| (provenance.source_instance_id(), clock));
         let early = self.pending_analyses.iter().filter_map(|task| match task {
-            PendingTask::Started(early) => early
-                .start
-                .as_ref()
-                .ok()
-                .map(|run| (early.turn.instance_id, run.clock)),
+            PendingTask::Started(early) => early.start.as_ref().ok().map(|run| run.clock.row()),
             PendingTask::Queued(_) => None,
         });
-        followed
-            .into_iter()
+        self.ended_tasks
+            .iter()
+            .cloned()
+            .chain(self.current_task_clock.as_ref().map(TaskClock::row))
             .chain(early)
-            .map(|(instance, clock)| crate::state::StartedTask {
-                instance,
-                started: clock.started_unix,
-                finished: clock.finished.map(|(_, unix)| unix),
-            })
             .collect()
     }
 }

@@ -242,6 +242,9 @@ pub struct SimulationController {
     /// When the followed task started and finished, for its line in the
     /// run's log and its row in the run's tables.
     current_task_clock: Option<task_pool::TaskClock>,
+    /// The tasks of the latest run whose turn has passed, or which were
+    /// stopped before it came, with when each started and ended.
+    ended_tasks: Vec<crate::state::StartedTask>,
     /// What the run advised when it started, which its tasks' engine logs
     /// repeat and its log states once.
     current_advisories: Vec<String>,
@@ -360,6 +363,7 @@ impl SimulationController {
             current_deck_outputs: Default::default(),
             current_run_id: None,
             current_task_clock: None,
+            ended_tasks: Vec::new(),
             current_advisories: Vec::new(),
             current_engine_lines: HashMap::new(),
             live_transient: LiveTransientAccumulator::default(),
@@ -855,6 +859,7 @@ impl SimulationController {
 
         // How many of its tasks solve at once is settled as it starts: the
         // memory free now is what its tasks will share.
+        self.ended_tasks.clear();
         self.pool.width = task_pool::pool_width(
             state.model().preferences.simultaneous_tasks(),
             dispatch.task_memory_bytes(),
@@ -983,6 +988,7 @@ impl SimulationController {
         self.total_analyses = 0;
         self.task_clock = None;
         self.current_task_clock = None;
+        self.ended_tasks.clear();
         self.transient_post = transient_post::TransientPostCoordinator::default();
         self.active_campaign = None;
     }
@@ -1016,7 +1022,7 @@ impl SimulationController {
         self.current_config_digest = None;
         self.current_op_effective_source_content_digest = None;
         self.current_saved_output_contracts.clear();
-        self.current_task_clock = None;
+        self.retire_followed_task();
         self.clear_live_preview();
         self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
 
@@ -1277,7 +1283,7 @@ impl SimulationController {
         let start_result = match start {
             TaskStart::Now(task) => {
                 let streams = self.streams_live();
-                let clock = task_pool::TaskClock::now();
+                let clock = task_pool::TaskClock::now(instance_id);
                 Self::start_on(&mut self.runner, task, &self.execution_artifacts, streams)
                     .map(|started| (started, clock))
             }
@@ -2183,7 +2189,7 @@ impl SimulationController {
         self.current_source_domain = AnalysisResultSourceDomain::SimulationPlan;
         self.current_deck_outputs = Default::default();
         self.current_run_id = None;
-        self.current_task_clock = None;
+        self.retire_followed_task();
         self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
         self.current_analysis_idx = 0;
         self.total_analyses = 0;

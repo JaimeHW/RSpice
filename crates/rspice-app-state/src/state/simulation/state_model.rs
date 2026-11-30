@@ -60,10 +60,10 @@ pub struct SimulationExecutionState {
     /// Where a run of several tasks stands, while one of them runs.
     pub task_progress: Option<TaskProgress>,
 
-    /// The tasks of the running run that have started and whose results its
-    /// run does not hold yet, in the order the run declares them. Several
-    /// solve at once; each result enters the run in that order, whatever
-    /// order they finish in.
+    /// Every task of the latest run that has started, in the order the run
+    /// declares them, with when it started and finished: kept until the
+    /// next run starts. Several solve at once; each result enters the run in
+    /// that order, whatever order they finish in.
     pub started_tasks: Vec<StartedTask>,
 
     /// The runs waiting for the running one to end, first to start first.
@@ -77,8 +77,8 @@ pub struct SimulationExecutionState {
     pub ended: Option<RunEnded>,
 }
 
-/// A task of the running run that has started: which one, when, and when it
-/// finished, if it has. A finished task waits for the tasks declared before
+/// A task of the latest run that has started: which one, when, and when it
+/// finished or was stopped, if it has. A finished task waits for the tasks declared before
 /// it, so its result enters the run in declared order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StartedTask {

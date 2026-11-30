@@ -1097,6 +1097,7 @@ mod periodic_own_dc_solve;
 mod periodic_port_noise;
 mod run_checks;
 mod run_log;
+mod simultaneous_tasks;
 mod small_signal_bias;
 
 mod pvt_family;
