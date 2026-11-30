@@ -237,6 +237,9 @@ impl TransientRowLayout {
 /// order at every point.
 pub(in crate::engine) struct SavedDeviceOps<'s> {
     saves: &'s crate::netlist::SaveSet,
+    /// `(device, parameter)` of each value kept beside the ones the list names: a lead current a
+    /// lead power reads.
+    also: Vec<(String, &'static str)>,
     /// Per device, whether each of its values (its own, then its module's) is kept.
     kept: std::cell::RefCell<std::collections::HashMap<String, Vec<bool>>>,
 }
@@ -245,8 +248,22 @@ impl<'s> SavedDeviceOps<'s> {
     pub(in crate::engine) fn new(saves: &'s crate::netlist::SaveSet) -> Self {
         Self {
             saves,
+            also: Vec::new(),
             kept: Default::default(),
         }
+    }
+
+    /// These saves keeping `also` too, each a `(device, parameter)`.
+    pub(in crate::engine) fn keeping(mut self, also: Vec<(String, &'static str)>) -> Self {
+        self.also = also;
+        self
+    }
+
+    fn keeps(&self, device: &str, parameter: &str) -> bool {
+        self.saves.selects_device_param(device, parameter)
+            || self.also.iter().any(|(kept, kept_parameter)| {
+                kept.eq_ignore_ascii_case(device) && kept_parameter.eq_ignore_ascii_case(parameter)
+            })
     }
 
     /// `report` with only the values `saved` keeps; all of it without `saved`. A device left with
@@ -277,7 +294,7 @@ impl<'s> SavedDeviceOps<'s> {
                     .iter()
                     .map(|(parameter, _)| *parameter)
                     .chain(module_names)
-                    .map(|parameter| saved.saves.selects_device_param(&entry.name, parameter))
+                    .map(|parameter| saved.keeps(&entry.name, parameter))
                     .collect();
                 kept.insert(entry.name.clone(), mask);
             }

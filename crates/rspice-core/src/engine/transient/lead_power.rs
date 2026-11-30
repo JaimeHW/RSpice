@@ -9,7 +9,8 @@
 //!
 //! The lead currents are the run's own records (a derived or solved branch
 //! for a two-terminal device, the device trace for a transistor), and the
-//! voltages are the device's external nodes, which a power request retains.
+//! voltages are the device's external nodes. A power request retains those
+//! nodes' voltages and those lead currents, not every node's and device's.
 
 use crate::Value;
 use crate::analysis::transient::{TransientDeviceOpTrace, TransientResult};
@@ -50,7 +51,62 @@ pub(super) fn requests_lead_power(netlist: &Netlist) -> bool {
     !requested_devices(netlist).is_empty() || netlist.saves.requests_power()
 }
 
-fn is_power_operator(operator: &str) -> bool {
+/// What a run's lead powers read of it: each requested device's lead
+/// voltages and the lead currents a transistor reports.
+#[derive(Debug, Default)]
+pub(super) struct LeadPowerReads {
+    /// The lead nodes, as [`canonical_symbol`] spells them.
+    nodes: std::collections::HashSet<String>,
+    /// `(device, parameter)` of each transistor lead current.
+    device_values: Vec<(String, &'static str)>,
+}
+
+impl LeadPowerReads {
+    /// What `netlist`'s lead powers read, `None` when it asks for none.
+    pub(super) fn of(netlist: &Netlist) -> Result<Option<Self>, SimulationError> {
+        if !requests_lead_power(netlist) {
+            return Ok(None);
+        }
+        let mut reads = Self::default();
+        for request in requested_lead_power(netlist)? {
+            let (nodes, values): (Vec<&String>, &[&'static str]) = match &request.leads {
+                Leads::TwoTerminal { positive, negative } => (vec![positive, negative], &[]),
+                Leads::Bjt {
+                    collector,
+                    base,
+                    emitter,
+                } => (vec![collector, base, emitter], &["ib", "ic"]),
+                Leads::Fet {
+                    drain,
+                    gate,
+                    source,
+                } => (vec![drain, gate, source], &["id", "ig"]),
+            };
+            reads
+                .nodes
+                .extend(nodes.into_iter().map(|node| canonical_symbol(node)));
+            reads.device_values.extend(
+                values
+                    .iter()
+                    .map(|&parameter| (request.device.clone(), parameter)),
+            );
+        }
+        Ok(Some(reads))
+    }
+
+    /// Whether a lead power reads the voltage of the node named `node`, as
+    /// [`lead_power`] looks it up.
+    pub(super) fn reads_voltage(&self, node: &str) -> bool {
+        self.nodes.contains(&canonical_symbol(node))
+    }
+
+    /// `(device, parameter)` of each transistor lead current a power reads.
+    pub(super) fn device_values(&self) -> &[(String, &'static str)] {
+        &self.device_values
+    }
+}
+
+pub(super) fn is_power_operator(operator: &str) -> bool {
     operator.eq_ignore_ascii_case("P") || operator.eq_ignore_ascii_case("W")
 }
 

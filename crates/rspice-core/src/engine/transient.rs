@@ -1703,18 +1703,6 @@ impl TransientCapturePlan {
         })
     }
 
-    #[inline]
-    fn request_requires_power_voltage(request: &crate::netlist::OutputRequest) -> bool {
-        request
-            .analysis
-            .is_none_or(|analysis| analysis == OutputAnalysisKind::Tran)
-            && request.dependencies.iter().any(|dependency| {
-                dependency.kind == OutputSymbolKind::Device
-                    && (dependency.operator.eq_ignore_ascii_case("P")
-                        || dependency.operator.eq_ignore_ascii_case("W"))
-            })
-    }
-
     fn compile(
         netlist: &Netlist,
         nodes: TransientNodeNamespace<'_>,
@@ -1739,16 +1727,19 @@ impl TransientCapturePlan {
             || !netlist.vector_files.is_empty()
             || netlist.options.output_snapshots.unwrap_or(false);
         // P()/W() are terminal quantities, not merely branch-current aliases:
-        // evaluating them after integration needs both terminal voltage
-        // waveforms.  The requested device may be hierarchical and its
-        // flattened element ports can be interface aliases, so retaining the
-        // complete voltage namespace is the only topology-independent way to
-        // preserve that output contract.
-        let retain_power_voltages = netlist
-            .output_requests
-            .iter()
-            .any(Self::request_requires_power_voltage)
-            || netlist.saves.requests_power();
+        // the power is summed after integration from each requested device's
+        // terminal voltages. Those nodes are resolved against the flattened
+        // deck as the sum resolves them and looked up by the same spelling,
+        // so a hierarchical device's ports are the nodes the sum reads. A
+        // deck that cannot be flattened, which the run refuses when it
+        // resolves the power, retains every voltage.
+        let power_reads = lead_power::LeadPowerReads::of(netlist);
+        let retains_power_voltage = |name: &str| match &power_reads {
+            Ok(reads) => reads
+                .as_ref()
+                .is_some_and(|reads| reads.reads_voltage(name)),
+            Err(_) => true,
+        };
         let mut explicit_saves = netlist.saves.clone();
         let save_owns_complete_wildcard = netlist
             .output_requests
@@ -1790,7 +1781,7 @@ impl TransientCapturePlan {
                 let externally_visible = external_wildcard_nodes
                     .is_some_and(|nodes| nodes.contains(&Self::canonical_symbol(name)));
                 retain_all
-                    || retain_power_voltages
+                    || retains_power_voltage(name)
                     || (project_xyce_complete_print_wildcard && externally_visible)
                     || complete_save_wildcard.as_ref().is_some_and(|saves| {
                         externally_visible && saves.retains_voltage_operand(name)
@@ -4083,29 +4074,32 @@ impl Engine {
     }
 
     /// Whether a transient output or measure reads any device value, whatever
-    /// the save list names.
+    /// the save list names. A lead power is not one: it reads the lead
+    /// currents [`lead_power::LeadPowerReads`] names.
     fn reads_transient_device_values(netlist: &Netlist) -> bool {
-        netlist.output_requests.iter().any(|request| {
-            request
-                .dependencies
-                .iter()
-                .any(|dependency| dependency.kind == OutputSymbolKind::Device)
-        }) || netlist.measurements.iter().any(|statement| {
-            OutputAnalysisKind::from_keyword(&statement.analysis) == Some(OutputAnalysisKind::Tran)
-                && measure_output_dependencies(statement)
-                    .iter()
-                    .any(|dependency| dependency.kind == OutputSymbolKind::Device)
-        })
+        let reads_value = |dependency: &crate::netlist::OutputSymbolDependency| {
+            dependency.kind == OutputSymbolKind::Device
+                && !lead_power::is_power_operator(&dependency.operator)
+        };
+        netlist
+            .output_requests
+            .iter()
+            .any(|request| request.dependencies.iter().any(reads_value))
+            || netlist.measurements.iter().any(|statement| {
+                OutputAnalysisKind::from_keyword(&statement.analysis)
+                    == Some(OutputAnalysisKind::Tran)
+                    && measure_output_dependencies(statement)
+                        .iter()
+                        .any(reads_value)
+            })
     }
 
     /// Whether something other than the save list reads the run's device
     /// traces, so every device value is recorded, not only the ones the list
     /// names.
     fn needs_every_transient_device_op_trace(netlist: &Netlist) -> bool {
-        // A transistor's lead power is summed from its lead currents.
-        lead_power::requests_lead_power(netlist)
-            // An assertion on a device quantity reads its trace afterwards.
-            || netlist.assertions.iter().any(|assertion| match &assertion.check {
+        // An assertion on a device quantity reads its trace afterwards.
+        netlist.assertions.iter().any(|assertion| match &assertion.check {
                 crate::netlist::AssertCheck::Device { .. } => true,
                 crate::netlist::AssertCheck::Expression {
                     expression: text, ..
@@ -4999,15 +4993,21 @@ impl Engine {
         );
         // A metered Verilog-A terminal is read as a device trace, whichever
         // spelling (`@x1[iout]`, `x1:iout`, `IA(x1)`) put the meter there.
+        // A transistor's lead power is summed from the lead currents it
+        // reports.
+        let power_values = lead_power::LeadPowerReads::of(netlist)?
+            .map(|reads| reads.device_values().to_vec())
+            .unwrap_or_default();
         let record_device_op_traces = Self::should_record_transient_device_op_traces(netlist)
+            || !power_values.is_empty()
             || !circuit.veriloga_terminal_meters().is_empty();
-        // A run that records device values for its save list alone keeps the
-        // ones the list names.
+        // A run that records device values for its save list and its lead
+        // powers alone keeps the ones they name.
         let saved_device_ops = (record_device_op_traces
             && !Self::needs_every_transient_device_op_trace(netlist)
             && !Self::reads_transient_device_values(netlist)
             && circuit.veriloga_terminal_meters().is_empty())
-        .then(|| SavedDeviceOps::new(&netlist.saves));
+        .then(|| SavedDeviceOps::new(&netlist.saves).keeping(power_values));
         let saved_device_ops = saved_device_ops.as_ref();
         // Pre-simulation effects also belong to models with no matrix unknowns.
         // Run them before the empty-circuit shortcut can manufacture a trace.

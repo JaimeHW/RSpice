@@ -795,3 +795,61 @@ fn a_dc_sweep_keeps_only_its_saved_signals_while_it_solves() {
         "store {saved_bytes} against {all_bytes}"
     );
 }
+
+/// A transient whose deck saves one resistor's power keeps the two voltages
+/// and the current that power reads, not every node voltage, and holds a small
+/// part of the heap the ladder's whole transient takes. The power is the
+/// resistor's own `(V(n149) - V(n150))^2 / R` at every point.
+#[test]
+fn saving_a_power_keeps_only_its_devices_leads() {
+    use rspice_simulation_contract::config::{AnalysisConfig, TransientAnalysisConfig};
+
+    let deck = ladder_deck(300);
+    let config = AnalysisConfig::Transient(TransientAnalysisConfig {
+        stop_time: 8e-6,
+        step_time: 2e-9,
+        max_timestep: Some(2e-9),
+        ..TransientAnalysisConfig::default()
+    });
+    let run = |deck: &str| {
+        crate::test_memory::peak_heap(|| {
+            crate::engine_bridge::EngineBridge::new()
+                .run(&config, deck)
+                .expect("the transient runs")
+        })
+    };
+    let (all, all_heap) = run(&deck);
+    let powered =
+        crate::netlist_preparation::splice_before_terminal_end_card(&deck, ".SAVE P(R150)");
+    let (power, power_heap) = run(&powered);
+    let crate::results::SimulationResult::Transient { waveforms, .. } = &power else {
+        panic!("a transient result");
+    };
+    let wave = waveforms
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("P(R150)"))
+        .map(|(_, wave)| wave)
+        .unwrap_or_else(|| panic!("P(R150) in {:?}", waveforms.keys().collect::<Vec<_>>()));
+    let watts = wave.y_values.samples(..).collect::<Vec<_>>();
+    let (near, far) = (voltage(&all, "n149"), voltage(&all, "n150"));
+    assert_eq!(
+        watts.len(),
+        near.len(),
+        "the power has a value at every point"
+    );
+    for (row, &value) in watts.iter().enumerate() {
+        let expected = (near[row] - far[row]).powi(2) / 100.0;
+        assert!(
+            (value - expected).abs() <= 1e-9 * expected.abs() + 1e-24,
+            "row {row}: {value} W against {expected} W"
+        );
+    }
+    eprintln!(
+        "power peak heap: {power_heap} bytes, every signal {all_heap}; stored {:?}",
+        power.transient_store().map(|store| store.bytes)
+    );
+    assert!(
+        power_heap * 4 < all_heap,
+        "a power holds {power_heap} bytes of heap, every signal {all_heap}"
+    );
+}
