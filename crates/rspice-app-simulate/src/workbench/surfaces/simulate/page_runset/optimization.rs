@@ -12,7 +12,9 @@ use rspice_simulation_contract::run_set::{
     GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup,
     RunSetAction,
 };
-use rspice_ui_kit::panels::{panel_body, property_row_control, property_row_input, section_header};
+use rspice_ui_kit::panels::{
+    panel_body, property_row_control, property_row_input, section_header, section_header_words,
+};
 
 use crate::product::{DesignVariableId, SavedOutputId, SimulationPlanId};
 use crate::state::{
@@ -287,7 +289,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             ui.set_max_width(half);
             search(ui, cx);
         });
-        section_header(ui, "Tunable variables", Some("Ticked Tunable on Variables"));
+        section_header_words(ui, "Tunable variables", Some("Ticked Tunable on Variables"));
         variables(ui, cx, plan, &best, digits);
         section_header(ui, "Goals", None);
         goals(ui, cx, &outputs, &best, digits);
@@ -351,7 +353,21 @@ fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 
     let mut stop = setup.stop_when_met;
     let changed = property_row_control(ui, "Stop when every goal is met", |ui| {
-        page_kit::switch_cell(ui, "Stop when every goal is met", &mut stop).changed()
+        // The switch is a control tall, which may be taller than the field:
+        // it is centred on the field, so on the label, as the fields above.
+        let field = ui.max_rect();
+        let tall = crate::ui::tokens::Tokens::get(ui.ctx()).metrics.ctl_h;
+        let rect = egui::Rect::from_center_size(
+            field.center(),
+            egui::vec2(field.width(), tall.max(field.height())),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| page_kit::switch_cell(ui, "Stop when every goal is met", &mut stop).changed(),
+        )
+        .inner
     });
     if changed {
         edit(cx, OptimizationEdit::SetStopWhenMet(stop));
@@ -648,11 +664,11 @@ fn goal_cells(row: &GoalRow, digits: usize) -> Vec<Cell> {
         .editable(),
         Cell::text(goal.kind.label()).editable(),
         match goal.target.filter(|_| goal.kind.takes_target()) {
-            Some(target) => reading_cell(target, unit, digits).editable(),
+            Some(target) => target_cell(goal.kind, target, unit).editable(),
             None if goal.kind.takes_target() => Cell::empty().editable(),
             None => Cell::absent(),
         },
-        Cell::number(written(goal.weight, ""))
+        Cell::runs(vec![TextRun::Value(written(goal.weight, ""))])
             .sort_by(SortKey::Number(goal.weight))
             .editable(),
         row.best
@@ -674,18 +690,42 @@ fn reading_words(value: f64, unit: &str, digits: usize) -> String {
 
 /// A reading in the primary text, its unit (and prefix) muted.
 fn reading_cell(value: f64, unit: &str, digits: usize) -> Cell {
-    let text = reading_words(value, unit, digits);
-    let split = text
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| ch.is_ascii_digit() || *ch == '.')
-        .map_or(text.len(), |(index, ch)| index + ch.len_utf8());
-    let (number, suffix) = text.split_at(split);
-    let mut runs = vec![TextRun::Value(number.to_owned())];
-    if !suffix.trim().is_empty() {
-        runs.push(TextRun::Muted(suffix.to_owned()));
+    Cell::runs(muted_runs(&reading_words(value, unit, digits))).sort_by(SortKey::Number(value))
+}
+
+/// A goal's target as a limit is written: `≥ 60 dB`, `≤ 1.2 mA`, `50 MHz`,
+/// its sign and unit muted.
+fn target_cell(kind: GoalKind, target: f64, unit: &str) -> Cell {
+    let bound = rspice_results::verification::format_bound(target, unit);
+    let text = match kind {
+        GoalKind::AtLeast => format!("\u{2265} {bound}"),
+        GoalKind::AtMost => format!("\u{2264} {bound}"),
+        _ => bound,
+    };
+    Cell::runs(muted_runs(&text)).sort_by(SortKey::Number(target))
+}
+
+/// `text` as runs: its numbers bright and what stands around them (a sign,
+/// a prefix and a unit) muted.
+fn muted_runs(text: &str) -> Vec<TextRun> {
+    let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, '.' | '-' | '\u{2212}');
+    let mut runs = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let start = rest
+            .find(|ch: char| ch.is_ascii_digit() || matches!(ch, '-' | '\u{2212}'))
+            .unwrap_or(rest.len());
+        if start > 0 {
+            runs.push(TextRun::Muted(rest[..start].to_owned()));
+        }
+        rest = &rest[start..];
+        let end = rest.find(|ch: char| !numeric(ch)).unwrap_or(rest.len());
+        if end > 0 {
+            runs.push(TextRun::Value(rest[..end].to_owned()));
+        }
+        rest = &rest[end..];
     }
-    Cell::runs(runs).sort_by(SortKey::Number(value))
+    runs
 }
 
 /// A number as a cell opens for entry: every digit, with its unit.
