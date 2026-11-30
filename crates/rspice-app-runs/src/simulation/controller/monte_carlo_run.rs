@@ -148,10 +148,12 @@ impl SimulationController {
     }
 
     /// Before a Monte Carlo run that keeps its trials for resume starts:
-    /// seal its campaign into the run's facts, and adopt into the run every
-    /// point an earlier run of the same campaign kept whole, as `tasks`
-    /// would solve it. The run's log says where it resumes, or that it
-    /// starts afresh because the campaign changed.
+    /// seal its campaign into the run's facts, and adopt into the run the
+    /// points an earlier run of the same campaign kept whole, from the
+    /// first of `tasks` on, up to the first it did not keep. An adopted
+    /// result becomes the result of the new run's own task for it, so the
+    /// run's record reads as if it had solved it. The run's log says where
+    /// it resumes, or that it starts afresh because the campaign changed.
     pub(super) fn adopt_kept_trials<'t>(
         &mut self,
         state: &mut impl RunHost,
@@ -177,11 +179,17 @@ impl SimulationController {
             deck.push_str(&source.content_digest().to_string());
         }
         let campaign = setup.campaign(deck);
-        // How many tasks solve each point of the new run.
-        let mut wanted: std::collections::BTreeMap<Option<u64>, usize> = Default::default();
+        // The new run's points in the order it solves them, each with its
+        // tasks in order.
+        let mut wanted: Vec<(Option<u64>, Vec<&AuthorizedTaskDispatch>)> = Vec::new();
         for task in tasks {
-            if let Some(point) = task.pvt_point() {
-                *wanted.entry(trial_of(Some(point))).or_default() += 1;
+            let Some(point) = task.pvt_point() else {
+                continue;
+            };
+            let point = trial_of(Some(point));
+            match wanted.iter_mut().find(|(at, _)| *at == point) {
+                Some((_, tasks)) => tasks.push(task),
+                None => wanted.push((point, vec![task])),
             }
         }
         // The history holds its newest run first.
@@ -203,18 +211,27 @@ impl SimulationController {
                         .push(analysis);
                 }
             }
-            for (point, count) in &wanted {
-                let Some(solved) = by_point.get(point) else {
-                    continue;
+            // The run's results must stay in the order of its tasks, so only
+            // a leading run of points is adopted.
+            for (point, tasks) in &wanted {
+                let Some(solved) = by_point.get(point).filter(|solved| {
+                    solved.len() == tasks.len()
+                        && solved
+                            .iter()
+                            .all(|analysis| analysis.error_message.is_none())
+                }) else {
+                    break;
                 };
-                if solved.len() == *count
-                    && solved
-                        .iter()
-                        .all(|analysis| analysis.error_message.is_none())
-                {
-                    adopted.points.push(*point);
-                    analyses.extend(solved.iter().map(|analysis| (*analysis).clone()));
-                }
+                let Some(own) = solved
+                    .iter()
+                    .zip(tasks)
+                    .map(|(analysis, task)| self.as_result_of(analysis, task))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    break;
+                };
+                adopted.points.push(*point);
+                analyses.extend(own);
             }
         }
         let first = u64::from(setup.first_trial);
@@ -244,12 +261,42 @@ impl SimulationController {
         let model = state.model_mut();
         if let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id) {
             run.facts.get_or_insert_with(Default::default).monte_carlo = Some(campaign);
-            run.analyses.extend(analyses);
+            for analysis in analyses {
+                run.add_analysis(analysis);
+            }
         }
         if let Some(line) = line {
             write_run_line(model, Some(run_id), LogSeverity::Info, line);
         }
         adopted
+    }
+
+    /// `analysis`, kept by an earlier run, as the result of `task` of the
+    /// run now starting: the task's identity, plan revision and snapshot,
+    /// at the task's point. `None` where the task cannot be identified,
+    /// which leaves it to be solved.
+    fn as_result_of(
+        &self,
+        analysis: &crate::state::AnalysisResult,
+        task: &AuthorizedTaskDispatch,
+    ) -> Option<crate::state::AnalysisResult> {
+        let provenance = AnalysisResultProvenance::new_with_authored_source_domain(
+            self.current_source_domain,
+            task.instance_id(),
+            task.authored_instance_id(),
+            task.source_revision(),
+            task.snapshot_digest(),
+            task.dependencies().to_vec(),
+        )
+        .and_then(|provenance| {
+            provenance
+                .with_pvt_point(task.pvt_point().cloned())
+                .with_family_member(task.family_member().cloned())
+        })
+        .ok()?;
+        let mut own = analysis.clone();
+        own.id = 0;
+        Some(own.with_provenance(provenance))
     }
 
     /// Once the run's tasks are queued: drop those of the points it

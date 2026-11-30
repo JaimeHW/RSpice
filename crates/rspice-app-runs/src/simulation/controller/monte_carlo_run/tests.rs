@@ -372,7 +372,18 @@ fn monte_carlo_resumes_a_kept_campaign_and_solves_only_the_rest() {
             "{lines:#?}"
         );
         assert_eq!(members(resumed), whole, "{slots} workers");
+        assert_saves(&state);
     }
+}
+
+/// The project's runs read back as a save writes them: an adopted trial is
+/// the result of its own run's task, not of the run that kept it.
+fn assert_saves(state: &RunTestHost) {
+    assert_eq!(
+        crate::io::capture_simulation_results(&state.model.simulation).validate(),
+        Ok(()),
+        "every run's record holds"
+    );
 }
 
 /// A changed seed, or a changed parameter row, is another campaign: the
@@ -422,4 +433,5 @@ fn monte_carlo_resumes_a_campaign_a_reopened_project_kept() {
     run(&mut state);
     let resumed = &state.model.simulation.retained.runs[0];
     assert_eq!(solved(resumed), vec![7, 8, 9, 10], "{:#?}", log_of(resumed));
+    assert_saves(&state);
 }
