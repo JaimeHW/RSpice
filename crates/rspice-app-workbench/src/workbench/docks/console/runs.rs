@@ -11,7 +11,7 @@ use std::sync::Arc;
 use egui::{Align, Layout, Rect, Ui, UiBuilder, pos2};
 
 use crate::diagnostics::LogSeverity;
-use crate::state::{SimulationRun, SimulationRunLifecycle, SimulationRunProvenance};
+use crate::state::{QueuedRun, SimulationRun, SimulationRunLifecycle, SimulationRunProvenance};
 use crate::ui::widgets::table::{
     Align as ColumnAlign, Cell, Column, DataTable, RowKey, SortKey, TextRun, fitted_standard_width,
 };
@@ -27,19 +27,33 @@ use super::CONSOLE_BODY_PADDING_TOP;
 /// What the bar's commands say while no task is selected.
 const NOTHING_SELECTED: &str = "Select a task first.";
 
+/// What a solving task's State cell shows of how far it has gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The task its run follows, the first it has not kept a result for:
+    /// the one whose live plot and engine lines are drawn. Its cell is a bar,
+    /// this far through in percent while the engine says how far.
+    Followed(Option<u8>),
+    /// A task solving beside the followed one, whose engine reports nothing
+    /// of how far it has gone: its cell is words alone.
+    Beside,
+}
+
 /// What became of one task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
-    /// Queued behind the task that is running.
+    /// Not started: waiting for a core, or for the tasks it needs.
     Waiting,
-    /// Running, this far through its analysis in percent, while the engine
-    /// reports how far.
-    Running(Option<u8>),
-    /// Its run is being stopped, this far through.
-    Stopping(Option<u8>),
+    /// Solving, beside others or alone.
+    Running(Reach),
+    /// Solving while its run is being stopped.
+    Stopping(Reach),
+    /// Solved: kept by its run, or waiting to be kept until the tasks
+    /// declared before it are.
     Done,
     Failed,
-    /// Stopped by the reader before it finished.
+    /// Stopped before it finished: by the reader, or as its run ended
+    /// without it.
     Stopped,
     /// Its run ended before it started.
     NotRun,
@@ -52,10 +66,10 @@ impl TaskState {
     pub fn words(self) -> String {
         match self {
             Self::Waiting => "Waiting".to_owned(),
-            Self::Running(Some(percent)) => format!("Running, {percent}%"),
-            Self::Running(None) => "Running".to_owned(),
-            Self::Stopping(Some(percent)) => format!("Stopping, {percent}%"),
-            Self::Stopping(None) => "Stopping".to_owned(),
+            Self::Running(Reach::Followed(Some(percent))) => format!("Running, {percent}%"),
+            Self::Running(_) => "Running".to_owned(),
+            Self::Stopping(Reach::Followed(Some(percent))) => format!("Stopping, {percent}%"),
+            Self::Stopping(_) => "Stopping".to_owned(),
             Self::Done => "Done".to_owned(),
             Self::Failed => "Failed".to_owned(),
             Self::Stopped => "Stopped".to_owned(),
@@ -120,12 +134,14 @@ pub struct TaskRow {
     pub analysis: String,
     /// The named corner it solved at, or the point's values: for a task of
     /// the running run, the one it will solve at, as the run planned it.
-    /// Empty for a task with no point, and for one a run that is not
-    /// running never started.
+    /// Empty for a task with no point, and for a task of an ended run that
+    /// never finished.
     pub corner: String,
     pub state: TaskState,
-    /// When it started and when it ended, in seconds since the Unix epoch;
-    /// a running task has no end yet, and a waiting one neither.
+    /// When it started and when it ended, in seconds since the Unix epoch,
+    /// as the latest run records them; a running task has no end yet, and a
+    /// waiting one neither. A task of an earlier run has no start: only its
+    /// end, when its result was kept.
     pub started: Option<f64>,
     pub ended: Option<f64>,
     /// What to change, for a task that failed; empty otherwise.
@@ -321,29 +337,67 @@ fn file_word(words: &str) -> String {
     word.trim_end_matches('_').to_owned()
 }
 
+/// The run the record of started tasks is of: the latest run, the newest
+/// that holds the record's tasks. The record is kept until the next run
+/// starts, so no earlier run has one.
+fn recorded_run(model: &Model) -> Option<crate::product::RunId> {
+    let simulation = &model.simulation;
+    let first = simulation.execution.started_tasks.first()?.instance;
+    simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| {
+            run.prepared_receipt().is_some_and(|receipt| {
+                receipt
+                    .tasks()
+                    .iter()
+                    .any(|task| task.instance_id() == first)
+            })
+        })
+        .map(|run| run.run_id)
+}
+
 /// Every task of `run`: what is running, then what failed, then what waits,
 /// then the rest, each in the order the run prepared them.
+///
+/// Several tasks of a run solve at once, and each result enters the run in
+/// the order the run declares them, whatever order they finish in. So a
+/// task's state is read from the run's record of the tasks it started: one
+/// started with no end is running, one ended whose result is not kept yet is
+/// done. The first task without a kept result is the one the run follows,
+/// and its cell alone is a bar.
 fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
     let first = rows.len();
     let simulation = &model.simulation;
+    let execution = &simulation.execution;
     let plan = run
         .prepared_receipt()
         .and_then(crate::state::PreparedRunReceipt::simulation_plan_id);
     let test = plan
         .and_then(|plan| model.sim_setup.plan_name(plan))
         .map_or_else(String::new, |name| name.as_str().to_owned());
-    // The run the runner owns now: its first unfinished task is the one
-    // running.
-    let executing = simulation.execution.active_execution.is_some()
-        && simulation.execution.active_execution == run.execution_identity()
-        && !run.lifecycle.is_terminal();
-    let terminal = |index: usize| {
+    let live = !run.lifecycle.is_terminal();
+    // The run the runner owns now.
+    let executing = live
+        && execution.active_execution.is_some()
+        && execution.active_execution == run.execution_identity();
+    // Stopping from the press of Stop on, before the run has answered it.
+    let stopping = live
+        && (run.lifecycle == SimulationRunLifecycle::Cancelling
+            || execution.abort_request.is_some()
+                && execution.abort_request == run.execution_identity());
+    let record: &[crate::state::StartedTask] = if recorded_run(model) == Some(run.run_id) {
+        &execution.started_tasks
+    } else {
+        &[]
+    };
+    let kept = |index: usize| {
         run.analyses
             .get(index)
             .is_some_and(|result| !result.is_live_partial())
     };
-    let percent = simulation
-        .execution
+    let percent = execution
         .reported_progress
         .map(crate::simulation::status::simulation_progress_percent);
     // What a task of the running run will solve, as the run planned it.
@@ -351,8 +405,7 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
         instance
             .filter(|_| executing)
             .and_then(|instance| {
-                simulation
-                    .execution
+                execution
                     .planned_tasks
                     .iter()
                     .find(|task| task.instance == instance)
@@ -360,66 +413,70 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
             .map(|task| task.corner.clone())
             .unwrap_or_default()
     };
-    // Tasks run one after another, so each starts when the one before it
-    // ended, and the first when its run started.
-    let mut previous_end = run.timestamp;
-    let mut running_seen = false;
+    let mut followed_seen = false;
     let mut push = |rows: &mut Vec<TaskRow>,
                     task: usize,
                     instance: Option<crate::product::AnalysisInstanceId>,
                     authored: Option<crate::product::AnalysisInstanceId>,
                     result: Option<usize>,
                     fallback: String| {
-        let finished = result.filter(|&index| terminal(index));
         let analysis = authored
             .and_then(|authored| analysis_name(model, plan, authored))
             .unwrap_or(fallback);
-        let (state, corner, started, ended, message) = if let Some(index) = finished {
-            let outcome = &run.analyses[index];
-            let state = if outcome.success {
-                TaskState::Done
-            } else if run.lifecycle == SimulationRunLifecycle::Aborted {
-                TaskState::Stopped
+        let clock =
+            instance.and_then(|instance| record.iter().find(|task| task.instance == instance));
+        let started = clock.map(|clock| clock.started);
+        let (state, corner, ended, message) =
+            if let Some(index) = result.filter(|&index| kept(index)) {
+                let outcome = &run.analyses[index];
+                let state = if outcome.success {
+                    TaskState::Done
+                } else if run.lifecycle == SimulationRunLifecycle::Aborted {
+                    TaskState::Stopped
+                } else {
+                    TaskState::Failed
+                };
+                let message = if state == TaskState::Failed {
+                    failure_message(outcome)
+                } else {
+                    String::new()
+                };
+                let ended = clock
+                    .and_then(|clock| clock.finished)
+                    .unwrap_or(outcome.timestamp);
+                (state, corner_of(outcome), Some(ended), message)
             } else {
-                TaskState::Failed
+                let followed = !std::mem::replace(&mut followed_seen, true);
+                let corner = result
+                    .map(|index| corner_of(&run.analyses[index]))
+                    .filter(|corner| !corner.is_empty())
+                    .unwrap_or_else(|| planned_corner(instance));
+                let state = match clock {
+                    Some(_) if !live => TaskState::Stopped,
+                    Some(clock) => {
+                        let reach = if followed && clock.finished.is_none() {
+                            Reach::Followed(percent)
+                        } else {
+                            Reach::Beside
+                        };
+                        if stopping {
+                            TaskState::Stopping(reach)
+                        } else if clock.finished.is_some() {
+                            TaskState::Done
+                        } else {
+                            TaskState::Running(reach)
+                        }
+                    }
+                    None if !live => TaskState::NotRun,
+                    None => TaskState::Waiting,
+                };
+                (
+                    state,
+                    corner,
+                    clock.and_then(|clock| clock.finished),
+                    String::new(),
+                )
             };
-            let message = if state == TaskState::Failed {
-                failure_message(outcome)
-            } else {
-                String::new()
-            };
-            let started = previous_end;
-            previous_end = outcome.timestamp.max(previous_end);
-            (
-                state,
-                corner_of(outcome),
-                Some(started),
-                Some(outcome.timestamp),
-                message,
-            )
-        } else if executing && !running_seen {
-            running_seen = true;
-            let state = if run.lifecycle == SimulationRunLifecycle::Cancelling {
-                TaskState::Stopping(percent)
-            } else {
-                TaskState::Running(percent)
-            };
-            let corner = result
-                .map(|index| corner_of(&run.analyses[index]))
-                .filter(|corner| !corner.is_empty())
-                .unwrap_or_else(|| planned_corner(instance));
-            (state, corner, Some(previous_end), None, String::new())
-        } else if run.lifecycle.is_terminal() {
-            (TaskState::NotRun, String::new(), None, None, String::new())
-        } else {
-            (
-                TaskState::Waiting,
-                planned_corner(instance),
-                None,
-                None,
-                String::new(),
-            )
-        };
         rows.push(TaskRow {
             task: RunTask {
                 run: run.run_id,
@@ -522,6 +579,30 @@ pub fn failed_task_count(model: &Model) -> usize {
     failed
 }
 
+/// The runs waiting for the running one to end, first to start first: each
+/// a line under the bar, with its Remove.
+#[must_use]
+pub fn waiting_runs(model: &Model) -> &[QueuedRun] {
+    &model.simulation.execution.queued_runs
+}
+
+/// What a waiting run's line reads: its name, then how many tasks it holds.
+#[must_use]
+pub fn waiting_words(run: &QueuedRun) -> (String, String) {
+    let tasks = if run.tasks == 1 {
+        "1 task".to_owned()
+    } else {
+        format!("{} tasks", run.tasks)
+    };
+    (run.name.clone(), tasks)
+}
+
+/// Take the waiting run `ticket` names out before it starts: what its line's
+/// Remove does.
+pub fn remove_waiting_run(model: &mut Model, ticket: u64) {
+    model.simulation.execution.cancel_queued_run = Some(ticket);
+}
+
 /// What the rows read, as a number that moves whenever a row's words would.
 fn rows_key(model: &Model) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -538,6 +619,11 @@ fn rows_key(model: &Model) -> u64 {
             .hash(&mut hasher);
     }
     simulation.execution.active_execution.hash(&mut hasher);
+    simulation.execution.abort_request.hash(&mut hasher);
+    for task in &simulation.execution.started_tasks {
+        task.instance.hash(&mut hasher);
+        task.finished.is_some().hash(&mut hasher);
+    }
     simulation
         .execution
         .reported_progress
@@ -785,15 +871,20 @@ const HEADS: [&str; 7] = [
     "Run", "Test", "Analysis", "Corner", "State", "Time", "Message",
 ];
 
-/// A running task's State: a bar as far across as the task has gone, the
-/// share beside it, or a sweep while the engine does not say; a task being
-/// stopped, the same bar dimmed beside "Stopping". Its words read out
-/// "Running, 4%".
+/// A solving task's State. The followed task's is a bar as far across as it
+/// has gone, the share beside it, or a sweep while the engine does not say;
+/// while it is stopped, the same bar dimmed beside "Stopping". Its words read
+/// out "Running, 4%". A task solving beside it reads "Running" behind the
+/// busy mark, dimmed while it is stopped.
 fn progress_cell(state: TaskState) -> Option<Cell> {
-    let (percent, stopping) = match state {
-        TaskState::Running(percent) => (percent, false),
-        TaskState::Stopping(percent) => (percent, true),
+    let (reach, stopping) = match state {
+        TaskState::Running(reach) => (reach, false),
+        TaskState::Stopping(reach) => (reach, true),
         _ => return None,
+    };
+    let Reach::Followed(percent) = reach else {
+        let cell = Cell::text(state.words()).busy();
+        return Some(if stopping { cell.dimmed() } else { cell });
     };
     let figures = match percent {
         _ if stopping => vec![TextRun::Value("Stopping".to_owned())],
@@ -847,7 +938,68 @@ fn cells(row: &TaskRow, now: f64) -> Vec<Cell> {
     ]
 }
 
-/// The Runs page: its bar over the table of tasks.
+/// A line per waiting run between the bar and the table, as tall as a row of
+/// the table and ruled under like one: its name, how many tasks it holds and
+/// that it waits, muted, with its Remove at the line's end. Returns the run
+/// whose Remove was pressed.
+fn waiting_lines(ui: &mut Ui, waiting: &[QueuedRun]) -> Option<u64> {
+    use crate::ui::theme::{self, FontWeight};
+    use crate::ui::tokens::{self, Tokens};
+    use crate::ui::widgets::table::{LineHeights, TABLE_EDGE_INSET};
+
+    let t = Tokens::get(ui.ctx());
+    let height = LineHeights::standard(&t).row;
+    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
+    let mut removed = None;
+    for run in waiting {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::hover(),
+        );
+        let inner = rect.shrink2(egui::vec2(TABLE_EDGE_INSET, 0.0));
+        let mut end = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let remove = Button::new("Remove").compact().show(&mut end);
+        if remove
+            .on_hover_text("Take this run out of the queue before it starts.")
+            .clicked()
+        {
+            removed = Some(run.ticket);
+        }
+        let room = (end.min_rect().left() - inner.left() - TABLE_EDGE_INSET).max(0.0);
+        let (name, tasks) = waiting_words(run);
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = room;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('\u{2026}');
+        job.append(
+            &name,
+            0.0,
+            egui::TextFormat::simple(font.clone(), t.color.text),
+        );
+        job.append(
+            &format!(" \u{b7} {tasks} \u{b7} queued"),
+            0.0,
+            egui::TextFormat::simple(font.clone(), t.color.text_dim),
+        );
+        let galley = ui.painter().layout_job(job);
+        let at = pos2(inner.left(), rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(at, galley, t.color.text);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, t.color.border),
+        );
+    }
+    removed
+}
+
+/// The Runs page: its bar, the runs waiting behind the running one, and the
+/// table of tasks.
 pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     let (revision, rows) = cached_rows(ui, app.model());
     let now = crate::time_compat::unix_epoch().as_secs_f64();
@@ -916,6 +1068,9 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     view.filter = query;
     if let Some(choice) = state_choice.and_then(|index| RunTaskFilter::ALL.get(index)) {
         view.state = *choice;
+    }
+    if let Some(ticket) = waiting_lines(&mut page, waiting_runs(app.model())) {
+        remove_waiting_run(app.model_mut(), ticket);
     }
 
     if rows.is_empty() {

@@ -9,11 +9,12 @@ use rspice_app_runs::simulation::controller::test_execution::{
 };
 use rspice_app_runs::simulation::controller::test_host::RunTestHost;
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
-use rspice_app_state::state::SimulationRunIntent;
+use rspice_app_state::state::{SimulationRunIntent, SimulationRunLifecycle};
 use rspice_app_state::time_compat::Instant;
+use rspice_app_state::workbench::preferences::ScalarPreference;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::docks::console::runs::{
-    self, RunsCommand, TaskRow, TaskState,
+    self, Reach, RunsCommand, TaskRow, TaskState,
 };
 use rspice_app_workbench::workbench::framework::requests::RevealExecutedDeck;
 use rspice_app_workbench::workbench::state::ConsoleChannel;
@@ -46,6 +47,94 @@ fn select(app: &mut RSpiceApp, task: usize) -> TaskRow {
     let row = rows(app).swap_remove(task);
     app.state.workbench.runs_view.selected = Some(row.task);
     row
+}
+
+/// Solve at most `simultaneous` of a run's tasks at once.
+fn solve_at_once(host: &mut RunTestHost, simultaneous: u32) {
+    host.model
+        .preferences
+        .set_scalar(ScalarPreference::SimultaneousTasks, simultaneous)
+        .expect("the count is one the preference holds");
+}
+
+/// Six long tasks, none needing another.
+const LONG: &str = "* six long tasks\n\
+    V1 in 0 DC 0 SIN(0 1 1k)\n\
+    R1 in out 1k\n\
+    C1 out 0 100n\n\
+    R2 out 0 1k\n\
+    .tran 10u 200m\n\
+    .tran 10u 200m\n\
+    .tran 10u 200m\n\
+    .tran 10u 200m\n\
+    .tran 10u 200m\n\
+    .tran 10u 200m\n\
+    .end\n";
+
+/// A host holding `deck`, solving at most `simultaneous` of its tasks at
+/// once.
+fn deck_host(deck: &str, simultaneous: u32) -> RunTestHost {
+    let mut host = RunTestHost::default();
+    solve_at_once(&mut host, simultaneous);
+    host.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
+    host.model
+        .simulation
+        .source
+        .netlist_content
+        .set(deck.to_owned());
+    host
+}
+
+/// Press Run on the deck `host` holds, as the Run button does.
+fn press_run(host: &mut RunTestHost, controller: &mut SimulationController) {
+    controller
+        .prepare_deck_run(&*host)
+        .expect("the fixture deck prepares");
+    host.model.simulation.execution.trigger_simulation = true;
+}
+
+/// Drive frames until `done` says so.
+fn frames_until(
+    host: &mut RunTestHost,
+    controller: &mut SimulationController,
+    mut done: impl FnMut(&RunTestHost, &SimulationController) -> bool,
+) {
+    let export_io = MockExportWorkflowIo::default();
+    let deadline = Instant::now() + std::time::Duration::from_secs(180);
+    loop {
+        controller.update(host, &export_io);
+        if done(host, controller) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the run timed out: {}",
+            host.model.simulation.execution.status
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The tasks solving as the last frame ended, as the run records them.
+fn solving(host: &RunTestHost) -> usize {
+    host.model
+        .simulation
+        .execution
+        .started_tasks
+        .iter()
+        .filter(|task| task.finished.is_none())
+        .count()
+}
+
+/// Whether the newest run has ended and nothing it started still solves.
+fn ended(host: &RunTestHost, controller: &SimulationController) -> bool {
+    host.model
+        .simulation
+        .retained
+        .runs
+        .first()
+        .is_some_and(|run| run.lifecycle.is_terminal())
+        && !controller.is_running()
 }
 
 #[test]
@@ -128,57 +217,54 @@ fn the_newest_run_leads_and_alone_counts_its_failures() {
     assert_eq!(runs::failed_task_count(&app.state.model), 1);
 }
 
+/// One task at a time: the task solving leads, from when it started, the
+/// waiting ones follow it with no time taken, and the done ones come last,
+/// each in the order the run prepared them.
 #[test]
 fn a_run_under_way_lists_its_done_running_and_waiting_tasks() {
-    let mut host = four_corners();
-    host.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
-    host.sync_active_schematic_to_workspace();
-    let export_io = MockExportWorkflowIo::default();
+    const TASKS: usize = 6;
+    let mut host = deck_host(LONG, 1);
     let mut controller = SimulationController::new();
-    controller
-        .preflight_run_set(&host)
-        .expect("prepare the complete fixture plan");
-    host.model.simulation.execution.trigger_simulation = true;
-    controller.update(&mut host, &export_io);
-    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    press_run(&mut host, &mut controller);
+    let kept = |host: &RunTestHost| {
+        host.model
+            .simulation
+            .retained
+            .runs
+            .first()
+            .map_or(0, |run| {
+                run.analyses
+                    .iter()
+                    .filter(|result| !result.is_live_partial())
+                    .count()
+            })
+    };
     let mut seen = None;
-    let ended = |host: &RunTestHost| {
+    frames_until(&mut host, &mut controller, |host, _| {
+        let done = kept(host);
+        if seen.is_none() && (1..TASKS).contains(&done) && solving(host) == 1 {
+            seen = Some((done, runs::task_rows(&host.model)));
+        }
         host.model
             .simulation
             .retained
             .runs
             .first()
             .is_some_and(|run| run.lifecycle.is_terminal())
-    };
-    while !ended(&host) {
-        assert!(Instant::now() < deadline, "fixture batch timed out");
-        let done = host
-            .model
-            .simulation
-            .retained
-            .runs
-            .first()
-            .map_or(0, |run| run.analyses.len());
-        if seen.is_none() && (1..4).contains(&done) {
-            seen = Some((done, runs::task_rows(&host.model)));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        controller.update(&mut host, &export_io);
-    }
-    let (done, under_way) = seen.expect("the run was seen between its first and last task");
-    // The running task leads, the waiting ones follow it, and the done ones
-    // come last, each in the order the run prepared them.
+    });
+    let (done, under_way) = seen.expect("the run was seen solving between its first and last task");
     let states: Vec<TaskState> = under_way.iter().map(|row| row.state).collect();
-    assert_eq!(states.len(), 4, "every task is a row before it runs");
+    assert_eq!(states.len(), TASKS, "every task is a row before it runs");
     assert!(
-        matches!(states[0], TaskState::Running(_)),
-        "the running task leads: {states:?}"
+        matches!(states[0], TaskState::Running(Reach::Followed(_))),
+        "the task solving leads, with the bar: {states:?}"
     );
     assert_eq!(
         under_way[0].task.task, done,
-        "the next task is the running one"
+        "the next task is the one solving"
     );
-    let waiting = 1..4 - done;
+    assert!(under_way[0].started.is_some() && under_way[0].ended.is_none());
+    let waiting = 1..TASKS - done;
     assert!(
         states[waiting.clone()]
             .iter()
@@ -191,12 +277,13 @@ fn a_run_under_way_lists_its_done_running_and_waiting_tasks() {
             .all(|row| row.seconds(f64::MAX).is_none()),
         "a waiting task has taken no time"
     );
-    assert!(
-        states[4 - done..]
-            .iter()
-            .all(|state| *state == TaskState::Done),
-        "{states:?}"
-    );
+    for row in &under_way[TASKS - done..] {
+        assert_eq!(row.state, TaskState::Done, "{states:?}");
+        assert!(
+            row.seconds(f64::MAX).is_some(),
+            "a done task took the time its run recorded: {row:?}"
+        );
+    }
     let finished = runs::task_rows(&host.model);
     assert!(
         finished.iter().all(|row| row.state == TaskState::Done),
@@ -219,9 +306,11 @@ fn a_running_run_names_the_corner_of_every_task_still_waiting() {
     controller
         .preflight_run_set(&host)
         .expect("prepare the complete fixture plan");
-    // The run starts its first task; nothing has been polled, so the other
-    // five wait.
-    controller.start_simulation(&mut host);
+    // One task at a time: the first frame starts the first point, and the
+    // other five wait.
+    solve_at_once(&mut host, 1);
+    host.model.simulation.execution.trigger_simulation = true;
+    controller.update(&mut host, &export_io);
     let corners = [
         "TT, 1.62 V, -40 \u{b0}C",
         "TT, 1.62 V, 27 \u{b0}C",
@@ -231,37 +320,35 @@ fn a_running_run_names_the_corner_of_every_task_still_waiting() {
         "TT, 1.8 V, 125 \u{b0}C",
     ];
     let under_way = runs::task_rows(&host.model);
-    let shown: Vec<(TaskState, &str)> = under_way
+    let first = under_way
         .iter()
-        .map(|row| (row.state, row.corner.as_str()))
-        .collect();
+        .find(|row| row.task.task == 0)
+        .expect("the first task is a row");
     assert!(
-        matches!(shown[0].0, TaskState::Running(_)),
-        "the first task runs: {shown:?}"
+        matches!(first.state, TaskState::Running(_) | TaskState::Done),
+        "the first task has started: {under_way:#?}"
     );
-    assert_eq!(shown[0].1, corners[0]);
+    assert_eq!(first.corner, corners[0]);
+    let mut waiting: Vec<(usize, &str)> = under_way
+        .iter()
+        .filter(|row| row.state == TaskState::Waiting)
+        .map(|row| (row.task.task, row.corner.as_str()))
+        .collect();
+    waiting.sort_unstable();
     assert_eq!(
-        shown[1..],
-        corners[1..]
-            .iter()
-            .map(|corner| (TaskState::Waiting, *corner))
-            .collect::<Vec<_>>(),
+        waiting,
+        (1..6).map(|task| (task, corners[task])).collect::<Vec<_>>(),
         "each waiting task names its corner"
     );
 
-    let deadline = Instant::now() + std::time::Duration::from_secs(60);
-    while !host
-        .model
-        .simulation
-        .retained
-        .runs
-        .first()
-        .is_some_and(|run| run.lifecycle.is_terminal())
-    {
-        assert!(Instant::now() < deadline, "fixture batch timed out");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        controller.update(&mut host, &export_io);
-    }
+    frames_until(&mut host, &mut controller, |host, _| {
+        host.model
+            .simulation
+            .retained
+            .runs
+            .first()
+            .is_some_and(|run| run.lifecycle.is_terminal())
+    });
     let finished = runs::task_rows(&host.model);
     assert!(
         finished.iter().all(|row| row.state == TaskState::Done),
@@ -274,6 +361,162 @@ fn a_running_run_names_the_corner_of_every_task_still_waiting() {
             .collect::<Vec<_>>(),
         corners,
         "each task solved at the corner it named while it waited"
+    );
+}
+
+/// Tasks solving together each read Running from when each started, and the
+/// task the run follows alone carries the bar and its share. Stop turns every
+/// one of them to Stopping at once; once the run has ended they read Stopped,
+/// and the tasks it never started Not run.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn tasks_solving_together_each_read_running_and_stop_together() {
+    let wanted = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(3);
+    let mut host = deck_host(LONG, 3);
+    let mut controller = SimulationController::new();
+    press_run(&mut host, &mut controller);
+    frames_until(&mut host, &mut controller, |host, _| {
+        solving(host) >= wanted
+    });
+
+    let under_way = runs::task_rows(&host.model);
+    let running: Vec<&TaskRow> = under_way
+        .iter()
+        .filter(|row| matches!(row.state, TaskState::Running(_)))
+        .collect();
+    assert_eq!(
+        running.len(),
+        solving(&host),
+        "every task solving reads Running: {under_way:#?}"
+    );
+    assert!(running.len() >= wanted, "{under_way:#?}");
+    let record = &host.model.simulation.execution.started_tasks;
+    for row in &running {
+        assert!(row.ended.is_none(), "{row:?}");
+        assert!(
+            row.started.is_some_and(|started| record
+                .iter()
+                .any(|task| task.started == started && task.finished.is_none())),
+            "a running task started when the run recorded it: {row:?} {record:?}"
+        );
+    }
+    let followed: Vec<&&TaskRow> = running
+        .iter()
+        .filter(|row| matches!(row.state, TaskState::Running(Reach::Followed(_))))
+        .collect();
+    assert_eq!(followed.len(), 1, "one bar: {under_way:#?}");
+    assert_eq!(
+        Some(followed[0].task.task),
+        running.iter().map(|row| row.task.task).min(),
+        "the bar is on the first task solving, the one the run follows"
+    );
+    assert!(
+        under_way
+            .iter()
+            .filter(|row| row.state == TaskState::Waiting)
+            .all(|row| row.started.is_none()),
+        "{under_way:#?}"
+    );
+
+    // Stop: every task solving reads Stopping at once, before the run has
+    // answered, the followed one keeping its bar.
+    host.model
+        .simulation
+        .request_abort_active_run()
+        .expect("the run is stoppable");
+    let stopping = runs::task_rows(&host.model);
+    for row in &under_way {
+        let now = stopping
+            .iter()
+            .find(|other| other.task == row.task)
+            .expect("the task is still a row");
+        let expected = match row.state {
+            TaskState::Running(reach) => TaskState::Stopping(reach),
+            state => state,
+        };
+        assert_eq!(now.state, expected, "{stopping:#?}");
+    }
+
+    frames_until(&mut host, &mut controller, ended);
+    assert_eq!(
+        host.model.simulation.retained.runs[0].lifecycle,
+        SimulationRunLifecycle::Aborted
+    );
+    let record = host.model.simulation.execution.started_tasks.clone();
+    let stopped = runs::task_rows(&host.model);
+    assert_eq!(stopped.len(), 6);
+    for row in &stopped {
+        let started = row.started.is_some();
+        match row.state {
+            TaskState::Stopped | TaskState::Done => assert!(started, "{row:?}"),
+            TaskState::NotRun => assert!(!started && row.ended.is_none(), "{row:?}"),
+            state => panic!("{state:?} after the run ended: {stopped:#?}"),
+        }
+    }
+    assert_eq!(
+        stopped
+            .iter()
+            .filter(|row| row.state != TaskState::NotRun)
+            .count(),
+        record.len(),
+        "the tasks it started, and those alone: {record:?}"
+    );
+    for row in &running {
+        assert!(
+            stopped
+                .iter()
+                .any(|other| other.task == row.task && other.state == TaskState::Stopped),
+            "a task solving when Stop was pressed was stopped: {stopped:#?}"
+        );
+    }
+}
+
+/// A Run pressed while a run goes waits under the Runs tab's bar, by its name
+/// and its tasks, and Remove takes it out before it starts.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_waiting_run_is_listed_and_remove_takes_it_out() {
+    const SECOND: &str = "* second\nV1 in 0 DC 1\nR1 in out 1k\nR2 out 0 1k\n.op\n.end\n";
+    let mut host = deck_host(LONG, 1);
+    let mut controller = SimulationController::new();
+    press_run(&mut host, &mut controller);
+    frames_until(&mut host, &mut controller, |host, _| solving(host) >= 1);
+    host.model
+        .simulation
+        .source
+        .netlist_content
+        .set(SECOND.to_owned());
+    press_run(&mut host, &mut controller);
+    frames_until(&mut host, &mut controller, |_, _| true);
+
+    let waiting = runs::waiting_runs(&host.model).to_vec();
+    assert_eq!(waiting.len(), 1, "the second press waits: {waiting:?}");
+    assert_eq!(waiting[0].tasks, 1);
+    assert!(!waiting[0].name.is_empty(), "{waiting:?}");
+    assert_eq!(
+        runs::waiting_words(&waiting[0]),
+        (waiting[0].name.clone(), "1 task".to_owned()),
+        "its line names it and counts its tasks"
+    );
+    assert_eq!(host.model.simulation.retained.runs.len(), 1);
+
+    runs::remove_waiting_run(&mut host.model, waiting[0].ticket);
+    frames_until(&mut host, &mut controller, |host, _| {
+        runs::waiting_runs(&host.model).is_empty()
+    });
+    host.model
+        .simulation
+        .request_abort_active_run()
+        .expect("the first run is stoppable");
+    frames_until(&mut host, &mut controller, ended);
+    // A frame more: a run still waiting would start now.
+    frames_until(&mut host, &mut controller, |_, _| true);
+    assert_eq!(
+        host.model.simulation.retained.runs.len(),
+        1,
+        "the removed run never started"
     );
 }
 
