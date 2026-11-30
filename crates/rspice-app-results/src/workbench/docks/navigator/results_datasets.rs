@@ -70,6 +70,7 @@ pub(super) fn show_datasets(
     active_analysis: Option<usize>,
     filtering: bool,
 ) {
+    super::results_runs::take_exported_trials(ui.ctx(), state);
     if runs.is_empty() {
         muted(
             ui,

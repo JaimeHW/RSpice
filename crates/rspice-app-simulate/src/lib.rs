@@ -38,6 +38,7 @@ use rspice_app_workbench::ui;
 
 pub mod simulation {
     pub(crate) use rspice_app_runs::simulation::controller;
+    pub(crate) use rspice_app_runs::simulation::kept_trials;
     pub use rspice_app_runs::simulation::status;
     pub(crate) use rspice_app_state::simulation::design_parameter_uses;
     pub(crate) use rspice_app_state::simulation::placed_sources;

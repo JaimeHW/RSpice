@@ -30,6 +30,7 @@ pub(crate) mod simulation {
 
     pub(crate) use controller::SimulationController;
     pub(crate) use rspice_app_runs::simulation::controller;
+    pub(crate) use rspice_app_runs::simulation::kept_trials;
     #[cfg(test)]
     pub(crate) use rspice_app_runs::simulation::results;
     pub(crate) use rspice_app_runs::simulation::{ViewerHost, ViewerReading};

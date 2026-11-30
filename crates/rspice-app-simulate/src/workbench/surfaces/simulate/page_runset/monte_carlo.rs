@@ -3,8 +3,10 @@
 //!
 //! The Sampling form sets what varies (process, mismatch or both), how the
 //! trials spread over it, how many there are and from which seed and trial,
-//! whether the nominal point runs first, and whether the run stops once its
-//! yield is known. The Statistical parameters table lists what the trials
+//! whether the nominal point runs first, whether the run stops once its
+//! yield is known, and whether it keeps its trials for a later run to resume
+//! from; where it does, Kept trials imports those another project kept for
+//! the same campaign. The Statistical parameters table lists what the trials
 //! vary: the rows the test adds, each picked from the bound model files'
 //! models and parameters or from the test's variables, never typed; then the
 //! model files' own statistics blocks, read from the files. Every edit is
@@ -20,7 +22,7 @@ use rspice_ui_kit::panels::{panel_body, property_row_control, property_row_input
 use crate::ui::widgets::table::{
     Cell, CellEditor, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun,
 };
-use crate::ui::widgets::{SegmentedWidth, menu_button, menu_radio_rows, segmented};
+use crate::ui::widgets::{Button, SegmentedWidth, menu_button, menu_radio_rows, segmented};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
@@ -322,6 +324,19 @@ fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     if let Some(on) = switch_row(ui, "Retain trials for resume", setup.retain_trials) {
         edit(cx, MonteCarloEdit::SetRetainTrials(on));
+    }
+    if setup.retain_trials
+        && property_row_control(ui, "Kept trials", |ui| {
+            Button::new("Import\u{2026}")
+                .show(ui)
+                .on_hover_text(
+                    "Read the trials another project kept for this campaign; the next run \
+                     adopts them rather than solving them again.",
+                )
+                .clicked()
+        })
+    {
+        super::kept_trials::import_from_file(ui.ctx(), cx);
     }
 }
 

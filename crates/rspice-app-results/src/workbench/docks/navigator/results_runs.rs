@@ -4,11 +4,14 @@
 //! pinned run is what Assembler calls a locked one: retention never
 //! discards it, and it cannot be deleted until it is unpinned. The states a
 //! run saved for a later run to continue from go to files from here, and a
-//! state file comes back in.
+//! state file comes back in. A Monte Carlo run that kept its trials for
+//! resume also offers them to another project.
 
 use egui::Ui;
 
+use crate::io::file_exchange::{self, FileKind};
 use crate::product::DatasetId;
+use crate::simulation::kept_trials;
 use crate::state::{RunRetention, SimulationRun, SimulationState};
 use crate::ui::theme;
 use crate::workbench::documents::result_document::ResultsParts;
@@ -21,6 +24,50 @@ const RUNNING: &str = "A run is in progress; the history can change when it ends
 /// saved none.
 const NO_STATE: &str =
     "This run saved no state. Set Save state every on its analysis, and run it again.";
+
+/// What the save picker offers for kept trials, and how a failed save names
+/// the file.
+const KEPT_TRIALS: FileKind = FileKind {
+    label: "Kept Monte Carlo trials",
+    extensions: &[kept_trials::EXTENSION],
+    subject: "The kept trials",
+    fallback_name: "kept trials.rspice-trials",
+};
+
+/// The frame-context slot the kept trials' save posts to.
+fn kept_trials_id() -> egui::Id {
+    egui::Id::new("workbench.results.kept-trials.export")
+}
+
+/// Write the trials `dataset`'s run kept for resume to a file the reader
+/// chooses, for another project to import.
+pub fn export_kept_trials(
+    ctx: &egui::Context,
+    state: &ResultsParts<'_>,
+    dataset: DatasetId,
+) -> Result<(), String> {
+    let row = run(state, dataset)?;
+    let text = kept_trials::export(row)?;
+    file_exchange::save_file(
+        ctx,
+        kept_trials_id(),
+        KEPT_TRIALS,
+        format!("Run {} kept trials.{}", row.id, kept_trials::EXTENSION),
+        text.into_bytes(),
+    )
+}
+
+/// Say where the kept trials were written, or why they were not.
+pub fn take_exported_trials(ctx: &egui::Context, state: &mut ResultsParts<'_>) {
+    match file_exchange::take_saved(ctx, kept_trials_id()) {
+        Some(Ok(Some(saved))) => state
+            .workbench
+            .prompt(format!("Exported the kept trials to {}.", saved.name)),
+        Some(Err(error)) => state.workbench.prompt(error),
+        // A cancelled save is a choice, and there is nothing to report.
+        Some(Ok(None)) | None => {}
+    }
+}
 
 fn run<'a>(state: &'a ResultsParts<'_>, dataset: DatasetId) -> Result<&'a SimulationRun, String> {
     state
@@ -227,6 +274,10 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
             crate::state::AnalysisType::Transient | crate::state::AnalysisType::MonteCarlo
         )
     });
+    let kept_trials = row
+        .facts
+        .as_ref()
+        .is_some_and(|facts| facts.monte_carlo.is_some());
     // A saved document shows its own run; Show goes back to the browser's
     // view of it.
     let in_view = crate::workbench::chrome::document_bar::results::active_result_document(
@@ -294,6 +345,10 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
             Ok(()) => format!("Pinned {name}: retention never discards it."),
             Err(error) => error,
         });
+        ui.close();
+    }
+    if kept_trials && item(ui, "Export kept trials\u{2026}", None) {
+        said = export_kept_trials(ui.ctx(), state, dataset).err();
         ui.close();
     }
     ui.separator();

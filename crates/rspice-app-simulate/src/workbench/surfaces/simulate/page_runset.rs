@@ -29,6 +29,7 @@ use super::run_points::{PointTable, axis_units};
 mod axes;
 mod bar;
 mod exchange;
+mod kept_trials;
 mod monte_carlo;
 mod optimization;
 mod points;
@@ -55,6 +56,7 @@ pub struct RunSetPage {
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     exchange::poll(ui.ctx(), cx);
+    kept_trials::poll(ui.ctx(), cx);
     let pressed = std::mem::take(&mut cx.state.run_set.pressed);
     match cx.model.sim_setup.run_set.mode {
         RunMode::Optimization => optimization::show(ui, cx),

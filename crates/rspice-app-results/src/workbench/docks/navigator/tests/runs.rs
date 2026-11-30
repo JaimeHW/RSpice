@@ -2,8 +2,8 @@
 //! Assembler's History tab renames, notes, locks and deletes a history item.
 
 use super::super::results_runs::{
-    delete_refusal, delete_run, rename_run, restore_deleted_runs, restore_refusal, set_run_pinned,
-    write_run_note,
+    delete_refusal, delete_run, export_kept_trials, rename_run, restore_deleted_runs,
+    restore_refusal, set_run_pinned, take_exported_trials, write_run_note,
 };
 use super::browser::hierarchical_run;
 
@@ -77,4 +77,70 @@ fn a_run_cannot_be_deleted_or_restored_while_a_run_owns_the_history() {
     );
     assert!(delete_run(&mut host.results_parts(), dataset).is_err());
     assert_eq!(host.model.simulation.retained.runs.len(), 1);
+}
+
+/// A Monte Carlo run that kept its trials writes them, every sample in the
+/// file, to the file the reader chooses; a run that kept none is refused.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_run_that_kept_its_trials_exports_them_to_the_file_chosen() {
+    use crate::io::file_exchange::{
+        ScriptedChoice, script_next_choice, scripted_choices_remaining,
+    };
+
+    let mut host = hierarchical_run();
+    let dataset = host.model.simulation.retained.runs[0].dataset_id;
+    let ctx = egui::Context::default();
+    assert_eq!(
+        export_kept_trials(&ctx, &host.results_parts(), dataset),
+        Err("Run 1 kept no trials for resume.".to_owned())
+    );
+
+    let campaign = rspice_results::run_facts::MonteCarloCampaign {
+        seed: 12345,
+        method: "Random".to_owned(),
+        variation: "Both".to_owned(),
+        parameters: vec!["RB - - Gaussian 10 % Process".to_owned()],
+        deck_digest: "deck".to_owned(),
+    };
+    let run = &mut host.model.simulation.retained.runs[0];
+    run.facts.get_or_insert_with(Default::default).monte_carlo = Some(campaign.clone());
+    run.restore_provenance(crate::state::SimulationRunProvenance::LegacyUnattributed)
+        .expect("the fixture's results name no task");
+    run.restore_lifecycle(crate::state::SimulationRunLifecycle::Completed, 1.0)
+        .expect("the fixture run ends");
+    let directory = std::env::temp_dir().join(format!(
+        "rspice-kept-trials-export-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir(&directory).expect("the scratch directory is made");
+    let path = directory.join("trials.rspice-trials");
+    script_next_choice(ScriptedChoice::Chose(path.clone()));
+    export_kept_trials(&ctx, &host.results_parts(), dataset).expect("the save starts");
+    take_exported_trials(&ctx, &mut host.results_parts());
+    assert_eq!(
+        scripted_choices_remaining(),
+        0,
+        "the picker took the answer"
+    );
+    assert_eq!(
+        host.workbench
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.text.as_str()),
+        Some("Exported the kept trials to trials.rspice-trials.")
+    );
+
+    let text = std::fs::read_to_string(&path).expect("the file is written");
+    let file = rspice_formats::kept_trials::decode(&text).expect("and reads as kept trials");
+    assert_eq!(file.campaign, campaign);
+    let read = crate::io::restore_project_run(file.run).expect("its run restores");
+    let samples = read.analyses[0]
+        .waveforms
+        .iter()
+        .map(|trace| trace.data.y.samples(..).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    assert_eq!(samples.len(), 6);
+    assert!(samples.iter().all(|y| y == &[0.0, 1.0]), "{samples:?}");
+    std::fs::remove_dir_all(&directory).ok();
 }
