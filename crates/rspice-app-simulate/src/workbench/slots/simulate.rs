@@ -74,13 +74,15 @@ pub struct SimulateState {
     /// The Corners & sweeps page: its two tables, the cell open for entry and
     /// the expansion of the declared space. Runtime-only: a half-typed cell
     /// must never be restored as a declared run space.
-    pub run_set: crate::workbench::surfaces::simulate::page_runset::RunSetPage,
+    /// Boxed, as each page over a kilobyte is, so the slot stays within its
+    /// stack budget.
+    pub run_set: Box<crate::workbench::surfaces::simulate::page_runset::RunSetPage>,
     /// The Variables page: its table, the cell open for entry and the rows
     /// as drawn. Runtime-only: a half-typed cell is never plan data.
     pub variables: crate::workbench::surfaces::simulate::page_variables::VariablesPage,
     /// The Options page: the field it last refused and its two grids.
     /// Runtime-only: a refused value is never plan data.
-    pub options: crate::workbench::surfaces::simulate::page_solver::OptionsPage,
+    pub options: Box<crate::workbench::surfaces::simulate::page_solver::OptionsPage>,
     /// The Outputs page: its table, the cell open for entry and the rows as
     /// drawn. Runtime-only: a half-typed cell is never plan data.
     pub outputs: crate::workbench::surfaces::simulate::page_outputs::OutputsPage,
@@ -88,7 +90,7 @@ pub struct SimulateState {
     pub models: crate::workbench::surfaces::simulate::page_models::ModelsPage,
     /// Design's Setup page: the analysis open in place, the selected row and
     /// the value being typed. Runtime-only, like the pages it stands for.
-    pub setup_panel: crate::workbench::docks::setup_panel::SetupPanelState,
+    pub setup_panel: Box<crate::workbench::docks::setup_panel::SetupPanelState>,
 }
 
 /// Written out because the plan opens on the transient analysis, not on the
