@@ -6736,6 +6736,14 @@ impl Engine {
                 .sample_process(&netlist.params, &coordinate)
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
             check_build_abort(abort)?;
+            // A Monte Carlo trial that keeps its parameters writes them into
+            // the run's log.
+            if let Some(line) = netlist
+                .spectre_statistics
+                .trial_draws_line(&statistical_process)
+            {
+                log::info!("{line}");
+            }
             statistical_base = netlist.clone();
             for (name, value) in &statistical_process {
                 statistical_base.params.set(name, *value);

@@ -104,6 +104,7 @@ pub fn trial_lines(setup: &MonteCarloSetup, trial: u64) -> Result<String, String
             sampling,
             process: setup.variation.draws_process(),
             mismatch: setup.variation.draws_mismatch(),
+            report: setup.save_parameters,
         }),
         ..SpectreStatisticsPlan::default()
     };

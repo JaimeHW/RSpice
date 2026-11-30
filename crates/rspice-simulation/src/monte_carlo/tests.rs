@@ -68,6 +68,34 @@ fn trial(setup: &MonteCarloSetup, number: u64) -> [f64; 3] {
     solve(Some(trial_lines(setup, number).expect("the trial's lines")))
 }
 
+/// A trial that keeps its parameters names what it drew, model card rows by
+/// their parameter and card; one that does not says nothing.
+#[test]
+fn monte_carlo_a_trial_keeps_its_parameters_only_where_asked() {
+    let drawn = std::collections::BTreeMap::from([
+        ("rspice_mc_1".to_owned(), 0.021),
+        ("rt".to_owned(), 1012.5),
+    ]);
+    for keep in [false, true] {
+        let asked = MonteCarloSetup {
+            save_parameters: keep,
+            ..setup(Variation::Process)
+        };
+        let lines = trial_lines(&asked, 2).expect("the trial's lines");
+        let deck = DECK.replace(".end\n", &format!("{lines}\n.end\n"));
+        let netlist = rspice_core::Netlist::parse(&deck).expect("the trial deck parses");
+        let line = netlist.spectre_statistics.trial_draws_line(&drawn);
+        if keep {
+            assert_eq!(
+                line.as_deref(),
+                Some("Trial 2 drew is (dmod) +2.1000%, rt 1.0125e3")
+            );
+        } else {
+            assert_eq!(line, None);
+        }
+    }
+}
+
 #[test]
 fn monte_carlo_a_trial_deck_draws_the_rows_and_replays_exactly() {
     let both = setup(Variation::Both);

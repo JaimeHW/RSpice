@@ -169,6 +169,46 @@ pub struct SpectreTrial {
     pub process: bool,
     /// Whether the trial draws the mismatch variations.
     pub mismatch: bool,
+    /// Whether the build writes the trial's process draws into the run's
+    /// log, so the run keeps each trial's parameters.
+    pub report: bool,
+}
+
+impl SpectreStatisticsPlan {
+    /// The line a trial that reports its draws writes: each process
+    /// variation's drawn value, in the order the variations are stated, as
+    /// `name value`. A model card parameter's variable is named by the
+    /// parameter and its card, and its draw is the card value's offset, or
+    /// its relative offset as a percentage. `None` for a plan with no trial
+    /// that reports, or nothing drawn.
+    #[must_use]
+    pub fn trial_draws_line(&self, drawn: &BTreeMap<String, Value>) -> Option<String> {
+        let trial = self.trial.filter(|trial| trial.report)?;
+        let mut parts = Vec::new();
+        for variation in &self.variations {
+            if variation.scope != SpectreVariationScope::Process {
+                continue;
+            }
+            let Some(value) = drawn.get(&variation.parameter) else {
+                continue;
+            };
+            let part = match self
+                .model_variations
+                .iter()
+                .find(|row| row.variable.eq_ignore_ascii_case(&variation.parameter))
+            {
+                Some(row) if row.relative => {
+                    format!("{} ({}) {:+.4}%", row.parameter, row.model, value * 100.0)
+                }
+                Some(row) => format!("{} ({}) {value:+.4e}", row.parameter, row.model),
+                None => format!("{} {value:.4e}", variation.parameter),
+            };
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        (!parts.is_empty()).then(|| format!("Trial {} drew {}", trial.run + 1, parts.join(", ")))
+    }
 }
 
 /// A model card's parameter that follows a varied parameter: its nominal
@@ -799,8 +839,10 @@ impl SpectreStatisticsPlan {
                 (false, false) => "-",
             };
             records.push(format!(
-                "T,{},{},{sampling},{scopes}",
-                trial.seed, trial.run
+                "T,{},{},{sampling},{scopes}{}",
+                trial.seed,
+                trial.run,
+                if trial.report { ",S" } else { "" }
             ));
         }
         for row in &self.model_variations {
@@ -994,7 +1036,7 @@ impl SpectreStatisticsPlan {
                         })?,
                     });
                 }
-                Some("T") if fields.len() == 5 => {
+                Some("T") if fields.len() == 5 || (fields.len() == 6 && fields[5] == "S") => {
                     let number = |field: &str, what: &str| {
                         field.parse::<u64>().map_err(|_| {
                             SpectreStatisticsError::InvalidEncoding(format!("invalid trial {what}"))
@@ -1031,6 +1073,7 @@ impl SpectreStatisticsPlan {
                         sampling,
                         process,
                         mismatch,
+                        report: fields.len() == 6,
                     });
                 }
                 Some("M") if fields.len() == 5 => {
