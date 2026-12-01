@@ -827,13 +827,9 @@ fn notice_list(
     max_height: f32,
     intents: &mut Vec<Intent>,
 ) {
-    // The bar floats over the rows instead of taking a gutter from them: a
-    // gutter is a stripe of panel fill down the trailing edge of every row.
-    // It is otherwise the theme's bar; egui's own floating style rests its
+    // The bar floats over the rows: egui's own floating style rests its
     // thumb at zero opacity, so a list that overflowed never showed it.
-    let scroll = &mut ui.spacing_mut().scroll;
-    scroll.floating = true;
-    scroll.floating_allocated_width = 0.0;
+    ui.spacing_mut().scroll.floating = true;
     // Partitioned by age rather than cut at the first old record: a console
     // line is mirrored with the time it was written, which can put an older
     // record above a newer one, and a cut there would file both as old.

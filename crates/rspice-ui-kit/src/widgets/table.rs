@@ -1759,17 +1759,9 @@ impl<'a> DataTable<'a> {
                 }
             }
         };
-        // A floating bar rides the last column's edge inset, which holds no
+        // The bar floats over the last column's edge inset, which holds no
         // words, so the columns keep their width whether it shows or not.
-        let scroll_style = ui.spacing().scroll;
-        let bar_rides_inset = scroll_style.floating
-            && scroll_style.bar_width + scroll_style.bar_outer_margin <= TABLE_EDGE_INSET;
-        let bar = if lines_h > body_max + 0.5 && !bar_rides_inset {
-            scroll_style.allocated_width()
-        } else {
-            0.0
-        };
-        let viewport_w = (available - bar).max(1.0);
+        let viewport_w = available.max(1.0);
         let least: f32 = self.columns.iter().map(|column| column.width).sum();
         let scrolls_x = least > viewport_w + 0.5;
         // A narrow table holds the first column only, and the pinned one
@@ -2054,9 +2046,6 @@ impl<'a> DataTable<'a> {
         if state.is_some() {
             ui.ctx().accesskit_node_builder(table_id, |_| ());
         }
-        if bar_rides_inset {
-            ui.spacing_mut().scroll.floating_allocated_width = 0.0;
-        }
         let output = scroll.show_viewport(ui, |ui, viewport| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.set_min_width(geometry.content_width());
@@ -2179,7 +2168,6 @@ impl<'a> DataTable<'a> {
             });
             view
         });
-        ui.spacing_mut().scroll = scroll_style;
         let view = View {
             offset: if scrolls_x {
                 output.state.offset.x

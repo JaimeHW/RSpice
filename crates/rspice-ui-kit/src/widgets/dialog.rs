@@ -1368,38 +1368,17 @@ impl<'a> Dialog<'a> {
                     (content.y - header_height - footer_height - transaction_height).max(1.0);
                 let requested_scroll_offset = self.body_scroll_offset.as_deref().copied();
                 let flush_body = self.flush_body;
-                // The body's own track, with the scrollbar's gutter withheld
-                // from it whether or not a bar is showing this pass.
+                // The body's own track. Its bar floats over the body and
+                // takes no width, so the body's width is a function of the
+                // surface's alone and no body re-wraps because a bar arrived.
                 //
-                // `allocated_width` is exactly what a shown bar takes out of a
-                // scroll area's inner width, so withholding it makes the body's
-                // width a function of the surface's width alone. That is the
-                // whole of the fix: the body's height is a function of its
-                // width, so while its width could still answer to whether a bar
-                // was showing, and a bar shows when the body is too tall, the
-                // two were solving each other. A body one point too tall took a
-                // bar, the bar narrowed it, the narrower body wrapped taller
-                // still, and the surface measured from it crept a point at a
-                // time for a dozen frames before anything settled. With the
-                // gutter always spent, no body ever re-wraps because a bar
-                // arrived, and the surface reaches its content in one
-                // re-measure. A floating scrollbar style allocates nothing and
-                // is left with nothing withheld, which is equally stable.
-                //
-                // The manual-scroll path is handed the full content box: it
-                // hosts no bar of its own, so its width never answered to its
-                // height in the first place, and the region inside it that does
-                // scroll is its owner's to lay out.
-                //
-                // An overlay body keeps the theme's bar and gives up only its
-                // gutter: egui's own floating style rests its thumb at zero
-                // opacity, so a body that overflowed showed no sign of it.
+                // An overlay body keeps the theme's bar: egui's own floating
+                // style rests its thumb at zero opacity, so a body that
+                // overflowed showed no sign of it.
                 if self.overlay_scrollbar {
-                    let scroll = &mut ui.spacing_mut().scroll;
-                    scroll.floating = true;
-                    scroll.floating_allocated_width = 0.0;
+                    ui.spacing_mut().scroll.floating = true;
                 }
-                let body_width = (content.x - ui.spacing().scroll.allocated_width()).max(1.0);
+                let body_width = content.x.max(1.0);
                 // The body is painted once, by the surface beneath it. Its
                 // frame used to repeat the surface's fill over a rect only as
                 // wide as its content; at full opacity the two coincide, but
