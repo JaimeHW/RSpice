@@ -19,6 +19,19 @@ pub fn mark_response_disabled(response: &mut egui::Response) {
     response.flags.remove(egui::response::Flags::ENABLED);
 }
 
+/// Whether the reader pressed `response`'s control while it was disabled.
+///
+/// egui gives a disabled control no click, so a press on one, a tap
+/// included, is read from where the primary button was released. The caller
+/// answers it by saying why the control is unavailable, so a reason never
+/// lives only under a pointer that hovers.
+#[must_use]
+pub fn pressed_while_disabled(ui: &egui::Ui, response: &egui::Response) -> bool {
+    !response.enabled()
+        && response.contains_pointer()
+        && ui.input(|input| input.pointer.primary_clicked())
+}
+
 mod advisory_band;
 mod button;
 mod canvas_entry;

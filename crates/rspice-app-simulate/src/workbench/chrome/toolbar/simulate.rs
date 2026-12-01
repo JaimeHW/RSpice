@@ -8,7 +8,7 @@ use crate::state::command_catalog::CommandKey;
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::Button;
+use crate::ui::widgets::{Button, pressed_while_disabled};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::framework::workbench_host::WorkbenchHost;
@@ -30,8 +30,8 @@ pub fn verification_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layou
 }
 
 /// What the run controls and the menu show and offer: whether a check is
-/// preparing its run, Run with the menu's other entries, Stop, and why Run
-/// is unavailable while it is.
+/// preparing its run, Run with the menu's other entries and Stop, each with
+/// why it is unavailable while it is.
 pub(in crate::workbench) struct RunControls<'a> {
     pub(in crate::workbench) model: &'a Model,
     /// A check is preparing its run or building its decks.
@@ -48,8 +48,6 @@ pub(in crate::workbench) struct RunControls<'a> {
     pub(in crate::workbench) stop: RunEntry,
     pub(in crate::workbench) check: RunEntry,
     pub(in crate::workbench) options: RunEntry,
-    /// Why Run is unavailable, read only while it is.
-    pub(in crate::workbench) unavailable_reason: Option<String>,
     /// The deck Run runs, by its file's name, when Run runs a deck rather
     /// than the plan: on the Netlist workspace the deck tab Run runs, and
     /// elsewhere the project's deck while the deck is its simulation.
@@ -57,17 +55,35 @@ pub(in crate::workbench) struct RunControls<'a> {
 }
 
 /// One run command as the control or its menu offers it: what it is called,
-/// whether it would run now, and the shortcut the reader's profile binds to
-/// it, or nothing.
+/// whether it would run now and why not, and the shortcut the reader's
+/// profile binds to it, or nothing.
 pub(in crate::workbench) struct RunEntry {
     pub(in crate::workbench) key: CommandKey,
     pub(in crate::workbench) label: String,
     pub(in crate::workbench) enabled: bool,
+    /// Why it will not run, read only while it is greyed: a press then
+    /// says it.
+    pub(in crate::workbench) refusal: Option<String>,
     pub(in crate::workbench) shortcut: String,
 }
 
+impl RunEntry {
+    /// What a press asks for: the command, or why it is greyed.
+    fn press(&self) -> RunPress {
+        if self.enabled {
+            RunPress::Command(self.key)
+        } else {
+            RunPress::Refused(
+                self.refusal
+                    .clone()
+                    .unwrap_or_else(|| format!("{} is unavailable", self.label)),
+            )
+        }
+    }
+}
+
 /// What a press of the run controls asked for: a command to raise, or why
-/// Run cannot run now, for the status bar to say.
+/// the greyed control pressed cannot act now, for the status bar to say.
 pub(in crate::workbench) enum RunPress {
     Command(CommandKey),
     Refused(String),
@@ -89,7 +105,6 @@ pub(in crate::workbench) fn run_controls(
     let preparing = checking || controls.preparing_deck || controls.held_for_memory;
     let execution_active = model.simulation.execution.has_active_execution() || preparing;
     let cancellation_pending = model.simulation.cancellation_is_pending();
-    let command = controls.primary.key;
     let mut pressed = None;
     let icon = WorkbenchIcon::Run;
     let t = Tokens::get(ui.ctx());
@@ -196,21 +211,12 @@ pub(in crate::workbench) fn run_controls(
             );
             theme::paint_focus_ring_outset(ui, &response, rect);
             if response.clicked() {
-                pressed = Some(if enabled {
-                    RunPress::Command(command)
-                } else {
-                    RunPress::Refused(
-                        controls
-                            .unavailable_reason
-                            .clone()
-                            .unwrap_or_else(|| "Run is unavailable".to_owned()),
-                    )
-                });
+                pressed = Some(controls.primary.press());
             }
             if enabled {
                 response.clone().on_hover_text(&accessibility_label);
             }
-            if !enabled && let Some(reason) = &controls.unavailable_reason {
+            if !enabled && let Some(reason) = &controls.primary.refusal {
                 response.on_hover_text(reason);
             }
 
@@ -233,23 +239,17 @@ pub(in crate::workbench) fn run_controls(
                             .into_iter()
                             .flatten()
                         {
-                            if run_menu_item(ui, entry) {
-                                pressed = Some(RunPress::Command(entry.key));
-                            }
+                            pressed = run_menu_item(ui, entry).or(pressed.take());
                         }
                         ui.separator();
                         for entry in [&controls.check, &controls.stop] {
-                            if run_menu_item(ui, entry) {
-                                pressed = Some(RunPress::Command(entry.key));
-                            }
+                            pressed = run_menu_item(ui, entry).or(pressed.take());
                         }
                         // The plan's options are no deck's: a deck states
                         // its own, on its `.options` cards.
                         if controls.deck.is_none() {
                             ui.separator();
-                            if run_menu_item(ui, &controls.options) {
-                                pressed = Some(RunPress::Command(controls.options.key));
-                            }
+                            pressed = run_menu_item(ui, &controls.options).or(pressed.take());
                         }
                     })
                 })
@@ -317,14 +317,26 @@ pub(in crate::workbench) fn run_controls(
             .show(ui);
         if stop.clicked() {
             pressed = Some(RunPress::Command(controls.stop.key));
+        } else if pressed_while_disabled(ui, &stop) {
+            // Greyed while the run already stops, or while it cannot be
+            // stopped: a press says which.
+            pressed = Some(RunPress::Refused(
+                controls
+                    .stop
+                    .refusal
+                    .clone()
+                    .filter(|_| !controls.stop.enabled)
+                    .unwrap_or_else(|| "the run is already stopping".to_owned()),
+            ));
         }
     }
     pressed
 }
 
 /// One entry of the run menu, its key in the shortcut column as every menu
-/// sets it. Returns whether the reader pressed it.
-fn run_menu_item(ui: &mut egui::Ui, entry: &RunEntry) -> bool {
+/// sets it. Returns what the reader's press asked for: the command, or, on a
+/// greyed entry, why it will not run.
+fn run_menu_item(ui: &mut egui::Ui, entry: &RunEntry) -> Option<RunPress> {
     let shortcut = &entry.shortcut;
     let response = ui.add_enabled(
         entry.enabled,
@@ -337,9 +349,13 @@ fn run_menu_item(ui: &mut egui::Ui, entry: &RunEntry) -> bool {
         if entry.enabled && !shortcut.is_empty() {
             node.set_keyboard_shortcut(shortcut.as_str());
         }
+        if let Some(reason) = entry.refusal.as_deref().filter(|_| !entry.enabled) {
+            node.set_description(reason);
+        }
     });
-    let pressed = response.clicked();
-    if pressed {
+    let pressed =
+        (response.clicked() || pressed_while_disabled(ui, &response)).then(|| entry.press());
+    if pressed.is_some() {
         ui.close();
     }
     pressed

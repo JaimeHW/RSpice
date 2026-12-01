@@ -38,7 +38,7 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
     let deck = controls.deck.take();
     match pressed {
         Some(RunPress::Command(key)) => cx.execute(key),
-        // An unavailable Run pressed says why in the status bar.
+        // A greyed run control pressed says why in the status bar.
         Some(RunPress::Refused(reason)) => cx.wb.prompt(sentence(&reason)),
         None => {}
     }
@@ -117,12 +117,13 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
         RunChipRequest::Unreadable(why) => cx
             .wb
             .prompt(format!("Reference PVT was not changed: {why}")),
+        RunChipRequest::Refused(why) => cx.wb.prompt(sentence(&why)),
     }
 }
 
 /// What the run controls and the menu show, as the context stands: Run and
 /// Stop, the dispatcher's answers for them and the menu's other entries, and
-/// why Run is unavailable.
+/// why each is unavailable.
 fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunControls<'a> {
     // A check preparing its run or building its decks, a deck's run being
     // prepared, and a plan's run waiting for memory are stopped the way a
@@ -135,16 +136,23 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         || preparing_deck
         || held_for_memory;
     let primary = SimulateCommand::Run.key();
-    let entry = |key: CommandKey| RunEntry {
-        key,
-        label: cx.commands.label(key).to_owned(),
-        enabled: cx.foreign_available(key),
-        shortcut: cx.model.preferences.shortcuts().resolved_label(
-            cx.commands,
+    let entry = |key: CommandKey| {
+        let availability = cx.foreign_availability(key);
+        RunEntry {
             key,
-            crate::workbench::app_state::runtime_command_platform(ui.ctx()),
-            ui.ctx().os(),
-        ),
+            label: cx.commands.label(key).to_owned(),
+            enabled: availability.is_available(),
+            refusal: match availability {
+                CommandAvailability::Disabled(reason) => Some(reason.to_owned()),
+                CommandAvailability::Available | CommandAvailability::Hidden => None,
+            },
+            shortcut: cx.model.preferences.shortcuts().resolved_label(
+                cx.commands,
+                key,
+                crate::workbench::app_state::runtime_command_platform(ui.ctx()),
+                ui.ctx().os(),
+            ),
+        }
     };
     let mut primary = entry(primary);
     let mut check = entry(SimulateCommand::Check.key());
@@ -166,7 +174,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         enabled_tests.label,
         super::enabled_tests::enabled_tests(cx.model).len()
     );
-    let unavailable_reason = (!primary.enabled).then(|| match unreadable {
+    primary.refusal = (!primary.enabled).then(|| match unreadable {
         Some(deck) if !execution_active => missing_deck_reason(cx, deck),
         _ => unavailable_reason(cx, primary.key, execution_active),
     });
@@ -180,7 +188,6 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         stop: entry(SimulateCommand::Stop.key()),
         check,
         options: entry(SimulateCommand::Page(SimulationPage::Solver).key()),
-        unavailable_reason,
         deck,
     }
 }
@@ -197,7 +204,8 @@ fn error_lead(message: &str) -> &str {
         .unwrap_or(message)
 }
 
-/// Why Run cannot run, written as a clause, as the status bar's sentence.
+/// Why a run control cannot act, written as a clause, as the status bar's
+/// sentence.
 fn sentence(clause: &str) -> String {
     let clause = clause.trim().trim_end_matches('.');
     let mut chars = clause.chars();

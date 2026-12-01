@@ -60,6 +60,8 @@ pub(in crate::workbench) enum RunChipRequest {
     Unreadable(String),
     /// Open the row a check's finding is about, where it is changed.
     Repair(PreflightRemediation),
+    /// The greyed chip was pressed: why it is unavailable.
+    Refused(String),
 }
 
 /// What the run chip says, as the session stands.
@@ -394,8 +396,8 @@ fn run_config_chip_width(title_width: f32, summary_width: f32, chevron: bool) ->
 /// Draw the run chip over `model` as `state` has it, enabled as `add`, the
 /// dispatcher's answer for Add analysis, says: both need an open test. A
 /// press opens the popover that picks the test and the analyses Run runs,
-/// or, on a finding, the row it is about; returns what the reader asked of
-/// it.
+/// or, on a finding, the row it is about; a press on the greyed chip asks
+/// for why it is greyed. Returns what the reader asked of it.
 pub(in crate::workbench) fn run_config_selector(
     ui: &mut egui::Ui,
     model: &Model,
@@ -432,14 +434,8 @@ pub(in crate::workbench) fn run_config_selector(
         .size()
         .x;
     let width = run_config_chip_width(title_width, summary_width, copy.opens_popover);
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, height),
-        if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
+    // A greyed chip still answers a press, a touch included, by saying why.
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &copy.accessibility)
     });
@@ -538,10 +534,14 @@ pub(in crate::workbench) fn run_config_selector(
     }
     theme::paint_focus_ring_outset(ui, &response, rect);
     let mut request = None;
-    if enabled && response.clicked() {
-        match repair {
-            Some(remediation) => request = Some(RunChipRequest::Repair(remediation)),
-            None => egui::Popup::toggle_id(ui.ctx(), popover),
+    if response.clicked() {
+        match (enabled, repair, &availability) {
+            (true, Some(remediation), _) => request = Some(RunChipRequest::Repair(remediation)),
+            (true, None, _) => egui::Popup::toggle_id(ui.ctx(), popover),
+            (false, _, CommandAvailability::Disabled(reason)) => {
+                request = Some(RunChipRequest::Refused((*reason).to_owned()));
+            }
+            (false, ..) => {}
         }
     }
     if egui::Popup::is_id_open(ui.ctx(), popover) {
