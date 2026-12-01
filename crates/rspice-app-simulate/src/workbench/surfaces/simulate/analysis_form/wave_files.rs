@@ -7,21 +7,20 @@
 //! cell lists the depths the codec writes, and an open Signals cell the
 //! design's signals, narrowed to the one being typed; a click, or the arrows
 //! and Enter, take one. An entry the engine would refuse is refused on its
-//! cell in the engine's words, keeping what was typed behind the failure
-//! mark. A row the run cannot write, such as a path out of the design's
-//! folder or any file in the browser, or whose signals name something the
-//! design does not hold, carries the same mark, and its reason stands under
-//! the table before Run. Delete, or the row menu's Remove, removes the
-//! selected rows.
+//! cell, keeping what was typed behind the failure mark with the reason. A
+//! row the run cannot write, such as a path out of the design's folder or
+//! any file in the browser, or whose signals name something the design does
+//! not hold, carries the same mark and reason on the cell at fault, as the
+//! other Simulate tables mark a row; what the plan refuses the transient
+//! for stands once, over the form. Delete, or the row menu's Remove, removes
+//! the selected rows.
 
 use egui::Ui;
 use rspice_core::netlist::wave_file::WAVE_BITS;
 use rspice_simulation_contract::design_names::DesignNameKind;
-use rspice_simulation_contract::drafts::TranWaveFile;
+use rspice_simulation_contract::drafts::{TranWaveFile, WaveFileSetting};
 
 use super::{FormNames, sub_header_words};
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
@@ -202,19 +201,6 @@ fn refusal_but_signals(file: &TranWaveFile) -> Option<String> {
     .refusal()
 }
 
-/// The column an engine refusal of a `.WAVE` card is about.
-fn refused_column(reason: &str) -> Col {
-    if reason.contains("bits a sample") {
-        Col::Bits
-    } else if reason.contains("sample rate") {
-        Col::Rate
-    } else if reason.contains("signal") {
-        Col::Signals
-    } else {
-        Col::File
-    }
-}
-
 /// Why the run will not write `file`, and the cell that says so: the engine's
 /// refusal of its card, the folder it would land in, or the first signal
 /// that names what the design does not hold.
@@ -223,8 +209,14 @@ fn problem(
     sheet: Option<&std::path::Path>,
     names: FormNames<'_>,
 ) -> Option<(Col, String)> {
-    if let Some(reason) = file.refusal() {
-        return Some((refused_column(&reason), reason));
+    if let Some((setting, reason)) = file.refusal_at() {
+        let col = match setting {
+            WaveFileSetting::File => Col::File,
+            WaveFileSetting::Bits => Col::Bits,
+            WaveFileSetting::Rate => Col::Rate,
+            WaveFileSetting::Signals => Col::Signals,
+        };
+        return Some((col, reason));
     }
     if let Some(reason) =
         rspice_simulation::netlist_preparation::wave_files::form_refusal(&file.file, sheet)
@@ -274,9 +266,8 @@ fn new_cells(adding: Option<&TranWaveFile>) -> Vec<Cell> {
 }
 
 /// The transient's WAV files under their header: the table, or the kit's
-/// empty state while there is none, and under the table each row's reason
-/// the run will not write it. `sheet` is the root sheet, whose folder the
-/// files land in.
+/// empty state while there is none. `sheet` is the root sheet, whose folder
+/// the files land in.
 pub(in crate::workbench::surfaces::simulate) fn wave_files(
     ui: &mut Ui,
     files: &mut Vec<TranWaveFile>,
@@ -316,56 +307,8 @@ pub(in crate::workbench::surfaces::simulate) fn wave_files(
             .collect::<Vec<_>>();
         table(ui, &mut grid, files, &problems, names);
         row_menu(ui, &mut grid, files);
-        if let Some(refused) = &grid.refused {
-            reason_line(ui, &refused.reason);
-        }
-        for (_, reason) in problems.iter().flatten() {
-            reason_line(ui, reason);
-        }
     }
     ui.data_mut(|data| data.insert_temp(id, grid));
-}
-
-/// One row's reason under the table, behind the failure mark, the mark and
-/// the words where a marked cell of its first column has them, across the
-/// table's width, wrapped rather than cut.
-fn reason_line(ui: &mut Ui, reason: &str) {
-    let t = Tokens::get(ui.ctx());
-    let side = rspice_ui_kit::widgets::PROBLEM_MARK_SIDE;
-    let width = ui.available_width();
-    let left = rspice_ui_kit::widgets::PROBLEM_MARK_ADVANCE;
-    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let first_line = ui.fonts_mut(|fonts| fonts.row_height(&font));
-    let galley = ui.painter().layout(
-        reason.to_owned(),
-        font,
-        t.color.text_dim,
-        (width - left).max(1.0),
-    );
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(width, galley.size().y + 2.0 * tokens::SP_2),
-        egui::Sense::hover(),
-    );
-    let announced = Problem::Failure.announce(reason);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &announced)
-    });
-    rspice_ui_kit::widgets::paint_problem_mark(
-        ui.painter(),
-        egui::Rect::from_center_size(
-            egui::pos2(
-                rect.left() + side * 0.5,
-                rect.top() + tokens::SP_2 + first_line * 0.5,
-            ),
-            egui::vec2(side, side),
-        ),
-        Problem::Failure,
-    );
-    ui.painter().galley(
-        egui::pos2(rect.left() + left, rect.top() + tokens::SP_2),
-        galley,
-        t.color.text_dim,
-    );
 }
 
 /// What a press in the table asked for.

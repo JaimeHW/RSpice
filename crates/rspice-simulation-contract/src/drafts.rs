@@ -15,4 +15,4 @@ pub use fft::FftDraft;
 pub use frequency_sweep::FrequencySweepDraft;
 pub use noise::NoiseDraft;
 pub use statistical::{DcMismatchDraft, dc_mismatch_share_threshold, validate_dc_mismatch};
-pub use transient_cards::{TranSteadyState, TranWaveFile};
+pub use transient_cards::{TranSteadyState, TranWaveFile, WaveFileSetting};

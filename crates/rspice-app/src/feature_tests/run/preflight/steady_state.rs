@@ -124,7 +124,8 @@ fn the_transients_steady_state_fields_and_wav_files_reach_the_netlist() {
 
 /// A WAV row whose signal names a net the design does not have, or whose
 /// file leaves the design's folder, is refused before Run, in words: the
-/// first as the design's names say it, the second as the engine does.
+/// first as the design's names say it, the second in plain ones that say
+/// what to type instead, without the card's keyword as their subject.
 #[test]
 fn a_wav_row_the_run_cannot_write_is_refused_before_run() {
     let refusals = |rows: Vec<TranWaveFile>| {
@@ -148,8 +149,10 @@ fn a_wav_row_the_run_cannot_write_is_refused_before_run() {
     );
     let outside = refusals(vec![wav("../out.wav", &["V(out)"])]);
     assert!(
-        outside.iter().any(|reason| reason
-            .contains(".WAVE cannot write ../out.wav, because it leaves the deck's folder")),
+        outside.iter().any(|reason| reason.contains(
+            "The WAV file ../out.wav is outside the design's folder, and a run writes files \
+             only inside that folder. Name it relative to the folder instead, such as out.wav."
+        )),
         "{outside:?}"
     );
 }

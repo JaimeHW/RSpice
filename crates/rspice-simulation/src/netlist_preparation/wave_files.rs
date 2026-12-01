@@ -39,11 +39,30 @@ fn refusal(card: &WaveFile, in_browser: bool, folder: Option<&Path>) -> Option<S
 }
 
 /// Why this build's run cannot write `file`, a WAV file a transient's form names, into the
-/// folder of `sheet`, the project's root sheet: every file in the browser, and every file of a
-/// design not yet saved.
+/// folder of `sheet`, the project's root sheet, and what to do: every file in the browser, and
+/// every file of a design not yet saved.
 pub fn form_refusal(file: &str, sheet: Option<&Path>) -> Option<String> {
-    let folder = sheet.and_then(Path::parent);
-    unwritable(file.trim(), cfg!(target_arch = "wasm32"), folder)
+    form_refusal_in(
+        file.trim(),
+        cfg!(target_arch = "wasm32"),
+        sheet.and_then(Path::parent),
+    )
+}
+
+fn form_refusal_in(file: &str, in_browser: bool, folder: Option<&Path>) -> Option<String> {
+    if in_browser {
+        Some(format!(
+            "A run in the browser has no folder to write the WAV file {file} into. Run the \
+             design in the desktop application to write it."
+        ))
+    } else {
+        folder.is_none().then(|| {
+            format!(
+                "The WAV file {file} goes into the design's folder, and the design is not saved \
+                 yet. Save the project first."
+            )
+        })
+    }
 }
 
 /// Refuse the deck's first `.WAVE` card this run cannot write, before it solves: every card
@@ -87,6 +106,30 @@ mod tests {
                  run the deck in the desktop application or the CLI"
             ),
             "{reason}"
+        );
+    }
+
+    /// A form's WAV file is refused in the form's words: in the browser,
+    /// and on the desktop only while the design has no folder.
+    #[test]
+    fn a_form_s_wave_file_is_refused_in_plain_words() {
+        assert_eq!(
+            form_refusal_in("out.wav", true, Some(Path::new("."))).as_deref(),
+            Some(
+                "A run in the browser has no folder to write the WAV file out.wav into. Run the \
+                 design in the desktop application to write it."
+            )
+        );
+        assert_eq!(
+            form_refusal_in("out.wav", false, Some(Path::new("."))),
+            None
+        );
+        assert_eq!(
+            form_refusal_in("out.wav", false, None).as_deref(),
+            Some(
+                "The WAV file out.wav goes into the design's folder, and the design is not \
+                 saved yet. Save the project first."
+            )
         );
     }
 

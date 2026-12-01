@@ -2,8 +2,11 @@
 //! steady state, with the settings `.OPTIONS` gives it, and the `.WAVE` files
 //! its signals are sampled into. Each is written as the cards LTspice reads,
 //! and each is checked by the engine's own parser, so a setting the run would
-//! refuse is refused here in the engine's words.
+//! refuse is refused here: a steady-state setting in the engine's words, a
+//! WAV file in plain ones that name the setting at fault and how to mend it.
 
+use rspice_core::io::deck_file::{DeckFile, DeckFileRefusal};
+use rspice_core::netlist::wave_file::{WAVE_BITS, WAVE_MAX_CHANNELS};
 use rspice_core::netlist::{Netlist, ParseError, SteadyStateOptions};
 
 /// A transient's stop at steady state: off, or `STEADY` on its `.TRAN` card,
@@ -125,11 +128,108 @@ impl TranWaveFile {
         card
     }
 
-    /// Why the run cannot write this file, as the engine says it: a path
-    /// outside the design's folder, a depth or rate out of range, or no
-    /// signal.
+    /// Why the run cannot write this file: a path outside the design's
+    /// folder, a depth or rate out of range, or no signal.
     pub fn refusal(&self) -> Option<String> {
-        engine_refusal(&self.card())
+        self.refusal_at().map(|(_, reason)| reason)
+    }
+
+    /// Why the run cannot write this file, and the setting at fault. The
+    /// engine's parser decides; the words say what is wrong with the setting
+    /// and what to type instead. A card the engine refuses for a reason none
+    /// of its settings alone explains is refused on its file, in the engine's
+    /// words.
+    pub fn refusal_at(&self) -> Option<(WaveFileSetting, String)> {
+        let refused = engine_refusal(&self.card())?;
+        let file = self.file.trim();
+        if let Err(refusal) = DeckFile::new(file) {
+            return Some((WaveFileSetting::File, file_refusal(file, refusal)));
+        }
+        let bits = self.bits.trim();
+        if bits.is_empty() || engine_refusal(&format!(".wave check.wav {bits} 1 V(0)")).is_some() {
+            return Some((WaveFileSetting::Bits, bits_refusal(bits)));
+        }
+        let rate = self.rate.trim();
+        if rate.is_empty() || engine_refusal(&format!(".wave check.wav 16 {rate} V(0)")).is_some() {
+            return Some((WaveFileSetting::Rate, rate_refusal(rate)));
+        }
+        let signals = self
+            .signals
+            .iter()
+            .filter(|signal| !signal.trim().is_empty())
+            .count();
+        if signals == 0 {
+            return Some((
+                WaveFileSetting::Signals,
+                "The row names no signal. Type at least one to write, such as V(out).".to_owned(),
+            ));
+        }
+        if signals > WAVE_MAX_CHANNELS {
+            return Some((
+                WaveFileSetting::Signals,
+                format!(
+                    "A WAV file holds at most {WAVE_MAX_CHANNELS} channels, and the row names \
+                     {signals} signals. Remove some, or write the rest to another file."
+                ),
+            ));
+        }
+        Some((WaveFileSetting::File, refused))
+    }
+}
+
+/// The setting of a WAV file a refusal is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveFileSetting {
+    File,
+    Bits,
+    Rate,
+    Signals,
+}
+
+/// Why the run cannot write `file`, a name the deck-file rule refuses, and
+/// the name to give instead: the file's own, under the design's folder.
+fn file_refusal(file: &str, refusal: DeckFileRefusal) -> String {
+    let such_as = file
+        .rsplit(['/', '\\', ':'])
+        .next()
+        .filter(|name| !matches!(*name, "" | "." | ".."))
+        .map_or_else(String::new, |name| format!(", such as {name}"));
+    match refusal {
+        DeckFileRefusal::NoFile => {
+            "The row names no WAV file. Type a file name, such as out.wav.".to_owned()
+        }
+        DeckFileRefusal::Absolute => format!(
+            "The WAV file {file} is an absolute path, and a run writes files only inside the \
+             design's folder. Name it relative to that folder instead{such_as}."
+        ),
+        DeckFileRefusal::LeavesFolder => format!(
+            "The WAV file {file} is outside the design's folder, and a run writes files only \
+             inside that folder. Name it relative to the folder instead{such_as}."
+        ),
+    }
+}
+
+/// Why the run cannot write samples of `bits` bits, and the depths it can.
+fn bits_refusal(bits: &str) -> String {
+    let mend = format!(
+        "Type a whole number of bits from {} to {}, such as 16.",
+        WAVE_BITS.start(),
+        WAVE_BITS.end()
+    );
+    if bits.is_empty() {
+        format!("The row gives no sample depth. {mend}")
+    } else {
+        format!("{bits} is not a sample depth a WAV file holds. {mend}")
+    }
+}
+
+/// Why the run cannot write samples at `rate`, and the rates it can.
+fn rate_refusal(rate: &str) -> String {
+    let mend = format!("Type a rate from 1 Hz to {} Hz, such as 44.1k.", u32::MAX);
+    if rate.is_empty() {
+        format!("The row gives no sample rate. {mend}")
+    } else {
+        format!("{rate} is not a sample rate a WAV file holds. {mend}")
     }
 }
 
@@ -190,8 +290,9 @@ impl super::TranSetup {
         text
     }
 
-    /// Why the steady-state settings or a WAV file cannot run, in the
-    /// engine's words.
+    /// Why the steady-state settings or a WAV file cannot run: the settings
+    /// in the engine's words, a WAV file as [`TranWaveFile::refusal`] says
+    /// it.
     pub fn cards_configuration_error(&self) -> Option<String> {
         self.steady
             .options_card()
@@ -241,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_the_engine_refuses_is_refused_in_its_words() {
+    fn a_setting_the_engine_refuses_is_refused_in_its_words_and_a_wave_file_in_plain_ones() {
         let mut setup = steady();
         setup.steady.tolerance = "2".to_owned();
         let error = setup.cards_configuration_error().expect("SSTOL above 1");
@@ -257,20 +358,62 @@ mod tests {
         assert_eq!(
             setup.cards_configuration_error().as_deref(),
             Some(
-                ".WAVE cannot write C:\\output.wav, because it is an absolute path, and a deck \
-                 writes only inside its own folder."
+                "The WAV file C:\\output.wav is an absolute path, and a run writes files only \
+                 inside the design's folder. Name it relative to that folder instead, such as \
+                 output.wav."
             )
         );
-        setup.wave_files[0].file = "../up.wav".to_owned();
-        assert!(
-            setup
-                .cards_configuration_error()
-                .is_some_and(|error| error.contains("it leaves the deck's folder")),
-        );
-        setup.wave_files[0] = TranWaveFile::named("out.wav");
+        let refused = |file: &TranWaveFile| file.refusal_at();
+        let mut file = TranWaveFile::named("../up.wav");
+        file.signals.push("V(out)".to_owned());
         assert_eq!(
-            setup.cards_configuration_error().as_deref(),
-            Some(".WAVE out.wav names no signal to write")
+            refused(&file),
+            Some((
+                WaveFileSetting::File,
+                "The WAV file ../up.wav is outside the design's folder, and a run writes files \
+                 only inside that folder. Name it relative to the folder instead, such as up.wav."
+                    .to_owned()
+            ))
         );
+        file.file = "out.wav".to_owned();
+        file.bits = "40".to_owned();
+        assert_eq!(
+            refused(&file),
+            Some((
+                WaveFileSetting::Bits,
+                "40 is not a sample depth a WAV file holds. Type a whole number of bits from 1 \
+                 to 32, such as 16."
+                    .to_owned()
+            ))
+        );
+        file.bits = "16".to_owned();
+        file.rate = "0".to_owned();
+        assert_eq!(
+            refused(&file),
+            Some((
+                WaveFileSetting::Rate,
+                "0 is not a sample rate a WAV file holds. Type a rate from 1 Hz to 4294967295 \
+                 Hz, such as 44.1k."
+                    .to_owned()
+            ))
+        );
+        file.rate = "44.1k".to_owned();
+        file.signals.clear();
+        assert_eq!(
+            refused(&file),
+            Some((
+                WaveFileSetting::Signals,
+                "The row names no signal. Type at least one to write, such as V(out).".to_owned()
+            ))
+        );
+        file.signals.push("V(out)".to_owned());
+        assert_eq!(refused(&file), None);
+        // No refusal starts with the card's keyword.
+        for file in ["", "/out.wav", "../up.wav"] {
+            let mut row = TranWaveFile::named(file);
+            row.signals.push("V(out)".to_owned());
+            let reason = row.refusal().expect("refused");
+            assert!(!reason.starts_with(".WAVE"), "{reason}");
+        }
     }
 }
