@@ -1,0 +1,298 @@
+//! The project's shared variables, edited as steps of the tests list.
+//!
+//! The shared list belongs to the tests list rather than to the open test,
+//! so each edit of it is one Undo step of the list's, beside the open test's
+//! own steps. Sharing a test's variable, or keeping a shared one in one test,
+//! moves it between the shared list and that test in the same step. Every
+//! test whose variables read differently after a step has its runs marked as
+//! made before it, and its own steps carry on from where they stood.
+
+use std::collections::HashSet;
+
+use super::*;
+use crate::product::{DesignVariableId, ObjectRevision};
+use crate::workbench::app_state::sim_setup::SimSetupState;
+use rspice_simulation_contract::design_variable::DesignVariable;
+use rspice_simulation_contract::effective_variables::{
+    EffectiveDesignVariables, shared_list_refusal,
+};
+
+/// What a step of the shared list changed: the list, and the variables of
+/// the one test a variable moved into or out of.
+#[derive(Debug, Clone)]
+pub(super) struct SharedChange {
+    pub(super) before: Vec<DesignVariable>,
+    pub(super) after: Vec<DesignVariable>,
+    pub(super) test: Option<TestVariables>,
+}
+
+/// One test's own variables before and after a step.
+#[derive(Debug, Clone)]
+pub(super) struct TestVariables {
+    pub(super) id: SimulationPlanId,
+    pub(super) before: Vec<DesignVariable>,
+    pub(super) after: Vec<DesignVariable>,
+}
+
+/// A test whose revision a step moved, from and to.
+pub(super) type Moved = (SimulationPlanId, ObjectRevision, ObjectRevision);
+
+impl SharedChange {
+    /// Whether the lists stand as this step left them (`Undo`) or as they
+    /// were before it (`Redo`).
+    pub(super) fn stands(&self, model: &Model, way: Way) -> bool {
+        let pick = |before, after| if way == Way::Undo { after } else { before };
+        model.sim_setup.shared_variables == *pick(&self.before, &self.after)
+            && self.test.as_ref().is_none_or(|test| {
+                own_variables(&model.workspace, test.id)
+                    == pick(&test.before, &test.after).as_slice()
+            })
+    }
+
+    /// Make the lists what they were before the step (`Undo`) or after it
+    /// (`Redo`) in `next`.
+    pub(super) fn put(&self, next: &mut TestsList, way: Way) -> Result<(), String> {
+        let pick = |before: &Vec<DesignVariable>, after: &Vec<DesignVariable>| {
+            if way == Way::Undo {
+                before.clone()
+            } else {
+                after.clone()
+            }
+        };
+        next.setup.shared_variables = pick(&self.before, &self.after);
+        if let Some(test) = &self.test {
+            next.own_variables_mut(test.id)?.design_variables = pick(&test.before, &test.after);
+        }
+        Ok(())
+    }
+}
+
+impl Model {
+    /// Change the project's shared variables with `change`, as one step of
+    /// the tests list named `description` ("adding the shared variable
+    /// VDD"). A change that leaves the list as it was records nothing.
+    pub fn edit_shared_variables(
+        &mut self,
+        description: &str,
+        change: impl FnOnce(&mut Vec<DesignVariable>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut next = self.clone_for_tests_list();
+        change(&mut next.setup.shared_variables)?;
+        self.commit_shared_change(description.to_owned(), next, None)
+    }
+
+    /// Make the variable `id` of the test `plan` one every test reads: one
+    /// step. Where the list shares the name already, the test's value takes
+    /// the shared one's place. A test that sets the name itself keeps its
+    /// own value.
+    pub fn share_variable(
+        &mut self,
+        plan: SimulationPlanId,
+        id: DesignVariableId,
+    ) -> Result<(), String> {
+        let mut next = self.clone_for_tests_list();
+        let own = &mut next.own_variables_mut(plan)?.design_variables;
+        let at = own
+            .iter()
+            .position(|variable| variable.id == id)
+            .ok_or_else(|| "The variable is no longer in this test.".to_owned())?;
+        let variable = own.remove(at);
+        let name = variable.name.clone();
+        let shared = &mut next.setup.shared_variables;
+        match shared
+            .iter()
+            .position(|held| held.name.eq_ignore_ascii_case(&variable.name))
+        {
+            Some(place) => shared[place] = variable,
+            None => shared.push(variable),
+        }
+        self.commit_shared_change(format!("sharing {name}"), next, Some(plan))
+    }
+
+    /// Take the shared variable `id` out of the shared list and keep it in
+    /// the test `plan` alone: one step. A test that sets the name itself
+    /// already keeps its own value, and the shared one goes.
+    pub fn keep_variable_in_test(
+        &mut self,
+        plan: SimulationPlanId,
+        id: DesignVariableId,
+    ) -> Result<(), String> {
+        let mut next = self.clone_for_tests_list();
+        let shared = &mut next.setup.shared_variables;
+        let at = shared
+            .iter()
+            .position(|variable| variable.id == id)
+            .ok_or_else(|| "The variable is no longer shared.".to_owned())?;
+        let variable = shared.remove(at);
+        let name = variable.name.clone();
+        let own = &mut next.own_variables_mut(plan)?.design_variables;
+        if !own
+            .iter()
+            .any(|held| held.name.eq_ignore_ascii_case(&variable.name))
+        {
+            own.push(variable);
+        }
+        let test = self.test_name(plan);
+        self.commit_shared_change(format!("keeping {name} in {test}"), next, Some(plan))
+    }
+
+    /// Adopt `next`, whose shared list (and the own variables of `test`)
+    /// a step changed, and record the step.
+    fn commit_shared_change(
+        &mut self,
+        description: String,
+        mut next: TestsList,
+        test: Option<SimulationPlanId>,
+    ) -> Result<(), String> {
+        let test = test.map(|id| TestVariables {
+            id,
+            before: own_variables(&self.workspace, id).to_vec(),
+            after: own_variables(&next.workspace, id).to_vec(),
+        });
+        let change = SharedChange {
+            before: self.sim_setup.shared_variables.clone(),
+            after: next.setup.shared_variables.clone(),
+            test,
+        };
+        if change.before == change.after
+            && change
+                .test
+                .as_ref()
+                .is_none_or(|test| test.before == test.after)
+        {
+            return Ok(());
+        }
+        next.check_shared_list(self)?;
+        let moved = next.expire_runs(self)?;
+        next.adopt(self)?;
+        self.project_design_history.setup.carry(&moved);
+        self.record_tests_list_change(description, TestCatalogChange::Shared(change));
+        Ok(())
+    }
+}
+
+impl TestsList {
+    /// The payload of the test `plan`, made where it has none yet.
+    pub(super) fn own_variables_mut(
+        &mut self,
+        plan: SimulationPlanId,
+    ) -> Result<&mut rspice_simulation_contract::plan_payload::SimulationPlanPayload, String> {
+        if self.setup.plan_name(plan).is_none() {
+            return Err("That test is no longer in the project.".to_owned());
+        }
+        if self.setup.stable_analysis_plan()?.id() == plan {
+            Ok(self.workspace.content.ensure_active_plan_data(plan))
+        } else {
+            self.workspace.content.migrate_inactive_plan_data(plan);
+            self.workspace
+                .content
+                .plan_data_mut(plan)
+                .ok_or_else(|| "That test is no longer in the project.".to_owned())
+        }
+    }
+
+    /// Refuse a shared list that `model`'s did not already hold in the same
+    /// way: one that uses a variable a test sets alone, or that lists a
+    /// variable a test holds too.
+    pub(super) fn check_shared_list(&self, model: &Model) -> Result<(), String> {
+        let shared = &self.setup.shared_variables;
+        let held = self
+            .workspace
+            .content
+            .simulation_plan_payloads
+            .iter()
+            .flat_map(|record| &record.payload.design_variables)
+            .map(|variable| variable.id)
+            .collect::<HashSet<_>>();
+        if shared.iter().any(|variable| held.contains(&variable.id)) {
+            return Err("A variable cannot be shared and kept in a test at once.".to_owned());
+        }
+        let refusal = |setup: &SimSetupState, workspace: &crate::state::ProjectWorkspace| {
+            let names = setup
+                .plan_order()
+                .into_iter()
+                .map(|id| {
+                    let name = setup
+                        .plan_name(id)
+                        .map_or_else(String::new, ToString::to_string);
+                    (name, own_variables(workspace, id).to_vec())
+                })
+                .collect::<Vec<_>>();
+            shared_list_refusal(
+                &setup.shared_variables,
+                names
+                    .iter()
+                    .map(|(name, own)| (name.as_str(), own.as_slice())),
+            )
+        };
+        match refusal(&self.setup, &self.workspace) {
+            Some(reason)
+                if refusal(&model.sim_setup, &model.workspace).as_ref() != Some(&reason) =>
+            {
+                Err(reason)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Mark the runs of every test whose variables read differently in this
+    /// copy than in `model` as made before the change: each one's revision
+    /// moves on. Returns the tests moved, from and to.
+    pub(super) fn expire_runs(&mut self, model: &Model) -> Result<Vec<Moved>, String> {
+        let mut moved = Vec::new();
+        for id in self.setup.plan_order() {
+            let before = model
+                .sim_setup
+                .variables_of(own_variables(&model.workspace, id));
+            let after = self.setup.variables_of(own_variables(&self.workspace, id));
+            if reads_alike(&before, &after) {
+                continue;
+            }
+            let from = revision_of(&self.setup, id)?;
+            self.setup
+                .commit_plan_configuration_change(id, "The shared variables changed.")
+                .map_err(|error| error.to_string())?;
+            moved.push((id, from, revision_of(&self.setup, id)?));
+        }
+        Ok(moved)
+    }
+}
+
+/// The own variables of the test `id` in `workspace`; none where it holds
+/// none yet.
+fn own_variables(
+    workspace: &crate::state::ProjectWorkspace,
+    id: SimulationPlanId,
+) -> &[DesignVariable] {
+    workspace
+        .content
+        .plan_data(id)
+        .map_or(&[][..], |payload| payload.design_variables.as_slice())
+}
+
+/// Whether a run reads the same variables under `before` and `after`: the
+/// same records by name, wherever each comes from.
+fn reads_alike(before: &EffectiveDesignVariables, after: &EffectiveDesignVariables) -> bool {
+    let by_name = |variables: &EffectiveDesignVariables| {
+        let mut sorted = variables.variables().to_vec();
+        sorted.sort_by_key(|variable| variable.name.to_ascii_lowercase());
+        sorted
+    };
+    by_name(before) == by_name(after)
+}
+
+/// The revision of the test `id`, open or not.
+fn revision_of(setup: &SimSetupState, id: SimulationPlanId) -> Result<ObjectRevision, String> {
+    if let Some(plan) = setup.analysis_plan.as_ref().filter(|plan| plan.id() == id) {
+        return Ok(plan.revision());
+    }
+    setup
+        .inactive_plans()
+        .iter()
+        .find(|plan| plan.id() == id)
+        .map(|plan| plan.revision())
+        .ok_or_else(|| "That test is no longer in the project.".to_owned())
+}
+
+#[cfg(test)]
+mod tests;

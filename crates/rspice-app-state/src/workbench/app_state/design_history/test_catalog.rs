@@ -1,6 +1,7 @@
 //! The tests list's own steps: a test added, deleted, renamed, moved, or
-//! taken into or out of the enabled tests' run, each one Undo step beside
-//! the open test's setup steps.
+//! taken into or out of the enabled tests' run, and an edit of the shared
+//! variables every test reads, each one Undo step beside the open test's
+//! setup steps.
 //!
 //! A step holds what it changed and no more. A deleted test is held whole,
 //! its setup with its variables, outputs and limits, so Undo puts it back
@@ -8,8 +9,11 @@
 //! Undo on a Simulate page takes the newest step, a setup step of the open
 //! test or a step of the list, and Redo the one it last took back.
 
+mod shared_variables;
+
 use std::collections::VecDeque;
 
+use self::shared_variables::SharedChange;
 use super::simulation_setup::{held_bytes, setup_history_budget};
 use super::*;
 use crate::product::SimulationPlanId;
@@ -64,6 +68,9 @@ enum TestCatalogChange {
         from: usize,
         to: usize,
     },
+    /// The shared variables, and the one test a variable moved into or out
+    /// of with them.
+    Shared(SharedChange),
 }
 
 /// A test out of the list, its setup and what its pages hold.
@@ -118,6 +125,7 @@ impl TestCatalogRecord {
                 let standing = if way == Way::Undo { *to } else { *from };
                 setup.plan_order().get(standing) == Some(id)
             }
+            TestCatalogChange::Shared(change) => change.stands(model, way),
         }
     }
 
@@ -137,6 +145,7 @@ impl TestCatalogRecord {
             ));
         }
         let mut next = model.clone_for_tests_list();
+        let mut moved = Vec::new();
         match &mut self.change {
             TestCatalogChange::Membership {
                 joined,
@@ -177,8 +186,13 @@ impl TestCatalogRecord {
                     .move_plan(*id, place)
                     .map_err(|error| error.to_string())?;
             }
+            TestCatalogChange::Shared(change) => {
+                change.put(&mut next, way)?;
+                moved = next.expire_runs(model)?;
+            }
         }
         next.adopt(model)?;
+        model.project_design_history.setup.carry(&moved);
         Ok(detail)
     }
 }
@@ -463,6 +477,14 @@ impl Model {
                     held_bytes(&test.removed.plan) + test.payload.as_ref().map_or(0, held_bytes)
                 })
                 .sum(),
+            TestCatalogChange::Shared(change) => {
+                held_bytes(&change.before)
+                    + held_bytes(&change.after)
+                    + change
+                        .test
+                        .as_ref()
+                        .map_or(0, |test| held_bytes(&test.before) + held_bytes(&test.after))
+            }
             _ => 0,
         };
         let bytes = std::mem::size_of::<TestCatalogRecord>() + description.len() + held;

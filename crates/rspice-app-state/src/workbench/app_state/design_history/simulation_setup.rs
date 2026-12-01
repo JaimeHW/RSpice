@@ -169,6 +169,18 @@ impl SetupHistories {
         self.tests.get(&plan).and_then(|history| history.at)
     }
 
+    /// Carry each test's steps past a step of the tests list that moved its
+    /// revision, given from and to: what they hold still stands.
+    pub(super) fn carry(&mut self, moved: &[(SimulationPlanId, ObjectRevision, ObjectRevision)]) {
+        for (plan, from, to) in moved {
+            if let Some(history) = self.tests.get_mut(plan)
+                && history.at == Some(*from)
+            {
+                history.at = Some(*to);
+            }
+        }
+    }
+
     /// Drop the oldest steps, whichever test holds them, until every test's
     /// steps together hold no more than `budget` bytes. The newest step is
     /// kept whatever it holds. An undo step is dropped from the oldest end of
