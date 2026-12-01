@@ -220,6 +220,85 @@ fn transient_drafts_preserve_start_maximum_step_and_uic_in_the_engine_card() {
     }
 }
 
+/// A transient's stop at steady state, its four settings and its WAV files
+/// reach the deck under its `.tran` card, and the engine reads back each as
+/// the form set it: `nodiscard` while the start-up is kept, and none once it
+/// is not.
+#[test]
+fn a_transients_steady_state_and_wav_files_read_back_as_the_form_set_them() {
+    use crate::simulation::plan::AnalysisDraft;
+    use rspice_core::netlist::parse_netlist;
+    use rspice_simulation_contract::drafts::TranWaveFile;
+
+    let controller = SimulationController::new();
+    for keep_startup in [true, false] {
+        let mut draft = fixture_draft(AnalysisKind::Transient);
+        let AnalysisDraft::Transient(tran) = &mut draft else {
+            panic!("expected a transient draft");
+        };
+        tran.steady.enabled = true;
+        tran.steady.keep_startup = keep_startup;
+        tran.steady.tolerance = "2m".to_owned();
+        tran.steady.delay = "10u".to_owned();
+        tran.steady.cycles = "4".to_owned();
+        tran.steady.node = "mid".to_owned();
+        let mut out = TranWaveFile::named("out.wav");
+        out.signals = vec!["V(n_out)".to_owned(), "V(mid)-V(n_out)".to_owned()];
+        let mut stereo = TranWaveFile::named("sub/in put.wav");
+        stereo.bits = "24".to_owned();
+        stereo.rate = "48k".to_owned();
+        stereo.signals = vec!["V(in, mid)".to_owned()];
+        tran.wave_files = vec![out, stereo];
+
+        let state = engine_facing_state();
+        let directive = controller
+            .analysis_draft_directive(&state.model, &draft)
+            .unwrap();
+        let parsed = parse_netlist(&format!("{FIXTURE_DECK}{directive}\n.end\n"))
+            .unwrap_or_else(|error| panic!("`{directive}` is refused: {error}"));
+        let steady = &parsed.options.steady_state;
+        assert!(steady.requested, "{directive}");
+        assert_eq!(steady.keep_startup, keep_startup, "{directive}");
+        let near = |value: Option<f64>, expected: f64| {
+            value.is_some_and(|value| (value - expected).abs() <= expected * 1e-12)
+        };
+        assert!(near(steady.tolerance, 2e-3), "{directive}");
+        assert!(near(steady.delay, 10e-6), "{directive}");
+        assert_eq!(steady.cycles, Some(4), "{directive}");
+        assert_eq!(steady.node.as_deref(), Some("mid"), "{directive}");
+        let files = parsed
+            .wave_files
+            .iter()
+            .map(|file| {
+                (
+                    file.file.to_string(),
+                    file.bits,
+                    file.sample_rate,
+                    file.channels.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            files,
+            [
+                (
+                    "out.wav".to_owned(),
+                    16,
+                    44_100,
+                    vec!["V(n_out)".to_owned(), "V(mid)-V(n_out)".to_owned()]
+                ),
+                (
+                    "sub/in put.wav".to_owned(),
+                    24,
+                    48_000,
+                    vec!["V(in, mid)".to_owned()]
+                ),
+            ],
+            "{directive}"
+        );
+    }
+}
+
 /// The periodic small-signal options reach the deck and read back as
 /// themselves.
 ///

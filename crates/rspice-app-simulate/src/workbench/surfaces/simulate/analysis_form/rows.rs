@@ -436,6 +436,18 @@ pub(super) fn defaulted_input(
     value: &mut String,
     width: f32,
 ) -> Response {
+    placeholder_input(ui, label, value, width, EMPTY_WELL_PLACEHOLDER)
+}
+
+/// A mono well that reads `placeholder`, faint, while it is empty: what the
+/// engine takes where the field states nothing, such as its own default.
+pub(super) fn placeholder_input(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    width: f32,
+    placeholder: &str,
+) -> Response {
     let t = Tokens::get(ui.ctx());
     crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
         let response = ui.add_sized(
@@ -445,7 +457,7 @@ pub(super) fn defaulted_input(
                 .vertical_align(Align::Center)
                 .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0))
                 .hint_text(
-                    egui::RichText::new(EMPTY_WELL_PLACEHOLDER)
+                    egui::RichText::new(placeholder)
                         .font(theme::field_mono())
                         .color(t.color.text_faint),
                 ),

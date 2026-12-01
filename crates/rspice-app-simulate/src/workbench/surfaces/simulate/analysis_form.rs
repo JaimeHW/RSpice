@@ -21,6 +21,7 @@ pub(super) use transient::AccuracyFacts;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;
 pub(super) use transient::noise_block as transient_noise;
 pub(super) use transient::window_fields as transient_window;
+pub(super) use wave_files::wave_files as transient_wave_files;
 mod name_domain;
 mod noise;
 mod operating_point;
@@ -50,6 +51,7 @@ mod sweep_point_label;
 mod transfer_function;
 mod transient;
 mod variable_sweep;
+mod wave_files;
 
 pub(crate) use name_domain::*;
 pub(super) use prerequisites::prerequisite_rows;
@@ -132,7 +134,7 @@ pub(super) fn form(
     match draft {
         AnalysisDraft::OperatingPoint(setup) => operating_point::fields(ui, setup, op_context),
         AnalysisDraft::Transient(setup) => {
-            transient::fields(ui, setup, &facts.accuracy, policy, locale)
+            transient::fields(ui, setup, &facts.accuracy, names, policy, locale)
         }
         AnalysisDraft::Ac(setup) => {
             ac::fields(ui, setup, names, policy, locale);

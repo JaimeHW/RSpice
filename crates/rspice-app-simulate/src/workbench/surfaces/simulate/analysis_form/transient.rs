@@ -1,5 +1,6 @@
-//! The transient form: the window the run walks, and whether it starts from
-//! the deck's initial conditions rather than the operating point.
+//! The transient form: the window the run walks, whether it starts from the
+//! deck's initial conditions rather than the operating point, and whether it
+//! stops once the circuit reaches its periodic steady state.
 //!
 //! Max step is the one row with two spellings. `auto` is a word rather than a
 //! time, so it is edited as text and only a stated bound is normalized as a
@@ -12,10 +13,13 @@ use crate::quantity::QuantityInputKind;
 use crate::workbench::app_state::TranSetup;
 
 use rspice_simulation_contract::accuracy::TransientAccuracy;
+use rspice_simulation_contract::design_names::DesignNameKind;
+use rspice_simulation_contract::drafts::TranSteadyState;
 
 use super::{
-    QuantityPresentationPolicy, UiNumberLocale, choice_width, field_cell, input_row,
-    quantity_input_row, switch_row,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_width, field_cell, input_row,
+    normalize_quantity_on_focus_loss, placeholder_input, quantity_input_row, switch_row,
+    value_width,
 };
 use crate::ui::widgets::select;
 
@@ -38,12 +42,14 @@ pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut TranSetup,
     accuracy: &AccuracyFacts,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
     window_fields(ui, setup, policy, locale);
     accuracy_row(ui, setup, accuracy);
     switch_row(ui, "Use initial conditions", &mut setup.uic);
+    steady_rows(ui, &mut setup.steady, names, policy, locale);
     let held = setup
         .checkpoint
         .as_ref()
@@ -68,6 +74,75 @@ pub(super) fn fields(
             setup.checkpoint = None;
         }
     }
+}
+
+/// What an empty Switching node counts cycles by.
+const SOURCES_PERIOD: &str = "sources' period";
+
+/// The stop at steady state, `STEADY` on the card: the switch, and while it
+/// is on, whether the start-up is kept and the settings `.OPTIONS` gives it.
+/// An empty setting is the engine's own, which its well says faint.
+fn steady_rows(
+    ui: &mut Ui,
+    steady: &mut TranSteadyState,
+    names: FormNames<'_>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
+    switch_row(ui, "Stop at steady state", &mut steady.enabled);
+    if !steady.enabled {
+        return;
+    }
+    switch_row(ui, "Keep start-up", &mut steady.keep_startup);
+    let tolerance = TranSteadyState::DEFAULT_TOLERANCE.to_string();
+    field_cell(
+        ui,
+        "Tolerance",
+        Some(
+            "SSTOL: the fraction of each capacitor's and inductor's swing over a cycle that its \
+             change must fall under",
+        ),
+        |ui| {
+            let width = value_width(ui);
+            placeholder_input(ui, "Tolerance", &mut steady.tolerance, width, &tolerance)
+        },
+    );
+    let delay = field_cell(
+        ui,
+        "Delay",
+        Some("STSTDELAY: no cycle ending before this time is tested"),
+        |ui| {
+            let width = value_width(ui);
+            placeholder_input(ui, "Delay", &mut steady.delay, width, "0 s")
+        },
+    );
+    normalize_quantity_on_focus_loss(
+        &delay,
+        &mut steady.delay,
+        QuantityInputKind::Time,
+        policy,
+        locale,
+    );
+    let cycles = TranSteadyState::DEFAULT_CYCLES.to_string();
+    field_cell(
+        ui,
+        "Cycles",
+        Some("STSTCLOCKS: the whole cycles the run keeps after it finds steady state"),
+        |ui| {
+            let width = value_width(ui);
+            placeholder_input(ui, "Cycles", &mut steady.cycles, width, &cycles)
+        },
+    );
+    super::defaulted_design_name_row(
+        ui,
+        "Switching node",
+        "STSTNODE: the node whose rising crossings count the cycles of a circuit that clocks \
+         itself. Empty: the common period of the periodic sources.",
+        SOURCES_PERIOD,
+        DesignNameKind::Net,
+        &mut steady.node,
+        names,
+    );
 }
 
 /// The window the run walks: stop, step, start and the largest step, the

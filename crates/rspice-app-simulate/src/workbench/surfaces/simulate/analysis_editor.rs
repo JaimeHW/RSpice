@@ -970,6 +970,16 @@ fn analysis_form_body(
                     model.preferences.quantity_presentation_policy(),
                     wb.number_locale,
                 );
+                // The files it writes land in the root sheet's folder.
+                analysis_form::transient_wave_files(
+                    ui,
+                    &mut setup.wave_files,
+                    model.schematic.session.current_file.as_deref(),
+                    analysis_form::FormNames {
+                        names: &context.design_names,
+                        variables: &context.design_variables,
+                    },
+                );
             }
             *option_fields = analysis_form::options::fields(
                 ui,

@@ -45,14 +45,21 @@ const STATEMENT_ROUND_TRIP_TOLERANCE: f64 = 1e-12;
 /// 10`, `.mc 1000`) as often as quantities, and a count respelled `1k` reads
 /// as a quantity.
 pub fn engineering_statement(statement: &str) -> String {
+    // Each card on its own line: a transient's `.OPTIONS` and `.WAVE` cards
+    // follow its `.TRAN` card.
     statement
-        .split(' ')
-        .map(|token| match token.split_once('=') {
-            Some((key, value)) => format!("{key}={}", engineering_token(value)),
-            None => engineering_token(token),
+        .split('\n')
+        .map(|card| {
+            card.split(' ')
+                .map(|token| match token.split_once('=') {
+                    Some((key, value)) => format!("{key}={}", engineering_token(value)),
+                    None => engineering_token(token),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join("\n")
 }
 
 fn engineering_token(token: &str) -> String {

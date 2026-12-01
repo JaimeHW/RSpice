@@ -110,6 +110,44 @@ pub(super) fn hinted_design_name_row(
     )
 }
 
+/// [`design_name_row`] whose empty well says, faint, what the engine takes
+/// where it names nothing; its hover says what the field is.
+pub(super) fn defaulted_design_name_row(
+    ui: &mut Ui,
+    label: &str,
+    helper: &str,
+    placeholder: &str,
+    kind: DesignNameKind,
+    value: &mut String,
+    names: FormNames<'_>,
+) -> Response {
+    let stale = names.stale(kind, false, value);
+    let empty = nothing_of(kind, names.names);
+    let response = field_cell(ui, label, Some(helper), |ui| {
+        let width = ui.available_width();
+        name_field(
+            ui,
+            label,
+            value,
+            &NameFieldSpec {
+                offered: names.names.offered(kind),
+                list: false,
+                stale: stale.as_deref(),
+                pick: Some(pick_kind(kind)),
+                repeat: false,
+                empty: &empty,
+                notes: &[],
+                placeholder: Some(placeholder),
+            },
+            width,
+        )
+    });
+    if let Some(reason) = &stale {
+        stale_line(ui, reason);
+    }
+    response
+}
+
 /// [`design_name_row`], offered or withheld by the mode that reads it.
 pub(super) fn design_name_row_enabled(
     ui: &mut Ui,
@@ -193,6 +231,7 @@ pub(super) fn name_row_control(
                 repeat: row.repeat,
                 empty: &row.empty,
                 notes: row.notes,
+                placeholder: None,
             },
             width,
         )

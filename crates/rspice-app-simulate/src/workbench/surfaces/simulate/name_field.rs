@@ -126,6 +126,9 @@ pub(crate) struct NameFieldSpec<'a> {
     /// What each offered name's row says at its right, muted, such as a
     /// parameter's value: one per name, or none.
     pub notes: &'a [String],
+    /// What the empty well says, faint: what the engine takes where the
+    /// field names nothing.
+    pub placeholder: Option<&'a str>,
 }
 
 /// What the list says when nothing it holds matches what is typed.
@@ -468,14 +471,19 @@ fn well(
     let value_font = theme::field_mono();
     let list_open = list.is_open();
     let mut response = crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
-        let response = ui.add_sized(
-            vec2(width, control_height(ui)),
-            TextEdit::singleline(value)
-                .id(well_id)
-                .font(value_font.clone())
-                .vertical_align(Align::Center)
-                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
-        );
+        let mut edit = TextEdit::singleline(value)
+            .id(well_id)
+            .font(value_font.clone())
+            .vertical_align(Align::Center)
+            .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0));
+        if let Some(placeholder) = spec.placeholder {
+            edit = edit.hint_text(
+                egui::RichText::new(placeholder)
+                    .font(value_font.clone())
+                    .color(c.text_faint),
+            );
+        }
+        let response = ui.add_sized(vec2(width, control_height(ui)), edit);
         crate::ui::widgets::name_control(ui, &response, label);
         if list_open {
             // Escape closes an open list and keeps the keyboard in the well;
@@ -746,6 +754,7 @@ mod tests {
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let spec = NameFieldSpec {
+            placeholder: None,
             offered,
             list: false,
             stale,
