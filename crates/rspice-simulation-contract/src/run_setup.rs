@@ -86,6 +86,33 @@ impl TestSetup {
         self.document.source_plan_id
     }
 
+    /// What the test's pages hold to read as this setup under the project's
+    /// shared variables `shared` as they are now: its own pages, and as its
+    /// own each shared variable it read that the project no longer shares
+    /// with the same value. Restoring never changes what other tests read.
+    #[must_use]
+    pub fn payload_under(&self, shared: &[DesignVariable]) -> SimulationPlanPayload {
+        let mut payload = self.payload.clone();
+        for variable in &self.shared_variables {
+            let same = shared.iter().any(|held| {
+                held.name.eq_ignore_ascii_case(&variable.name)
+                    && held.expression == variable.expression
+            });
+            let set = payload
+                .design_variables
+                .iter()
+                .any(|own| own.name.eq_ignore_ascii_case(&variable.name));
+            if !same && !set {
+                payload.design_variables.push(DesignVariable {
+                    id: DesignVariableId::new(),
+                    revision: Default::default(),
+                    ..variable.clone()
+                });
+            }
+        }
+        payload
+    }
+
     /// This setup as a run keeps it, beside the design the run ran and the
     /// numbers its deck's variables came to.
     pub fn kept(

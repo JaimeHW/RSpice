@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::product::RunId;
+use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::run_setup::TestSetup;
 
 impl SetupParts {
@@ -23,8 +24,9 @@ impl SetupParts {
 }
 
 impl SetupSnapshot {
-    /// Every part of the setup as `setup` holds it.
-    fn of_test_setup(setup: &TestSetup) -> Self {
+    /// Every part of the setup as `setup` holds it, under the project's
+    /// shared variables `shared` as they are now.
+    fn of_test_setup(setup: &TestSetup, shared: &[DesignVariable]) -> Self {
         let document = &setup.document;
         Self {
             plan: Some((document.source_plan_id, document.source_revision)),
@@ -32,7 +34,7 @@ impl SetupSnapshot {
             options: Some(Box::new(document.options.clone())),
             save_policy: Some(Box::new(document.save_policy)),
             model_bindings: Some(document.model_bindings.clone()),
-            plan_data: Some(Some(Box::new(setup.payload.clone()))),
+            plan_data: Some(Some(Box::new(setup.payload_under(shared)))),
             analyses: Some(Box::new(document.analysis_plan.clone())),
             run_set: Some(Box::new(document.run_set.snapshot())),
             reference_pvt: Some(document.reference_pvt),
@@ -104,7 +106,8 @@ impl Model {
         self.open_test(test)?;
         let before = self.setup_snapshot(SetupParts::ALL);
         let detail = format!("Restored the setup of {name}.");
-        restore(self, test, &SetupSnapshot::of_test_setup(&setup), &detail)?;
+        let snapshot = SetupSnapshot::of_test_setup(&setup, &self.sim_setup.shared_variables);
+        restore(self, test, &snapshot, &detail)?;
         self.record_setup_change(&format!("{name} setup"), before);
         Ok(detail)
     }

@@ -183,6 +183,48 @@ fn restoring_a_runs_setup_is_one_step_that_undo_and_redo_take_whole() {
     assert_eq!(variables(&model), ran_variables);
 }
 
+/// A shared value the run read that has changed since comes back as the
+/// test's own; the shared list, which every test reads, is left as it is.
+#[test]
+fn a_shared_value_changed_since_the_run_comes_back_as_the_tests_own() {
+    let mut model = model();
+    let vdd = DesignVariable::new(
+        "vdd",
+        "1.8",
+        DesignVariableQuantity::Dimensionless,
+        "",
+        None,
+        false,
+    )
+    .expect("a well-formed variable");
+    model
+        .edit_shared_variables("sharing vdd", |shared| {
+            shared.push(vdd);
+            Ok(())
+        })
+        .expect("vdd is shared");
+    let run = run_now(&mut model);
+    model
+        .edit_shared_variables("setting vdd", |shared| {
+            "3.3".clone_into(&mut shared[0].expression);
+            Ok(())
+        })
+        .expect("vdd changes");
+
+    model.restore_run_setup(run).expect("the setup is restored");
+    assert_eq!(variables(&model), [("vdd".to_owned(), "1.8".to_owned())]);
+    assert_eq!(
+        model.sim_setup.shared_variables[0].expression, "3.3",
+        "the shared list is left as it is"
+    );
+    assert!(
+        model
+            .run_setup_restore_refusal(run)
+            .is_some_and(|refusal| refusal.starts_with("The test is already set as")),
+        "nothing differs once the setup is restored"
+    );
+}
+
 #[test]
 fn a_run_of_another_test_opens_that_test_to_restore_it() {
     let mut model = model();
