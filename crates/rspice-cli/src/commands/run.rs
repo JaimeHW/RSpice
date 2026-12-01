@@ -40,6 +40,7 @@ mod restart;
 mod shared;
 mod sources;
 mod stored_transient;
+mod wave_files;
 pub(crate) use stored_transient::{Column, ColumnStop, RowCursor, plan_columns};
 mod xyce_files;
 
@@ -356,6 +357,8 @@ fn execute_with_destinations(
     let _recording = xyce_files::Recording;
     // So are the operating points a deck's `.SAVEBIAS` cards picked.
     let _bias_files = bias_files::Recording;
+    // So are the files a deck's `.WAVE` cards wrote.
+    let _wave_files = wave_files::Recording;
     let mut reports = Vec::with_capacity(plan.len());
     let report_budget = ReportValueBudget::new(resource_limits.max_result_values);
     let mut outputs: Vec<PathBuf> = Vec::new();
@@ -477,6 +480,7 @@ fn execute_with_destinations(
         // deck, inside the same destination policy as every other artifact.
         outputs.extend(xyce_files::publish(&args, config, quiet)?);
         outputs.extend(bias_files::publish(&args, quiet)?);
+        outputs.extend(wave_files::publish(&args, quiet)?);
     }
     // A result that collided with a reserved report must never be overwritten
     // by that report while unwinding the failed invocation.

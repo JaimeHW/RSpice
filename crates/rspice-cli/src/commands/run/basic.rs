@@ -1343,6 +1343,7 @@ fn finish_transient_outputs(
     {
         super::efficiency::report_efficiency(ctx, report)?;
     }
+    super::wave_files::record(ctx, result);
     finish_transient_products(
         ctx,
         result,

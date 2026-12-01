@@ -45,6 +45,7 @@ impl PreparedDeck {
                 });
             }
             super::bias_files::check_destinations(netlist, args)?;
+            super::wave_files::check_destinations(netlist, args)?;
             preflight_deck(netlist, args, config, label)
         };
         match self {
