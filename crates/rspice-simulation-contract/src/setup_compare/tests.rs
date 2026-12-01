@@ -137,6 +137,14 @@ fn a_setup_sets_everything_as_itself_and_all_of_it_reads_alike() {
     let every = rows(&setup, &setup, (&silent, &silent), true);
     assert!(every.len() > 20, "{every:?}");
     assert!(every.iter().all(|row| row.standing() == Standing::Same));
+    // A stored choice reads as words, not as the name it is stored under.
+    assert!(
+        every
+            .iter()
+            .any(|row| row.setting.ends_with("runs at")
+                && row.first.as_deref() == Some("all points")),
+        "{every:#?}"
+    );
     // Every page with settings is there, in the order a test is set up.
     let pages = every.iter().map(|row| row.group).collect::<Vec<_>>();
     assert!(pages.is_sorted(), "{pages:?}");

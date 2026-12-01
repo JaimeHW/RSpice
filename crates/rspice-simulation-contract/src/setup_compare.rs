@@ -278,6 +278,12 @@ fn scalar(value: &Value) -> Option<String> {
         Value::Bool(on) => Some(if *on { "on" } else { "off" }.to_owned()),
         Value::Number(number) => Some(number.to_string()),
         Value::String(text) if text.is_empty() => Some("empty".to_owned()),
+        // A stored choice, `all_points`, reads as words: `all points`.
+        Value::String(text)
+            if text.contains('_') && text.chars().all(|c| c.is_ascii_lowercase() || c == '_') =>
+        {
+            Some(text.replace('_', " "))
+        }
         Value::String(text) => Some(text.clone()),
         Value::Array(_) | Value::Object(_) => None,
     }
