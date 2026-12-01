@@ -334,6 +334,7 @@ impl XyceTestRunner {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         })
     }
@@ -4616,6 +4617,7 @@ impl XyceTestRunner {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         }
     }

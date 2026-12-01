@@ -192,10 +192,11 @@ pub(crate) use result::canonical_event_name;
 pub use result::{
     DigitalBusDeclaration, DigitalBusError, DigitalBusSource, DigitalTrace, DigitalTracePoint,
     HdlDriverKind, HdlSourceLine, HdlTraceDriver, HdlTraceSource, MAX_DIGITAL_BUS_WIDTH, RealTrace,
-    RealTracePoint, TransientDeviceOpTrace, TransientFftBin, TransientFftHarmonic,
-    TransientFftMetrics, TransientFftResult, TransientFftStatus, TransientFourierResult,
-    TransientOutputProjection, TransientOutputRow, TransientOutputWalk, TransientPostResults,
-    TransientResult, TransientStoreTrace, TransientUnsavedDeviceOps, validate_digital_bus_table,
+    RealTracePoint, SteadyStateClock, TransientDeviceOpTrace, TransientFftBin,
+    TransientFftHarmonic, TransientFftMetrics, TransientFftResult, TransientFftStatus,
+    TransientFourierResult, TransientOutputProjection, TransientOutputRow, TransientOutputWalk,
+    TransientPostResults, TransientResult, TransientSteadyState, TransientStoreTrace,
+    TransientUnsavedDeviceOps, validate_digital_bus_table,
 };
 pub use stb::StbAnalysisResult;
 pub use step::{MaterializedStepRun, StepPlan, StepPlanLimits};

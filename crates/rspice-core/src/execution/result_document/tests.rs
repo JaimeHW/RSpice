@@ -141,6 +141,7 @@ fn transient_result() -> TransientResult {
             name: "YMEMRISTOR!MR1:R".to_owned(),
             values: vec![100.0, 110.0, 120.0],
         }],
+        steady_state: None,
         fft_results: Vec::new(),
     }
 }

@@ -464,6 +464,7 @@ fn an_event_column_samples_its_trace_as_the_projection_does() {
         unsaved_device_ops: Vec::new(),
         device_op_traces: Vec::new(),
         store_traces: Vec::new(),
+        steady_state: None,
         fft_results: Vec::new(),
     };
     let events = HeldEvents {

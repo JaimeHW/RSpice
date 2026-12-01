@@ -433,6 +433,7 @@ mod tests {
                 values: vec![0.0; 9],
             }],
             store_traces: vec![],
+            steady_state: None,
             fft_results: vec![],
             voltage_impulses: None,
             current_impulses: Some(vec![

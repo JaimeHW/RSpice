@@ -280,6 +280,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: vec![lead("iout", 1.0e-3), lead("ia", 2.0e-3)],
             store_traces: vec![],
+            steady_state: None,
             fft_results: vec![],
             voltage_impulses: None,
             current_impulses: Some(vec![

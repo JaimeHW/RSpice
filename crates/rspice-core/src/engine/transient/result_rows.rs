@@ -688,6 +688,28 @@ impl<'s> TransientRows<'s> {
         self.stop.is_some()
     }
 
+    /// Drop every row written before the last: the sink begins again with the last row as its
+    /// row 0, and the run goes on from there. Returns how many rows were dropped. A sink that
+    /// already stopped the run keeps what it had.
+    pub(super) fn restart_from_last_row(&mut self) -> Result<usize, SimulationError> {
+        if self.points <= 1 || self.stop.is_some() {
+            return Ok(0);
+        }
+        self.start()?;
+        let dropped = self.points - 1;
+        self.sink().restart().map_err(SimulationError::ResultSink)?;
+        // The last row was written with its powers filled.
+        let (time, row) = (self.time, std::mem::take(&mut self.row));
+        let written = self.sink().row(time, &row);
+        self.row = row;
+        self.start = self.time;
+        self.points = 1;
+        match written {
+            Ok(()) => Ok(dropped),
+            Err(stop) => self.refused(stop).map(|()| dropped),
+        }
+    }
+
     /// Accepted points written so far.
     pub(super) fn points(&self) -> usize {
         self.points

@@ -14,8 +14,9 @@
 use crate::CurrentImpulseOwner;
 use crate::analysis::transient::{
     DigitalBusDeclaration, DigitalBusSource, DigitalTrace, EventOnlyNetKind, HdlDriverKind,
-    HdlSourceLine, HdlTraceDriver, HdlTraceSource, RealTrace, TransientDeviceOpTrace,
-    TransientResult, TransientStoreTrace, TransientUnsavedDeviceOps,
+    HdlSourceLine, HdlTraceDriver, HdlTraceSource, RealTrace, SteadyStateClock,
+    TransientDeviceOpTrace, TransientResult, TransientSteadyState, TransientStoreTrace,
+    TransientUnsavedDeviceOps,
 };
 use crate::solver::InstanceUnknown;
 use crate::{CurrentImpulseTrace, VoltageImpulseTrace};
@@ -23,7 +24,7 @@ use crate::{CurrentImpulseTrace, VoltageImpulseTrace};
 /// The annotation key a transient's shell is kept under.
 pub const TRANSIENT_SHELL_ANNOTATION: &str = "rspice.transient.shell";
 
-const SHELL_VERSION: u8 = 2;
+const SHELL_VERSION: u8 = 3;
 
 /// The shell of `result`: everything but its time axis, columns, step sizes, event points and
 /// spectra.
@@ -116,6 +117,28 @@ pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
     out.seq(&result.unsaved_device_ops, |out, device| {
         out.str(&device.device_name);
         out.strings(&device.parameters);
+    });
+    out.option(result.steady_state.as_ref(), |out, steady| {
+        out.option(
+            match &steady.clock {
+                SteadyStateClock::Sources => None,
+                SteadyStateClock::Node(node) => Some(node),
+            },
+            |out, node| out.str(node),
+        );
+        out.option(steady.period.as_ref(), |out, period| out.f64(*period));
+        out.u64(steady.cycles as u64);
+        out.option(steady.detected_at.as_ref(), |out, time| out.f64(*time));
+        out.option(steady.window.as_ref(), |out, (start, end)| {
+            out.f64(*start);
+            out.f64(*end);
+        });
+        out.u8(u8::from(steady.discarded_startup));
+        out.option(steady.last_settled.as_ref(), |out, (element, residual)| {
+            out.str(element);
+            out.f64(*residual);
+        });
+        out.option(steady.warning.as_ref(), |out, warning| out.str(warning));
     });
     out.0
 }
@@ -245,6 +268,20 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
             parameters: input.strings()?,
         })
     })?;
+    let steady_state = input.option(|input| {
+        Ok(TransientSteadyState {
+            clock: input
+                .option(In::string)?
+                .map_or(SteadyStateClock::Sources, SteadyStateClock::Node),
+            period: input.option(In::f64)?,
+            cycles: usize::try_from(input.u64()?).map_err(|_| input.error("cycle count"))?,
+            detected_at: input.option(In::f64)?,
+            window: input.option(|input| Ok((input.f64()?, input.f64()?)))?,
+            discarded_startup: input.flag()?,
+            last_settled: input.option(|input| Ok((input.string()?, input.f64()?)))?,
+            warning: input.option(In::string)?,
+        })
+    })?;
     if input.at != bytes.len() {
         return Err(input.error("trailing bytes"));
     }
@@ -275,6 +312,7 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
         device_op_traces,
         unsaved_device_ops,
         store_traces,
+        steady_state,
         fft_results: Vec::new(),
     })
 }

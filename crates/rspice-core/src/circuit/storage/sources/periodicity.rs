@@ -46,7 +46,291 @@ fn periodic_linear_points(
                 })))
 }
 
+/// How an independent source drives a circuit whose steady state a
+/// `.TRAN ... STEADY` run looks for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SteadyDrive {
+    /// One value for the whole run.
+    Constant,
+    /// Repeats every one of `periods` from `from` on: a source of two tones
+    /// repeats each, so only their common multiple repeats the source.
+    Periodic { periods: Vec<Value>, from: Value },
+    /// Holds a constant from `at` on: a PWL table that does not repeat, a
+    /// bounded PULSE train, a SIN limited to NCYCLES, a one-shot pulse.
+    Settles { at: Value },
+    /// Approaches a constant from `from` on (EXP, a damped SIN), which the
+    /// run's own convergence test judges.
+    Decays { from: Value },
+    /// Never repeats: noise, a random source, an EXP train, a growing SIN.
+    Aperiodic,
+}
+
+impl SteadyDrive {
+    fn periodic(periods: impl IntoIterator<Item = Value>, from: Value) -> Self {
+        let periods: Vec<Value> = periods
+            .into_iter()
+            .filter(|period| period.is_finite() && *period > 0.0)
+            .collect();
+        if periods.is_empty() {
+            Self::Constant
+        } else {
+            Self::Periodic { periods, from }
+        }
+    }
+
+    /// When the drive's start-up is over.
+    fn hold(&self) -> Value {
+        match self {
+            Self::Periodic { from, .. } | Self::Decays { from } => *from,
+            Self::Settles { at } => *at,
+            Self::Constant | Self::Aperiodic => 0.0,
+        }
+    }
+
+    /// A drive that also plays `other` on top of it.
+    fn with(self, other: Self) -> Self {
+        let hold = self.hold().max(other.hold());
+        match (self, other) {
+            (Self::Aperiodic, _) | (_, Self::Aperiodic) => Self::Aperiodic,
+            (Self::Constant, drive) | (drive, Self::Constant) => drive,
+            (Self::Periodic { mut periods, .. }, Self::Periodic { periods: more, .. }) => {
+                periods.extend(more);
+                Self::Periodic {
+                    periods,
+                    from: hold,
+                }
+            }
+            (Self::Periodic { periods, .. }, _) | (_, Self::Periodic { periods, .. }) => {
+                Self::Periodic {
+                    periods,
+                    from: hold,
+                }
+            }
+            (Self::Settles { .. }, Self::Settles { .. }) => Self::Settles { at: hold },
+            _ => Self::Decays { from: hold },
+        }
+    }
+}
+
 impl VoltageSources {
+    /// How `spec` drives a steady-state run: whether it repeats, and from
+    /// when, under the same timing defaults the waveform plays with.
+    pub(super) fn steady_drive(
+        spec: &crate::netlist::SourceSpec,
+        context: Option<TransientSourceContext>,
+        pwl: PwlSnapshot<'_>,
+    ) -> SteadyDrive {
+        use crate::netlist::SourceSpec;
+        match spec {
+            SourceSpec::Distortion { inner, .. }
+            | SourceSpec::DcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::AcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::DcAcTransient {
+                transient: inner, ..
+            } => Self::steady_drive(inner, context, pwl),
+            SourceSpec::RfPort { inner, port } => {
+                let tone = match port.drive_tone() {
+                    Some((amplitude, frequency, _)) if amplitude != 0.0 && frequency != 0.0 => {
+                        SteadyDrive::periodic([1.0 / frequency.abs()], 0.0)
+                    }
+                    _ => SteadyDrive::Constant,
+                };
+                Self::steady_drive(inner, context, pwl).with(tone)
+            }
+            SourceSpec::Dc(_) | SourceSpec::Ac { .. } | SourceSpec::DcAc { .. } => {
+                SteadyDrive::Constant
+            }
+            SourceSpec::TrNoise { .. } | SourceSpec::TrRandom { .. } => SteadyDrive::Aperiodic,
+            SourceSpec::Sin {
+                amplitude,
+                frequency,
+                delay,
+                damping,
+                cycles,
+                ..
+            } => {
+                let frequency = Self::resolve_sin_frequency(*frequency, context).abs();
+                let delay = if delay.is_finite() { *delay } else { 0.0 };
+                if *amplitude == 0.0 || frequency == 0.0 || !frequency.is_finite() {
+                    SteadyDrive::Settles { at: delay }
+                } else if let Some(cycles) = cycles.filter(|cycles| *cycles > 0.0) {
+                    SteadyDrive::Settles {
+                        at: delay + cycles / frequency,
+                    }
+                } else if *damping > 0.0 {
+                    SteadyDrive::Decays { from: delay }
+                } else if *damping < 0.0 {
+                    SteadyDrive::Aperiodic
+                } else {
+                    SteadyDrive::periodic([1.0 / frequency], delay)
+                }
+            }
+            SourceSpec::Pulse {
+                v1,
+                v2,
+                delay,
+                rise,
+                fall,
+                width,
+                period,
+                pulse_count,
+                ..
+            } => {
+                if v1 == v2 {
+                    return SteadyDrive::Constant;
+                }
+                let (delay, rise, fall, width, period) =
+                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+                if !(period.is_finite() && period > 0.0) {
+                    SteadyDrive::Settles {
+                        at: delay + rise + width + fall,
+                    }
+                } else if *pulse_count > 0.0 {
+                    SteadyDrive::Settles {
+                        at: delay + pulse_count * period,
+                    }
+                } else {
+                    SteadyDrive::periodic([period], delay)
+                }
+            }
+            SourceSpec::Pwl {
+                points,
+                delay,
+                repeat_from,
+            } => Self::steady_pwl_drive(points.iter().copied(), *delay, *repeat_from),
+            SourceSpec::PwlFile {
+                time_scale,
+                time_offset,
+                delay,
+                repeat_from,
+                ..
+            } => match pwl.file {
+                Some(file) => Self::steady_pwl_drive(
+                    file.scaled_knot_times()
+                        .map(|time| (time, file.value_at(time))),
+                    *delay,
+                    repeat_from.map(|start| time_offset + time_scale * start),
+                ),
+                None => SteadyDrive::Aperiodic,
+            },
+            SourceSpec::Pat {
+                vhi,
+                vlo,
+                delay,
+                sample,
+                data,
+                repeat_count,
+                ..
+            } => {
+                let Some((_, _, count)) = Self::pat_data_shape(data) else {
+                    return SteadyDrive::Aperiodic;
+                };
+                let bits = data.as_bytes().get(1..).unwrap_or_default();
+                if vhi == vlo || bits.iter().all(|&bit| Some(&bit) == bits.first()) {
+                    return SteadyDrive::Constant;
+                }
+                let period = count as Value * sample;
+                if *repeat_count < 0 {
+                    SteadyDrive::periodic([period], *delay)
+                } else {
+                    SteadyDrive::Settles {
+                        at: delay + (Value::from(*repeat_count) + 1.0) * period,
+                    }
+                }
+            }
+            SourceSpec::Exp {
+                v1,
+                v2,
+                td1,
+                tau1,
+                td2,
+                tau2,
+            } => {
+                if v1 == v2 {
+                    return SteadyDrive::Constant;
+                }
+                let (_, _, td2, _) = Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
+                SteadyDrive::Decays { from: td2 }
+            }
+            SourceSpec::ExpTrain(train) => {
+                if train.v1 == train.v2 {
+                    SteadyDrive::Constant
+                } else {
+                    SteadyDrive::Aperiodic
+                }
+            }
+            SourceSpec::Sffm {
+                amplitude,
+                carrier_freq,
+                signal_freq,
+                modulation_index,
+                delay,
+                ..
+            } => {
+                if *amplitude == 0.0 {
+                    return SteadyDrive::Constant;
+                }
+                let (carrier, signal, index) =
+                    Self::sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, context);
+                let from = if Self::sffm_reads_delay(context) {
+                    *delay
+                } else {
+                    0.0
+                };
+                let modulated = index != 0.0 && signal != 0.0;
+                SteadyDrive::periodic(
+                    [
+                        1.0 / carrier.abs(),
+                        if modulated { 1.0 / signal.abs() } else { 0.0 },
+                    ],
+                    from,
+                )
+            }
+            SourceSpec::Am {
+                modulating_freq,
+                carrier_freq,
+                delay,
+                ..
+            } => {
+                let (modulating, carrier) =
+                    Self::am_frequencies(*modulating_freq, *carrier_freq, context);
+                SteadyDrive::periodic([1.0 / modulating.abs(), 1.0 / carrier.abs()], *delay)
+            }
+        }
+    }
+
+    /// A PWL table's drive: periodic over its repeated span when it repeats,
+    /// else settled at its last knot. Before its delay it is zero.
+    fn steady_pwl_drive(
+        points: impl Iterator<Item = (Value, Value)>,
+        delay: Value,
+        repeat_from: Option<Value>,
+    ) -> SteadyDrive {
+        let points: Vec<(Value, Value)> = points.collect();
+        let Some(&(first_time, first_value)) = points.first() else {
+            return SteadyDrive::Constant;
+        };
+        let &(last, _) = points.last().unwrap_or(&(first_time, first_value));
+        if points.iter().all(|&(_, value)| value == first_value) {
+            return if delay > 0.0 && first_value != 0.0 {
+                SteadyDrive::Settles { at: delay }
+            } else {
+                SteadyDrive::Constant
+            };
+        }
+        match repeat_from {
+            Some(start) if last > start.max(first_time) => {
+                let start = start.max(first_time);
+                SteadyDrive::periodic([last - start], delay + start)
+            }
+            _ => SteadyDrive::Settles { at: delay + last },
+        }
+    }
+
     /// Shortest authored waveform interval after timing defaults and scaling.
     /// A fixed grid must resolve these intervals before sampled convergence
     /// can reveal a pulse that would otherwise fall between both trial meshes.

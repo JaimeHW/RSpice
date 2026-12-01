@@ -83,6 +83,7 @@ fn run(points: usize) -> TransientResult {
             values: through_r1,
         }],
         store_traces: vec![],
+        steady_state: None,
         fft_results: vec![],
         voltage_impulses: None,
         current_impulses: None,

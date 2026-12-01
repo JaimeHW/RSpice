@@ -1080,6 +1080,7 @@ fn evaluate_transient_measurements(
         device_op_traces,
         unsaved_device_ops: result.unsaved_device_ops.clone(),
         store_traces,
+        steady_state: None,
         fft_results: result.fft_results.clone(),
     };
     let measurements = rspice_core::analysis::evaluate_tran_measurements(netlist, &visible_result);
@@ -1444,6 +1445,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: vec![],
             store_traces: vec![],
+            steady_state: None,
             fft_results: vec![],
             voltage_impulses: None,
             current_impulses: Some(vec![CurrentImpulseTrace {
@@ -1827,6 +1829,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
 
@@ -1874,6 +1877,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
 
@@ -1912,6 +1916,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
 
@@ -1960,6 +1965,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
 
@@ -2067,6 +2073,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
 

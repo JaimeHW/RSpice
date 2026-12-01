@@ -1270,6 +1270,7 @@ mod tests {
                 unsaved_device_ops: Vec::new(),
                 device_op_traces: vec![],
                 store_traces: vec![],
+                steady_state: None,
                 fft_results: vec![],
             },
         };

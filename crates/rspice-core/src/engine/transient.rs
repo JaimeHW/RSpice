@@ -1091,6 +1091,7 @@ pub(in crate::engine) mod state_capture;
 mod state_commit;
 mod state_recovery;
 mod state_transmission_lines;
+mod steady_state;
 mod step_control;
 mod step_proposal;
 mod switch_crossing;
@@ -5044,6 +5045,18 @@ impl Engine {
                 })
             })?;
         }
+        // A steady-state run with nothing to count cycles by is refused before it is solved.
+        let mut steady = steady_state::SteadyStateMonitor::new(
+            netlist,
+            &circuit,
+            tstop,
+            steady_state::SteadyStateTolerances {
+                reltol: self.voltage_reltol(),
+                vntol: self.voltage_abstol(),
+                abstol: self.current_abstol(),
+                landing: 0.0,
+            },
+        )?;
         if circuit.num_nodes() == 0
             && circuit.num_branches() == 0
             && !circuit.has_any_veriloga_devices()
@@ -5068,6 +5081,7 @@ impl Engine {
                 unsaved_device_ops: Vec::new(),
                 device_op_traces: Vec::new(),
                 store_traces: Vec::new(),
+                steady_state: None,
                 fft_results: Vec::new(),
             };
             if scheduled_checkpoint_times.iter().any(|time| *time != 0.0) {
@@ -6378,6 +6392,7 @@ impl Engine {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces,
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let mut external_sink = result_sink.map(std::cell::RefCell::borrow_mut);
@@ -8126,6 +8141,20 @@ impl Engine {
             && capture.offer(t, &circuit, &solution, &matrix, None)?
         {
             tstop = t;
+        }
+        if let Some(monitor) = steady.as_mut() {
+            monitor.land_within(breakpoints.merge_tolerance());
+            let step = monitor.start(t, &solution);
+            if steady_state::apply(
+                step,
+                (t, tstop),
+                &mut breakpoints,
+                &mut rows,
+                &mut result,
+                &mut retained_result_values,
+            )? {
+                tstop = t;
+            }
         }
         // A floor fixed when the run started falls below what the clock
         // resolves once the clock is large against the maximum step
@@ -12793,6 +12822,18 @@ impl Engine {
                     if stops_at_capture {
                         tstop = t;
                     }
+                    if let Some(monitor) = steady.as_mut()
+                        && steady_state::apply(
+                            monitor.accept(t, &solution),
+                            (t, tstop),
+                            &mut breakpoints,
+                            &mut rows,
+                            &mut result,
+                            &mut retained_result_values,
+                        )?
+                    {
+                        tstop = t;
+                    }
                 }
                 if !force_accepted_rejected_lte_step {
                     restore_rejected_transient_nonlinear_state!();
@@ -13803,6 +13844,18 @@ impl Engine {
             if stops_at_capture {
                 tstop = t;
             }
+            if let Some(monitor) = steady.as_mut()
+                && steady_state::apply(
+                    monitor.accept(t, &solution),
+                    (t, tstop),
+                    &mut breakpoints,
+                    &mut rows,
+                    &mut result,
+                    &mut retained_result_values,
+                )?
+            {
+                tstop = t;
+            }
             rejected_attempt_nonlinear_state_scratch = rejected_attempt_nonlinear_state.take();
             total_tail_nanos += tail_phase_start.elapsed().as_nanos();
         }
@@ -13827,6 +13880,10 @@ impl Engine {
         if let Some(saved) = saved_device_ops {
             result.unsaved_device_ops = saved.unsaved();
         }
+        result.steady_state = steady.as_ref().map(|monitor| monitor.report(t));
+        let steady_ended = steady
+            .as_ref()
+            .is_some_and(steady_state::SteadyStateMonitor::ended);
         log::info!("Transient complete: {} time points computed", rows.points());
         if let Some(runtime) = &transient_noise {
             log::info!(
@@ -13969,9 +14026,11 @@ impl Engine {
         debug_assert_eq!(xyce_step_failure_count, 0);
         debug_assert_eq!(stale_accept_count, 0);
         debug_assert!(!circuit.xyce_core_trial_invalid());
-        // A run its sink stopped ends before the checkpoints still scheduled.
+        // A run its sink or its steady-state window stopped ends before the checkpoints still
+        // scheduled.
         if scheduled_checkpoint_cursor != scheduled_checkpoint_times.len()
             && !rows.stopped()
+            && !steady_ended
             && !abort
                 .model_control()
                 .is_some_and(|control| control.is_finished())
@@ -14105,7 +14164,9 @@ impl Engine {
             hdl_variables.record_sources(&mut result, &circuit);
         }
         if rows.keeps_rows() {
-            result.fft_results = fft::evaluate(self, netlist, &result, requested_stop, abort)?;
+            // A steady-state window ends the run early, and its spectrum is the window's.
+            let fft_stop = if steady_ended { t } else { requested_stop };
+            result.fft_results = fft::evaluate(self, netlist, &result, fft_stop, abort)?;
         }
         retained_result_values =
             Self::transient_result_value_count(&result).saturating_add(rows.unfilled_values());
@@ -17106,6 +17167,7 @@ D1 D 0 DMOD
                 name: "YDEVICE!X1:STATE".to_string(),
                 values: store.clone(),
             }],
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17282,6 +17344,7 @@ D1 D 0 DMOD
                 name: "YDEVICE!STATE".to_string(),
                 values: device_store.clone(),
             }],
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17421,6 +17484,7 @@ D1 D 0 DMOD
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig::none();
@@ -17461,6 +17525,7 @@ D1 D 0 DMOD
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17505,6 +17570,7 @@ D1 D 0 DMOD
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let channels =
@@ -17544,6 +17610,7 @@ D1 D 0 DMOD
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17600,6 +17667,7 @@ D1 D 0 DMOD
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let abort = crate::abort_signal::CountingAbort::new(2);
@@ -17753,6 +17821,7 @@ D1 D 0 DMOD
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
         let compressed = compress_for_test(
@@ -17808,6 +17877,7 @@ D1 D 0 DMOD
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
 

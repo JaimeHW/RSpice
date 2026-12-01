@@ -1608,6 +1608,57 @@ pub struct TransientResult {
     pub store_traces: Vec<TransientStoreTrace>,
     /// Source-authored `.FFT` post-processing results in netlist order.
     pub fft_results: Vec<TransientFftResult>,
+    /// What a `.TRAN ... STEADY` run found; `None` for a run that did not look for a steady
+    /// state.
+    pub steady_state: Option<TransientSteadyState>,
+}
+
+/// What a `.TRAN ... STEADY` run found: the clock it counted cycles by, when the circuit reached
+/// its periodic steady state, and which span of the run the result keeps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransientSteadyState {
+    /// The clock the run counted cycles by.
+    pub clock: SteadyStateClock,
+    /// The clock's period in seconds: the sources' common period, or the node's period as its
+    /// last two rising crossings measured it. `None` while the node has crossed fewer than
+    /// twice.
+    pub period: Option<Value>,
+    /// Clock cycles the run completed from the first edge it counted to the edge at which it
+    /// found the steady state, or to its end when it found none.
+    pub cycles: usize,
+    /// The clock edge at which every capacitor's voltage and every inductor's flux had come
+    /// back to itself within tolerance; `None` when the run reached its stop time first.
+    pub detected_at: Option<Value>,
+    /// The span of the steady-state window, from its first clock edge to the run's end; `None`
+    /// when the run found no steady state.
+    pub window: Option<(Value, Value)>,
+    /// Whether the rows before the window were dropped: a `.TRAN ... STEADY` card without
+    /// NODISCARD.
+    pub discarded_startup: bool,
+    /// The capacitor or inductor that came within tolerance last, or, when the run found no
+    /// steady state, the one furthest from it, with its residual at the last edge judged: its
+    /// change over that cycle as a fraction of its swing in it.
+    pub last_settled: Option<(String, Value)>,
+    /// Why the run ended where it did, when it did not end after a full window.
+    pub warning: Option<String>,
+}
+
+impl TransientSteadyState {
+    /// The switching frequency in hertz: one over the clock's period.
+    pub fn switching_frequency(&self) -> Option<Value> {
+        self.period
+            .filter(|period| period.is_finite() && *period > 0.0)
+            .map(f64::recip)
+    }
+}
+
+/// What a `.TRAN ... STEADY` run counts cycles by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteadyStateClock {
+    /// The common period of the deck's periodic independent sources.
+    Sources,
+    /// Rising crossings of the node `.OPTIONS STSTNODE` names.
+    Node(String),
 }
 
 /// The accepted point a transient run reports to its sample hook: its time,
@@ -1752,6 +1803,62 @@ impl TransientResult {
                 .extend(resumed.points.into_iter().filter(|point| point.time > last));
         }
         Ok(())
+    }
+
+    /// Drop the first `points` accepted points this result holds, and what the run recorded
+    /// before `start`, the time of the first point it keeps: each event trace begins at `start`
+    /// with the value it held there, and each impulse before `start` goes. A steady-state run
+    /// keeps its window this way.
+    pub(crate) fn drop_startup(&mut self, points: usize, start: Value) {
+        fn drop_front<T>(values: &mut Vec<T>, count: usize) {
+            values.drain(..count.min(values.len()));
+        }
+        // An event trace's change before `start` holds until its next change: the last of
+        // them is the value at `start`.
+        fn from_start<P>(points: &mut Vec<P>, start: Value, time: impl Fn(&mut P) -> &mut Value) {
+            let mut before = 0_usize;
+            for point in points.iter_mut() {
+                if *time(point) >= start {
+                    break;
+                }
+                before += 1;
+            }
+            points.drain(..before.saturating_sub(1));
+            if before > 0 {
+                *time(&mut points[0]) = start;
+            }
+        }
+        drop_front(&mut self.time, points);
+        if points > 0 {
+            drop_front(&mut self.step_sizes, points);
+            if let Some(first) = self.step_sizes.first_mut() {
+                // The first point kept is the result's initial sample.
+                *first = 0.0;
+            }
+        }
+        for waveform in self.voltages.iter_mut().chain(&mut self.branch_currents) {
+            drop_front(waveform, points);
+        }
+        for trace in &mut self.device_op_traces {
+            drop_front(&mut trace.values, points);
+        }
+        for trace in &mut self.store_traces {
+            drop_front(&mut trace.values, points);
+        }
+        for trace in &mut self.digital_traces {
+            from_start(&mut trace.points, start, |point| &mut point.time);
+        }
+        for trace in &mut self.real_traces {
+            from_start(&mut trace.points, start, |point| &mut point.time);
+        }
+        for trace in self.current_impulses.iter_mut().flatten() {
+            trace.points.retain(|point| point.time >= start);
+            trace.derivatives.retain(|term| term.time >= start);
+        }
+        for trace in self.voltage_impulses.iter_mut().flatten() {
+            trace.points.retain(|point| point.time >= start);
+            trace.derivatives.retain(|term| term.time >= start);
+        }
     }
 
     pub(crate) fn observable_sample<'a>(
@@ -2432,6 +2539,7 @@ impl TransientResultCompressed {
             device_op_traces,
             unsaved_device_ops: self.unsaved_device_ops,
             store_traces,
+            steady_state: None,
             fft_results: self.post_results.fft.clone(),
         })
     }
@@ -2471,6 +2579,7 @@ mod tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         }
     }
@@ -2957,6 +3066,7 @@ mod bus_tests {
             unsaved_device_ops: Vec::new(),
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
+            steady_state: None,
             fft_results: Vec::new(),
         };
         assert!(result.digital_buses.is_empty());

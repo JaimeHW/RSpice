@@ -13,6 +13,8 @@ mod periodicity;
 mod sides;
 mod waveform;
 
+pub(crate) use periodicity::SteadyDrive;
+
 /// How a source value is selected at an exact event time. Published retains
 /// the dialect's point convention; limits describe the incoming/outgoing
 /// physical intervals without perturbing the clock.
@@ -265,6 +267,26 @@ impl crate::circuit::CircuitData {
                         VoltageSources::minimum_pss_interval(spec, context, pwl)
                     },
                 )
+            })
+    }
+
+    /// How each independent source drives a steady-state run, by name, read
+    /// from the waveforms the run plays.
+    pub(crate) fn independent_source_steady_drives(
+        &self,
+    ) -> impl Iterator<Item = (&str, SteadyDrive)> {
+        self.voltage_sources
+            .transient_specs_named_with_pwl()
+            .map(|(name, spec, pwl)| (name, spec, pwl, self.voltage_sources.transient_context))
+            .chain(
+                self.current_sources
+                    .transient_specs_named_with_pwl()
+                    .map(|(name, spec, pwl)| {
+                        (name, spec, pwl, self.current_sources.transient_context)
+                    }),
+            )
+            .map(|(name, spec, pwl, context)| {
+                (name, VoltageSources::steady_drive(spec, context, pwl))
             })
     }
 

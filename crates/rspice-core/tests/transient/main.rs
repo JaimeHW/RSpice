@@ -10,6 +10,7 @@ mod checkpoint_encoding;
 mod differential_startup;
 mod dynamic_state_topology;
 mod monte_carlo_checkpoint_identity;
+mod steady_state;
 mod timestep_sequence;
 mod tran_uic;
 mod transient_attempt_budget;

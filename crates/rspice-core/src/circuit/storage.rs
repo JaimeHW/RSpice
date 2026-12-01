@@ -33,5 +33,5 @@ pub use passive::{
 pub(crate) use passive::{ResistorValues, SolutionDependentCompanionStep, ThermalUpdateError};
 pub use sources::{CurrentSources, VoltageSources};
 pub(crate) use sources::{
-    PwlSnapshot, SourceExcitation, SourceTimeBasis, SourceTimeSide, inline_pwl_points,
+    PwlSnapshot, SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive, inline_pwl_points,
 };
