@@ -191,17 +191,22 @@ def cycle_panes(browser):
         assert_keyboard_stays_with_the_page(browser, "pressing F6")
         return {"role": seen["role"], "name": seen["name"], "text": seen["text"]}
 
-    forward = [step() for _ in range(6)]
-    backward = [step((SHIFT,)) for _ in range(6)]
+    # This document has five panes that can hold the keyboard: the editor, the console, the
+    # inspector (its Inspector and Setup tabs), the activity rail and the navigator. Each walk
+    # goes once round and two panes further, so it is seen to come back to where it began.
+    panes = 5
+    steps = panes + 2
+    forward = [step() for _ in range(steps)]
+    backward = [step((SHIFT,)) for _ in range(steps)]
     browser.capture("panes")
-    # This document has four panes that can hold the keyboard.
-    cycle = forward[:4]
-    if len({(pane["role"], pane["name"]) for pane in cycle}) != 4 or forward[4:] != cycle[:2]:
+    cycle = forward[:panes]
+    if (len({(pane["role"], pane["name"]) for pane in cycle}) != panes
+            or forward[panes:] != cycle[:2]):
         raise AssertionError(f"F6 did not go round the panes: {forward}")
-    expected = [cycle[(1 - step_number) % 4] for step_number in range(1, 7)]
+    expected = [cycle[(1 - step_number) % panes] for step_number in range(1, steps + 1)]
     if backward != expected:
         raise AssertionError(f"Shift+F6 did not walk back: {backward}, expected {expected}")
-    events = wait_for(lambda: (lambda seen: seen if len(seen) == 12
+    events = wait_for(lambda: (lambda seen: seen if len(seen) == 2 * steps
                                and all(event["prevented"] for event in seen) else None)(
                           browser.script("return window.__rspiceF6")),
                       "the page to keep every F6 from the browser", 10)
