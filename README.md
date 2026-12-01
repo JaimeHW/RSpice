@@ -28,20 +28,21 @@ noise.
 
 ## Overview
 
-RSpice is a circuit simulator for standard SPICE netlists. It has DC operating
-point, transient, small-signal AC, noise and distortion analyses, plus RF
-steady-state coverage through harmonic balance, periodic and quasi-periodic
+RSpice simulates standard SPICE netlists. It covers DC operating point,
+transient, small-signal AC, noise, distortion and sensitivity analyses, plus
+the RF steady-state family: harmonic balance, periodic and quasi-periodic
 steady state, and phase noise. Its device library spans the classic SPICE
 elements, native BSIM3, BSIM4, BSIM-SOI, VBIC and EKV compact models, and 60
-compact models generated from their Verilog-A sources. Mixed-signal decks are
-first-class: RSpice has both halves of Verilog-AMS, so digital and real-number
-modules simulate alongside the analog solve, with connect modules inserted
-automatically where a deck node joins analog and discrete ports.
+more models generated from their Verilog-A sources. Mixed-signal decks are
+first-class: RSpice implements both halves of Verilog-AMS, so digital and
+real-number modules simulate alongside the analog solve, with connect modules
+inserted automatically where a deck node joins analog and discrete ports.
 
-RSpice has one engine behind every interface. The command line and the desktop
-and browser application run the same `rspice-core` code, so a result never depends on how the run was launched. Where a deck needs physics RSpice does not have, the answer is a
-typed error naming the parameter or model level responsible, never a silent
-approximation.
+One engine sits behind every interface. The command line and the desktop and
+browser application run the same `rspice-core` code, so a result never depends
+on how the run was launched. Where a deck needs physics RSpice does not have,
+the answer is a typed error naming the parameter or model level responsible,
+never a silent approximation.
 
 ## Quick start
 
@@ -197,11 +198,11 @@ A refused cell refuses on the family's first instance:
 
 ## Devices
 
-Every schematic device has a single descriptor behind all of its surfaces
-(properties, persistence, hierarchy, rule checks, netlisting, preview, export
-and hardcopy). A device whose id, registry entry, terminal contract,
-parameter contract or symbol cannot be resolved fails closed; nothing falls
-back to a generic two-terminal element or drops unsupported parameters.
+Every device has one descriptor behind all of its surfaces — properties,
+persistence, hierarchy, rule checks, netlisting, preview, export and hardcopy.
+A device whose id, registry entry, terminal contract, parameter contract or
+symbol cannot be resolved fails closed; nothing falls back to a generic
+two-terminal element or drops unsupported parameters.
 
 | Family | Models |
 | :--- | :--- |
@@ -216,15 +217,13 @@ back to a generic two-terminal element or drops unsupported parameters.
 | Verilog-A | Generated compact models and externally compiled modules; see [below](#generated-verilog-a-devices) |
 
 Unlisted `M` levels fail closed rather than falling through to the simplified
-MOS equations, and an `M` level that names a compact model with no native port
-is refused by family name unless a compiled-in generated model serves it.
-`Q LEVEL=8/23/230/234/504/505`, other simulators' selectors for HICUM, HBT_X
-and MEXTRAM, are refused by name in every build; those families are reached by
-model type instead. BSIM-class cards raise typed errors for unported physics
-rather than approximating around it. Under the Xyce dialect, `LEVEL=9` and
-`LEVEL=49` use Xyce's BSIM3 3.2.2 equations, and `Q LEVEL=11/12` route to the
-generated VBIC. The [`rspice-core` README](crates/rspice-core/README.md#device-routing)
-has the full routing table.
+MOS equations, and BSIM-class cards raise typed errors for unported physics
+rather than approximating around it. A few routes depend on context: under the
+Xyce dialect `LEVEL=9` and `LEVEL=49` use Xyce's BSIM3 3.2.2 equations, and
+`M LEVEL=260` is the generated EKV 2.6 when that model is compiled in and the
+native port otherwise. The
+[`rspice-core` README](crates/rspice-core/README.md#device-routing) has the
+full routing table.
 
 ### Generated Verilog-A devices
 
@@ -235,24 +234,17 @@ Rust from the upstream Verilog-A and checked in under
 one reusable Cargo artifact per model; that crate's README lists all 60 models
 with their features.
 
-A deck reaches a generated device in either of two ways: by its model name on
-an `X` line, or through an ordinary element whose `.model` card names the
-model's type or a `LEVEL` routed to it (`.model qh hicuml0va`,
-`.model dcmc d level=2002`). Each compiles in only when its `veriloga-model-*`
-feature is enabled, so compile time, peak rustc memory and binary size stay
-proportional to the models a build uses. `M LEVEL=260` is the one deliberate
-overlap: the generated EKV 2.6 when it is compiled in, the native port
-otherwise.
-
-All 60 models reach every shipped target: desktop through
-`rspice-app --features generated-veriloga-catalog`, WebAssembly with no native
-JIT dependency, and Android or iOS ARM64 through
-`rspice-core --no-default-features --features veriloga-builtins`.
+A deck reaches a generated device by its model name on an `X` line, or through
+an ordinary element whose `.model` card names the model's type or a `LEVEL`
+routed to it (`.model qh hicuml0va`, `.model dcmc d level=2002`). Each compiles
+in only when its `veriloga-model-*` feature is enabled, so a build pays only
+for the models it uses. All 60 models reach every shipped target, including
+WebAssembly with no native JIT dependency and Android or iOS ARM64.
 
 Catalog and round-trip checks prove a device is reachable and consistently
-represented, not that it is numerically accurate; that needs comparison
-against an independent reference for each compact-model version. ASM-HEMT and
-MVSG-CMC have no such qualification, and the in-tree `Z`-device GaN HEMT is a
+represented, not that it is numerically accurate; that needs comparison against
+an independent reference for each compact-model version. ASM-HEMT and MVSG-CMC
+have no such qualification, and the in-tree `Z`-device GaN HEMT is a
 physics-style model, not a CMC one.
 
 ## Netlist dialect
@@ -261,11 +253,11 @@ physics-style model, not a CMC one.
 handling and scoped parameters. `.PARAM`/`.CSPARAM` resolve at elaboration,
 `.FUNC` defines functions for parameter and behavioral expressions, B-sources
 compile to a bytecode expression VM, and `.IF`/`.ELSEIF`/`.ELSE`/`.ENDIF`
-select at parse time. `.INCLUDE`, `.LIB` and
-`.MODEL` bring in model cards. `.GLOBAL`, `.IC`, `.NODESET`, `.SAVE`/`.PROBE`,
-`.PRINT`/`.PLOT`, `.OPTIONS` and `.TEMP` behave as expected, the usual
-engineering suffixes are accepted, and unrecognized dot-commands surface as
-diagnostics rather than being silently dropped.
+select at parse time. `.INCLUDE`, `.LIB` and `.MODEL` bring in model cards.
+`.GLOBAL`, `.IC`, `.NODESET`, `.SAVE`/`.PROBE`, `.PRINT`/`.PLOT`, `.OPTIONS`
+and `.TEMP` behave as expected, the usual engineering suffixes are accepted,
+and unrecognized dot-commands surface as diagnostics rather than being silently
+dropped.
 
 HSPICE `.ALTER` and `.DATA` expand into a plan of concrete decks, each parsed
 and solved independently, tagged so one run cannot overwrite another, and
@@ -280,16 +272,17 @@ foundry model libraries and macromodels use, lowering them to canonical SPICE
 with unsupported semantics raised as errors rather than guessed. LTspice `.raw`
 files can be read back for comparison.
 
-Every product build ships the small, generic
-[foundation library](models/spice/foundation/). It is the only SPICE pack in
-this repository, and like everything under `models/spice/`, it is authored by
-the RSpice project. Projects can import their own model sources.
+One small, generic pack, [foundation](models/spice/foundation/), is compiled
+into every product build; `models/spice/SHIPPING.toml` is the sole allowlist,
+and release tooling fails closed on any pack it does not name. Everything under
+`models/spice/` is authored by the RSpice project, so the repository carries no
+third-party SPICE libraries. Projects can import their own model sources.
 
 ## Interfaces
 
 ### Command line
 
-Built for scripted runs and CI. The exit status is the verification contract.
+Built for scripted runs and CI.
 
 | Command | Purpose |
 | :--- | :--- |
@@ -305,19 +298,11 @@ Built for scripted runs and CI. The exit status is the verification contract.
 | `rspice compile-va` | Compile a Verilog-A model |
 | `rspice completions` | Generate shell completion scripts |
 
-| Exit code | Meaning |
-| :--- | :--- |
-| `0` | Success |
-| `1` | A failure with no engine category: a Verilog-A compile or format-conversion error |
-| `2` | Invalid arguments |
-| `3` | Verification failure: a `.MEAS` goal missed, or a golden mismatch |
-| `65` / `66` | Malformed input / input not found |
-| `69` | The deck is well formed and this build does not execute it |
-| `70` / `73` / `74` | Internal error / artifact not published / I/O error |
-| `75` / `76` / `78` | Resource budget exceeded / incompatible artifact version / configuration error |
-| `80`–`85` | Engine failures: construction, solver, convergence, missing signal, schema mismatch, plan mismatch |
-| `124` | `--timeout` exceeded |
-| `130` | Interrupted |
+The exit status is the verification contract: a deck whose measurements fail,
+or whose results are non-finite, does not exit 0. Every nonzero code derives
+from one failure category, so the status, the `--error-format json` category
+field and the `--summary` report always agree. The
+[CLI manual](crates/rspice-cli/README.md#exit-codes) tabulates every code.
 
 ```bash
 # Quiet batch run with a JUnit report and a time budget
@@ -331,22 +316,21 @@ rspice compare results.csv golden.csv --abstol 1e-9 --reltol 1e-6
 rspice compare results.csv golden.csv --bless
 ```
 
-Runs can emit JUnit or TAP reports, a versioned JSON run summary (`--summary`),
-and machine-readable measurement files. Production wrappers can select
-newline-delimited JSON logs with `--log-format json` and structured fatal
-diagnostics with `--error-format json`. The full manual, which also ships in
-every native release package:
+Runs can also emit TAP reports, a versioned JSON run summary (`--summary`),
+machine-readable measurement files, newline-delimited JSON logs
+(`--log-format json`) and structured fatal diagnostics (`--error-format json`).
+The full manual ships in every native release package:
 [crates/rspice-cli/README.md](crates/rspice-cli/README.md).
 
 ### Desktop and browser application
 
-An egui application with a wgpu renderer, organized as eight workspaces
-(Project, Design, Simulate, Stimulus Library, Results, Verify, Models, and
-Netlist) covering schematic and symbol editing, analysis setup,
-reusable stimulus definitions, waveform and RF result views, verification
-evidence, model and PDK binding, and direct netlist editing. Desktop, browser
-and tablet layouts share one workbench state and command registry; the browser
-build is an experimental IDE that needs a WebGPU-capable browser.
+An egui application with a wgpu renderer, organized as eight workspaces —
+Project, Design, Simulate, Stimulus Library, Results, Verify, Models and
+Netlist — covering schematic and symbol editing, analysis setup, reusable
+stimulus definitions, waveform and RF result views, verification evidence,
+model and PDK binding, and direct netlist editing. Desktop, browser and tablet
+layouts share one workbench state and command registry; the browser build is an
+experimental IDE that needs a WebGPU-capable browser.
 
 The application also hosts the surfaces built around a run rather than inside
 it: signed model packs, published figure and report bundles,
@@ -375,24 +359,13 @@ The discrete half is the IEEE 1364-2005 digital subset: four-state (`0 1 x z`)
 logic, gate primitives, blocking and non-blocking assignment, vectors, module
 hierarchy, and clause 13 library maps and configurations, driven by an event
 wheel alongside the analog solve. Real-number modeling has `wreal` nets and the
-four resolved forms. SystemVerilog sources (IEEE 1800-2017: `.sv` and `.svh`
-files, or text inside `` `begin_keywords "1800-2017" ``) add packages, `import`
-and real nettypes (`nettype real`), whose nets take one driver each; a
-resolution function or an `interconnect` net is refused by name.
-Mixed-discipline boundaries at deck nodes follow LRM 2.4
-clause 7 (discipline resolution, `connect_mode` auto-insertion, `resolveto`
-with `exclude`, and `merged`/`split` segmentation), with the detail resolution
-mode of Annex F.2.2 refused by name rather than approximated. A boundary
-inside one HDL design, a net joining a discrete port and an analog port of
-two instances in the hierarchy, converts as a boundary at a deck node does:
-the discrete port keeps its own signal on the net's circuit node
-(`<instance>.<net>`), where the deck's connect rules, converters and supplies
-apply, one scalar bit at a time. A net the enclosing module's own statements
-drive or read is discrete there, and an analog child port on it is refused by
-name; bring it out to a deck node, or join the two sides through an instance
-of an ordinary converter module (one discrete and one electrical port). A
-`connectmodule` itself is inserted only by the `connectrules`; instantiating
-one by name in a design is refused.
+four resolved forms. SystemVerilog sources (IEEE 1800-2017) add packages,
+`import` and real nettypes. Mixed-discipline boundaries follow LRM 2.4 clause 7
+— discipline resolution, `connect_mode` auto-insertion, `resolveto` with
+`exclude`, and `merged`/`split` segmentation — and a boundary inside one HDL
+design converts exactly as one at a deck node does. Semantics outside that
+clause, such as Annex F.2.2 detail resolution, are refused by name rather than
+approximated.
 
 Digital and mixed runs export to VCD with `rspice run --format vcd`, one wire
 per digital node and one N-bit vector per declared bus (`--expand-buses` writes
@@ -402,7 +375,7 @@ member scalars for readers that cannot take vectors).
 
 Correctness is measured at four levels: unit tests per crate, the integration
 suites under each crate's `tests/`, oracle-replay fixtures for history-coupled
-device runtimes, and the corpus harnesses under [tests/](tests/): ngspice and
+device runtimes, and the corpus harnesses under [tests/](tests/) — ngspice and
 Xyce alongside GF180MCU, ISCAS85, mixed-signal and paranoia suites. The digital
 Verilog corpus is checked against Icarus Verilog and Verilator, two independent
 implementations sharing no code with RSpice or with each other.
@@ -411,13 +384,12 @@ The **ngspice harness** runs the vendored `tests/ngspice/` suite deck by deck,
 comparing row by row against ngspice reference output at 2% relative tolerance
 with probe-aware absolute floors. Each deck runs in a watchdog-supervised
 process, so one hung simulation cannot stall the suite. The **Xyce harness**
-runs against the trimmed `tests/xyce/` runtime corpus, discovers every retained
-`.cir`, records removed `.cir.sh` wrapper contracts in
-`RSPICE-HARNESS-MANIFEST.tsv`, and reports unsupported Xyce contracts explicitly
-instead of omitting the deck.
+runs the trimmed `tests/xyce/` corpus, discovers every retained `.cir`, records
+removed wrapper contracts in `RSPICE-HARNESS-MANIFEST.tsv`, and reports
+unsupported Xyce contracts explicitly instead of omitting the deck.
 
-Every executed analysis must be backed by a validation oracle, so no deck passes
-silently. The nightly release run in
+Every executed analysis must be backed by a validation oracle, so no deck
+passes silently. The nightly release run in
 [.github/workflows/nightly.yml](.github/workflows/nightly.yml) fails if any
 ngspice deck fails or is skipped.
 
@@ -427,18 +399,16 @@ cargo test --release -p rspice-conformance --test ngspice_regression  # ngspice 
 cargo test --release -p rspice-conformance --test xyce_regression     # Xyce corpus
 ```
 
-Performance is tracked the same way. `rspice-bench` times whole simulator
+Performance is tracked the same way: `rspice-bench` times whole simulator
 processes against a locally installed ngspice over the shared decks in
 [tools/rspice-bench/circuits/](tools/rspice-bench/circuits/).
 
-## Under the hood
+## Numerics
 
 The engine is a modified-nodal-analysis formulation with a damped Newton
-solver. It has a merit-based line search, four convergence aids for hard
-circuits (gmin stepping, source stepping, pseudo-transient continuation and
-arc-length continuation), and local-truncation-error control over the transient
-timestep.
-
+solver, a merit-based line search, four convergence aids for hard circuits
+(gmin stepping, source stepping, pseudo-transient continuation and arc-length
+continuation), and local-truncation-error control over the transient timestep.
 Real systems factor through an in-tree KLU-class sparse solver, whose stored
 pivots keep refactorization cheap while the sparsity pattern holds, or through
 [faer](https://crates.io/crates/faer), chosen by measured fill unless
@@ -451,7 +421,7 @@ use faer.
 
 | Crate | Purpose |
 | :--- | :--- |
-| [`rspice-core`](crates/rspice-core) | The simulation engine: circuits, analyses, XSPICE and the compiled Verilog-A device, with every family module at its old path |
+| [`rspice-core`](crates/rspice-core) | The simulation engine: circuits, analyses, XSPICE and the compiled Verilog-A device |
 | [`rspice-core-base`](crates/rspice-core-base) | The engine's shared vocabulary: configuration, numerics, the sparse solver, the expression VM, waveform I/O and diagnostics |
 | [`rspice-core-netlist`](crates/rspice-core-netlist) | The netlist parser, model libraries and the control protocol |
 | [`rspice-core-devices`](crates/rspice-core-devices) | The built-in device models |
@@ -462,48 +432,25 @@ use faer.
 | [`rspice-units`](crates/rspice-units) | Measurement units shared by the engine and the result store |
 | [`rspice-output`](crates/rspice-output) | Transactional publication of result files and checkpoints |
 
-**Frontends**
-
-| Crate | Purpose |
-| :--- | :--- |
-| [`rspice-cli`](crates/rspice-cli) | The `rspice` command-line simulator |
-| [`rspice-app`](crates/rspice-app) | The desktop and browser application |
+**Frontends**: [`rspice-cli`](crates/rspice-cli) is the `rspice` command-line
+simulator, [`rspice-app`](crates/rspice-app) the desktop and browser
+application.
 
 **Application libraries**
 
-| Crate | Purpose |
+| Crates | Purpose |
 | :--- | :--- |
-| [`rspice-vocabulary`](crates/rspice-vocabulary) | Portable value types every application crate shares |
-| [`rspice-app-state`](crates/rspice-app-state) | The application's persisted model: schematic, workspace, simulation plans, design checks and preferences |
-| [`rspice-app-services`](crates/rspice-app-services) | The application's platform services: project lifecycle, persistence, recovery and file I/O |
-| [`rspice-app-runs`](crates/rspice-app-runs) | The application's run tier: preparing, dispatching, watching and publishing simulation runs |
-| [`rspice-app-workbench`](crates/rspice-app-workbench) | The application's workbench framework: commands, feature registration, routing, the workbench session and its chrome, docks and tools |
-| [`rspice-app-sheets`](crates/rspice-app-sheets) | The application's sheets feature: drawing sheets, title blocks, sheet sizes and the sheets of one drawing |
-| [`rspice-app-settings`](crates/rspice-app-settings) | The application's settings feature: Preferences, the preferences file, keyboard shortcuts and their portable artifacts |
-| [`rspice-app-results`](crates/rspice-app-results) | The application's results feature: the Results workspace, its result documents and viewers, result import and waveform export |
-| [`rspice-app-hardcopy`](crates/rspice-app-hardcopy) | The application's hardcopy feature: Page Setup, Print and Export, report authoring, hardcopy sources and the publication snapshot |
-| [`rspice-app-cloud`](crates/rspice-app-cloud) | The application's cloud feature: the RSpice Cloud account and licence, web publication and the live session |
-| [`rspice-app-models`](crates/rspice-app-models) | The application's models feature: the Models & PDKs workspace, the device-model editor and PDK authoring |
-| [`rspice-app-simulate`](crates/rspice-app-simulate) | The application's simulate feature: the Simulation and Verification Studios, the analysis plan and its run sets, the plan manager and the jobs manager |
-| [`rspice-app-code`](crates/rspice-app-code) | The application's code feature: the netlist and Verilog-A source editors, their documents and workflows, and the source dialogs |
-| [`rspice-app-project`](crates/rspice-app-project) | The application's project feature: the project pages, the launcher and examples browser, the Library browser and its dialogs, configuration sets, design management and revision history |
-| [`rspice-app-design`](crates/rspice-app-design) | The application's design feature: the schematic canvas and symbol editor, the design workspace's navigator, inspector, surfaces and toolbar, the stimulus editor, and the design dialogs and actions |
-| [`rspice-design`](crates/rspice-design) | Schematic documents, connectivity, hierarchy, rule checks and symbols |
-| [`rspice-design-model`](crates/rspice-design-model) | Design-management data and the signed drawing-sheet package |
-| [`rspice-schematic-editor`](crates/rspice-schematic-editor) | Schematic and symbol editor painting and interaction |
-| [`rspice-ui-kit`](crates/rspice-ui-kit) | Design tokens, widgets and the plot engine |
-| [`rspice-fonts`](crates/rspice-fonts) | The embedded faces and the one fallback chain screen and print letter through |
-| [`rspice-project`](crates/rspice-project) | The project file, its workspace and the save lifecycle |
-| [`rspice-project-contract`](crates/rspice-project-contract) | Project identity, technology binding and library catalog records |
-| [`rspice-simulation`](crates/rspice-simulation) | Source preparation, scheduling and engine adapters for the application |
-| [`rspice-simulation-contract`](crates/rspice-simulation-contract) | Simulation requests and the application's analysis vocabulary |
-| [`rspice-worker`](crates/rspice-worker) | The browser module worker that runs simulations off the UI thread |
-| [`rspice-results`](crates/rspice-results) | Exact result data, calculations and report documents |
-| [`rspice-results-ui`](crates/rspice-results-ui) | The result viewers |
-| [`rspice-formats`](crates/rspice-formats) | Result file codecs and project result persistence |
-| [`rspice-model-library`](crates/rspice-model-library) | Model and PDK libraries, bindings and publisher trust |
-| [`rspice-hardcopy`](crates/rspice-hardcopy) | Print and export rendering of schematics, plots and reports |
-| [`rspice-hardcopy-contract`](crates/rspice-hardcopy-contract) | Page setup, print plans and the receipts a project retains |
+| [`rspice-app-workbench`](crates/rspice-app-workbench) | The workbench framework: commands, feature registration, routing, the session and its chrome, docks and tools |
+| [`rspice-app-state`](crates/rspice-app-state), [`rspice-app-services`](crates/rspice-app-services), [`rspice-app-runs`](crates/rspice-app-runs) | The persisted model, the platform services under it (project lifecycle, persistence, recovery, file I/O), and the run tier that prepares, dispatches, watches and publishes runs |
+| [`rspice-app-project`](crates/rspice-app-project), [`rspice-app-design`](crates/rspice-app-design), [`rspice-app-simulate`](crates/rspice-app-simulate), [`rspice-app-results`](crates/rspice-app-results), [`rspice-app-models`](crates/rspice-app-models), [`rspice-app-code`](crates/rspice-app-code) | One crate per workspace feature: its pages, documents, dialogs and actions |
+| [`rspice-app-sheets`](crates/rspice-app-sheets), [`rspice-app-settings`](crates/rspice-app-settings), [`rspice-app-hardcopy`](crates/rspice-app-hardcopy), [`rspice-app-cloud`](crates/rspice-app-cloud) | Drawing sheets and title blocks; Preferences and keyboard shortcuts; Page Setup, Print and Export; the cloud account, licence and live session |
+| [`rspice-design`](crates/rspice-design), [`rspice-design-model`](crates/rspice-design-model), [`rspice-schematic-editor`](crates/rspice-schematic-editor) | Schematic documents, connectivity, hierarchy, rule checks and symbols; design-management data and the signed drawing-sheet package; editor painting and interaction |
+| [`rspice-project`](crates/rspice-project), [`rspice-project-contract`](crates/rspice-project-contract) | The project file, its workspace and save lifecycle; project identity, technology binding and library catalog records |
+| [`rspice-simulation`](crates/rspice-simulation), [`rspice-simulation-contract`](crates/rspice-simulation-contract) | Source preparation, scheduling and engine adapters for the application; simulation requests and its analysis vocabulary |
+| [`rspice-results`](crates/rspice-results), [`rspice-results-store`](crates/rspice-results-store), [`rspice-results-ui`](crates/rspice-results-ui), [`rspice-formats`](crates/rspice-formats) | Exact result data, calculations and report documents; the result store; the viewers; result file codecs and project result persistence |
+| [`rspice-hardcopy`](crates/rspice-hardcopy), [`rspice-hardcopy-contract`](crates/rspice-hardcopy-contract) | Print and export rendering of schematics, plots and reports; page setup, print plans and the receipts a project retains |
+| [`rspice-ui-kit`](crates/rspice-ui-kit), [`rspice-fonts`](crates/rspice-fonts) | Design tokens, widgets and the plot engine; the embedded faces and the one fallback chain screen and print letter through |
+| [`rspice-vocabulary`](crates/rspice-vocabulary), [`rspice-model-library`](crates/rspice-model-library), [`rspice-worker`](crates/rspice-worker) | Portable value types every application crate shares; model and PDK libraries, bindings and publisher trust; the browser module worker that runs simulations off the UI thread |
 
 **Cloud and publication**
 
@@ -511,16 +458,16 @@ use faer.
 | :--- | :--- |
 | [`rspice-engine-adapter`](crates/rspice-engine-adapter) | Engine executor for the cloud worker protocol |
 | [`rspice-cloud-domain`](crates/rspice-cloud-domain), [`rspice-cloud-contract`](crates/rspice-cloud-contract), [`rspice-cloud-client`](crates/rspice-cloud-client) | The RSpice Cloud client, vendored from its own repository |
-| [`rspice-publication-contract`](crates/rspice-publication-contract) | Versioned schema for sealed circuit publications |
-| [`rspice-publish`](crates/rspice-publish) | Renderer from publication snapshots to page bundles |
-| [`rspice-viewer`](crates/rspice-viewer) | Figure runtime for published pages |
+| [`rspice-publication-contract`](crates/rspice-publication-contract), [`rspice-publish`](crates/rspice-publish), [`rspice-viewer`](crates/rspice-viewer) | Versioned schema for sealed publications, the renderer from snapshot to page bundle, and the figure runtime for published pages |
 
-**Tools** under `tools/`: `rspice-conformance` (reference-simulator corpus
-harnesses) and `rspice-bench` (performance benchmarks).
+**Tools**: [`rspice-conformance`](tools/rspice-conformance) runs the
+reference-simulator corpus harnesses and [`rspice-bench`](tools/rspice-bench)
+the performance benchmarks; the rest of `tools/` holds the CI, release, model
+and font maintenance scripts.
 
 [models/](models/) holds the bundled SPICE and Verilog-A model sources,
-including the redistributable CMC packages; [tests/](tests/) holds the
-vendored simulator corpora with their manifests and notices.
+including the redistributable CMC packages; [tests/](tests/) holds the vendored
+simulator corpora with their manifests and notices.
 
 ## Platforms
 
