@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify Monte Carlo continuation through the shipping browser worker.
+"""Qualify a deck's own Monte Carlo study through the shipping browser worker.
 
 Uses an isolated headless Chrome profile and a local server. Requires the normal
 worker wasm-bindgen package in --web-root; no interactive UI image is needed.
@@ -30,7 +30,7 @@ def main():
     args = parser.parse_args()
     root = args.web_root.resolve()
     worker = qualification_worker(root, args.worker_path)
-    script = Path(__file__).with_name("monte-carlo-checkpoint-qualification.mjs").read_bytes()
+    script = Path(__file__).with_name("monte-carlo-worker-qualification.mjs").read_bytes()
     verdict = {}
     delivered = threading.Event()
 
@@ -40,10 +40,10 @@ def main():
 
         def do_GET(self):  # noqa: N802
             path = urllib.parse.urlparse(self.path).path
-            if path == "/mc-checkpoint.html":
-                body = b'<!doctype html><meta charset="utf-8"><title>Monte Carlo checkpoint qualification</title><script type="module" src="/mc-checkpoint.mjs"></script>'
+            if path == "/mc.html":
+                body = b'<!doctype html><meta charset="utf-8"><title>Monte Carlo worker qualification</title><script type="module" src="/mc.mjs"></script>'
                 mime = "text/html; charset=utf-8"
-            elif path == "/mc-checkpoint.mjs":
+            elif path == "/mc.mjs":
                 body, mime = script, "text/javascript; charset=utf-8"
             else:
                 return super().do_GET()
@@ -54,7 +54,7 @@ def main():
             self.wfile.write(body)
 
         def do_POST(self):  # noqa: N802
-            if self.path != "/mc-checkpoint-verdict":
+            if self.path != "/mc-verdict":
                 return self.send_error(404)
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 16384:
@@ -73,7 +73,7 @@ def main():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     query = urllib.parse.urlencode({"worker": "/" + worker.as_posix()})
-    url = f"http://127.0.0.1:{server.server_port}/mc-checkpoint.html?{query}"
+    url = f"http://127.0.0.1:{server.server_port}/mc.html?{query}"
     try:
         # Chromium's children outlive the process we terminate, and one of them
         # can write the profile back while it is being deleted. The verdict comes

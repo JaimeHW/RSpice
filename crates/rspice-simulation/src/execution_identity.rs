@@ -6,8 +6,6 @@
 
 mod analysis_spec;
 #[cfg(test)]
-mod monte_carlo_evaluator_tests;
-#[cfg(test)]
 mod qpac_controls_tests;
 #[cfg(test)]
 mod qpnoise_controls_tests;
@@ -236,44 +234,6 @@ pub fn analysis_config_digest(
     encode_analysis_config(&mut writer, config);
     encode_spec_options(&mut writer, options);
     encode_numeric_override(&mut writer, numeric_override);
-    writer.finish()
-}
-
-/// Identity of a study evaluator, independent of reporting and plan revisions.
-/// The source, sampler, physical point and engine law are bound separately by
-/// the core population identity. Keep the complete configured prerequisite and
-/// measurement contract, including saved OP state and its lineage.
-pub fn monte_carlo_evaluator_digest(base: &crate::study::StudyRunConfig) -> ContentDigest {
-    use crate::study::StudyAnalysis;
-    let mut base = base.clone();
-    base.histogram_bins = 1;
-    // Editing checkpoint selection or a reporting control advances the whole
-    // plan revision, including unchanged prerequisites. Compatibility follows
-    // their full frozen configurations instead. Keep instance identities and
-    // every saved OP source/snapshot/result digest and numerical value intact.
-    base.source_revision = rspice_vocabulary::product::ObjectRevision::INITIAL;
-    let operating_point = match &mut base.analysis {
-        StudyAnalysis::Pss(config) => Some(&mut config.operating_point),
-        StudyAnalysis::Qpss(config) => Some(&mut config.operating_point),
-        StudyAnalysis::Hb(config) => Some(&mut config.operating_point),
-        StudyAnalysis::Basic(_) | StudyAnalysis::Native(_) => None,
-    };
-    if let Some(operating_point) = operating_point {
-        operating_point.source_revision = rspice_vocabulary::product::ObjectRevision::INITIAL;
-    }
-    if let Some(postprocess) = &mut base.postprocess {
-        postprocess.producer_source_revision = rspice_vocabulary::product::ObjectRevision::INITIAL;
-    }
-    // Unit-aware observations change how limits interpret a population. Old
-    // journals remain readable, but cannot supply trials to this evaluator.
-    let mut writer = CanonicalWriter::new("rspice.monte-carlo-evaluator/v3");
-    encode_spec_options(
-        &mut writer,
-        &SpecExecutionOptions {
-            study_base: Some(base),
-            ..Default::default()
-        },
-    );
     writer.finish()
 }
 
@@ -782,17 +742,6 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         writer.domain("monte-carlo-histogram-bins/v1");
         writer.usize(bins);
     }
-    if let Some(checkpoint) = &options.mc_checkpoint {
-        writer.domain("monte-carlo-checkpoint-request/v1");
-        writer.usize(checkpoint.publish_every.get());
-        writer.option(checkpoint.trial_range.as_ref(), |writer, range| {
-            writer.usize(range.start);
-            writer.usize(range.end);
-        });
-        writer.option(checkpoint.resume.as_ref(), |writer, input| {
-            writer.digest(input.digest())
-        });
-    }
     if let Some(checkpoint) = &options.tran_checkpoint {
         writer.domain("transient-checkpoint-request/v1");
         encode_f64_slice(writer, &checkpoint.times);
@@ -929,164 +878,6 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         writer.f64(config.stability_threshold);
         writer.bool(config.detect_subharmonics);
     });
-    if let Some(statistics) = &options.mc_statistics {
-        writer.domain("monte-carlo-custom-statistics/v1");
-        writer.sequence(statistics.variations.len());
-        for row in &statistics.variations {
-            use rspice_simulation_contract::mc_statistics::McScope;
-            use rspice_simulation_contract::mc_statistics::McShape;
-            writer.string(&row.parameter);
-            writer.u8(match row.scope {
-                McScope::Process => 0,
-                McScope::Mismatch => 1,
-            });
-            writer.u8(match row.distribution {
-                McShape::Gaussian => 0,
-                McShape::Uniform => 1,
-                McShape::Lognormal => 2,
-            });
-            writer.f64(row.spread);
-            writer.bool(row.percent);
-        }
-        if statistics.variations.iter().any(|row| row.bounds.is_some()) {
-            writer.domain("monte-carlo-parameter-bounds/v1");
-            writer.sequence(statistics.variations.len());
-            for row in &statistics.variations {
-                writer.option(row.bounds.as_ref(), |writer, bounds| {
-                    writer.option(bounds.lower.as_ref(), |writer, value| writer.f64(*value));
-                    writer.option(bounds.upper.as_ref(), |writer, value| writer.f64(*value));
-                    writer.option(bounds.sigma_cutoff.as_ref(), |writer, value| {
-                        writer.f64(*value)
-                    });
-                    writer.u64(u64::from(bounds.max_attempts));
-                });
-            }
-        }
-        writer.sequence(statistics.correlations.len());
-        for row in &statistics.correlations {
-            writer.u8(match row.scope {
-                rspice_simulation_contract::mc_statistics::McScope::Process => 0,
-                _ => 1,
-            });
-            writer.sequence(row.parameters.len());
-            for name in &row.parameters {
-                writer.string(name);
-            }
-            writer.f64(row.coefficient);
-        }
-    }
-    if let Some(base) = &options.study_base {
-        writer.domain("configured-study-base/v1");
-        writer.string(&base.instance_id.to_string());
-        writer.u64(base.source_revision.get());
-        match &base.analysis {
-            crate::study::StudyAnalysis::Basic(config) => {
-                encode_analysis_config(writer, Some(config));
-            }
-            crate::study::StudyAnalysis::Pss(pss) => {
-                writer.domain("study-seeded-pss/v1");
-                encode_analysis_spec(writer, &pss.request);
-                writer.uuid(pss.operating_point.instance_id.as_uuid());
-                writer.u64(pss.operating_point.source_revision.get());
-                encode_op_config(writer, &pss.operating_point.config);
-                writer.string(&pss.operating_point.numeric_options);
-            }
-            crate::study::StudyAnalysis::Qpss(qpss) => {
-                writer.domain("study-seeded-qpss/v1");
-                encode_analysis_spec(writer, &qpss.request);
-                writer.uuid(qpss.operating_point.instance_id.as_uuid());
-                writer.u64(qpss.operating_point.source_revision.get());
-                encode_op_config(writer, &qpss.operating_point.config);
-                writer.string(&qpss.operating_point.numeric_options);
-            }
-            crate::study::StudyAnalysis::Hb(hb) => {
-                writer.domain("study-seeded-hb/v1");
-                encode_analysis_spec(writer, &hb.request);
-                writer.uuid(hb.operating_point.instance_id.as_uuid());
-                writer.u64(hb.operating_point.source_revision.get());
-                encode_op_config(writer, &hb.operating_point.config);
-                writer.string(&hb.operating_point.numeric_options);
-            }
-            crate::study::StudyAnalysis::Native(spec) => {
-                writer.domain("study-native-spec/v1");
-                encode_analysis_spec(writer, spec);
-            }
-        }
-        if let Some(postprocess) = &base.postprocess {
-            writer.domain(
-                if matches!(
-                    postprocess.request,
-                    AnalysisSpec::Hbsp { .. } | AnalysisSpec::Hbnoise { .. }
-                ) {
-                    "study-hb-consumer/v1"
-                } else if matches!(
-                    postprocess.request,
-                    AnalysisSpec::Pac
-                        | AnalysisSpec::Pxf
-                        | AnalysisSpec::Pnoise
-                        | AnalysisSpec::Pstb
-                        | AnalysisSpec::Psp { .. }
-                        | AnalysisSpec::Qpac { .. }
-                        | AnalysisSpec::Qpxf { .. }
-                        | AnalysisSpec::Qpnoise { .. }
-                ) {
-                    "study-periodic-consumer/v1"
-                } else {
-                    "study-transient-postprocessor/v1"
-                },
-            );
-            writer.uuid(postprocess.producer_instance_id.as_uuid());
-            writer.u64(postprocess.producer_source_revision.get());
-            writer.string(&postprocess.producer_analysis_line);
-            writer.string(&postprocess.producer_numeric_options);
-            encode_analysis_spec(writer, &postprocess.request);
-            if let Some(options) = &postprocess.periodic_options {
-                writer.domain("study-periodic-consumer-options/v1");
-                encode_spec_options(writer, &options.execution_options());
-            }
-        }
-        writer.string(&base.analysis_line);
-        writer.string(&base.numeric_options);
-        writer.sequence(base.measurements.len());
-        for measurement in &base.measurements {
-            writer.string(measurement);
-        }
-        writer.usize(base.histogram_bins);
-        if !base.constraints.is_empty() {
-            writer.domain("optimization-constraints/v1");
-            writer.sequence(base.constraints.len());
-            for term in &base.constraints {
-                writer.string(&term.measurement);
-                if !term.unit.is_empty() {
-                    writer.string("optimization-measurement-unit/v1");
-                    writer.string(&term.unit);
-                }
-                writer.option(term.lower.as_ref(), |writer, value| writer.f64(*value));
-                writer.option(term.upper.as_ref(), |writer, value| writer.f64(*value));
-                writer.f64(term.tolerance);
-                writer.f64(term.scale);
-            }
-        }
-        if !base.objective_terms.is_empty() {
-            writer.domain("weighted-optimization-objectives/v1");
-            writer.sequence(base.objective_terms.len());
-            for term in &base.objective_terms {
-                writer.string(&term.measurement);
-                if !term.unit.is_empty() {
-                    writer.string("optimization-measurement-unit/v1");
-                    writer.string(&term.unit);
-                }
-                writer.u8(match term.goal {
-                    rspice_results::optimization::OptimizationObjectiveGoal::Minimize => 0,
-                    rspice_results::optimization::OptimizationObjectiveGoal::Maximize => 1,
-                    rspice_results::optimization::OptimizationObjectiveGoal::Target => 2,
-                });
-                writer.option(term.target.as_ref(), |writer, value| writer.f64(*value));
-                writer.f64(term.scale);
-                writer.f64(term.weight);
-            }
-        }
-    }
 }
 
 fn encode_dc_modes(

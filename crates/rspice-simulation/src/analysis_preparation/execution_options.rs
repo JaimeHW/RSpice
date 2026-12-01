@@ -80,10 +80,7 @@ pub fn analysis_spec_execution_options(
         AnalysisSpec::Psp { .. } => Ok(SpecExecutionOptions::default()),
         _ => Ok(SpecExecutionOptions {
             mc_histogram_bins: None,
-            mc_statistics: None,
-            mc_checkpoint: None,
             tran_checkpoint: None,
-            study_base: None,
             temp: None,
             parametric_base: None,
             pac: None,

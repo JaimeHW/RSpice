@@ -34,7 +34,9 @@ pub struct AnalysisExecutionEnvironment {
 ///     bound to a `.TRAN` task reads the state that task captured in the worker.
 /// 50: the execution resource policy has no analysis-point limit; retained
 ///     values bound every sweep, schedule and grid.
-pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 50;
+/// 51: a Monte Carlo or optimization request carries no configured study
+///     base, custom statistics or Monte Carlo checkpoint.
+pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 51;
 
 /// Browser response protocol revisions.
 /// 18: transient-source convergence evidence survives result transport.

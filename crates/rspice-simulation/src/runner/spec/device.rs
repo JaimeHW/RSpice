@@ -13,16 +13,13 @@ use rspice_simulation_contract::analysis_spec::OptimizationGoal;
 pub(super) fn run_device_spec(
     spec: AnalysisSpec,
     netlist: &str,
-    study_base: Option<&crate::study::StudyRunConfig>,
     environment: Option<crate::runner::AnalysisExecutionEnvironment>,
     context: svc_runner::ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
     let abort = context.abort;
     super::ensure_not_aborted(abort)?;
     match spec {
-        AnalysisSpec::Optimization { .. } => {
-            run_optimization(spec, netlist, study_base, environment, context)
-        }
+        AnalysisSpec::Optimization { .. } => run_optimization(spec, netlist, environment, context),
         // Dispatched by the whole specification rather than destructured
         // here: the card is written by the one writer the Analyses page also
         // displays, so the run cannot ask for a study the page did not state.
@@ -119,7 +116,6 @@ fn run_dc_mismatch(
 fn run_optimization(
     spec: AnalysisSpec,
     netlist: &str,
-    study_base: Option<&crate::study::StudyRunConfig>,
     environment: Option<crate::runner::AnalysisExecutionEnvironment>,
     context: svc_runner::ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
@@ -179,30 +175,20 @@ fn run_optimization(
         min_step,
     };
 
-    let data = if let Some(base) = study_base {
-        crate::runner::study::run_optimization_with_context(
-            base,
-            &cfg,
+    let environment = environment.map(|point| rspice_core::engine::MonteCarloEnvironment {
+        temperature_celsius: point.temperature_celsius,
+        supply_voltage: point.supply_voltage,
+        nominal_supply_voltage: point.nominal_supply_voltage,
+        supply_source_names: point.supply_source_names,
+    });
+    let data = super::run_abort_aware_service(abort, || {
+        svc_runner::run_optimization_analysis_with_context(
             netlist,
-            environment,
+            &cfg,
+            environment.as_ref(),
             context,
-        )?
-    } else {
-        let environment = environment.map(|point| rspice_core::engine::MonteCarloEnvironment {
-            temperature_celsius: point.temperature_celsius,
-            supply_voltage: point.supply_voltage,
-            nominal_supply_voltage: point.nominal_supply_voltage,
-            supply_source_names: point.supply_source_names,
-        });
-        super::run_abort_aware_service(abort, || {
-            svc_runner::run_optimization_analysis_with_context(
-                netlist,
-                &cfg,
-                environment.as_ref(),
-                context,
-            )
-        })?
-    };
+        )
+    })?;
 
     let result_values = data
         .variable_traces
@@ -308,7 +294,6 @@ mod policy_tests {
             run_device_spec(
                 spec.clone(),
                 deck,
-                None,
                 None,
                 svc_runner::ServiceContext {
                     source_path: None,

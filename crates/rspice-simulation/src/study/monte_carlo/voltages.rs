@@ -207,29 +207,3 @@ pub(crate) fn prepare_voltages_with_context(
         basis,
     })
 }
-
-pub(super) fn population_identity(
-    source: &str,
-    variation_source: McVariationSource,
-    histogram_bins: usize,
-    environment: Option<AnalysisExecutionEnvironment>,
-    context: ServiceContext<'_>,
-) -> Result<[u8; 32], SimulationError> {
-    let prepared = prepare_voltages_with_context(
-        source,
-        variation_source,
-        histogram_bins,
-        environment,
-        context,
-    )?;
-    prepared
-        .engine
-        .new_monte_carlo_checkpoint(
-            &prepared.circuit,
-            &prepared.study,
-            prepared.basis.identity(),
-            context.abort,
-        )
-        .map(|value| value.population_identity())
-        .map_err(|error| SimulationError::from_engine(&rspice_core::Engine::default(), error))
-}

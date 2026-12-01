@@ -113,14 +113,12 @@ fn captured() -> (SimulationRequest, NetlistInput, Vec<u8>) {
     let abort = Arc::new(AtomicBool::new(false));
     let cancel = abort.clone();
     let queue = Arc::new(Mutex::new(None));
-    let mc_queue = Arc::new(Mutex::new(None));
     let result = execute(
         request.clone(),
         input.clone(),
         abort,
         RunStreams {
             transient_checkpoint: Some(queue.clone()),
-            monte_carlo_checkpoint: Some(mc_queue.clone()),
             transient_checkpoint_observer: Some(Arc::new(move |_| {
                 cancel.store(true, Ordering::SeqCst);
                 Ok(())
@@ -132,7 +130,6 @@ fn captured() -> (SimulationRequest, NetlistInput, Vec<u8>) {
         matches!(result, Err(SimulationError::Aborted)),
         "{result:?}"
     );
-    assert!(mc_queue.lock().unwrap().is_none());
     let bytes: Arc<[u8]> = queue
         .lock()
         .unwrap()
@@ -341,7 +338,7 @@ fn transient_checkpoint_worker_rejects_corrupt_duplicate_and_over_budget_transfe
         Some(TransientCheckpointInput::from_bytes(bytes.clone()).unwrap());
     let wire = WorkerRequest::from_runner_parts(74, &request, &input).unwrap();
     let good = WorkerRequestTransport::from_request(wire.clone()).unwrap();
-    for mutation in 0..7 {
+    for mutation in 0..6 {
         let mut transfer = good.clone();
         match mutation {
             0 => transfer.byte_buffers.clear(),
@@ -355,20 +352,7 @@ fn transient_checkpoint_worker_rejects_corrupt_duplicate_and_over_budget_transfe
                     .execution_limits
                     .max_external_data_bytes = bytes.len() - 1
             }
-            5 => transfer.request.request.execution_limits.max_result_values = 1,
-            _ => {
-                let WorkerSimulationRequest::Spec { options, .. } =
-                    &mut transfer.request.request.request
-                else {
-                    unreachable!()
-                };
-                options.mc_checkpoint =
-                    Some(crate::monte_carlo_checkpoint::MonteCarloCheckpointRequest {
-                        publish_every: 1.try_into().unwrap(),
-                        trial_range: None,
-                        resume: None,
-                    });
-            }
+            _ => transfer.request.request.execution_limits.max_result_values = 1,
         }
         assert!(
             transfer.into_request().is_err(),

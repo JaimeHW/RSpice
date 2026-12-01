@@ -56,7 +56,6 @@ mod tests {
                         None,
                         &rspice_core::NoAbort,
                     ),
-                    None,
                 )
             };
             let deck = |options: &str| {

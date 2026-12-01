@@ -7,13 +7,13 @@
 //! browser, so this is a serialized contract rather than a shared type.
 
 #[cfg(any(feature = "browser-worker", feature = "test-support", test))]
-use crate::monte_carlo_checkpoint::validate_worker_request_checkpoint_lengths;
+use crate::transient_checkpoint::validate_worker_request_checkpoint_lengths;
 
 mod analysis;
 mod checks;
 pub(crate) use checks::WorkerChecks;
-mod monte_carlo_checkpoint;
-pub(crate) use monte_carlo_checkpoint::*;
+mod checkpoint_input;
+pub(crate) use checkpoint_input::*;
 mod conversions;
 mod qpac;
 mod qpnoise;
@@ -295,14 +295,8 @@ fn worker_request_op_config_mut(
             WorkerAnalysisConfig::DcOp(config) => Some(config),
             _ => None,
         },
-        WorkerSimulationRequest::Spec { spec, options } => match spec.as_mut() {
+        WorkerSimulationRequest::Spec { spec, .. } => match spec.as_mut() {
             WorkerAnalysisSpec::DcOp(config) => Some(config),
-            WorkerAnalysisSpec::MonteCarlo { .. } | WorkerAnalysisSpec::Optimization { .. } => {
-                options
-                    .study_base
-                    .as_mut()
-                    .and_then(|base| base.analysis.op_config_mut())
-            }
             _ => None,
         },
     }
@@ -318,14 +312,8 @@ fn worker_request_op_config(
             WorkerAnalysisConfig::DcOp(config) => Some(config),
             _ => None,
         },
-        WorkerSimulationRequest::Spec { spec, options } => match spec.as_ref() {
+        WorkerSimulationRequest::Spec { spec, .. } => match spec.as_ref() {
             WorkerAnalysisSpec::DcOp(config) => Some(config),
-            WorkerAnalysisSpec::MonteCarlo { .. } | WorkerAnalysisSpec::Optimization { .. } => {
-                options
-                    .study_base
-                    .as_ref()
-                    .and_then(|base| base.analysis.op_config())
-            }
             _ => None,
         },
     }

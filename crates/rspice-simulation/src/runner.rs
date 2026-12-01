@@ -32,13 +32,10 @@ use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::config::AnalysisConfig;
 
 #[cfg(test)]
-pub(crate) mod monte_carlo_checkpoint_tests;
-#[cfg(test)]
 mod transient_checkpoint_tests;
 use crate::live_transient::{
     LiveTransientPublisher, LiveTransientQueue, TransientSampleDelta, TransientSampleObserver,
 };
-use crate::monte_carlo_checkpoint::{CheckpointObserver, CheckpointQueue, replace_checkpoint};
 
 #[cfg(test)]
 mod device_e2e_tests;
@@ -125,7 +122,6 @@ pub struct SimulationRunner {
     /// value that may be coalesced.
     engine_log: Arc<Mutex<EngineLogQueue>>,
 
-    monte_carlo_checkpoint: CheckpointQueue,
     transient_checkpoint: crate::transient_checkpoint::CheckpointQueue,
     /// Every checkpoint image the current task published, in order.
     transient_checkpoint_log: crate::transient_checkpoint::CheckpointLog,
@@ -193,7 +189,6 @@ impl SimulationRunner {
             abort_flag: Arc::new(AtomicBool::new(false)),
             transient_samples: Arc::new(Mutex::new(LiveTransientQueue::default())),
             engine_log: Arc::new(Mutex::new(EngineLogQueue::default())),
-            monte_carlo_checkpoint: Arc::new(Mutex::new(None)),
             transient_checkpoint: Arc::new(Mutex::new(None)),
             transient_checkpoint_log: Arc::new(Mutex::new(Vec::new())),
             backends: Default::default(),
@@ -398,14 +393,6 @@ impl SimulationRunner {
         }
     }
 
-    /// Latest complete journal, available independently of terminal success.
-    pub fn take_monte_carlo_checkpoint(&self) -> Option<Arc<[u8]>> {
-        self.monte_carlo_checkpoint
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-    }
-
     /// Every checkpoint image the last task published, in publication order:
     /// for a transient with a checkpoint schedule, one per scheduled time it
     /// reached. A resume bound to that transient is captured from these
@@ -452,7 +439,6 @@ impl SimulationRunner {
             self.live_segment = Arc::default();
         }
         self.engine_log = Arc::new(Mutex::new(EngineLogQueue::default()));
-        self.monte_carlo_checkpoint = Arc::new(Mutex::new(None));
         self.transient_checkpoint = Arc::new(Mutex::new(None));
         self.backends = rspice_core::backends::BackendRecorder::new();
 
@@ -614,7 +600,6 @@ impl SimulationRunner {
 
         // Reset state
         self.source_locator = Default::default();
-        self.take_monte_carlo_checkpoint();
         self.take_transient_checkpoint();
         self.take_task_transient_checkpoints();
         self.backends = rspice_core::backends::BackendRecorder::new();
@@ -649,7 +634,6 @@ impl SimulationRunner {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let streams = RunStreams {
-                monte_carlo_checkpoint: Some(Arc::clone(&self.monte_carlo_checkpoint)),
                 transient_checkpoint: Some(Arc::clone(&self.transient_checkpoint)),
                 transient_checkpoint_log: Some(Arc::clone(&self.transient_checkpoint_log)),
                 transient_samples,
@@ -694,7 +678,6 @@ impl SimulationRunner {
                     abort_flag,
                     transient_samples,
                     engine_log: Arc::clone(&self.engine_log),
-                    checkpoint: Arc::clone(&self.monte_carlo_checkpoint),
                     transient_checkpoint: Arc::clone(&self.transient_checkpoint),
                     transient_checkpoint_log: Arc::clone(&self.transient_checkpoint_log),
                     backends: self.backends.clone(),
@@ -826,29 +809,16 @@ pub(crate) fn prepared_request(
 /// Read off the request rather than threaded separately, because the request
 /// *is* where the switch lives: the HB and PSS forms author `verbose` into
 /// their specification, and a manual deck authors it into the same field
-/// through `VERBOSE=`. A study inherits this switch from its frozen periodic
-/// base. Other requests publish receipts without enabling the solver trace.
+/// through `VERBOSE=`. Other requests publish receipts without enabling the
+/// solver trace.
 #[cfg(any(not(target_arch = "wasm32"), feature = "browser-worker", test))]
 pub(in crate::runner) fn request_asked_for_verbose(request: &SimulationRequest) -> bool {
     match request {
         SimulationRequest::Config(_) => false,
-        SimulationRequest::Spec { spec, options } => match spec.as_ref() {
+        SimulationRequest::Spec { spec, .. } => match spec.as_ref() {
             AnalysisSpec::Pss { verbose, .. } | AnalysisSpec::HarmonicBalance { verbose, .. } => {
                 *verbose
             }
-            AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Optimization { .. } => options
-                .study_base
-                .as_ref()
-                .is_some_and(|base| match &base.analysis {
-                    crate::study::StudyAnalysis::Native(AnalysisSpec::HarmonicBalance {
-                        verbose,
-                        ..
-                    }) => *verbose,
-                    crate::study::StudyAnalysis::Pss(pss) => {
-                        matches!(pss.request, AnalysisSpec::Pss { verbose: true, .. })
-                    }
-                    _ => false,
-                }),
             _ => false,
         },
     }
@@ -866,8 +836,6 @@ pub(in crate::runner) struct RunStreams {
     pub(in crate::runner) transient_samples: Option<Arc<Mutex<LiveTransientQueue>>>,
     pub(in crate::runner) transient_sample_observer: Option<TransientSampleObserver>,
     pub(in crate::runner) engine_log: Option<RunLogSink>,
-    pub(in crate::runner) monte_carlo_checkpoint: Option<CheckpointQueue>,
-    pub(in crate::runner) checkpoint_observer: Option<CheckpointObserver>,
     pub(in crate::runner) transient_checkpoint:
         Option<crate::transient_checkpoint::CheckpointQueue>,
     pub(in crate::runner) transient_checkpoint_log:
@@ -1270,8 +1238,6 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
         transient_samples,
         transient_sample_observer,
         engine_log,
-        monte_carlo_checkpoint,
-        checkpoint_observer,
         transient_checkpoint,
         transient_checkpoint_log,
         transient_checkpoint_observer,
@@ -1377,17 +1343,6 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
         analysis_status,
     };
 
-    let publish_checkpoint = |bytes: &[u8]| {
-        if let Some(queue) = &monte_carlo_checkpoint {
-            replace_checkpoint(queue, Arc::from(bytes));
-        }
-        if let Some(observer) = &checkpoint_observer {
-            observer(bytes)?;
-        }
-        Ok(())
-    };
-    let checkpoint_observer = (monte_carlo_checkpoint.is_some() || checkpoint_observer.is_some())
-        .then_some(&publish_checkpoint as &(dyn Fn(&[u8]) -> Result<(), SimulationError> + Sync));
     let publish_transient_checkpoint = |bytes: &[u8]| {
         match (&transient_checkpoint, &transient_checkpoint_log) {
             (Some(queue), Some(log)) => {
@@ -1446,7 +1401,6 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
                         dependencies: &input.dependencies,
                         environment: input.environment,
                         abort_flag: &signal,
-                        checkpoint_observer,
                         transient_checkpoint_observer,
                     },
                 )?

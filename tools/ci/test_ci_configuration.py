@@ -555,7 +555,7 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertLessEqual(
             {
                 "browser_workbench.py",
-                "check_browser_monte_carlo_checkpoint.py",
+                "check_browser_monte_carlo.py",
                 "check_wasm_jit_browser.py",
             },
             set(scanned),

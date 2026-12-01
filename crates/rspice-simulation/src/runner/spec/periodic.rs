@@ -1649,7 +1649,7 @@ fn fourier_output_unit(output_expression: &str) -> &'static str {
 }
 
 /// Read an exclusively owned study trial's freshly solved trajectory.
-pub(in crate::runner) fn run_spectral_from_trajectory(
+fn run_spectral_from_trajectory(
     spec: AnalysisSpec,
     trajectory: &TransientTrajectoryArtifact,
     method: rspice_core::analysis::FourierMethod,
@@ -1754,33 +1754,7 @@ fn hb_run_config(
     Ok(hb_cfg)
 }
 
-pub(in crate::runner) fn run_native_study_on_materialized(
-    spec: AnalysisSpec,
-    circuit: &rspice_core::Netlist,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    let abort = context.abort;
-    if matches!(spec, AnalysisSpec::Qpss { .. }) {
-        let config = spec.qpss_config().map_err(SimulationError::InvalidConfig)?;
-        let data = super::run_abort_aware_service(abort, || {
-            svc_runner::run_qpss_analysis_with_dc_seed_on_materialized_with_context(
-                circuit, config, None, context,
-            )
-        })?;
-        super::ensure_not_aborted(abort)?;
-        return SimulationResult::from_qpss_operating_point(data.operating_point)
-            .map_err(SimulationError::InvalidConfig);
-    }
-    let config = hb_run_config(spec, abort)?;
-    let data = super::run_abort_aware_service(abort, || {
-        svc_runner::run_hb_analysis_with_dc_seed_on_materialized_with_context(
-            circuit, &config, None, context,
-        )
-    })?;
-    project_hb_data(data, true, abort)
-}
-
-pub(in crate::runner) fn run_hb_consumer(
+fn run_hb_consumer(
     spec: AnalysisSpec,
     circuit: &rspice_core::Netlist,
     operating_point: &rspice_core::engine::HbOperatingPoint,
@@ -1860,59 +1834,6 @@ pub(in crate::runner) fn run_hb_consumer(
     }
 }
 
-pub(in crate::runner) fn run_hb_seeded_study_on_materialized(
-    producer: AnalysisSpec,
-    circuit: &rspice_core::Netlist,
-    seed: Option<&rspice_core::engine::PeriodicDcOperatingPointSeed>,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    let abort = context.abort;
-    let config = hb_run_config(producer, abort)?;
-    let data = super::run_abort_aware_service(abort, || {
-        svc_runner::run_hb_analysis_with_dc_seed_on_materialized_with_context(
-            circuit, &config, seed, context,
-        )
-    })?;
-    project_hb_data(data, true, abort)
-}
-
-pub(in crate::runner) fn run_hb_study_on_materialized(
-    producer: AnalysisSpec,
-    consumer: AnalysisSpec,
-    circuit: &rspice_core::Netlist,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    let abort = context.abort;
-    let config = hb_run_config(producer, abort)?;
-    let data = super::run_abort_aware_service(abort, || {
-        svc_runner::run_hb_analysis_with_dc_seed_on_materialized_with_context(
-            circuit, &config, None, context,
-        )
-    })?;
-    run_hb_consumer(consumer, circuit, &data.operating_point, context)
-}
-
-pub(in crate::runner) fn run_pss_study_on_materialized(
-    spec: AnalysisSpec,
-    circuit: &rspice_core::Netlist,
-    seed: &rspice_core::engine::PssDcOperatingPointSeed,
-    temperature_kelvin: f64,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    let abort = context.abort;
-    let config = pss_run_config(spec)?;
-    let data = super::run_abort_aware_service(abort, || {
-        svc_runner::run_pss_analysis_on_materialized_with_context(
-            circuit,
-            &config,
-            Some(seed),
-            Some(temperature_kelvin),
-            context,
-        )
-    })?;
-    project_pss_data(data, abort)
-}
-
 fn pss_run_config(spec: AnalysisSpec) -> Result<svc_runner::PssRunConfig, SimulationError> {
     let AnalysisSpec::Pss {
         method,
@@ -1961,104 +1882,6 @@ fn pss_run_config(spec: AnalysisSpec) -> Result<svc_runner::PssRunConfig, Simula
         max_period_change,
         verbose,
     })
-}
-
-pub(super) fn run_psp_study_consumer(
-    spec: AnalysisSpec,
-    circuit: &rspice_core::Netlist,
-    point: &rspice_core::engine::PssOperatingPoint,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    let abort = context.abort;
-    let AnalysisSpec::Psp {
-        start_freq,
-        stop_freq,
-        points_per_unit,
-        sweep,
-        ports,
-        max_sideband,
-        reltol,
-        abstol,
-        mixed_mode,
-        noise_parameters,
-        noise_reference,
-    } = spec
-    else {
-        return Err(SimulationError::InvalidConfig(
-            "Expected PSP study consumer".into(),
-        ));
-    };
-    run_periodic_sparameters(
-        PspRunRequest {
-            start_freq,
-            stop_freq,
-            points_per_unit,
-            sweep,
-            ports,
-            max_sideband,
-            reltol,
-            abstol,
-            mixed_mode,
-            noise_parameters,
-            noise_reference,
-        },
-        abort,
-        |config| {
-            svc_runner::run_psp_analysis_from_pss_on_materialized_with_context(
-                circuit, config, point, context,
-            )
-        },
-    )
-}
-
-pub(in crate::runner) fn run_qp_study_consumer(
-    spec: AnalysisSpec,
-    circuit: &rspice_core::Netlist,
-    point: &rspice_core::engine::QpssOperatingPoint,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    let abort = context.abort;
-    super::ensure_not_aborted(abort)?;
-    match spec {
-        spec @ AnalysisSpec::Qpac { .. } => {
-            let card = spec.qpac_card().map_err(SimulationError::InvalidConfig)?;
-            let response = super::run_abort_aware_service(abort, || {
-                svc_runner::run_qpac_analysis_from_qpss_on_materialized_with_context(
-                    circuit, &card, point, context,
-                )
-            })?;
-            super::ensure_not_aborted(abort)?;
-            SimulationResult::from_qpac_response(std::sync::Arc::new(response))
-                .map_err(SimulationError::InvalidConfig)
-        }
-        spec @ AnalysisSpec::Qpxf { .. } => {
-            let card = spec.qpxf_card().map_err(SimulationError::InvalidConfig)?;
-            let response = super::run_abort_aware_service(abort, || {
-                svc_runner::run_qpxf_analysis_from_qpss_on_materialized_with_context(
-                    circuit, &card, point, context,
-                )
-            })?;
-            super::ensure_not_aborted(abort)?;
-            SimulationResult::from_qpxf_response(std::sync::Arc::new(response))
-                .map_err(SimulationError::InvalidConfig)
-        }
-        spec @ AnalysisSpec::Qpnoise { .. } => {
-            let card = spec
-                .qpnoise_card()
-                .map_err(SimulationError::InvalidConfig)?;
-            let response = super::run_abort_aware_service(abort, || {
-                svc_runner::run_qpnoise_analysis_from_qpss_on_materialized_with_context(
-                    circuit, &card, point, context,
-                )
-            })?;
-            super::ensure_not_aborted(abort)?;
-            SimulationResult::from_qpnoise_response(std::sync::Arc::new(response))
-                .map_err(SimulationError::InvalidConfig)
-        }
-        _ => Err(SimulationError::InvalidConfig(
-            "Expected QPAC, QPXF or QPNOISE study consumer".into(),
-        )),
-    }
 }
 
 #[cfg(test)]

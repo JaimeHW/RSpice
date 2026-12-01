@@ -66,9 +66,8 @@ mod browser {
         EngineAvailability, EngineJitObservation, SimulationProgress, SimulationStatus,
     };
 
-    use crate::monte_carlo_checkpoint::{
-        CheckpointQueue, replace_checkpoint, validate_checkpoint_bytes_size,
-        validate_worker_request_checkpoint_lengths,
+    use crate::transient_checkpoint::{
+        CheckpointQueue, validate_worker_request_checkpoint_lengths,
     };
 
     type CapabilityObserver = Arc<dyn Fn(Option<EngineJitObservation>) + Send + Sync>;
@@ -88,7 +87,6 @@ mod browser {
         /// wasm instance, and the run — which is a separate instance with its
         /// own memory — posts its lines back across the contract one at a time.
         active_engine_log: Option<Arc<Mutex<EngineLogQueue>>>,
-        active_checkpoint: Option<CheckpointQueue>,
         active_transient_checkpoint: Option<(
             CheckpointQueue,
             crate::transient_checkpoint::CheckpointLog,
@@ -188,7 +186,6 @@ mod browser {
                 state.active_progress = None;
                 state.active_transient_samples = None;
                 state.active_engine_log = None;
-                state.active_checkpoint = None;
                 state.active_transient_checkpoint = None;
             }
             result
@@ -207,7 +204,6 @@ mod browser {
             state.active_progress = None;
             state.active_transient_samples = None;
             state.active_engine_log = None;
-            state.active_checkpoint = None;
             state.active_transient_checkpoint = None;
             state.pending_result = Some(Err(SimulationError::Aborted));
             drop(state);
@@ -339,7 +335,6 @@ mod browser {
         pub(crate) abort_flag: Arc<AtomicBool>,
         pub(crate) transient_samples: Option<Arc<Mutex<LiveTransientQueue>>>,
         pub(crate) engine_log: Arc<Mutex<EngineLogQueue>>,
-        pub(crate) checkpoint: CheckpointQueue,
         pub(crate) transient_checkpoint: CheckpointQueue,
         pub(crate) transient_checkpoint_log: crate::transient_checkpoint::CheckpointLog,
         pub(crate) backends: rspice_core::backends::BackendRecorder,
@@ -358,7 +353,6 @@ mod browser {
             abort_flag,
             transient_samples,
             engine_log,
-            checkpoint,
             transient_checkpoint,
             transient_checkpoint_log,
             backends,
@@ -382,7 +376,6 @@ mod browser {
             state.active_progress = Some(Arc::clone(&progress));
             state.active_transient_samples = transient_samples;
             state.active_engine_log = Some(engine_log);
-            state.active_checkpoint = Some(checkpoint);
             state.active_transient_checkpoint = Some((
                 transient_checkpoint,
                 transient_checkpoint_log,
@@ -401,7 +394,6 @@ mod browser {
                 state.active_progress = None;
                 state.active_transient_samples = None;
                 state.active_engine_log = None;
-                state.active_checkpoint = None;
                 state.active_transient_checkpoint = None;
                 return Err(error);
             }
@@ -413,7 +405,6 @@ mod browser {
             state.active_progress = None;
             state.active_transient_samples = None;
             state.active_engine_log = None;
-            state.active_checkpoint = None;
             state.active_transient_checkpoint = None;
             drop(state);
             let message = format!(
@@ -443,8 +434,7 @@ mod browser {
             "transientSample" => handle_transient_sample_message(state, &data),
             "engineLog" => handle_engine_log_message(state, &data),
             "engineNotices" => handle_engine_notices_message(state, &data),
-            "monteCarloCheckpoint" => handle_checkpoint_message(state, worker, &data, false),
-            "transientCheckpoint" => handle_checkpoint_message(state, worker, &data, true),
+            "transientCheckpoint" => handle_checkpoint_message(state, worker, &data),
             "result" => handle_result_message(state, &data),
             "error" => {
                 let startup_error = Reflect::get(&data, &JsValue::from_str("id"))
@@ -576,7 +566,6 @@ mod browser {
         state.active_progress = None;
         state.active_transient_samples = None;
         state.active_engine_log = None;
-        state.active_checkpoint = None;
         state.active_transient_checkpoint = None;
         state.pending_result = Some(result);
     }
@@ -585,7 +574,6 @@ mod browser {
         state: &Rc<RefCell<WorkerState>>,
         worker: &Rc<RefCell<Option<web_sys::Worker>>>,
         data: &JsValue,
-        transient: bool,
     ) {
         let id = numeric_property(data, "id").unwrap_or(0);
         let queue = {
@@ -593,17 +581,7 @@ mod browser {
             if stale_result(state.active_request_id, id) {
                 return;
             }
-            if transient {
-                state
-                    .active_transient_checkpoint
-                    .clone()
-                    .map(|(queue, log, limits)| (queue, Some(log), limits))
-            } else {
-                state
-                    .active_checkpoint
-                    .clone()
-                    .map(|q| (q, None, rspice_core::ResourceLimits::default()))
-            }
+            state.active_transient_checkpoint.clone()
         };
         let Some((queue, log, limits)) = queue else {
             return;
@@ -613,30 +591,18 @@ mod browser {
                 .map_err(js_error_message)?
                 .dyn_into::<js_sys::Uint8Array>()
                 .map_err(|_| "Checkpoint must be a Uint8Array".to_owned())?;
-            if transient {
-                crate::transient_checkpoint::validate_bytes_size(view.length() as usize, limits)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                validate_checkpoint_bytes_size(view.length() as usize)?;
-            }
+            crate::transient_checkpoint::validate_bytes_size(view.length() as usize, limits)
+                .map_err(|error| error.to_string())?;
             let mut bytes = vec![0; view.length() as usize];
             view.copy_to(&mut bytes);
-            if transient {
-                crate::transient_checkpoint::decode_bytes(&bytes, limits, &rspice_core::NoAbort)
-                    .map_err(|error| error.to_string())?;
-            } else {
-                rspice_results::monte_carlo_checkpoint::StudyMonteCarloCheckpoint::from_bytes_with_limits(
-                    &bytes, limits, &rspice_core::NoAbort).map_err(|error| error.to_string())?;
-            }
+            crate::transient_checkpoint::decode_bytes(&bytes, limits, &rspice_core::NoAbort)
+                .map_err(|error| error.to_string())?;
             Ok(bytes)
         })();
         match decoded {
-            Ok(bytes) => match &log {
-                Some(log) => {
-                    crate::transient_checkpoint::publish_checkpoint(&queue, log, Arc::from(bytes))
-                }
-                None => replace_checkpoint(&queue, Arc::from(bytes)),
-            },
+            Ok(bytes) => {
+                crate::transient_checkpoint::publish_checkpoint(&queue, &log, Arc::from(bytes))
+            }
             Err(error) => fail_worker(state, worker, format!("Invalid checkpoint stream: {error}")),
         }
     }
@@ -774,7 +740,6 @@ mod browser {
         state.active_progress = None;
         state.active_transient_samples = None;
         state.active_engine_log = None;
-        state.active_checkpoint = None;
         state.active_transient_checkpoint = None;
         // The worker's shell answers with an error only when the request
         // threw on its way through it: the engine trapped, or the request
@@ -802,7 +767,6 @@ mod browser {
         state.active_progress = None;
         state.active_transient_samples = None;
         state.active_engine_log = None;
-        state.active_checkpoint = None;
         state.active_transient_checkpoint = None;
         drop(state);
         drop_cached_worker(worker, state_cell);

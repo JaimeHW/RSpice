@@ -185,7 +185,6 @@ fn studio_deck_statistics_executes_native_process_and_expression_variations() {
                 supply_source_names: vec!["V1".into()],
             }),
             crate::engine_services::ServiceContext::with_defaults(Some(&path), &NoAbort),
-            None,
         )
         .unwrap()
     };

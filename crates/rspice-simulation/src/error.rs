@@ -6,7 +6,6 @@
 
 use rspice_core::abort_signal::AbortSignal;
 use rspice_results::convergence_attribution::ConvergenceAttribution;
-use rspice_results::monte_carlo_checkpoint::CheckpointError;
 use rspice_results::validation::ResultSchemaMismatch;
 pub use rspice_simulation_contract::resource_failure::ResourceFailure;
 pub use rspice_simulation_contract::result_storage::ResultStorageFailure;
@@ -414,25 +413,6 @@ impl From<rspice_core::SimulationError> for SimulationError {
             | rspice_core::SimulationError::OutputCommitFailed(_)) => {
                 SimulationError::CircuitError(other.to_string())
             }
-        }
-    }
-}
-
-impl From<CheckpointError> for SimulationError {
-    fn from(error: CheckpointError) -> Self {
-        match error {
-            CheckpointError::InvalidConfig(message) => Self::InvalidConfig(message),
-            CheckpointError::ResourceLimit {
-                resource,
-                requested,
-                limit,
-            } => Self::ResourceLimit {
-                resource: resource.as_str().into(),
-                requested,
-                limit,
-            },
-            CheckpointError::Aborted => Self::Aborted,
-            CheckpointError::Numerical(error) => Self::from(*error),
         }
     }
 }

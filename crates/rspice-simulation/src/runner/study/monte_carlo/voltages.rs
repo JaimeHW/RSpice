@@ -1,5 +1,6 @@
-//! All-node OP observations share the configured-study continuation machinery.
+//! A deck's own Monte Carlo study observes every node's operating-point voltage.
 use super::*;
+use crate::engine_services::ServiceContext;
 use crate::study::monte_carlo::prepare_voltages_with_context;
 
 pub(crate) fn run(
@@ -8,7 +9,6 @@ pub(crate) fn run(
     histogram_bins: usize,
     environment: Option<AnalysisExecutionEnvironment>,
     context: ServiceContext<'_>,
-    continuation: Option<MonteCarloContinuation<'_>>,
 ) -> Result<services::MonteCarloData, SimulationError> {
     let abort = context.abort;
     let (circuit, engine, study, basis) = prepare_voltages_with_context(
@@ -19,20 +19,12 @@ pub(crate) fn run(
         context,
     )?
     .into_parts();
-    run_prepared(
-        circuit,
-        study,
-        engine,
-        basis.identity(),
-        abort,
-        continuation,
-        |engine, trial, abort| {
-            let result = engine
-                .run_dc_op_with_abort(trial, abort)
-                .map_err(|error| EngineBridge::new().translate_error(error))?;
-            basis.observe(result)
-        },
-    )
+    run_prepared(circuit, study, engine, abort, |engine, trial, abort| {
+        let result = engine
+            .run_dc_op_with_abort(trial, abort)
+            .map_err(|error| EngineBridge::new().translate_error(error))?;
+        basis.observe(result)
+    })
 }
 
 #[cfg(test)]

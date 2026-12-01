@@ -256,8 +256,8 @@ R2 out 0 1k
         }
     }
 
-    /// `.MC` without a configured study base: every non-ground node voltage at
-    /// each trial's operating point, as the spec runner dispatches it.
+    /// `.MC`: every non-ground node voltage at each trial's operating point,
+    /// as the spec runner dispatches it.
     fn run_all_node(
         deck: &str,
         variation_source: McVariationSource,
@@ -270,7 +270,6 @@ R2 out 0 1k
             20,
             environment,
             ServiceContext::with_defaults(None, abort),
-            None,
         )
     }
 

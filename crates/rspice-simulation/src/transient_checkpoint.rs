@@ -182,3 +182,38 @@ pub fn replace_checkpoint(queue: &CheckpointQueue, bytes: Arc<[u8]>) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bytes);
 }
+
+/// A checkpoint image a worker hands across is never empty and never larger
+/// than the external data a request may carry.
+pub fn validate_checkpoint_bytes_size(length: usize) -> Result<(), String> {
+    let limit = ResourceLimits::default().max_external_data_bytes;
+    if length == 0 || length > limit {
+        Err(format!(
+            "Checkpoint has {length} bytes; expected 1..={limit}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Bound the combined numerical and checkpoint payload before copying from JS.
+pub fn validate_worker_request_checkpoint_lengths(
+    numeric_values: usize,
+    lengths: &[usize],
+) -> Result<(), String> {
+    if lengths.len() > 1 {
+        return Err("Worker request carries more than one checkpoint".into());
+    }
+    let mut bytes = numeric_values.saturating_mul(8);
+    for length in lengths {
+        validate_checkpoint_bytes_size(*length)?;
+        bytes = bytes.saturating_add(*length);
+    }
+    let limit = ResourceLimits::default().max_external_data_bytes;
+    if bytes > limit {
+        return Err(format!(
+            "Worker request numerical/checkpoint payload has {bytes} bytes, exceeding {limit}"
+        ));
+    }
+    Ok(())
+}

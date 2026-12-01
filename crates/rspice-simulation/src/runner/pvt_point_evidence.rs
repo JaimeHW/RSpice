@@ -382,7 +382,6 @@ pub(crate) fn run_prepared_declaration(
                     dependencies: &dependencies,
                     environment,
                     abort_flag: &NoAbort,
-                    checkpoint_observer: None,
                     transient_checkpoint_observer: None,
                 },
             ),

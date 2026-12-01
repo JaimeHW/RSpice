@@ -7,9 +7,8 @@ use super::{build_engine_config, parse_runner_netlist_with_abort};
 use crate::error::{ServiceRunError, ServiceRunResult, ensure_not_aborted, poll_periodically};
 use crate::optimization::{ObjectiveSample, run_optimization_with_gradient_evaluator};
 pub use crate::optimization::{
-    OptimizationAlgorithmMode, OptimizationData, OptimizationEvaluation, OptimizationGoalMode,
-    OptimizationRunConfig, OptimizationVariable, objective_to_cost,
-    run_optimization_with_cost_evaluator,
+    OptimizationAlgorithmMode, OptimizationData, OptimizationGoalMode, OptimizationRunConfig,
+    OptimizationVariable,
 };
 use rspice_core::{Value, abort_signal::AbortSignal, engine::Engine};
 use std::collections::{HashMap, HashSet};

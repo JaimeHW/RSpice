@@ -1,36 +1,22 @@
 //! Checkpoint input bytes never expand into worker request JSON.
 use super::*;
-use crate::monte_carlo_checkpoint::MonteCarloCheckpointInput;
 use crate::transient_checkpoint::TransientCheckpointInput;
 
-enum Input<'a> {
-    MonteCarlo(&'a mut MonteCarloCheckpointInput),
-    Transient(&'a mut TransientCheckpointInput),
-}
-fn input_mut(request: &mut WorkerRequest) -> Result<Option<Input<'_>>, String> {
+fn input_mut(request: &mut WorkerRequest) -> Option<&mut TransientCheckpointInput> {
     let WorkerSimulationRequest::Spec { options, .. } = &mut request.request else {
-        return Ok(None);
+        return None;
     };
-    if options.mc_checkpoint.is_some() && options.tran_checkpoint.is_some() {
-        return Err("A worker request cannot carry two checkpoint kinds".into());
-    }
-    Ok(if let Some(request) = &mut options.mc_checkpoint {
-        request.resume.as_mut().map(Input::MonteCarlo)
-    } else {
-        options
-            .tran_checkpoint
-            .as_mut()
-            .and_then(|request| request.resume.as_mut())
-            .map(Input::Transient)
-    })
+    options
+        .tran_checkpoint
+        .as_mut()
+        .and_then(|request| request.resume.as_mut())
 }
 pub(crate) fn take_worker_request_checkpoint(
     request: &mut WorkerRequest,
 ) -> Result<Vec<Vec<u8>>, String> {
     let limits = request.execution_limits;
-    match input_mut(request)? {
-        Some(Input::MonteCarlo(input)) => input.take_bytes(),
-        Some(Input::Transient(input)) => input.take_bytes(limits),
+    match input_mut(request) {
+        Some(input) => input.take_bytes(limits),
         None => return Ok(vec![]),
     }
     .map(|bytes| vec![bytes])
@@ -42,17 +28,12 @@ pub(super) fn restore_worker_request_checkpoint(
     mut buffers: Vec<Vec<u8>>,
 ) -> Result<(), String> {
     let limits = request.execution_limits;
-    let input = input_mut(request)?;
+    let input = input_mut(request);
     if buffers.len() != usize::from(input.is_some()) {
         return Err("Worker checkpoint byte buffers disagree with the declared input".into());
     }
     match input {
-        Some(Input::MonteCarlo(input)) => {
-            input.restore_bytes(buffers.pop().expect("one checkpoint buffer"))
-        }
-        Some(Input::Transient(input)) => {
-            input.restore_bytes(buffers.pop().expect("one checkpoint buffer"), limits)
-        }
+        Some(input) => input.restore_bytes(buffers.pop().expect("one checkpoint buffer"), limits),
         None => Ok(()),
     }
     .map_err(|error| error.to_string())
@@ -71,18 +52,11 @@ pub(crate) fn validate_checkpoint_request_lengths(
     lengths: &[usize],
 ) -> Result<(), String> {
     let expected = if let WorkerSimulationRequest::Spec { options, .. } = &request.request {
-        if options.mc_checkpoint.is_some() && options.tran_checkpoint.is_some() {
-            return Err("A worker request cannot carry two checkpoint kinds".into());
-        }
         usize::from(
             options
-                .mc_checkpoint
+                .tran_checkpoint
                 .as_ref()
-                .is_some_and(|p| p.resume.is_some())
-                || options
-                    .tran_checkpoint
-                    .as_ref()
-                    .is_some_and(|p| p.resume.is_some()),
+                .is_some_and(|p| p.resume.is_some()),
         )
     } else {
         0

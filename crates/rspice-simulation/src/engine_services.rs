@@ -82,12 +82,8 @@ use helpers::{
     normalize_voltage_signal_name,
 };
 pub(crate) use monte_carlo::{MonteCarloData, finish_monte_carlo_result};
+pub(crate) use optimization::run_optimization_analysis_with_context;
 pub use optimization::{OptimizationAlgorithmMode, OptimizationGoalMode, OptimizationRunConfig};
-pub(crate) use optimization::{
-    OptimizationData, OptimizationEvaluation, materialize_optimization_candidate,
-    objective_to_cost as optimization_objective_cost, run_optimization_analysis_with_context,
-    run_optimization_with_cost_evaluator,
-};
 pub(crate) use pac_pxf::{
     PacData, PxfData, run_pac_analysis_on_materialized_with_context,
     run_pxf_analysis_on_materialized_with_context,
@@ -102,8 +98,10 @@ pub(crate) use psp::{
     PspData, run_hbsp_analysis_from_hb_on_materialized_with_context,
     run_psp_analysis_from_pss_on_materialized_with_context,
 };
+pub(crate) use pss::PssData;
 pub use pss::PssRunConfig;
-pub(crate) use pss::{PssData, run_pss_analysis_on_materialized_with_context};
+#[cfg(test)]
+pub(crate) use pss::run_pss_analysis_on_materialized_with_context;
 pub(crate) use pss::{
     PssSeedEnvironment, run_pss_analysis_with_context, run_pss_analysis_with_dc_seed_and_context,
 };

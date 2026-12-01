@@ -18,7 +18,6 @@ pub(super) fn run_sweep_spec(
     netlist: &str,
     environment: Option<AnalysisExecutionEnvironment>,
     context: ServiceContext<'_>,
-    checkpoint_observer: Option<&super::CheckpointObserver<'_>>,
 ) -> Result<SimulationResult, SimulationError> {
     super::ensure_not_aborted(context.abort)?;
     match spec {
@@ -27,22 +26,7 @@ pub(super) fn run_sweep_spec(
         // is read for identity rather than re-applied here.
         AnalysisSpec::MonteCarlo {
             variation_source, ..
-        } => {
-            let augmented = crate::study::monte_carlo::source_with_statistics(
-                netlist,
-                variation_source,
-                options.mc_statistics.as_ref(),
-            )?;
-            let netlist = augmented.as_ref();
-            run_monte_carlo(
-                variation_source,
-                &options,
-                checkpoint_observer,
-                netlist,
-                environment,
-                context,
-            )
-        }
+        } => run_monte_carlo(variation_source, &options, netlist, environment, context),
         AnalysisSpec::Parametric => {
             run_parametric(netlist, options, context.source_path, context.abort)
         }
@@ -53,57 +37,18 @@ pub(super) fn run_sweep_spec(
 fn run_monte_carlo(
     variation_source: rspice_simulation_contract::analysis_spec::McVariationSource,
     options: &SpecExecutionOptions,
-    checkpoint_observer: Option<&super::CheckpointObserver<'_>>,
     netlist: &str,
     environment: Option<AnalysisExecutionEnvironment>,
     context: ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
-    use crate::runner::study::monte_carlo::{self, MonteCarloContinuation};
     let abort = context.abort;
-    let base = options.study_base.as_ref();
-    let checkpoint = options.mc_checkpoint.as_ref();
-    let histogram_bins = options.mc_histogram_bins.unwrap_or(20);
-    let run = |continuation| match base {
-        Some(base) => monte_carlo::run_monte_carlo_with_context(
-            base,
-            variation_source,
-            netlist,
-            environment.clone(),
-            context,
-            continuation,
-        ),
-        None => monte_carlo::voltages::run(
-            netlist,
-            variation_source,
-            histogram_bins,
-            environment.clone(),
-            context,
-            continuation,
-        ),
-    };
-    let data = if let Some(request) = checkpoint {
-        let observer = checkpoint_observer.ok_or_else(|| {
-            SimulationError::InvalidConfig("Monte Carlo checkpoint destination is missing".into())
-        })?;
-        let mut retained = request
-            .resume
-            .as_ref()
-            .map(|input| input.decode_with_limits(context.limits, abort))
-            .transpose()?;
-        let publish =
-            |value: &rspice_results::monte_carlo_checkpoint::StudyMonteCarloCheckpoint| {
-                let bytes = value.to_bytes_with_limits(context.limits, &rspice_core::NoAbort)?;
-                observer(&bytes)
-            };
-        run(Some(MonteCarloContinuation {
-            checkpoint: &mut retained,
-            trial_range: request.trial_range.clone(),
-            publish_every: request.publish_every,
-            publish: &publish,
-        }))?
-    } else {
-        run(None)?
-    };
+    let data = crate::runner::study::monte_carlo::voltages::run(
+        netlist,
+        variation_source,
+        options.mc_histogram_bins.unwrap_or(20),
+        environment,
+        context,
+    )?;
     let mut variables = Vec::with_capacity(data.variables.len());
     for variable in data.variables {
         super::ensure_not_aborted(abort)?;

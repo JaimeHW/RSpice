@@ -29,7 +29,7 @@ vocabulary.
 | `run_set`, `corner_config`, `design_variable`, `design_variable_quantity` | Run-set dimensions, values, budgets and composition; corner configuration; plan design variables with exact unit validation |
 | `saved_output`, `capture_group`, `output_policy`, `regression_policy`, `study_measurement` | Saved-output records and capture groups, output selection and retention policy, regression tolerances, and study-measurement selectors |
 | `dependency_contract` | Numerical capability contracts between dependent analyses, one set of predicates for the plan editor and the execution boundary |
-| `soa_rule`, `soa_observation`, `optimization_expression`, `optimization_search`, `mc_statistics`, `mc_checkpoint`, `tran_checkpoint` | Safe-operating-area limits and observation windows; optimization expressions and search domains; per-parameter Monte Carlo statistics; checkpoint retention and continuation images |
+| `soa_rule`, `soa_observation`, `optimization_expression`, `optimization_search`, `mc_statistics`, `mc_checkpoint`, `tran_checkpoint` | Safe-operating-area limits and observation windows; optimization expressions and search domains; the parameter names Monte Carlo and optimization rows may vary; checkpoint retention and continuation images |
 | `worker_*`, `progress`, `convergence_transport`, `resource_failure` | The browser-worker wire types (protocol identity and execution environment, run configuration, specification, waveforms, events, measurements, noise, SOA, recorded FFT spectra, result values, numeric-series transport, errors); the progress vocabulary; compact convergence metadata; resource failures with device and allocation context |
 
 ## Boundaries

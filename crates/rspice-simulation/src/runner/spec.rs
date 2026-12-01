@@ -24,11 +24,6 @@ mod config;
 mod device;
 mod frequency;
 mod periodic;
-pub(super) use periodic::{
-    run_hb_consumer, run_hb_seeded_study_on_materialized, run_hb_study_on_materialized,
-    run_native_study_on_materialized, run_pss_study_on_materialized, run_qp_study_consumer,
-    run_spectral_from_trajectory,
-};
 mod recorded_fft;
 mod sweeps;
 
@@ -52,39 +47,9 @@ pub(crate) fn spliced_run_temperature(
     if let Some(config) = config::analysis_config_from_spec(&task.spec) {
         return crate::engine_bridge::run_temperature(&config, environment);
     }
-    match (&task.spec, &task.spec_options.study_base) {
-        (AnalysisSpec::MonteCarlo { .. }, Some(base)) => {
-            crate::study::resolved_study_environment(base, environment.cloned())
-                .1
-                .map(|point| point.temperature_celsius)
-        }
-        (AnalysisSpec::MonteCarlo { .. }, None) => {
-            environment.map(|point| point.temperature_celsius)
-        }
+    match &task.spec {
+        AnalysisSpec::MonteCarlo { .. } => environment.map(|point| point.temperature_celsius),
         _ => None,
-    }
-}
-
-pub(super) fn run_periodic_study_consumer(
-    spec: AnalysisSpec,
-    options: Option<&crate::study::StudyPeriodicOptions>,
-    circuit: &rspice_core::Netlist,
-    carrier: svc_runner::PeriodicCarrierState<'_>,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    ensure_not_aborted(context.abort)?;
-    if matches!(spec, AnalysisSpec::Psp { .. }) {
-        let svc_runner::PeriodicCarrierState::Shooting(point) = carrier else {
-            return Err(SimulationError::InvalidConfig(
-                "PSP requires a shooting PSS producer".into(),
-            ));
-        };
-        periodic::run_psp_study_consumer(spec, circuit, point, context)
-    } else {
-        let options = options.ok_or_else(|| {
-            SimulationError::InvalidConfig("Periodic study consumer settings are missing".into())
-        })?;
-        frequency::run_periodic_study_consumer(options, circuit, carrier, context)
     }
 }
 
@@ -108,7 +73,6 @@ pub(super) fn run_spec_request(
             dependencies,
             environment: None,
             abort_flag,
-            checkpoint_observer: None,
             transient_checkpoint_observer: None,
         },
     )
@@ -120,7 +84,6 @@ pub(super) struct SpecExecutionContext<'a> {
     pub dependencies: &'a ResolvedExecutionDependencies,
     pub environment: Option<AnalysisExecutionEnvironment>,
     pub abort_flag: &'a dyn AbortSignal,
-    pub checkpoint_observer: Option<&'a CheckpointObserver<'a>>,
     pub transient_checkpoint_observer: Option<&'a CheckpointObserver<'a>>,
 }
 
@@ -136,45 +99,20 @@ pub(super) fn run_spec_request_in_context(
         dependencies,
         environment,
         abort_flag,
-        checkpoint_observer,
         transient_checkpoint_observer,
     } = context;
     ensure_not_aborted(abort_flag)?;
     // A small-signal card around a checkpoint's state carries the image it
     // reads, and no schedule, as its transient checkpoint request.
     let state_checkpoint = options.tran_checkpoint.as_ref().filter(|request| {
-        svc_runner::StateCard::of_spec(&spec).is_some()
-            && request.times.is_empty()
-            && options.mc_checkpoint.is_none()
+        svc_runner::StateCard::of_spec(&spec).is_some() && request.times.is_empty()
     });
     if options.tran_checkpoint.is_some()
         && state_checkpoint.is_none()
-        && (!matches!(spec, AnalysisSpec::Transient { .. }) || options.mc_checkpoint.is_some())
-    {
-        return Err(SimulationError::InvalidConfig("Transient checkpoint requires an ordinary transient request with no Monte Carlo checkpoint".into()));
-    }
-    if let Some(checkpoint) = &options.mc_checkpoint {
-        if !matches!(spec, AnalysisSpec::MonteCarlo { .. }) {
-            return Err(SimulationError::InvalidConfig(
-                "Checkpoint continuation requires a Monte Carlo study".into(),
-            ));
-        }
-        checkpoint.validate_with_limits(bridge.resource_limits(), abort_flag)?;
-        if checkpoint_observer.is_none() {
-            return Err(SimulationError::InvalidConfig(
-                "Monte Carlo checkpoint request has no snapshot destination".into(),
-            ));
-        }
-    }
-
-    if options.study_base.is_some()
-        && !matches!(
-            spec,
-            AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Optimization { .. }
-        )
+        && !matches!(spec, AnalysisSpec::Transient { .. })
     {
         return Err(SimulationError::InvalidConfig(
-            "A configured study base requires a Monte Carlo or optimization request".into(),
+            "Transient checkpoint requires an ordinary transient request".into(),
         ));
     }
     let validation = spec.validate();
@@ -191,7 +129,6 @@ pub(super) fn run_spec_request_in_context(
                 | AnalysisSpec::Ac { .. }
                 | AnalysisSpec::Noise { .. }
         ) || options.tran_checkpoint.is_some()
-            || options.mc_checkpoint.is_some()
             || options.resume_at.is_some())
     {
         return Err(SimulationError::InvalidConfig(
@@ -199,9 +136,7 @@ pub(super) fn run_spec_request_in_context(
         ));
     }
     if options.resume_at.is_some()
-        && (!matches!(spec, AnalysisSpec::Transient { .. })
-            || options.tran_checkpoint.is_some()
-            || options.mc_checkpoint.is_some())
+        && (!matches!(spec, AnalysisSpec::Transient { .. }) || options.tran_checkpoint.is_some())
     {
         return Err(SimulationError::InvalidConfig(
             "A resume from another task's checkpoint is an ordinary transient with no checkpoint request of its own".into(),
@@ -363,14 +298,9 @@ pub(super) fn run_spec_request_in_context(
         return Ok(result);
     }
     match spec {
-        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric => sweeps::run_sweep_spec(
-            spec,
-            options,
-            netlist,
-            environment,
-            service_context,
-            checkpoint_observer,
-        ),
+        AnalysisSpec::MonteCarlo { .. } | AnalysisSpec::Parametric => {
+            sweeps::run_sweep_spec(spec, options, netlist, environment, service_context)
+        }
         AnalysisSpec::Fft { request } => recorded_fft::run(&request, dependencies, service_context),
         AnalysisSpec::AcData {
             table_name,
@@ -385,13 +315,7 @@ pub(super) fn run_spec_request_in_context(
             abort_flag,
         ),
         AnalysisSpec::Optimization { .. } | AnalysisSpec::DcMismatch { .. } => {
-            device::run_device_spec(
-                spec,
-                netlist,
-                options.study_base.as_ref(),
-                environment,
-                service_context,
-            )
+            device::run_device_spec(spec, netlist, environment, service_context)
         }
         AnalysisSpec::Pss { .. }
         | AnalysisSpec::PssSpectrum { .. }
@@ -1894,7 +1818,6 @@ R2 out 0 1k\n\
                     "",
                     None,
                     svc_runner::ServiceContext::with_defaults(None, &rspice_core::NoAbort),
-                    None,
                 ),
                 "AnalysisSpec::DcOp",
             ),
@@ -1903,7 +1826,6 @@ R2 out 0 1k\n\
                 device::run_device_spec(
                     AnalysisSpec::dc_op(),
                     "",
-                    None,
                     None,
                     svc_runner::ServiceContext::with_defaults(None, &rspice_core::NoAbort),
                 ),

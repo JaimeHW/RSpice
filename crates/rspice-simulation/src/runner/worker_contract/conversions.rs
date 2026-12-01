@@ -287,12 +287,6 @@ pub(super) fn emit_worker_transient_sample(sample: &crate::live_transient::Trans
     let _ = post_message.call1(&global, &JsValue::from(message));
 }
 
-/// Deliver the portable checkpoint as transferred bytes before terminal success.
-#[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
-fn emit_worker_monte_carlo_checkpoint(bytes: &[u8]) -> Result<(), SimulationError> {
-    emit_worker_checkpoint(bytes, "monteCarloCheckpoint")
-}
-
 #[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
 fn emit_worker_transient_checkpoint(bytes: &[u8]) -> Result<(), SimulationError> {
     emit_worker_checkpoint(bytes, "transientCheckpoint")
@@ -304,7 +298,7 @@ fn emit_worker_checkpoint(bytes: &[u8], kind: &str) -> Result<(), SimulationErro
     let fail = |message: String| {
         SimulationError::InvalidConfig(format!("Could not deliver checkpoint: {message}"))
     };
-    crate::monte_carlo_checkpoint::validate_checkpoint_bytes_size(bytes.len()).map_err(&fail)?;
+    crate::transient_checkpoint::validate_checkpoint_bytes_size(bytes.len()).map_err(&fail)?;
     let id = ACTIVE_WORKER_PROGRESS_ID
         .with(|active| active.get())
         .ok_or_else(|| fail("no active worker request".into()))?;
@@ -506,7 +500,6 @@ fn run_decoded_worker_request(
             abort_flag,
             super::super::RunStreams {
                 progress_observer: Some(emit_worker_progress_snapshot),
-                checkpoint_observer: Some(Arc::new(emit_worker_monte_carlo_checkpoint)),
                 transient_checkpoint_observer: Some(Arc::new(emit_worker_transient_checkpoint)),
                 transient_sample_observer: stream_transient_samples
                     .then_some(emit_worker_transient_sample),

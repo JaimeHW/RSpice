@@ -50,7 +50,6 @@ pub use engine_refusals::{
     DeckBuildProgress, DeckConverters, EngineCheck, EngineRefusal, EngineRefusalKind, RefusedTask,
 };
 mod hierarchy_map;
-mod monte_carlo;
 mod participation;
 mod pvt_preparation;
 mod run_facts;
@@ -1675,17 +1674,6 @@ impl PreparedRunSnapshot {
             }
         }
 
-        monte_carlo::check_resumes(
-            &parts.tasks,
-            &parts.executable_netlist,
-            &parts.data_files,
-            crate::engine_services::ServiceContext {
-                source_path: None,
-                limits: execution_limits,
-                abort,
-                hdl: None,
-            },
-        )?;
         transient_checkpoint::route_resumes(&mut parts, execution_limits, abort)?;
 
         let mut positions = HashMap::with_capacity(parts.tasks.len());

@@ -1036,8 +1036,8 @@ jobs:
           --max-gzip 26214400
       - name: Qualify browser WASM JIT solver bridge in Chromium
         run: python3 tools/ci/check_wasm_jit_browser.py
-      - name: Qualify Monte Carlo checkpoint capture and continuation in Chromium
-        run: python3 tools/ci/check_browser_monte_carlo_checkpoint.py
+      - name: Qualify a deck's Monte Carlo study in the Chromium worker
+        run: python3 tools/ci/check_browser_monte_carlo.py
       - name: Build instrumented browser workbench
         run: >-
           cargo build --locked --profile web-release -p rspice-app

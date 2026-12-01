@@ -1189,12 +1189,12 @@ fn the_wasm_transport_test_speaks_the_current_worker_transport() {
     }
 }
 
-/// The Chromium checkpoint qualification is the other hand-built host; its
+/// The Chromium Monte Carlo qualification is the other hand-built host; its
 /// execution policy is a JSON object that must decode as the shipping default.
 #[test]
-fn the_checkpoint_qualification_speaks_the_current_worker_transport() {
+fn the_monte_carlo_qualification_speaks_the_current_worker_transport() {
     const QUALIFICATION: &str =
-        include_str!("../../../../../tools/ci/monte-carlo-checkpoint-qualification.mjs");
+        include_str!("../../../../../tools/ci/monte-carlo-worker-qualification.mjs");
     for declaration in [
         format!("const REQUEST_PROTOCOL = {WORKER_REQUEST_TRANSPORT_PROTOCOL};"),
         format!("const RESPONSE_PROTOCOL = {WORKER_RESPONSE_TRANSPORT_PROTOCOL};"),
@@ -2627,58 +2627,6 @@ fn worker_transport_validates_complex_waveform_shape() {
 mod extended_contract;
 
 use extended_contract::{assert_analysis_configs_match, round_trip_result};
-
-#[test]
-fn configured_study_worker_transfers_and_authenticates_nested_op_seed() {
-    use crate::study::StudyRunConfig;
-    let options = SpecExecutionOptions {
-        study_base: Some(StudyRunConfig {
-            postprocess: None,
-            constraints: Vec::new(),
-            objective_terms: Vec::new(),
-            instance_id: rspice_vocabulary::product::AnalysisInstanceId::new(),
-            source_revision: rspice_vocabulary::product::ObjectRevision::INITIAL,
-            analysis: AnalysisConfig::DcOp(nondefault_op_config()).into(),
-            analysis_line: ".OP".into(),
-            numeric_options: String::new(),
-            measurements: vec!["scalar:V(out)".into()],
-            histogram_bins: 7,
-        }),
-        ..Default::default()
-    };
-    let request = WorkerRequest {
-        measurement_references: Default::default(),
-        data_files: Default::default(),
-        id: 11,
-        request: WorkerSimulationRequest::Spec {
-            spec: Box::new(WorkerAnalysisSpec::MonteCarlo {
-                variation_source: Default::default(),
-                params: vec![],
-            }),
-            options: Box::new(WorkerSpecExecutionOptions::from(&options)),
-        },
-        netlist: "Trial\nV1 out 0 1\nR1 out 0 1k\n.mc 3 seed 7\n.end\n".into(),
-        source_path: None,
-        project_veriloga_runtimes: Default::default(),
-        dependencies: Default::default(),
-        environment: None,
-        stream_transient_samples: false,
-        execution_limits: rspice_core::ResourceLimits::default(),
-        transient_states: Default::default(),
-        hdl_run_files: Default::default(),
-    };
-    let transport = WorkerRequestTransport::from_request(request.clone()).unwrap();
-    assert_eq!(transport.buffers, vec![vec![1.25, -1.0e-3]]);
-    assert_eq!(transport.clone().into_request().unwrap(), request);
-    let mut corrupted = transport;
-    corrupted.buffers[0][0] += 1.0;
-    assert!(
-        corrupted
-            .into_request()
-            .unwrap_err()
-            .contains("solution digest")
-    );
-}
 
 #[test]
 fn weighted_optimization_components_survive_transfer_and_reject_corruption() {
