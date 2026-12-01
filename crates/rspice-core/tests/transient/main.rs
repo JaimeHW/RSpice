@@ -7,6 +7,7 @@ mod advanced_abort;
 mod behavioral_checkpoint;
 mod checkpoint_continuation;
 mod checkpoint_encoding;
+mod conduction_change;
 mod differential_startup;
 mod dynamic_state_topology;
 mod energy_ledger;
