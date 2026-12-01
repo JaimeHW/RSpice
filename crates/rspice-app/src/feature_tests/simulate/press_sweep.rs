@@ -562,7 +562,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Results workspace", 0),
     ("analysis options · Operating point", 12),
     ("compare tests", 0),
-    ("setup of this run", 8),
+    ("setup of this run", 9),
     ("design variable import", 12),
 ];
 
@@ -709,8 +709,8 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// The plan manager and the clone dialog went, the tests list in their
 /// place, and Compare came (196).
 ///
-/// Setup of this run came with its eight controls (204).
-const PRESSED_FLOOR: usize = 204;
+/// Setup of this run came with its nine controls (205).
+const PRESSED_FLOOR: usize = 205;
 
 /// Controls that are wired to nothing.
 ///

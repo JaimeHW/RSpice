@@ -29,6 +29,13 @@ use super::tests_compare::{analysis_line, analysis_runs, setup_of};
 /// The filter's choices; the first is where the view opens.
 const SHOWN: [&str; 2] = ["Only differences", "All"];
 
+/// The least width the view takes: the width of Simulate's other workflow
+/// dialogs, which holds its bar and its footer's note on one line each.
+const LEAST_WIDTH: f32 = 760.0;
+
+/// The dialog surface's border on either side, inside its width.
+const SURFACE_BORDER: f32 = 1.0;
+
 /// Open Setup of this run on the run `run`, or say on the status bar why
 /// it has none.
 pub(crate) fn open(cx: &mut Cx<'_, SimulateFeature>, run: RunId) {
@@ -48,6 +55,7 @@ pub(crate) fn open(cx: &mut Cx<'_, SimulateFeature>, run: RunId) {
 struct Reading {
     /// The run, by its name.
     name: String,
+    /// Every setting, those set alike among them.
     rows: Vec<SettingRow>,
     /// The run's test has been deleted: there is no "Now" to set beside it.
     gone: bool,
@@ -60,8 +68,8 @@ struct Reading {
     lines: HashMap<String, Vec<TextRun>>,
 }
 
-fn read(model: &Model, draft: &RunSetupDraft) -> Result<Reading, String> {
-    let (name, ran) = model.run_setup(draft.run)?;
+fn read(model: &Model, run: RunId) -> Result<Reading, String> {
+    let (name, ran) = model.run_setup(run)?;
     let now = setup_of(model, ran.test()).ok();
     let silent = |_: &str| None;
     let rows = setting_rows(
@@ -74,7 +82,7 @@ fn read(model: &Model, draft: &RunSetupDraft) -> Result<Reading, String> {
             value: &silent,
         },
         &analysis_line,
-        draft.all || now.is_none(),
+        true,
     );
     let mut lines = HashMap::new();
     for setup in std::iter::once(&ran).chain(now.as_ref()) {
@@ -89,8 +97,8 @@ fn read(model: &Model, draft: &RunSetupDraft) -> Result<Reading, String> {
         rows,
         lines,
         gone: now.is_none(),
-        refusal: model.run_setup_restore_refusal(draft.run),
-        design_changed: model.design_changed_since(draft.run) == Some(true),
+        refusal: model.run_setup_restore_refusal(run),
+        design_changed: model.design_changed_since(run) == Some(true),
     })
 }
 
@@ -141,7 +149,7 @@ pub(crate) fn run_setup_dialog(
     cx: &mut Cx<'_, SimulateFeature>,
     mut draft: RunSetupDraft,
 ) {
-    let reading = match read(cx.model, &draft) {
+    let reading = match read(cx.model, draft.run) {
         Ok(reading) => reading,
         Err(refusal) => {
             // The run left the history while its view was open.
@@ -150,9 +158,29 @@ pub(crate) fn run_setup_dialog(
             return;
         }
     };
+    let every = reading
+        .rows
+        .iter()
+        .map(|row| cells(&reading, row))
+        .collect::<Vec<_>>();
+    // Measured once, from every setting, in a `Ui` of its own that draws
+    // nothing: the columns hold their widths whichever the filter shows,
+    // and the surface is as wide as they want, up to its size and the
+    // window.
+    let (columns, columns_width) = {
+        let probe = Ui::new(
+            ctx.clone(),
+            egui::Id::new("simulate.run_setup.measure"),
+            egui::UiBuilder::new()
+                .max_rect(ctx.content_rect())
+                .invisible(),
+        );
+        columns(&probe, &reading, &every)
+    };
     let mut restore_pressed = false;
     let choice = Dialog::new(format!("Setup of {}", reading.name), "Close")
-        .size(DialogSize::SimulationWorkflow)
+        .size(DialogSize::WideWorkflow)
+        .width_from_content((columns_width + 2.0 * SURFACE_BORDER).max(LEAST_WIDTH))
         .description("Shows the settings this run ran with beside its test's settings now.")
         // As tall as the window allows whichever the filter shows, so the
         // bar stays where it is and the list scrolls inside the table.
@@ -208,7 +236,7 @@ pub(crate) fn run_setup_dialog(
                     );
                 });
             }
-            setup_table(ui, &reading);
+            setup_table(ui, &reading, &every, &columns, draft.all);
             // The body fills the surface, so the footer stands at its foot
             // however few rows there are.
             let rest = egui::vec2(ui.available_width(), ui.available_height().max(0.0));
@@ -235,87 +263,126 @@ fn inset(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// The settings in one table, a band per page that has any: the run's
-/// value, the test's now, and why they differ where they do.
-fn setup_table(ui: &mut Ui, reading: &Reading) {
-    if reading.rows.is_empty() {
-        inset(ui, |ui| {
-            ui.label(format!("The test is set as {} ran it.", reading.name));
-        });
-        return;
-    }
-    let value = |value: &Option<String>, absent: &'static str| match value.as_deref() {
+/// The value `value` as a cell: an analysis's line with its values set
+/// apart from their muted units, `absent` faint where there is none.
+fn value(reading: &Reading, value: Option<&str>, absent: &'static str) -> Cell {
+    match value {
         None => Cell::faint(absent),
         Some(text) => reading
             .lines
             .get(text)
             .map_or_else(|| Cell::text(text), |runs| Cell::runs(runs.clone())),
+    }
+}
+
+/// A row's cells: its setting, the run's value and, while the test is there
+/// to set beside it, the test's value now and how the two differ.
+fn cells(reading: &Reading, row: &SettingRow) -> Vec<Cell> {
+    let mut cells = vec![
+        Cell::text(row.setting.as_str()),
+        value(reading, row.first.as_deref(), "Not in this run"),
+    ];
+    if !reading.gone {
+        cells.push(value(reading, row.second.as_deref(), "Not in the test"));
+        cells.push(
+            reason(row.standing()).map_or_else(Cell::empty, |reason| Cell::text(reason).dimmed()),
+        );
+    }
+    cells
+}
+
+/// The table's columns, sized from every setting so they hold their widths
+/// whichever the filter shows, and the width they want side by side. The
+/// setting and how it differs are as wide as their words; the two values
+/// share what is left, neither narrower than the widest value set
+/// differently, so a difference always reads whole. A value set alike may
+/// end in an ellipsis.
+fn columns(ui: &Ui, reading: &Reading, every: &[Vec<Cell>]) -> (Vec<Column>, f32) {
+    let fitted = |head: &str, column: usize, only_differences: bool| {
+        fitted_standard_width(
+            ui,
+            head,
+            reading
+                .rows
+                .iter()
+                .zip(every)
+                .filter(|(row, _)| !only_differences || row.standing() != Standing::Same)
+                .map(|(_, cells)| &cells[column]),
+        )
     };
-    let rows = reading
+    // The outer columns' words keep the table's edge inset from its sides.
+    let edge = TABLE_EDGE_INSET - CELL_PAD;
+    let setting = fitted("Setting", 0, false) + edge;
+    if reading.gone {
+        return (
+            vec![
+                Column::words("Setting", setting),
+                Column::name("This run", fitted("This run", 1, true)),
+            ],
+            setting + fitted("This run", 1, false),
+        );
+    }
+    let change = fitted("Change", 3, false) + edge;
+    let least = fitted("This run", 1, true).max(fitted("Now", 2, true));
+    let whole = fitted("This run", 1, false).max(fitted("Now", 2, false));
+    (
+        vec![
+            Column::words("Setting", setting),
+            Column::name("This run", least),
+            Column::name("Now", least),
+            Column::words("Change", change),
+        ],
+        setting + 2.0 * whole + change,
+    )
+}
+
+/// The settings in one table, a band per page that has any: the run's
+/// value, the test's now and how they differ, every setting with `all`,
+/// only those set differently without.
+fn setup_table(ui: &mut Ui, reading: &Reading, every: &[Vec<Cell>], columns: &[Column], all: bool) {
+    let shown = reading
         .rows
         .iter()
-        .map(|row| {
-            let mut cells = vec![
-                Cell::text(row.setting.as_str()),
-                value(&row.first, "Not in this run"),
-            ];
-            if !reading.gone {
-                let now = value(&row.second, "Not in the test");
-                cells.push(match reason(row.standing()) {
-                    Some(reason) => now.state(reason, None),
-                    None => now,
-                });
-            }
-            cells
-        })
+        .enumerate()
+        .filter(|(_, row)| all || reading.gone || row.standing() != Standing::Same)
+        .map(|(at, _)| at)
         .collect::<Vec<_>>();
-    // Each column as wide as what it holds, the last taking the rest; where
-    // the two values do not fit side by side, they share the room equally.
-    // The first column's words keep the table's edge inset from its side.
-    let inset_extra = TABLE_EDGE_INSET - CELL_PAD;
-    let fitted = |head: &str, column: usize| {
-        fitted_standard_width(ui, head, rows.iter().map(|row| &row[column]))
-    };
-    let setting = fitted("Setting", 0) + inset_extra;
-    let room = (ui.available_width() - setting).max(0.0);
-    let mut columns = vec![Column::words("Setting", setting)];
-    if reading.gone {
-        columns.push(Column::name("This run", fitted("This run", 1).min(room)));
-    } else {
-        let (ran, now) = (fitted("This run", 1), fitted("Now", 2));
-        let ran = if ran + now <= room { ran } else { room / 2.0 };
-        columns.push(Column::words("This run", ran));
-        columns.push(Column::name("Now", now.min(room - ran)));
+    if shown.is_empty() {
+        inset(ui, |ui| {
+            ui.label(format!("The test is set as {} ran it.", reading.name));
+        });
+        return;
     }
     let groups = GROUPS
         .iter()
         .enumerate()
         .filter_map(|(group, label)| {
-            reading
-                .rows
+            shown
                 .iter()
-                .position(|row| row.group == group)
+                .position(|&at| reading.rows[at].group == group)
                 .map(|first_row| Group::new(*label, first_row))
         })
         .collect::<Vec<_>>();
     // The row the reader picked stays lit while the view is open, found
     // again by its page and setting when the filter changes the rows.
-    let keys = reading
-        .rows
+    let keys = shown
         .iter()
-        .map(|row| RowKey::Text(format!("{}:{}", row.group, row.setting)))
+        .map(|&at| {
+            let row = &reading.rows[at];
+            RowKey::Text(format!("{}:{}", row.group, row.setting))
+        })
         .collect::<Vec<_>>();
     let id = egui::Id::new("simulate.run_setup.settings");
     let mut state = ui
         .ctx()
         .data(|data| data.get_temp::<TableState>(id))
         .unwrap_or_default();
-    DataTable::new("simulate.run_setup.settings", &columns, rows.len())
+    DataTable::new("simulate.run_setup.settings", columns, shown.len())
         .groups(&groups)
         .standard_rows()
         .state(&mut state)
         .keys(&keys)
         .max_height(ui.available_height())
-        .show(ui, |row| rows[row].clone());
+        .show(ui, |row| every[shown[row]].clone());
     ui.ctx().data_mut(|data| data.insert_temp(id, state));
 }
