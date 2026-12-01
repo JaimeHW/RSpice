@@ -475,7 +475,7 @@ fn promote(source: &mut Module, types: &BTreeMap<SmolStr, DigitalNetKind>) {
                 port.initializers.retain(|(target, _)| target == name);
                 if let Some(&kind) = types.get(name) {
                     port.net_type = Some(match kind {
-                        DigitalNetKind::Nettype => PortNetType::Nettype,
+                        DigitalNetKind::Nettype { .. } => PortNetType::Nettype,
                         kind => {
                             PortNetType::Wreal(kind.resolution().unwrap_or(WrealResolution::Single))
                         }

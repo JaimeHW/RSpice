@@ -2466,7 +2466,7 @@ fn lower_signal(
         },
         nettype: matches!(
             signal.class,
-            crate::semantic::DigitalSignalClass::Net(crate::ast::DigitalNetKind::Nettype)
+            crate::semantic::DigitalSignalClass::Net(crate::ast::DigitalNetKind::Nettype { .. })
         ),
         width: signal.width,
         bounds: signal.range.map(|range| (range.msb, range.lsb)),

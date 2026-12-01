@@ -193,6 +193,7 @@ impl Resolver {
                         direction: argument.direction,
                         ty: close(&argument.ty)?,
                         name: argument.name.clone(),
+                        dynamic_array: argument.dynamic_array,
                         span: argument.span,
                     })
                 })

@@ -1926,7 +1926,7 @@ impl<'a> Parser<'a> {
             // `input rnet x;` stands for `input x; rnet x;` in the same way.
             PortNetType::Nettype => module.digital_nets.push(DigitalNetDecl {
                 nettype: declaration.nettype.clone(),
-                kind: DigitalNetKind::Nettype,
+                kind: DigitalNetKind::Nettype { resolution: None },
                 signedness: Signedness::Unsigned,
                 range: declaration.range.clone(),
                 items,

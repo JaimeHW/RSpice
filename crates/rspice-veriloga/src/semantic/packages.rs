@@ -51,7 +51,14 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
         if module.language != SourceLanguage::SystemVerilog {
             continue;
         }
-        let mut added = unit.bind_module(module)?;
+        let bound = unit.bind_module(module)?;
+        bound.apply_nets(module);
+        module.resolution_functions = bound.resolvers.clone();
+        if let Some(template) = &mut module.generate_template {
+            bound.apply_nets(&mut template.module);
+            template.module.resolution_functions = bound.resolvers.clone();
+        }
+        let mut added = bound.parameters;
         if added.is_empty() {
             continue;
         }
@@ -114,6 +121,20 @@ impl Scope<'_> {
 enum Declared<'u> {
     Nettype(&'u NettypeDecl),
     Parameter(&'u ParameterDecl),
+    /// A package function, which exists here to be a nettype's resolution
+    /// function and for nothing else (section 6.6.7).
+    Routine(&'u DigitalRoutine),
+}
+
+impl Declared<'_> {
+    /// What the declaration is, for a message that found the wrong kind.
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Nettype(_) => "a nettype",
+            Self::Parameter(_) => "a parameter",
+            Self::Routine(_) => "a function",
+        }
+    }
 }
 
 /// The declarations of one package, or of the compilation-unit scope.
@@ -122,6 +143,7 @@ struct Declarations {
     imports: Vec<ImportDecl>,
     nettypes: Vec<NettypeDecl>,
     parameters: Vec<ParameterDecl>,
+    functions: Vec<DigitalRoutine>,
     span: Option<Span>,
 }
 
@@ -136,6 +158,12 @@ impl Declarations {
                     .iter()
                     .find(|parameter| parameter.name == name)
                     .map(Declared::Parameter)
+            })
+            .or_else(|| {
+                self.functions
+                    .iter()
+                    .find(|function| function.name == name)
+                    .map(Declared::Routine)
             })
     }
 }
@@ -178,6 +206,7 @@ impl Unit {
                             imports: package.imports.clone(),
                             nettypes: package.nettypes.clone(),
                             parameters: package.parameters.clone(),
+                            functions: package.functions.clone(),
                             span: Some(package.span),
                         },
                     );
@@ -317,15 +346,20 @@ impl Unit {
         Ok(())
     }
 
-    /// Follow `nettype`'s aliases, declared in `scope`, to its data.
+    /// Follow `nettype`'s aliases, declared in `scope`, to its data, and
+    /// return the resolution function of whichever nettype of the chain
+    /// carries one: an alias resolves the way the nettype it names does.
     fn nettype_data(
         &self,
         scope: Scope<'_>,
         nettype: &NettypeDecl,
         depth: usize,
-    ) -> Result<(), SemanticError> {
+    ) -> Result<Option<NettypeResolver>, SemanticError> {
+        if let Some(resolver) = self.nettype_resolver(scope, nettype)? {
+            return Ok(Some(resolver));
+        }
         let NettypeData::Alias(target) = &nettype.data else {
-            return Ok(());
+            return Ok(None);
         };
         if depth > MAX_ALIAS_DEPTH {
             return Err(nettype_error(
@@ -341,13 +375,41 @@ impl Unit {
         };
         match declared {
             Declared::Nettype(found) => self.nettype_data(scope, found, depth + 1),
-            Declared::Parameter(_) => Err(not_a_nettype(target)),
+            other => Err(not_a_nettype(target, other)),
         }
     }
 
-    /// Bind the imports and nettypes of a SystemVerilog module, returning the
-    /// local parameters its uses of package and unit parameters stand for.
-    fn bind_module(&self, module: &Module) -> Result<Vec<ParameterDecl>, SemanticError> {
+    /// Bind and check the `with` clause of `nettype`, declared in `scope`
+    /// (section 6.6.7).
+    fn nettype_resolver(
+        &self,
+        scope: Scope<'_>,
+        nettype: &NettypeDecl,
+    ) -> Result<Option<NettypeResolver>, SemanticError> {
+        let Some(target) = &nettype.resolution else {
+            return Ok(None);
+        };
+        let (found_in, declared) = match &target.package {
+            Some(package) => self.scoped(package, &target.name, target.span)?,
+            None => self.lookup(scope, &target.name, target.span)?.ok_or_else(|| {
+                nettype_error(
+                    format!(
+                        "the resolution function `{}` of nettype `{}` is not declared in {}, \
+                         and nothing it imports declares it (IEEE 1800-2017 sections 6.6.7 \
+                         and 26.3)",
+                        target.written(),
+                        nettype.name,
+                        scope.describe()
+                    ),
+                    target.span,
+                )
+            })?,
+        };
+        resolver_of(declared, target, &nettype.name, found_in.qualify(&target.name)).map(Some)
+    }
+
+    /// Bind the imports and nettypes of a SystemVerilog module.
+    fn bind_module(&self, module: &Module) -> Result<BoundModule, SemanticError> {
         let declared = local_declarations(module);
         let mut explicit: HashMap<&str, (Scope<'_>, Declared<'_>)> = HashMap::new();
         let mut wildcards = Vec::new();
@@ -467,16 +529,31 @@ impl Unit {
             nettypes: &nettypes,
             bound: &bound,
         };
+        // Every nettype the module declares is checked, used or not; a
+        // nettype's `with` clause is as much its declaration as its data is.
+        let mut resolvers = Resolvers::default();
         for nettype in &module.nettypes {
-            if let NettypeData::Alias(target) = &nettype.data {
-                context.nettype(target, 0)?;
+            match &nettype.data {
+                NettypeData::Alias(target) => {
+                    resolvers.add(context.nettype(target, 0)?);
+                }
+                NettypeData::Real => {
+                    resolvers.add(context.module_resolver(nettype)?);
+                }
             }
         }
+        let mut net_resolutions = BTreeMap::new();
         for net in &module.digital_nets {
-            if net.kind == DigitalNetKind::Nettype
-                && let Some(target) = &net.nettype
-            {
-                context.nettype(target, 0)?;
+            if !matches!(net.kind, DigitalNetKind::Nettype { .. }) {
+                continue;
+            }
+            let Some(target) = &net.nettype else { continue };
+            let written: SmolStr = target.written().into();
+            if net_resolutions.contains_key(&written) {
+                continue;
+            }
+            if let Some(resolver) = resolvers.add(context.nettype(target, 0)?) {
+                net_resolutions.insert(written, resolver);
             }
         }
 
@@ -486,12 +563,84 @@ impl Unit {
                 parameters.add(name.into(), scope, parameter)?;
             }
         }
+        // A name that binds to a package function stands for no parameter
+        // and is not rewritten. The only use of one this compiler reads is
+        // a nettype's `with` clause, bound above; a call is refused where
+        // it is written, by the pass that binds calls.
         for ((scope, found), _) in scoped {
             if let Declared::Parameter(parameter) = found {
                 parameters.add(scope.qualify(&parameter.name), scope, parameter)?;
             }
         }
-        Ok(parameters.finish())
+        Ok(BoundModule {
+            parameters: parameters.finish(),
+            resolvers: resolvers.finish(),
+            net_resolutions,
+        })
+    }
+}
+
+/// What binding one module left to apply to it.
+struct BoundModule {
+    /// The local parameters its uses of package and unit parameters stand
+    /// for.
+    parameters: Vec<ParameterDecl>,
+    /// Its nettypes' resolution functions, in first-named order.
+    resolvers: Vec<NettypeResolver>,
+    /// The resolution function of each nettype a net of the module names,
+    /// by the nettype as the net wrote it and the function's index in
+    /// `resolvers`. Keyed by the nettype rather than by the net, because
+    /// every net of one nettype resolves the one way, and because the
+    /// generate template's net list is the module's as written.
+    net_resolutions: BTreeMap<SmolStr, u32>,
+}
+
+impl BoundModule {
+    /// Point each of `module`'s nettype nets at the resolution function its
+    /// nettype names.
+    fn apply_nets(&self, module: &mut Module) {
+        for net in &mut module.digital_nets {
+            if !matches!(net.kind, DigitalNetKind::Nettype { .. }) {
+                continue;
+            }
+            let resolution = net
+                .nettype
+                .as_ref()
+                .and_then(|target| self.net_resolutions.get(target.written().as_str()))
+                .copied();
+            net.kind = DigitalNetKind::Nettype { resolution };
+        }
+    }
+}
+
+/// The resolution functions one module's nettypes name, each kept once.
+///
+/// Two nettypes may name one function, and so may a nettype and its
+/// aliases; one entry serves them all, because the function is pure and
+/// carries no state of the net it resolves.
+#[derive(Default)]
+struct Resolvers(Vec<NettypeResolver>);
+
+impl Resolvers {
+    /// Record `resolver`, if the nettype had one, and answer its index.
+    fn add(&mut self, resolver: Option<NettypeResolver>) -> Option<u32> {
+        let resolver = resolver?;
+        let index = match self
+            .0
+            .iter()
+            .position(|existing| existing.name == resolver.name)
+        {
+            Some(index) => index,
+            None => {
+                self.0.push(resolver);
+                self.0.len() - 1
+            }
+        };
+        Some(index as u32)
+    }
+
+    fn finish(self) -> Vec<NettypeResolver> {
+        self.0
     }
 }
 
@@ -509,8 +658,12 @@ struct ModuleScope<'a, 'u> {
 
 impl ModuleScope<'_, '_> {
     /// Check that `target`, written in the module, names a nettype of real
-    /// data.
-    fn nettype(&self, target: &TypeRef, depth: usize) -> Result<(), SemanticError> {
+    /// data, and return the resolution function its nets resolve through.
+    fn nettype(
+        &self,
+        target: &TypeRef,
+        depth: usize,
+    ) -> Result<Option<NettypeResolver>, SemanticError> {
         if depth > MAX_ALIAS_DEPTH {
             return Err(nettype_error(
                 format!("nettype `{}` is an alias of itself", target.name),
@@ -520,7 +673,7 @@ impl ModuleScope<'_, '_> {
         if let Some(package) = &target.package {
             return match self.unit.scoped(package, &target.name, target.span)? {
                 (scope, Declared::Nettype(found)) => self.unit.nettype_data(scope, found, 0),
-                (_, Declared::Parameter(_)) => Err(not_a_nettype(target)),
+                (_, other) => Err(not_a_nettype(target, other)),
             };
         }
         if let Some(found) = self.nettypes.get(target.name.as_str()) {
@@ -533,18 +686,76 @@ impl ModuleScope<'_, '_> {
                     target.span,
                 ));
             }
+            if let Some(resolver) = self.module_resolver(found)? {
+                return Ok(Some(resolver));
+            }
             return match &found.data {
-                NettypeData::Real => Ok(()),
+                NettypeData::Real => Ok(None),
                 NettypeData::Alias(next) => self.nettype(next, depth + 1),
             };
         }
         if self.declared.contains_key(target.name.as_str()) {
-            return Err(not_a_nettype(target));
+            return Err(nettype_error(
+                format!(
+                    "`{}` is declared in module `{}` and is not a nettype, so it cannot type a \
+                     net (IEEE 1800-2017 section 6.6.7)",
+                    target.written(),
+                    self.module.name
+                ),
+                target.span,
+            ));
         }
         match self.bound.get(target.name.as_str()) {
             Some(&(scope, Declared::Nettype(found))) => self.unit.nettype_data(scope, found, 0),
-            Some((_, Declared::Parameter(_))) => Err(not_a_nettype(target)),
+            Some(&(_, other)) => Err(not_a_nettype(target, other)),
             None => Err(unknown_nettype(target, Some(&self.module.name))),
+        }
+    }
+
+    /// Bind the `with` clause of a nettype the module declares itself. The
+    /// function may be one of the module's own, or one a package it reads
+    /// declares.
+    fn module_resolver(
+        &self,
+        nettype: &NettypeDecl,
+    ) -> Result<Option<NettypeResolver>, SemanticError> {
+        let Some(target) = &nettype.resolution else {
+            return Ok(None);
+        };
+        if let Some(package) = &target.package {
+            let (scope, declared) = self.unit.scoped(package, &target.name, target.span)?;
+            return resolver_of(declared, target, &nettype.name, scope.qualify(&target.name))
+                .map(Some);
+        }
+        if let Some(function) = self
+            .module
+            .digital_routines
+            .iter()
+            .find(|routine| routine.name == target.name)
+        {
+            return resolver_of(
+                Declared::Routine(function),
+                target,
+                &nettype.name,
+                target.name.clone(),
+            )
+            .map(Some);
+        }
+        match self.bound.get(target.name.as_str()) {
+            Some(&(scope, declared)) => {
+                resolver_of(declared, target, &nettype.name, scope.qualify(&target.name)).map(Some)
+            }
+            None => Err(nettype_error(
+                format!(
+                    "the resolution function `{}` of nettype `{}` is not declared in module \
+                     `{}`, and nothing it imports declares it; a real nettype resolves through \
+                     `{RESOLVER_SIGNATURE}` (IEEE 1800-2017 sections 6.6.7 and 26.3)",
+                    target.written(),
+                    nettype.name,
+                    self.module.name
+                ),
+                target.span,
+            )),
         }
     }
 }
@@ -820,14 +1031,90 @@ fn explicit_conflict(package: &str, name: &str, scope: String, span: Span) -> Se
     )
 }
 
-fn not_a_nettype(target: &TypeRef) -> SemanticError {
+fn not_a_nettype(target: &TypeRef, declared: Declared<'_>) -> SemanticError {
     nettype_error(
         format!(
-            "`{}` is not a nettype, so it cannot type a net (IEEE 1800-2017 section 6.6.7)",
-            target.written()
+            "`{}` is {}, not a nettype, so it cannot type a net (IEEE 1800-2017 section 6.6.7)",
+            target.written(),
+            declared.describe()
         ),
         target.span,
     )
+}
+
+/// The signature section 6.6.7 gives a resolution function of a real
+/// nettype, for a message about one that does not have it.
+const RESOLVER_SIGNATURE: &str = "function real f(input real drivers[]);";
+
+/// Check that `declared`, which the `with` clause of nettype `nettype`
+/// named, is a function this compiler can resolve a real net with, and bind
+/// it under `qualified`.
+///
+/// The rules are section 6.6.7's, as the reference front ends enforce them:
+/// a function and not a task, one argument, that argument an input dynamic
+/// array of the nettype's data type, and a result of the nettype's data
+/// type. The data type here is always `real`, because that is the only
+/// nettype data this compiler reads.
+fn resolver_of(
+    declared: Declared<'_>,
+    target: &TypeRef,
+    nettype: &str,
+    qualified: SmolStr,
+) -> Result<NettypeResolver, SemanticError> {
+    let written = target.written();
+    let refuse = |detail: String| {
+        Err(nettype_error(
+            format!(
+                "the resolution function `{written}` of nettype `{nettype}` {detail}; a real \
+                 nettype resolves through `{RESOLVER_SIGNATURE}` (IEEE 1800-2017 section 6.6.7)"
+            ),
+            target.span,
+        ))
+    };
+    let Declared::Routine(function) = declared else {
+        return refuse(format!("is {}", declared.describe()));
+    };
+    let result = match &function.kind {
+        DigitalRoutineKind::Function(ty) => ty,
+        DigitalRoutineKind::Task => return refuse("is a task, not a function".into()),
+    };
+    if result.kind != DigitalRoutineValueKind::Real || result.range.is_some() {
+        return refuse("does not return a real".into());
+    }
+    let [argument] = function.arguments.as_slice() else {
+        return refuse(format!(
+            "takes {} arguments, not one",
+            function.arguments.len()
+        ));
+    };
+    if argument.direction != PortDirection::Input {
+        return refuse(format!(
+            "declares its argument `{}` an `{}`, not an `input`",
+            argument.name,
+            match argument.direction {
+                PortDirection::Output => "output",
+                _ => "inout",
+            }
+        ));
+    }
+    if !argument.dynamic_array {
+        return refuse(format!(
+            "declares its argument `{}` a single value, not the dynamic array `{}[]` of \
+             the net's driver values",
+            argument.name, argument.name
+        ));
+    }
+    if argument.ty.kind != DigitalRoutineValueKind::Real || argument.ty.range.is_some() {
+        return refuse(format!(
+            "declares its argument `{}` an array of something other than `real`",
+            argument.name
+        ));
+    }
+    Ok(NettypeResolver {
+        name: qualified,
+        function: function.clone(),
+        span: target.span,
+    })
 }
 
 /// The refusal of a type name nothing declares: a Verilog-AMS discipline is

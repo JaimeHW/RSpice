@@ -338,10 +338,9 @@ fn nettype_nets_and_ports_compile() {
     files.compiles(&["plain.sv", "pk.sv"], "plain");
 }
 
-/// What the subset does not read yet is refused by name: a resolution
-/// function, struct and integral nettype data, package variables and
-/// `export`; and every other SystemVerilog word with one refusal that names
-/// it.
+/// What the subset does not read yet is refused by name: struct and
+/// integral nettype data, package variables and `export`; and every other
+/// SystemVerilog word with one refusal that names it.
 #[test]
 fn constructs_outside_the_subset_are_refused_by_name() {
     let files = Sources::new();
@@ -349,17 +348,6 @@ fn constructs_outside_the_subset_are_refused_by_name() {
         files.write(name, source);
         files.refusal(&[name], "m")
     };
-    let with = refusal(
-        "with.sv",
-        "module m;\n  nettype real r with resolve;\nendmodule\n",
-    );
-    assert_eq!(with.code, "VA-PARSE-SV-UNSUPPORTED");
-    assert!(
-        with.message.contains("resolution functions"),
-        "{}",
-        with.message
-    );
-    assert_eq!(with.line, Some(2));
     let structured = refusal(
         "struct.sv",
         "module m;\n  nettype struct { real v; } s;\nendmodule\n",

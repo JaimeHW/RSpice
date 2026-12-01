@@ -24,6 +24,7 @@ impl Parser<'_> {
             imports: Vec::new(),
             nettypes: Vec::new(),
             parameters: Vec::new(),
+            functions: Vec::new(),
             span: start,
         };
         loop {
@@ -44,6 +45,12 @@ impl Parser<'_> {
                 TokenKind::Parameter | TokenKind::Localparam => {
                     package.parameters.extend(self.parse_parameter(&[])?);
                 }
+                // A package function is read so that a nettype of the
+                // package can name it as its resolution function (section
+                // 6.6.7). Nothing else may call it; `package_item_refusal`
+                // below says so for a task, and the package pass says so
+                // for a call.
+                TokenKind::Function => package.functions.push(self.parse_digital_routine()?),
                 TokenKind::Semicolon => {
                     self.advance();
                 }
@@ -85,9 +92,10 @@ impl Parser<'_> {
                  package here holds nettypes, parameters and imports (IEEE 1800-2017 section \
                  26.2)"
             ),
-            (TokenKind::Function | TokenKind::Task, _) => format!(
-                "a {text} in package `{package}`: package routines are not supported yet; a \
-                 package here holds nettypes, parameters and imports"
+            (TokenKind::Task, _) => format!(
+                "a task in package `{package}`: a package task is not supported; a package \
+                 here holds nettypes, parameters, imports and the functions its nettypes \
+                 name as resolution functions (IEEE 1800-2017 section 6.6.7)"
             ),
             _ => return self.unsupported_current("package item"),
         };
@@ -138,9 +146,11 @@ impl Parser<'_> {
         Ok(items)
     }
 
-    /// `nettype data_type name ;` or `nettype nettype_name name ;` (section
-    /// 6.6.7). Of the data types, `real` is read; a resolution function and
-    /// struct or integral data are refused by name.
+    /// `nettype data_type name [with [package::]f] ;` or `nettype
+    /// nettype_name name ;` (section 6.6.7). Of the data types, `real` is
+    /// read; struct and integral data are refused by name. Only the first
+    /// form takes a `with` clause: an alias carries the resolution function
+    /// of the nettype it names.
     pub(super) fn parse_nettype_declaration(&mut self) -> Result<NettypeDecl, ParseError> {
         let start = self.current_span();
         self.advance(); // `nettype`
@@ -198,16 +208,27 @@ impl Parser<'_> {
             }
         };
         let name: SmolStr = self.expect_identifier("nettype name")?.into();
+        let mut resolution = None;
         if self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("with") {
-            return Err(self.error(ParseErrorKind::SvRefused(format!(
-                "`nettype ... {name} with ...`: resolution functions are not supported yet; a \
-                 nettype without one takes a single driver (IEEE 1800-2017 section 6.6.7)"
-            ))));
+            let with = self.current_span();
+            self.advance();
+            if matches!(data, NettypeData::Alias(_)) {
+                return Err(ParseError::new(
+                    ParseErrorKind::SvRefused(format!(
+                        "`nettype ... {name} with ...`: an alias of another nettype takes no \
+                         resolution function of its own; it resolves the way the nettype it \
+                         names does (IEEE 1800-2017 section 6.6.7)"
+                    )),
+                    with,
+                ));
+            }
+            resolution = Some(self.parse_type_ref()?);
         }
         self.expect(TokenKind::Semicolon)?;
         Ok(NettypeDecl {
             name,
             data,
+            resolution,
             span: start.extend(self.previous_span()),
         })
     }
@@ -333,7 +354,7 @@ impl Parser<'_> {
         let nettype = self.parse_type_ref()?;
         let items = self.parse_digital_decl_items()?;
         Ok(DigitalNetDecl {
-            kind: DigitalNetKind::Nettype,
+            kind: DigitalNetKind::Nettype { resolution: None },
             signedness: Signedness::Unsigned,
             range: None,
             items,

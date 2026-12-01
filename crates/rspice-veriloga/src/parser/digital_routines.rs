@@ -232,6 +232,32 @@ impl Parser<'_> {
         })
     }
 
+    /// `[]` after an argument's name: an unpacked dynamic array (IEEE
+    /// 1800-2017 section 7.5). A sized unpacked dimension there is refused,
+    /// because an argument of a fixed-size array is not read.
+    fn parse_dynamic_array_suffix(&mut self, name: &str) -> Result<bool, ParseError> {
+        if !self.check(TokenKind::LBracket) {
+            return Ok(false);
+        }
+        let start = self.current_span();
+        self.advance(); // `[`
+        if !self.check(TokenKind::RBracket) {
+            return Err(ParseError::new(
+                ParseErrorKind::UnsupportedConstruct {
+                    context: "routine argument".to_string(),
+                    found: format!(
+                        "the array argument `{name}[...]`; of the array arguments only the \
+                         dynamic array `{name}[]` of a nettype's resolution function is read \
+                         (IEEE 1800-2017 sections 7.5 and 6.6.7)"
+                    ),
+                },
+                start,
+            ));
+        }
+        self.advance(); // `]`
+        Ok(true)
+    }
+
     fn routine_direction(&self) -> Option<PortDirection> {
         Some(match self.current().kind {
             TokenKind::Input => PortDirection::Input,
@@ -276,11 +302,13 @@ impl Parser<'_> {
             }
             let span = self.current_span();
             let name: SmolStr = self.expect_identifier("argument name")?.into();
+            let dynamic_array = self.parse_dynamic_array_suffix(&name)?;
             let (direction, ty) = current.clone().expect("set above");
             arguments.push(DigitalRoutineArgument {
                 direction,
                 ty,
                 name,
+                dynamic_array,
                 span,
             });
             if !self.match_token(TokenKind::Comma) {
@@ -300,10 +328,12 @@ impl Parser<'_> {
         loop {
             let span = self.current_span();
             let name: SmolStr = self.expect_identifier("argument name")?.into();
+            let dynamic_array = self.parse_dynamic_array_suffix(&name)?;
             arguments.push(DigitalRoutineArgument {
                 direction,
                 ty: ty.clone(),
                 name,
+                dynamic_array,
                 span,
             });
             if !self.match_token(TokenKind::Comma) {

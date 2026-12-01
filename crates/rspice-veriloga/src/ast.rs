@@ -143,6 +143,10 @@ pub struct PackageDecl {
     pub nettypes: Vec<NettypeDecl>,
     /// Its parameters, every one of them local (section 26.2).
     pub parameters: Vec<ParameterDecl>,
+    /// The functions it declares. A package function here serves one
+    /// purpose: standing as a nettype's resolution function (section
+    /// 6.6.7). Calling one from a module is refused by name.
+    pub functions: Vec<DigitalRoutine>,
     pub span: Span,
 }
 
@@ -155,12 +159,43 @@ pub struct ImportDecl {
     pub span: Span,
 }
 
-/// `nettype real n;` or `nettype other n;` (IEEE 1800-2017 section 6.6.7).
+/// `nettype real n;`, `nettype other n;` or `nettype real n with f;` (IEEE
+/// 1800-2017 section 6.6.7).
 #[derive(Debug, Clone)]
 pub struct NettypeDecl {
     pub name: SmolStr,
     pub data: NettypeData,
+    /// The `with` clause's resolution function, as written: the function a
+    /// net of this nettype calls to combine the values of its drivers.
+    /// `None` for a nettype without one, whose nets take a single driver.
+    pub resolution: Option<TypeRef>,
     pub span: Span,
+}
+
+/// One nettype's resolution function, bound to its declaration (IEEE
+/// 1800-2017 section 6.6.7).
+///
+/// A net of the nettype takes the value this function returns for the
+/// values of the net's drivers. The function is pure: section 6.6.7 gives
+/// it one input argument and a result and nothing else, so it reads no net
+/// and writes nothing, and this compiler refuses a body that tries.
+#[derive(Debug, Clone)]
+pub struct NettypeResolver {
+    /// The function as the `with` clause named it, qualified by the scope
+    /// the declaration was found in (`pk::res_sum`): the name a refusal
+    /// about it prints.
+    pub name: SmolStr,
+    /// The declaration itself. Its one argument is the driver array.
+    pub function: DigitalRoutine,
+    /// Where the `with` clause stands.
+    pub span: Span,
+}
+
+impl NettypeResolver {
+    /// The name of the driver array, the function's one argument.
+    pub fn drivers(&self) -> &SmolStr {
+        &self.function.arguments[0].name
+    }
 }
 
 /// What a nettype declaration says its nets carry.
@@ -450,6 +485,15 @@ pub struct Module {
     pub imports: Vec<ImportDecl>,
     /// The nettypes it declares (section 6.6.7).
     pub nettypes: Vec<NettypeDecl>,
+    /// The resolution functions its nettype nets resolve through, bound and
+    /// checked by the package pass, in the order the nets first name them.
+    /// A [`DigitalNetKind::Nettype`] net indexes this list.
+    ///
+    /// Copied here, rather than left in the package that declares the
+    /// function, so that lowering a module never has to look outside it —
+    /// the same reason a package parameter a module uses becomes one of its
+    /// local parameters.
+    pub resolution_functions: Vec<NettypeResolver>,
     /// Each identifier a SystemVerilog module's text names, with the byte
     /// offset of each place it does, outside member and port-connection
     /// names and the parts of a scoped name: what the visibility rules of
@@ -630,6 +674,7 @@ impl Module {
             language: SourceLanguage::VerilogAms,
             imports: Vec::new(),
             nettypes: Vec::new(),
+            resolution_functions: Vec::new(),
             identifier_uses: Vec::new(),
             attributes: Vec::new(),
             span,
@@ -2654,11 +2699,17 @@ pub enum DigitalNetKind {
     /// section 6.6.7): `rnet y;` after `nettype real rnet;`. The nettype it
     /// names is the declaration's [`DigitalNetDecl::nettype`].
     ///
-    /// A kind of its own and never a `wreal`: it carries a real like one and
-    /// takes one driver like a plain `wreal`, since a nettype without a
-    /// resolution function admits one, but `.options wreal_resolution`
-    /// reads `wreal` and not this.
-    Nettype,
+    /// A kind of its own and never a `wreal`: it carries a real like one,
+    /// but `.options wreal_resolution` reads `wreal` and not this, and how
+    /// such a net resolves is the nettype's own `with` clause rather than a
+    /// net-type keyword.
+    Nettype {
+        /// The nettype's resolution function, as an index into the module's
+        /// [`Module::resolution_functions`]; filled in by the package pass,
+        /// which binds the `with` clause and follows the nettype's aliases.
+        /// `None` for a nettype without one, whose nets take one driver.
+        resolution: Option<u32>,
+    },
 }
 
 impl DigitalNetKind {
@@ -2674,7 +2725,7 @@ impl DigitalNetKind {
             Self::Uwire => "uwire",
             Self::Trireg { .. } => "trireg",
             Self::Wreal(resolution) => resolution.keyword(),
-            Self::Nettype => "nettype",
+            Self::Nettype { .. } => "nettype",
         }
     }
 
@@ -2695,16 +2746,29 @@ impl DigitalNetKind {
 
     /// Whether the net carries a real value rather than four-state bits.
     pub const fn is_real(self) -> bool {
-        matches!(self, Self::Wreal(_) | Self::Nettype)
+        matches!(self, Self::Wreal(_) | Self::Nettype { .. })
     }
 
     /// How the net combines its drivers, for a real net.
+    ///
+    /// A nettype net with a resolution function has no answer here: its
+    /// drivers are combined by the author's function, which no
+    /// [`WrealResolution`] names. Ask [`Self::nettype_resolution`] for it.
     pub const fn resolution(self) -> Option<WrealResolution> {
         match self {
             Self::Wreal(resolution) => Some(resolution),
             // One driver, as section 6.6.7 gives a nettype with no
             // resolution function.
-            Self::Nettype => Some(WrealResolution::Single),
+            Self::Nettype { resolution: None } => Some(WrealResolution::Single),
+            _ => None,
+        }
+    }
+
+    /// The resolution function of a nettype net, by its index in the
+    /// module's [`Module::resolution_functions`].
+    pub const fn nettype_resolution(self) -> Option<u32> {
+        match self {
+            Self::Nettype { resolution } => resolution,
             _ => None,
         }
     }
@@ -3266,6 +3330,11 @@ pub struct DigitalRoutineArgument {
     pub direction: PortDirection,
     pub ty: DigitalRoutineType,
     pub name: SmolStr,
+    /// The argument was written `name[]`: an unpacked dynamic array, whose
+    /// length the caller fixes (IEEE 1800-2017 section 7.5). The one
+    /// argument this compiler reads a dynamic array for is the driver array
+    /// of a nettype's resolution function (section 6.6.7).
+    pub dynamic_array: bool,
     pub span: Span,
 }
 
