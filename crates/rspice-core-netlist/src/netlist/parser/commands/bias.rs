@@ -150,6 +150,7 @@ pub(super) fn parse_loadbias_command(
     stream: &mut TokenStream,
     line: usize,
     origin: &NetlistSourceLocation,
+    subcircuit: Option<String>,
 ) -> Result<BiasLoad, ParseError> {
     let path = file_name(stream, line, ".LOADBIAS")?;
     skip_commas(stream);
@@ -165,6 +166,7 @@ pub(super) fn parse_loadbias_command(
     Ok(BiasLoad {
         path,
         origin: origin.clone(),
+        subcircuit,
         resolved_path: None,
     })
 }

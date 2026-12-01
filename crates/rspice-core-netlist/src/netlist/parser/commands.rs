@@ -345,24 +345,37 @@ pub(super) fn parse_command(
             vector_files.push(assertion::parse_vec_command(stream, line_num, origin)?);
         }
         ".SAVEBIAS" | ".LOADBIAS" => {
-            let Some(bias_files) = bias_files else {
-                return Err(ParseError::Syntax {
-                    line: line_num,
-                    message: format!(
-                        "{cmd} names a file for the whole deck; it cannot be written inside a \
-                         .SUBCKT body"
-                    ),
+            // A `.LOADBIAS` card in a subcircuit's body is read for that
+            // subcircuit alone, as LTspice reads it; a solved point is saved
+            // for the whole deck.
+            let subcircuit = match &startup_scope {
+                StartupDirectiveScope::TopLevel => None,
+                StartupDirectiveScope::Subcircuit {
+                    qualified_definition,
+                    ..
+                } => Some(qualified_definition.clone()),
+            };
+            let bias_files = match bias_files {
+                Some(bias_files) if cmd == ".LOADBIAS" || subcircuit.is_none() => bias_files,
+                _ => {
+                    return Err(ParseError::Syntax {
+                        line: line_num,
+                        message: format!(
+                            "{cmd} names a file for the whole deck; it cannot be written \
+                             inside a .SUBCKT body"
+                        ),
+                    }
+                    .into());
                 }
-                .into());
             };
             if cmd == ".SAVEBIAS" {
                 bias_files.saves.push(bias::parse_savebias_command(
                     stream, line_num, params, origin,
                 )?);
             } else {
-                bias_files
-                    .loads
-                    .push(bias::parse_loadbias_command(stream, line_num, origin)?);
+                bias_files.loads.push(bias::parse_loadbias_command(
+                    stream, line_num, origin, subcircuit,
+                )?);
             }
         }
         ".WAVE" => {

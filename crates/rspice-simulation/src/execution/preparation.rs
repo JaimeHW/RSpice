@@ -508,21 +508,6 @@ where
         &generated_netlist,
         &inputs.analysis.sim_setup.options_block(),
     ]);
-    // A `.LOADBIAS` card on a block's sheet, read where it stands, as LTspice
-    // reads one inside a subcircuit: its file's cards set the block's own
-    // nodes, at every instance of the block.
-    let generated_netlist = crate::preparation::bias_files::read_block_loads(
-        &generated_netlist,
-        &|name| {
-            crate::preparation::bias_files::read_beside(
-                name,
-                root_schematic.current_file(),
-                "design",
-            )
-        },
-        abort,
-    )?
-    .unwrap_or(generated_netlist);
 
     PreparationError::check_abort(abort)?;
     let model_execution_plan = sealed_models
@@ -617,7 +602,9 @@ where
         inputs.execution_limits(),
     )?;
     // The files the design's `.LOADBIAS` cards name, from beside its root
-    // sheet as the operating-point form's field reads its file.
+    // sheet as the operating-point form's field reads its file. A card on a
+    // block's sheet sets the block's own nodes, as LTspice reads one inside
+    // a subcircuit.
     if let Some(loads) = crate::preparation::bias_files::read_loads(
         &netlist,
         &|name| {

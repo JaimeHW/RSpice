@@ -235,3 +235,46 @@ fn a_missing_loadbias_file_fails_the_run_as_ltspice_does() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("gone.txt"), "{stderr}");
 }
+
+/// A `.loadbias` card in a subcircuit's body is read for that subcircuit
+/// alone, as LTspice reads it: a file naming the subcircuit's own port
+/// starts the capacitor behind it at 0.25 V, and the transient charges it
+/// toward the 1 V drive from there.
+#[test]
+fn a_loadbias_card_in_a_subcircuit_sets_its_own_nodes() {
+    let dir = test_dir("bias-subckt");
+    std::fs::write(dir.join("cap.txt"), ".ic V(a)=0.25\n").unwrap();
+    let deck = dir.join("rc.cir");
+    std::fs::write(
+        &deck,
+        "rc\nV1 in 0 1\nR1 in out 1k\nX1 out cap\n.subckt cap a\nC1 a 0 1u\n\
+         .loadbias cap.txt\n.ends cap\n.tran 10u 2m\n.end\n",
+    )
+    .unwrap();
+    let csv = dir.join("rc.csv");
+    let output = run_rspice(&[
+        "--quiet",
+        "run",
+        deck.to_str().unwrap(),
+        "-o",
+        csv.to_str().unwrap(),
+        "-f",
+        "csv",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let table = std::fs::read_to_string(&csv).unwrap();
+    let time = common::csv_column(&table, "time");
+    let out = common::csv_column(&table, "V(out)");
+    assert_eq!(out[0], 0.25);
+    let last = time.len() - 1;
+    let expected = 1.0 - 0.75 * (-time[last] / 1e-3_f64).exp();
+    assert!(
+        (out[last] - expected).abs() < 1e-4,
+        "{} against {expected}",
+        out[last]
+    );
+}

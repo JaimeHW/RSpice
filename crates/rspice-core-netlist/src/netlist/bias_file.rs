@@ -14,6 +14,11 @@
 //! Its cards are checked as the deck's own startup cards are, so a node the
 //! circuit does not have is named in a warning. A missing file is an error,
 //! as it is in LTspice.
+//!
+//! A `.LOADBIAS` card in a subcircuit's body is read for that subcircuit
+//! alone, as LTspice reads it: its file's cards name the subcircuit's own
+//! nodes and set them at every instance of it. `.SAVEBIAS` saves a point of
+//! the whole deck, so it is written only at the deck's top.
 
 use std::path::{Path, PathBuf};
 
@@ -56,6 +61,10 @@ pub struct BiasLoad {
     pub path: String,
     /// Where the card was written.
     pub origin: NetlistSourceLocation,
+    /// The subcircuit whose body holds the card, by its qualified name, as
+    /// LTspice reads such a card: its file's cards name that subcircuit's own
+    /// nodes and set them at every instance of it. `None` at the deck's top.
+    pub subcircuit: Option<String>,
     /// The file the parse read, once a source provider found it. A deck
     /// parsed from memory leaves it unread, and refuses to run.
     pub resolved_path: Option<PathBuf>,
@@ -328,11 +337,29 @@ impl Netlist {
         }
         ensure_parse_not_aborted(abort)?;
         for record in records {
-            super::startup::append_applied_entries(
-                &record,
-                &mut self.initial_conditions,
-                &mut self.node_sets,
-            );
+            // A card read for a subcircuit joins that subcircuit's own, as a
+            // card written in its body does.
+            let owner = match &record.scope {
+                super::StartupDirectiveScope::TopLevel => {
+                    Some((&mut self.initial_conditions, &mut self.node_sets))
+                }
+                super::StartupDirectiveScope::Subcircuit {
+                    qualified_definition,
+                    ..
+                } => self
+                    .subcircuits
+                    .iter_mut()
+                    .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(qualified_definition))
+                    .map(|subcircuit| {
+                        (
+                            &mut subcircuit.initial_conditions,
+                            &mut subcircuit.node_sets,
+                        )
+                    }),
+            };
+            if let Some((initial_conditions, node_sets)) = owner {
+                super::startup::append_applied_entries(&record, initial_conditions, node_sets);
+            }
             self.startup_directives.push(record);
         }
         self.bias_files.loads = loads;
@@ -397,8 +424,14 @@ impl Netlist {
                 return Err(malformed(line, format!("line {line} is '{head}'")));
             };
             let origin = NetlistSourceLocation::in_file(resolved, line);
-            let record = parser::parse_bias_file_card(body, line, &self.params, kind, &origin)
+            let mut record = parser::parse_bias_file_card(body, line, &self.params, kind, &origin)
                 .map_err(|error| malformed(line, error.to_string()))?;
+            if let Some(subcircuit) = &load.subcircuit {
+                record.scope = super::StartupDirectiveScope::Subcircuit {
+                    qualified_definition: subcircuit.clone(),
+                    qualified_instances: Vec::new(),
+                };
+            }
             records.push(record);
         }
         Ok(records)
@@ -734,6 +767,71 @@ mod tests {
             panic!("{error}");
         };
         assert_eq!((origin.line, requested.as_str()), (5, "bias/start.txt"));
+    }
+
+    /// A card in a subcircuit's body is read for that subcircuit alone, as
+    /// LTspice reads it: its file's cards name the subcircuit's own nodes
+    /// and set them at every instance, and a node only the top has is set
+    /// nowhere. A solved point is still saved for the whole deck alone.
+    #[test]
+    fn a_card_in_a_subcircuits_body_sets_its_own_nodes_at_every_instance() {
+        let dir = deck_dir("subckt");
+        std::fs::write(
+            dir.join("cell.txt"),
+            "* the cell's own start\n.nodeset V(mid)=0.5\n.ic V(out1)=1\n",
+        )
+        .expect("bias file");
+        let source = "cells\nV1 in 0 1\nX1 in out1 cell\nX2 in out2 cell\nR1 out1 0 1k\n\
+                      R2 out2 0 1k\n.subckt cell a b\nR3 a mid 1k\nR4 mid b 1k\n\
+                      .loadbias cell.txt\n.ends cell\n.op\n.end\n";
+        let deck = dir.join("cells.cir");
+        std::fs::write(&deck, source).expect("deck");
+        let netlist = Netlist::parse_with_path(source, &deck).expect("the body's card is read");
+        let [load] = netlist.bias_files.loads.as_slice() else {
+            panic!("one card");
+        };
+        assert!(
+            load.subcircuit
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("cell")),
+            "{load:?}"
+        );
+        assert!(load.resolved_path.as_deref().is_some_and(Path::is_file));
+        assert!(netlist.node_sets.is_empty() && netlist.initial_conditions.is_empty());
+
+        let from_file = |kind| {
+            netlist
+                .startup_directives
+                .iter()
+                .find(|record| record.kind == kind && record.origin.path.is_some())
+                .expect("the file's card")
+        };
+        let node_set = from_file(StartupDirectiveKind::NodeSet);
+        let super::super::StartupDirectiveScope::Subcircuit {
+            qualified_instances,
+            ..
+        } = &node_set.scope
+        else {
+            panic!("the cell's own card: {node_set:?}");
+        };
+        assert_eq!(qualified_instances, &["X1", "X2"]);
+        assert_eq!(node_set.entries[0].qualified_nodes, ["X1.MID", "X2.MID"]);
+        assert!(matches!(
+            from_file(StartupDirectiveKind::Ic).entries[0].disposition,
+            super::super::StartupDirectiveDisposition::Ignored(
+                super::super::StartupDiagnosticCode::UndefinedNode
+            )
+        ));
+        let flattened = super::super::flatten_netlist_with_models(&netlist).expect("flattens");
+        assert_eq!(flattened.scoped_node_sets.len(), 2);
+        assert!(
+            flattened
+                .scoped_node_sets
+                .iter()
+                .all(|set| set.node.ends_with(".MID") && set.voltage == 0.5)
+        );
+        assert!(flattened.scoped_initial_conditions.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -590,6 +590,7 @@ pub(super) fn process_line_with_abort(
             let model_bare_ident_deferrals = &mut state.model_bare_ident_deferrals;
             let pending_xyce_diode_model_warnings = &mut state.pending_xyce_diode_model_warnings;
             let pending_ako_models = &mut state.pending_ako_models;
+            let bias_files = &mut state.bias_files;
             let frame = state
                 .subckt_stack
                 .last_mut()
@@ -634,7 +635,7 @@ pub(super) fn process_line_with_abort(
                     global_nodes,
                     assertions: None,
                     vector_files: None,
-                    bias_files: None,
+                    bias_files: Some(bias_files),
                     wave_files: None,
                     saves,
                     output_requests,

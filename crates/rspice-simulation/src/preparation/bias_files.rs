@@ -4,12 +4,12 @@
 //! Preparation reads a file the solve starts from, beside the design's root
 //! sheet, and seals its text into the analysis, so the run never reopens it
 //! and its identity holds what was read. A `.LOADBIAS` card in the deck is
-//! read the same way, and its file's cards join the deck's own; one on a
-//! block's sheet sets the block's own nodes, as LTspice reads one inside a
-//! subcircuit. A deck the project keeps as text reads only the files kept
-//! with it, which is all a deck in the browser reads. A file the point is
-//! saved to lands in the root sheet's folder and never outside it; the run
-//! writes it once it has kept the result.
+//! read the same way, and its file's cards join the deck's own; one in a
+//! subcircuit's body, as a block's sheet is written, sets that subcircuit's
+//! own nodes, as LTspice reads it. A deck the project keeps as text reads
+//! only the files kept with it, which is all a deck in the browser reads. A
+//! file the point is saved to lands in the root sheet's folder and never
+//! outside it; the run writes it once it has kept the result.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -134,9 +134,11 @@ const LOADBIAS: &[u8] = b".loadbias";
 /// startup cards of the files they name.
 #[derive(Debug)]
 pub(crate) struct DeckBiasLoads {
-    /// Each card's physical lines, counted from 0.
-    cards: Vec<std::ops::Range<usize>>,
-    /// The files' startup cards, in the order the deck names the files.
+    /// Each card's physical lines, counted from 0, and for a card in a
+    /// subcircuit's body the startup cards of its file, which follow it
+    /// there.
+    cards: Vec<(std::ops::Range<usize>, Option<String>)>,
+    /// The startup cards of the files the deck's top names, in deck order.
     startup: String,
 }
 
@@ -144,23 +146,39 @@ impl DeckBiasLoads {
     /// `text`, the deck the loads were read from or one line for line the
     /// same, with each card a comment.
     pub(crate) fn commented(&self, text: &str) -> String {
-        let mut commented = String::with_capacity(text.len() + 2 * self.cards.len());
-        for (index, line) in text.split_inclusive('\n').enumerate() {
-            if self.cards.iter().any(|card| card.contains(&index)) {
-                commented.push_str("* ");
-            }
-            commented.push_str(line);
-        }
-        commented
+        self.rewritten(text, false)
     }
 
-    /// `deck` as its run solves it: each card a comment, and the files'
-    /// startup cards after the deck's own, where the engine joins them.
+    /// `deck` as its run solves it: each card a comment, the cards of a file
+    /// named in a subcircuit's body after its card there, and those of a
+    /// file named at the top after the deck's own, where the engine joins
+    /// them.
     pub(crate) fn joined(&self, deck: &str) -> String {
         crate::netlist_preparation::splice_before_terminal_end_card(
-            &self.commented(deck),
+            &self.rewritten(deck, true),
             &self.startup,
         )
+    }
+
+    fn rewritten(&self, text: &str, in_bodies: bool) -> String {
+        let mut rewritten = String::with_capacity(text.len() + 2 * self.cards.len());
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            let card = self.cards.iter().find(|(lines, _)| lines.contains(&index));
+            if card.is_some() {
+                rewritten.push_str("* ");
+            }
+            rewritten.push_str(line);
+            if let Some((lines, Some(cards))) = card
+                && in_bodies
+                && index + 1 == lines.end
+            {
+                if !line.ends_with('\n') {
+                    rewritten.push('\n');
+                }
+                rewritten.push_str(cards);
+            }
+        }
+        rewritten
     }
 }
 
@@ -172,7 +190,9 @@ impl DeckBiasLoads {
 /// A run solves its deck with no folder to read a file from, so the files
 /// are read as the run is prepared and their cards travel in the deck
 /// ([`DeckBiasLoads::joined`]), where the run's identity covers what was
-/// read.
+/// read. A card in a subcircuit's body, as a block's sheet is written, keeps
+/// its file's cards in that body, where they set the subcircuit's own nodes
+/// at every instance of it, as LTspice reads such a card.
 ///
 /// # Errors
 ///
@@ -207,7 +227,7 @@ pub(crate) fn read_loads(
             .skip(first + 1)
             .take_while(|line| line.trim_start().starts_with('+'))
             .count();
-        cards.push(first..first + 1 + continued);
+        cards.push((first..first + 1 + continued, load.subcircuit.is_some()));
         let (path, text) = read(&load.path)
             .map_err(|refusal| PreparationError::new(PreparationStage::SourceChecks, refusal))?;
         files.push((load.path.clone(), path, text));
@@ -224,12 +244,23 @@ pub(crate) fn read_loads(
                 })
         })?;
     let mut startup = String::new();
-    for (_, _, text) in &files {
-        for card in startup_lines(text) {
-            startup.push_str(card);
-            startup.push('\n');
-        }
-    }
+    let cards = cards
+        .into_iter()
+        .zip(&files)
+        .map(|((lines, in_body), (_, _, text))| {
+            let mut read = String::new();
+            for card in startup_lines(text) {
+                read.push_str(card);
+                read.push('\n');
+            }
+            if in_body {
+                (lines, Some(read))
+            } else {
+                startup.push_str(&read);
+                (lines, None)
+            }
+        })
+        .collect();
     Ok(Some(DeckBiasLoads { cards, startup }))
 }
 
@@ -245,88 +276,6 @@ fn startup_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(|line| line.trim().trim_start_matches('\u{feff}'))
         .filter(|line| !line.is_empty() && !line.starts_with('*'))
-}
-
-/// `deck` with each `.LOADBIAS` card written inside a `.subckt` body read
-/// where it stands: the card left as a comment and the startup cards of the
-/// file it names, read through `read`, following it in the body; `None` when
-/// no card stands in a body.
-///
-/// LTspice reads such a card for the block alone: its file's cards name the
-/// block's own nodes and set them at every instance of the block. A block's
-/// sheet in a design is written as such a body, so a card typed on it is read
-/// the same way.
-///
-/// # Errors
-///
-/// The refusal `read` words, and a line of a file that is not a startup
-/// card, by its number.
-pub(crate) fn read_block_loads(
-    deck: &str,
-    read: &dyn Fn(&str) -> BiasFileText,
-    abort: &dyn AbortSignal,
-) -> Result<Option<String>, PreparationError> {
-    if !spells_loadbias(deck) {
-        return Ok(None);
-    }
-    let newline = if deck.contains("\r\n") { "\r\n" } else { "\n" };
-    let lines = deck.split_inclusive('\n').collect::<Vec<_>>();
-    let refuse = |words: String| PreparationError::new(PreparationStage::SourceChecks, words);
-    let mut joined = String::with_capacity(deck.len());
-    let mut read_any = false;
-    let mut depth = 0_usize;
-    let mut index = 0;
-    while let Some(line) = lines.get(index) {
-        let mut words = line.split_whitespace();
-        let head = words.next().unwrap_or_default();
-        if head.eq_ignore_ascii_case(".subckt") {
-            depth += 1;
-        } else if head.eq_ignore_ascii_case(".ends") {
-            depth = depth.saturating_sub(1);
-        } else if depth > 0 && head.eq_ignore_ascii_case(".loadbias") {
-            PreparationError::check_abort(abort)?;
-            let mut name = words.collect::<Vec<_>>().join(" ");
-            let mut end = index + 1;
-            while let Some(more) = lines
-                .get(end)
-                .and_then(|line| line.trim_start().strip_prefix('+'))
-            {
-                name.push(' ');
-                name.push_str(more.trim());
-                end += 1;
-            }
-            let name = name.trim().trim_matches(['"', '\'']);
-            let (path, text) = read(name).map_err(refuse)?;
-            // The same reading the form's field gets: a line that is not a
-            // startup card is refused, by its number.
-            let load = OpBiasFile {
-                name: name.to_owned(),
-                path: Some(path.display().to_string()),
-                text: Some(text.to_string()),
-            };
-            let mut probe = rspice_core::Netlist::parse("bias file\n.end\n")
-                .map_err(|error| refuse(error.to_string()))?;
-            start_from(&mut probe, &load, abort).map_err(|error| {
-                PreparationError::check_abort(abort)
-                    .err()
-                    .unwrap_or_else(|| refuse(error.to_string()))
-            })?;
-            for line in &lines[index..end] {
-                joined.push_str("* ");
-                joined.push_str(line);
-            }
-            for card in startup_lines(&text) {
-                joined.push_str(card);
-                joined.push_str(newline);
-            }
-            read_any = true;
-            index = end;
-            continue;
-        }
-        joined.push_str(line);
-        index += 1;
-    }
-    Ok(read_any.then_some(joined))
 }
 
 /// The files a deck's `.LOADBIAS` cards name, answered from what was read:
@@ -441,6 +390,7 @@ pub fn start_from(
     netlist.bias_files.loads.push(BiasLoad {
         path: load.name.clone(),
         origin,
+        subcircuit: None,
         resolved_path: None,
     });
     netlist.resolve_bias_loads_with_abort(&ReadBiasFile { path: &path, text }, abort)
@@ -617,41 +567,42 @@ mod tests {
         );
     }
 
-    /// A card inside a block's body is read where it stands, so its file's
-    /// cards set the block's own nodes; a card at the top is left to
-    /// [`read_loads`], and a file that cannot be used is refused.
+    /// A card in a subcircuit's body, as a block's sheet is written, keeps
+    /// its file's cards in that body, where they set the block's own nodes,
+    /// while a card at the top joins its file's cards to the deck's own; a
+    /// file that cannot be used is refused.
     #[test]
-    fn a_card_in_a_blocks_body_is_read_into_the_body() {
-        let deck = "rc\r\nX1 in out filter\r\n.subckt filter a b\r\nR1 a b 1k\r\n\
-                    .LOADBIAS\r\n+ 'start.txt'\r\nC1 b 0 1u\r\n.ends filter\r\n\
-                    .loadbias top.txt\r\nV1 in 0 1\r\n.op\r\n.end\r\n";
+    fn a_card_in_a_blocks_body_keeps_its_files_cards_in_the_body() {
+        let deck = "rc\nX1 in out filter\n.subckt filter a b\nR1 a b 1k\n.LOADBIAS\n\
+                    + \"start.txt\"\nC1 b 0 1u\n.ends filter\n.loadbias top.txt\nV1 in 0 1\n\
+                    .op\n.end\n";
         let asked = std::cell::RefCell::new(Vec::new());
         let read = |name: &str| {
             asked.borrow_mut().push(name.to_owned());
-            file("* saved\n.ic V(b)=0.25\n")
+            file(match name {
+                "start.txt" => "* saved\n.ic V(b)=0.25\n",
+                _ => ".nodeset V(out)=0.5\n",
+            })
         };
-        let joined = read_block_loads(deck, &read, &NoAbort)
+        let loads = read_loads(deck, &read, Default::default(), &NoAbort)
             .expect("reads")
-            .expect("a card in a body");
-        assert_eq!(asked.into_inner(), ["start.txt"]);
+            .expect("the deck names files");
+        assert_eq!(asked.into_inner(), ["start.txt", "top.txt"]);
         assert_eq!(
-            joined,
-            "rc\r\nX1 in out filter\r\n.subckt filter a b\r\nR1 a b 1k\r\n\
-             * .LOADBIAS\r\n* + 'start.txt'\r\n.ic V(b)=0.25\r\nC1 b 0 1u\r\n.ends filter\r\n\
-             .loadbias top.txt\r\nV1 in 0 1\r\n.op\r\n.end\r\n"
+            loads.joined(deck),
+            "rc\nX1 in out filter\n.subckt filter a b\nR1 a b 1k\n* .LOADBIAS\n\
+             * + \"start.txt\"\n.ic V(b)=0.25\nC1 b 0 1u\n.ends filter\n* .loadbias top.txt\n\
+             V1 in 0 1\n.op\n.nodeset V(out)=0.5\n.end\n"
         );
 
-        let top = "rc\nV1 in 0 1\n.loadbias top.txt\n.op\n.end\n";
-        let unread = read_block_loads(top, &|name| panic!("{name} is read"), &NoAbort);
-        assert!(unread.expect("nothing to read").is_none());
-
-        let missing = read_block_loads(deck, &|name| Err(format!("{name} is gone")), &NoAbort)
-            .expect_err("refused")
-            .to_string();
+        let refused = |read: &dyn Fn(&str) -> BiasFileText| {
+            read_loads(deck, read, Default::default(), &NoAbort)
+                .expect_err("refused")
+                .to_string()
+        };
+        let missing = refused(&|name| Err(format!("{name} is gone")));
         assert!(missing.contains("start.txt is gone"), "{missing}");
-        let bad = read_block_loads(deck, &|_| file(".ic V(b)=1\nR2 a b 1k\n"), &NoAbort)
-            .expect_err("refused")
-            .to_string();
+        let bad = refused(&|_| file(".ic V(b)=1\nR2 a b 1k\n"));
         assert!(bad.contains("bias.txt") && bad.contains("line 2"), "{bad}");
     }
 
