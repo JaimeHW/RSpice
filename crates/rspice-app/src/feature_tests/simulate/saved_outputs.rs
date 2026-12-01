@@ -378,7 +378,7 @@ fn the_output_check_is_built_once_until_the_plan_changes() {
     );
 
     e.press("Save: all signals", Role::Button);
-    e.press("Selected only", Role::MenuItemRadio);
+    e.press("Selected only", Role::RadioButton);
     assert_eq!(
         e.replay
             .app

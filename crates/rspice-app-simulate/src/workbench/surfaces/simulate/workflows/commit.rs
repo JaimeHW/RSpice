@@ -21,37 +21,10 @@ pub(crate) fn commit_plan_change(
         crate::product::SimulationPlanId,
     ) -> Result<(), String>,
 ) -> bool {
-    let step = cx.model.setup_snapshot(SetupParts::PLAN_DATA);
-    let mut workspace = cx.model.workspace.clone();
-    let mut setup = cx.model.sim_setup.clone();
-    let outcome = change(&mut workspace, plan_id)
-        .and_then(|()| {
-            workspace
-                .content
-                .validate_simulation_configuration()
-                .map_err(|error| error.to_string())
-        })
-        .and_then(|()| {
-            // A change only to what is read from a run leaves the runs
-            // current; the plan's model says which changes are.
-            setup
-                .commit_active_plan_payload_change(
-                    detail.to_owned(),
-                    cx.model.workspace.content.plan_data(plan_id),
-                    workspace.content.plan_data(plan_id),
-                )
-                .map_err(|error| error.to_string())
-        });
-    match outcome {
-        Ok(receipt) => {
-            cx.model.workspace = workspace;
-            cx.model.sim_setup = setup;
-            // One step of the setup's history, named for the page that took
-            // it.
-            cx.model
-                .record_setup_change(cx.state.simulation_page.label(), step);
+    let page = cx.state.simulation_page.label();
+    match cx.model.commit_plan_payload(plan_id, detail, page, change) {
+        Ok(()) => {
             crate::workbench::simulate::invalidate_preflight(cx);
-            cx.model.record_plan_receipt(receipt.status_line());
             true
         }
         Err(error) => {

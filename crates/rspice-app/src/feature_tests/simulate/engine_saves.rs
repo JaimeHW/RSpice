@@ -240,6 +240,182 @@ fn a_narrowing_choice_reaches_the_deck_and_changes_what_is_stored() {
     }
 }
 
+/// A 1 V source driving `in`, and a two-rung ladder drawn as its own cell,
+/// placed as `x1` from `in` to ground; a 2 µs transient over them.
+fn ladder_block(e: &mut Engineer) {
+    e.schematic_cell("ladder");
+    super::saved_outputs::ladder(e, 2);
+    e.pins("a", "Input", &[(100, 400)]);
+    e.pins("b", "Output", &[(250, 400)]);
+    e.symbol_from_schematic("ladder");
+    e.top_sheet();
+    let pins = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Instance", "vin"), ("DC voltage, V", "1")],
+    );
+    e.connect(&pins, &["in", "0"]);
+    let pins = e.place("ladder", "ladder", (500, 100), &[("Instance", "x1")]);
+    for (port, at) in &pins {
+        if port.eq_ignore_ascii_case("a") {
+            e.label(*at, "in");
+        } else {
+            e.ground(*at);
+        }
+    }
+    e.transient("1u", "2u");
+}
+
+/// Right-clicking a drawn block's instance offers its two save rows, each
+/// the plan's rule for that block: a press sets the rule as one step of the
+/// setup's history, the row is then ticked, and one Undo takes it back. A
+/// resistor's menu has neither row.
+#[test]
+fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
+    use egui::accesskit::Role;
+    use rspice_simulation_contract::save_blocks::{SaveBlockKeep, SaveBlockRule, SaveBlockTarget};
+
+    let mut engineer = Engineer::new_project("block menu");
+    let e = &mut engineer;
+    ladder_block(e);
+    let rules = |e: &Engineer| -> Vec<SaveBlockRule> {
+        let model = &e.replay.app.state.model;
+        let plan = model.sim_setup.stable_analysis_plan().expect("a plan").id();
+        model
+            .workspace
+            .content
+            .plan_data(plan)
+            .map(|payload| payload.save_blocks.clone())
+            .unwrap_or_default()
+    };
+    let origin = |e: &Engineer, name: &str| {
+        e.replay
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name.eq_ignore_ascii_case(name))
+            .map(|component| component.pos)
+            .expect("the part is on the sheet")
+    };
+    let menu = |e: &mut Engineer, at| {
+        e.tap(at);
+        let pos = e.screen(at);
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        e.step(vec![egui::Event::PointerMoved(pos), secondary(true)]);
+        e.step(vec![secondary(false)]);
+        e.step(Vec::new()).to_vec()
+    };
+    let row = |shown: &[crate::feature_tests::replay::Control], label: &str| {
+        shown
+            .iter()
+            .find(|control| control.label == label)
+            .map(|control| control.role)
+    };
+
+    let x1 = origin(e, "x1");
+    let shown = menu(e, x1);
+    assert!(
+        row(&shown, "Save every level inside").is_some()
+            && row(&shown, "Skip when saving").is_some(),
+        "a drawn block's menu offers both rows"
+    );
+    e.press("Save every level inside", Role::MenuItemCheckBox);
+    let held = rules(e);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].keep, SaveBlockKeep::EveryLevel);
+    let SaveBlockTarget::Instance(path) = &held[0].target else {
+        panic!("an instance rule: {held:?}");
+    };
+    assert!(path.to_string().eq_ignore_ascii_case("/x1"), "{path}");
+    assert!(
+        matches!(
+            e.replay.app.state.model.undo_simulation_setup(),
+            Some(Ok(_))
+        ),
+        "the rule is a step of Undo"
+    );
+    assert!(rules(e).is_empty(), "one step of Undo takes the rule back");
+
+    let vin = origin(e, "vin");
+    let shown = menu(e, vin);
+    assert_eq!(
+        row(&shown, "Save every level inside"),
+        None,
+        "a source has no block"
+    );
+    e.escape();
+}
+
+/// The bytes the Save panel says a run of the open test keeps, then the
+/// bytes of the store files a run of it writes, what the per-run limit
+/// counts.
+fn estimated_and_kept(e: &mut Engineer) -> (u64, u64) {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::save_estimate;
+
+    let estimated = {
+        let app = &e.replay.app;
+        save_estimate(&app.state.model, &app.simulation_controller)
+            .expect("the test and its design resolve")
+            .bytes
+    };
+    let run = e.run();
+    let segments: std::collections::BTreeSet<String> = run
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.waveforms)
+        .flat_map(|wave| [&wave.x, &wave.y])
+        .filter_map(|values| values.stored_window().map(|(source, _)| source.store()))
+        .collect();
+    assert!(!segments.is_empty(), "the run keeps its samples in a store");
+    let kept = segments
+        .iter()
+        .map(|segment| {
+            std::fs::metadata(segment)
+                .unwrap_or_else(|error| panic!("{segment}: {error}"))
+                .len()
+        })
+        .sum();
+    (estimated, kept)
+}
+
+/// What the Save panel says a run keeps against what a run keeps: within a
+/// factor of two, on a flat divider and on a ladder drawn as a block, each
+/// saving everything and saving its top level only.
+#[test]
+fn the_save_panels_size_is_within_a_factor_of_two_of_what_a_run_keeps() {
+    let mut flat = Engineer::new_project("flat");
+    divider(&mut flat);
+    let mut nested = Engineer::new_project("nested");
+    ladder_block(&mut nested);
+    let mut missed = Vec::new();
+    for (design, e) in [
+        ("the divider", &mut flat),
+        ("the ladder block", &mut nested),
+    ] {
+        for levels in [None, Some(0)] {
+            save_policy(e, |policy| policy.levels = levels);
+            let (estimated, kept) = estimated_and_kept(e);
+            let ratio = estimated as f64 / kept as f64;
+            if !(0.5..=2.0).contains(&ratio) {
+                missed.push(format!(
+                    "{design} at levels {levels:?}: the panel says {estimated} bytes, a run wrote {kept}"
+                ));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
 /// A 1 V source, 1 V AC, driving `in`, and resistors of 1 kΩ, 3 kΩ and 7 kΩ
 /// in series to ground through `mid` and `out`: `out` is 7/11 V, which no
 /// single precision float holds exactly; a 10 µs transient over them.
@@ -497,16 +673,16 @@ fn undo_restores(e: &mut Engineer, before: SimulationSavePolicy, what: &str) {
     assert_eq!(policy(e), before, "one step of Undo takes {what} back");
 }
 
-/// Each row of the Save menu on the Outputs page sets its choice in the
+/// Each choice of the Save panel on the Outputs page sets its choice in the
 /// plan, and one step of Undo takes it back: the levels, the currents,
-/// power, device quantities and single precision. The count of levels below
-/// the top is typed into its field. Under "Selected only" the rows that
-/// shape "Save all" are greyed and take no press, and single precision still
-/// applies.
+/// power, operating points, digital events, single precision and the points
+/// kept. The count of levels below the top is typed into its field. Under
+/// "Selected only" the rows that shape "All signals" are greyed and take no
+/// press, and single precision still applies.
 #[test]
-fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
+fn each_save_panel_choice_sets_the_plans_choice_and_one_undo_takes_it_back() {
     use egui::accesskit::Role;
-    use rspice_simulation_contract::output_policy::SavedPrecision;
+    use rspice_simulation_contract::output_policy::{KeptPoints, SavedPrecision};
 
     let mut engineer = Engineer::new_project("menu");
     let e = &mut engineer;
@@ -515,32 +691,34 @@ fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
     /// A row's label and role, and the choice pressing it makes.
     type MenuPress = (&'static str, Role, fn(&mut SimulationSavePolicy));
 
-    let rows: [MenuPress; 7] = [
-        ("Top level only", Role::MenuItemRadio, |policy| {
+    let rows: [MenuPress; 9] = [
+        ("Top level only", Role::RadioButton, |policy| {
             policy.levels = Some(0);
         }),
-        ("Levels below the top", Role::MenuItemRadio, |policy| {
+        ("Levels below the top", Role::RadioButton, |policy| {
             policy.levels = Some(1);
         }),
-        ("Source currents only", Role::MenuItemRadio, |policy| {
+        ("Sources only", Role::RadioButton, |policy| {
             policy.currents = SavedCurrents::Sources;
         }),
-        ("Every terminal current", Role::MenuItemRadio, |policy| {
+        ("Every terminal", Role::RadioButton, |policy| {
             policy.currents = SavedCurrents::AllTerminals;
         }),
-        ("Device power", Role::MenuItemCheckBox, |policy| {
+        ("Device power", Role::CheckBox, |policy| {
             policy.power = true;
         }),
-        (
-            "Device operating-point quantities",
-            Role::MenuItemCheckBox,
-            |policy| policy.device_quantities = true,
-        ),
-        (
-            "Keep waveforms in single precision",
-            Role::MenuItemCheckBox,
-            |policy| policy.precision = SavedPrecision::Single,
-        ),
+        ("Operating points", Role::CheckBox, |policy| {
+            policy.device_quantities = true;
+        }),
+        ("Digital events", Role::CheckBox, |policy| {
+            policy.digital_events = false;
+        }),
+        ("Single", Role::RadioButton, |policy| {
+            policy.precision = SavedPrecision::Single;
+        }),
+        ("Within a tolerance", Role::RadioButton, |policy| {
+            policy.kept_points = KeptPoints::WithinTolerance;
+        }),
     ];
     for (row, role, set) in rows {
         let before = policy(e);
@@ -568,7 +746,7 @@ fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
     e.type_text("3");
     e.key(egui::Key::Enter, egui::Modifiers::NONE);
     let three = policy(e);
-    e.press("Every level", Role::MenuItemRadio);
+    e.press("Every level", Role::RadioButton);
     assert_eq!(policy(e).levels, None, "every level");
     e.escape();
     undo_restores(e, three, "Every level");
@@ -579,10 +757,10 @@ fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
     });
     let before = policy(e);
     e.open_save_menu();
-    e.press("Top level only", Role::MenuItemRadio);
-    e.press("Device power", Role::MenuItemCheckBox);
+    e.press("Top level only", Role::RadioButton);
+    e.press("Device power", Role::CheckBox);
     assert_eq!(policy(e), before, "a greyed row takes no press");
-    e.press("Keep waveforms in single precision", Role::MenuItemCheckBox);
+    e.press("Single", Role::RadioButton);
     assert_eq!(policy(e).precision, SavedPrecision::Single);
     e.escape();
     undo_restores(e, before, "single precision under Selected only");
@@ -598,34 +776,13 @@ fn each_save_menu_row_sets_the_plans_choice_and_one_undo_takes_it_back() {
 fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
     use egui::accesskit::Role;
     use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::{
-        save_hover, save_label,
+        OverLimit, save_hover, save_label,
     };
     use rspice_results::analysis_type::AnalysisType;
 
     let mut engineer = Engineer::new_project("levels");
     let e = &mut engineer;
-    e.schematic_cell("ladder");
-    super::saved_outputs::ladder(e, 2);
-    e.pins("a", "Input", &[(100, 400)]);
-    e.pins("b", "Output", &[(250, 400)]);
-    e.symbol_from_schematic("ladder");
-    e.top_sheet();
-    let pins = e.place(
-        "voltage source",
-        "Voltage Source",
-        (100, 100),
-        &[("Instance", "vin"), ("DC voltage, V", "1")],
-    );
-    e.connect(&pins, &["in", "0"]);
-    let pins = e.place("ladder", "ladder", (500, 100), &[("Instance", "x1")]);
-    for (port, at) in &pins {
-        if port.eq_ignore_ascii_case("a") {
-            e.label(*at, "in");
-        } else {
-            e.ground(*at);
-        }
-    }
-    e.transient("1u", "2u");
+    ladder_block(e);
 
     let every = e.run();
     let names = held(&every, AnalysisType::Transient);
@@ -635,10 +792,10 @@ fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
 
     e.setup_page("Outputs");
     e.open_save_menu();
-    e.press("Top level only", Role::MenuItemRadio);
+    e.press("Top level only", Role::RadioButton);
     e.escape();
     assert_eq!(policy(e).levels, Some(0));
-    let label = save_label(&policy(e));
+    let label = save_label(&policy(e), &[], OverLimit::No);
     assert_eq!(label, "Save: all signals, custom");
     assert_eq!(
         save_hover(&policy(e)),
@@ -657,7 +814,11 @@ fn top_level_only_from_the_save_menu_keeps_no_signal_inside_a_subcircuit() {
         device_quantities: true,
         ..policy(e)
     };
-    assert_eq!(save_label(&everything), label, "the label keeps its width");
+    assert_eq!(
+        save_label(&everything, &[], OverLimit::No),
+        label,
+        "the label keeps its width"
+    );
     assert_eq!(
         save_hover(&everything),
         "Keeps node voltages down to 12 levels below the top, with every terminal current, \

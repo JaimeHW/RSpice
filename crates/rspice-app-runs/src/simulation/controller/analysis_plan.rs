@@ -59,6 +59,41 @@ impl SimulationController {
             .collect()
     }
 
+    /// What each analysis the plan runs keeps, for the Save panel's size:
+    /// its own points (a transient's at the plan's fixed interval, when it
+    /// keeps points at one) times the Run Set points it runs at, in the
+    /// plan's order, and the workload the capture ledger prices the outputs
+    /// over. `None` when the plan does not prepare.
+    pub fn save_points(
+        &self,
+        model: &Model,
+    ) -> Option<(Vec<u64>, rspice_simulation::capture_ledger::CaptureWorkload)> {
+        let plan = Self::build_analysis_plan(&model.sim_setup).ok()?;
+        let tasks = Self::build_queue_from_plan(model, &plan).ok()?;
+        let workload = rspice_simulation::capture_ledger::plan_capture_workload(
+            &model.sim_setup.run_set,
+            model.sim_setup.reference_pvt,
+            tasks.iter().map(|task| (task.instance_id(), task.run_at())),
+        );
+        let policy = &model.sim_setup.save_policy;
+        let interval = (policy.kept_points
+            == rspice_simulation_contract::output_policy::KeptPoints::FixedInterval)
+            .then_some(policy.interval)
+            .flatten();
+        let points = tasks
+            .iter()
+            .map(|task| {
+                rspice_simulation::output_contract::analysis_point_count(
+                    &task.queued_analysis().spec,
+                    interval,
+                )
+                .unwrap_or(1)
+                .saturating_mul(workload.points_for(task.instance_id()))
+            })
+            .collect();
+        Some((points, workload))
+    }
+
     pub(super) fn build_analysis_plan(
         state: &SimulationSetup,
     ) -> Result<FrozenSimulationPlan, Vec<String>> {

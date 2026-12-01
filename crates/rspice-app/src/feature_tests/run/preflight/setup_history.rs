@@ -306,10 +306,10 @@ fn save_policy(app: &RSpiceApp) -> String {
     format!("{:?}", app.state.model.sim_setup.save_policy)
 }
 
-/// A switch in the Outputs page's Save menu is one step: Undo puts the
+/// A switch in the Outputs page's Save panel is one step: Undo puts the
 /// choice back exactly, and Redo flips it again.
 #[test]
-fn a_save_menu_switch_is_one_step_put_back_exactly() {
+fn a_save_panel_switch_is_one_step_put_back_exactly() {
     let mut page = Page::open_on(app_with_a_moded_device("").0, SimulationPage::Outputs);
     let before = save_policy(&page.app);
     page.click("Save: all signals");

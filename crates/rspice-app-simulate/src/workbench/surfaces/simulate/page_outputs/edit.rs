@@ -1,7 +1,10 @@
 //! Every change the Outputs page makes to the test, each one step of Undo.
 
 use rspice_results::specification::SpecificationComparison;
-use rspice_simulation_contract::output_policy::{SavedCurrents, SavedPrecision};
+use rspice_simulation_contract::output_policy::{
+    KeptPoints, SavedCurrents, SavedPrecision, SimulationSavePolicy,
+};
+use rspice_simulation_contract::save_blocks::{SaveBlockKeep, SaveBlockTarget, with_rule};
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 
 use crate::product::{AnalysisInstanceId, SavedOutputId, SimulationPlanId};
@@ -22,8 +25,8 @@ use crate::workbench::surfaces::verify::specifications::{measurement_name_for, n
 use super::super::workflows::{commit_plan_change, unique_copy_name};
 use super::{Col, NewRow, OpenCell, RefusedCell, Row};
 
-/// One choice in the bar's Save menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One choice in the Save panel.
+#[derive(Debug, Clone, PartialEq)]
 pub enum SaveChoice {
     /// What a run keeps beside the outputs.
     Mode(OutputSelectionMode),
@@ -44,6 +47,22 @@ pub enum SaveChoice {
     PlotWhileRunning(bool),
     /// Whether a failed or stopped run keeps the waveforms it had.
     KeepFailedWaveforms(bool),
+    /// Whether a run keeps every change on an event-driven net.
+    DigitalEvents(bool),
+    /// Which of the points a transient solves its waveforms keep.
+    KeptPoints(KeptPoints),
+    /// The tolerances "Within a tolerance" keeps points to: a fraction and
+    /// an amount in each signal's unit.
+    Tolerance { relative: f64, absolute: f64 },
+    /// The interval "At a fixed interval" keeps points at, in seconds.
+    Interval(f64),
+    /// Words typed for a number that are not one, and what to type.
+    UnreadableNumber(&'static str),
+    /// Each of these blocks kept at every level, skipped, or left to Keep
+    /// and Depth (`None`).
+    Blocks(Vec<SaveBlockTarget>, Option<SaveBlockKeep>),
+    /// Every choice back to its default; the block rules stay.
+    RestoreDefaults,
 }
 
 /// The active plan, when it resolves.
@@ -80,10 +99,93 @@ fn limit_of(model: &Model, id: SavedOutputId) -> Option<&SpecificationDefinition
         .find(|definition| definition.output == Some(id))
 }
 
-/// Apply one choice of the Save menu as one step of Undo.
+/// Set the block rules `targets` hold to `keep`, as one step of Undo.
+fn apply_block_rules(
+    cx: &mut Cx<'_, SimulateFeature>,
+    targets: &[SaveBlockTarget],
+    keep: Option<SaveBlockKeep>,
+) {
+    let Some(plan_id) = plan_id(cx.model) else {
+        return;
+    };
+    let named = match targets {
+        [SaveBlockTarget::Instance(path)] => path.to_string(),
+        [SaveBlockTarget::Cell(cell)] => format!("every {cell}"),
+        many => format!("{} blocks", many.len()),
+    };
+    let detail = match keep {
+        Some(SaveBlockKeep::EveryLevel) => format!("A run saves every level inside {named}."),
+        Some(SaveBlockKeep::Skip) => format!("A run skips {named} when saving."),
+        None => format!("Keep and Depth decide what a run saves of {named}."),
+    };
+    commit_plan_change(cx, plan_id, &detail, |workspace, plan_id| {
+        let payload = workspace
+            .content
+            .plan_data_mut(plan_id)
+            .ok_or_else(|| "The open test has no outputs record.".to_owned())?;
+        for target in targets {
+            payload.save_blocks = with_rule(&payload.save_blocks, target, keep);
+        }
+        Ok(())
+    });
+}
+
+/// Apply one choice of the Save panel as one step of Undo.
 pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
     let mut policy = cx.model.sim_setup.save_policy;
     let detail = match choice {
+        SaveChoice::Blocks(targets, keep) => {
+            apply_block_rules(cx, &targets, keep);
+            return;
+        }
+        SaveChoice::UnreadableNumber(what) => {
+            record_plan_refusal(cx, what);
+            return;
+        }
+        SaveChoice::DigitalEvents(on) => {
+            policy.digital_events = on;
+            if on {
+                "A run saves every change on an event-driven net.".to_owned()
+            } else {
+                "A run saves the event-driven nets its outputs read alone.".to_owned()
+            }
+        }
+        SaveChoice::KeptPoints(kept) => {
+            policy.kept_points = kept;
+            match kept {
+                KeptPoints::EverySolved => "A transient keeps every point it solves.",
+                KeptPoints::WithinTolerance => "A transient keeps its points within a tolerance.",
+                KeptPoints::FixedInterval => "A transient keeps its points at a fixed interval.",
+            }
+            .to_owned()
+        }
+        SaveChoice::Tolerance { relative, absolute } => {
+            if !(relative.is_finite() && relative > 0.0 && absolute.is_finite() && absolute > 0.0) {
+                record_plan_refusal(cx, "Each tolerance must be greater than zero.");
+                return;
+            }
+            policy.relative_tolerance = relative;
+            policy.absolute_tolerance = absolute;
+            "A transient keeps its points within new tolerances.".to_owned()
+        }
+        SaveChoice::Interval(interval) => {
+            if !(interval.is_finite() && interval > 0.0) {
+                record_plan_refusal(cx, "The interval must be greater than zero.");
+                return;
+            }
+            policy.interval = Some(interval);
+            "A transient keeps its points at a new interval.".to_owned()
+        }
+        SaveChoice::RestoreDefaults => {
+            // The run counts and the disk a run may take are the project's,
+            // not the panel's.
+            policy = SimulationSavePolicy {
+                retained_dataset_limit: policy.retained_dataset_limit,
+                maximum_storage_bytes: policy.maximum_storage_bytes,
+                ..SimulationSavePolicy::default()
+            };
+            "A run saves what it saves by default.".to_owned()
+        }
         SaveChoice::Mode(mode) => {
             policy.output_selection_mode = mode;
             match mode {

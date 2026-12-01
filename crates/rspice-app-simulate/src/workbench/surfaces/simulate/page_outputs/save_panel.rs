@@ -1,0 +1,1314 @@
+//! The Save panel: what a run keeps, opened from the bar's Save button.
+//!
+//! A size strip says what a run of the test keeps and where that stands
+//! against the per-run limit; below it, what the engine keeps (Signals),
+//! which blocks it keeps whole or skips (Blocks) and what it keeps of the
+//! waveforms (Waveforms); a footer restores the defaults. Each change
+//! applies as it is made, one step of Undo, and the panel stays open.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use rspice_simulation::output_contract::selection::{OccurrenceNets, occurrences_inside_range};
+use rspice_simulation_contract::output_policy::{
+    KeptPoints, OutputSelectionMode, SavedCurrents, SavedPrecision, SimulationSavePolicy,
+};
+use rspice_simulation_contract::save_blocks::{
+    BlockAt, SaveBlockKeep, SaveBlockRule, SaveBlockTarget, rule_for, rule_in_force,
+};
+use rspice_vocabulary::quantity::engineering::{
+    EngineeringPrecision, format_engineering_display_with, parse_engineering_value,
+};
+
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::{
+    AnchoredPanel, Button, CheckState, SWITCH_WIDTH, SegmentedWidth, name_control, paint_check_box,
+    paint_switch, search_field, segmented,
+};
+use crate::workbench::framework::feature::Cx;
+use crate::workbench::simulate::SimulateFeature;
+
+use super::edit::SaveChoice;
+use super::save_estimate::{OverLimit, SaveEstimate, save_estimate};
+use super::{TABLE_ID, save_hover};
+
+/// The panel's width, as the mockup draws it.
+const PANEL_WIDTH: f32 = 610.0;
+/// Where a row's name starts, and where its control does.
+const LABEL_X: f32 = 22.0;
+const CONTROL_X: f32 = 142.0;
+/// A settings row, a section band, the size strip and a table row.
+const ROW_HEIGHT: f32 = 28.0;
+const BAND_HEIGHT: f32 = 22.0;
+const STRIP_HEIGHT: f32 = 34.0;
+const TABLE_ROW_HEIGHT: f32 = 24.0;
+/// The Blocks table's columns: where Cell starts, where Signals ends, and
+/// the centres of Every level and Skip.
+const CELL_X: f32 = 258.0;
+const SIGNALS_RIGHT: f32 = 432.0;
+const EVERY_LEVEL_X: f32 = 492.0;
+const SKIP_X: f32 = 562.0;
+/// The step a tree level indents its block's name by.
+const TREE_INDENT: f32 = 14.0;
+/// The size strip's meter.
+const METER_WIDTH: f32 = 96.0;
+/// The widest the Blocks table grows before it scrolls inside the panel.
+const BLOCK_ROWS_SHOWN: f32 = 7.0;
+
+/// The bar's Save button and, while it is open, its panel. Returns the
+/// choice made in the panel this frame.
+pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SaveChoice> {
+    let policy = cx.model.sim_setup.save_policy;
+    let rules = super::check::plan_payload(cx.model)
+        .map(|payload| payload.save_blocks.clone())
+        .unwrap_or_default();
+    let estimate = save_estimate(cx.model, cx.handles.run_controller);
+    let limit = cx.model.run_retention().disk_per_run_bytes;
+    let over = estimate
+        .as_deref()
+        .map_or(OverLimit::No, |estimate| estimate.over(limit));
+    let response = Button::new(save_label(&policy, &rules, over))
+        .menu()
+        .warn(over != OverLimit::No)
+        .show(ui)
+        .on_hover_text(save_hover(&policy));
+    let shown = AnchoredPanel::new("simulate.outputs.save", PANEL_WIDTH).show(
+        ui,
+        &response,
+        |ui| size_strip(ui, estimate.as_deref(), limit),
+        |ui| {
+            let mut choice = None;
+            signals(ui, &policy, &rules, estimate.as_deref(), &mut choice);
+            if let Some(estimate) = estimate.as_deref() {
+                blocks(ui, &policy, &rules, estimate, &mut choice);
+            }
+            waveforms(ui, &policy, &mut choice);
+            choice
+        },
+        |ui| {
+            let mut choice = None;
+            footer(ui, &mut choice);
+            choice
+        },
+    );
+    shown.and_then(|((), body, footer)| body.or(footer))
+}
+
+/// The Save button's label: the mode, and whether a choice beside it or a
+/// block rule differs from its default; "over the limit" when a run of
+/// this size would be refused or stopped.
+#[must_use]
+pub fn save_label(
+    policy: &SimulationSavePolicy,
+    rules: &[SaveBlockRule],
+    over: OverLimit,
+) -> &'static str {
+    let custom = policy.is_custom() || !rules.is_empty();
+    match (over, policy.output_selection_mode, custom) {
+        (OverLimit::Refused | OverLimit::LikelyStopped, ..) => "Save: over the limit",
+        (_, OutputSelectionMode::ExplicitOnly, true) => "Save: selected only, custom",
+        (_, OutputSelectionMode::ExplicitOnly, false) => "Save: selected only",
+        (_, OutputSelectionMode::SaveAll, true) => "Save: all signals, custom",
+        (_, OutputSelectionMode::SaveAll, false) => "Save: all signals",
+    }
+}
+
+/// `count` with its thousands grouped: `3,480`.
+fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// `bytes` as a reader sizes a disk: `0.6 GB`, `40 MB`, `10 GB`.
+#[must_use]
+pub fn size_text(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let trimmed = |text: String| {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        }
+    };
+    let gb = bytes as f64 / GIB;
+    if gb >= 10.0 {
+        format!("{gb:.0} GB")
+    } else if gb >= 0.1 {
+        format!("{} GB", trimmed(format!("{gb:.1}")))
+    } else if gb >= 0.01 {
+        format!("{} GB", trimmed(format!("{gb:.2}")))
+    } else if bytes as f64 >= MIB {
+        format!("{:.0} MB", bytes as f64 / MIB)
+    } else {
+        format!("{} kB", (bytes as f64 / 1024.0).ceil())
+    }
+}
+
+/// Text laid out in `font`, to measure and paint.
+fn galley(ui: &Ui, text: &str, font: FontId, color: Color32) -> Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(text.to_owned(), font, color)
+}
+
+fn body_font() -> FontId {
+    theme::sans(tokens::FS_2, FontWeight::Regular)
+}
+
+fn strong_font() -> FontId {
+    theme::sans(tokens::FS_2, FontWeight::SemiBold)
+}
+
+/// Runs of text painted one after another from `left`, centred on `y`;
+/// returns where the last ends.
+fn paint_runs(ui: &Ui, left: f32, y: f32, runs: &[(&str, FontId, Color32)]) -> f32 {
+    let mut x = left;
+    for (text, font, color) in runs {
+        let laid = galley(ui, text, font.clone(), *color);
+        let width = laid.size().x;
+        ui.painter()
+            .galley(pos2(x, y - laid.size().y * 0.5), laid, *color);
+        x += width;
+    }
+    x
+}
+
+/// The size strip: what a run keeps against the per-run limit, and when it
+/// is over, a line that says what happens.
+fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, limit: u64) {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let over = estimate.map_or(OverLimit::No, |estimate| estimate.over(limit));
+    let height = if over == OverLimit::No {
+        STRIP_HEIGHT
+    } else {
+        STRIP_HEIGHT + ROW_HEIGHT - tokens::SP_3
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, c.bg_panel);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.border));
+    let y = rect.top() + STRIP_HEIGHT * 0.5;
+    let figure = if over == OverLimit::No {
+        c.text
+    } else {
+        c.warn
+    };
+    let sentence = match estimate {
+        Some(estimate) => {
+            let signals = grouped(estimate.signals);
+            let size = size_text(estimate.bytes);
+            let words = [
+                ("Each run keeps about ", body_font(), c.text_dim),
+                (signals.as_str(), strong_font(), figure),
+                (" signals, ", body_font(), c.text_dim),
+                (size.as_str(), strong_font(), figure),
+                (".", body_font(), c.text_dim),
+            ];
+            paint_runs(ui, rect.left() + LABEL_X, y, &words);
+            format!("Each run keeps about {signals} signals, {size}.")
+        }
+        None => {
+            let words = "A run's size is known once the test and its design resolve.";
+            paint_runs(
+                ui,
+                rect.left() + LABEL_X,
+                y,
+                &[(words, body_font(), c.text_faint)],
+            );
+            words.to_owned()
+        }
+    };
+    // The meter and the limit, right-aligned.
+    let limit_text = format!("{} limit", size_text(limit));
+    let laid = galley(ui, &limit_text, body_font(), c.text_dim);
+    let limit_left = rect.right() - LABEL_X - laid.size().x;
+    ui.painter()
+        .galley(pos2(limit_left, y - laid.size().y * 0.5), laid, c.text_dim);
+    let meter = Rect::from_center_size(
+        pos2(limit_left - tokens::SP_5 - METER_WIDTH * 0.5, y),
+        vec2(METER_WIDTH, 4.0),
+    );
+    ui.painter().rect_filled(meter, 2.0, c.bg_inset);
+    if let Some(estimate) = estimate {
+        let share = (estimate.bytes as f64 / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
+        let filled = Rect::from_min_size(
+            meter.min,
+            vec2((meter.width() * share).max(meter.height()), meter.height()),
+        );
+        let fill = if over == OverLimit::No {
+            c.accent
+        } else {
+            c.warn
+        };
+        ui.painter().rect_filled(filled, 2.0, fill);
+    }
+    let line = over.line();
+    if let Some(line) = line {
+        paint_runs(
+            ui,
+            rect.left() + LABEL_X,
+            rect.top() + STRIP_HEIGHT + (height - STRIP_HEIGHT) * 0.5 - tokens::SP_2,
+            &[(line, body_font(), c.warn)],
+        );
+    }
+    let spoken = match line {
+        Some(line) => format!("{sentence} {limit_text}. {line}"),
+        None => format!("{sentence} {limit_text}."),
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
+}
+
+/// A section band: its title, and a summary at its right.
+fn band(ui: &mut Ui, title: &str, summary: Option<&str>) {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), BAND_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, c.bg_panel_2);
+    for y in [rect.top(), rect.bottom()] {
+        ui.painter()
+            .hline(rect.x_range(), y, Stroke::new(1.0, c.border));
+    }
+    let font = theme::sans(tokens::FS_1, FontWeight::SemiBold);
+    ui.painter().text(
+        pos2(rect.left() + LABEL_X, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        font,
+        c.text,
+    );
+    if let Some(summary) = summary {
+        ui.painter().text(
+            pos2(rect.right() - LABEL_X, rect.center().y),
+            Align2::RIGHT_CENTER,
+            summary,
+            theme::sans(tokens::FS_1, FontWeight::Regular),
+            c.text_dim,
+        );
+    }
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Heading);
+        node.set_label(title);
+    });
+}
+
+/// One settings row: its name at the left, then what `add` draws from the
+/// control column, a hairline under it. Greyed with `unavailable`'s reason
+/// in its hover.
+fn row<R>(ui: &mut Ui, name: &str, unavailable: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + LABEL_X, rect.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        body_font(),
+        if unavailable.is_some() {
+            c.text_faint
+        } else {
+            c.text
+        },
+    );
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.border));
+    if let Some(reason) = unavailable {
+        response.on_hover_text(reason);
+    }
+    let control = Rect::from_min_max(
+        pos2(rect.left() + CONTROL_X, rect.top()),
+        pos2(rect.right() - LABEL_X, rect.bottom()),
+    );
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(control)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    inner.spacing_mut().item_spacing.x = tokens::SP_5;
+    if unavailable.is_some() {
+        inner.disable();
+    }
+    add(&mut inner)
+}
+
+/// A hint after a row's control, faint and short.
+fn hint(ui: &mut Ui, text: &str) {
+    let c = Tokens::get(ui.ctx()).color;
+    ui.label(
+        egui::RichText::new(text)
+            .color(c.text_faint)
+            .font(body_font()),
+    );
+}
+
+/// A switch, named for a reader of the screen; returns whether it was
+/// pressed.
+fn switch(ui: &mut Ui, name: &str, on: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(SWITCH_WIDTH, ROW_HEIGHT), Sense::click());
+    paint_switch(ui, rect.center(), on, response.hovered(), ui.clip_rect());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, name)
+    });
+    response.clicked()
+}
+
+/// A segmented control over `options`, `chosen` lit; the option pressed.
+fn choose(ui: &mut Ui, id: &'static str, options: &[&str], chosen: usize) -> Option<usize> {
+    let mut selected = chosen;
+    segmented(ui, id, options, &mut selected, SegmentedWidth::Natural).then_some(selected)
+}
+
+const ONLY_WITH_ALL: &str = "Only with All signals";
+
+/// The Signals section.
+fn signals(
+    ui: &mut Ui,
+    policy: &SimulationSavePolicy,
+    rules: &[SaveBlockRule],
+    estimate: Option<&SaveEstimate>,
+    choice: &mut Option<SaveChoice>,
+) {
+    band(ui, "Signals", None);
+    let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
+    let every_level_blocks = rules
+        .iter()
+        .filter(|rule| rule.keep == SaveBlockKeep::EveryLevel)
+        .count();
+    row(ui, "Keep", None, |ui| {
+        let chosen = usize::from(!all);
+        if let Some(picked) = choose(ui, "save.keep", &["All signals", "Selected only"], chosen) {
+            *choice = Some(SaveChoice::Mode(if picked == 0 {
+                OutputSelectionMode::SaveAll
+            } else {
+                OutputSelectionMode::ExplicitOnly
+            }));
+        }
+        if !all {
+            let c = Tokens::get(ui.ctx()).color;
+            let outputs = estimate.map_or(0, |estimate| estimate.outputs_saved);
+            let blocks = if every_level_blocks == 1 {
+                " block"
+            } else {
+                " blocks"
+            };
+            let mut job = egui::text::LayoutJob::default();
+            for (text, font, color) in [
+                (outputs.to_string(), strong_font(), c.text),
+                (
+                    " outputs ticked Save and ".to_owned(),
+                    body_font(),
+                    c.text_dim,
+                ),
+                (every_level_blocks.to_string(), strong_font(), c.text),
+                (blocks.to_owned(), body_font(), c.text_dim),
+            ] {
+                job.append(&text, 0.0, egui::TextFormat::simple(font, color));
+            }
+            ui.label(job);
+        }
+    });
+    row(ui, "Depth", (!all).then_some(ONLY_WITH_ALL), |ui| {
+        let chosen = match policy.levels {
+            None => 0,
+            Some(0) => 1,
+            Some(_) => 2,
+        };
+        let below = policy.levels.filter(|below| *below > 0);
+        if let Some(picked) = choose(
+            ui,
+            "save.depth",
+            &["Every level", "Top level only", "Levels below the top"],
+            chosen,
+        ) {
+            *choice = Some(SaveChoice::Levels(match picked {
+                0 => None,
+                1 => Some(0),
+                _ => Some(below.unwrap_or(1)),
+            }));
+        }
+        if let Some(typed) = count_field(ui, policy.levels) {
+            *choice = Some(typed);
+        }
+        if !all {
+            hint(ui, ONLY_WITH_ALL);
+        }
+    });
+    // Under "Selected only" these shape the blocks kept at every level.
+    let shaped = (!all && every_level_blocks == 0)
+        .then_some("Under Selected only, these apply to the blocks kept at every level");
+    row(ui, "Currents", shaped, |ui| {
+        let chosen = SavedCurrents::ALL
+            .iter()
+            .position(|currents| *currents == policy.currents)
+            .unwrap_or(0);
+        let labels = SavedCurrents::ALL.map(SavedCurrents::label);
+        if let Some(picked) = choose(ui, "save.currents", &labels, chosen) {
+            *choice = Some(SaveChoice::Currents(SavedCurrents::ALL[picked]));
+        }
+    });
+    row(ui, "Device power", shaped, |ui| {
+        if switch(ui, "Device power", policy.power) {
+            *choice = Some(SaveChoice::Power(!policy.power));
+        }
+        hint(ui, "Each device\u{2019}s dissipation");
+    });
+    row(ui, "Operating points", shaped, |ui| {
+        if switch(ui, "Operating points", policy.device_quantities) {
+            *choice = Some(SaveChoice::DeviceQuantities(!policy.device_quantities));
+        }
+        hint(ui, "gm, gds, vth and the rest, for each device");
+    });
+    row(ui, "Digital events", None, |ui| {
+        if switch(ui, "Digital events", policy.digital_events) {
+            *choice = Some(SaveChoice::DigitalEvents(!policy.digital_events));
+        }
+        hint(ui, "Every change on an event-driven net");
+    });
+}
+
+/// The count of levels below the top, beside the Depth choice: what is
+/// kept while "Levels below the top" is chosen, else one. Enter, Tab or a
+/// click away asks for what was typed; Escape leaves it.
+fn count_field(ui: &mut Ui, levels: Option<u32>) -> Option<SaveChoice> {
+    let shown = levels.filter(|below| *below > 0).unwrap_or(1).to_string();
+    let typed = typed_field(
+        ui,
+        "save.levels",
+        "Number of levels below the top",
+        &shown,
+        44.0,
+    )?;
+    match typed.parse::<u32>() {
+        Ok(count) if Some(count) == levels => None,
+        Ok(count) => Some(SaveChoice::Levels(Some(count))),
+        Err(_) => Some(SaveChoice::UnreadableLevels),
+    }
+}
+
+/// A short field showing `shown`; returns what the reader typed once they
+/// leave it with something else, or press Enter on it.
+fn typed_field(ui: &mut Ui, salt: &str, name: &str, shown: &str, width: f32) -> Option<String> {
+    let t = Tokens::get(ui.ctx());
+    let id = egui::Id::new((TABLE_ID, salt));
+    let draft = id.with("typed");
+    let mut text = if ui.memory(|memory| memory.has_focus(id)) {
+        ui.data(|data| data.get_temp::<String>(draft))
+            .unwrap_or_else(|| shown.to_owned())
+    } else {
+        ui.data_mut(|data| data.remove::<String>(draft));
+        shown.to_owned()
+    };
+    let response = ui.add_sized(
+        vec2(width, t.metrics.ctl_h),
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .font(theme::field_mono())
+            .vertical_align(egui::Align::Center)
+            .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
+    );
+    name_control(ui, &response, name);
+    // Reached by Tab or a click, what it shows is selected, so the first
+    // key typed replaces it. A click places the caret as it presses, so it
+    // is selected again as the click that brought the keyboard ends.
+    let pressing = id.with("pressing");
+    if response.gained_focus() && ui.input(|input| input.pointer.any_pressed()) {
+        ui.data_mut(|data| data.insert_temp(pressing, true));
+    }
+    let pressed = ui
+        .data(|data| data.get_temp::<bool>(pressing))
+        .unwrap_or(false);
+    if response.gained_focus() || (pressed && response.clicked()) {
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(text.chars().count()),
+            )));
+        egui::TextEdit::store_state(ui.ctx(), id, state);
+    }
+    if response.clicked() || response.changed() || !response.has_focus() {
+        ui.data_mut(|data| data.remove::<bool>(pressing));
+    }
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(draft, text.clone()));
+    }
+    if !response.lost_focus() {
+        return None;
+    }
+    ui.data_mut(|data| data.remove::<String>(draft));
+    let (escaped, entered) = ui.input(|input| {
+        (
+            input.key_pressed(egui::Key::Escape),
+            input.key_pressed(egui::Key::Enter),
+        )
+    });
+    let typed = text.trim();
+    (!escaped && !typed.is_empty() && (typed != shown || entered)).then(|| typed.to_owned())
+}
+
+/// One row of the Blocks table: a block, a fold of an instance array, a
+/// cell, or a rule whose block is gone.
+struct BlockRow {
+    /// What the Block or Cell column names.
+    name: String,
+    /// The Cell column, or the Instances count in the Cells view.
+    cell: String,
+    signals: Option<u64>,
+    /// How deep in the tree, for its indent.
+    depth: usize,
+    /// The occurrences a press on a box sets a rule for: one, an array's
+    /// members, or none for a cell or a gone rule.
+    targets: Vec<SaveBlockTarget>,
+    /// The rule each box shows as the row's own.
+    own: Option<SaveBlockKeep>,
+    /// The rule an enclosing block passes down.
+    inherited: Option<SaveBlockKeep>,
+    /// Whether it has blocks below it, and whether they show.
+    folds: Option<bool>,
+    /// The scope the fold state is kept under.
+    scope: String,
+    /// A rule whose block or cell the design no longer has.
+    gone: bool,
+}
+
+/// The tree's expanded blocks and the table's view and filter, kept across
+/// frames.
+#[derive(Clone, Default)]
+struct BlocksView {
+    expanded: HashSet<String>,
+    cells: bool,
+    filter: String,
+}
+
+fn blocks_view_id() -> egui::Id {
+    egui::Id::new((TABLE_ID, "save.blocks"))
+}
+
+/// The Blocks section.
+fn blocks(
+    ui: &mut Ui,
+    policy: &SimulationSavePolicy,
+    rules: &[SaveBlockRule],
+    estimate: &SaveEstimate,
+    choice: &mut Option<SaveChoice>,
+) {
+    let mut view: BlocksView = ui
+        .data(|data| data.get_temp(blocks_view_id()))
+        .unwrap_or_default();
+    band(ui, "Blocks", Some(&rules_summary(rules)));
+    let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
+    // The filter, and Instances | Cells.
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), ROW_HEIGHT + tokens::SP_3),
+        Sense::hover(),
+    );
+    let mut bar = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(rect.left() + LABEL_X, rect.top()),
+                pos2(rect.right() - LABEL_X, rect.bottom()),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    bar.spacing_mut().item_spacing.x = tokens::SP_4;
+    let switch_width = segmented_natural(&bar, &["Instances", "Cells"]);
+    let filter_width = bar.available_width() - switch_width - tokens::SP_4;
+    search_field(
+        &mut bar,
+        blocks_view_id().with("filter"),
+        "Filter blocks",
+        "Filter by name, path or cell",
+        filter_width,
+        &mut view.filter,
+    );
+    if let Some(picked) = choose(
+        &mut bar,
+        "save.blocks.view",
+        &["Instances", "Cells"],
+        usize::from(view.cells),
+    ) {
+        view.cells = picked == 1;
+    }
+    let c = Tokens::get(ui.ctx()).color;
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.border));
+    // The head.
+    let (head, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), TABLE_ROW_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(head, 0.0, c.bg_panel);
+    ui.painter()
+        .hline(head.x_range(), head.bottom(), Stroke::new(1.0, c.border));
+    let head_font = theme::sans(tokens::FS_1, FontWeight::Regular);
+    let columns: [(&str, f32, Align2, bool); 5] = [
+        (
+            if view.cells { "Cell" } else { "Block" },
+            LABEL_X,
+            Align2::LEFT_CENTER,
+            true,
+        ),
+        (
+            if view.cells { "Instances" } else { "Cell" },
+            CELL_X,
+            Align2::LEFT_CENTER,
+            true,
+        ),
+        ("Signals", SIGNALS_RIGHT, Align2::RIGHT_CENTER, true),
+        ("Every level", EVERY_LEVEL_X, Align2::CENTER_CENTER, true),
+        ("Skip", SKIP_X, Align2::CENTER_CENTER, all),
+    ];
+    for (title, x, align, live) in columns {
+        ui.painter().text(
+            pos2(head.left() + x, head.center().y),
+            align,
+            title,
+            head_font.clone(),
+            if live { c.text_dim } else { c.text_faint },
+        );
+    }
+    let rows = if view.cells {
+        cell_rows(policy, rules, estimate)
+    } else {
+        instance_rows(policy, rules, estimate, &view)
+    };
+    let filter = view.filter.trim().to_lowercase();
+    let rows: Vec<BlockRow> = rows
+        .into_iter()
+        .filter(|row| {
+            filter.is_empty()
+                || row.name.to_lowercase().contains(&filter)
+                || row.cell.to_lowercase().contains(&filter)
+                || row.scope.to_lowercase().contains(&filter)
+        })
+        .collect();
+    let height = TABLE_ROW_HEIGHT * (rows.len() as f32).clamp(1.0, BLOCK_ROWS_SHOWN);
+    egui::ScrollArea::vertical()
+        .id_salt(blocks_view_id().with("rows"))
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink([false, true])
+        .show_rows(ui, TABLE_ROW_HEIGHT, rows.len().max(1), |ui, range| {
+            if rows.is_empty() {
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), TABLE_ROW_HEIGHT),
+                    Sense::hover(),
+                );
+                ui.painter().text(
+                    pos2(rect.left() + LABEL_X, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    if filter.is_empty() {
+                        "The design has no blocks."
+                    } else {
+                        "No block matches the filter."
+                    },
+                    body_font(),
+                    c.text_faint,
+                );
+                return;
+            }
+            for row in &rows[range] {
+                block_row(ui, row, all, &mut view, choice);
+            }
+        });
+    ui.data_mut(|data| data.insert_temp(blocks_view_id(), view));
+}
+
+/// The kit's natural width of a segmented control over `options`.
+fn segmented_natural(ui: &Ui, options: &[&str]) -> f32 {
+    crate::ui::widgets::segmented_natural_width(ui, options)
+}
+
+/// "2 at every level, 1 skipped", or the block's name when it is the one.
+fn rules_summary(rules: &[SaveBlockRule]) -> String {
+    let every = rules
+        .iter()
+        .filter(|rule| rule.keep == SaveBlockKeep::EveryLevel)
+        .count();
+    let skipped = rules.len() - every;
+    let mut parts = Vec::new();
+    if every > 0 {
+        parts.push(format!("{every} at every level"));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    if parts.is_empty() {
+        "Kept as Keep and Depth say".to_owned()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// The last name on `occurrence`'s path: `XOUT` of `/X1/XOUT`.
+fn leaf_name(occurrence: &OccurrenceNets) -> String {
+    occurrence
+        .occurrence()
+        .to_string()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `XBIT12` as `("XBIT", 12)`: a stem longer than the bare prefix and the
+/// index after it.
+fn array_member(name: &str) -> Option<(&str, u64)> {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if stem.len() == name.len() || stem.len() < 2 {
+        return None;
+    }
+    name[stem.len()..].parse().ok().map(|index| (stem, index))
+}
+
+/// The tree's rows, its folds open as `view` keeps them.
+fn instance_rows(
+    policy: &SimulationSavePolicy,
+    rules: &[SaveBlockRule],
+    estimate: &SaveEstimate,
+    view: &BlocksView,
+) -> Vec<BlockRow> {
+    let occurrences = &estimate.occurrences;
+    let mut rows = Vec::new();
+    let searching = !view.filter.trim().is_empty();
+    // Searching shows every block, the tree open.
+    walk(
+        occurrences,
+        0,
+        0,
+        policy,
+        rules,
+        estimate,
+        view,
+        searching,
+        &mut rows,
+    );
+    rows.extend(gone_rules(rules, occurrences));
+    rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    occurrences: &[OccurrenceNets],
+    index: usize,
+    depth: usize,
+    policy: &SimulationSavePolicy,
+    rules: &[SaveBlockRule],
+    estimate: &SaveEstimate,
+    view: &BlocksView,
+    open_all: bool,
+    rows: &mut Vec<BlockRow>,
+) {
+    let children: Vec<usize> = occurrences_inside_range(occurrences, index).collect();
+    let mut at = 0;
+    while at < children.len() {
+        let first = &occurrences[children[at]];
+        let name = leaf_name(first);
+        // An instance array: siblings of one cell whose names count on from
+        // one stem.
+        let mut run = 1;
+        if let Some((stem, start)) = array_member(&name) {
+            while let Some(next) = children.get(at + run).map(|child| &occurrences[*child]) {
+                let next_name = leaf_name(next);
+                match array_member(&next_name) {
+                    Some((next_stem, index))
+                        if next_stem.eq_ignore_ascii_case(stem)
+                            && index == start + run as u64
+                            && next.cell().eq_ignore_ascii_case(first.cell()) =>
+                    {
+                        run += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if run > 1 {
+                let members = &children[at..at + run];
+                let last = leaf_name(&occurrences[*members.last().unwrap_or(&children[at])]);
+                let end = array_member(&last).map_or(start, |(_, index)| index);
+                rows.push(member_row(
+                    occurrences,
+                    members,
+                    format!("{stem}<{start}:{end}>"),
+                    format!("{} \u{d7}{run}", first.cell()),
+                    depth,
+                    policy,
+                    rules,
+                    estimate,
+                ));
+                at += run;
+                continue;
+            }
+        }
+        let child = children[at];
+        let mut block = member_row(
+            occurrences,
+            &[child],
+            name,
+            first.cell().to_owned(),
+            depth,
+            policy,
+            rules,
+            estimate,
+        );
+        let has_children = !occurrences_inside_range(occurrences, child).is_empty();
+        let open = open_all || view.expanded.contains(&block.scope);
+        block.folds = has_children.then_some(open);
+        rows.push(block);
+        if has_children && open {
+            walk(
+                occurrences,
+                child,
+                depth + 1,
+                policy,
+                rules,
+                estimate,
+                view,
+                open_all,
+                rows,
+            );
+        }
+        at += 1;
+    }
+}
+
+/// The row for the blocks at `members`, under `name`.
+#[allow(clippy::too_many_arguments)]
+fn member_row(
+    occurrences: &[OccurrenceNets],
+    members: &[usize],
+    name: String,
+    cell: String,
+    depth: usize,
+    policy: &SimulationSavePolicy,
+    rules: &[SaveBlockRule],
+    estimate: &SaveEstimate,
+) -> BlockRow {
+    let targets: Vec<SaveBlockTarget> = members
+        .iter()
+        .map(|index| SaveBlockTarget::Instance(occurrences[*index].occurrence().clone()))
+        .collect();
+    let own = targets
+        .first()
+        .and_then(|target| rule_for(rules, target))
+        .map(|rule| rule.keep)
+        .filter(|keep| {
+            targets
+                .iter()
+                .all(|target| rule_for(rules, target).map(|rule| rule.keep) == Some(*keep))
+        });
+    let first = &occurrences[members[0]];
+    // Without a rule of its own, the rule its cell or a block around it
+    // holds decides for it, and its boxes show that rule dimmed.
+    let cells = cells_along(occurrences, first.occurrence());
+    let inherited = own
+        .is_none()
+        .then(|| {
+            rule_in_force(
+                rules,
+                BlockAt {
+                    path: first.occurrence(),
+                    cells: &cells,
+                },
+            )
+        })
+        .flatten();
+    let signals = members
+        .iter()
+        .filter_map(|index| estimate.census.inside(*index))
+        .map(|count| count.kept(policy))
+        .sum();
+    BlockRow {
+        name,
+        cell,
+        signals: Some(signals),
+        depth,
+        targets,
+        own,
+        inherited,
+        folds: None,
+        scope: first.scope().to_owned(),
+        gone: false,
+    }
+}
+
+/// The cell of each block on the path to `path`, the first level first.
+fn cells_along<'a>(
+    occurrences: &'a [OccurrenceNets],
+    path: &rspice_vocabulary::hierarchy_path::InstancePath,
+) -> Vec<&'a str> {
+    let mut cells = Vec::new();
+    let mut level = Some(path.clone());
+    while let Some(at) = level.filter(|at| !at.is_root()) {
+        cells.push(
+            rspice_simulation::output_contract::selection::occurrence_at(occurrences, &at)
+                .map_or("", |index| occurrences[index].cell()),
+        );
+        level = at.parent();
+    }
+    cells.reverse();
+    cells
+}
+
+/// The Cells view's rows: each cell the design places, with how many
+/// instances and what they keep.
+fn cell_rows(
+    policy: &SimulationSavePolicy,
+    rules: &[SaveBlockRule],
+    estimate: &SaveEstimate,
+) -> Vec<BlockRow> {
+    let occurrences = &estimate.occurrences;
+    let mut cells: Vec<(String, u64, u64)> = Vec::new();
+    for (index, occurrence) in occurrences.iter().enumerate().skip(1) {
+        let signals = estimate
+            .census
+            .inside(index)
+            .map_or(0, |count| count.kept(policy));
+        match cells
+            .iter_mut()
+            .find(|(cell, ..)| cell.eq_ignore_ascii_case(occurrence.cell()))
+        {
+            Some((_, count, total)) => {
+                *count += 1;
+                *total += signals;
+            }
+            None => cells.push((occurrence.cell().to_owned(), 1, signals)),
+        }
+    }
+    cells.sort_by(|left, right| left.0.to_lowercase().cmp(&right.0.to_lowercase()));
+    let mut rows: Vec<BlockRow> = cells
+        .into_iter()
+        .map(|(cell, count, signals)| {
+            let target = SaveBlockTarget::Cell(cell.clone());
+            BlockRow {
+                own: rule_for(rules, &target).map(|rule| rule.keep),
+                name: cell,
+                cell: grouped(count),
+                signals: Some(signals),
+                depth: 0,
+                targets: vec![target],
+                inherited: None,
+                folds: None,
+                scope: String::new(),
+                gone: false,
+            }
+        })
+        .collect();
+    rows.extend(
+        gone_rules(rules, occurrences)
+            .filter(|row| matches!(row.targets.first(), Some(SaveBlockTarget::Cell(_)))),
+    );
+    rows
+}
+
+/// A row for each rule whose block or cell the design no longer has.
+fn gone_rules<'a>(
+    rules: &'a [SaveBlockRule],
+    occurrences: &'a [OccurrenceNets],
+) -> impl Iterator<Item = BlockRow> + 'a {
+    rules
+        .iter()
+        .filter(|rule| match &rule.target {
+            SaveBlockTarget::Instance(path) => {
+                rspice_simulation::output_contract::selection::occurrence_at(occurrences, path)
+                    .is_none()
+            }
+            SaveBlockTarget::Cell(cell) => !occurrences
+                .iter()
+                .skip(1)
+                .any(|occurrence| occurrence.cell().eq_ignore_ascii_case(cell)),
+        })
+        .map(|rule| BlockRow {
+            name: match &rule.target {
+                SaveBlockTarget::Instance(path) => path.to_string(),
+                SaveBlockTarget::Cell(cell) => cell.clone(),
+            },
+            cell: "Not in the design".to_owned(),
+            signals: None,
+            depth: 0,
+            targets: vec![rule.target.clone()],
+            own: Some(rule.keep),
+            inherited: None,
+            folds: None,
+            scope: String::new(),
+            gone: true,
+        })
+}
+
+/// Draw one row of the Blocks table.
+fn block_row(
+    ui: &mut Ui,
+    row: &BlockRow,
+    all: bool,
+    view: &mut BlocksView,
+    choice: &mut Option<SaveChoice>,
+) {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), TABLE_ROW_HEIGHT), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.border));
+    let skipped = row.own.or(row.inherited) == Some(SaveBlockKeep::Skip);
+    let dim = skipped || row.gone;
+    let ink = if dim { c.text_faint } else { c.text };
+    let indent = LABEL_X + TREE_INDENT * row.depth as f32;
+    if let Some(open) = row.folds {
+        let fold = Rect::from_center_size(
+            pos2(rect.left() + indent + 4.0, rect.center().y),
+            vec2(12.0, 12.0),
+        );
+        let response = ui.interact(
+            fold.expand(4.0),
+            ui.id().with(("fold", &row.scope)),
+            Sense::click(),
+        );
+        let mark = if open { "\u{2304}" } else { "\u{203a}" };
+        ui.painter().text(
+            fold.center(),
+            Align2::CENTER_CENTER,
+            mark,
+            body_font(),
+            c.text_dim,
+        );
+        let name = format!("{} {}", if open { "Collapse" } else { "Expand" }, row.name);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
+        if response.clicked() {
+            if open {
+                view.expanded.remove(&row.scope);
+            } else {
+                view.expanded.insert(row.scope.clone());
+            }
+        }
+    }
+    ui.painter().text(
+        pos2(rect.left() + indent + 18.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        &row.name,
+        body_font(),
+        ink,
+    );
+    ui.painter().text(
+        pos2(rect.left() + CELL_X, rect.center().y),
+        Align2::LEFT_CENTER,
+        &row.cell,
+        body_font(),
+        if dim || row.inherited.is_some() {
+            c.text_faint
+        } else {
+            c.text_dim
+        },
+    );
+    if let Some(signals) = row.signals {
+        ui.painter().text(
+            pos2(rect.left() + SIGNALS_RIGHT, rect.center().y),
+            Align2::RIGHT_CENTER,
+            grouped(signals),
+            theme::mono(tokens::FS_1, FontWeight::Regular),
+            if dim { c.text_faint } else { c.text_dim },
+        );
+    }
+    for (keep, x, live) in [
+        (SaveBlockKeep::EveryLevel, EVERY_LEVEL_X, true),
+        (
+            SaveBlockKeep::Skip,
+            SKIP_X,
+            all || row.own == Some(SaveBlockKeep::Skip),
+        ),
+    ] {
+        let own = row.own == Some(keep);
+        let passed_down = !own && row.own.is_none() && row.inherited == Some(keep);
+        let box_rect = Rect::from_center_size(
+            pos2(rect.left() + x, rect.center().y),
+            vec2(
+                crate::ui::widgets::CHECK_BOX_SIDE,
+                crate::ui::widgets::CHECK_BOX_SIDE,
+            ),
+        );
+        let response = ui.interact(
+            box_rect.expand(4.0),
+            ui.id().with(("keep", &row.name, &row.scope, x as i32)),
+            if live { Sense::click() } else { Sense::hover() },
+        );
+        let state = if own || passed_down {
+            CheckState::On
+        } else {
+            CheckState::Off
+        };
+        paint_check_box(
+            ui.painter(),
+            box_rect,
+            state,
+            live && !passed_down,
+            response.hovered(),
+        );
+        let name = match keep {
+            SaveBlockKeep::EveryLevel => format!("Save every level inside {}", row.name),
+            SaveBlockKeep::Skip => format!("Skip {} when saving", row.name),
+        };
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, live, own, &name)
+        });
+        if live && response.clicked() {
+            *choice = Some(SaveChoice::Blocks(
+                row.targets.clone(),
+                (!own).then_some(keep),
+            ));
+        }
+    }
+}
+
+/// The Waveforms section.
+fn waveforms(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<SaveChoice>) {
+    band(ui, "Waveforms", None);
+    row(ui, "Precision", None, |ui| {
+        let chosen = usize::from(policy.precision == SavedPrecision::Single);
+        if let Some(picked) = choose(ui, "save.precision", &["Double", "Single"], chosen) {
+            *choice = Some(SaveChoice::Precision(SavedPrecision::ALL[picked]));
+        }
+        hint(
+            ui,
+            match policy.precision {
+                SavedPrecision::Double => "About sixteen significant digits",
+                SavedPrecision::Single => "About seven significant digits, on half the disk",
+            },
+        );
+    });
+    row(ui, "Points kept", None, |ui| {
+        let chosen = KeptPoints::ALL
+            .iter()
+            .position(|kept| *kept == policy.kept_points)
+            .unwrap_or(0);
+        let labels = KeptPoints::ALL.map(KeptPoints::label);
+        let picked = ui.scope(|ui| choose(ui, "save.points", &labels, chosen));
+        picked.response.on_hover_text(
+            "Which of the points a transient solves its waveforms keep; other analyses keep \
+             every point",
+        );
+        if let Some(picked) = picked.inner {
+            *choice = Some(SaveChoice::KeptPoints(KeptPoints::ALL[picked]));
+        }
+    });
+    match policy.kept_points {
+        KeptPoints::EverySolved => {}
+        KeptPoints::WithinTolerance => row(ui, "Tolerance", None, |ui| {
+            let relative = trimmed_number(policy.relative_tolerance * 100.0);
+            if let Some(typed) = typed_field(
+                ui,
+                "save.relative",
+                "Relative tolerance in percent",
+                &relative,
+                52.0,
+            ) {
+                *choice = Some(match typed.trim_end_matches('%').trim().parse::<f64>() {
+                    Ok(percent) => SaveChoice::Tolerance {
+                        relative: percent / 100.0,
+                        absolute: policy.absolute_tolerance,
+                    },
+                    Err(_) => SaveChoice::UnreadableNumber(
+                        "Type the relative tolerance as a percent, such as 0.1.",
+                    ),
+                });
+            }
+            hint(ui, "% relative");
+            let absolute = format_engineering_display_with(
+                policy.absolute_tolerance,
+                EngineeringPrecision::Adaptive,
+            );
+            if let Some(typed) =
+                typed_field(ui, "save.absolute", "Absolute tolerance", &absolute, 52.0)
+            {
+                *choice = Some(
+                    match parse_engineering_value(&typed.replace('\u{b5}', "u")) {
+                        Ok(absolute) => SaveChoice::Tolerance {
+                            relative: policy.relative_tolerance,
+                            absolute,
+                        },
+                        Err(_) => SaveChoice::UnreadableNumber(
+                            "Type the absolute tolerance as a number, such as 1u.",
+                        ),
+                    },
+                );
+            }
+            hint(ui, "absolute, in each signal\u{2019}s unit");
+        }),
+        KeptPoints::FixedInterval => row(ui, "Interval", None, |ui| {
+            let shown = policy
+                .interval
+                .map(|interval| {
+                    format_engineering_display_with(interval, EngineeringPrecision::Adaptive)
+                })
+                .unwrap_or_default();
+            if let Some(typed) =
+                typed_field(ui, "save.interval", "Interval in seconds", &shown, 72.0)
+            {
+                *choice = Some(
+                    match parse_engineering_value(typed.trim_end_matches('s').trim()) {
+                        Ok(interval) => SaveChoice::Interval(interval),
+                        Err(_) => SaveChoice::UnreadableNumber(
+                            "Type the interval in seconds, such as 1n.",
+                        ),
+                    },
+                );
+            }
+            hint(ui, "s");
+        }),
+    }
+    row(ui, "Plot while running", None, |ui| {
+        if switch(ui, "Plot while running", policy.live_streaming_enabled) {
+            *choice = Some(SaveChoice::PlotWhileRunning(!policy.live_streaming_enabled));
+        }
+        hint(ui, "Waveforms draw as the run solves them");
+    });
+    row(ui, "Keep partial results", None, |ui| {
+        if switch(
+            ui,
+            "Keep partial results",
+            policy.retain_failure_diagnostics,
+        ) {
+            *choice = Some(SaveChoice::KeepFailedWaveforms(
+                !policy.retain_failure_diagnostics,
+            ));
+        }
+        hint(
+            ui,
+            "When a run fails or is stopped, its waveforms so far are kept",
+        );
+    });
+}
+
+/// `value` with no trailing zeros: `0.1`, `2`.
+fn trimmed_number(value: f64) -> String {
+    let text = format!("{value:.6}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The footer: Restore defaults at its left.
+fn footer(ui: &mut Ui, choice: &mut Option<SaveChoice>) {
+    let c = Tokens::get(ui.ctx()).color;
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), ROW_HEIGHT + tokens::SP_5),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0, c.bg_panel);
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(rect.left() + LABEL_X, rect.top()),
+                pos2(rect.right() - LABEL_X, rect.bottom()),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if Button::new("Restore defaults").show(&mut inner).clicked() {
+        *choice = Some(SaveChoice::RestoreDefaults);
+    }
+}

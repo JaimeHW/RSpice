@@ -31,27 +31,23 @@
 mod cells;
 mod check;
 mod edit;
+mod save_estimate;
+mod save_panel;
 
 use egui::Ui;
 
 use crate::product::{SavedOutputId, SimulationPlanId};
 use crate::state::{OutputSelectionMode, SavedOutput};
-use crate::ui::theme;
-use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
     TableState, fitted_standard_width,
 };
-use crate::ui::widgets::{
-    Button, MenuRow, MenuRowReason, PROBLEM_MARK_SIDE, PageBarFilter, compact_height, name_control,
-};
+use crate::ui::widgets::{Button, MenuRow, MenuRowReason, PROBLEM_MARK_SIDE, PageBarFilter};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::Workspace;
 use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
-use rspice_simulation_contract::output_policy::{
-    SavedCurrents, SavedPrecision, SimulationSavePolicy,
-};
+use rspice_simulation_contract::output_policy::{SavedCurrents, SimulationSavePolicy};
 
 use super::name_field;
 
@@ -59,6 +55,8 @@ pub use check::{OutputCheck, materialized_traces, open_materialized_traces, outp
 #[cfg(any(test, feature = "test-support"))]
 pub use check::{forget_output_check, take_output_checks_built};
 pub use edit::SaveChoice;
+pub use save_estimate::{OverLimit, SaveEstimate, save_estimate};
+pub use save_panel::{save_label, size_text};
 
 const TABLE_ID: &str = "workbench.simulate.outputs";
 /// Who the bar's pick on the schematic answers.
@@ -365,7 +363,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
              current, until you press Escape",
         )
         .clicked();
-    let save = save_menu(ui, cx);
+    let save = save_panel::save_button(ui, cx);
     BarPresses {
         filter,
         add,
@@ -374,40 +372,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     }
 }
 
-/// The Save menu's level rows.
-const EVERY_LEVEL: &str = "Every level";
-const TOP_LEVEL: &str = "Top level only";
-const LEVELS_BELOW: &str = "Levels below the top";
-/// The Save menu's rows that add to what "Save all" keeps.
-const POWER: &str = "Device power";
-const QUANTITIES: &str = "Device operating-point quantities";
-/// The Save menu's precision row and what it costs and saves.
-const SINGLE: &str = "Keep waveforms in single precision";
-const SINGLE_HOVER: &str = "Half the disk and memory a run's waveforms take. Each value keeps \
-                            about seven significant digits; the time axis stays exact.";
-/// The hover of a row that shapes "Save all", greyed under "Selected only".
-const SHAPES_SAVE_ALL: &str = "Applies when a run saves all node voltages and source currents; \
-                               \u{201c}Selected only\u{201d} saves the outputs alone";
-/// From a menu row's right edge to the levels field's: as far in as a
-/// row's mark is from its left edge and its shortcut from its right.
-const MENU_FIELD_INSET: f32 = 7.0;
-/// The widest count the levels field shows whole.
-const LEVELS_FIELD_DIGITS: &str = "0000";
-
-/// The Save menu's button label: the mode, and under "Save all" whether a
-/// choice there differs from its default. It is as wide whatever the
-/// choices are, so the bar's neighbours keep their places; its hover names
-/// them ([`save_hover`]).
-#[must_use]
-pub fn save_label(policy: &SimulationSavePolicy) -> &'static str {
-    match policy.output_selection_mode {
-        OutputSelectionMode::ExplicitOnly => "Save: selected only",
-        OutputSelectionMode::SaveAll if policy.narrows() => "Save: all signals, custom",
-        OutputSelectionMode::SaveAll => "Save: all signals",
-    }
-}
-
-/// The Save menu's button hover: under "Save all" with a choice changed, a
+/// The Save button's hover: under "Save all" with a choice changed, a
 /// sentence of what a run keeps: the node voltages' levels, then with which
 /// currents and, when kept, each device's power and operating-point
 /// quantities; else what the menu sets.
@@ -440,258 +405,6 @@ pub fn save_hover(policy: &SimulationSavePolicy) -> String {
         _ => currents.to_owned(),
     };
     format!("Keeps node voltages {levels}, with {with}.")
-}
-
-/// The Save menu: what a run keeps beside the outputs, how "Save all" is
-/// narrowed or added to, and the choices about a run's waveforms. Its label
-/// says the first and whether the second is changed; its hover names how.
-/// Each row stays open, so several are set in one visit.
-fn save_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SaveChoice> {
-    let policy = cx.model.sim_setup.save_policy;
-    let response = Button::new(save_label(&policy))
-        .menu()
-        .show(ui)
-        .on_hover_text(save_hover(&policy));
-    let mut choice = None;
-    let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
-    let modes = [
-        MenuRow::radio("All node voltages and source currents", all),
-        MenuRow::radio("Selected only", !all),
-    ];
-    // The count the third level row keeps: what it keeps now while chosen,
-    // else one level.
-    let below = policy.levels.filter(|below| *below > 0);
-    let levels = [
-        MenuRow::radio(EVERY_LEVEL, policy.levels.is_none()),
-        MenuRow::radio(TOP_LEVEL, policy.levels == Some(0)),
-        MenuRow::radio(LEVELS_BELOW, below.is_some()),
-    ];
-    let currents = SavedCurrents::ALL
-        .map(|currents| MenuRow::radio(currents.label(), policy.currents == currents));
-    let additions = [
-        MenuRow::check(POWER, policy.power),
-        MenuRow::check(QUANTITIES, policy.device_quantities),
-    ];
-    let single = policy.precision == SavedPrecision::Single;
-    let waveforms = [
-        MenuRow::check(SINGLE, single),
-        MenuRow::check("Plot while running", policy.live_streaming_enabled),
-        MenuRow::check(
-            "Keep waveforms of a failed or stopped run",
-            policy.retain_failure_diagnostics,
-        ),
-    ];
-    let field_width = levels_field_width(ui);
-    // As wide as its longest row, not as wide as the page; the levels row
-    // carries its field after its words.
-    let width = modes
-        .iter()
-        .chain(&levels)
-        .chain(&currents)
-        .chain(&additions)
-        .chain(&waveforms)
-        .map(|row| row.width(ui))
-        .chain(std::iter::once(
-            levels[2].width(ui) + tokens::SP_4 + field_width,
-        ))
-        .fold(0.0, f32::max);
-    egui::Popup::menu(&response)
-        .width(width)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let [all_signals, selected] = modes;
-            if all_signals.stays_open().show(ui).clicked() {
-                choice = Some(SaveChoice::Mode(OutputSelectionMode::SaveAll));
-            }
-            if selected.stays_open().show(ui).clicked() {
-                choice = Some(SaveChoice::Mode(OutputSelectionMode::ExplicitOnly));
-            }
-            ui.separator();
-            let [every, top, some] = levels;
-            if shaping_row(ui, every, all).clicked() {
-                choice = Some(SaveChoice::Levels(None));
-            }
-            if shaping_row(ui, top, all).clicked() {
-                choice = Some(SaveChoice::Levels(Some(0)));
-            }
-            let row = shaping_row(ui, some, all);
-            if row.clicked() {
-                choice = Some(SaveChoice::Levels(Some(below.unwrap_or(1))));
-            }
-            if let Some(typed) = levels_field(ui, &row, field_width, policy.levels, all) {
-                choice = Some(typed);
-            }
-            ui.separator();
-            for (kept, row) in SavedCurrents::ALL.into_iter().zip(currents) {
-                if shaping_row(ui, row, all).clicked() {
-                    choice = Some(SaveChoice::Currents(kept));
-                }
-            }
-            ui.separator();
-            let [power, quantities] = additions;
-            if shaping_row(ui, power, all).clicked() {
-                choice = Some(SaveChoice::Power(!policy.power));
-            }
-            if shaping_row(ui, quantities, all)
-                .on_hover_text(
-                    "Each device's terminal currents, conductances, capacitances and the rest, \
-                     at every point",
-                )
-                .clicked()
-            {
-                choice = Some(SaveChoice::DeviceQuantities(!policy.device_quantities));
-            }
-            ui.separator();
-            let [precision, plot, keep] = waveforms;
-            if precision
-                .stays_open()
-                .show(ui)
-                .on_hover_text(SINGLE_HOVER)
-                .clicked()
-            {
-                choice = Some(SaveChoice::Precision(if single {
-                    SavedPrecision::Double
-                } else {
-                    SavedPrecision::Single
-                }));
-            }
-            if plot.stays_open().show(ui).clicked() {
-                choice = Some(SaveChoice::PlotWhileRunning(!policy.live_streaming_enabled));
-            }
-            if keep.stays_open().show(ui).clicked() {
-                choice = Some(SaveChoice::KeepFailedWaveforms(
-                    !policy.retain_failure_diagnostics,
-                ));
-            }
-        });
-    choice
-}
-
-/// A Save menu row that shapes "Save all": greyed under "Selected only",
-/// with a hover that says where it applies.
-fn shaping_row(ui: &mut Ui, row: MenuRow<'_>, all: bool) -> egui::Response {
-    row.enabled(all)
-        .stays_open()
-        .show(ui)
-        .on_disabled_hover_text(SHAPES_SAVE_ALL)
-}
-
-/// The width of the levels field: its widest count whole between its
-/// insets.
-fn levels_field_width(ui: &Ui) -> f32 {
-    let digits = ui
-        .painter()
-        .layout_no_wrap(
-            LEVELS_FIELD_DIGITS.to_owned(),
-            theme::field_mono(),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x;
-    (digits + 2.0 * tokens::FIELD_TEXT_INSET).ceil()
-}
-
-/// The count of levels below the top, at the right end of `row`, `width`
-/// wide: the count kept while its row is chosen, else one. It holds what
-/// the reader types while they type; Enter, Tab or a click away asks for
-/// it, and Escape leaves the count as it was. Returns the choice asked
-/// for.
-fn levels_field(
-    ui: &mut Ui,
-    row: &egui::Response,
-    width: f32,
-    levels: Option<u32>,
-    enabled: bool,
-) -> Option<SaveChoice> {
-    let t = Tokens::get(ui.ctx());
-    let id = egui::Id::new((TABLE_ID, "save-levels"));
-    let draft = id.with("typed");
-    let shown = levels.filter(|below| *below > 0).unwrap_or(1).to_string();
-    let mut text = if ui.memory(|memory| memory.has_focus(id)) {
-        ui.data(|data| data.get_temp::<String>(draft))
-            .unwrap_or_else(|| shown.clone())
-    } else {
-        ui.data_mut(|data| data.remove::<String>(draft));
-        shown.clone()
-    };
-    let height = compact_height(&t.metrics);
-    // Its right edge as far in from the row's as the mark is from its left.
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(
-            row.rect.right() - MENU_FIELD_INSET - width,
-            row.rect.center().y - height * 0.5,
-        ),
-        egui::vec2(width, height),
-    );
-    let mut field = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    // A field's border, which the menu's style takes from its rows.
-    field.style_mut().visuals.widgets = ui.ctx().global_style().visuals.widgets.clone();
-    if !enabled {
-        field.disable();
-    }
-    let response = field
-        .add_sized(
-            rect.size(),
-            egui::TextEdit::singleline(&mut text)
-                .id(id)
-                .font(theme::field_mono())
-                .vertical_align(egui::Align::Center)
-                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
-        )
-        .on_disabled_hover_text(SHAPES_SAVE_ALL);
-    name_control(ui, &response, "Number of levels below the top");
-    // Reached by Tab or a click, the count is selected, so the first key
-    // typed replaces it. A click places the caret as it presses, so the
-    // count is selected again as the click that brought the keyboard ends;
-    // a later click places the caret.
-    let pressing = id.with("pressing");
-    if response.gained_focus() && ui.input(|input| input.pointer.any_pressed()) {
-        ui.data_mut(|data| data.insert_temp(pressing, true));
-    }
-    let pressed = ui
-        .data(|data| data.get_temp::<bool>(pressing))
-        .unwrap_or(false);
-    if response.gained_focus() || (pressed && response.clicked()) {
-        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(text.chars().count()),
-            )));
-        egui::TextEdit::store_state(ui.ctx(), id, state);
-    }
-    if response.clicked() || response.changed() || !response.has_focus() {
-        ui.data_mut(|data| data.remove::<bool>(pressing));
-    }
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(draft, text.clone()));
-    }
-    if !response.lost_focus() {
-        return None;
-    }
-    ui.data_mut(|data| data.remove::<String>(draft));
-    let (escaped, entered) = ui.input(|input| {
-        (
-            input.key_pressed(egui::Key::Escape),
-            input.key_pressed(egui::Key::Enter),
-        )
-    });
-    let typed = text.trim();
-    // A click away from words left as they were changes nothing; Enter on
-    // them chooses the row.
-    if escaped || typed.is_empty() || (typed == shown && !entered) {
-        return None;
-    }
-    match typed.parse::<u32>() {
-        Ok(count) if Some(count) == levels => None,
-        Ok(count) => Some(SaveChoice::Levels(Some(count))),
-        Err(_) => Some(SaveChoice::UnreadableLevels),
-    }
 }
 
 /// Apply the filter typed in the bar, and keep what was pressed there for the

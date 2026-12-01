@@ -497,22 +497,25 @@ impl Engineer {
         self.press(page, Role::MenuItem);
     }
 
-    /// Every node voltage and source current saved, from the Save menu on
+    /// Every node voltage and source current saved, from the Save panel on
     /// the plan's Outputs page, whose button names what is saved now.
     pub(super) fn save_all_signals(&mut self) {
         self.setup_page("Outputs");
         self.open_save_menu();
-        self.press("All node voltages and source currents", Role::MenuItemRadio);
+        self.press("All signals", Role::RadioButton);
         self.escape();
     }
 
-    /// The Save menu on the plan's Outputs page opened from its button,
+    /// The Save panel on the plan's Outputs page opened from its button,
     /// whose label says what is saved now; the page is open.
     pub(super) fn open_save_menu(&mut self) {
-        use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::save_label;
-
-        let saved = save_label(&self.replay.app.state.model.sim_setup.save_policy);
-        self.press(saved, Role::Button);
+        let saved = self
+            .step(Vec::new())
+            .iter()
+            .find(|control| control.role == Role::Button && control.label.starts_with("Save:"))
+            .map(|control| control.label.clone())
+            .expect("the Outputs page's bar holds the Save button");
+        self.press(&saved, Role::Button);
     }
 
     /// A new cell `cell` with a schematic, from File > New cell…, its sheet

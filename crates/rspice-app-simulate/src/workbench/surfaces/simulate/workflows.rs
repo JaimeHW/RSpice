@@ -10,7 +10,6 @@ mod commit;
 pub use commit::*;
 
 use super::*;
-use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
