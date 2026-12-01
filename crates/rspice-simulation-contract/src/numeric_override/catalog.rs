@@ -341,7 +341,6 @@ pub(super) const ENVELOPE_HAS_NO_HB_INITIALIZER: &str =
 pub(super) const PSS_RETAINS_COMPLETE_ORBIT: &str = "PSS always retains every orbit signal for dependent analyses; reporting times only change display sampling";
 
 pub(super) const STUDY_DC_BASE: &str = "this study's built-in base runs only DC operating points; select a configured time-domain base analysis to use time-integration controls";
-const STUDY_OPTION_NOT_INHERITED: &str = "the selected base and its active prerequisites do not inherit this study default; configure the option on the analysis that owns it";
 const HB_TRANSIENT_INITIALIZER: &str =
     "select Transient-assisted under Initial state to configure the HB startup integration";
 const HB_INITIALIZER_OWNS_REPORTING: &str = "HB startup retains its complete internal trajectory; transient reporting controls do not change the harmonic-balance result";
@@ -713,9 +712,6 @@ impl NumericOverrideOption {
         kind: AnalysisKind,
         ownership: SolverOwnership,
     ) -> Option<&'static str> {
-        if let Some(options) = ownership.study_inherited_options {
-            return (options & (1_u64 << self as u32) == 0).then_some(STUDY_OPTION_NOT_INHERITED);
-        }
         if let Some(dc_guess) = ownership.multirate_envelope_dc {
             return match self {
                 Self::StrobeInterval | Self::OutputTimePoints => None,
@@ -793,9 +789,6 @@ pub struct SolverOwnership {
     /// time integration; HB's transient-assisted initializer enables it.
     /// `None` leaves the decision to the kind.
     pub time_integration: Option<bool>,
-    /// Runtime-only applicability of study defaults, resolved against the
-    /// selected base and its actual execution stages. Never serialized.
-    pub study_inherited_options: Option<u64>,
 }
 
 impl SolverOwnership {
@@ -806,17 +799,7 @@ impl SolverOwnership {
         hb_initializer: None,
         multirate_envelope_dc: None,
         time_integration: None,
-        study_inherited_options: None,
     };
-
-    pub fn for_study(options: impl Iterator<Item = NumericOverrideOption>) -> Self {
-        Self {
-            study_inherited_options: Some(
-                options.fold(0, |mask, option| mask | (1_u64 << option as u32)),
-            ),
-            ..Self::NONE
-        }
-    }
 
     /// Who assigns the four continuation flags, when someone does.
     ///

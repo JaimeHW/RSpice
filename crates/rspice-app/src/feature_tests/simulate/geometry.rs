@@ -86,9 +86,7 @@ fn an_option_field_states_default_only_inside_an_empty_well() {
     for row in [&valued, &empty] {
         let beside = beside(row);
         assert!(
-            beside
-                .iter()
-                .all(|text| !matches!(text.as_str(), "override" | "study default")),
+            beside.iter().all(|text| text != "override"),
             "{:?} carries a tag on its row: {beside:?}",
             row.text
         );

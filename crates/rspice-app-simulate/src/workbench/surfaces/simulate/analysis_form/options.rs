@@ -65,17 +65,7 @@ fn ownership_and_rows(
         || draft.solver_ownership_with_options(record),
         |plan| plan.solver_ownership_for_draft(draft, record),
     );
-    let rows = if ownership.study_inherited_options.is_some() {
-        advanced_options::form_rows_with_ownership(
-            draft.kind(),
-            draft,
-            record,
-            &model.sim_setup.options,
-            ownership,
-        )
-    } else {
-        advanced_options::form_rows(draft.kind(), draft, record, &model.sim_setup.options)
-    };
+    let rows = advanced_options::form_rows(draft.kind(), draft, record, &model.sim_setup.options);
     (ownership, rows)
 }
 

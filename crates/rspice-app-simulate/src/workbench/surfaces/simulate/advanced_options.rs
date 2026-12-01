@@ -45,7 +45,6 @@ use crate::workbench::slots::SimulateState;
 
 pub(super) const PLAN_ORIGIN: &str = "plan policy";
 pub(super) const OVERRIDE_ORIGIN: &str = "analysis override";
-pub(super) const STUDY_DEFAULT_ORIGIN: &str = "study default · inherited stages";
 pub(crate) const ENGINE_ORIGIN: &str = "engine default";
 /// A transient's tolerance bound its accuracy preset states.
 const ACCURACY_ORIGIN: &str = "accuracy preset";
@@ -252,9 +251,7 @@ fn row(
         Some(authored) => {
             // A step ceiling composes with the plan's rather than replacing it,
             // so the authored number is not always what the run steps at.
-            let (effective, origin) = if ownership.study_inherited_options.is_some() {
-                (authored.clone(), STUDY_DEFAULT_ORIGIN)
-            } else if option == NumericOverrideOption::MaximumTimestep {
+            let (effective, origin) = if option == NumericOverrideOption::MaximumTimestep {
                 super::page_solver::resolved_step_ceiling(&authored, options.max_timestep)
             } else {
                 (authored.clone(), OVERRIDE_ORIGIN)
@@ -502,12 +499,7 @@ pub(super) fn form_rows_with_ownership(
         |option: NumericOverrideOption| record.is_some_and(|record| record.value(option).is_some());
     let strobe_stated = states(NumericOverrideOption::StrobeInterval);
     let times_stated = states(NumericOverrideOption::OutputTimePoints);
-    let resolved = if ownership.study_inherited_options.is_some() {
-        sections_with_ownership(kind, draft, record, options, ownership)
-    } else {
-        sections(kind, draft, record, options)
-    };
-    resolved
+    sections(kind, draft, record, options)
         .into_iter()
         .map(|mut section| {
             section.rows.retain(|row| {
