@@ -4,7 +4,6 @@
 
 use super::super::analysis_card_scan::{at_card_end, take_keyword};
 use super::super::stream::TokenStream;
-use super::assertion::word_value;
 use super::{expect_value, skip_commas};
 use crate::netlist::lexer::TokenKind;
 use crate::netlist::{BiasLoad, BiasSave, NetlistSourceLocation, ParamContext, ParseError};
@@ -16,17 +15,18 @@ fn syntax(line: usize, message: impl Into<String>) -> ParseError {
     }
 }
 
-/// The file a card names, quoted or bare.
+/// The file a card names, quoted or bare. A bare name runs to the next space,
+/// whatever it is made of, so an absolute path that starts with `/` or a
+/// relative one that starts with `..` is one name, as LTspice reads it.
 fn file_name(stream: &mut TokenStream, line: usize, card: &str) -> Result<String, ParseError> {
     skip_commas(stream);
     let missing = || syntax(line, format!("{card} needs the name of its file"));
     if at_card_end(stream) {
         return Err(missing());
     }
-    let path = match super::super::command_parsers::quoted_path_lexeme(stream) {
-        Some(path) => path,
-        None => word_value(stream, line, "file").map_err(|_| missing())?,
-    };
+    let path = super::super::command_parsers::quoted_path_lexeme(stream)
+        .or_else(|| super::super::command_parsers::take_authored_initcond_token(stream))
+        .ok_or_else(missing)?;
     if path.trim().is_empty() {
         return Err(missing());
     }

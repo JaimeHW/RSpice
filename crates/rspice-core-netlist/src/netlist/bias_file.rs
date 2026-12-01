@@ -650,6 +650,28 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_file_name_runs_to_the_next_space_whatever_it_starts_with() {
+        let netlist = Netlist::parse(&format!(
+            "{DIVIDER}.savebias /tmp/run/op.txt internal\n.savebias ../bias/op-2.txt time=1m\n\
+             .op\n.end\n"
+        ))
+        .expect("cards parse");
+        let saves = netlist.bias_files.saves.as_slice();
+        assert_eq!(
+            saves
+                .iter()
+                .map(|save| save.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/tmp/run/op.txt", "../bias/op-2.txt"]
+        );
+        assert!(saves[0].internal);
+        assert_eq!(saves[1].time, Some(1e-3));
+        let netlist = Netlist::parse(&format!("{DIVIDER}.loadbias /run/bias.txt\n.op\n.end\n"))
+            .expect("a load card naming an absolute path parses");
+        assert_eq!(netlist.bias_files.loads[0].path, "/run/bias.txt");
+    }
+
+    #[test]
     fn loadbias_reads_ltspice_utf16_and_its_ic_lines_from_the_deck_folder() {
         let dir = deck_dir("utf16");
         // LTspice writes UTF-16LE without a byte-order mark.
