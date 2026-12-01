@@ -200,7 +200,7 @@ impl Model {
             test,
         )?;
         if !rspice_simulation_contract::setup_compare::differ(&setup, &now) {
-            return Err(format!("The test is already set as {name} ran it."));
+            return Err(format!("The test's setup already matches {name}."));
         }
         Ok((name, setup))
     }

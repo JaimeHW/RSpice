@@ -211,8 +211,8 @@ pub(crate) fn run_setup_dialog(
                     let button = match &reading.refusal {
                         Some(refusal) => button.on_disabled_hover_text(refusal),
                         None => button.on_hover_text(
-                            "Sets the test as this run ran it, as one step Undo takes back. \
-                             The design is left as it is.",
+                            "Gives the test this run's setup again. Undo takes it back in one \
+                             step, and the design is not changed.",
                         ),
                     };
                     restore_pressed = button.clicked();
@@ -349,7 +349,7 @@ fn setup_table(ui: &mut Ui, reading: &Reading, every: &[Vec<Cell>], columns: &[C
         .collect::<Vec<_>>();
     if shown.is_empty() {
         inset(ui, |ui| {
-            ui.label(format!("The test is set as {} ran it.", reading.name));
+            ui.label(format!("The test's setup matches {}.", reading.name));
         });
         return;
     }

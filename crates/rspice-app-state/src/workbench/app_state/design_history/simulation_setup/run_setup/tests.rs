@@ -220,7 +220,7 @@ fn a_shared_value_changed_since_the_run_comes_back_as_the_tests_own() {
     assert!(
         model
             .run_setup_restore_refusal(run)
-            .is_some_and(|refusal| refusal.starts_with("The test is already set as")),
+            .is_some_and(|refusal| refusal.starts_with("The test's setup already matches")),
         "nothing differs once the setup is restored"
     );
 }
@@ -247,11 +247,11 @@ fn a_run_whose_test_was_deleted_or_that_stands_as_it_ran_is_refused_in_words() {
     let unchanged = run_now(&mut model);
     assert_eq!(
         model.restore_run_setup(unchanged),
-        Err("The test is already set as Run 1 ran it.".to_owned())
+        Err("The test's setup already matches Run 1.".to_owned())
     );
     assert_eq!(
         model.run_setup_restore_refusal(unchanged).as_deref(),
-        Some("The test is already set as Run 1 ran it."),
+        Some("The test's setup already matches Run 1."),
         "the view's button is refused as Restore is"
     );
 
