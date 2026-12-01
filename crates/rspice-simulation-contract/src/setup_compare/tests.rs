@@ -272,3 +272,14 @@ fn an_output_changed_since_leaves_a_run_computing_alike() {
     let now = with_field(&now, "reltol", serde_json::json!(5e-4));
     assert!(!compute_alike(&ran, &now));
 }
+
+/// A Save tick turned on an output the run held makes a rerun keep other
+/// signals, so the run no longer computes and keeps what its test would.
+#[test]
+fn a_save_tick_turned_since_leaves_a_run_computing_otherwise() {
+    let ran = setup();
+    let mut now = ran.clone();
+    let output = &mut now.payload.saved_outputs[0];
+    output.save = !output.save;
+    assert!(!compute_alike(&ran, &now));
+}

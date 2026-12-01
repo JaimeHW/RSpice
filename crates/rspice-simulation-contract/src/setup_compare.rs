@@ -116,14 +116,17 @@ pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
     !differences(first, second).is_empty()
 }
 
-/// Whether a run of `ran` computes what a run of `now` would: every page but
-/// Outputs set alike. Outputs, and the checks and limits on them, are read
-/// from a run after it, so a change to them leaves the run as it was.
+/// Whether a run of `ran` computes and keeps what a run of `now` would:
+/// every page but Outputs set alike, and the same Save tick on every output
+/// both hold. The rest of Outputs, and the checks and limits on them, are
+/// read from a run after it, so a change to them leaves the run as it was;
+/// a Save tick turned does not, since a rerun would keep other signals.
 #[must_use]
 pub fn compute_alike(ran: &TestSetup, now: &TestSetup) -> bool {
-    differences(ran, now)
-        .iter()
-        .all(|row| GROUPS[row.group] == "Outputs")
+    ran.payload.runs_keep_the_same(&now.payload)
+        && differences(ran, now)
+            .iter()
+            .all(|row| GROUPS[row.group] == "Outputs")
 }
 
 /// The settings `first` and `second` set differently, with no values and
