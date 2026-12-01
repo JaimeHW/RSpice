@@ -54,6 +54,7 @@ fn file_pair(
         value_offset: -1.0,
         delay,
         repeat_from: repeating.then_some(0.0),
+        wav_channel: None,
     };
     let mut pair = sources(SourceSpec::Dc(0.0), SpiceDialect::Xyce);
     pair.0.source_specs[0] = Some(spec.clone());

@@ -640,13 +640,14 @@ pub fn load_csv_with_limits<P: AsRef<Path>>(
     Ok(points)
 }
 
-/// Load a PCM WAV waveform under an explicit resource policy: its first
-/// channel, one point a sample, at the times the sample rate gives.
+/// Load a PCM WAV waveform under an explicit resource policy: its `channel`,
+/// counted from 0, one point a sample, at the times the sample rate gives.
 ///
 /// Values are read in full-scale units as LTspice's `wavefile=` source reads
 /// them ([`crate::io::wav`]), and every bit depth from 1 to 32 is read.
 pub fn load_wav_with_limits<P: AsRef<Path>>(
     path: P,
+    channel: u16,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<Vec<(Value, Value)>, PwlFileError> {
     let mut file = File::open(path.as_ref())?;
@@ -656,6 +657,17 @@ pub fn load_wav_with_limits<P: AsRef<Path>>(
             crate::io::wav::WavError::ResourceLimit(error) => PwlFileError::ResourceLimit(error),
             crate::io::wav::WavError::Format(message) => PwlFileError::WavError(message),
         })?;
+    let channels = wav.format().channels();
+    if channel >= channels {
+        return Err(PwlFileError::WavError(match channels {
+            1 => format!("the file holds one channel, channel 0, and has no channel {channel}"),
+            2 => format!("the file holds 2 channels, 0 and 1, and has no channel {channel}"),
+            _ => format!(
+                "the file holds {channels} channels, numbered 0 to {}, and has no channel {channel}",
+                channels - 1
+            ),
+        }));
+    }
     let frames = wav.frames();
     if frames == 0 {
         return Err(PwlFileError::EmptyData);
@@ -678,19 +690,22 @@ pub fn load_wav_with_limits<P: AsRef<Path>>(
     })?;
     let sample_period = 1.0 / f64::from(wav.format().sample_rate());
     for frame in 0..frames {
-        points.push((frame as f64 * sample_period, wav.sample(frame, 0)));
+        points.push((frame as f64 * sample_period, wav.sample(frame, channel)));
     }
     Ok(points)
 }
 
 /// Load PWL waveform from file (auto-detect format by extension)
 pub fn load_pwl_file<P: AsRef<Path>>(path: P) -> Result<PwlWaveform, PwlFileError> {
-    load_pwl_file_with_limits(path, crate::resource::ResourceLimits::default())
+    load_pwl_file_with_limits(path, None, crate::resource::ResourceLimits::default())
 }
 
-/// Load a PWL file under an explicit resource policy.
+/// Load a PWL file under an explicit resource policy: a WAV file's
+/// `wav_channel` when one is named, and otherwise what the extension says the
+/// file holds, a `.wav` file's first channel or a table.
 pub fn load_pwl_file_with_limits<P: AsRef<Path>>(
     path: P,
+    wav_channel: Option<u16>,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<PwlWaveform, PwlFileError> {
     let path_ref = path.as_ref();
@@ -699,8 +714,9 @@ pub fn load_pwl_file_with_limits<P: AsRef<Path>>(
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase());
 
-    let points = match extension.as_deref() {
-        Some("wav") => load_wav_with_limits(path, resource_limits)?,
+    let points = match (wav_channel, extension.as_deref()) {
+        (Some(channel), _) => load_wav_with_limits(path, channel, resource_limits)?,
+        (None, Some("wav")) => load_wav_with_limits(path, 0, resource_limits)?,
         _ => load_csv_with_limits(path, resource_limits)?, // Default to CSV
     };
 
@@ -871,7 +887,7 @@ mod tests {
 
     fn assert_wav_error_contains(bytes: Vec<u8>, needle: &str) {
         let path = write_temp_wav("bad-metadata", &bytes);
-        let err = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
+        let err = load_wav_with_limits(&path, 0, crate::resource::ResourceLimits::default())
             .expect_err("malformed WAV metadata must be rejected");
         let _ = fs::remove_file(&path);
         match err {
@@ -901,7 +917,7 @@ mod tests {
     fn standard_pcm_wav_loads_samples() {
         let path = write_temp_wav("standard", &pcm_wav_bytes(1, 8_000, 8, &[1, 128, 255, 0]));
 
-        let points = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
+        let points = load_wav_with_limits(&path, 0, crate::resource::ResourceLimits::default())
             .expect("standard PCM WAV should load");
         let _ = fs::remove_file(&path);
 
@@ -921,13 +937,13 @@ mod tests {
     fn a_sample_of_any_depth_loads_by_its_container() {
         let twelve = (-32768i16).to_le_bytes();
         let path = write_temp_wav("twelve", &pcm_wav_bytes(1, 8_000, 12, &twelve));
-        let points = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
+        let points = load_wav_with_limits(&path, 0, crate::resource::ResourceLimits::default())
             .expect("a 12-bit file loads");
         let _ = fs::remove_file(&path);
         assert_eq!(points, [(0.0, -1.0)]);
 
         let path = write_temp_wav("seven", &pcm_wav_bytes(1, 8_000, 7, &[254]));
-        let points = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
+        let points = load_wav_with_limits(&path, 0, crate::resource::ResourceLimits::default())
             .expect("a 7-bit file loads");
         let _ = fs::remove_file(&path);
         // +1 V written at 7 bits is 127 with its low bit cleared, offset to 254.
@@ -943,7 +959,7 @@ mod tests {
             data.extend_from_slice(&sample.to_le_bytes());
         }
         let path = write_temp_wav("long", &pcm_wav_bytes(1, 48_000, 16, &data));
-        let points = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
+        let points = load_wav_with_limits(&path, 0, crate::resource::ResourceLimits::default())
             .expect("a 1.2-million-sample recording loads");
         let _ = fs::remove_file(&path);
 
@@ -966,7 +982,7 @@ mod tests {
         let path = write_temp_wav("policy", &pcm_wav_bytes(1, 8_000, 8, &[128; 64]));
         let limits = crate::resource::ResourceLimits::default()
             .with(|limits| limits.max_external_data_values = 100);
-        let error = load_wav_with_limits(&path, limits)
+        let error = load_wav_with_limits(&path, 0, limits)
             .expect_err("64 samples are 128 values, above a 100-value policy");
         let _ = fs::remove_file(&path);
         assert!(matches!(error, PwlFileError::ResourceLimit(_)), "{error:?}");

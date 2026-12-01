@@ -606,6 +606,11 @@ fn deferred_source_file_dependency(raw: &str) -> Result<Option<SourceFileDepende
                 stream.consume(&TokenKind::Equals);
                 return parse_pwl_file_dependency(&mut stream, 0, has_paren).map(Some);
             }
+            Some("WAVEFILE") => {
+                stream.advance();
+                stream.consume(&TokenKind::Equals);
+                return parse_wavefile_dependency(&mut stream, 0).map(Some);
+            }
             // A source has one transient waveform. PWL/FILE names inside a
             // different waveform's samples cannot declare a second waveform.
             Some(name) if transient_source_parser(name).is_some() => return Ok(None),
@@ -891,6 +896,7 @@ fn transient_source_parser(keyword: &str) -> Option<TransientSourceParser> {
         "PULSE" => parse_pulse_spec,
         "SIN" | "SINE" => parse_sin_spec,
         "PWL" => parse_pwl_spec,
+        "WAVEFILE" => parse_wavefile_spec,
         "PAT" => parse_pat_spec,
         "EXP" => parse_exp_spec,
         "SFFM" => parse_sffm_spec,
@@ -1371,6 +1377,7 @@ fn parse_pwl_spec(
             value_offset,
             delay,
             repeat_from,
+            wav_channel: None,
         });
     }
 
@@ -1438,6 +1445,88 @@ fn parse_pwl_spec(
         delay,
         repeat_from,
     })
+}
+
+/// LTspice's `WAVEFILE="file.wav" [CHAN=n]`: the source plays the WAV file's
+/// channel `n`, counted from 0, a sample every 1/rate from t = 0 and the line
+/// between samples, and holds the last sample once the file ends.
+fn parse_wavefile_spec(
+    stream: &mut TokenStream,
+    line_num: usize,
+    params: &SourceParseContext<'_>,
+) -> Result<SourceSpec, ParseError> {
+    if !stream.consume(&TokenKind::Equals) {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: "WAVEFILE needs '=' and the name of the WAV file it plays".to_string(),
+        });
+    }
+    let path = parse_wavefile_dependency(stream, line_num)?.path;
+    let mut wav_channel = 0;
+    skip_commas(stream);
+    if let TokenKind::Ident(key) = &stream.peek().kind
+        && key.eq_ignore_ascii_case("CHAN")
+        && matches!(stream.peek_n(1).kind, TokenKind::Equals)
+    {
+        stream.advance();
+        stream.advance();
+        let channel = source_optional_value(stream, line_num, params, "WAVEFILE", "CHAN", false)?
+            .ok_or_else(|| ParseError::Syntax {
+            line: line_num,
+            message: "WAVEFILE's CHAN= needs the number of the channel it plays".to_string(),
+        })?;
+        wav_channel = (channel.fract() == 0.0 && (0.0..65535.0).contains(&channel))
+            .then_some(channel as u16)
+            .ok_or_else(|| ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    "WAVEFILE's CHAN={channel} names no channel; a WAV file's channels are \
+                     numbered from 0 to 65534"
+                ),
+            })?;
+    }
+    Ok(SourceSpec::PwlFile {
+        path,
+        time_scale: 1.0,
+        value_scale: 1.0,
+        time_offset: 0.0,
+        value_offset: 0.0,
+        delay: 0.0,
+        repeat_from: None,
+        wav_channel: Some(wav_channel),
+    })
+}
+
+/// The file a `WAVEFILE=` source plays: a quoted name, or a bare one up to the
+/// first space.
+fn parse_wavefile_dependency(
+    stream: &mut TokenStream,
+    line_num: usize,
+) -> Result<SourceFileDependency, ParseError> {
+    let mut span = stream.peek().span.start..stream.peek().span.end;
+    if let Some(path) = super::command_parsers::quoted_path_lexeme(stream) {
+        return Ok(SourceFileDependency { path, span });
+    }
+    let mut path = String::new();
+    while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof)
+        && (path.is_empty() || stream.peek().span.start == span.end)
+    {
+        if matches!(stream.peek().kind, TokenKind::Equals) {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: "a WAVEFILE name cannot contain '='; quote the file name".to_string(),
+            });
+        }
+        path.push_str(&stream.peek().lexeme);
+        span.end = stream.advance().span.end;
+    }
+    if path.is_empty() {
+        Err(ParseError::MissingParameter(format!(
+            "WAVEFILE file name at line {line_num}"
+        )))
+    } else {
+        Ok(SourceFileDependency { path, span })
+    }
 }
 
 fn parse_pwl_file_path(

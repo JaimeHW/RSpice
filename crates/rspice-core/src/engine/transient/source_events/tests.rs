@@ -286,6 +286,7 @@ fn physical_source_events_use_file_snapshots_and_reverse_time_scaling() {
             value_offset: -1.0,
             delay: 0.5,
             repeat_from: Some(0.0),
+            wav_channel: None,
         };
         let waveform = Arc::new(
             crate::device::pwl_file::PwlWaveform::new(vec![(0.0, 1.0), (1.0, 2.0), (2.0, 4.0)])

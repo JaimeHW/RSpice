@@ -176,3 +176,104 @@ fn a_file_larger_than_the_result_budget_is_refused_before_the_run() {
         .to_string();
     assert!(error.contains("more than a WAV file holds"), "{error}");
 }
+
+/// One code of a `bits`-deep sample's container, in full-scale units: LTspice reads 8 bits
+/// and fewer as offset binary over 127, and a wider container over 2^(width - 1).
+fn container_code(bits: u32) -> f64 {
+    match bits.div_ceil(8) {
+        1 => 1.0 / 127.0,
+        bytes => 2f64.powi(1 - 8 * bytes as i32),
+    }
+}
+
+/// One code of a `bits`-deep sample: the container's codes a cleared low bit spans.
+fn code(bits: u32) -> f64 {
+    let width = bits.div_ceil(8) * 8;
+    container_code(bits) * f64::from(1u32 << (width - bits))
+}
+
+#[test]
+fn a_wave_file_plays_back_through_wavefile_at_every_depth() {
+    let ramp = |time: f64| 0.9 - 18.0 * time;
+    let mut deck = String::from(
+        "* ramps\nV1 a 0 PWL(0 -0.95 0.1 0.95)\nV2 b 0 PWL(0 0.9 0.1 -0.9)\nR1 a 0 1k\nR2 b 0 1k\n\
+         .tran 0 0.1\n",
+    );
+    for bits in 1..=32 {
+        deck.push_str(&format!(".wave d{bits}.wav {bits} 200 V(a) V(b)\n"));
+    }
+    deck.push_str(".end\n");
+    let written = run(&deck, 0.1).expect("the run solves");
+    assert_eq!(written.wave_files.len(), 32);
+
+    let directory =
+        std::env::temp_dir().join(format!("rspice-wave-round-trip-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary folder");
+    let mut replay = String::from("* replay\n");
+    for (bits, file) in (1..=32).zip(&written.wave_files) {
+        let path = directory.join(file.file.as_str());
+        std::fs::write(&path, &file.bytes).expect("the file is written");
+        let path = path.display().to_string().replace('\\', "/");
+        replay.push_str(&format!(
+            "V{bits} x{bits} 0 wavefile=\"{path}\" chan=1\nR{bits} x{bits} 0 1k\n"
+        ));
+    }
+    replay.push_str(".tran 0 0.1\n.end\n");
+    let played = run(&replay, 0.1);
+    let _ = std::fs::remove_dir_all(&directory);
+    let played = played.expect("the files play");
+
+    for (bits, index) in (1..=32).zip(0..) {
+        let data = file(&written, index);
+        assert_eq!(data.format().bits(), bits as u16);
+        let x = voltage(&played, &format!("x{bits}"));
+        for frame in 0..data.frames() {
+            let time = frame as f64 / 200.0;
+            let back = at(&played, x, time);
+            assert!(
+                (back - data.sample(frame, 1)).abs() < 1e-12,
+                "{bits} bits, frame {frame}: the source plays {back}, the file holds {}",
+                data.sample(frame, 1)
+            );
+            // LTspice writes a 16-, 24- or 32-bit container's full scale as 2^(n-1) - 1 and
+            // reads it as 2^(n-1), so beside one code of rounding a value comes back up to |v|
+            // container codes short; its 8-bit files write and read over 127 alike.
+            let value = ramp(time);
+            assert!(
+                (back - value).abs() <= code(bits) + value.abs() * container_code(bits),
+                "{bits} bits, frame {frame}: {back} against {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wavefile_channel_the_file_lacks_is_refused() {
+    let written = run(
+        &format!("{DIVIDER}.tran 0 20m\n.wave two.wav 16 1000 V(a) V(b)\n.end\n"),
+        20e-3,
+    )
+    .expect("the run solves");
+    let directory =
+        std::env::temp_dir().join(format!("rspice-wavefile-channel-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary folder");
+    let path = directory.join("two.wav");
+    std::fs::write(&path, &written.wave_files[0].bytes).expect("the file is written");
+    let path = path.display().to_string().replace('\\', "/");
+    let error = run(
+        &format!("* replay\nV1 x 0 wavefile=\"{path}\" chan=2\nR1 x 0 1k\n.tran 0 20m\n.end\n"),
+        20e-3,
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+    let error = error.expect_err("channel 2 of two");
+    assert!(
+        error.contains("the file holds 2 channels, 0 and 1, and has no channel 2"),
+        "{error}"
+    );
+    let error = run(
+        "* half\nV1 x 0 wavefile=two.wav chan=1.5\nR1 x 0 1k\n.tran 0 20m\n.end\n",
+        20e-3,
+    )
+    .expect_err("channel 1.5");
+    assert!(error.contains("CHAN=1.5 names no channel"), "{error}");
+}

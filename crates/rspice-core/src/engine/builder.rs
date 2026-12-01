@@ -1839,6 +1839,7 @@ fn validate_source_inputs(
             time_offset,
             value_offset,
             repeat_from,
+            wav_channel,
             ..
         } => {
             let waveform = crate::circuit::VoltageSources::load_pwl_waveform_cached_with_limits(
@@ -1847,6 +1848,7 @@ fn validate_source_inputs(
                 *value_scale,
                 *time_offset,
                 *value_offset,
+                *wav_channel,
                 resource_limits,
             )
             .map_err(|error| match error {
@@ -1854,7 +1856,12 @@ fn validate_source_inputs(
                     SimulationError::ResourceLimit(error)
                 }
                 error => SimulationError::Circuit(format!(
-                    "source '{source_name}': failed to load PWL file '{path}': {error}"
+                    "source '{source_name}': failed to load {} '{path}': {error}",
+                    if wav_channel.is_some() {
+                        "the WAVEFILE"
+                    } else {
+                        "PWL file"
+                    }
                 )),
             })?;
             if let Some(repeat_from) = repeat_from

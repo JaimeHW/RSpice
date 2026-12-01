@@ -678,6 +678,7 @@ impl VoltageSources {
                 value_offset,
                 delay,
                 repeat_from,
+                wav_channel,
             } => {
                 if let Some(waveform) = pwl_waveform.file {
                     if side != SourceTimeSide::Published {
@@ -699,8 +700,14 @@ impl VoltageSources {
                         }
                     };
                 }
-                let key =
-                    PwlCacheKey::new(path, *time_scale, *value_scale, *time_offset, *value_offset);
+                let key = PwlCacheKey::new(
+                    path,
+                    *time_scale,
+                    *value_scale,
+                    *time_offset,
+                    *value_offset,
+                    *wav_channel,
+                );
                 let resource_limits = context
                     .map(|context| context.resource_limits)
                     .unwrap_or_default();
@@ -710,6 +717,7 @@ impl VoltageSources {
                     *value_scale,
                     *time_offset,
                     *value_offset,
+                    *wav_channel,
                     resource_limits,
                 ) {
                     Ok(waveform) => {

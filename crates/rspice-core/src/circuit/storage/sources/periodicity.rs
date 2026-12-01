@@ -811,6 +811,7 @@ mod tests {
                 value_offset: 0.0,
                 delay: 0.0,
                 repeat_from: Some(0.0),
+                wav_channel: None,
             };
             assert!(
                 VoltageSources::periodic_waveform(

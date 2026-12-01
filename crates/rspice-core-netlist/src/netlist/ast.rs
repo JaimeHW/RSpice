@@ -2352,7 +2352,8 @@ pub enum SourceSpec {
         repeat_from: Option<Value>,
     },
 
-    /// Piecewise linear source from external file: PWL FILE="filename"
+    /// Piecewise linear source from external file: PWL FILE="filename", or
+    /// LTspice's `WAVEFILE="filename" [CHAN=n]`.
     /// Supports CSV (time,value columns) and WAV audio files
     PwlFile {
         /// Path to the data file (CSV or WAV)
@@ -2370,6 +2371,11 @@ pub enum SourceSpec {
         /// Optional source-time knot where repetition starts after the last
         /// point. `R=0` repeats the whole waveform.
         repeat_from: Option<Value>,
+        /// `Some(n)`: the file is a WAV file played from its channel `n`,
+        /// counted from 0, as a `WAVEFILE=` source's `CHAN=n` reads it.
+        /// `None`: the extension says what the file holds, and a `.wav`
+        /// file plays its first channel.
+        wav_channel: Option<u16>,
     },
 
     /// Xyce/HSPICE digital pattern source: PAT(VHI VLO TD TR TF TSAMPLE DATA [R=n]).

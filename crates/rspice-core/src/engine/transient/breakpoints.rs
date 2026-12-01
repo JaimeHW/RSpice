@@ -677,6 +677,7 @@ impl Engine {
                 value_offset,
                 delay,
                 repeat_from,
+                wav_channel,
             } => {
                 if exact {
                     Self::add_source_clock_if_in_range(breakpoints, *delay, tstop);
@@ -704,7 +705,11 @@ impl Engine {
                             exact,
                         )?;
                     }
-                    None => match crate::device::pwl_file::load_pwl_file(path) {
+                    None => match crate::device::pwl_file::load_pwl_file_with_limits(
+                        path,
+                        *wav_channel,
+                        crate::resource::ResourceLimits::default(),
+                    ) {
                         Ok(wf) => {
                             let wf = wf.with_scaling(
                                 *time_scale,
@@ -1868,6 +1873,7 @@ mod tests {
             value_offset: 0.0,
             delay: 3.0,
             repeat_from: None,
+            wav_channel: None,
         };
         let waveform = crate::device::pwl_file::PwlWaveform::new(vec![(0.0, 0.0), (2.0, 1.0)])
             .expect("valid waveform")

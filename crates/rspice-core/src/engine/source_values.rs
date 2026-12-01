@@ -76,12 +76,14 @@ pub(crate) fn extract_dc_value_with_limits(
             value_offset,
             delay,
             repeat_from,
+            wav_channel,
         } => crate::circuit::VoltageSources::load_pwl_waveform_cached_with_limits(
             path,
             *time_scale,
             *value_scale,
             *time_offset,
             *value_offset,
+            *wav_channel,
             resource_limits,
         )
         .map(|wf| {

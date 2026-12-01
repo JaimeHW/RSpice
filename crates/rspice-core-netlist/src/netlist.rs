@@ -16394,8 +16394,10 @@ mod tests {
                 value_offset,
                 delay,
                 repeat_from,
+                wav_channel,
             } => {
                 assert_eq!(path, "stim.csv");
+                assert_eq!(*wav_channel, None);
                 assert!((*time_scale - 1e-3).abs() < 1e-15);
                 assert!((*value_scale - 2.0).abs() < f64::EPSILON);
                 assert!((*time_offset - 3e-9).abs() < 1e-18);

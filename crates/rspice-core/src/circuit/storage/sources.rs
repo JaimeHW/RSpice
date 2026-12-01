@@ -394,6 +394,7 @@ struct PwlCacheKey {
     value_scale_bits: u64,
     time_offset_bits: u64,
     value_offset_bits: u64,
+    wav_channel: Option<u16>,
 }
 
 impl PwlCacheKey {
@@ -403,6 +404,7 @@ impl PwlCacheKey {
         value_scale: Value,
         time_offset: Value,
         value_offset: Value,
+        wav_channel: Option<u16>,
     ) -> Self {
         let metadata = std::fs::metadata(path).ok();
         let file_len = metadata.as_ref().map(std::fs::Metadata::len);
@@ -418,6 +420,7 @@ impl PwlCacheKey {
             value_scale_bits: value_scale.to_bits(),
             time_offset_bits: time_offset.to_bits(),
             value_offset_bits: value_offset.to_bits(),
+            wav_channel,
         }
     }
 }
@@ -1467,10 +1470,18 @@ impl VoltageSources {
         value_scale: Value,
         time_offset: Value,
         value_offset: Value,
+        wav_channel: Option<u16>,
         resource_limits: crate::resource::ResourceLimits,
     ) -> Result<Arc<crate::device::pwl_file::PwlWaveform>, crate::device::pwl_file::PwlFileError>
     {
-        let key = PwlCacheKey::new(path, time_scale, value_scale, time_offset, value_offset);
+        let key = PwlCacheKey::new(
+            path,
+            time_scale,
+            value_scale,
+            time_offset,
+            value_offset,
+            wav_channel,
+        );
 
         if let Some(file_len) = key.file_len {
             let requested = usize::try_from(file_len).unwrap_or(usize::MAX);
@@ -1501,8 +1512,9 @@ impl VoltageSources {
             return Ok(wf);
         }
 
-        let waveform = crate::device::pwl_file::load_pwl_file_with_limits(path, resource_limits)?
-            .with_scaling(time_scale, value_scale, time_offset, value_offset);
+        let waveform =
+            crate::device::pwl_file::load_pwl_file_with_limits(path, wav_channel, resource_limits)?
+                .with_scaling(time_scale, value_scale, time_offset, value_offset);
         let waveform = Arc::new(waveform);
 
         if let Ok(mut cache) = pwl_waveform_cache().write() {
@@ -2831,6 +2843,7 @@ mod tests {
             value_offset: 0.0,
             delay: 0.0,
             repeat_from: None,
+            wav_channel: None,
         };
         let mut sources = CurrentSources::new();
         sources.add_with_ac_spec_and_pwl_waveform(
@@ -2867,11 +2880,11 @@ mod tests {
             .with(|limits| limits.max_shared_cache_bytes = 0);
 
         let waveform = VoltageSources::load_pwl_waveform_cached_with_limits(
-            &path_text, 1.0, 1.0, 0.0, 0.0, limits,
+            &path_text, 1.0, 1.0, 0.0, 0.0, None, limits,
         )
         .expect("zero-retention policy still returns the parsed waveform");
         assert_eq!(waveform.len(), 2);
-        let key = PwlCacheKey::new(&path_text, 1.0, 1.0, 0.0, 0.0);
+        let key = PwlCacheKey::new(&path_text, 1.0, 1.0, 0.0, 0.0, None);
         let cache = pwl_waveform_cache().read().expect("read PWL cache");
         assert!(cache.get(&key).is_none());
 

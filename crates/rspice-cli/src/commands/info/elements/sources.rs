@@ -130,11 +130,13 @@ pub(super) fn describe(source: &SourceSpec) -> Value {
             value_offset,
             delay,
             repeat_from,
+            wav_channel,
         } => numeric_record!(
             "pwl_file",
             [time_scale, value_scale, time_offset, value_offset, delay],
             path,
-            repeat_from
+            repeat_from,
+            wav_channel
         ),
         Pat {
             vhi,

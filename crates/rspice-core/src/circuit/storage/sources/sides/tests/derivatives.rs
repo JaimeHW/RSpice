@@ -327,6 +327,7 @@ fn physical_source_slopes_refuse_missing_files_invalid_patterns_and_invalid_time
             value_offset: 0.0,
             delay: 0.0,
             repeat_from: Some(0.0),
+            wav_channel: None,
         },
         SourceSpec::Pat {
             vhi: 1.0,
