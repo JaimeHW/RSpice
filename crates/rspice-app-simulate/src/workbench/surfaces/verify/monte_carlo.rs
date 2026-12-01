@@ -37,8 +37,13 @@ use crate::workbench::simulate::commands::SimulateCommand;
 /// The share of the body the table may take before its rows scroll; the
 /// detail fills everything under it.
 const TABLE_SHARE: f32 = 0.4;
-/// Width of the failing-trial list beside the histogram.
-const TRIALS_W: f32 = 300.0;
+/// The failing-trial list's columns: a trial's number and the value it failed
+/// with. The seed that repeats a trial is the run's, shown once in the
+/// inspector.
+const TRIAL_W: f32 = 72.0;
+const VALUE_W: f32 = 96.0;
+/// Width of the failing-trial list beside the histogram: its columns.
+const TRIALS_W: f32 = TRIAL_W + VALUE_W;
 
 /// The column a limit is entered in.
 pub(super) const LIMIT_COLUMN: usize = 1;
@@ -1041,13 +1046,10 @@ fn detail_pane(ui: &mut Ui, detail: Detail<'_>, state: &mut TableState) -> Optio
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     list_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    // The value the trial failed with stands beside its number, so a narrow
-    // page that scrolls the list still shows it; the seed, kept to repeat
-    // the trial, comes last.
+    // The value the trial failed with stands beside its number.
     let columns = [
-        Column::number("Trial", 72.0),
-        Column::number("Value", 96.0),
-        Column::number("Seed", 112.0),
+        Column::number("Trial", TRIAL_W),
+        Column::number("Value", VALUE_W),
     ];
     let keys = failing
         .iter()
@@ -1070,9 +1072,6 @@ fn detail_pane(ui: &mut Ui, detail: Detail<'_>, state: &mut TableState) -> Optio
                         .judged(Verdict::Fail)
                         .sort_by(SortKey::Number(value))
                 }),
-                trial
-                    .seed()
-                    .map_or_else(Cell::absent, |seed| Cell::number(seed_text(seed))),
             ]
         });
     if failing.is_empty() {
