@@ -148,6 +148,55 @@ fn a_value_the_variables_page_refuses_is_refused_with_its_reason_and_kept() {
     assert_eq!(refused.text, " ", "the cell keeps what was typed");
 }
 
+/// A shared variable is listed first, and a value typed on its row is the
+/// shared value every test reads, one step of Undo.
+#[test]
+fn a_shared_variable_is_listed_and_its_value_is_typed_for_every_test() {
+    let mut harness = seeded();
+    let vdd = DesignVariable::new(
+        "VDD",
+        "1.8",
+        DesignVariableQuantity::Voltage,
+        "",
+        None,
+        false,
+    )
+    .expect("a valid variable");
+    harness
+        .model
+        .edit_shared_variables("adding the shared variable VDD", |shared| {
+            shared.push(vdd);
+            Ok(())
+        })
+        .expect("the variable is shared");
+    let rows = variable_rows(&harness.model);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.name.as_str(), row.shared))
+            .collect::<Vec<_>>(),
+        [("VDD", true), ("rload", false)]
+    );
+
+    apply(&mut harness.cx(), Act::OpenValue(rows[0].id), &rows);
+    let mut open = harness
+        .state
+        .setup_panel
+        .value
+        .clone()
+        .expect("the value opens");
+    "1.2".clone_into(&mut open.text);
+    apply(&mut harness.cx(), Act::CommitValue(open), &[]);
+    assert_eq!(
+        harness.model.sim_setup.shared_variables[0].expression,
+        "1.2"
+    );
+    harness.model.undo_simulation_setup();
+    assert_eq!(
+        harness.model.sim_setup.shared_variables[0].expression, "1.8",
+        "one Undo takes it back"
+    );
+}
+
 #[test]
 fn run_commits_a_value_still_being_typed() {
     let mut harness = seeded();

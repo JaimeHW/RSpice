@@ -96,6 +96,8 @@ struct VariableRow {
     name: String,
     expression: String,
     quantity: DesignVariableQuantity,
+    /// Read by every test: the project's shared variable, not the test's.
+    shared: bool,
 }
 
 /// One output of the test, as its row shows it.
@@ -356,22 +358,20 @@ fn table_row(panel: &SetupPanelState, rows: &[SetupRow], after: bool) -> Option<
         .copied()
 }
 
+/// The test's variables as the Variables page lists them: the shared ones
+/// first, then the test's own.
 fn variable_rows(model: &Model) -> Vec<VariableRow> {
-    let Some(payload) = model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
-    else {
+    let Some(plan) = page_variables::plan_id(model) else {
         return Vec::new();
     };
-    payload
-        .design_variables
-        .iter()
+    let shared = &model.sim_setup.shared_variables;
+    page_variables::listed_variables(model, plan)
+        .into_iter()
         .map(|variable| VariableRow {
             id: variable.id,
-            name: variable.name.clone(),
-            expression: variable.expression.clone(),
+            shared: shared.iter().any(|held| held.id == variable.id),
+            name: variable.name,
+            expression: variable.expression,
             quantity: variable.quantity,
         })
         .collect()
@@ -385,7 +385,12 @@ fn variable_cells(row: &VariableRow, refused: Option<&RefusedValue>) -> Vec<Cell
             .hint(refused.reason.clone()),
         None => page_variables::value_cell(&row.expression, row.quantity),
     };
-    vec![Cell::text(&row.name), value.editable()]
+    let name = if row.shared {
+        Cell::text(&row.name).hint("Shared by every test")
+    } else {
+        Cell::text(&row.name)
+    };
+    vec![name, value.editable()]
 }
 
 fn variables_table(
