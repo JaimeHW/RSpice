@@ -3,6 +3,8 @@
 //! test the run's setup back as one step of Undo. The view itself changes
 //! nothing; the design is never part of it.
 
+use std::collections::HashMap;
+
 use egui::{Align, Layout, Ui};
 use rspice_simulation_contract::setup_compare::{
     GROUPS, SettingRow, SetupSide, Standing, setting_rows,
@@ -10,7 +12,8 @@ use rspice_simulation_contract::setup_compare::{
 
 use crate::product::RunId;
 use crate::ui::widgets::table::{
-    CELL_PAD, Cell, Column, DataTable, Group, TABLE_EDGE_INSET, TableState, fitted_standard_width,
+    CELL_PAD, Cell, Column, DataTable, Group, RowKey, TABLE_EDGE_INSET, TableState, TextRun,
+    fitted_standard_width,
 };
 use crate::ui::widgets::{
     Button, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize, Problem, SegmentedWidth,
@@ -21,7 +24,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::{RunSetupDraft, SimulationWorkflowDialog};
 
-use super::tests_compare::{analysis_line, setup_of};
+use super::tests_compare::{analysis_line, analysis_runs, setup_of};
 
 /// The filter's choices; the first is where the view opens.
 const SHOWN: [&str; 2] = ["Only differences", "All"];
@@ -52,6 +55,9 @@ struct Reading {
     refusal: Option<String>,
     /// The design differs from the one the run ran, where that can be said.
     design_changed: bool,
+    /// Each analysis's settings line, as both setups read, with its values
+    /// set apart from the units and marks around them.
+    lines: HashMap<String, Vec<TextRun>>,
 }
 
 fn read(model: &Model, draft: &RunSetupDraft) -> Result<Reading, String> {
@@ -70,9 +76,18 @@ fn read(model: &Model, draft: &RunSetupDraft) -> Result<Reading, String> {
         &analysis_line,
         draft.all || now.is_none(),
     );
+    let mut lines = HashMap::new();
+    for setup in std::iter::once(&ran).chain(now.as_ref()) {
+        let reference = setup.document.reference_pvt.temperature_celsius;
+        for instance in setup.document.analysis_plan.instances() {
+            let runs = analysis_runs(instance, reference);
+            lines.insert(runs.iter().map(TextRun::text).collect(), runs);
+        }
+    }
     Ok(Reading {
         name,
         rows,
+        lines,
         gone: now.is_none(),
         refusal: model.run_setup_restore_refusal(draft.run),
         design_changed: model.design_changed_since(draft.run) == Some(true),
@@ -138,8 +153,12 @@ pub(crate) fn run_setup_dialog(
     let mut restore_pressed = false;
     let choice = Dialog::new(format!("Setup of {}", reading.name), "Close")
         .size(DialogSize::SimulationWorkflow)
+        // As tall as the window allows whichever the filter shows, so the
+        // bar stays where it is and the list scrolls inside the table.
+        .fill_available_height()
+        .manual_body_scroll()
         .flush_body()
-        .overlay_scrollbar()
+        .hint("A run keeps its test's setup, not the design; restoring leaves the design as it is.")
         .note_only_footer()
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -189,6 +208,10 @@ pub(crate) fn run_setup_dialog(
                 });
             }
             setup_table(ui, &reading);
+            // The body fills the surface, so the footer stands at its foot
+            // however few rows there are.
+            let rest = egui::vec2(ui.available_width(), ui.available_height().max(0.0));
+            ui.allocate_space(rest);
         });
     if restore_pressed {
         restore(cx, draft.run);
@@ -220,10 +243,12 @@ fn setup_table(ui: &mut Ui, reading: &Reading) {
         });
         return;
     }
-    let value = |value: &Option<String>, absent: &'static str| {
-        value
-            .as_deref()
-            .map_or_else(|| Cell::faint(absent), Cell::text)
+    let value = |value: &Option<String>, absent: &'static str| match value.as_deref() {
+        None => Cell::faint(absent),
+        Some(text) => reading
+            .lines
+            .get(text)
+            .map_or_else(|| Cell::text(text), |runs| Cell::runs(runs.clone())),
     };
     let rows = reading
         .rows
@@ -243,18 +268,23 @@ fn setup_table(ui: &mut Ui, reading: &Reading) {
             cells
         })
         .collect::<Vec<_>>();
-    // Each column as wide as what it holds; the last takes the rest. The
-    // first column's words keep the table's edge inset from its side.
+    // Each column as wide as what it holds, the last taking the rest; where
+    // the two values do not fit side by side, they share the room equally.
+    // The first column's words keep the table's edge inset from its side.
     let inset_extra = TABLE_EDGE_INSET - CELL_PAD;
     let fitted = |head: &str, column: usize| {
         fitted_standard_width(ui, head, rows.iter().map(|row| &row[column]))
     };
-    let mut columns = vec![Column::words("Setting", fitted("Setting", 0) + inset_extra)];
+    let setting = fitted("Setting", 0) + inset_extra;
+    let room = (ui.available_width() - setting).max(0.0);
+    let mut columns = vec![Column::words("Setting", setting)];
     if reading.gone {
-        columns.push(Column::name("This run", fitted("This run", 1)));
+        columns.push(Column::name("This run", fitted("This run", 1).min(room)));
     } else {
-        columns.push(Column::words("This run", fitted("This run", 1)));
-        columns.push(Column::name("Now", fitted("Now", 2)));
+        let (ran, now) = (fitted("This run", 1), fitted("Now", 2));
+        let ran = if ran + now <= room { ran } else { room / 2.0 };
+        columns.push(Column::words("This run", ran));
+        columns.push(Column::name("Now", now.min(room - ran)));
     }
     let groups = GROUPS
         .iter()
@@ -267,7 +297,13 @@ fn setup_table(ui: &mut Ui, reading: &Reading) {
                 .map(|first_row| Group::new(*label, first_row))
         })
         .collect::<Vec<_>>();
-    // The row the reader picked stays lit while the view is open.
+    // The row the reader picked stays lit while the view is open, found
+    // again by its page and setting when the filter changes the rows.
+    let keys = reading
+        .rows
+        .iter()
+        .map(|row| RowKey::Text(format!("{}:{}", row.group, row.setting)))
+        .collect::<Vec<_>>();
     let id = egui::Id::new("simulate.run_setup.settings");
     let mut state = ui
         .ctx()
@@ -277,6 +313,7 @@ fn setup_table(ui: &mut Ui, reading: &Reading) {
         .groups(&groups)
         .standard_rows()
         .state(&mut state)
+        .keys(&keys)
         .max_height(ui.available_height())
         .show(ui, |row| rows[row].clone());
     ui.ctx().data_mut(|data| data.insert_temp(id, state));
