@@ -191,7 +191,7 @@ pub(super) fn picker(
                     }
                 }
                 Ok(points) => {
-                    ui.menu_button(&source.run, |ui| {
+                    rspice_ui_kit::widgets::menu_button(ui, source.run.as_str(), |ui| {
                         for (index, point) in points.iter().enumerate() {
                             let label = format!("Point {}  {}", index + 1, point.label);
                             if ui.button(label).clicked() {
