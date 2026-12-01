@@ -58,6 +58,7 @@ pub mod workbench {
         pub mod schematic_preferences;
         pub mod sim_setup;
         pub mod symbol_contract;
+        mod test_variables;
         pub mod waivers;
     }
     pub mod examples;

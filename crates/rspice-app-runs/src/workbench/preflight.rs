@@ -847,17 +847,10 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             let design_names = state.model().design_names();
             let variables: Vec<String> = state
                 .model()
-                .workspace
-                .content
-                .plan_data(plan.id())
-                .map(|payload| {
-                    payload
-                        .design_variables
-                        .iter()
-                        .map(|variable| variable.name.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
+                .variables_of_test(plan.id())
+                .iter()
+                .map(|variable| variable.name.clone())
+                .collect();
             for issue in plan.validation_issues() {
                 let (headline, required) = plan_issue_change(plan, &issue);
                 blockers.push(PreflightIssue {

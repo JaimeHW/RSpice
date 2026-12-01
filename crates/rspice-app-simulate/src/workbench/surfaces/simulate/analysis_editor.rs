@@ -835,18 +835,10 @@ impl FormContext {
             AnalysisDraft::DcSweep(_) | AnalysisDraft::Ac(_) | AnalysisDraft::Noise(_)
         ) {
             model
-                .sim_setup
-                .stable_analysis_plan()
-                .ok()
-                .and_then(|plan| model.workspace.content.plan_data(plan.id()))
-                .map(|payload| {
-                    payload
-                        .design_variables
-                        .iter()
-                        .map(|variable| variable.name.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+                .test_variables()
+                .iter()
+                .map(|variable| variable.name.clone())
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         };

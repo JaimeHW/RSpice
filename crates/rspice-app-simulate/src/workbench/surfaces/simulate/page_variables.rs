@@ -26,9 +26,8 @@ use rspice_project::SimulationConfigurationError;
 use rspice_simulation_contract::design_variable_quantity::{
     number_written_with_unit, quantity_written, read_number,
 };
-use rspice_simulation_contract::design_variable_resolution::{
-    Unresolved, resolve_design_variables,
-};
+use rspice_simulation_contract::design_variable_resolution::Unresolved;
+use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
 use rspice_simulation_contract::run_set::{
     AxisTarget, RunSetAction, RunSetDimensionKind, RunSetState, dispatch_for_plan,
 };
@@ -216,9 +215,14 @@ struct HalfRange {
 /// the whole registry, and a frame needs only the rows it shows.
 #[derive(Debug, Clone, Default)]
 struct View {
-    /// What the rows were made from: the plan, its variables and the digits
-    /// a reading is printed to.
-    source: Option<(SimulationPlanId, Vec<DesignVariable>, usize)>,
+    /// What the rows were made from: the plan, its variables, the shared
+    /// variables they are read with and the digits a reading is printed to.
+    source: Option<(
+        SimulationPlanId,
+        Vec<DesignVariable>,
+        Vec<DesignVariable>,
+        usize,
+    )>,
     /// What the design names, when it resolves: the rows' other source.
     uses: Option<Arc<DesignParameterUses>>,
     /// The names the design uses that no variable defines, in name order,
@@ -241,6 +245,7 @@ impl View {
         &mut self,
         plan_id: SimulationPlanId,
         variables: &[DesignVariable],
+        shared: &[DesignVariable],
         digits: usize,
         uses: Option<Arc<DesignParameterUses>>,
     ) -> bool {
@@ -249,22 +254,23 @@ impl View {
             (None, None) => true,
             _ => false,
         };
-        if let Some((held_plan, held, held_digits)) = &self.source
+        if let Some((held_plan, held, held_shared, held_digits)) = &self.source
             && *held_plan == plan_id
             && *held_digits == digits
             && held.as_slice() == variables
+            && held_shared.as_slice() == shared
             && same_design
         {
             return false;
         }
-        let resolution = resolve_design_variables(variables);
+        // Each value resolved as the run reads it, the shared variables
+        // under the test's own; the test's own stand after them.
+        let effective = EffectiveDesignVariables::of(shared, variables);
+        let resolution = effective.resolve();
+        let first_own = effective.len() - variables.len();
         self.awaiting = uses.as_deref().map_or_else(Vec::new, |uses| {
             uses.names()
-                .filter(|name| {
-                    !variables
-                        .iter()
-                        .any(|variable| variable.name.eq_ignore_ascii_case(name))
-                })
+                .filter(|name| effective.named(name).is_none())
                 .map(str::to_owned)
                 .collect()
         });
@@ -272,7 +278,12 @@ impl View {
             .iter()
             .enumerate()
             .map(|(index, variable)| {
-                row_cells(variable, resolution.value(index), digits, uses.as_deref())
+                row_cells(
+                    variable,
+                    resolution.value(first_own + index),
+                    digits,
+                    uses.as_deref(),
+                )
             })
             .chain(
                 self.awaiting
@@ -290,7 +301,7 @@ impl View {
             )
             .chain(std::iter::once(RowKey::Text(String::new())))
             .collect();
-        self.source = Some((plan_id, variables.to_vec(), digits));
+        self.source = Some((plan_id, variables.to_vec(), shared.to_vec(), digits));
         self.uses = uses;
         self.widths = None;
         self.revision += 1;
@@ -309,7 +320,7 @@ impl View {
     fn variables(&self) -> &[DesignVariable] {
         self.source
             .as_ref()
-            .map_or(&[], |(_, variables, _)| variables.as_slice())
+            .map_or(&[], |(_, variables, _, _)| variables.as_slice())
     }
 
     fn row_of(&self, id: DesignVariableId) -> Option<usize> {
@@ -705,10 +716,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             &cx.model.workspace,
             &cx.model.schematic,
         );
-        cx.state
-            .variables
-            .view
-            .refresh(plan_id, variables(cx.model, plan_id), digits, uses);
+        cx.state.variables.view.refresh(
+            plan_id,
+            variables(cx.model, plan_id),
+            &cx.model.sim_setup.shared_variables,
+            digits,
+            uses,
+        );
     } else {
         cx.state.variables.view.clear();
     }
@@ -1623,6 +1637,17 @@ pub(super) fn commit(
     change(&mut prepared, plan_id)
         .and_then(|()| prepared.content.validate_simulation_configuration())
         .map_err(|error| plain(&error))?;
+    // A variable this test alone sets cannot be one a shared variable uses.
+    let reach_in = |workspace: &ProjectWorkspace| {
+        let own = workspace
+            .content
+            .plan_data(plan_id)
+            .map_or(&[][..], |payload| payload.design_variables.as_slice());
+        cx.model.sim_setup.variables_of(own).reach()
+    };
+    if let (None, Some(reach)) = (reach_in(&cx.model.workspace), reach_in(&prepared)) {
+        return Err(reach.sentence(cx.model.sim_setup.active_plan_name().as_str()));
+    }
     if commit_plan_change(cx, plan_id, detail, move |workspace, _| {
         *workspace = prepared;
         Ok(())
@@ -1762,7 +1787,10 @@ fn sweep_variable(
         return;
     };
     let variable = list[index].clone();
-    let resolved = resolve_design_variables(list).value(index).cloned();
+    let effective = cx.model.variables_of_test(plan_id);
+    let resolved = effective
+        .named(&variable.name)
+        .and_then(|(at, _)| effective.resolve().value(at).cloned());
     let swept = cx
         .model
         .sim_setup

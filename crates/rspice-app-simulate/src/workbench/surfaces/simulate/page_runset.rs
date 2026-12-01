@@ -507,20 +507,20 @@ pub fn family_query_for_point(
 /// What an axis of this plan may name: the test's variables and the
 /// independent sources the design places.
 pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
-    let payload = model
+    let test_variables = model
         .sim_setup
         .stable_analysis_plan()
         .ok()
-        .and_then(|plan| model.workspace.content.plan_data(plan.id()));
-    let variables = payload.map(|payload| {
-        payload
-            .design_variables
+        .map(|plan| model.variables_of_test(plan.id()));
+    let variables = test_variables.as_ref().map(|test_variables| {
+        test_variables
             .iter()
             .map(|variable| variable.name.clone())
             .collect()
     });
-    let quantities = payload
-        .map(|payload| run_set::quantities_of(&payload.design_variables))
+    let quantities = test_variables
+        .as_ref()
+        .map(|test_variables| run_set::quantities_of(test_variables))
         .unwrap_or_default();
     let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
         &model.library_manager,

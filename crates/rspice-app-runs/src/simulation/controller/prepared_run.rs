@@ -710,6 +710,13 @@ impl SimulationController {
                  and reopen the project",
             )
         })?;
+        let variables = model.sim_setup.variables_of(&payload.design_variables);
+        if let Some(reach) = variables.reach() {
+            return Err(PreparationError::new(
+                PreparationStage::AnalysisPlan,
+                reach.sentence(model.sim_setup.active_plan_name().as_str()),
+            ));
+        }
         let options = &model.sim_setup.options;
         if !options.initial_conditions.is_empty() || !options.nodesets.is_empty() {
             let root_nets = std::sync::Arc::new(
@@ -725,7 +732,7 @@ impl SimulationController {
                     &projection,
                     root_nets,
                 ),
-                &payload.design_variables,
+                &variables,
             )?;
         }
         let generated =
@@ -733,7 +740,7 @@ impl SimulationController {
                 root_schematic,
                 &[],
                 &hierarchy,
-                &payload.design_variables,
+                &variables,
                 &root_reference,
                 &source_data,
             );
@@ -742,7 +749,7 @@ impl SimulationController {
             root_schematic.document(),
             &root_reference,
             rspice_simulation::netlist_gen::PlanStatements {
-                design_variables: &payload.design_variables,
+                design_variables: &variables,
                 options_block: &model.sim_setup.options_block(),
                 temperature: model.sim_setup.plan_states_temperature(),
             },

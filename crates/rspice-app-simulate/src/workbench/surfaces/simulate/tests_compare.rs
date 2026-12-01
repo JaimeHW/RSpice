@@ -79,12 +79,14 @@ fn setup_of(model: &Model, id: SimulationPlanId) -> Result<Setup, String> {
         .sim_setup
         .export_plan(id)
         .map_err(|error| error.to_string())?;
-    let payload = model
+    let mut payload = model
         .workspace
         .content
         .plan_data(id)
         .cloned()
         .unwrap_or_default();
+    // Each test's variables as its runs read them, the shared ones among them.
+    payload.design_variables = model.variables_of_test(id).into_variables();
     Ok(Setup { document, payload })
 }
 

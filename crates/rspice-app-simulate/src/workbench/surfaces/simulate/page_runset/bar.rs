@@ -219,18 +219,10 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
 /// The test's variables, each with its value as written.
 fn variables(cx: &Cx<'_, SimulateFeature>) -> Vec<(String, String)> {
     cx.model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| cx.model.workspace.content.plan_data(plan.id()))
-        .map(|payload| {
-            payload
-                .design_variables
-                .iter()
-                .map(|variable| (variable.name.clone(), variable.expression.clone()))
-                .collect()
-        })
-        .unwrap_or_default()
+        .test_variables()
+        .iter()
+        .map(|variable| (variable.name.clone(), variable.expression.clone()))
+        .collect()
 }
 
 /// The design's independent sources, each with whether it is a voltage

@@ -287,6 +287,19 @@ where
              reopen the project",
         )
     })?;
+    // The test's variables as its run reads them: the shared variables
+    // under its own. A shared one that uses a variable only this test sets
+    // would mean something else in every test, so the run does not start.
+    let variables = inputs
+        .analysis
+        .sim_setup
+        .variables_of(&plan_payload.design_variables);
+    if let Some(reach) = variables.reach() {
+        return Err(PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            reach.sentence(inputs.analysis.sim_setup.active_plan_name().as_str()),
+        ));
+    }
     let specifications = if plan_payload.specification_definitions.is_empty() {
         plan_payload
             .specs
@@ -355,7 +368,7 @@ where
     crate::netlist_preparation::startup_nets::check_startup_nets(
         &inputs.analysis.sim_setup.options,
         &occurrences,
-        &plan_payload.design_variables,
+        &variables,
     )?;
     let (mut effective_saved_outputs, capture_membership) = effective_plan_capture(
         inputs.analysis.sim_setup.save_policy.output_selection_mode,
@@ -419,9 +432,7 @@ where
     let prepared_run_set = super::PreparedRunSet::new(
         inputs.analysis.sim_setup.run_set.clone(),
         run_set_contract,
-        rspice_simulation_contract::run_set::RunSetTargets::of_variables(
-            &plan_payload.design_variables,
-        ),
+        rspice_simulation_contract::run_set::RunSetTargets::of_variables(&variables),
     )
     .in_room(super::snapshot::RunSetRoom::on(
         inputs.machine_memory,
@@ -467,7 +478,7 @@ where
         root_schematic,
         &analysis_lines,
         &hierarchy,
-        &plan_payload.design_variables,
+        &variables,
         &root_reference,
         &source_data,
     );
@@ -477,7 +488,7 @@ where
         root_schematic.document(),
         &root_reference,
         crate::netlist_gen::PlanStatements {
-            design_variables: &plan_payload.design_variables,
+            design_variables: &variables,
             options_block: &sim_setup.options_block(),
             temperature: sim_setup.plan_states_temperature(),
         },

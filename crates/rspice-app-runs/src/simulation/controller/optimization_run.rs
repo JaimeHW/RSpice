@@ -16,7 +16,7 @@ use rspice_simulation::optimization::candidates::{
     CandidateMethod, CandidateSearch, CandidateVariable, NextCandidate, ScoredCandidate,
 };
 use rspice_simulation_contract::design_variable_quantity::read_number;
-use rspice_simulation_contract::design_variable_resolution::resolve_design_variables;
+use rspice_simulation_contract::effective_variables::VariableScope;
 use rspice_simulation_contract::run_set::{OptimizationMethod, OptimizationSetup, RunMode};
 use std::collections::BTreeMap;
 
@@ -78,11 +78,15 @@ impl ActiveOptimization {
             .plan_data(plan)
             .ok_or_else(|| "The test holds no variables to tune.".to_owned())?;
         let setup = model.sim_setup.run_set.optimization.clone();
-        let resolved = resolve_design_variables(&payload.design_variables);
+        // Each start is read as the run reads it, shared variables and all;
+        // what is tuned is the test's own, which the best point is written
+        // back into.
+        let effective = model.variables_of_test(plan);
+        let resolved = effective.resolve();
         let mut candidates = Vec::new();
         let mut variables = Vec::new();
-        for (index, variable) in payload.design_variables.iter().enumerate() {
-            if !variable.tunable {
+        for (index, variable) in effective.iter().enumerate() {
+            if !variable.tunable || effective.scope(index) == Some(VariableScope::Shared) {
                 continue;
             }
             let name = variable.name.clone();

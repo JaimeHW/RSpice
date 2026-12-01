@@ -15,7 +15,7 @@ use crate::workbench::design_system::section_header;
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use rspice_app_state::workbench::app_state::design_history::SetupParts;
 use rspice_app_state::workbench::app_state::model::Model;
-use rspice_simulation_contract::design_variable_resolution::resolve_design_variables;
+use rspice_simulation_contract::effective_variables::VariableScope;
 
 use std::sync::Arc;
 
@@ -160,22 +160,20 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
     let (plan, _) = model
         .active_plan_revision()
         .ok_or_else(|| "No simulation plan is open to write the best candidate into".to_owned())?;
-    let payload = model
-        .workspace
-        .content
-        .plan_data(plan)
-        .ok_or_else(|| "The active plan holds no design variables".to_owned())?;
+    if model.workspace.content.plan_data(plan).is_none() {
+        return Err("The active plan holds no design variables".to_owned());
+    }
     let mut updates = Vec::with_capacity(best_variables.len());
     let mut assignments = Vec::with_capacity(best_variables.len());
     let mut missing = Vec::new();
     let mut unchanged = 0;
-    let resolved = resolve_design_variables(&payload.design_variables);
+    // The tuned variables are the test's own, each read as the run reads it.
+    let effective = model.variables_of_test(plan);
+    let resolved = effective.resolve();
     for (name, &value) in best_variables {
-        let Some((index, variable)) = payload
-            .design_variables
-            .iter()
-            .enumerate()
-            .find(|(_, variable)| variable.name.eq_ignore_ascii_case(name))
+        let Some((index, variable)) = effective
+            .named(name)
+            .filter(|(index, _)| effective.scope(*index) != Some(VariableScope::Shared))
         else {
             missing.push(name.as_str());
             continue;
@@ -232,20 +230,13 @@ fn variable_units<'n>(
     model: &Model,
     names: impl IntoIterator<Item = &'n str>,
 ) -> BTreeMap<String, &'static str> {
-    let payload = model
-        .active_plan_revision()
-        .and_then(|(plan, _)| model.workspace.content.plan_data(plan));
+    let variables = model.test_variables();
     names
         .into_iter()
         .map(|name| {
-            let unit = payload
-                .and_then(|payload| {
-                    payload
-                        .design_variables
-                        .iter()
-                        .find(|variable| variable.name.eq_ignore_ascii_case(name))
-                })
-                .map_or("", |variable| quantity_unit(variable.quantity));
+            let unit = variables
+                .named(name)
+                .map_or("", |(_, variable)| quantity_unit(variable.quantity));
             (name.to_owned(), unit)
         })
         .collect()

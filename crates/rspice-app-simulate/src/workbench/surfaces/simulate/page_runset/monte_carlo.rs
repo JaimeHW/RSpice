@@ -187,11 +187,7 @@ fn names_something(model: &Model, row: &StatisticalParameter) -> bool {
                         .any(|name| base_name(name).eq_ignore_ascii_case(card))
                 })
         }),
-        None => page_variables::plan_id(model).is_some_and(|plan| {
-            page_variables::variables(model, plan)
-                .iter()
-                .any(|variable| variable.name.eq_ignore_ascii_case(&row.parameter))
-        }),
+        None => model.test_variables().named(&row.parameter).is_some(),
     }
 }
 
@@ -767,8 +763,9 @@ fn pickers(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
     };
     let variables: Vec<String> = (picker.kind == PickerKind::Parameter)
         .then(|| {
-            page_variables::plan_id(cx.model).map(|plan| {
-                page_variables::variables(cx.model, plan)
+            page_variables::plan_id(cx.model).map(|_| {
+                cx.model
+                    .test_variables()
                     .iter()
                     .map(|variable| variable.name.clone())
                     .collect()

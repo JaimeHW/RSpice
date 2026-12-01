@@ -241,7 +241,7 @@ fn space_on_a_selected_row_marks_every_selected_row_tunable_as_one_step_of_undo(
     let page = &mut harness.state.variables;
     assert!(
         page.view
-            .refresh(plan_id, variables(&harness.model, plan_id), 4, None)
+            .refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None)
     );
     // W1 and W3 selected, W1 the lead, as a click then Ctrl+click leave them.
     page.table.select(0, None);
@@ -366,21 +366,21 @@ fn resolved_follows_the_variable_it_names_and_rows_are_made_only_on_change() {
     let resolved = |view: &View, row: usize| view.rows[row][Col::Resolved.index()].text.clone();
 
     let mut view = View::default();
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None));
     assert_eq!(resolved(&view, 1), "8.000 \u{b5}");
     assert_eq!(resolved(&view, 2), "A and B name each other");
 
     // Nothing changed, so nothing is made again.
     let revision = view.revision;
-    assert!(!view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
+    assert!(!view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None));
     assert_eq!(view.revision, revision);
 
     type_into(&mut harness, "W1", Col::Value, "5u").expect("a value that reads");
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None));
     assert_eq!(resolved(&view, 1), "10.00 \u{b5}", "W2 moves with W1");
 
     type_into(&mut harness, "W1", Col::Value, "VDD/2").expect("an expression");
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None));
     assert_eq!(resolved(&view, 0), "VDD is not defined");
 }
 
@@ -392,9 +392,9 @@ fn a_value_its_bounds_exclude_states_the_value_in_the_readers_digits_then_the_bo
     let resolved = |view: &View| view.rows[1][Col::Resolved.index()].text.clone();
 
     let mut view = View::default();
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, None));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None));
     assert_eq!(resolved(&view), "8.000 \u{b5} is outside 1u \u{2026} 6u");
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 6, None));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 6, None));
     assert_eq!(resolved(&view), "8.00000 \u{b5} is outside 1u \u{2026} 6u");
 }
 
@@ -561,7 +561,7 @@ fn a_name_the_design_uses_and_the_test_does_not_define_waits_as_a_row_for_its_va
     let page = &mut harness.state.variables;
     assert!(
         page.view
-            .refresh(plan_id, variables(&harness.model, plan_id), 4, uses)
+            .refresh(plan_id, variables(&harness.model, plan_id), &[], 4, uses)
     );
     assert_eq!(page.view.row_at(1), Row::Awaiting(0));
     let cells = &page.view.rows[1];
@@ -592,7 +592,7 @@ fn a_name_the_design_uses_and_the_test_does_not_define_waits_as_a_row_for_its_va
         &harness.model.schematic,
     );
     let view = &mut harness.state.variables.view;
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, uses));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, uses));
     assert!(view.awaiting.is_empty(), "a defined name waits no more");
 
     harness.model.undo_simulation_setup();
@@ -605,7 +605,7 @@ fn uses_counts_the_places_the_design_reads_each_name_and_lists_them() {
     let uses = using_rload(&mut harness);
     let listed = uses.as_deref().map(|uses| uses_hint(uses.places("W1")));
     let view = &mut harness.state.variables.view;
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, uses));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, uses));
     let count = |row: usize| view.rows[row][Col::Uses.index()].text.clone();
 
     assert_eq!(count(0), "1", "R4 reads W1");
@@ -631,7 +631,7 @@ fn find_in_design_selects_every_part_on_the_drawing_that_reads_the_name() {
     }
     let uses = using_rload(&mut harness);
     let view = &mut harness.state.variables.view;
-    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), 4, uses));
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, uses));
 
     find_in_design(&mut harness.cx(), "RLOAD");
     let selection = &harness.model.schematic.session.editor.selection;
@@ -682,10 +682,13 @@ fn copied_by_the_table(
 fn rows_copied_here_paste_into_another_test_as_one_step_and_a_name_it_has_takes_the_value() {
     let (mut source, source_plan) = seeded(&[("W1", "4u"), ("VDD", "1.8")]);
     let page = &mut source.state.variables;
-    assert!(
-        page.view
-            .refresh(source_plan, variables(&source.model, source_plan), 4, None)
-    );
+    assert!(page.view.refresh(
+        source_plan,
+        variables(&source.model, source_plan),
+        &[],
+        4,
+        None
+    ));
     page.table.select(0, None);
     page.table.others.push(Selection {
         row: 1,
@@ -734,7 +737,7 @@ fn copy_on_a_row_outside_the_selection_selects_it_alone() {
     let page = &mut harness.state.variables;
     assert!(
         page.view
-            .refresh(plan_id, variables(&harness.model, plan_id), 4, None)
+            .refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None)
     );
     page.table.select(0, None);
     harness.state.selected_design_variable = Some("W1".to_owned());

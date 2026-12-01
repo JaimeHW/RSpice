@@ -402,13 +402,7 @@ impl PointTable {
 /// temperature, volts for a supply), or, for a row that sets a variable of
 /// the test, the unit of the variable's quantity.
 pub fn axis_units(model: &Model) -> impl Fn(&RunSetDimension) -> Option<&'static str> + '_ {
-    let variables = model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
-        .map(|payload| payload.design_variables.as_slice())
-        .unwrap_or_default();
+    let variables = model.test_variables();
     move |dimension| {
         dimension.unit().or_else(|| {
             let name = dimension.target.variable()?;

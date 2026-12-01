@@ -142,15 +142,9 @@ fn rows_of(kind: StartupKind, options: &SimulationOptions) -> &[NodeVoltage] {
     }
 }
 
-/// The design variables a value can name: the plan's own.
+/// The design variables a value can name: the test's, shared ones among them.
 pub(super) fn plan_variables(model: &crate::workbench::app_state::Model) -> Vec<DesignVariable> {
-    model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
-        .map(|payload| payload.design_variables.clone())
-        .unwrap_or_default()
+    model.test_variables().into_variables()
 }
 
 /// One grid under its section header, its head ruled from the header's
