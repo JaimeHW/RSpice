@@ -1,0 +1,276 @@
+//! What a transient asks of its run beyond its window: LTspice's stop at
+//! steady state, with the settings `.OPTIONS` gives it, and the `.WAVE` files
+//! its signals are sampled into. Each is written as the cards LTspice reads,
+//! and each is checked by the engine's own parser, so a setting the run would
+//! refuse is refused here in the engine's words.
+
+use rspice_core::netlist::{Netlist, ParseError, SteadyStateOptions};
+
+/// A transient's stop at steady state: off, or `STEADY` on its `.TRAN` card,
+/// `NODISCARD` beside it while the start-up is kept, and the settings an
+/// `.OPTIONS` card gives it. An empty setting is the engine's default.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranSteadyState {
+    pub enabled: bool,
+    /// The run keeps the points before steady state, as `NODISCARD` asks.
+    pub keep_startup: bool,
+    /// `SSTOL`: the fraction of each element's swing over a cycle that its
+    /// change must fall under.
+    pub tolerance: String,
+    /// `STSTDELAY`: no cycle ending before this time is tested.
+    pub delay: String,
+    /// `STSTCLOCKS`: the whole cycles run after steady state is found.
+    pub cycles: String,
+    /// `STSTNODE`: the switching node whose rising crossings clock a circuit
+    /// that oscillates on its own.
+    pub node: String,
+}
+
+impl Default for TranSteadyState {
+    /// Off, and keeping the start-up once on: a reader expects to see it.
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            keep_startup: true,
+            tolerance: String::new(),
+            delay: String::new(),
+            cycles: String::new(),
+            node: String::new(),
+        }
+    }
+}
+
+impl TranSteadyState {
+    /// The engine's tolerance where none is stated.
+    pub const DEFAULT_TOLERANCE: f64 = SteadyStateOptions::DEFAULT_TOLERANCE;
+    /// The engine's cycles after detection where none are stated.
+    pub const DEFAULT_CYCLES: usize = SteadyStateOptions::DEFAULT_CYCLES;
+
+    /// The words the `.TRAN` card ends with: none while off.
+    pub fn card_words(&self) -> &'static str {
+        match (self.enabled, self.keep_startup) {
+            (false, _) => "",
+            (true, true) => " steady nodiscard",
+            (true, false) => " steady",
+        }
+    }
+
+    /// The `.OPTIONS` card stating the settings set here, while on.
+    pub fn options_card(&self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let stated = [
+            ("sstol", &self.tolerance),
+            ("ststdelay", &self.delay),
+            ("ststclocks", &self.cycles),
+            ("ststnode", &self.node),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(key, value)| format!("{key}={}", value.trim()))
+        .collect::<Vec<_>>();
+        (!stated.is_empty()).then(|| format!(".options {}", stated.join(" ")))
+    }
+}
+
+/// One `.WAVE` file a transient writes: its name under the design's folder,
+/// its bits a sample and sample rate, and one channel per signal.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranWaveFile {
+    pub file: String,
+    /// Bits a sample, 1 to 32.
+    pub bits: String,
+    /// Samples a second, with an SI prefix allowed.
+    pub rate: String,
+    /// Each channel's transient output expression: `V(out)`, `I(L1)` or a
+    /// formula over them.
+    pub signals: Vec<String>,
+}
+
+impl TranWaveFile {
+    /// A new row writing `file`, 16 bits at 44.1 kHz, with no signal yet.
+    pub fn named(file: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            bits: "16".to_owned(),
+            rate: "44.1k".to_owned(),
+            signals: Vec::new(),
+        }
+    }
+
+    /// The `.WAVE` card: a name with a blank in it quoted, and a formula in
+    /// braces, so each signal stays one channel.
+    pub fn card(&self) -> String {
+        let file = self.file.trim();
+        let file = if file.is_empty() || file.contains(char::is_whitespace) {
+            format!("\"{file}\"")
+        } else {
+            file.to_owned()
+        };
+        let mut card = format!(".wave {file} {} {}", self.bits.trim(), self.rate.trim());
+        for signal in self.signals.iter().map(|signal| signal.trim()) {
+            if signal.is_empty() {
+                continue;
+            }
+            card.push(' ');
+            if is_formula(signal) {
+                card.push_str(&format!("{{{signal}}}"));
+            } else {
+                card.push_str(signal);
+            }
+        }
+        card
+    }
+
+    /// Why the run cannot write this file, as the engine says it: a path
+    /// outside the design's folder, a depth or rate out of range, or no
+    /// signal.
+    pub fn refusal(&self) -> Option<String> {
+        engine_refusal(&self.card())
+    }
+}
+
+/// Whether `signal` needs braces to stay one channel: a blank or an operator
+/// outside its brackets.
+fn is_formula(signal: &str) -> bool {
+    let mut depth = 0usize;
+    signal.chars().any(|character| {
+        match character {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+            && (character.is_whitespace()
+                || matches!(
+                    character,
+                    '+' | '-' | '*' | '/' | '^' | '<' | '>' | '=' | '!' | '&' | '|' | '?' | '%'
+                ))
+    })
+}
+
+/// What the engine's parser says of `cards`, in a deck of their own.
+fn engine_refusal(cards: &str) -> Option<String> {
+    match Netlist::parse(&format!("* check\n{cards}\n.end\n")) {
+        Ok(_) => None,
+        Err(ParseError::Syntax { message, .. }) => Some(message),
+        Err(other) => Some(other.to_string()),
+    }
+}
+
+impl super::TranSetup {
+    /// The cards that follow this transient's `.TRAN` card: the steady-state
+    /// settings' `.OPTIONS` card, then one `.WAVE` card per file.
+    pub fn following_cards(&self) -> Vec<String> {
+        self.steady
+            .options_card()
+            .into_iter()
+            .chain(self.wave_files.iter().map(TranWaveFile::card))
+            .collect()
+    }
+
+    /// `card`, this transient's `.TRAN` card, with its steady-state words on
+    /// its first line and the cards that follow it under it.
+    pub fn with_following_cards(&self, card: &str) -> String {
+        let (first, rest) = card
+            .split_once('\n')
+            .map_or((card, None), |(first, rest)| (first, Some(rest)));
+        let mut text = format!("{first}{}", self.steady.card_words());
+        for line in rest
+            .into_iter()
+            .map(str::to_owned)
+            .chain(self.following_cards())
+        {
+            text.push('\n');
+            text.push_str(&line);
+        }
+        text
+    }
+
+    /// Why the steady-state settings or a WAV file cannot run, in the
+    /// engine's words.
+    pub fn cards_configuration_error(&self) -> Option<String> {
+        self.steady
+            .options_card()
+            .and_then(|card| engine_refusal(&card))
+            .or_else(|| self.wave_files.iter().find_map(TranWaveFile::refusal))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drafts::TranSetup;
+
+    fn steady() -> TranSetup {
+        let mut setup = TranSetup::default();
+        setup.steady.enabled = true;
+        setup
+    }
+
+    #[test]
+    fn a_new_transient_keeps_its_start_up_once_it_stops_at_steady_state() {
+        let mut setup = steady();
+        assert_eq!(
+            setup.with_following_cards(".tran 10n 1m"),
+            ".tran 10n 1m steady nodiscard"
+        );
+        setup.steady.keep_startup = false;
+        setup.steady.tolerance = "1m".to_owned();
+        setup.steady.node = "sw".to_owned();
+        assert_eq!(
+            setup.with_following_cards(".tran 10n 1m"),
+            ".tran 10n 1m steady\n.options sstol=1m ststnode=sw"
+        );
+        setup.steady.enabled = false;
+        assert_eq!(setup.with_following_cards(".tran 10n 1m"), ".tran 10n 1m");
+    }
+
+    #[test]
+    fn a_wave_file_is_written_as_ltspice_reads_it() {
+        let mut file = TranWaveFile::named("out put.wav");
+        file.signals = vec!["V(out)".into(), "V(a, b)".into(), "V(out)/2".into()];
+        assert_eq!(
+            file.card(),
+            ".wave \"out put.wav\" 16 44.1k V(out) V(a, b) {V(out)/2}"
+        );
+        assert_eq!(file.refusal(), None);
+    }
+
+    #[test]
+    fn a_setting_the_engine_refuses_is_refused_in_its_words() {
+        let mut setup = steady();
+        setup.steady.tolerance = "2".to_owned();
+        let error = setup.cards_configuration_error().expect("SSTOL above 1");
+        assert!(
+            error.starts_with("SSTOL must lie between 0 and 1"),
+            "{error}"
+        );
+
+        let mut setup = TranSetup::default();
+        let mut file = TranWaveFile::named(r"C:\output.wav");
+        file.signals.push("V(out)".to_owned());
+        setup.wave_files.push(file);
+        assert_eq!(
+            setup.cards_configuration_error().as_deref(),
+            Some(
+                ".WAVE cannot write C:\\output.wav, because it is an absolute path, and a deck \
+                 writes only inside its own folder."
+            )
+        );
+        setup.wave_files[0].file = "../up.wav".to_owned();
+        assert!(
+            setup
+                .cards_configuration_error()
+                .is_some_and(|error| error.contains("it leaves the deck's folder")),
+        );
+        setup.wave_files[0] = TranWaveFile::named("out.wav");
+        assert_eq!(
+            setup.cards_configuration_error().as_deref(),
+            Some(".WAVE out.wav names no signal to write")
+        );
+    }
+}

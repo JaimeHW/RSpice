@@ -253,8 +253,22 @@ impl AnalysisDraft {
                     field("Oscillator node", Net, &mut setup.oscillator_node).read_when(autonomous),
                 ]
             }
+            // A steady-state stop clocked by a switching node names it, and
+            // each WAV channel is a probe over nodes and parts.
+            Self::Transient(setup) => {
+                let enabled = setup.steady.enabled;
+                let mut fields =
+                    vec![field("Switching node", Net, &mut setup.steady.node).read_when(enabled)];
+                fields.extend(
+                    setup
+                        .wave_files
+                        .iter_mut()
+                        .flat_map(|file| file.signals.iter_mut())
+                        .map(|signal| field("WAV signal", Signal, signal)),
+                );
+                fields
+            }
             Self::OperatingPoint(_)
-            | Self::Transient(_)
             | Self::Ac(_)
             | Self::SParameter(_)
             | Self::Disto(_)

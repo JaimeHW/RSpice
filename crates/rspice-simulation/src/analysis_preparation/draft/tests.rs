@@ -211,6 +211,7 @@ fn transient_noise_seed_inheritance_and_zero_scale_reach_the_solver() {
             scale: scale.into(),
         },
         accuracy: None,
+        ..Default::default()
     };
     let run = |seed: &str, scale: &str| {
         let json = serde_json::to_value(draft(seed, scale)).unwrap();

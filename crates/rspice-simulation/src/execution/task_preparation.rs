@@ -57,6 +57,16 @@ where
                 continue;
             }
         };
+        // A transient's WAV files land beside the root sheet, which a run in
+        // the browser, or of a design not yet saved, does not have.
+        if let AnalysisDraft::Transient(setup) = instance.draft()
+            && let Some(error) = setup.wave_files.iter().find_map(|file| {
+                crate::netlist_preparation::wave_files::form_refusal(&file.file, source_path)
+            })
+        {
+            errors.push(format!("{}: {error}", instance.display_name()));
+            continue;
+        }
         let analysis_line = match crate::analysis_preparation::analysis_spec_to_spice_line(
             &inputs,
             instance.draft(),

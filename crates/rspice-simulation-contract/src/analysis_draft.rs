@@ -490,7 +490,9 @@ impl AnalysisDraft {
         }
         match self {
             Self::Noise(draft) => draft.to_config().err(),
-            Self::Transient(draft) => draft.noise_configuration_error(),
+            Self::Transient(draft) => draft
+                .noise_configuration_error()
+                .or_else(|| draft.cards_configuration_error()),
             Self::Qpss(draft) => validate_qpss(draft),
             Self::Hbsp(draft) => validate_periodic_network(draft),
             Self::Psp(draft) => validate_psp_network(draft),

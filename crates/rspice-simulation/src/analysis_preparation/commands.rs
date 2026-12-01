@@ -11,6 +11,23 @@ pub fn analysis_spec_to_spice_line<R, A>(
     draft: &AnalysisDraft,
     spec: &AnalysisSpec,
 ) -> Result<String, String> {
+    let card = analysis_card(state, draft, spec)?;
+    // A transient's steady-state stop and WAV files are the cards LTspice
+    // reads for them: words on its `.TRAN` card, and cards under it.
+    Ok(match (spec, draft) {
+        (
+            AnalysisSpec::Transient { .. } | AnalysisSpec::TransientNoise { .. },
+            AnalysisDraft::Transient(setup),
+        ) => setup.with_following_cards(&card),
+        _ => card,
+    })
+}
+
+fn analysis_card<R, A>(
+    state: &AnalysisInputs<'_, R, A>,
+    draft: &AnalysisDraft,
+    spec: &AnalysisSpec,
+) -> Result<String, String> {
     match spec {
         AnalysisSpec::Pss { .. } => {
             let AnalysisDraft::Pss(draft) = draft else {

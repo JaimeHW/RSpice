@@ -26,6 +26,12 @@ pub struct TranSetup {
     /// The accuracy preset, or `None` for the Options page's tolerances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accuracy: Option<crate::accuracy::TransientAccuracy>,
+    /// The stop at steady state: `STEADY` on this card, and its settings.
+    #[serde(default)]
+    pub steady: super::TranSteadyState,
+    /// The `.WAVE` files the run writes, one per row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wave_files: Vec<super::TranWaveFile>,
 }
 
 impl Default for TranSetup {
@@ -39,6 +45,8 @@ impl Default for TranSetup {
             checkpoint: None,
             noise: TranNoise::default(),
             accuracy: None,
+            steady: super::TranSteadyState::default(),
+            wave_files: Vec::new(),
         }
     }
 }
