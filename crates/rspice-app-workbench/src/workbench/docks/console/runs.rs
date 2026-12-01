@@ -159,6 +159,24 @@ impl TaskRow {
         Some((ended - started).max(0.0))
     }
 
+    /// What the status line says of the task once it is selected: its run
+    /// by the name the reader gave it, and what failed and what to change.
+    /// Nothing for a task of a run that keeps its number for a name and has
+    /// nothing to say; the row shows the rest.
+    #[must_use]
+    pub fn status_line(&self) -> Option<String> {
+        let run = if self.run_name.is_empty() {
+            format!("Run {}", self.run)
+        } else {
+            self.run_name.clone()
+        };
+        match (self.run_name.is_empty(), self.message.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(run),
+            (_, false) => Some(format!("{run}: {}", self.message)),
+        }
+    }
+
     /// The message as Copy message puts it on the clipboard: the run, the
     /// analysis and the point it names, then what failed and what to change.
     #[must_use]
@@ -1360,6 +1378,11 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
         view.selected = chosen.as_ref().map(|row| row.task);
         if let Some(row) = &chosen {
             show_task(app.model_mut(), row);
+            // The run's name and the whole message, which the row may cut
+            // short, are read on the status line, not under the pointer.
+            if let Some(line) = row.status_line() {
+                app.workbench_mut().prompt(line);
+            }
         }
     }
     if let Some(at) = response.activate

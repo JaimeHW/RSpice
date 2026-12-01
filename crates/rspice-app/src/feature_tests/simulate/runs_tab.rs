@@ -818,3 +818,28 @@ fn a_greyed_bar_command_pressed_says_why() {
         "no log is opened"
     );
 }
+
+/// A tap on a row selects its task, and the status line names the task's
+/// run by the name the reader gave it, which the row shows only as a number.
+#[test]
+fn a_tapped_row_names_its_run_on_the_status_line() {
+    let mut app = app_after_run(four_corners());
+    app.state.model.simulation.retained.runs[0].rename("bias check");
+    let named = app.state.model.simulation.retained.runs[0]
+        .name()
+        .to_owned();
+    let mut replay = runs_tab(app);
+    let row = replay
+        .frames(Vec::new())
+        .into_iter()
+        .find(|control| control.role == egui::accesskit::Role::Row && control.label.contains("-40"))
+        .expect("a row for the cold corner");
+
+    replay.click(&row.label, egui::accesskit::Role::Row);
+
+    assert!(
+        replay.app.state.workbench.runs_view.selected.is_some(),
+        "the tap selects the task"
+    );
+    assert_eq!(prompt(&replay.app), named);
+}
