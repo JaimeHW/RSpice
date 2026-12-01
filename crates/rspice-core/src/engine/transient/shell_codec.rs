@@ -9,9 +9,15 @@
 //! the result the live run had, trace for trace, and fills its columns and events from the rows.
 //!
 //! The encoding is little-endian: strings are a `u32` byte length and UTF-8, sequences a `u32`
-//! count, options a `u8` flag. A version byte leads, and a reader refuses any other.
+//! count, options a `u8` flag. A version byte leads. Version 4 ends with the run's energy ledger
+//! and its efficiency report; a version-3 shell is the same without them and reads as a run that
+//! kept no ledger. A reader refuses any other version.
 
 use crate::CurrentImpulseOwner;
+use crate::analysis::transient::energy::{
+    EfficiencyDevice, EfficiencyPick, EfficiencyReport, EfficiencyWindow, LedgerDevice, LedgerKind,
+    TransientEnergyLedger,
+};
 use crate::analysis::transient::{
     DigitalBusDeclaration, DigitalBusSource, DigitalTrace, EventOnlyNetKind, HdlDriverKind,
     HdlSourceLine, HdlTraceDriver, HdlTraceSource, RealTrace, SteadyStateClock,
@@ -24,7 +30,10 @@ use crate::{CurrentImpulseTrace, VoltageImpulseTrace};
 /// The annotation key a transient's shell is kept under.
 pub const TRANSIENT_SHELL_ANNOTATION: &str = "rspice.transient.shell";
 
-const SHELL_VERSION: u8 = 3;
+const SHELL_VERSION: u8 = 4;
+
+/// The last version without the energy ledger.
+const SHELL_VERSION_WITHOUT_LEDGER: u8 = 3;
 
 /// The shell of `result`: everything but its time axis, columns, step sizes, event points and
 /// spectra.
@@ -140,6 +149,7 @@ pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
         });
         out.option(steady.warning.as_ref(), |out, warning| out.str(warning));
     });
+    out.option(result.energy.as_ref(), |out, ledger| out.ledger(ledger));
     out.0
 }
 
@@ -147,9 +157,10 @@ pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
 pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
     let mut input = In { bytes, at: 0 };
     let version = input.u8()?;
-    if version != SHELL_VERSION {
+    if version != SHELL_VERSION && version != SHELL_VERSION_WITHOUT_LEDGER {
         return Err(format!(
-            "a transient shell of version {version}; this build reads version {SHELL_VERSION}"
+            "a transient shell of version {version}; this build reads versions \
+             {SHELL_VERSION_WITHOUT_LEDGER} and {SHELL_VERSION}"
         ));
     }
     let num_nodes = usize::try_from(input.u64()?).map_err(|_| input.error("node count"))?;
@@ -282,6 +293,11 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
             warning: input.option(In::string)?,
         })
     })?;
+    let energy = if version == SHELL_VERSION {
+        input.option(In::ledger)?
+    } else {
+        None
+    };
     if input.at != bytes.len() {
         return Err(input.error("trailing bytes"));
     }
@@ -313,8 +329,7 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
         unsaved_device_ops,
         store_traces,
         steady_state,
-        // The store carries no energy ledger.
-        energy: None,
+        energy,
         fft_results: Vec::new(),
         // A shell names its columns; the run published its WAV files.
         wave_files: Vec::new(),
@@ -370,6 +385,77 @@ impl Out {
                 each(self, value);
             }
         }
+    }
+
+    fn values(&mut self, values: &[f64]) {
+        self.seq(values, |out, value| out.f64(*value));
+    }
+
+    fn ledger(&mut self, ledger: &TransientEnergyLedger) {
+        self.seq(&ledger.devices, |out, device| {
+            out.str(&device.name);
+            out.u8(match device.kind {
+                LedgerKind::VoltageSource => 0,
+                LedgerKind::CurrentSource => 1,
+                LedgerKind::Resistor => 2,
+                LedgerKind::Reactive => 3,
+                LedgerKind::Device => 4,
+            });
+            out.u8(u8::from(device.periodic));
+        });
+        self.uncovered(&ledger.uncovered);
+        self.values(&ledger.time);
+        for series in [&ledger.energy, &ledger.current_squared, &ledger.current] {
+            self.seq(series, |out, values| out.values(values));
+        }
+        self.f64(ledger.reltol);
+        self.option(ledger.report.as_ref(), |out, report| out.report(report));
+    }
+
+    fn uncovered(&mut self, uncovered: &[(String, usize)]) {
+        self.seq(uncovered, |out, (family, count)| {
+            out.str(family);
+            out.u64(*count as u64);
+        });
+    }
+
+    fn report(&mut self, report: &EfficiencyReport) {
+        self.f64(report.window.0);
+        self.f64(report.window.1);
+        self.u8(match report.window_kind {
+            EfficiencyWindow::SteadyState => 0,
+            EfficiencyWindow::LastPeriod => 1,
+            EfficiencyWindow::WholeRun => 2,
+            EfficiencyWindow::Chosen => 3,
+        });
+        for pick in [&report.input, &report.load] {
+            match pick {
+                EfficiencyPick::Device(name) => {
+                    self.u8(0);
+                    self.str(name);
+                }
+                EfficiencyPick::Ambiguous(candidates) => {
+                    self.u8(1);
+                    self.strings(candidates);
+                }
+            }
+        }
+        self.option(report.input_power.as_ref(), |out, power| out.f64(*power));
+        self.option(report.output_power.as_ref(), |out, power| out.f64(*power));
+        self.f64(report.drive_power);
+        self.f64(report.stored_energy_change);
+        self.option(report.efficiency.as_ref(), |out, efficiency| {
+            out.f64(*efficiency)
+        });
+        self.seq(&report.devices, |out, device| {
+            out.str(&device.name);
+            out.f64(device.irms);
+            out.f64(device.ipeak);
+            out.f64(device.dissipation);
+        });
+        self.f64(report.checksum);
+        self.f64(report.checksum_tolerance);
+        self.uncovered(&report.uncovered);
     }
 
     fn line(&mut self, line: &HdlSourceLine) {
@@ -473,6 +559,99 @@ impl In<'_> {
         } else {
             Ok(None)
         }
+    }
+
+    fn values(&mut self) -> Result<Vec<f64>, String> {
+        self.seq(In::f64)
+    }
+
+    fn ledger(&mut self) -> Result<TransientEnergyLedger, String> {
+        let devices = self.seq(|input| {
+            Ok(LedgerDevice {
+                name: input.string()?,
+                kind: match input.u8()? {
+                    0 => LedgerKind::VoltageSource,
+                    1 => LedgerKind::CurrentSource,
+                    2 => LedgerKind::Resistor,
+                    3 => LedgerKind::Reactive,
+                    4 => LedgerKind::Device,
+                    _ => return Err(input.error("ledger device kind")),
+                },
+                periodic: input.flag()?,
+            })
+        })?;
+        let uncovered = self.uncovered()?;
+        let time = self.values()?;
+        let energy = self.seq(In::values)?;
+        let current_squared = self.seq(In::values)?;
+        let current = self.seq(In::values)?;
+        let reltol = self.f64()?;
+        let report = self.option(In::report)?;
+        let series = [&energy, &current_squared, &current];
+        if series.iter().any(|series| {
+            series.len() != devices.len() || series.iter().any(|values| values.len() != time.len())
+        }) {
+            return Err(self.error("ledger series lengths"));
+        }
+        Ok(TransientEnergyLedger {
+            devices,
+            uncovered,
+            time,
+            energy,
+            current_squared,
+            current,
+            reltol,
+            report,
+        })
+    }
+
+    fn uncovered(&mut self) -> Result<Vec<(String, usize)>, String> {
+        self.seq(|input| {
+            let family = input.string()?;
+            let count = usize::try_from(input.u64()?).map_err(|_| input.error("device count"))?;
+            Ok((family, count))
+        })
+    }
+
+    fn pick(&mut self) -> Result<EfficiencyPick, String> {
+        match self.u8()? {
+            0 => Ok(EfficiencyPick::Device(self.string()?)),
+            1 => Ok(EfficiencyPick::Ambiguous(self.strings()?)),
+            _ => Err(self.error("efficiency pick")),
+        }
+    }
+
+    fn report(&mut self) -> Result<EfficiencyReport, String> {
+        let window = (self.f64()?, self.f64()?);
+        let window_kind = match self.u8()? {
+            0 => EfficiencyWindow::SteadyState,
+            1 => EfficiencyWindow::LastPeriod,
+            2 => EfficiencyWindow::WholeRun,
+            3 => EfficiencyWindow::Chosen,
+            _ => return Err(self.error("efficiency window")),
+        };
+        Ok(EfficiencyReport {
+            window,
+            window_kind,
+            input: self.pick()?,
+            load: self.pick()?,
+            input_power: self.option(In::f64)?,
+            output_power: self.option(In::f64)?,
+            drive_power: self.f64()?,
+            stored_energy_change: self.f64()?,
+            efficiency: self.option(In::f64)?,
+            devices: self.seq(|input| {
+                Ok(EfficiencyDevice {
+                    name: input.string()?,
+                    irms: input.f64()?,
+                    ipeak: input.f64()?,
+                    dissipation: input.f64()?,
+                })
+            })?,
+            checksum: self.f64()?,
+            checksum_tolerance: self.f64()?,
+            uncovered: self.uncovered()?,
+        })
     }
 
     fn line(&mut self) -> Result<HdlSourceLine, String> {

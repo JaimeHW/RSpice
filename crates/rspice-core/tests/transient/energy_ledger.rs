@@ -623,6 +623,30 @@ fn the_result_document_carries_the_report_as_numbers() {
 }
 
 #[test]
+fn a_stored_run_keeps_its_ledger_and_an_older_one_reads_as_having_none() {
+    use rspice_core::engine::{decode_transient_shell, encode_transient_shell};
+    let result = run(CCM_BUCK, 2e-3, 50e-9);
+    let shell =
+        decode_transient_shell(&encode_transient_shell(&result)).expect("the shell decodes");
+    assert_eq!(shell.energy, result.energy);
+    assert!(
+        shell
+            .energy
+            .as_ref()
+            .is_some_and(|ledger| ledger.report.is_some())
+    );
+    // A shell written before the ledger was stored: version 3, the same bytes without it.
+    let mut older = result.clone();
+    older.energy = None;
+    let mut bytes = encode_transient_shell(&older);
+    assert_eq!(bytes.pop(), Some(0), "no ledger is one empty option");
+    bytes[0] = 3;
+    let shell = decode_transient_shell(&bytes).expect("a version-3 shell decodes");
+    assert_eq!(shell.energy, None);
+    assert_eq!(shell.steady_state, result.steady_state);
+}
+
+#[test]
 fn a_plain_transient_keeps_no_ledger() {
     let result = run(
         "* plain\nv1 in 0 1\nr1 in 0 1k\n.tran 0 1m\n.end\n",
