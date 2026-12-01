@@ -118,7 +118,7 @@ pub(super) fn paste_analyses(cx: &mut Cx<'_, SimulateFeature>) {
         cx.model.record_plan_receipt(format!("Pasted {names}"));
     }
     if let Some(error) = failure {
-        record_failure(cx, "Paste", &error);
+        record_failure(cx, &error);
     }
 }
 
@@ -127,32 +127,44 @@ fn paste_one(
     plan: &mut crate::simulation::plan::SimulationPlan,
     analysis: &CopiedAnalysis,
 ) -> Result<AnalysisInstanceId, String> {
-    let fail = |error: rspice_simulation_contract::plan_model::AnalysisPlanError| error.to_string();
+    // A refusal names the analyses in the plan it was refused against.
+    fn fail(
+        plan: &crate::simulation::plan::SimulationPlan,
+        error: &rspice_simulation_contract::plan_model::AnalysisPlanError,
+    ) -> String {
+        rspice_simulation_contract::plan_dependency::error_sentence(plan, error)
+    }
     let kind = analysis.draft.kind();
-    let (id, _) = plan.insert_at(kind, plan.instances().len()).map_err(fail)?;
+    let (id, _) = plan
+        .insert_at(kind, plan.instances().len())
+        .map_err(|error| fail(plan, &error))?;
     let draft = analysis.draft.clone();
-    plan.edit(id, move |held| *held = draft).map_err(fail)?;
+    plan.edit(id, move |held| *held = draft)
+        .map_err(|error| fail(plan, &error))?;
     if let Some(name) = &analysis.name {
         let name = free_name(plan, id, name);
-        plan.set_instance_name(id, &name).map_err(fail)?;
+        plan.set_instance_name(id, &name)
+            .map_err(|error| fail(plan, &error))?;
     }
     if analysis.numeric_override.is_some() {
         plan.set_numeric_override(id, analysis.numeric_override.clone())
-            .map_err(fail)?;
+            .map_err(|error| fail(plan, &error))?;
     }
     let run_at = match &analysis.run_at {
         AnalysisRunAt::SelectedPoints(_) if analysis.plan != plan.id() => AnalysisRunAt::AllPoints,
         run_at => run_at.clone(),
     };
     if !run_at.is_all_points() {
-        plan.set_run_at(id, run_at).map_err(fail)?;
+        plan.set_run_at(id, run_at)
+            .map_err(|error| fail(plan, &error))?;
     }
     if !plan.required_prerequisite_roles(id).is_empty() {
         // A role nothing before it can fill stays a finding on its row.
         let _ = plan.auto_bind_dependencies(id);
     }
     if !analysis.enabled {
-        plan.set_enabled(id, false).map_err(fail)?;
+        plan.set_enabled(id, false)
+            .map_err(|error| fail(plan, &error))?;
     }
     Ok(id)
 }

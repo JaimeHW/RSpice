@@ -146,7 +146,7 @@ fn a_restated_outcome_is_recorded_once_and_a_changed_one_again() {
     for _ in 0..3 {
         rspice_app_simulate::workbench::simulate::record_plan_refusal(
             &mut crate::workbench::features::cx(&mut app),
-            "Remove: Another analysis uses this one; remove that analysis first.",
+            "Transient cannot be removed while FFT spectrum uses it; remove FFT spectrum first.",
         );
     }
     assert_eq!(plan_entries(&app).len(), 1);

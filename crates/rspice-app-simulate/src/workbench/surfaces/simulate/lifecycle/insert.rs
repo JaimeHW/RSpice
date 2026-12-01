@@ -31,7 +31,7 @@ pub fn insert_analysis_instance(
                 position,
                 &repair_context,
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| error_sentence(plan, &error))
         }
         Err(error) => Err(error),
     };
@@ -58,10 +58,7 @@ pub fn insert_analysis_instance(
             Some(id)
         }
         Err(error) => {
-            crate::workbench::simulate::record_plan_refusal(
-                cx,
-                failure_line("Add analysis", &error),
-            );
+            crate::workbench::simulate::record_plan_refusal(cx, failure_line(&error));
             None
         }
     }

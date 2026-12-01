@@ -56,25 +56,29 @@ pub fn run_preflight_block_reason(
         workspace.schematic_of_root(&configured_root, &workspace.content.active_view, schematic)
     else {
         return Some(format!(
-            "Resolve the configured simulation root '{}' before running",
-            configured_root.display_path()
+            "This test simulates '{}', which is no longer in the project; choose its design \
+             again.",
+            configured_root.cell
         ));
     };
     if configured_schematic.document().components.is_empty() {
         return Some(format!(
-            "Add a component to the configured simulation root '{}' before running",
-            configured_root.display_path()
+            "'{}' has no parts yet; place one before running.",
+            configured_root.cell
         ));
     }
     if let Some(issue) = plan.validation_issues().first() {
-        return Some(format!("Correct simulation plan: {issue}"));
+        return Some(crate::workbench::preflight::plan_issue_line(plan, issue));
     }
     if let Some((instance, error)) = enabled.iter().find_map(|instance| {
         sim_setup
             .analysis_draft_validation_error(instance.draft())
             .map(|error| (*instance, error))
     }) {
-        return Some(format!("Correct {}: {error}", instance.display_name()));
+        return Some(crate::workbench::preflight::field_line(
+            instance.display_name(),
+            &error,
+        ));
     }
     // The technology demand row owns this failure when nothing is attached and
     // the plan demands a technology; reporting both would name two remedies.

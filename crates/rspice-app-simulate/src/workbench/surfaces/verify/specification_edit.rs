@@ -43,7 +43,7 @@ fn commit_plan(
             .sim_setup
             .stable_analysis_plan()
             .map(|plan| plan.id())
-            .map_err(|_| "the simulation plan is not ready".to_owned())?;
+            .map_err(|_| "no test is open".to_owned())?;
         let mut workspace = cx.model.workspace.clone();
         let mut setup = cx.model.sim_setup.clone();
         let detail = change(&mut workspace.content, plan_id)?;
@@ -112,7 +112,7 @@ pub fn edit_policy(
     let detail = format!(
         "Updated specification evaluation policy: nominal {}, missing {}, Monte Carlo {}, regression {}.",
         match policy.nominal_failure {
-            NominalFailurePolicy::Block => "blocks acceptance",
+            NominalFailurePolicy::Block => "fails the test",
             NominalFailurePolicy::RecordDisposition => "records a review disposition",
         },
         match policy.missing_measurement {

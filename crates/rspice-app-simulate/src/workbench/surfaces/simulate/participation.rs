@@ -260,9 +260,9 @@ pub(super) fn commit_run_at(
     run_at: AnalysisRunAt,
 ) -> Result<(), String> {
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
-        Ok(plan) => plan
-            .set_run_at(id, run_at)
-            .map_err(|error| error.to_string()),
+        Ok(plan) => plan.set_run_at(id, run_at).map_err(|error| {
+            rspice_simulation_contract::plan_dependency::error_sentence(plan, &error)
+        }),
         Err(error) => Err(error),
     };
     match result {
@@ -275,7 +275,7 @@ pub(super) fn commit_run_at(
         Err(error) => {
             crate::workbench::simulate::record_plan_refusal(
                 cx,
-                super::lifecycle::failure_line("Run at", &error),
+                super::lifecycle::failure_line(&error),
             );
             Err(error)
         }

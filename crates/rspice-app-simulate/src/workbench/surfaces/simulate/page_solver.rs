@@ -411,7 +411,7 @@ pub(super) fn write_numeric_record(
             // transaction, so nothing downstream would announce it. Stated
             // through the funnel every refused plan command uses, which is what
             // makes one refused field one toast and one Console line.
-            super::lifecycle::record_failure(cx, "Advanced option", &error);
+            super::lifecycle::record_failure(cx, &error);
             Err(error)
         }
     }

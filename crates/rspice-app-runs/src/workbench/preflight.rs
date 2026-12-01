@@ -1441,6 +1441,43 @@ pub(crate) fn stale_design_names(
         .collect()
 }
 
+/// A plan finding as the one sentence a refusal states on its own: the
+/// analysis, what it lacks and the change, as "Periodic AC needs a periodic
+/// steady state; add one above it."
+pub(crate) fn plan_issue_line(
+    plan: &crate::simulation::plan::SimulationPlan,
+    issue: &crate::simulation::plan::AnalysisPlanIssue,
+) -> String {
+    match plan_issue_change(plan, issue) {
+        (Some(headline), change) => format!("{headline}; {}.", in_a_sentence(&change)),
+        (None, _) => rspice_simulation_contract::plan_dependency::issue_sentence(plan, issue),
+    }
+}
+
+/// A setting an analysis refuses, as one sentence: "Periodic stability has
+/// no probe; choose the loop's probe to run."
+pub(crate) fn field_line(name: &str, error: &str) -> String {
+    match field_finding(name, error) {
+        (Some(headline), change) => format!("{headline}; {}.", in_a_sentence(&change)),
+        (None, _) => format!(
+            "{name} cannot run yet: {}.",
+            in_a_sentence(error.trim().trim_end_matches('.'))
+        ),
+    }
+}
+
+/// `text` as it reads after a semicolon or a colon: "Add one above it" as
+/// "add one above it", and "PSS tones" as it is.
+fn in_a_sentence(text: &str) -> String {
+    let mut characters = text.chars();
+    match (characters.next(), characters.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => {
+            first.to_lowercase().chain(text.chars().skip(1)).collect()
+        }
+        _ => text.to_owned(),
+    }
+}
+
 fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
     let error = error.trim().trim_end_matches('.');
     let missing = match error {

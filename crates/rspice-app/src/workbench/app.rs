@@ -1851,8 +1851,10 @@ mod tests {
         let reason = state
             .simulation_run_preflight_block_reason()
             .expect("empty configured root must block");
-        assert!(reason.contains("configured simulation root"));
-        assert!(reason.contains("user/configured/schematic"));
+        assert_eq!(
+            reason,
+            "'configured' has no parts yet; place one before running."
+        );
     }
 
     #[test]

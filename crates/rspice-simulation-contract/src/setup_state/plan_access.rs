@@ -54,14 +54,14 @@ impl SimulationSetup {
     pub fn stable_analysis_plan(&self) -> Result<&SimulationPlan, String> {
         self.analysis_plan
             .as_ref()
-            .ok_or_else(|| "the setup holds no simulation plan".to_owned())
+            .ok_or_else(|| "no test is open".to_owned())
     }
 
     /// Mutable stable plan access used only by its transaction-owning editor.
     pub fn stable_analysis_plan_mut(&mut self) -> Result<&mut SimulationPlan, String> {
         self.analysis_plan
             .as_mut()
-            .ok_or_else(|| "the setup holds no simulation plan".to_owned())
+            .ok_or_else(|| "no test is open".to_owned())
     }
 
     /// The first enabled analysis of `kind`, in plan order.

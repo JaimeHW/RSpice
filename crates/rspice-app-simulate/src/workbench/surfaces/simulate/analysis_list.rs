@@ -912,7 +912,7 @@ fn apply_list_action(cx: &mut Cx<'_, SimulateFeature>, rows: &[ListRow], action:
         }
         ListAction::CommitName(id, text) => {
             if let Err(error) = commit_analysis_name(cx, id, &text) {
-                record_failure(cx, "Rename", &error);
+                record_failure(cx, &error);
             }
         }
         ListAction::Duplicate(ids) => duplicate_analyses(cx, &ids),
@@ -955,7 +955,7 @@ pub fn commit_analysis_name(
             } else {
                 plan.set_instance_name(id, text)
             }
-            .map_err(|error| error.to_string())
+            .map_err(|error| error_sentence(plan, &error))
         });
     cx.model
         .record_setup_change(SimulationPage::Analyses.label(), step);
@@ -984,7 +984,7 @@ pub(crate) fn set_analyses_enabled(
         let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
             Ok(plan) => plan
                 .set_enabled(id, enabled)
-                .map_err(|error| error.to_string()),
+                .map_err(|error| error_sentence(plan, &error)),
             Err(error) => Err(error),
         };
         match result {
@@ -1004,7 +1004,7 @@ pub(crate) fn set_analyses_enabled(
         cx.model.record_plan_receipt(receipt_line(receipt));
     }
     if let Some(error) = failure {
-        record_failure(cx, if enabled { "Enable" } else { "Disable" }, &error);
+        record_failure(cx, &error);
     }
 }
 
@@ -1016,7 +1016,9 @@ pub(crate) fn duplicate_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[Analys
     let mut failure = None;
     for id in ids {
         let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
-            Ok(plan) => plan.clone_instance(*id).map_err(|error| error.to_string()),
+            Ok(plan) => plan
+                .clone_instance(*id)
+                .map_err(|error| error_sentence(plan, &error)),
             Err(error) => Err(error),
         };
         match result {
@@ -1037,7 +1039,7 @@ pub(crate) fn duplicate_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[Analys
         cx.model.record_plan_receipt(receipt_line(receipt));
     }
     if let Some(error) = failure {
-        record_failure(cx, "Duplicate", &error);
+        record_failure(cx, &error);
     }
 }
 

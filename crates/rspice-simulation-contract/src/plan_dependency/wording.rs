@@ -10,7 +10,7 @@
 use rspice_vocabulary::product::AnalysisInstanceId;
 
 use crate::analysis_kind::AnalysisKind;
-use crate::plan_diagnostics::AnalysisPlanIssue;
+use crate::plan_diagnostics::{AnalysisPlanError, AnalysisPlanIssue};
 use crate::plan_model::SimulationPlan;
 
 /// An analysis as a sentence names it: its name, followed by its kind when
@@ -216,6 +216,124 @@ pub fn issue_reason(plan: &SimulationPlan, issue: &AnalysisPlanIssue) -> String 
     }
 }
 
+/// The sentence a refused command of `plan` is stated in, naming the
+/// analyses it concerns as the list shows them: "Transient cannot be removed
+/// while FFT spectrum uses it; remove FFT spectrum first." A refusal that
+/// concerns no analysis still in `plan` keeps its own sentence.
+#[must_use]
+pub fn error_sentence(plan: &SimulationPlan, error: &AnalysisPlanError) -> String {
+    let named = |id: AnalysisInstanceId| plan.instance(id).map(|instance| instance.display_name());
+    let fallback = || error.to_string();
+    match error {
+        AnalysisPlanError::InvalidInstanceRevision { id } => named(*id)
+            .map_or_else(fallback, |name| {
+                format!("{name} is damaged in the saved test; remove it and add it again.")
+            }),
+        AnalysisPlanError::InstanceExecuting(id) => named(*id).map_or_else(fallback, |name| {
+            format!("{name} is running; stop the run before changing it.")
+        }),
+        AnalysisPlanError::UnexpectedDependencyRole {
+            dependent,
+            prerequisite,
+        } => named(*dependent).map_or_else(fallback, |name| {
+            format!("{name} cannot use a {}.", prerequisite.label())
+        }),
+        AnalysisPlanError::SelfDependency { dependent } => {
+            named(*dependent).map_or_else(fallback, |name| format!("{name} cannot use itself."))
+        }
+        AnalysisPlanError::DependencyTargetMissing { dependent, .. } => named(*dependent)
+            .map_or_else(fallback, |name| {
+                format!(
+                    "The analysis {name} used is no longer in this test; choose what {name} uses \
+                     again."
+                )
+            }),
+        AnalysisPlanError::DependencyTargetWrongKind {
+            dependent,
+            target,
+            expected,
+            actual,
+        } => match (named(*dependent), named(*target)) {
+            (Some(dependent), Some(target)) => format!(
+                "{dependent} needs {}, but {target} is a {} analysis.",
+                prerequisite_need(*expected),
+                actual.label()
+            ),
+            _ => fallback(),
+        },
+        AnalysisPlanError::DependencyTargetDisabled { dependent, target } => {
+            match (named(*dependent), named(*target)) {
+                (Some(dependent), Some(target)) => format!(
+                    "{dependent} cannot use {target} while {target} is switched off; switch \
+                     {target} on first."
+                ),
+                _ => fallback(),
+            }
+        }
+        AnalysisPlanError::DependencyTargetNotEarlier { dependent, target } => {
+            match (named(*dependent), named(*target)) {
+                (Some(dependent), Some(target)) => {
+                    format!("{target} runs after {dependent}; move {target} above {dependent}.")
+                }
+                _ => fallback(),
+            }
+        }
+        AnalysisPlanError::DependencyConfigurationInvalid {
+            dependent,
+            prerequisite,
+            detail,
+        } => named(*dependent).map_or_else(fallback, |name| {
+            format!("{name} cannot use its {}: {detail}.", prerequisite.label())
+        }),
+        AnalysisPlanError::ReferencedBy { target, dependents } => {
+            let users = dependents
+                .iter()
+                .map(|dependent| named(*dependent).unwrap_or("an analysis no longer in this test"))
+                .collect::<Vec<_>>();
+            let Some(target) = named(*target) else {
+                return fallback();
+            };
+            let verb = if users.len() == 1 { "uses" } else { "use" };
+            let users = spoken_list(&users);
+            format!("{target} cannot be removed while {users} {verb} it; remove {users} first.")
+        }
+        AnalysisPlanError::NumericOverrideNotApplicable {
+            id, option, reason, ..
+        } => named(*id).map_or_else(fallback, |name| {
+            format!("{name} cannot take {}: {reason}.", option.key())
+        }),
+        AnalysisPlanError::RunSetParticipationInvalid { id, reason, .. } => named(*id)
+            .map_or_else(fallback, |name| {
+                format!("{name} cannot run at those points: {reason}")
+            }),
+        AnalysisPlanError::InvalidPlan(issues) => match issues.first() {
+            Some(first) => {
+                let mut sentence = issue_sentence(plan, first);
+                if issues.len() > 1 {
+                    sentence.push_str(&format!(
+                        " The test has {} more problem{}.",
+                        issues.len() - 1,
+                        if issues.len() == 2 { "" } else { "s" }
+                    ));
+                }
+                sentence
+            }
+            None => fallback(),
+        },
+        _ => fallback(),
+    }
+}
+
+/// `names` as a sentence lists them: "A", "A and B", "A, B and C".
+#[must_use]
+pub fn spoken_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The exact shape of every damage finding in `plan`, identities included:
 /// what the developer log records where the interface says only that
 /// something is damaged.
@@ -382,5 +500,33 @@ mod tests {
             dependent: fft,
             target: removed,
         }));
+    }
+
+    #[test]
+    fn a_refusal_names_the_analyses_it_concerns() {
+        let mut plan = SimulationPlan::empty();
+        let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
+        let (fft, _) = plan.insert(AnalysisKind::Fft).unwrap();
+        plan.bind_dependency(fft, AnalysisKind::Transient, transient)
+            .unwrap();
+        plan.set_instance_name(transient, "Settling run").unwrap();
+        plan.set_instance_name(fft, "Output spectrum").unwrap();
+        let refused = plan.remove(transient, Vec::new()).unwrap_err();
+        assert_eq!(
+            error_sentence(&plan, &refused),
+            "Settling run cannot be removed while Output spectrum uses it; remove Output \
+             spectrum first."
+        );
+        assert_eq!(
+            error_sentence(
+                &plan,
+                &AnalysisPlanError::DependencyTargetNotEarlier {
+                    dependent: fft,
+                    target: transient,
+                },
+            ),
+            "Settling run runs after Output spectrum; move Settling run above Output spectrum."
+        );
+        assert_eq!(spoken_list(&["A", "B", "C"]), "A, B and C");
     }
 }

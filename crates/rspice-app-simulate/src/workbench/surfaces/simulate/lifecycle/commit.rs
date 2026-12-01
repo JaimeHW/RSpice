@@ -16,7 +16,7 @@ pub(crate) fn commit_draft(
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
         Ok(plan) => plan
             .edit(id, |target| target.clone_from(&draft))
-            .map_err(|error| error.to_string()),
+            .map_err(|error| error_sentence(plan, &error)),
         Err(error) => Err(error),
     };
     cx.model
@@ -30,7 +30,7 @@ pub(crate) fn commit_draft(
             );
             cx.model.record_plan_receipt(line);
         }
-        Err(error) => record_failure(cx, "Edit", &error),
+        Err(error) => record_failure(cx, &error),
     }
 }
 
@@ -52,15 +52,17 @@ pub(crate) fn commit_drafts(
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
         Ok(plan) => {
             let mut candidate = plan.clone();
-            edits
-                .iter()
-                .try_for_each(|(id, draft)| {
-                    candidate
-                        .edit(*id, |target| target.clone_from(draft))
-                        .map(|_| ())
-                })
-                .map(|()| *plan = candidate)
-                .map_err(|error| error.to_string())
+            match edits.iter().try_for_each(|(id, draft)| {
+                candidate
+                    .edit(*id, |target| target.clone_from(draft))
+                    .map(|_| ())
+            }) {
+                Ok(()) => {
+                    *plan = candidate;
+                    Ok(())
+                }
+                Err(error) => Err(error_sentence(&candidate, &error)),
+            }
         }
         Err(error) => Err(error),
     };
@@ -78,7 +80,7 @@ pub(crate) fn commit_drafts(
             Ok(())
         }
         Err(error) => {
-            record_failure(cx, "Edit", &error);
+            record_failure(cx, &error);
             Err(error)
         }
     }
@@ -103,7 +105,7 @@ pub(crate) fn commit_numeric_override(
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
         Ok(plan) => plan
             .set_numeric_override(id, record)
-            .map_err(|error| error.to_string()),
+            .map_err(|error| error_sentence(plan, &error)),
         Err(error) => Err(error),
     };
     cx.model
@@ -124,7 +126,7 @@ pub(crate) fn commit_numeric_override(
             Ok(())
         }
         Err(error) => {
-            record_failure(cx, "Edit", &error);
+            record_failure(cx, &error);
             Err(error)
         }
     }

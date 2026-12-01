@@ -26,7 +26,7 @@ use crate::workbench::surfaces::verify::specification_edit::{edit_policy, monte_
 use super::super::compact_readout;
 
 const NOMINAL: [(NominalFailurePolicy, &str); 2] = [
-    (NominalFailurePolicy::Block, "Block plan acceptance"),
+    (NominalFailurePolicy::Block, "Fail the test"),
     (
         NominalFailurePolicy::RecordDisposition,
         "Record disposition for review",
@@ -60,7 +60,7 @@ pub(super) fn acceptance(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .stable_analysis_plan()
         .map(|plan| plan.id())
     else {
-        muted_inspector_copy(ui, "The simulation plan is not ready.");
+        muted_inspector_copy(ui, "No test is open.");
         evidence(ui, cx.model);
         return;
     };

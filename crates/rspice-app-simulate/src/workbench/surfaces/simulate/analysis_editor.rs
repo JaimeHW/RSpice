@@ -304,7 +304,7 @@ pub(super) fn analysis_editor(
         }
         Err(error) => {
             cx.state.simulation_surface_editor_anchor_y = None;
-            record_failure(cx, "Analysis editor", &error);
+            record_failure(cx, &error);
             flat_notice(ui, |ui| {
                 page_kit::note_line(ui, "Plan unavailable", page_kit::Tone::Error);
                 page_kit::note_line(ui, &error, page_kit::Tone::Dim);
@@ -401,7 +401,7 @@ pub(super) fn analysis_editor(
             ) {
                 participation_action = Some(asked);
             }
-            netlist_block(ui, &plan_statement);
+            netlist_block(ui, &plan_statement, blocked.as_deref());
             form_top
         })
     });
@@ -458,7 +458,7 @@ pub(super) fn analysis_editor(
     if let Some(text) = name_commit
         && let Err(error) = commit_analysis_name(cx, selected.id, &text)
     {
-        record_failure(cx, "Rename", &error);
+        record_failure(cx, &error);
     }
     if let Some(run_at) = participation_action {
         let _ = participation::set_run_at(cx, selected.id, run_at);
@@ -730,8 +730,10 @@ fn run_at_block(
 }
 
 /// The Netlist band: the line this analysis adds to the deck, in the deck's
-/// notation, or why it adds none.
-fn netlist_block(ui: &mut Ui, statement: &Result<String, String>) {
+/// notation, or why it adds none. When the form's own mark above already
+/// says why, the band says nothing more: the line follows once the form is
+/// whole.
+fn netlist_block(ui: &mut Ui, statement: &Result<String, String>, mark: Option<&str>) {
     section_header(ui, "Netlist", None);
     ui.add_space(tokens::FORM_ROW_GAP);
     match statement {
@@ -747,9 +749,42 @@ fn netlist_block(ui: &mut Ui, statement: &Result<String, String>) {
             );
         }
         Err(error) => {
-            problem_line(ui, Problem::Warning, error);
+            let reason = netlist_reason(error);
+            let marked = mark.is_some_and(|mark| {
+                mark.trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(reason)
+            });
+            if !marked {
+                problem_line(ui, Problem::Warning, &netlist_refusal(reason));
+            }
         }
     }
+}
+
+/// What the deck writer says is missing, without the settings wrapper it
+/// puts on it: "Choose the loop probe" from "invalid PSTB settings: Choose
+/// the loop probe".
+fn netlist_reason(error: &str) -> &str {
+    error
+        .split_once(" settings: ")
+        .filter(|(wrapper, _)| wrapper.starts_with("invalid "))
+        .map_or(error, |(_, reason)| reason)
+        .trim()
+        .trim_end_matches('.')
+}
+
+/// Why the Netlist band has no line, as one sentence: "The netlist line
+/// cannot be written yet: choose the loop probe."
+fn netlist_refusal(reason: &str) -> String {
+    let mut characters = reason.chars();
+    let reason: String = match (characters.next(), characters.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => {
+            first.to_lowercase().chain(reason.chars().skip(1)).collect()
+        }
+        _ => reason.to_owned(),
+    };
+    format!("The netlist line cannot be written yet: {reason}.")
 }
 
 /// What a kind's form reads beyond its own fields: what the design and the

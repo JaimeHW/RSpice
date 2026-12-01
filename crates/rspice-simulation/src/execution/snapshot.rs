@@ -1397,7 +1397,7 @@ impl PreparedRunSnapshot {
         if parts.intent == SimulationRunIntent::ManualDeck && !parts.specifications.is_empty() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                "Manual-deck runs cannot claim simulation-plan specifications",
+                "A netlist run cannot be judged against a test's specifications",
             ));
         }
         let mut specification_names = HashSet::with_capacity(parts.specifications.len());

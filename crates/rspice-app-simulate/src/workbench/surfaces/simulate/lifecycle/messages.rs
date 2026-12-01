@@ -1,43 +1,19 @@
 //! The words an analysis edit is announced in: the line for a change that
-//! landed, the line for a refused one, and a removal refusal in the names
-//! analyses show under.
+//! landed, and the one sentence a refused one is stated in, naming the
+//! analyses by what they show under.
 
 use super::*;
 use crate::simulation::plan::AnalysisNumericOverride;
 
-/// Restate a refusal in the names the analyses show under.
-///
-/// The backstop refusal is reached when the plan changed underneath a staged
-/// review, or when a caller went straight to the plan — rare, and exactly
-/// when a reader needs to be told which analyses still use the one they
-/// tried to remove, by the names the list shows them under.
-pub(super) fn removal_refusal_naming_instances(model: &Model, error: &AnalysisPlanError) -> String {
-    let AnalysisPlanError::ReferencedBy { target, dependents } = error else {
-        return error.to_string();
-    };
-    let users = dependents
-        .iter()
-        .map(|dependent| analysis_display_name(model, *dependent))
-        .collect::<Vec<_>>();
-    let (verb, them) = if users.len() == 1 {
-        ("uses", "it")
-    } else {
-        ("use", "them")
-    };
-    format!(
-        "{} {verb} {}; remove {them} first.",
-        spoken_list(&users),
-        analysis_display_name(model, *target)
-    )
-}
-
-/// `names` as a sentence lists them: "A", "A and B", "A, B and C".
-fn spoken_list(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [only] => only.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
+/// A refused plan command in the names the analyses show under, as one
+/// sentence: "Transient cannot be removed while FFT spectrum uses it; remove
+/// FFT spectrum first." The plan a refusal leaves standing is the one it
+/// names them from.
+pub(crate) fn plan_refusal(model: &Model, error: &AnalysisPlanError) -> String {
+    model
+        .sim_setup
+        .stable_analysis_plan()
+        .map_or_else(|_| error.to_string(), |plan| error_sentence(plan, error))
 }
 
 /// Both of these only announce an outcome — the status line and the Console
@@ -48,8 +24,8 @@ pub(super) fn record_receipt(cx: &mut Cx<'_, SimulateFeature>, receipt: &Analysi
     cx.model.record_plan_receipt(receipt_line(receipt));
 }
 
-pub(crate) fn record_failure(cx: &mut Cx<'_, SimulateFeature>, action: &str, error: &str) {
-    record_plan_refusal(cx, failure_line(action, error));
+pub(crate) fn record_failure(cx: &mut Cx<'_, SimulateFeature>, error: &str) {
+    record_plan_refusal(cx, failure_line(error));
 }
 
 /// The line [`record_receipt`] announces for `receipt`: the name the analysis
@@ -162,14 +138,18 @@ fn in_a_sentence(label: &str) -> String {
     }
 }
 
-/// The line [`record_failure`] announces for `action` refused with `error`:
-/// the command, then what to change, as "Rename: Another analysis is already
-/// called 'Tran'; choose another name."
-pub(crate) fn failure_line(action: &str, error: &str) -> String {
+/// The line [`record_failure`] announces for a refusal: its one sentence,
+/// begun and ended as a sentence is, as "Another analysis is already called
+/// "Tran"; choose another name."
+pub(crate) fn failure_line(error: &str) -> String {
     let error = error.trim();
-    if error.ends_with(['.', '?', '!']) {
-        format!("{action}: {error}")
-    } else {
-        format!("{action}: {error}.")
+    let mut characters = error.chars();
+    let mut line = match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect::<String>(),
+        None => String::new(),
+    };
+    if !line.ends_with(['.', '?', '!']) {
+        line.push('.');
     }
+    line
 }

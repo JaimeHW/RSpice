@@ -239,7 +239,7 @@ pub fn apply_analysis_action(
             let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
                 Ok(plan) => plan
                     .bind_dependency(id, prerequisite, target)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| error_sentence(plan, &error)),
                 Err(error) => Err(error),
             };
             cx.model
@@ -249,7 +249,7 @@ pub fn apply_analysis_action(
                     invalidate_after_analysis_edit(cx);
                     record_receipt(cx, &receipt);
                 }
-                Err(error) => record_failure(cx, "Uses", &error),
+                Err(error) => record_failure(cx, &error),
             }
         }
         AnalysisAction::StartFromOwnSolve { prerequisite } => {
@@ -257,14 +257,14 @@ pub fn apply_analysis_action(
             let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
                 Ok(plan) => plan
                     .unbind_optional_dependency(id, prerequisite)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| error_sentence(plan, &error)),
                 Err(error) => Err(error),
             };
             cx.model
                 .record_setup_change(SimulationPage::Analyses.label(), step);
             match result {
                 Ok(()) => invalidate_after_analysis_edit(cx),
-                Err(error) => record_failure(cx, "Start from its own DC solve", &error),
+                Err(error) => record_failure(cx, &error),
             }
         }
         AnalysisAction::RepairDependencies => {
@@ -274,7 +274,7 @@ pub fn apply_analysis_action(
             let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
                 Ok(plan) => plan
                     .repair_dependencies_with_context(id, &repair_context)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| error_sentence(plan, &error)),
                 Err(error) => Err(error),
             };
             cx.model
@@ -290,7 +290,7 @@ pub fn apply_analysis_action(
                         .unwrap_or_default();
                     cx.model.record_plan_receipt(line);
                 }
-                Err(error) => record_failure(cx, "Add what it needs", &error),
+                Err(error) => record_failure(cx, &error),
             }
         }
         AnalysisAction::PrepareAutonomousPss => {
@@ -334,7 +334,7 @@ pub fn apply_analysis_action(
                         AnalysisDraft::Pss(pss),
                         &repair_context,
                     )
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| error_sentence(plan, &error)),
                 Err(error) => Err(error),
             };
             cx.model
@@ -357,7 +357,7 @@ pub fn apply_analysis_action(
                         .unwrap_or_default();
                     cx.model.record_plan_receipt(line);
                 }
-                Err(error) => record_failure(cx, "Add a periodic steady state", &error),
+                Err(error) => record_failure(cx, &error),
             }
         }
         AnalysisAction::Remove => remove_analysis_instance(cx, id),
@@ -366,7 +366,7 @@ pub fn apply_analysis_action(
             let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
                 Ok(plan) => plan
                     .set_enabled(id, enabled)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| error_sentence(plan, &error)),
                 Err(error) => Err(error),
             };
             cx.model
@@ -376,9 +376,7 @@ pub fn apply_analysis_action(
                     invalidate_after_analysis_edit(cx);
                     record_receipt(cx, &receipt);
                 }
-                Err(error) => {
-                    record_failure(cx, if enabled { "Switch on" } else { "Switch off" }, &error)
-                }
+                Err(error) => record_failure(cx, &error),
             }
         }
     }
@@ -567,11 +565,11 @@ fn commit_analysis_removal(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanc
             record_receipt(cx, &receipt);
         }
         Err(RemovalFailure::Unavailable(error)) => {
-            record_failure(cx, "Remove", &error);
+            record_failure(cx, &error);
         }
         Err(RemovalFailure::Refused(error)) => {
-            let message = removal_refusal_naming_instances(cx.model, &error);
-            record_failure(cx, "Remove", &message);
+            let message = plan_refusal(cx.model, &error);
+            record_failure(cx, &message);
         }
     }
 }

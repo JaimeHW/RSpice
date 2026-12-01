@@ -551,7 +551,9 @@ fn the_plan_transaction_refuses_a_blocked_removal_and_names_the_analyses() {
         .message()
         .to_owned();
     assert_eq!(
-        status, "Remove: Output spectrum uses Settling run; remove it first.",
+        status,
+        "Settling run cannot be removed while Output spectrum uses it; remove Output spectrum \
+         first.",
         "the refusal names both analyses by what they show under and says what to change"
     );
     assert!(

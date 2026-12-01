@@ -534,7 +534,8 @@ impl SimulationController {
         let root_schematic = projection.root_schematic().ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::DesignChecks,
-                "The configured simulation root is not materialized",
+                "The design this test simulates is no longer in the project; choose its design \
+                 again",
             )
         })?;
         let plan = model
@@ -680,7 +681,8 @@ impl SimulationController {
         let root_schematic = projection.root_schematic().ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::DesignChecks,
-                "The configured simulation root is not materialized",
+                "The design this test simulates is no longer in the project; choose its design \
+                 again",
             )
         })?;
         validate_projected_model_binding_authority(
@@ -704,10 +706,8 @@ impl SimulationController {
         let payload = model.workspace.content.plan_data(plan.id()).ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                format!(
-                    "Simulation plan {} has no plan-owned variables, outputs, and specifications payload",
-                    plan.id()
-                ),
+                "The open test has no record of its variables, outputs and specifications; save \
+                 and reopen the project",
             )
         })?;
         let options = &model.sim_setup.options;

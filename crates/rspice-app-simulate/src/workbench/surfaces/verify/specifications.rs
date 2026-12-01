@@ -195,7 +195,7 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let actions = [
         ToolbarAction::new("Add specification")
             .enabled(view.editable)
-            .disabled_reason("The simulation plan is not ready."),
+            .disabled_reason("No test is open."),
         ToolbarAction::new("Export CSV")
             .enabled(!view.rows.is_empty())
             .disabled_reason("There are no specifications to export."),
@@ -232,7 +232,7 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let text = if view.editable {
             "No specifications in this plan. Add one from the run's measurements."
         } else {
-            "The simulation plan is not ready, so it holds no specifications."
+            "No test is open, so there are no specifications."
         };
         let _ = empty_line(ui, text, None);
         return;

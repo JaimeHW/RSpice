@@ -75,7 +75,7 @@ fn run_enabled_tests_runs_the_ticked_tests_and_skips_one_that_cannot_start() {
 
     assert_eq!(
         app.state.prompt_text(),
-        Some("Nothing on was skipped: Switch on at least one analysis."),
+        Some("Nothing on was skipped: No analysis in this test is switched on."),
         "the status bar names the test and says what to change"
     );
     let run = app

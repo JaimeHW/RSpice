@@ -332,7 +332,7 @@ pub(super) fn shared_editor(
         }
         Some(SharedAsk::RunAt(run_at)) => {
             if let Err(error) = participation::set_runs_at(cx, ids, &run_at) {
-                record_failure(cx, "Run at", &error);
+                record_failure(cx, &error);
             }
             ui.ctx().request_repaint();
         }

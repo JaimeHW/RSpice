@@ -207,8 +207,12 @@ pub fn build_analysis_plan(
     let plan = state
         .analysis_plan
         .as_ref()
-        .ok_or_else(|| vec!["The setup holds no simulation plan".to_owned()])?;
-    plan.freeze().map_err(|error| vec![error.to_string()])
+        .ok_or_else(|| vec!["No test is open".to_owned()])?;
+    plan.freeze().map_err(|error| {
+        vec![rspice_simulation_contract::plan_dependency::error_sentence(
+            plan, &error,
+        )]
+    })
 }
 
 pub fn build_prepared_run_set<'a, R, A, W>(
@@ -247,8 +251,8 @@ where
         return Err(PreparationError::new(
             PreparationStage::DesignChecks,
             format!(
-                "Add a component to configured simulation root '{}' before preparing a run",
-                root_reference.display_path()
+                "'{}' has no parts yet; place one before running",
+                root_reference.cell
             ),
         ));
     }
@@ -279,10 +283,8 @@ where
     let plan_payload = inputs.plan_data(plan.plan_id()).ok_or_else(|| {
         PreparationError::new(
             PreparationStage::AnalysisPlan,
-            format!(
-                "Simulation plan {} has no plan-owned variables, outputs, and specifications payload",
-                plan.plan_id()
-            ),
+            "The open test has no record of its variables, outputs and specifications; save and \
+             reopen the project",
         )
     })?;
     let specifications = if plan_payload.specification_definitions.is_empty() {
@@ -303,7 +305,7 @@ where
     .map_err(|error| {
         PreparationError::new(
             PreparationStage::AnalysisPlan,
-            format!("Simulation-plan specification is invalid: {error}"),
+            format!("A specification of this test cannot be used: {error}"),
         )
     })?;
     let specification_policy = rspice_results::specification::PreparedSpecificationPolicy::new(
@@ -312,7 +314,7 @@ where
     .map_err(|error| {
         PreparationError::new(
             PreparationStage::AnalysisPlan,
-            format!("Simulation-plan specification policy is invalid: {error}"),
+            format!("This test's acceptance settings cannot be used: {error}"),
         )
     })?;
     // A project need not have a technology; if it has one it must be

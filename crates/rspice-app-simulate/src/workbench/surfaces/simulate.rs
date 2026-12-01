@@ -123,7 +123,7 @@ pub fn prepare(cx: &mut Cx<'_, SimulateFeature>) {
     apply_confirmed_analysis_removal(cx);
     lifecycle::apply_requested_blocker_reveal(cx.state);
     if let Err(error) = resolve_active_analysis_instance(cx.model, cx.state) {
-        record_failure(cx, "Analysis selection", &error);
+        record_failure(cx, &error);
     }
 }
 

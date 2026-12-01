@@ -692,7 +692,7 @@ pub(super) fn regression_baseline_eligibility(
         .analysis_plan
         .as_ref()
         .map(crate::simulation::plan::SimulationPlan::id)
-        .ok_or_else(|| "the active simulation plan is unavailable".to_owned())?;
+        .ok_or_else(|| "no test is open".to_owned())?;
     let selected = model
         .simulation
         .retained
@@ -962,7 +962,7 @@ pub(super) fn commit_regression_tolerance(
         .sim_setup
         .analysis_plan
         .as_ref()
-        .ok_or_else(|| "the active simulation plan is unavailable".to_owned())?;
+        .ok_or_else(|| "no test is open".to_owned())?;
     if target.source_domain == crate::state::AnalysisResultSourceDomain::SimulationPlan
         && plan.instance(target.source_instance_id).is_none()
     {
@@ -1022,7 +1022,7 @@ pub(super) fn remove_orphaned_regression_rules(
         .analysis_plan
         .as_ref()
         .map(crate::simulation::plan::SimulationPlan::id)
-        .ok_or_else(|| "the active simulation plan is unavailable".to_owned())?;
+        .ok_or_else(|| "no test is open".to_owned())?;
     let mut workspace = cx.model.workspace.clone();
     let payload = workspace.content.ensure_active_plan_data(plan_id);
     let prior = payload.regression_tolerances.len();

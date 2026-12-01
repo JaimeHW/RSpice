@@ -148,7 +148,7 @@ pub(super) fn show(
                 }
             }
             if unread > 0 {
-                card_note(ui, &unread_source_note(unread, sources.len()));
+                card_note(ui, &unread_source_note(unread));
             }
             if sources.is_empty() && !ports.iter().any(PlacedRfPort::is_read) {
                 card_note(ui, &unread_port_note(ports.len()));
@@ -219,24 +219,20 @@ fn verdict(sources: &[PlacedSource], ports: &[PlacedRfPort]) -> Option<(String, 
     }
 }
 
-/// What the page says about the sources no enabled analysis reads.
-///
-/// The verb follows the count, not the noun it was attached to: "1 of 3
-/// sources are read by no enabled analysis" is the sentence a reader stops
-/// trusting before they reach the finding it carries. The closing clause
-/// follows the same count, because one source is an "it".
-fn unread_source_note(unread: usize, total: usize) -> String {
-    let (verb, subject, netlisted) = if unread == 1 {
-        ("is", "It is", "drives")
+/// What the page says about the sources no analysis that is switched on
+/// reads: how many, and what they still do. A switched-off analysis that
+/// names one is said on that source's row, not here.
+fn unread_source_note(unread: usize) -> String {
+    if unread == 1 {
+        "No analysis that is switched on reads this source. It is still in the netlist and \
+         still drives the circuit."
+            .to_owned()
     } else {
-        ("are", "They are", "drive")
-    };
-    format!(
-        "{unread} of {total} sources {verb} read by no enabled analysis in this test \u{2014} \
-         named by none, and with no enabled analysis that reads every source. A switched-off \
-         analysis that names one is listed on its row and does not count. {subject} still \
-         netlisted and still {netlisted} the circuit."
-    )
+        format!(
+            "No analysis that is switched on reads these {unread} sources. They are still in \
+             the netlist and still drive the circuit."
+        )
+    }
 }
 
 /// What the page says about a design whose only excitations are RF ports that
