@@ -192,8 +192,9 @@ fn several_files_are_added_at_once_and_one_already_listed_is_refused() {
     assert_eq!(e.replay.app.state.model.sim_setup.model_bindings.len(), 2);
 }
 
-/// A listed file moved elsewhere: Locate file… on its row points the row at
-/// the file where it now is, and the row reads it from there.
+/// A listed file moved elsewhere: Locate file… on the bar, with its row
+/// selected, points the row at the file where it now is, and the row reads it
+/// from there.
 #[test]
 fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
     use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
@@ -215,16 +216,11 @@ fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
     };
     let was = read_from(&e);
 
-    let row = row_of(&mut e, "diodes.lib");
-    let at = row.center;
-    let secondary = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Secondary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    e.step(vec![egui::Event::PointerMoved(at), secondary(true)]);
-    e.step(vec![secondary(false)]);
+    // The row is selected when the page next draws, and the bar, drawn
+    // before the table, offers Locate file… for it the frame after.
+    e.replay.app.state.simulate.models.show_library(&library);
+    e.step(Vec::new());
+    e.step(Vec::new());
     script_next_choice(ScriptedChoice::Chose(moved.0.clone()));
     e.press("Locate file\u{2026}", Role::Button);
 
@@ -430,8 +426,8 @@ fn an_imported_library_is_added_from_the_project_and_runs() {
 
 /// A model definition written in the Models workspace: Add from project…
 /// offers it, its row names it as written in Models and never by the place
-/// the project keeps it, its row menu offers no Locate file…, and the run
-/// reads its card.
+/// the project keeps it, its row menu offers no Locate file…, the bar's
+/// greyed one says why when pressed, and the run reads its card.
 #[test]
 fn a_definition_written_in_models_is_added_from_the_project_and_runs() {
     use std::collections::BTreeMap;
@@ -482,13 +478,25 @@ fn a_definition_written_in_models_is_added_from_the_project_and_runs() {
             .any(|control| control.role == Role::Button && control.label == "Copy path"),
         "the row menu is open"
     );
-    assert!(
-        !menu
-            .iter()
-            .any(|control| control.label == "Locate file\u{2026}"),
-        "a library with no file offers no Locate file\u{2026}"
+    assert_eq!(
+        menu.iter()
+            .filter(|control| control.label == "Locate file\u{2026}")
+            .count(),
+        1,
+        "a library with no file offers no Locate file\u{2026} in its menu, only the bar's"
     );
     e.escape();
+
+    // The bar's Locate file…, greyed for it, says why when pressed.
+    e.replay.app.state.simulate.models.show_library(&library);
+    e.step(Vec::new());
+    e.step(Vec::new());
+    e.press("Locate file\u{2026}", Role::Button);
+    assert_eq!(
+        e.replay.app.state.prompt_text().map(str::trim),
+        Some(format!("{library} is written in Models, not a file on disk.").as_str())
+    );
+    assert_eq!(listed(&e), [library.clone()], "nothing is repointed");
 
     diode_on_its_anode(&mut e);
     let held = held_at(&e.run(), "a", 50e-9);

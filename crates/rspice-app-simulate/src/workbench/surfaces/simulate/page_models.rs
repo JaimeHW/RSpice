@@ -23,7 +23,7 @@ use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, LineHeights, RowKey, TableState, TextRun, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, Problem};
+use crate::ui::widgets::{Button, Problem, pressed_while_disabled};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::app_state::model::{PlanModelOrigin, PlanModelProblem};
@@ -110,6 +110,10 @@ pub(super) struct BarPresses {
     up: bool,
     down: bool,
     remove: bool,
+    /// The library whose file Locate file… looks for.
+    locate: Option<String>,
+    /// Why the greyed Locate file… pressed cannot look.
+    refused: Option<String>,
 }
 
 /// One row as drawn: the binding's file read through the model catalog.
@@ -264,6 +268,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if pressed.add {
         add_files(ui.ctx(), cx);
     }
+    if let Some(library) = pressed.locate {
+        locate_file(ui.ctx(), cx, &library);
+    }
+    if let Some(reason) = pressed.refused {
+        cx.wb.prompt(reason);
+    }
     if let Some(library) = pressed.from_project {
         apply_model_binding_action(cx, ModelBindingAction::Attach(library.clone()));
         if cx
@@ -304,9 +314,10 @@ fn can_move(selected: &[usize], count: usize, step: Step) -> bool {
 
 /// The page's buttons in Simulate's bar: Add file…, Add from project… when
 /// the project holds a library without a file on disk that the test does not
-/// list, then Move up, Move down and Remove, which act on the selected rows.
-/// Returns what was pressed, which [`hold_presses`] keeps for the page to
-/// apply after its table.
+/// list, then Move up, Move down and Remove, which act on the selected rows,
+/// and Locate file…, which points the one selected row at its file. Returns
+/// what was pressed, which [`hold_presses`] keeps for the page to apply after
+/// its table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let count = cx.model.sim_setup.model_bindings.len();
     let selected = selected_rows(&cx.state.models.table, count);
@@ -315,7 +326,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .enabled(reading.is_none())
         .show(ui)
         .on_hover_text("Add model files to this test; the run reads them in list order.")
-        .on_disabled_hover_text(reading.unwrap_or_default())
+        .on_disabled_hover_text(reading.clone().unwrap_or_default())
         .clicked();
     let from_project = add_from_project(ui, cx);
     let up = Button::new("Move up")
@@ -330,12 +341,43 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .enabled(!selected.is_empty())
         .show(ui)
         .clicked();
+    let bindings = &cx.model.sim_setup.model_bindings;
+    let one = match selected.as_slice() {
+        [one] => bindings.get(*one),
+        _ => None,
+    };
+    let unlocatable = match one {
+        None => Some("Select one model file first.".to_owned()),
+        Some(binding) => match cx.model.plan_model_origin(binding) {
+            Some(origin) => Some(format!(
+                "{} is {}, not a file on disk.",
+                binding.library_name,
+                origin.words()
+            )),
+            None => reading.map(str::to_owned),
+        },
+    };
+    let locate = Button::new("Locate file\u{2026}")
+        .enabled(unlocatable.is_none())
+        .show(ui);
+    let refused = unlocatable
+        .clone()
+        .filter(|_| pressed_while_disabled(ui, &locate));
+    let locate = match &unlocatable {
+        Some(reason) => locate.on_disabled_hover_text(reason.as_str()),
+        None => locate.on_hover_text("Point the selected row at its file where it is now."),
+    }
+    .clicked()
+    .then(|| one.map(|binding| binding.library_name.clone()))
+    .flatten();
     BarPresses {
         add,
         from_project,
         up,
         down,
         remove,
+        locate,
+        refused,
     }
 }
 
