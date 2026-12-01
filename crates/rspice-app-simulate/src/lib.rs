@@ -6,7 +6,6 @@
 //! declares them there and re-exports, at the same paths, the lower crates'
 //! items they name.
 
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #![allow(clippy::too_many_arguments)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 #![cfg_attr(
