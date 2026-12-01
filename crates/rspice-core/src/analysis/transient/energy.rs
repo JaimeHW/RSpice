@@ -206,16 +206,23 @@ impl TransientEnergyLedger {
         let load_index = load.device().and_then(|name| self.device(name));
         let input_power = input_index.map(|index| -energies[index] / span);
         let output_power = load_index.map(|index| energies[index] / span);
+        // A source that is, or could be, the input or the load is not drive.
+        let candidate = |pick: &EfficiencyPick, name: &str| match pick {
+            EfficiencyPick::Device(device) => device.eq_ignore_ascii_case(name),
+            EfficiencyPick::Ambiguous(candidates) => candidates
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(name)),
+        };
         let mut drive = 0.0;
         let mut stored = 0.0;
         let mut checksum = 0.0;
         let mut throughput = 0.0;
-        for (index, (device, &energy)) in self.devices.iter().zip(&energies).enumerate() {
+        for (device, &energy) in self.devices.iter().zip(&energies) {
             checksum += energy;
             throughput += energy.abs();
             match device.kind {
                 LedgerKind::VoltageSource | LedgerKind::CurrentSource
-                    if Some(index) != input_index && Some(index) != load_index =>
+                    if !candidate(&input, &device.name) && !candidate(&load, &device.name) =>
                 {
                     drive -= energy;
                 }
@@ -447,6 +454,8 @@ mod tests {
             EfficiencyPick::Ambiguous(vec!["Vin".to_owned(), "Vg".to_owned()])
         );
         assert_eq!(report.efficiency, None);
+        // Either could be the input, so neither is drive.
+        assert_eq!(report.drive_power, 0.0);
         let named = ledger
             .report(
                 (0.0, 1.0),
