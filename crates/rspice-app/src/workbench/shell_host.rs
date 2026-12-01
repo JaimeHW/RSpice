@@ -629,6 +629,20 @@ impl Host for RSpiceApp {
         }
     }
 
+    fn inspector_kind(&self, scope: InspectorScope<Workspace>) -> Option<String> {
+        match scope {
+            InspectorScope::Workspace(Workspace::Verify)
+            | InspectorScope::Document(Workspace::Verify) => {
+                rspice_app_simulate::workbench::surfaces::verify::monte_carlo_heading(
+                    &self.state.model,
+                    &self.state.simulate,
+                )
+                .map(|(_, kind)| kind.to_owned())
+            }
+            _ => None,
+        }
+    }
+
     fn inspector_title(&self, scope: InspectorScope<Workspace>) -> String {
         let app = self;
         let workspace = match scope {
@@ -661,7 +675,17 @@ impl Host for RSpiceApp {
                     .to_owned()
                 }
             },
-            Workspace::Verify => app.state.simulate.verification_page.label().to_owned(),
+            // A chosen Monte Carlo specification or trial names itself.
+            Workspace::Verify => {
+                rspice_app_simulate::workbench::surfaces::verify::monte_carlo_heading(
+                    &app.state.model,
+                    &app.state.simulate,
+                )
+                .map_or_else(
+                    || app.state.simulate.verification_page.label().to_owned(),
+                    |(title, _)| title,
+                )
+            }
             Workspace::Netlist => messages.text(MessageId::NetlistInspectorTitle),
             // A deck project's Design and Simulate pages inspect its deck.
             Workspace::Design | Workspace::Simulate

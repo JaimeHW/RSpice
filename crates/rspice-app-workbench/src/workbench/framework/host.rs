@@ -263,6 +263,13 @@ pub trait Host: 'static {
     /// The heading the inspector container draws above the section `scope`.
     fn inspector_title(&self, scope: InspectorScope<Self::WorkspaceKey>) -> String;
 
+    /// What kind of thing the section `scope` states, muted at the
+    /// heading's trailing edge: `Specification`, `Monte Carlo trial`. `None`
+    /// where the title says it already.
+    fn inspector_kind(&self, _scope: InspectorScope<Self::WorkspaceKey>) -> Option<String> {
+        None
+    }
+
     /// Commit what the inspector section `scope` holds typed and not yet
     /// committed, because another section shows in its place.
     fn commit_inspector_section(

@@ -215,7 +215,9 @@ pub fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, t.color.border),
     );
-    let title = app.inspector_title(app.inspector_scope(app.workbench().workspace));
+    let scope = app.inspector_scope(app.workbench().workspace);
+    let title = app.inspector_title(scope);
+    let kind = app.inspector_kind(scope);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &title)
     });
@@ -229,11 +231,32 @@ pub fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
     } else {
         tokens::FS_0
     };
+    // The kind stands muted at the trailing edge; the title takes the rest,
+    // elided where the two would meet.
+    let kind_w = kind.as_deref().map_or(0.0, |kind| {
+        let galley = ui.painter().layout_no_wrap(
+            kind.to_owned(),
+            theme::sans(tokens::FS_0, FontWeight::Regular),
+            t.color.text_dim,
+        );
+        let width = galley.size().x;
+        ui.painter().galley(
+            egui::pos2(
+                rect.right() - PANEL_INSET - width,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            t.color.text_dim,
+        );
+        width + PANEL_INSET
+    });
+    let title_font = theme::sans(size, FontWeight::SemiBold);
+    let title_room = (rect.width() - 2.0 * PANEL_INSET - kind_w).max(0.0);
     ui.painter().text(
         egui::pos2(rect.left() + PANEL_INSET, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        &title,
-        theme::sans(size, FontWeight::SemiBold),
+        rspice_ui_kit::panels::elide_text(ui, &title, &title_font, title_room),
+        title_font,
         t.color.text,
     );
 }
