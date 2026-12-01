@@ -1,6 +1,7 @@
 //! A greyed control pressed says why in the status bar, the sentence its
 //! hover gives, so the reason never lives only under a hovering pointer: the
-//! run menu's entries, Stop, the run chip and the Runs tab's bar.
+//! run menu's entries, Stop, the run chip, the Runs tab's bar and every
+//! greyed button of a page's bar.
 
 use egui::accesskit::Role;
 
@@ -105,3 +106,16 @@ fn a_run_held_for_memory_greys_run_and_names_the_question() {
     );
 }
 
+/// A page's greyed bar button pressed says why on the status line: Sweep…
+/// with no variable selected.
+#[test]
+fn a_greyed_bar_button_pressed_says_why() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Variables;
+    let mut replay = simulate(app);
+    replay.app.state.workbench.prompt = None;
+
+    replay.click("Sweep\u{2026}", Role::Button);
+
+    assert_eq!(prompt(&replay), "Select a variable of this test first.");
+}

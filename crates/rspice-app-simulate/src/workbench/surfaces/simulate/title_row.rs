@@ -98,20 +98,27 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
         // Each page's buttons are its own controls, not the ones in that
         // place on the page before: Remove here and the Variables page's
         // Import… would otherwise be one control to egui.
-        let own = |ui: &mut Ui, label: &str, enabled: bool| {
+        let own = |ui: &mut Ui, label: &str, unavailable: Option<&str>| {
             ui.push_id(label, |ui| {
-                Button::new(label).enabled(enabled).show(ui).clicked()
+                Button::new(label)
+                    .unavailable(unavailable)
+                    .show(ui)
+                    .clicked()
             })
             .inner
         };
         if let Some((label, _)) = action {
-            let live = page != SimulationPage::Solver || page_solver::resets_anything(cx.model);
-            acted = own(ui, label, live);
+            let spent = page == SimulationPage::Solver && !page_solver::resets_anything(cx.model);
+            acted = own(
+                ui,
+                label,
+                spent.then_some("Every option is already at its default."),
+            );
         }
         if page == SimulationPage::Analyses {
-            let chosen = !selection.is_empty();
-            duplicate = own(ui, "Duplicate", chosen);
-            remove = own(ui, "Remove", chosen);
+            let unchosen = selection.is_empty().then_some("Select an analysis first.");
+            duplicate = own(ui, "Duplicate", unchosen);
+            remove = own(ui, "Remove", unchosen);
         }
         if page == SimulationPage::Variables {
             variables = Some(page_variables::bar(ui, cx));
@@ -214,13 +221,14 @@ fn split_button(
     availability: &crate::workbench::framework::command_registry::CommandAvailability,
 ) -> bool {
     use crate::workbench::framework::command_registry::CommandAvailability;
-    let enabled = availability.is_available();
-    let response = Button::new(label).enabled(enabled).show(ui);
-    if let CommandAvailability::Disabled(reason) = availability {
-        response.on_hover_text(*reason);
-        return false;
-    }
-    response
+    let unavailable = match availability {
+        CommandAvailability::Disabled(reason) => Some(*reason),
+        _ => None,
+    };
+    Button::new(label)
+        .enabled(availability.is_available())
+        .unavailable(unavailable)
+        .show(ui)
         .on_hover_text("Show the newest run's plot in the dock under this page")
         .clicked()
 }

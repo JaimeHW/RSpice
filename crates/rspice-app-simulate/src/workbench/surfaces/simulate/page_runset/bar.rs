@@ -80,12 +80,13 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
             }
             let best = optimization::has_best_values(cx.model);
             presses.use_best = Button::new("Use best values")
-                .enabled(best)
+                .unavailable(
+                    (!best).then_some("No optimization of this test has a best point yet."),
+                )
                 .show(ui)
                 .on_hover_text(
                     "Write the best values the last optimization found into the variables.",
                 )
-                .on_disabled_hover_text("No optimization of this test has a best point yet.")
                 .clicked();
             return;
         }

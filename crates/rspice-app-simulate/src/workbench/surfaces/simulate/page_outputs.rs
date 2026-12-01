@@ -354,18 +354,16 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .changed()
         .then_some(query);
     let add = Button::new("Add output")
-        .enabled(plan)
+        .unavailable((!plan).then_some(NO_PLAN))
         .show(ui)
-        .on_disabled_hover_text(NO_PLAN)
         .clicked();
     let pick = Button::new("Pick on schematic")
-        .enabled(plan)
+        .unavailable((!plan).then_some(NO_PLAN))
         .show(ui)
         .on_hover_text(
             "Each wire or pin you click on the schematic adds its voltage, and each part its \
              current, until you press Escape",
         )
-        .on_disabled_hover_text(NO_PLAN)
         .clicked();
     let save = save_menu(ui, cx);
     BarPresses {

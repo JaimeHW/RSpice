@@ -39,6 +39,9 @@ pub struct Button<'a> {
     /// A problem's mark after the label: what pressing the button would
     /// show the reader, such as a check's findings.
     problem: Option<Problem>,
+    /// Why the button is greyed: its disabled hover, and what a press on it
+    /// says on the status bar.
+    refusal: Option<String>,
 }
 
 /// The least room a standard button keeps above and below its label, when
@@ -98,7 +101,20 @@ impl<'a> Button<'a> {
             selected: None,
             accessible_label: None,
             problem: None,
+            refusal: None,
         }
+    }
+
+    /// The same button greyed for `reason`, when there is one. The reason
+    /// is the greyed button's hover, and a press on it, a tap included,
+    /// hands it to the status bar, so it never lives only under a pointer.
+    #[must_use]
+    pub fn unavailable<S: Into<String>>(mut self, reason: Option<S>) -> Self {
+        self.refusal = reason.map(Into::into);
+        if self.refusal.is_some() {
+            self.enabled = false;
+        }
+        self
     }
 
     /// The same button with `problem`'s mark after its label, when there is
@@ -348,6 +364,12 @@ impl<'a> Button<'a> {
         );
         if !self.enabled {
             mark_response_disabled(&mut response);
+        }
+        if let Some(reason) = &self.refusal {
+            if super::pressed_while_disabled(ui, &response) {
+                super::refuse_press(ui.ctx(), reason.as_str());
+            }
+            response = response.on_disabled_hover_text(reason.as_str());
         }
 
         response.widget_info(|| {
@@ -780,5 +802,58 @@ mod tests {
             Some("Ctrl+Shift+Z")
         );
         assert_eq!(trailing_shortcut("Grid: dots - click for lines"), None);
+    }
+
+    /// A greyed button pressed hands the reason it was greyed for to the
+    /// status bar, and one pressed while live hands nothing.
+    #[test]
+    fn a_greyed_button_pressed_hands_its_reason_to_the_status_bar() {
+        let ctx = egui::Context::default();
+        crate::Theme::default().apply(&ctx);
+        let press = |reason: Option<&str>| {
+            let mut rect = egui::Rect::NOTHING;
+            // Two passes to lay the button out, then one that presses and
+            // releases on its centre.
+            for pass in 0..3 {
+                let at = rect.center();
+                let events = if pass == 2 {
+                    vec![
+                        egui::Event::PointerMoved(at),
+                        egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                        egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            rect = Button::new("Sweep").unavailable(reason).show(ui).rect;
+                        });
+                    },
+                );
+            }
+            crate::widgets::take_refused_press(&ctx)
+        };
+
+        assert_eq!(
+            press(Some("Select a variable first.")).as_deref(),
+            Some("Select a variable first.")
+        );
+        assert_eq!(press(None), None, "a live button refuses nothing");
     }
 }

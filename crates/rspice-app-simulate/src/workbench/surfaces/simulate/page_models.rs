@@ -23,7 +23,7 @@ use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, LineHeights, RowKey, TableState, TextRun, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, Problem, pressed_while_disabled};
+use crate::ui::widgets::{Button, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::app_state::model::{PlanModelOrigin, PlanModelProblem};
@@ -112,8 +112,6 @@ pub(super) struct BarPresses {
     remove: bool,
     /// The library whose file Locate file… looks for.
     locate: Option<String>,
-    /// Why the greyed Locate file… pressed cannot look.
-    refused: Option<String>,
 }
 
 /// One row as drawn: the binding's file read through the model catalog.
@@ -271,9 +269,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(library) = pressed.locate {
         locate_file(ui.ctx(), cx, &library);
     }
-    if let Some(reason) = pressed.refused {
-        cx.wb.prompt(reason);
-    }
     if let Some(library) = pressed.from_project {
         apply_model_binding_action(cx, ModelBindingAction::Attach(library.clone()));
         if cx
@@ -323,22 +318,32 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let selected = selected_rows(&cx.state.models.table, count);
     let reading = add_unavailable(ui.ctx());
     let add = Button::new("Add file\u{2026}")
-        .enabled(reading.is_none())
+        .unavailable(reading)
         .show(ui)
         .on_hover_text("Add model files to this test; the run reads them in list order.")
-        .on_disabled_hover_text(reading.unwrap_or_default())
         .clicked();
     let from_project = add_from_project(ui, cx);
+    let unmoved = |step: Step, end: &str| {
+        if selected.is_empty() {
+            Some("Select a model file first.".to_owned())
+        } else if can_move(&selected, count, step) {
+            None
+        } else {
+            Some(format!(
+                "The selected files are already at the {end} of the list."
+            ))
+        }
+    };
     let up = Button::new("Move up")
-        .enabled(can_move(&selected, count, Step::Up))
+        .unavailable(unmoved(Step::Up, "top"))
         .show(ui)
         .clicked();
     let down = Button::new("Move down")
-        .enabled(can_move(&selected, count, Step::Down))
+        .unavailable(unmoved(Step::Down, "bottom"))
         .show(ui)
         .clicked();
     let remove = Button::new("Remove")
-        .enabled(!selected.is_empty())
+        .unavailable(selected.is_empty().then_some("Select a model file first."))
         .show(ui)
         .clicked();
     let bindings = &cx.model.sim_setup.model_bindings;
@@ -358,18 +363,12 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         },
     };
     let locate = Button::new("Locate file\u{2026}")
-        .enabled(unlocatable.is_none())
-        .show(ui);
-    let refused = unlocatable
-        .clone()
-        .filter(|_| pressed_while_disabled(ui, &locate));
-    let locate = match &unlocatable {
-        Some(reason) => locate.on_disabled_hover_text(reason.as_str()),
-        None => locate.on_hover_text("Point the selected row at its file where it is now."),
-    }
-    .clicked()
-    .then(|| one.map(|binding| binding.library_name.clone()))
-    .flatten();
+        .unavailable(unlocatable)
+        .show(ui)
+        .on_hover_text("Point the selected row at its file where it is now.")
+        .clicked()
+        .then(|| one.map(|binding| binding.library_name.clone()))
+        .flatten();
     BarPresses {
         add,
         from_project,
@@ -377,7 +376,6 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         down,
         remove,
         locate,
-        refused,
     }
 }
 

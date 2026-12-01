@@ -69,6 +69,10 @@ pub(super) fn status_readings(
     let results_view = (state.workbench.workspace == Workspace::Results)
         .then(|| active_shared_x_status(&t, &mut state.results_parts()))
         .flatten();
+    // A greyed kit button pressed since the last frame says why here.
+    if let Some(reason) = rspice_app_workbench::ui::widgets::take_refused_press(ctx) {
+        state.workbench.prompt(reason);
+    }
     StatusReadings {
         pass: ctx.cumulative_pass_nr(),
         prompt: current_prompt(ctx, &mut state.workbench.prompt),

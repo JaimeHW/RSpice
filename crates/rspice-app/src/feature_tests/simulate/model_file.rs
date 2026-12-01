@@ -492,6 +492,8 @@ fn a_definition_written_in_models_is_added_from_the_project_and_runs() {
     e.step(Vec::new());
     e.step(Vec::new());
     e.press("Locate file\u{2026}", Role::Button);
+    // The status bar, drawn before the page, takes the reason a frame on.
+    e.step(Vec::new());
     assert_eq!(
         e.replay.app.state.prompt_text().map(str::trim),
         Some(format!("{library} is written in Models, not a file on disk.").as_str())

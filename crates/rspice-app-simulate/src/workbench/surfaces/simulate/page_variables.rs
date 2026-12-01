@@ -45,7 +45,7 @@ use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TableState, TextRun,
     Tone, fitted_standard_width, reading_runs,
 };
-use crate::ui::widgets::{Button, PageBarFilter, Problem, pressed_while_disabled};
+use crate::ui::widgets::{Button, PageBarFilter, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -167,8 +167,6 @@ pub(super) struct BarPresses {
     add_shared: bool,
     sweep: bool,
     find: bool,
-    /// Why the greyed Find in design pressed cannot find anything.
-    refused: Option<String>,
     import: bool,
     export: bool,
 }
@@ -909,9 +907,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             find_in_design(cx, &name);
         }
     }
-    if let Some(reason) = pressed.refused {
-        cx.wb.prompt(reason);
-    }
     if pressed.import {
         super::variable_import::import_from_file(ui.ctx(), cx);
     }
@@ -951,19 +946,17 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .changed()
         .then_some(query);
     let add = Button::new("Add variable")
-        .enabled(plan)
+        .unavailable((!plan).then_some(NO_PLAN))
         .show(ui)
         .on_hover_text("Add a variable this test alone reads.")
-        .on_disabled_hover_text(NO_PLAN)
         .clicked();
     let add_shared = Button::new("Add shared variable")
-        .enabled(plan)
+        .unavailable((!plan).then_some(NO_PLAN))
         .show(ui)
         .on_hover_text("Add a variable every test reads.")
-        .on_disabled_hover_text(NO_PLAN)
         .clicked();
     let sweep = Button::new("Sweep\u{2026}")
-        .enabled(swept)
+        .unavailable((!swept).then_some("Select a variable of this test first."))
         .show(ui)
         .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
         .clicked();
@@ -985,24 +978,17 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         Some(_) => None,
     };
     let find = Button::new("Find in design")
-        .enabled(unfound.is_none())
-        .show(ui);
-    let refused = unfound
-        .clone()
-        .filter(|_| pressed_while_disabled(ui, &find));
-    let find = match &unfound {
-        Some(reason) => find.on_disabled_hover_text(reason.as_str()),
-        None => find.on_hover_text("Select the parts whose values read the selected variable."),
-    }
-    .clicked();
+        .unavailable(unfound)
+        .show(ui)
+        .on_hover_text("Select the parts whose values read the selected variable.")
+        .clicked();
     let import = Button::new("Import\u{2026}")
-        .enabled(plan)
+        .unavailable((!plan).then_some(NO_PLAN))
         .show(ui)
         .on_hover_text("Add the variables a CSV file lists, after a look at what each row becomes.")
-        .on_disabled_hover_text(NO_PLAN)
         .clicked();
     let export = Button::new("Export\u{2026}")
-        .enabled(any)
+        .unavailable((!any).then_some("This test has no variable to export."))
         .show(ui)
         .on_hover_text("Write every variable to a CSV file that Import\u{2026} reads back.")
         .clicked();
@@ -1012,7 +998,6 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         add_shared,
         sweep,
         find,
-        refused,
         import,
         export,
     }

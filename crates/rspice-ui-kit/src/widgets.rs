@@ -32,6 +32,25 @@ pub fn pressed_while_disabled(ui: &egui::Ui, response: &egui::Response) -> bool 
         && ui.input(|input| input.pointer.primary_clicked())
 }
 
+fn refused_press_id() -> egui::Id {
+    egui::Id::new("kit.refused_press")
+}
+
+/// Hand `reason`, why a greyed control the reader just pressed cannot act,
+/// to the status bar, which takes it with [`take_refused_press`].
+pub fn refuse_press(ctx: &egui::Context, reason: impl Into<String>) {
+    let reason = reason.into();
+    ctx.data_mut(|data| data.insert_temp(refused_press_id(), reason));
+    ctx.request_repaint();
+}
+
+/// Why the greyed control pressed since the last call cannot act, if one
+/// was: what the status bar says next.
+#[must_use]
+pub fn take_refused_press(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|data| data.remove_temp::<String>(refused_press_id()))
+}
+
 mod advisory_band;
 mod button;
 mod canvas_entry;
