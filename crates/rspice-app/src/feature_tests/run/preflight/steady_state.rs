@@ -156,9 +156,9 @@ fn a_wav_row_the_run_cannot_write_is_refused_before_run() {
 
 /// A transient that stops at steady state writes its WAV file beside the
 /// design, and its run's log says, as the CLI does, when steady state came,
-/// the window kept, the state that settled last and the efficiency, then
-/// names the file it saved. A run whose stop time comes first warns that it
-/// never found steady state.
+/// once, the window kept, the state that settled last and the efficiency,
+/// then names the file it saved. A run whose stop time comes first warns that
+/// it never found steady state.
 #[test]
 fn a_steady_run_writes_its_wav_file_and_logs_what_it_found() {
     use rspice_vocabulary::diagnostics::LogSeverity;
@@ -186,10 +186,16 @@ fn a_steady_run_writes_its_wav_file_and_logs_what_it_found() {
     for start in [
         "Steady state reached at ",
         "Steady-state window: ",
-        "Efficiency: ",
+        "Efficiency is ",
     ] {
         assert!(says(start), "no line starts {start:?}: {lines:#?}");
     }
+    assert!(
+        !lines
+            .iter()
+            .any(|(_, line)| line.starts_with("steady state found")),
+        "the engine states steady state again: {lines:#?}"
+    );
     assert!(
         lines
             .iter()

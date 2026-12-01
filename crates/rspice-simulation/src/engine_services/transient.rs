@@ -10,16 +10,19 @@ use rspice_core::abort_signal::AbortSignal;
 use rspice_core::engine::TransientResult;
 use std::collections::HashSet;
 
-/// State in the run's log what the transient found beyond its rows, as the
-/// CLI prints it: the steady state its `STEADY` card stopped at, and the
-/// efficiency report's summary. The engine states the warning of a run that
-/// did not reach steady state itself.
+/// State in the run's log what the transient found beyond its rows, in the
+/// application's readings: the steady state its `STEADY` card stopped at, as
+/// the CLI prints it, and the efficiency report's summary. The engine states
+/// the warning of a run that did not reach steady state itself.
 pub(crate) fn log_findings(result: &TransientResult) {
-    for line in result
-        .steady_state
-        .iter()
-        .flat_map(crate::run_report::steady_state_lines)
-    {
+    use crate::run_report::{reading, steady_state_lines};
+    for line in result.steady_state.iter().flat_map(|steady| {
+        steady_state_lines(
+            steady,
+            |seconds| reading(seconds, "s"),
+            |hertz| reading(hertz, "Hz"),
+        )
+    }) {
         log::info!("{line}");
     }
     if let Some(report) = result

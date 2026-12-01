@@ -1384,10 +1384,25 @@ fn report_steady_state(
     if ctx.quiet {
         return Ok(());
     }
-    for line in rspice_simulation::run_report::steady_state_lines(steady) {
+    for line in rspice_simulation::run_report::steady_state_lines(
+        steady,
+        crate::console::si_seconds,
+        si_hertz,
+    ) {
         crate::console::line(format_args!("{line}"))?;
     }
     Ok(())
+}
+
+/// A frequency in hertz with an SI prefix: `500 kHz`, `1.25 MHz`.
+fn si_hertz(hertz: f64) -> String {
+    let (scale, unit) = [(1e9, "GHz"), (1e6, "MHz"), (1e3, "kHz"), (1.0, "Hz")]
+        .into_iter()
+        .find(|(scale, _)| hertz.abs() >= *scale * (1.0 - 1e-12))
+        .unwrap_or((1.0, "Hz"));
+    let value = format!("{:.6}", hertz / scale);
+    let value = value.trim_end_matches('0').trim_end_matches('.');
+    format!("{value} {unit}")
 }
 
 fn finite_transient_columns(

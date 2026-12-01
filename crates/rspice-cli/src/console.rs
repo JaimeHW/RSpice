@@ -215,7 +215,23 @@ fn located(record: &HdlOutputRecord) -> String {
 
 /// A time in seconds with an SI prefix: `65 ns`, `1.5 us`, `0 s`.
 pub(crate) fn si_seconds(seconds: f64) -> String {
-    rspice_simulation::run_report::si_seconds(seconds)
+    if seconds == 0.0 || !seconds.is_finite() {
+        return format!("{seconds} s");
+    }
+    let (scale, unit) = [
+        (1.0, "s"),
+        (1e-3, "ms"),
+        (1e-6, "us"),
+        (1e-9, "ns"),
+        (1e-12, "ps"),
+        (1e-15, "fs"),
+    ]
+    .into_iter()
+    .find(|(scale, _)| seconds.abs() >= *scale * (1.0 - 1e-12))
+    .unwrap_or((1e-15, "fs"));
+    let value = format!("{:.6}", seconds / scale);
+    let value = value.trim_end_matches('0').trim_end_matches('.');
+    format!("{value} {unit}")
 }
 
 #[cfg(test)]
