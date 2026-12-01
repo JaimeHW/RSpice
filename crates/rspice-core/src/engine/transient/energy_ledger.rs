@@ -1,13 +1,23 @@
 //! The energy ledger a transient keeps when its deck asks for an efficiency report: each
-//! device's power at every accepted point, read from its own terminal currents, integrated over
-//! the run.
+//! device's energy over the run, from the voltages and currents at its terminals at every
+//! accepted point.
 //!
 //! A device's terminal currents are the ones Kirchhoff's current law sums at the accepted
 //! solution, read as the run's own current outputs read them: a solved branch unknown, or the
 //! current the device's companion carries at that point. Its power is the sum over its terminals
-//! of each one's voltage from ground times the current into it. A device's builder-made series
-//! resistances are accounted under the device, and a state that is not an electrical node carries
-//! no power.
+//! of each one's voltage times the current into it. A device's builder-made series resistances
+//! are accounted under the device, and a state that is not an electrical node carries no power.
+//!
+//! A step adds each terminal's energy as the step's own integration rule balances it. A
+//! trapezoidal step adds the terminal's mean voltage times its mean current times the step, so
+//! a capacitor or inductor gains exactly the change in its CV^2/2 or LI^2/2, where the trapezoid
+//! of the power products would add an error at every step a switching edge leaves unresolved. A
+//! backward-Euler step, as the step leaving a breakpoint takes, holds the end point's voltage and
+//! current over the step, so a source's jump at the breakpoint is in force across it. Either
+//! rule is bilinear in the voltages and currents of the step's two points, and so keeps the
+//! devices' energies summing to zero, by Tellegen's theorem. A main current's square is
+//! integrated exactly for a current linear over a trapezoidal step and held at the end point's
+//! over a backward-Euler step.
 //!
 //! The cost is bookkeeping: no solve, at each accepted point one pass over the devices.
 
@@ -79,13 +89,28 @@ enum Tap {
     Jfet { index: usize },
 }
 
-/// One part of a device: the device it is accounted under, how it draws its currents, and
-/// whether its current adds to the device's main current: a two-terminal device's current, a
-/// transistor's drain or collector current.
+impl Tap {
+    /// How many voltage-current pairs the part has: a branch has one, a transistor one per
+    /// terminal, and a bipolar transistor one more for its base-collector charge outside its
+    /// base resistance.
+    fn terminals(&self) -> usize {
+        match self {
+            Self::Derived { .. } | Self::Branch { .. } | Self::Junction { .. } => 1,
+            Self::Mosfet { .. } => 4,
+            Self::Bjt { .. } => 5,
+            Self::Jfet { .. } => 3,
+        }
+    }
+}
+
+/// One part of a device: the device it is accounted under, how it draws its currents, where its
+/// voltage-current pairs start among the meter's, and whether its current adds to the device's
+/// main current: a two-terminal device's current, a transistor's drain or collector current.
 #[derive(Debug, Clone, Copy)]
 struct Part {
     device: usize,
     tap: Tap,
+    first: usize,
     main: bool,
 }
 
@@ -102,11 +127,12 @@ pub(super) struct EnergyMeter {
     ledger: TransientEnergyLedger,
     by_name: HashMap<String, usize>,
     clock: Option<Clock>,
-    /// Each device's power and main current at the point being taken.
-    power: Vec<Value>,
+    /// Every part's terminal voltages and currents, and each device's main current, at the
+    /// point being taken.
+    terminals: Vec<(Value, Value)>,
     current: Vec<Value>,
-    /// The same at the point the next interval leaves from.
-    last: Option<(Value, Vec<Value>, Vec<Value>)>,
+    /// The same at the point the next step leaves from.
+    last: Option<(Value, Vec<(Value, Value)>, Vec<Value>)>,
     /// Each device's energy and integral of its main current's square so far.
     energy: Vec<Value>,
     current_squared: Vec<Value>,
@@ -134,7 +160,7 @@ impl EnergyMeter {
             },
             by_name: HashMap::new(),
             clock: None,
-            power: Vec::new(),
+            terminals: Vec::new(),
             current: Vec::new(),
             last: None,
             energy: Vec::new(),
@@ -154,7 +180,11 @@ impl EnergyMeter {
             }
         }
         let devices = meter.ledger.devices.len();
-        meter.power = vec![0.0; devices];
+        let terminals = meter
+            .parts
+            .last()
+            .map_or(0, |part| part.first + part.tap.terminals());
+        meter.terminals = vec![(0.0, 0.0); terminals];
         meter.current = vec![0.0; devices];
         meter.energy = vec![0.0; devices];
         meter.current_squared = vec![0.0; devices];
@@ -180,7 +210,16 @@ impl EnergyMeter {
     }
 
     fn part(&mut self, device: usize, tap: Tap, main: bool) {
-        self.parts.push(Part { device, tap, main });
+        let first = self
+            .parts
+            .last()
+            .map_or(0, |part| part.first + part.tap.terminals());
+        self.parts.push(Part {
+            device,
+            tap,
+            first,
+            main,
+        });
     }
 
     fn read_circuit(&mut self, circuit: &crate::circuit::CircuitData, tstop: Value) {
@@ -471,8 +510,8 @@ impl EnergyMeter {
             .collect();
     }
 
-    /// Each device's power and main current at `solution`, into `self.power` and
-    /// `self.current`.
+    /// Every part's terminal voltages and currents and each device's main current at
+    /// `solution`, into `self.terminals` and `self.current`.
     fn measure(
         &mut self,
         time: Value,
@@ -480,11 +519,11 @@ impl EnergyMeter {
         solution: &[Value],
         sources: TransientSampleSources<'_>,
     ) -> Result<(), SimulationError> {
-        self.power.fill(0.0);
         self.current.fill(0.0);
         let voltage = |node: NodeId| Engine::solution_node_voltage(solution, node);
         for part in &self.parts {
-            let (power, current) = match part.tap {
+            let slots = &mut self.terminals[part.first..part.first + part.tap.terminals()];
+            let current = match part.tap {
                 Tap::Derived { pos, neg, branch } => {
                     let current = Engine::derived_transient_branch_current(
                         circuit,
@@ -493,18 +532,21 @@ impl EnergyMeter {
                         Some(sources.diode_history),
                         branch,
                     )?;
-                    ((voltage(pos) - voltage(neg)) * current, current)
+                    slots[0] = (voltage(pos) - voltage(neg), current);
+                    current
                 }
                 Tap::Branch { pos, neg, unknown } => {
                     let current = solution.get(unknown).copied().unwrap_or(0.0);
-                    ((voltage(pos) - voltage(neg)) * current, current)
+                    slots[0] = (voltage(pos) - voltage(neg), current);
+                    current
                 }
                 Tap::Junction { pos, neg, index } => {
                     let drop = voltage(pos) - voltage(neg);
                     let displacement = sources.diode_history.cqd_prev.get(index).copied();
                     let current = circuit.diodes.devices[index].stamped_conduction_current(drop)
                         + displacement.unwrap_or(0.0);
-                    (drop * current, current)
+                    slots[0] = (drop, current);
+                    current
                 }
                 Tap::Mosfet { index } => {
                     let mosfet = &circuit.mosfets.devices[index];
@@ -523,7 +565,8 @@ impl EnergyMeter {
                         mosfet.node_source,
                         mosfet.node_bulk,
                     ];
-                    (terminal_power(&voltage, &nodes, &currents), currents[0])
+                    fill(slots, &voltage, &nodes, &currents);
+                    currents[0]
                 }
                 Tap::Bjt { index } => {
                     let bjt = &circuit.bjts.devices[index];
@@ -541,18 +584,21 @@ impl EnergyMeter {
                         bjt.node_emitter,
                         bjt.node_substrate,
                     ];
-                    let mut power = terminal_power(&voltage, &nodes, &currents);
+                    fill(&mut slots[..4], &voltage, &nodes, &currents);
                     // The share of the base-collector charge outside the base resistance flows
                     // from the authored base to the collector.
-                    if let Some([base, collector]) = bjt.legacy_external_bc_charge_nodes() {
-                        let current = history
-                            .accepted_external_bc_current
-                            .get(index)
-                            .copied()
-                            .unwrap_or(0.0);
-                        power += (voltage(base) - voltage(collector)) * current;
-                    }
-                    (power, currents[0])
+                    slots[4] = match bjt.legacy_external_bc_charge_nodes() {
+                        Some([base, collector]) => (
+                            voltage(base) - voltage(collector),
+                            history
+                                .accepted_external_bc_current
+                                .get(index)
+                                .copied()
+                                .unwrap_or(0.0),
+                        ),
+                        None => (0.0, 0.0),
+                    };
+                    currents[0]
                 }
                 Tap::Jfet { index } => {
                     let jfet = &circuit.jfets[index];
@@ -569,13 +615,10 @@ impl EnergyMeter {
                         .authored_reported_currents(solution, displacement)
                         .map_err(SimulationError::Circuit)?;
                     let nodes = [jfet.drain, jfet.gate, jfet.source];
-                    (
-                        terminal_power(&voltage, &nodes, &currents[..3]),
-                        currents[0],
-                    )
+                    fill(slots, &voltage, &nodes, &currents[..3]);
+                    currents[0]
                 }
             };
-            self.power[part.device] += power;
             if part.main {
                 self.current[part.device] += current;
             }
@@ -609,33 +652,53 @@ impl EnergyMeter {
     ) -> Result<(), SimulationError> {
         self.measure(time, circuit, solution, sources)?;
         self.record(time);
-        self.last = Some((time, self.power.clone(), self.current.clone()));
+        self.last = Some((time, self.terminals.clone(), self.current.clone()));
         Ok(())
     }
 
-    /// An accepted point: the step that reached it is integrated trapezoidally.
+    /// An accepted point, reached by a step `method` integrated: each device gains the step's
+    /// energy.
     pub(super) fn accept(
         &mut self,
         time: Value,
         circuit: &mut crate::circuit::CircuitData,
         solution: &[Value],
         sources: TransientSampleSources<'_>,
+        method: IntegrationMethod,
     ) -> Result<(), SimulationError> {
         self.measure(time, circuit, solution, sources)?;
-        if let Some((from, power, current)) = &mut self.last {
+        let held = method == IntegrationMethod::BackwardEuler;
+        if let Some((from, terminals, current)) = &mut self.last {
             let step = time - *from;
-            for device in 0..self.power.len() {
-                self.energy[device] += 0.5 * (power[device] + self.power[device]) * step;
-                self.current_squared[device] += 0.5
-                    * (current[device] * current[device]
-                        + self.current[device] * self.current[device])
-                    * step;
+            for part in &self.parts {
+                let range = part.first..part.first + part.tap.terminals();
+                let energy: Value = terminals[range.clone()]
+                    .iter()
+                    .zip(&self.terminals[range])
+                    .map(|(&(v0, i0), &(v1, i1))| {
+                        if held {
+                            v1 * i1
+                        } else {
+                            0.25 * (v0 + v1) * (i0 + i1)
+                        }
+                    })
+                    .sum();
+                self.energy[part.device] += energy * step;
+            }
+            for (device, &i0) in current.iter().enumerate() {
+                let i1 = self.current[device];
+                self.current_squared[device] += step
+                    * if held {
+                        i1 * i1
+                    } else {
+                        (i0 * i0 + i0 * i1 + i1 * i1) / 3.0
+                    };
             }
             *from = time;
-            power.copy_from_slice(&self.power);
+            terminals.copy_from_slice(&self.terminals);
             current.copy_from_slice(&self.current);
         } else {
-            self.last = Some((time, self.power.clone(), self.current.clone()));
+            self.last = Some((time, self.terminals.clone(), self.current.clone()));
         }
         self.record(time);
         Ok(())
@@ -651,12 +714,13 @@ impl EnergyMeter {
         sources: TransientSampleSources<'_>,
     ) -> Result<(), SimulationError> {
         self.measure(time, circuit, solution, sources)?;
-        self.last = Some((time, self.power.clone(), self.current.clone()));
+        self.last = Some((time, self.terminals.clone(), self.current.clone()));
         Ok(())
     }
 
     /// The ledger, with its report over the steady-state window the run kept, or else over the
-    /// last whole period of the deck's clock, or else over the whole run.
+    /// last whole period of the deck's clock, or of the node clocking a self-clocked circuit, or
+    /// else over the whole run.
     pub(super) fn finish(
         mut self,
         steady: Option<&TransientSteadyState>,
@@ -674,9 +738,19 @@ impl EnergyMeter {
         let (Some(&first), Some(&last)) = (ledger.time.first(), ledger.time.last()) else {
             return ledger;
         };
+        // A node's clock is known only by its period. Over a whole period a periodic waveform
+        // averages the same wherever the period starts, so the last one ends at the run's end.
+        let node_period = steady
+            .and_then(|steady| steady.period)
+            .filter(|period| period.is_finite() && *period > 0.0 && last - period >= first)
+            .map(|period| (last - period, last));
         let (window, kind) = match steady_window {
             Some(window) => (window, EfficiencyWindow::SteadyState),
-            None => match self.clock.and_then(|clock| last_period(clock, first, last)) {
+            None => match self
+                .clock
+                .and_then(|clock| last_period(clock, first, last))
+                .or(node_period)
+            {
                 Some(window) => (window, EfficiencyWindow::LastPeriod),
                 None => ((first, last), EfficiencyWindow::WholeRun),
             },
@@ -686,17 +760,16 @@ impl EnergyMeter {
     }
 }
 
-/// The power a device takes in through `nodes`, `currents` flowing into them.
-fn terminal_power(
+/// `slots` from `nodes`' voltages and the `currents` flowing into them.
+fn fill(
+    slots: &mut [(Value, Value)],
     voltage: &impl Fn(NodeId) -> Value,
     nodes: &[NodeId],
     currents: &[Value],
-) -> Value {
-    nodes
-        .iter()
-        .zip(currents)
-        .map(|(&node, current)| voltage(node) * current)
-        .sum()
+) {
+    for ((slot, &node), &current) in slots.iter_mut().zip(nodes).zip(currents) {
+        *slot = (voltage(node), current);
+    }
 }
 
 /// The last whole period of `clock` between `first` and `last`.

@@ -12641,7 +12641,13 @@ impl Engine {
                     );
                     total_output_nanos += output_start.elapsed().as_nanos();
                     if let Some(meter) = energy.as_mut() {
-                        meter.accept(t, row_circuit, row_solution, row_sources)?;
+                        meter.accept(
+                            t,
+                            row_circuit,
+                            row_solution,
+                            row_sources,
+                            effective_companion_method,
+                        )?;
                     }
                     if left_limit.is_some() {
                         // The copy closed its step; the restart state closes it too.
@@ -13440,7 +13446,13 @@ impl Engine {
                 )?);
             total_output_nanos += output_start.elapsed().as_nanos();
             if let Some(meter) = energy.as_mut() {
-                meter.accept(t, row_circuit, row_solution, row_sources)?;
+                meter.accept(
+                    t,
+                    row_circuit,
+                    row_solution,
+                    row_sources,
+                    effective_companion_method,
+                )?;
             }
             if left_limit.is_some() {
                 // The copy closed its step; the restart state closes it too.

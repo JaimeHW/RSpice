@@ -199,6 +199,39 @@ fn every_switcher_s_energies_sum_to_zero_over_its_steady_window() {
 }
 
 #[test]
+fn a_dcm_inductor_stores_nothing_over_whole_cycles() {
+    // Its current starts and ends every cycle at zero, so over whole cycles it gains only what
+    // the backward-Euler steps leaving the gate's edges damp, however coarsely the run steps
+    // across the diode turning off.
+    let result = run(DCM_BUCK, 3e-3, 3e-3 / 50.0);
+    let report = report(&result);
+    let input = report.input_power.expect("vin is the input");
+    let inductor = dissipation(report, "l1");
+    assert!(
+        inductor.abs() < 1e-4 * input,
+        "{inductor} W against {input} W in"
+    );
+}
+
+#[test]
+fn an_unsettled_self_clocked_run_reports_over_its_node_s_last_period() {
+    // Stopped long before its output settles, the hysteretic buck has a period but no window.
+    let deck = HYSTERETIC_BUCK.replace(".tran 0 3m uic steady", ".tran 0 100u uic steady");
+    let result = run(&deck, 100e-6, 10e-9);
+    let steady = result
+        .steady_state
+        .as_ref()
+        .expect("the run counts its cycles");
+    assert_eq!(steady.window, None);
+    let period = steady.period.expect("the switching node has crossed");
+    let report = report(&result);
+    assert_eq!(report.window_kind, EfficiencyWindow::LastPeriod);
+    assert!((report.window.1 - 100e-6).abs() < 1e-15);
+    assert!((report.span() - period).abs() < 1e-12 * period);
+    assert!(report.checksum_holds(), "{}", report.checksum);
+}
+
+#[test]
 fn a_pulsed_gate_drive_is_drive_power_never_the_input() {
     let result = run(CCM_BUCK, 2e-3, 50e-9);
     let report = report(&result);
