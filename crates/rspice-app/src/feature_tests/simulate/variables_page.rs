@@ -1,7 +1,8 @@
 //! The Variables page driven a frame at a time with real input: a variable is
 //! added in a row of its own, a refused name stays on its cell, the row's menu
-//! deletes a variable, Sweep puts one on an axis of Corners & sweeps, and
-//! Export writes every variable to the file the reader picks.
+//! deletes a variable, Sweep puts one on an axis of Corners & sweeps, Find
+//! in design selects the parts that read one, and Export writes every
+//! variable to the file the reader picks.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 
@@ -287,6 +288,49 @@ fn sweep_on_the_bar_opens_corners_and_sweeps_on_the_new_axis() {
         state.simulate.selected_run_set_dimension.as_deref(),
         Some(axis.id.as_str())
     );
+}
+
+/// Find in design on the bar selects the parts whose values read the
+/// selected variable; with no variable selected it is greyed, and pressed it
+/// says why on the status line.
+#[test]
+fn find_in_design_on_the_bar_selects_the_parts_that_read_the_variable() {
+    use rspice_app_state::state::{Component, ComponentType, Point};
+
+    let mut page = Page::open(|state| {
+        seed(state, "W1", "4u");
+        state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .push(
+                Component::new(901, ComponentType::Resistor, Point::origin())
+                    .with_name_value("R3", "{W1*2}"),
+            );
+    });
+    let found = |page: &Page| {
+        page.app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .has_component(901)
+    };
+
+    page.press("Find in design");
+    assert_eq!(
+        page.app.state.prompt_text().map(str::trim),
+        Some("Select a variable first.")
+    );
+    assert!(!found(&page), "a greyed Find in design selects nothing");
+
+    page.app.state.simulate.selected_design_variable = Some("W1".to_owned());
+    page.pass(Vec::new());
+    page.press("Find in design");
+    assert!(found(&page), "R3 reads W1");
 }
 
 /// Export… writes every variable to the file the reader picks, in the columns

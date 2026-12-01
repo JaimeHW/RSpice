@@ -45,7 +45,7 @@ use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TableState, TextRun,
     Tone, fitted_standard_width, reading_runs,
 };
-use crate::ui::widgets::{Button, PageBarFilter, Problem};
+use crate::ui::widgets::{Button, PageBarFilter, Problem, pressed_while_disabled};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -166,6 +166,9 @@ pub(super) struct BarPresses {
     add: bool,
     add_shared: bool,
     sweep: bool,
+    find: bool,
+    /// Why the greyed Find in design pressed cannot find anything.
+    refused: Option<String>,
     import: bool,
     export: bool,
 }
@@ -900,6 +903,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         {
             sweep_variable(cx, plan_id, id);
         }
+        if pressed.find
+            && let Some(name) = cx.state.selected_design_variable.clone()
+        {
+            find_in_design(cx, &name);
+        }
+    }
+    if let Some(reason) = pressed.refused {
+        cx.wb.prompt(reason);
     }
     if pressed.import {
         super::variable_import::import_from_file(ui.ctx(), cx);
@@ -923,9 +934,10 @@ fn selected_row(cx: &Cx<'_, SimulateFeature>) -> Option<Row> {
         .map(|row| view.row_at(row))
 }
 
-/// The page's buttons in Simulate's bar: Add variable, Sweep… for the
-/// selected row, Import… and Export…. Returns what was pressed,
-/// which [`hold_presses`] keeps for the page to apply after its table.
+/// The page's buttons in Simulate's bar: Add variable, Sweep… and Find in
+/// design for the selected row, Import… and Export…. Returns what was
+/// pressed, which [`hold_presses`] keeps for the page to apply after its
+/// table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     /// Why Add variable and Import… wait, while the test has no plan.
     const NO_PLAN: &str = "Add an analysis first: variables belong to its plan.";
@@ -955,6 +967,34 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .show(ui)
         .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
         .clicked();
+    // The parts that read the selected name, which the row's Uses counts.
+    let selected = cx.state.selected_design_variable.as_deref();
+    let unfound = match selected {
+        None => Some("Select a variable first.".to_owned()),
+        Some(name)
+            if !cx
+                .state
+                .variables
+                .view
+                .uses
+                .as_deref()
+                .is_some_and(|uses| !uses.places(name).is_empty()) =>
+        {
+            Some(format!("No part of the design reads {name}."))
+        }
+        Some(_) => None,
+    };
+    let find = Button::new("Find in design")
+        .enabled(unfound.is_none())
+        .show(ui);
+    let refused = unfound
+        .clone()
+        .filter(|_| pressed_while_disabled(ui, &find));
+    let find = match &unfound {
+        Some(reason) => find.on_disabled_hover_text(reason.as_str()),
+        None => find.on_hover_text("Select the parts whose values read the selected variable."),
+    }
+    .clicked();
     let import = Button::new("Import\u{2026}")
         .enabled(plan)
         .show(ui)
@@ -971,6 +1011,8 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         add,
         add_shared,
         sweep,
+        find,
+        refused,
         import,
         export,
     }
