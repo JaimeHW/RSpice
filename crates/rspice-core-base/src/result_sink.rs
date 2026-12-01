@@ -239,6 +239,11 @@ pub trait ResultSink {
     /// The run ended with `status`: close what was written and say what was kept.
     fn end(&mut self, status: RunStatus) -> Result<SinkReceipt, SinkStop>;
 
+    /// Drop every row and event change written since `begin`: the run keeps only what it
+    /// writes next, under the same schema, and its next row is row 0. A steady-state run drops
+    /// its start-up this way once it reaches its steady-state window.
+    fn restart(&mut self) -> Result<(), SinkStop>;
+
     /// Keep `bytes` under `key` with the run, for a reader to describe it by: what the run knows
     /// of itself once its last row is written. A later annotation under the same key replaces
     /// the earlier. A sink that keeps nothing beside its rows ignores it.
@@ -268,6 +273,10 @@ impl<S: ResultSink + ?Sized> ResultSink for &mut S {
 
     fn end(&mut self, status: RunStatus) -> Result<SinkReceipt, SinkStop> {
         (**self).end(status)
+    }
+
+    fn restart(&mut self) -> Result<(), SinkStop> {
+        (**self).restart()
     }
 
     fn annotate(&mut self, key: &str, bytes: &[u8]) -> Result<(), SinkStop> {
@@ -374,6 +383,15 @@ impl ResultSink for VecSink {
             bytes: 0,
             digest: None,
         })
+    }
+
+    fn restart(&mut self) -> Result<(), SinkStop> {
+        self.x.clear();
+        for column in &mut self.columns {
+            column.clear();
+        }
+        self.events.clear();
+        Ok(())
     }
 }
 

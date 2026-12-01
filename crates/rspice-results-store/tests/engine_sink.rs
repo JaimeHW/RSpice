@@ -528,6 +528,10 @@ impl FillsAt {
 }
 
 impl rspice_core::result_sink::ResultSink for FillsAt {
+    fn restart(&mut self) -> Result<(), rspice_core::result_sink::SinkStop> {
+        self.kept.restart()
+    }
+
     fn begin(
         &mut self,
         schema: &rspice_core::result_sink::ResultSchema,

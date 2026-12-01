@@ -859,6 +859,10 @@ impl<S: ClosesUnlessStopped> rspice_core::result_sink::ResultSink for UnclosedOn
         self.sink.events(changes)
     }
 
+    fn restart(&mut self) -> Result<(), SinkStop> {
+        self.sink.restart()
+    }
+
     fn end(
         &mut self,
         status: rspice_core::result_sink::RunStatus,

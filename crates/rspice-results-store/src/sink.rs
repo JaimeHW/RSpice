@@ -34,6 +34,9 @@ pub struct StoreSink<I: RunIo> {
     single_slots: Vec<bool>,
     /// A row's values as kept, reused across rows.
     kept_row: Vec<f64>,
+    /// The schema and metadata the run began with, which a restart begins the segment again
+    /// with.
+    begun_as: Option<(Schema, RunMeta)>,
 }
 
 /// Where a resumed run meets the segment it continues.
@@ -58,6 +61,7 @@ impl<I: RunIo> StoreSink<I> {
             single_precision: false,
             single_slots: Vec::new(),
             kept_row: Vec::new(),
+            begun_as: None,
         }
     }
 
@@ -100,6 +104,7 @@ impl<I: RunIo> StoreSink<I> {
             single_precision: false,
             single_slots: Vec::new(),
             kept_row: Vec::new(),
+            begun_as: None,
         })
     }
 
@@ -168,6 +173,7 @@ impl<I: RunIo> ResultSink for StoreSink<I> {
         } else {
             Vec::new()
         };
+        self.begun_as = Some((store_schema(schema), store_meta(meta)));
         if self.seam.is_some() {
             let mut bytes = Vec::new();
             store_schema(schema).encode(&mut bytes);
@@ -263,6 +269,25 @@ impl<I: RunIo> ResultSink for StoreSink<I> {
 
     fn end(&mut self, status: sink::RunStatus) -> Result<SinkReceipt, SinkStop> {
         self.end_unless(status, &|| false)
+    }
+
+    /// The segment is closed and begun again empty on the same I/O: the rows a segment holds
+    /// are not dropped in place. A resumed run's segment loses the rows of the run it
+    /// continued too, which precede the restart as much as the run's own.
+    fn restart(&mut self) -> Result<(), SinkStop> {
+        let Some((schema, meta)) = self.begun_as.as_ref() else {
+            return Err(SinkStop::Io(
+                "the results segment was restarted without being begun".to_owned(),
+            ));
+        };
+        let writer = self
+            .writer
+            .take()
+            .ok_or_else(|| SinkStop::Io("the results segment is not open".to_owned()))?;
+        let (_, io) = writer.finish(RunStatus::Completed).map_err(sink_stop)?;
+        self.seam = None;
+        self.writer = Some(RunWriter::create(io, schema, meta).map_err(sink_stop)?);
+        Ok(())
     }
 }
 

@@ -438,4 +438,8 @@ impl<I: RunIo> ResultSink for WatchedSink<I> {
     fn end(&mut self, status: RunStatus) -> Result<SinkReceipt, SinkStop> {
         self.inner.end(status)
     }
+
+    fn restart(&mut self) -> Result<(), SinkStop> {
+        self.inner.restart()
+    }
 }

@@ -109,6 +109,10 @@ impl ResultSink for StopLatch<'_> {
     fn end(&mut self, status: RunStatus) -> Result<SinkReceipt, SinkStop> {
         self.sink.end(status)
     }
+
+    fn restart(&mut self) -> Result<(), SinkStop> {
+        self.sink.restart()
+    }
 }
 
 impl Engine {

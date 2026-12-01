@@ -570,6 +570,10 @@ impl ClosesUnlessStopped for Endings {
 }
 
 impl rspice_core::result_sink::ResultSink for Endings {
+    fn restart(&mut self) -> Result<(), SinkStop> {
+        Ok(())
+    }
+
     fn begin(
         &mut self,
         _schema: &rspice_core::result_sink::ResultSchema,
