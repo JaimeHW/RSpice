@@ -16,15 +16,17 @@ use crate::workbench::state::{ConsoleChannel, ConsoleView};
 ///
 /// A jump off the page is handed back through `jump`: the page draws from the
 /// session immutably, and navigating mutates it. Returns whether following
-/// leaves the page. An anchor whose target is gone does nothing; the line said
-/// so under the pointer before the reader committed.
+/// leaves the page. An anchor whose target is gone does nothing but hand back
+/// why through `refused`, for the status bar to say.
 pub fn follow(
     state: &impl ConsoleHost,
     view: &mut ConsoleView,
     anchor: &LogAnchor,
     jump: &mut Option<LogAnchor>,
+    refused: &mut Option<String>,
 ) -> bool {
-    if state.log_anchor_refusal(anchor).is_some() {
+    if let Some(refusal) = state.log_anchor_refusal(anchor) {
+        *refused = Some(refusal);
         return false;
     }
     match anchor {
@@ -40,13 +42,14 @@ pub fn follow(
 }
 
 /// The context menu's item for a line's anchor. Returns whether choosing it
-/// leaves the page.
+/// leaves the page; the greyed item pressed hands back why through `refused`.
 pub(super) fn menu(
     ui: &mut Ui,
     state: &impl ConsoleHost,
     view: &mut ConsoleView,
     anchor: &LogAnchor,
     jump: &mut Option<LogAnchor>,
+    refused: &mut Option<String>,
 ) -> bool {
     let label = match anchor {
         LogAnchor::ResultRun { .. } => "Open run log",
@@ -56,6 +59,10 @@ pub(super) fn menu(
     let refusal = state.log_anchor_refusal(anchor);
     let item = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
     if let Some(refusal) = refusal {
+        if crate::ui::widgets::pressed_while_disabled(ui, &item) {
+            *refused = Some(refusal.clone());
+            ui.close();
+        }
         item.on_disabled_hover_text(refusal);
         return false;
     }
@@ -63,7 +70,7 @@ pub(super) fn menu(
         return false;
     }
     ui.close();
-    follow(state, view, anchor, jump)
+    follow(state, view, anchor, jump, refused)
 }
 
 /// What following this line's anchor will do, in the words of the surface it

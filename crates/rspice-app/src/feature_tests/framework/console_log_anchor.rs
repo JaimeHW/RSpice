@@ -255,7 +255,43 @@ fn a_run_line_opens_its_log_and_refuses_once_the_run_is_gone() {
     assert!(refusal.contains("Run 7"), "{refusal}");
     let mut view = ConsoleView::default();
     let mut jump = None;
-    assert!(!follow(&app.state, &mut view, &anchor, &mut jump));
+    let mut refused = None;
+    assert!(!follow(
+        &app.state,
+        &mut view,
+        &anchor,
+        &mut jump,
+        &mut refused
+    ));
     assert_eq!(view.channel, ConsoleChannel::Session);
     assert!(jump.is_none());
+    assert_eq!(refused.as_deref(), Some(refusal.as_str()));
+}
+
+/// A run's line followed once the run is gone says why on the status line,
+/// the sentence its hover gives, and opens nothing.
+#[test]
+fn a_gone_runs_line_followed_says_why_on_the_status_line() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.log_buffer.clear();
+    app.state.model.log_buffer.log_anchored(
+        rspice_app_state::diagnostics::LogSeverity::Info,
+        LogSource::Run,
+        "Run 7 started: Transient",
+        Some(LogAnchor::ResultRun { run_sequence: 7 }),
+    );
+    let refusal = rspice_app_design::workbench::app::actions::workspace::log_anchor_refusal(
+        &app.state.model,
+        &LogAnchor::ResultRun { run_sequence: 7 },
+    )
+    .expect("a run this session does not hold cannot be opened");
+
+    double_click_console_row(&mut app.state, "Run 7 started");
+
+    assert_eq!(app.state.prompt_text(), Some(refusal.as_str()));
+    assert_eq!(
+        app.state.workbench.console_view.channel,
+        ConsoleChannel::Session,
+        "no log is opened"
+    );
 }

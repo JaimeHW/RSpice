@@ -87,6 +87,8 @@ struct Intent {
     clipboard: Option<String>,
     /// A file name and the text to save under it.
     save: Option<(String, String)>,
+    /// Why the line followed could not be: its run or its place is gone.
+    refused: Option<String>,
 }
 
 pub fn console(ui: &mut Ui, state: &mut impl ConsoleHost) {
@@ -104,6 +106,9 @@ pub fn console(ui: &mut Ui, state: &mut impl ConsoleHost) {
     }
     if let Some(anchor) = intent.follow {
         state.jump_to_log_anchor(anchor);
+    }
+    if let Some(refusal) = intent.refused {
+        state.workbench_mut().prompt(refusal);
     }
     if let Some(route) = intent.open {
         state.model_mut().diagnostics.request_route(route);
@@ -529,7 +534,13 @@ fn row(
     }
     if response.double_clicked() {
         if let Some(anchor) = line.anchor {
-            outcome.left = log_anchor::follow(context.state, view, anchor, &mut intent.follow);
+            outcome.left = log_anchor::follow(
+                context.state,
+                view,
+                anchor,
+                &mut intent.follow,
+                &mut intent.refused,
+            );
         } else if let Some((route, _)) = &link {
             intent.open = Some(route.clone());
         }
@@ -554,7 +565,14 @@ fn row(
         }
         if let Some(anchor) = line.anchor {
             ui.separator();
-            outcome.left |= log_anchor::menu(ui, context.state, view, anchor, &mut intent.follow);
+            outcome.left |= log_anchor::menu(
+                ui,
+                context.state,
+                view,
+                anchor,
+                &mut intent.follow,
+                &mut intent.refused,
+            );
         }
         if let Some((route, place)) = &link {
             ui.separator();
@@ -730,7 +748,13 @@ fn keyboard(
         && let Some(line) = source.line(selection.cursor)
     {
         let left = match line.anchor {
-            Some(anchor) => log_anchor::follow(state, view, anchor, &mut intent.follow),
+            Some(anchor) => log_anchor::follow(
+                state,
+                view,
+                anchor,
+                &mut intent.follow,
+                &mut intent.refused,
+            ),
             None => source_link(state, view.channel, &line)
                 .map(|(route, _)| intent.open = Some(route))
                 .is_some(),
