@@ -1,18 +1,22 @@
 //! The page's buttons in Simulate's bar: the run mode, then for sweeps and
-//! corners Add row, Add corner, how the axes combine, Import… and Export…,
-//! for Monte Carlo Add parameter, and for an optimization Add goal and Use
-//! best values.
+//! corners Add row, Add corner, the Row and Corner menus on the selected row
+//! and the selected corner, how the axes combine, Import… and Export…, for
+//! Monte Carlo Add parameter, and for an optimization Add goal and Use best
+//! values.
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
     RunMode, RunSetAction, RunSetCompositionMode, RunSetDimensionKind, read_value,
 };
 
-use crate::ui::widgets::{Button, SegmentedWidth, menu_button, menu_radio_rows, segmented};
+use crate::ui::widgets::{
+    Button, SegmentedWidth, menu_button, menu_radio_rows, pressed_while_disabled, refuse_press,
+    segmented,
+};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
-use super::axes::{add_corner, select_axis};
+use super::axes::{add_corner, duplicate_axis, duplicate_corner, move_axis, select_axis};
 use super::{commit_edit, commit_one, exchange, monte_carlo, optimization};
 
 /// What was pressed in Simulate's bar for this page.
@@ -20,7 +24,14 @@ use super::{commit_edit, commit_one, exchange, monte_carlo, optimization};
 pub(crate) struct BarPresses {
     mode: Option<RunMode>,
     add: Option<AddRow>,
+    /// The selected row, and whether it moves down rather than up.
+    move_axis: Option<(String, bool)>,
+    duplicate_axis: Option<String>,
     add_corner: bool,
+    /// The corner whose name opens for typing.
+    rename_corner: Option<String>,
+    duplicate_corner: Option<String>,
+    delete_corner: Option<String>,
     combination: Option<RunSetCompositionMode>,
     import: bool,
     export: bool,
@@ -111,6 +122,8 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
             .show(ui)
             .on_hover_text("Add a named corner: one value on each row, in a column of its own.")
             .clicked();
+        row_menu(ui, cx, &mut presses);
+        corner_menu(ui, cx, &mut presses);
         let mode = cx.model.sim_setup.run_set.composition.mode;
         let chosen = COMBINATIONS
             .iter()
@@ -247,6 +260,91 @@ pub(crate) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses
     cx.state.run_set.pressed = presses;
 }
 
+/// A command row of the Row and Corner menus. Greyed, it says why on its
+/// hover and, pressed, on the status bar.
+fn menu_command(ui: &mut Ui, label: &str, unavailable: Option<&str>) -> bool {
+    let response = ui.add_enabled(unavailable.is_none(), egui::Button::new(label));
+    let Some(reason) = unavailable else {
+        return response.clicked();
+    };
+    if pressed_while_disabled(ui, &response) {
+        refuse_press(ui.ctx(), reason);
+    }
+    response.on_disabled_hover_text(reason);
+    false
+}
+
+/// Row: Move up, Move down and Duplicate, on the selected row.
+fn row_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPresses) {
+    let state = &cx.model.sim_setup.run_set;
+    let axis = cx
+        .state
+        .selected_run_set_dimension
+        .as_deref()
+        .and_then(|id| state.index_of(id).map(|index| (id, index)));
+    let button = Button::new("Row")
+        .menu()
+        .unavailable(axis.is_none().then_some("Select a row first."))
+        .show(ui)
+        .on_hover_text("Move or copy the selected row.");
+    let Some((id, index)) = axis else {
+        return;
+    };
+    egui::Popup::menu(&button).show(|ui| {
+        let first = (index == 0).then_some("The selected row is already the first.");
+        let last = (index + 1 >= state.dimensions.len())
+            .then_some("The selected row is already the last.");
+        if menu_command(ui, "Move up", first) {
+            presses.move_axis = Some((id.to_owned(), false));
+        }
+        if menu_command(ui, "Move down", last) {
+            presses.move_axis = Some((id.to_owned(), true));
+        }
+        if menu_command(ui, "Duplicate", None) {
+            presses.duplicate_axis = Some(id.to_owned());
+        }
+        if presses.move_axis.is_some() || presses.duplicate_axis.is_some() {
+            ui.close();
+        }
+    });
+}
+
+/// Corner: Rename, Duplicate and Delete, on the corner whose column holds
+/// the selected cell.
+fn corner_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPresses) {
+    let corner = super::axes::selected_corner(cx);
+    let button = Button::new("Corner")
+        .menu()
+        .unavailable(
+            corner
+                .is_none()
+                .then_some("Select a cell in a corner's column first."),
+        )
+        .show(ui)
+        .on_hover_text("Rename, copy or delete the selected corner.");
+    let Some(corner) = corner else {
+        return;
+    };
+    egui::Popup::menu(&button).show(|ui| {
+        if menu_command(ui, "Rename", None) {
+            presses.rename_corner = Some(corner.clone());
+        }
+        if menu_command(ui, "Duplicate", None) {
+            presses.duplicate_corner = Some(corner.clone());
+        }
+        ui.separator();
+        if menu_command(ui, "Delete", None) {
+            presses.delete_corner = Some(corner.clone());
+        }
+        if presses.rename_corner.is_some()
+            || presses.duplicate_corner.is_some()
+            || presses.delete_corner.is_some()
+        {
+            ui.close();
+        }
+    });
+}
+
 /// Apply what was pressed in the bar.
 pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
     if let Some(mode) = presses.mode {
@@ -264,8 +362,23 @@ pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, press
     if let Some(row) = presses.add {
         add_row(cx, row);
     }
+    if let Some((axis, down)) = presses.move_axis {
+        move_axis(cx, &axis, down);
+    }
+    if let Some(axis) = presses.duplicate_axis {
+        duplicate_axis(cx, &axis);
+    }
     if presses.add_corner {
         add_corner(cx);
+    }
+    if let Some(corner) = presses.rename_corner {
+        super::axes::open_cell(cx, super::axes::Place::Head { corner });
+    }
+    if let Some(corner) = presses.duplicate_corner {
+        duplicate_corner(cx, &corner);
+    }
+    if let Some(id) = presses.delete_corner {
+        let _ = commit_one(cx, RunSetAction::RemoveCorner { id });
     }
     if let Some(mode) = presses.combination {
         let composition = cx.model.sim_setup.run_set.composition.with_mode(mode);

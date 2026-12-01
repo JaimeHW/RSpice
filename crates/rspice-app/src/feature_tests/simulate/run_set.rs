@@ -5,7 +5,10 @@
 use rspice_simulation_contract::run_set::{RunSetAction, RunSetDimensionKind, dispatch};
 
 use super::page_contracts::render_with;
+use crate::feature_tests::replay::{Replay, only};
+use egui::accesskit::Role;
 use rspice_app_state::state::SimulationPage;
+use rspice_app_state::workbench::workspace::Workspace;
 
 /// Switch on the process, supply and temperature axes: 27 points.
 fn three_axes(app: &mut crate::workbench::RSpiceApp) {
@@ -118,4 +121,167 @@ fn the_page_states_no_budgets_preview_policy_or_modelled_cost() {
             "the page still states {gone:?}:\n{rendered}"
         );
     }
+}
+
+/// The page on its own bar, in a window wide enough for every button of it.
+fn run_set_page(seed: impl FnOnce(&mut crate::workbench::RSpiceApp)) -> Replay {
+    let mut app = crate::workbench::RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Simulate);
+    app.state.simulate.simulation_page = SimulationPage::RunSet;
+    seed(&mut app);
+    let mut replay = Replay::of(app).sized(egui::vec2(2400.0, 1000.0));
+    replay.frames(Vec::new());
+    replay.app.state.workbench.prompt = None;
+    replay
+}
+
+fn said(replay: &Replay) -> String {
+    replay
+        .app
+        .state
+        .prompt_text()
+        .unwrap_or_default()
+        .trim_end_matches('\u{a0}')
+        .to_owned()
+}
+
+fn row_names(replay: &Replay) -> Vec<String> {
+    replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .map(|dimension| dimension.name.clone())
+        .collect()
+}
+
+/// The bar's Row menu moves and copies the selected row; with no row
+/// selected it is greyed, and pressed it says why, as a greyed row of it
+/// does.
+#[test]
+fn the_row_menu_moves_and_duplicates_the_selected_row() {
+    use rspice_app_state::state::{DesignVariable, DesignVariableQuantity};
+
+    // The parameter row sweeps CLOAD, which its copy reads too.
+    let mut replay = run_set_page(|app| {
+        let plan = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("the test instance has a stable plan")
+            .id();
+        let variable = DesignVariable::new(
+            "CLOAD",
+            "1p",
+            DesignVariableQuantity::Dimensionless,
+            "",
+            None,
+            false,
+        )
+        .expect("a valid variable");
+        app.state
+            .model
+            .workspace
+            .content
+            .add_design_variable(plan, variable)
+            .expect("the plan accepts it");
+    });
+    let before = row_names(&replay);
+    assert!(
+        before.len() > 1,
+        "the test instance declares rows: {before:?}"
+    );
+
+    replay.click("Row", Role::Button);
+    assert_eq!(said(&replay), "Select a row first.");
+
+    let dimensions = &replay.app.state.model.sim_setup.run_set.dimensions;
+    let first = dimensions[0].id.clone();
+    let parameter = dimensions
+        .iter()
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Parameter)
+        .map(|dimension| dimension.id.clone())
+        .expect("the test instance declares a parameter row");
+    replay.app.state.simulate.selected_run_set_dimension = Some(first);
+    replay.click("Row", Role::Button);
+    replay.click("Move up", Role::Button);
+    assert_eq!(said(&replay), "The selected row is already the first.");
+    replay.key(egui::Key::Escape, egui::Modifiers::NONE);
+    replay.click("Row", Role::Button);
+    replay.click("Move down", Role::Button);
+    let moved = row_names(&replay);
+    assert_eq!([&moved[0], &moved[1]], [&before[1], &before[0]]);
+
+    replay.app.state.simulate.selected_run_set_dimension = Some(parameter);
+    replay.click("Row", Role::Button);
+    replay.click("Duplicate", Role::Button);
+    assert_eq!(
+        row_names(&replay).len(),
+        before.len() + 1,
+        "the status line says {:?}",
+        said(&replay)
+    );
+}
+
+/// The bar's Corner menu copies and deletes the corner whose column holds
+/// the selected cell; with no such cell it is greyed, and pressed it says
+/// why.
+#[test]
+fn the_corner_menu_duplicates_and_deletes_the_selected_corner() {
+    let mut replay = run_set_page(|app| {
+        dispatch(
+            &mut app.state.model.sim_setup.run_set,
+            RunSetAction::AddCorner {
+                name: "slow".to_owned(),
+            },
+        );
+    });
+    let corners = |replay: &Replay| -> Vec<String> {
+        replay
+            .app
+            .state
+            .model
+            .sim_setup
+            .run_set
+            .corners
+            .iter()
+            .map(|corner| corner.name.clone())
+            .collect()
+    };
+
+    replay.click("Corner", Role::Button);
+    assert_eq!(said(&replay), "Select a cell in a corner's column first.");
+
+    // A press on the corner's value on the first row selects that cell.
+    let controls = replay.frames(Vec::new());
+    let head = only(&controls, "slow, column menu", Role::Button).center;
+    let row = controls
+        .iter()
+        .filter(|control| control.role == Role::Row)
+        .nth(1)
+        .expect("the corners' row and a row under it")
+        .center;
+    let at = egui::pos2(head.x, row.y);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    replay.frames(vec![egui::Event::PointerMoved(at), press(true)]);
+    replay.frames(vec![press(false)]);
+    replay.key(egui::Key::Escape, egui::Modifiers::NONE);
+
+    replay.click("Corner", Role::Button);
+    replay.click("Duplicate", Role::Button);
+    assert_eq!(corners(&replay).len(), 2, "{:?}", corners(&replay));
+    replay.click("Corner", Role::Button);
+    replay.click("Delete", Role::Button);
+    let left = corners(&replay);
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0], "slow", "the selected corner is the one deleted");
 }

@@ -940,6 +940,14 @@ pub(super) fn duplicate_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
     }
 }
 
+/// The corner whose column holds the table's selected cell.
+pub(super) fn selected_corner(cx: &Cx<'_, SimulateFeature>) -> Option<String> {
+    let column = cx.state.run_set.axes.table.selected_column()?;
+    let corners = &cx.model.sim_setup.run_set.corners;
+    let corner = corners.get(column.checked_sub(CORNERS)?)?;
+    Some(corner.id.clone())
+}
+
 /// Select the axis `id` on every surface and show its row.
 pub(super) fn select_axis(cx: &mut Cx<'_, SimulateFeature>, id: Option<String>) {
     cx.state.selected_run_set_dimension = id;
@@ -947,7 +955,7 @@ pub(super) fn select_axis(cx: &mut Cx<'_, SimulateFeature>, id: Option<String>) 
 }
 
 /// Move the axis `id` one row up (`later` false) or down.
-fn move_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str, later: bool) {
+pub(super) fn move_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str, later: bool) {
     let _ = commit_one(
         cx,
         RunSetAction::MoveDimension {
