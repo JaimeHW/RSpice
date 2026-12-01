@@ -94,10 +94,7 @@ pub(super) fn validate_task(task: &PreparedTask) -> Result<(), PreparationError>
         {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                format!(
-                    "Prepared task {} contains duplicate saved-output identity, name, or contract digest",
-                    task.instance_id
-                ),
+                "An analysis saves one output twice; remove the copy on the Outputs page",
             ));
         }
     }

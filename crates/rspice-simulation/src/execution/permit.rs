@@ -53,13 +53,12 @@ impl std::fmt::Display for PermitError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::GenerationExhausted => {
-                formatter.write_str("execution authorization generation exhausted")
+                formatter.write_str("RSpice has started too many runs in this session; restart it")
             }
-            Self::SnapshotMismatch => {
-                formatter.write_str("execution authorization does not match the prepared input")
-            }
+            Self::SnapshotMismatch => formatter
+                .write_str("what was checked changed before the run started; press Run again"),
             Self::AlreadyConsumedOrInvalidated => {
-                formatter.write_str("execution authorization was already consumed or invalidated")
+                formatter.write_str("it was already started or cancelled; press Run again")
             }
         }
     }

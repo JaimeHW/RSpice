@@ -309,15 +309,15 @@ fn a_member_refused_at_authorization_stands_until_a_later_run_supersedes_it() {
         1,
         "Slow corner",
         CampaignMemberRefusal::Authorization,
-        "could not authorize member: permit generation exhausted",
+        "RSpice has started too many runs in this session; restart it",
     );
     assert_eq!(
         state.model.diagnostics.published_member_refusals(),
         [(
             "simulation-run/member-1".to_owned(),
             "Slow corner".to_owned(),
-            "It could not start: could not authorize member: permit \
-             generation exhausted"
+            "It could not start: RSpice has started too many runs in this session; \
+             restart it"
                 .to_owned(),
         )],
     );

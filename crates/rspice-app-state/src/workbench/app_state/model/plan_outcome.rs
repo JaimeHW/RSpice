@@ -41,11 +41,12 @@ pub struct AnalysisLifecycleOutcome {
 
 impl Default for AnalysisLifecycleOutcome {
     /// The field is runtime-only, so a restored session gets this rather than
-    /// the outcome it was saved with. It has to read as a real status line.
+    /// the outcome it was saved with: nothing has happened yet, so it says
+    /// nothing.
     fn default() -> Self {
         Self {
             severity: AnalysisLifecycleSeverity::Receipt,
-            message: "No lifecycle command has been committed this session.".to_owned(),
+            message: String::new(),
         }
     }
 }

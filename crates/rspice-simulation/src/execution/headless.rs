@@ -391,7 +391,7 @@ fn source_processor(
         HeadlessSourceResolver::Sealed(bundle) => {
             if !rspice_model_library::is_portable_absolute_path(origin) {
                 return Err(source_error(
-                    "A sealed headless source requires an absolute portable root identity",
+                    "A bundled source needs an absolute, portable root folder",
                 ));
             }
             let directory = origin.parent().unwrap_or(origin);

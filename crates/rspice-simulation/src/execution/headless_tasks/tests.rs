@@ -94,7 +94,7 @@ fn rejects_empty_duplicate_missing_self_and_cyclic_graphs() {
         prepare(vec![first.clone(), first.clone()])
             .unwrap_err()
             .to_string()
-            .contains("Duplicate analysis")
+            .contains("appears twice")
     );
 
     let mut other = op();

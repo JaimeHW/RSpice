@@ -35,7 +35,7 @@ impl PreparedRunAuthorization {
         let permit = self.permits.issue(snapshot.digest()).map_err(|error| {
             PreparationError::new(
                 PreparationStage::Authorization,
-                format!("Could not authorize prepared run: {error}"),
+                format!("The run could not start: {error}"),
             )
         })?;
         self.pending = Some(PendingPreparedRun { snapshot, permit });
@@ -65,12 +65,8 @@ impl PreparedRunAuthorization {
 
         if self.pending.is_none() {
             let message = match intent {
-                SimulationRunIntent::ManualDeck => {
-                    "Validate the exact current netlist before running; manual decks are never auto-authorized"
-                }
-                SimulationRunIntent::SimulateRunSet => {
-                    "Run Simulation preflight before dispatch; Studio runs are never auto-authorized"
-                }
+                SimulationRunIntent::ManualDeck => "Check this netlist before running it",
+                SimulationRunIntent::SimulateRunSet => "Check this test before running it",
             };
             return Err(PreparationError::new(
                 PreparationStage::Authorization,
@@ -81,7 +77,7 @@ impl PreparedRunAuthorization {
         let pending = self.pending.take().ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::Authorization,
-                "No authorized prepared run is available",
+                "Nothing is ready to run; press Run again",
             )
         })?;
         if let Err(error) = verify(&pending.snapshot) {
@@ -95,7 +91,7 @@ impl PreparedRunAuthorization {
                 let _ = self.permits.invalidate();
                 return Err(PreparationError::new(
                     PreparationStage::Authorization,
-                    format!("Prepared run could not be dispatched ({error})"),
+                    format!("The run could not start: {error}"),
                 ));
             }
         };
@@ -112,10 +108,10 @@ impl PreparedRunAuthorization {
         let permit = self
             .permits
             .issue(digest)
-            .map_err(|error| format!("could not authorize member: {error}"))?;
+            .map_err(|error| error.to_string())?;
         let proof = permit
             .consume(digest, digest)
-            .map_err(|error| format!("could not consume member authorization: {error}"))?;
+            .map_err(|error| error.to_string())?;
         snapshot
             .authorize_dispatch(proof)
             .map_err(|error| error.to_string())

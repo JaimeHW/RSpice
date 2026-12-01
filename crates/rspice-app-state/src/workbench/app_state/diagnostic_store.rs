@@ -642,12 +642,12 @@ impl DiagnosticInputs {
                  changed since this was reported",
                 subject.display_path()
             ),
-            Self::Dispatch => "the configured design, the active simulation plan or the preflight \
-                               report has changed since this was reported"
+            Self::Dispatch => "the design, the test or its Check has changed since this was \
+                               reported"
                 .to_owned(),
             Self::Run { run_sequence } => format!(
-                "the design or solver setup run {run_sequence} was dispatched against has changed \
-                 since this was reported"
+                "the design or solver setup run {run_sequence} ran against has changed since \
+                 this was reported"
             ),
             Self::CampaignMember { member_index, .. } => format!(
                 "the design or solver setup campaign member {member_index} was to run against has \

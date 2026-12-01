@@ -60,10 +60,10 @@ fn seal_prepared_run_receipt<'a>(
     tasks: impl Iterator<Item = ReceiptTaskFacts<'a>>,
     hierarchy_map: SealedHierarchyMap,
 ) -> Result<PreparedRunReceipt, PreparationError> {
-    let project_revision = ObjectRevision::new(run.project_revision).map_err(|error| {
+    let project_revision = ObjectRevision::new(run.project_revision).map_err(|_| {
         PreparationError::new(
             PreparationStage::Authorization,
-            format!("Authorized run has invalid project revision: {error}"),
+            "The project's saved history is damaged; save the project and press Run again",
         )
     })?;
     let tasks = tasks

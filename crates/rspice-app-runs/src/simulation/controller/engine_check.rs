@@ -342,7 +342,7 @@ impl SimulationController {
             PreflightVerdict::Checked { .. } | PreflightVerdict::NoVerdict => {
                 Err(PreparationError::new(
                     crate::simulation::execution::PreparationStage::Netlist,
-                    "Preflight ended without retaining the run",
+                    "The check ended before the run was kept",
                 ))
             }
         }

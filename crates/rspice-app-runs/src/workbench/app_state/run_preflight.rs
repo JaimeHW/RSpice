@@ -74,11 +74,7 @@ pub fn run_preflight_block_reason(
             .analysis_draft_validation_error(instance.draft())
             .map(|error| (*instance, error))
     }) {
-        return Some(format!(
-            "Correct {} instance {}: {error}",
-            instance.kind().label(),
-            instance.id()
-        ));
+        return Some(format!("Correct {}: {error}", instance.display_name()));
     }
     // The technology demand row owns this failure when nothing is attached and
     // the plan demands a technology; reporting both would name two remedies.

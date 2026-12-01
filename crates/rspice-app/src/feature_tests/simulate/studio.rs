@@ -82,7 +82,10 @@ fn a_restored_session_starts_from_the_default_lifecycle_outcome() {
     use crate::workbench::app_state::session::wire::{WorkbenchWire, WorkbenchWireRef};
     use rspice_app_state::workbench::app_state::model::AnalysisLifecycleOutcome;
 
-    assert!(!AnalysisLifecycleOutcome::default().message().is_empty());
+    assert!(
+        AnalysisLifecycleOutcome::default().message().is_empty(),
+        "nothing has happened yet, so the outcome says nothing"
+    );
 
     let mut app = RSpiceApp::test_instance();
     app.state

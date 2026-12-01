@@ -298,8 +298,8 @@ impl RunSourceReceipt {
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::SchematicDrc(_) => "Schematic DRC receipt",
-            Self::ManualSourceCheck(_) => "Manual source-check receipt",
+            Self::SchematicDrc(_) => "Schematic check",
+            Self::ManualSourceCheck(_) => "Netlist check",
         }
     }
 
@@ -1372,10 +1372,10 @@ impl PreparedRunSnapshot {
                 ));
             }
         }
-        ObjectRevision::new(parts.project_revision).map_err(|error| {
+        ObjectRevision::new(parts.project_revision).map_err(|_| {
             PreparationError::new(
                 PreparationStage::Authorization,
-                format!("Prepared run has invalid project revision: {error}"),
+                "The project's saved history is damaged; save the project and press Run again",
             )
         })?;
         match (parts.intent, parts.simulation_plan_id, parts.receipt) {
@@ -1384,7 +1384,7 @@ impl PreparedRunSnapshot {
             _ => {
                 return Err(PreparationError::new(
                     PreparationStage::Authorization,
-                    "Prepared run intent, simulation plan identity, and source-check receipt disagree",
+                    "The run does not match what was checked; press Run again",
                 ));
             }
         }
@@ -1433,7 +1433,7 @@ impl PreparedRunSnapshot {
         {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                "Prepared task graph cannot mix source revisions in one frozen run",
+                "The design changed while the run was being prepared; press Run again",
             ));
         }
         for (index, task) in parts.tasks.iter().enumerate() {
@@ -1681,10 +1681,7 @@ impl PreparedRunSnapshot {
             if positions.insert(task.instance_id, index).is_some() {
                 return Err(PreparationError::new(
                     PreparationStage::AnalysisPlan,
-                    format!(
-                        "Prepared task graph contains duplicate analysis instance identity {}",
-                        task.instance_id
-                    ),
+                    "An analysis appears twice in the run; press Run again",
                 ));
             }
             validate_prepared_task_integrity(
@@ -1710,10 +1707,7 @@ impl PreparedRunSnapshot {
                 if *dependency == task.instance_id {
                     return Err(PreparationError::new(
                         PreparationStage::AnalysisPlan,
-                        format!(
-                            "Prepared analysis {} cannot depend on itself",
-                            task.instance_id
-                        ),
+                        "An analysis uses itself; choose what it uses again",
                     ));
                 }
                 if !positions.contains_key(dependency) {
@@ -1931,7 +1925,7 @@ impl PreparedRunSnapshot {
             let Some(source_key) = include.file_path.to_str() else {
                 return Err(PreparationError::new(
                     PreparationStage::ModelBindings,
-                    "Prepared Verilog-A source identity is not valid UTF-8",
+                    "A Verilog-A file's path is not valid text; rename the file or its folder",
                 ));
             };
             let Some(alias) = include.model_name.as_deref() else {
@@ -2293,7 +2287,7 @@ fn validate_prepared_task_integrity(
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
-                "Prepared task {} configuration digest does not authenticate its actual dispatch payload",
+                "Task {} of the run changed after it was checked; press Run again",
                 index + 1
             ),
         ));

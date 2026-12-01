@@ -93,10 +93,9 @@ pub(crate) fn prepare_headless_tasks_reading_checkpoints(
     for (index, request) in requests.iter().enumerate() {
         ensure_not_aborted(abort)?;
         if positions.insert(request.instance_id, index).is_some() {
-            return Err(invalid(format!(
-                "Duplicate analysis identity {}",
-                request.instance_id
-            )));
+            return Err(invalid(
+                "An analysis appears twice in the request".to_owned(),
+            ));
         }
         edge_count = edge_count.saturating_add(request.dependencies.len());
         check_limit(
@@ -116,10 +115,7 @@ pub(crate) fn prepare_headless_tasks_reading_checkpoints(
         for dependency in &request.dependencies {
             ensure_not_aborted(abort)?;
             if *dependency == request.instance_id {
-                return Err(invalid(format!(
-                    "Analysis {} cannot depend on itself",
-                    request.instance_id
-                )));
+                return Err(invalid("An analysis uses itself".to_owned()));
             }
             if !seen.insert(*dependency) {
                 return Err(invalid(format!(

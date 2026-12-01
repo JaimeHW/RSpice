@@ -1211,7 +1211,7 @@ fn owning_plan_identity_is_authenticated_and_required_for_plan_dispatch() {
     let error = PreparedRunSnapshot::new(missing)
         .expect_err("plan dispatch without an owning plan must fail closed");
     assert_eq!(error.stage(), PreparationStage::Authorization);
-    assert!(error.message().contains("simulation plan identity"));
+    assert!(error.message().contains("does not match what was checked"));
 }
 
 #[test]
@@ -1260,7 +1260,11 @@ fn snapshot_rejects_mixed_task_source_revisions() {
     let error =
         PreparedRunSnapshot::new(mixed).expect_err("one frozen run cannot mix source revisions");
     assert_eq!(error.stage(), PreparationStage::AnalysisPlan);
-    assert!(error.message().contains("cannot mix source revisions"));
+    assert!(
+        error
+            .message()
+            .contains("The design changed while the run was being prepared")
+    );
 }
 
 #[test]
@@ -1275,7 +1279,7 @@ fn snapshot_rejects_duplicate_ids_and_duplicate_dependency_edges() {
         .tasks
         .push(prepared("op", "Duplicate OP", task()));
     let error = PreparedRunSnapshot::new(duplicate_id).expect_err("duplicate ID must fail");
-    assert!(error.message().contains("duplicate analysis instance"));
+    assert!(error.message().contains("appears twice in the run"));
 
     let mut duplicate_edge = parts();
     duplicate_edge.tasks.push(prepared_with(
@@ -1294,7 +1298,7 @@ fn snapshot_rejects_self_dangling_later_and_cyclic_dependencies() {
     let mut self_edge = parts();
     self_edge.tasks[0].dependencies = vec![instance_id("op")];
     let error = PreparedRunSnapshot::new(self_edge).expect_err("self edge must fail");
-    assert!(error.message().contains("depend on itself"));
+    assert!(error.message().contains("uses itself"));
 
     let mut dangling = parts();
     dangling.tasks[0].dependencies = vec![instance_id("missing")];
@@ -1901,7 +1905,7 @@ fn snapshot_rejects_digest_that_does_not_match_actual_task() {
     let error = PreparedRunSnapshot::new(mismatched)
         .expect_err("digest cannot authenticate a different task");
     assert_eq!(error.stage(), PreparationStage::AnalysisPlan);
-    assert!(error.message().contains("actual dispatch payload"));
+    assert!(error.message().contains("changed after it was checked"));
 }
 
 #[test]

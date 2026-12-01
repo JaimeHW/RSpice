@@ -47,7 +47,7 @@ impl SimulationController {
         let provenance = self
             .current_provenance
             .clone()
-            .ok_or("checkpoint has no active prepared-task provenance")?;
+            .ok_or("the checkpoint has no record of the task it was taken from")?;
         let limits = self
             .current_execution_limits
             .ok_or("checkpoint has no active prepared-task resource limits")?;
