@@ -1,37 +1,28 @@
-//! What a plan's retained evidence costs, capture group by capture group.
+//! What a plan's retained evidence costs, output by output.
 //!
-//! This module owns that arithmetic once. The Save page's ledger and the
-//! preparation-time budget gate used to derive the same forecast separately —
-//! the page folded per-policy subtotals and multiplied by the Run Set point
-//! count, and the gate folded a scalar and multiplied by the same count — which
-//! meant the number an engineer approved on the page and the number that
-//! refused their run were two opinions that happened to agree. They agree by
-//! construction now: [`CaptureLedger::total_bytes`] is a projection of
-//! [`CaptureLedger::rows`] plus the two plan-level allowances, and both callers
-//! read it rather than summing anything of their own.
+//! This module owns that arithmetic once. The size a page shows and the
+//! preparation-time gate that refuses a run read the same forecast:
+//! [`CaptureLedger::total_bytes`] is a projection of [`CaptureLedger::rows`]
+//! plus the two plan-level allowances, and both callers read it rather than
+//! summing anything of their own.
 //!
-//! Three things are counted, and they are kept apart because they are attributed
-//! differently:
+//! Three things are counted, and they are kept apart because they are
+//! attributed differently:
 //!
-//! * **Group rows.** Each output's bounded estimate lands in the row of the one
-//!   group that owns it, per [`CaptureGroupMembership`]. Exactly one, so a
-//!   ledger row plus a ledger row is never the same output twice.
+//! * **Output rows.** Each output's bounded estimate, one row per output.
 //! * **Shared engine source.** A deferred output is evaluated after the run
 //!   against the whole retained engine state of its analyses, and several
-//!   deferred outputs on one analysis share that state. It is therefore a
-//!   plan-level line rather than a group's: folding a shared ceiling into
-//!   whichever group happened to hold the first deferred output would make a
-//!   group's subtotal depend on outputs in other groups.
-//! * **Save All ceiling.** In Save All the engine's whole bounded result
+//!   deferred outputs on one analysis share that state, so it is one
+//!   plan-level line.
+//! * **Engine signals.** When the engine keeps signals beyond the outputs
+//!   ("Save all", or a block kept at every level), its whole bounded result
 //!   allowance is reserved for every enabled analysis regardless of what is
-//!   authored, so it is the same kind of plan-level line.
+//!   authored, so it is a plan-level line too.
 //!
-//! Every line is priced over the Run Set exactly once, here — and per
-//! analysis, not per plan. [`CaptureWorkload`] carries how many points each
+//! Every line is priced over the Run Set exactly once, here, and per
+//! analysis, not per plan: [`CaptureWorkload`] carries how many points each
 //! analysis is executed at, because participation is a property of the
-//! instance: multiplying every group by the whole matrix priced a
-//! nominal-only analysis as if it crossed every corner, and the fail-closed
-//! preparation gate refused runs that fit by exactly that factor.
+//! instance.
 
 mod preparation;
 pub use preparation::{plan_capture_workload, validate_plan_saved_output_budget};
@@ -39,24 +30,17 @@ pub use preparation::{plan_capture_workload, validate_plan_saved_output_budget};
 use crate::output_contract::SavedOutputPreflightReport;
 use crate::output_contract::SavedOutputStorageEstimate;
 use crate::output_contract::retained_engine_source_upper_bound_bytes;
-use rspice_simulation_contract::capture_group::CaptureGroup;
-use rspice_simulation_contract::capture_group::CaptureGroupMembership;
-use rspice_simulation_contract::output_policy::OutputSelectionMode;
 use rspice_simulation_contract::saved_output::SavedOutput;
-use rspice_vocabulary::product::CaptureGroupId;
 
-/// One group's line in the ledger.
+/// One output's line in the ledger.
 pub struct CaptureLedgerRow {
-    pub group: CaptureGroupId,
     pub name: String,
-    /// What the group imposes on its members, or that it imposes nothing.
-    pub policy: String,
-    pub outputs: usize,
-    /// Bounded bytes for this group's outputs, already priced over each
-    /// producing analysis's own participation in the Run Set.
+    /// Bounded bytes for this output, already priced over each producing
+    /// analysis's own participation in the Run Set; 0 when only the run can
+    /// say.
     pub bytes: u64,
-    /// Outputs in this group whose size cannot be proven before the solve.
-    pub indeterminate: usize,
+    /// Whether the output's size cannot be proven before the solve.
+    pub indeterminate: bool,
 }
 
 /// One output whose retained size only the run decides.
@@ -73,9 +57,9 @@ pub struct IndeterminateOutput {
 ///
 /// Participation is a property of the instance — an analysis declared at the
 /// nominal point alone costs one solve, not one per corner — so a scalar point
-/// count cannot price a plan. Pricing every group at the whole matrix made the
-/// fail-closed budget gate refuse runs that fit, by exactly the factor of the
-/// PVT set.
+/// count cannot price a plan: pricing every output at the whole matrix made the
+/// fail-closed gate refuse runs that fit, by exactly the factor of the PVT
+/// set.
 ///
 /// Both callers resolve it through
 /// [`rspice_simulation_contract::run_set::participating_point_keys`], the one resolver
@@ -156,12 +140,7 @@ impl CaptureWorkload {
 /// cost is not a number is not a number this may invent.
 ///
 /// The one owner of "bytes × participation", so a surface that prices a single
-/// output and the ledger that sums them cannot disagree. The Outputs registry's
-/// `Est. size` cell used to multiply the *authored* record's estimate by the
-/// declared point count, which is neither of the two things this does: it
-/// priced the record rather than the group-projected output a run executes, and
-/// it charged a nominal-only analysis for every corner. Two forecasts of one
-/// output, and the one on the page that lists them was the wrong one.
+/// output and the ledger that sums them cannot disagree.
 ///
 /// A report that names no analysis — a fixture, or an output whose parts could
 /// not be attributed — is priced at the caller's default, which is the whole
@@ -193,7 +172,7 @@ pub struct CaptureLedger {
     /// Retained engine state shared by deferred outputs, counted once for the
     /// plan.
     shared_source_bytes: u64,
-    /// Engine results Save all retains for every engine task.
+    /// Engine results kept beyond the outputs for every engine task.
     engine_ceiling_bytes: Option<u64>,
     indeterminate: Vec<IndeterminateOutput>,
     /// Outputs that stream to the store at every point the solve accepts.
@@ -201,56 +180,39 @@ pub struct CaptureLedger {
 }
 
 impl CaptureLedger {
-    /// Price one effective output set against the groups that own it.
+    /// Price one effective output set.
     ///
-    /// `reports` is parallel to `outputs`, as the preflight produces it, and
-    /// `membership` was resolved from the same slice — so an output, its
-    /// estimate and its owner are the same index in all three and cannot be
-    /// paired up wrongly.
-    ///
+    /// `reports` is parallel to `outputs`, as the preflight produces it.
+    /// `engine_keeps_signals` says whether the engine keeps signals beyond
+    /// the outputs: under "Save all", or for a block kept at every level.
     /// `workload` says how many run-set points each analysis is executed at
-    /// and how many engine analyses the queue holds. Both callers build it
-    /// through [`rspice_simulation_contract::run_set::participating_point_keys`], the
-    /// resolver the prepared expansion mints tasks from, so neither can price
-    /// a nominal-only analysis at the whole PVT matrix — which is how a
-    /// fail-closed budget came to refuse a run that fits.
+    /// and how many engine analyses the queue holds; both callers build it
+    /// through [`rspice_simulation_contract::run_set::participating_point_keys`],
+    /// the resolver the prepared expansion mints tasks from.
     #[must_use]
     pub fn resolve(
-        groups: &[CaptureGroup],
         outputs: &[SavedOutput],
         reports: &[SavedOutputPreflightReport],
-        membership: &CaptureGroupMembership,
-        selection_mode: OutputSelectionMode,
+        engine_keeps_signals: bool,
         workload: &CaptureWorkload,
     ) -> Self {
-        let mut rows: Vec<CaptureLedgerRow> = groups
-            .iter()
-            .chain(std::iter::once(&CaptureGroup::ungrouped()))
-            .map(|group| CaptureLedgerRow {
-                group: group.id,
-                name: group.name.clone(),
-                policy: group.policy_summary(),
-                outputs: 0,
-                bytes: 0,
-                indeterminate: 0,
-            })
-            .collect();
+        let mut rows = Vec::with_capacity(outputs.len());
         let mut indeterminate = Vec::new();
         let mut streamed = 0;
         let mut shared_source_analyses = std::collections::HashSet::new();
-        for (index, (output, report)) in outputs.iter().zip(reports).enumerate() {
-            let owner = membership.owner(index);
-            let Some(row) = rows.iter_mut().find(|row| row.group == owner) else {
-                continue;
+        for (output, report) in outputs.iter().zip(reports) {
+            let mut row = CaptureLedgerRow {
+                name: output.name.clone(),
+                bytes: 0,
+                indeterminate: false,
             };
-            row.outputs += 1;
             match (
                 priced_output_bytes(report, workload),
                 report.storage_estimate(),
             ) {
-                (Some(priced), _) => row.bytes = row.bytes.saturating_add(priced),
+                (Some(priced), _) => row.bytes = priced,
                 (None, SavedOutputStorageEstimate::Indeterminate { reason }) => {
-                    row.indeterminate += 1;
+                    row.indeterminate = true;
                     indeterminate.push(IndeterminateOutput {
                         name: output.name.clone(),
                         reason: reason.clone(),
@@ -258,23 +220,23 @@ impl CaptureLedger {
                 }
                 (None, SavedOutputStorageEstimate::ExactBytes(_)) => {}
             }
+            rows.push(row);
             shared_source_analyses
                 .extend(report.retained_engine_source_analysis_ids().iter().copied());
             streamed += usize::from(!report.streamed_analysis_ids().is_empty());
         }
-        let save_all = selection_mode == OutputSelectionMode::SaveAll;
         let per_analysis_engine_bytes = retained_engine_source_upper_bound_bytes(1);
-        let engine_points = if save_all {
+        let engine_points = if engine_keeps_signals {
             workload.engine_task_points()
         } else {
             0
         };
         Self {
             rows,
-            // In Save All the whole engine result set is already reserved
-            // below, and reserving the deferred share on top would count the
-            // same retained state twice.
-            shared_source_bytes: if save_all {
+            // When the engine's result set is already reserved below,
+            // reserving the deferred share on top would count the same
+            // retained state twice.
+            shared_source_bytes: if engine_keeps_signals {
                 0
             } else {
                 shared_source_analyses.iter().fold(0u64, |total, analysis| {
@@ -283,14 +245,14 @@ impl CaptureLedger {
                     )
                 })
             },
-            engine_ceiling_bytes: (save_all || engine_points > 0)
+            engine_ceiling_bytes: (engine_keeps_signals || engine_points > 0)
                 .then(|| per_analysis_engine_bytes.saturating_mul(engine_points)),
             indeterminate,
             streamed,
         }
     }
 
-    /// The groups, in resolution order, with the fallback group last.
+    /// The outputs, in the plan's order.
     #[must_use]
     pub fn rows(&self) -> &[CaptureLedgerRow] {
         &self.rows
@@ -311,14 +273,9 @@ impl CaptureLedger {
         &self.indeterminate
     }
 
-    /// The whole forecast: every printed row plus every printed plan-level
-    /// line, and nothing that is not printed.
-    ///
-    /// This is the number the page's status line shows. A row a surface
-    /// chooses not to draw is still counted here, which is deliberate — a
-    /// total that shrank when a row was hidden would be a different claim
-    /// about the same plan. Its plan-level lines are ceilings, so the budget
-    /// is checked against [`Self::proven_bytes`] instead.
+    /// The whole forecast: every row plus every plan-level line. Its
+    /// plan-level lines are ceilings, so the limit is checked against
+    /// [`Self::proven_bytes`] instead.
     #[must_use]
     pub fn total_bytes(&self) -> u64 {
         self.rows
@@ -329,10 +286,10 @@ impl CaptureLedger {
             .saturating_add(self.engine_ceiling_bytes.unwrap_or(0))
     }
 
-    /// What the plan writes at least: the groups' rows, each priced at the
+    /// What the plan writes at least: the outputs' rows, each priced at the
     /// points its analyses fix before the solve. The plan-level lines are
     /// ceilings, and a streamed output adds what only the solve decides; the
-    /// store counts both against the budget as the run writes them.
+    /// store counts both against the limit as the run writes them.
     #[must_use]
     pub fn proven_bytes(&self) -> u64 {
         self.rows
@@ -351,45 +308,17 @@ impl CaptureLedger {
         self.streamed
     }
 
-    /// Outputs a run captures, over every group.
+    /// Outputs a run captures.
     #[must_use]
     pub fn output_count(&self) -> usize {
-        self.rows.iter().map(|row| row.outputs).sum()
+        self.rows.len()
     }
-}
-
-/// Project one plan's effective outputs onto its capture groups.
-///
-/// Membership is resolved once, and each output is rewritten in place with the
-/// overrides of the one group that owns it. Both halves happen here because
-/// they must not come apart: a surface forecasting against overridden policies
-/// while execution ran the authored ones would be a forecast of a run that
-/// never happens.
-///
-/// Called by the application controller on both routes into the
-/// effective output set — the page's preflight and the prepared run's — so the
-/// number shown and the contract dispatched are the same projection.
-pub fn project_onto_groups(
-    groups: &[CaptureGroup],
-    outputs: &mut [SavedOutput],
-) -> CaptureGroupMembership {
-    let membership = CaptureGroupMembership::resolve(groups, outputs);
-    for (index, output) in outputs.iter_mut().enumerate() {
-        let owner = membership.owner(index);
-        if let Some(group) = groups.iter().find(|group| group.id == owner) {
-            group.apply(output);
-        }
-    }
-    membership
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_results::saved_output::SavedOutputKind;
-    use rspice_simulation_contract::capture_group::CaptureGroupRule;
     use rspice_simulation_contract::saved_output::SavedOutputCompatibility;
-    use rspice_vocabulary::hierarchy_path::InstancePath;
 
     fn output(name: &str, expression: &str) -> SavedOutput {
         SavedOutput::new(
@@ -411,21 +340,9 @@ mod tests {
         SavedOutputPreflightReport::exact_for_analysis_test(analysis, bytes)
     }
 
-    fn core_group() -> CaptureGroup {
-        let mut group = CaptureGroup::new("Core").expect("group name");
-        group.rules.push(CaptureGroupRule::for_scope(
-            InstancePath::parse("/x1").expect("scope"),
-        ));
-        group.save = Some(false);
-        group
-    }
-
-    /// An analysis narrowed to one point costs one point.
-    ///
-    /// The forecast used to multiply every group by the whole Run Set, so a
-    /// transient declared at the nominal point alone was priced at 27x over a
-    /// PVT set — and the preparation gate, which fails closed against the same
-    /// number, refused runs that fit.
+    /// A transient declared at the nominal point alone costs one point, not
+    /// the whole PVT set: the preparation gate fails closed against the same
+    /// number, and pricing it at the matrix refused runs that fit.
     #[test]
     fn each_analysis_is_priced_at_its_own_participation() {
         use rspice_vocabulary::product::AnalysisInstanceId;
@@ -434,95 +351,50 @@ mod tests {
         let everywhere = AnalysisInstanceId::new();
         let outputs = vec![output("a", "V(n)"), output("b", "V(m)")];
         let reports = vec![exact_for(nominal, 100), exact_for(everywhere, 100)];
-        let membership = CaptureGroupMembership::resolve(&[], &outputs);
-
         let workload = CaptureWorkload::narrowed(
             std::collections::HashMap::from([(nominal, 1), (everywhere, 27)]),
             27,
             28,
         );
-        let ledger = CaptureLedger::resolve(
-            &[],
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::ExplicitOnly,
-            &workload,
-        );
-
+        let ledger = CaptureLedger::resolve(&outputs, &reports, false, &workload);
         assert_eq!(
             ledger.total_bytes(),
             100 + 100 * 27,
             "the nominal-only analysis costs one point, not the whole matrix"
         );
-
-        // The same reports over an unnarrowed projection: both at 27.
-        let uniform = CaptureLedger::resolve(
-            &[],
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::ExplicitOnly,
-            &CaptureWorkload::uniform(27, 2),
-        );
+        let uniform =
+            CaptureLedger::resolve(&outputs, &reports, false, &CaptureWorkload::uniform(27, 2));
         assert_eq!(uniform.total_bytes(), 200 * 27);
     }
 
     #[test]
-    fn save_all_reserves_every_engine_task_once_at_its_run_set_points() {
+    fn kept_signals_reserve_every_engine_task_once_at_its_run_set_points() {
         let selected = rspice_vocabulary::product::AnalysisInstanceId::new();
         let native = rspice_vocabulary::product::AnalysisInstanceId::new();
         let outputs = vec![output("a", "V(n)"), output("b", "V(m)")];
         let reports = vec![exact_for(selected, 100), exact_for(selected, 200)];
-        let membership = CaptureGroupMembership::resolve(&[], &outputs);
         let workload = CaptureWorkload::narrowed(
             std::collections::HashMap::from([(selected, 1), (native, 3)]),
             3,
             4,
         );
-        let ledger = CaptureLedger::resolve(
-            &[],
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::SaveAll,
-            &workload,
-        );
+        let ledger = CaptureLedger::resolve(&outputs, &reports, true, &workload);
         let engine_bytes = retained_engine_source_upper_bound_bytes(4);
         assert_eq!(ledger.engine_ceiling_bytes(), Some(engine_bytes));
         assert_eq!(ledger.total_bytes(), engine_bytes + 300);
+        assert_eq!(ledger.proven_bytes(), 300, "a ceiling never refuses");
         assert!(ledger.indeterminate().is_empty());
     }
 
     #[test]
     fn the_total_is_the_rows_and_nothing_but_the_rows() {
-        let groups = vec![core_group()];
         let outputs = vec![output("a", "V(x1.n)"), output("b", "V(x2.n)")];
         let reports = vec![exact(100), exact(250)];
-        let membership = CaptureGroupMembership::resolve(&groups, &outputs);
-
-        let ledger = CaptureLedger::resolve(
-            &groups,
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::ExplicitOnly,
-            &CaptureWorkload::uniform(3, 2),
-        );
-
-        assert_eq!(
-            ledger.rows().len(),
-            2,
-            "one authored group plus the fallback"
-        );
-        assert_eq!(ledger.rows()[0].name, "Core");
-        assert_eq!(ledger.rows()[0].outputs, 1);
+        let ledger =
+            CaptureLedger::resolve(&outputs, &reports, false, &CaptureWorkload::uniform(3, 2));
+        assert_eq!(ledger.rows().len(), 2, "one row per output");
+        assert_eq!(ledger.rows()[0].name, "a");
         assert_eq!(ledger.rows()[0].bytes, 100 * 3);
-        assert_eq!(
-            ledger.rows()[1].outputs,
-            1,
-            "the sibling scope is unclaimed"
-        );
         assert_eq!(ledger.rows()[1].bytes, 250 * 3);
         assert_eq!(
             ledger.total_bytes(),
@@ -534,148 +406,11 @@ mod tests {
     }
 
     #[test]
-    fn every_output_is_counted_in_exactly_one_row() {
-        // Two groups whose rules both match every output, plus an explicit
-        // claim: whichever way precedence resolves, the counts must partition.
-        let mut first = core_group();
-        first.rules.push(CaptureGroupRule::for_kind(
-            SavedOutputKind::RawVoltageOrCurrent,
-        ));
-        let mut second = CaptureGroup::new("Second").expect("group");
-        second.rules.push(CaptureGroupRule::for_kind(
-            SavedOutputKind::RawVoltageOrCurrent,
-        ));
-        let outputs = vec![
-            output("a", "V(x1.n)"),
-            output("b", "V(x2.n)"),
-            output("c", "V(x3.n)"),
-        ];
-        second.members.push(outputs[2].id);
-        let groups = vec![first, second];
-        let reports = vec![exact(10), exact(20), exact(40)];
-        let membership = CaptureGroupMembership::resolve(&groups, &outputs);
-
-        let ledger = CaptureLedger::resolve(
-            &groups,
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::ExplicitOnly,
-            &CaptureWorkload::uniform(1, 1),
-        );
-
-        assert_eq!(
-            ledger.rows().iter().map(|row| row.outputs).sum::<usize>(),
-            outputs.len(),
-            "three outputs are counted three times in total, not four"
-        );
-        assert_eq!(ledger.total_bytes(), 10 + 20 + 40);
-    }
-
-    #[test]
-    fn a_group_override_reaches_the_output_the_contract_is_built_from() {
-        let groups = vec![core_group()];
-        let mut outputs = vec![output("a", "V(x1.n)"), output("b", "V(x2.n)")];
-
-        let membership = project_onto_groups(&groups, &mut outputs);
-
-        assert_eq!(membership.owner(0), groups[0].id);
-        assert!(
-            !outputs[0].save,
-            "the owning group's override is what the run will execute"
-        );
-        assert!(
-            outputs[1].save,
-            "and an output no group claims keeps its own contract"
-        );
-    }
-
-    /// The Save override in both directions, against both halves of the
-    /// contract the module header states: a group that sets it imposes it on
-    /// its members, and a group that leaves it unset leaves the member's own
-    /// tick in force. Both halves are asserted in the same pass over the same
-    /// pair of outputs, because an `apply` that overwrote unconditionally and
-    /// one that never wrote at all each satisfy one half on its own.
-    #[test]
-    fn a_group_imposes_save_only_when_it_sets_it() {
-        /// A group claiming `/x1`, configured as `configure` says.
-        fn claiming(configure: impl FnOnce(&mut CaptureGroup)) -> CaptureGroup {
-            let mut group = CaptureGroup::new("Core").expect("group name");
-            group.rules.push(CaptureGroupRule::for_scope(
-                InstancePath::parse("/x1").expect("scope"),
-            ));
-            configure(&mut group);
-            group
-        }
-
-        for authored in [true, false] {
-            let output =
-                |name: &str, expression: &str| output(name, expression).with_save(authored);
-            for save in [true, false] {
-                let groups = vec![claiming(|group| group.save = Some(save))];
-                let mut outputs = vec![output("claimed", "V(x1.n)"), output("free", "V(x2.n)")];
-                project_onto_groups(&groups, &mut outputs);
-                assert_eq!(
-                    outputs[0].save, save,
-                    "a group that sets Save imposes it on its member"
-                );
-                assert_eq!(
-                    outputs[1].save, authored,
-                    "and states nothing about an output it does not hold"
-                );
-            }
-
-            // A group that sets nothing leaves its member exactly as it found
-            // it, which is what makes membership in one a fact rather than a
-            // policy.
-            let groups = vec![claiming(|_| {})];
-            let mut outputs = vec![output("claimed", "V(x1.n)")];
-            let membership = project_onto_groups(&groups, &mut outputs);
-            assert_eq!(membership.owner(0), groups[0].id);
-            assert_eq!(outputs[0].save, authored);
-        }
-    }
-
-    #[test]
-    fn a_plan_with_no_groups_prices_exactly_as_it_did_before_groups_existed() {
-        let mut outputs = vec![output("a", "V(x1.n)"), output("b", "V(x2.n)")];
-        let authored = outputs.clone();
-        let reports = vec![exact(100), exact(250)];
-
-        let membership = project_onto_groups(&[], &mut outputs);
-        let ledger = CaptureLedger::resolve(
-            &[],
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::ExplicitOnly,
-            &CaptureWorkload::uniform(4, 2),
-        );
-
-        assert_eq!(outputs, authored, "no group means no override");
-        assert_eq!(ledger.rows().len(), 1);
-        assert_eq!(
-            ledger.rows()[0].name,
-            rspice_simulation_contract::capture_group::UNGROUPED_NAME
-        );
-        assert_eq!(ledger.total_bytes(), (100 + 250) * 4);
-    }
-
-    #[test]
-    fn save_all_reserves_the_engine_ceiling_instead_of_the_deferred_share() {
+    fn kept_signals_reserve_the_engine_ceiling_instead_of_the_deferred_share() {
         let outputs = vec![output("a", "V(x1.n)")];
         let reports = vec![exact(64)];
-        let membership = CaptureGroupMembership::resolve(&[], &outputs);
-
-        let ledger = CaptureLedger::resolve(
-            &[],
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::SaveAll,
-            &CaptureWorkload::uniform(2, 3),
-        );
-
+        let ledger =
+            CaptureLedger::resolve(&outputs, &reports, true, &CaptureWorkload::uniform(2, 3));
         assert_eq!(ledger.shared_source_bytes(), 0);
         assert_eq!(
             ledger.engine_ceiling_bytes(),
@@ -686,7 +421,7 @@ mod tests {
             64 * 2
                 + ledger
                     .engine_ceiling_bytes()
-                    .expect("save all reserves one")
+                    .expect("kept signals reserve one")
         );
     }
 
@@ -694,21 +429,12 @@ mod tests {
     fn an_unprovable_output_is_named_with_its_reason_rather_than_priced_at_zero() {
         let outputs = vec![output("a", "V(x1.n)")];
         let reports = vec![SavedOutputPreflightReport::invalid("no retained source")];
-        let membership = CaptureGroupMembership::resolve(&[], &outputs);
-
-        let ledger = CaptureLedger::resolve(
-            &[],
-            &outputs,
-            &reports,
-            &membership,
-            OutputSelectionMode::ExplicitOnly,
-            &CaptureWorkload::uniform(1, 1),
-        );
-
+        let ledger =
+            CaptureLedger::resolve(&outputs, &reports, false, &CaptureWorkload::uniform(1, 1));
         assert_eq!(ledger.indeterminate_count(), 1);
         assert_eq!(ledger.indeterminate()[0].name, "a");
         assert_eq!(ledger.indeterminate()[0].reason, "no retained source");
-        assert_eq!(ledger.rows()[0].indeterminate, 1);
+        assert!(ledger.rows()[0].indeterminate);
         assert_eq!(ledger.total_bytes(), 0);
     }
 }

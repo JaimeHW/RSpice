@@ -51,7 +51,7 @@ impl SetupParts {
     pub const SAVE_POLICY: Self = Self(1 << 1);
     /// The model libraries bound to the plan.
     pub const MODEL_BINDINGS: Self = Self(1 << 2);
-    /// The plan's design variables, saved outputs, capture groups and
+    /// The plan's design variables, saved outputs, block rules and
     /// specifications.
     pub const PLAN_DATA: Self = Self(1 << 3);
     /// The analyses: each one's settings, name, enablement and place, and

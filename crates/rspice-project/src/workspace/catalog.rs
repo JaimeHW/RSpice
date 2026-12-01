@@ -662,7 +662,6 @@ impl ProjectWorkspace {
         let mut plan_ids = HashMap::<SimulationPlanId, usize>::new();
         let mut variable_ids = HashMap::<DesignVariableId, SimulationPlanId>::new();
         let mut output_ids = HashMap::<SavedOutputId, SimulationPlanId>::new();
-        let mut capture_group_ids = HashMap::<CaptureGroupId, SimulationPlanId>::new();
         let mut specification_ids = HashMap::<SpecificationId, SimulationPlanId>::new();
         for (record_index, record) in self.simulation_plan_payloads.iter().enumerate() {
             let plan_id = record.plan_id;
@@ -723,13 +722,6 @@ impl ProjectWorkspace {
                     });
                 }
             }
-
-            capture_group::validate_plan_groups(
-                plan_id,
-                &record.payload.capture_groups,
-                &mut capture_group_ids,
-            )
-            .map_err(|source| SimulationConfigurationError::CaptureGroup { plan_id, source })?;
 
             let mut specification_names = HashMap::<String, usize>::new();
             for (index, specification) in record.payload.specs.iter().enumerate() {

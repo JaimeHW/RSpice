@@ -246,21 +246,19 @@ pub use symbol_resolver::SymbolResolver;
 pub use viewer_cache::{SpecializedViewerAnalysisIdentity, SpecializedViewerCacheProvenance};
 pub use workspace::PreparedProjectLibraryMutation;
 pub use workspace::{
-    CaptureGroup, CaptureGroupMembership, CaptureGroupRule, CellViewRef, ComplexExpressionPolicy,
-    DEFAULT_STOP_VIEW_TYPES, DeckId, DeckSource, DeckText, DeckTextBody, DesignVariable,
-    DesignVariableDefect, DesignVariableQuantity, DesignVariableRange, HierarchyBindingRule,
-    MembershipMove, MissingMeasurementPolicy, MonteCarloSpecificationGate, NominalFailurePolicy,
-    OpenCellView, OutputSelectionMode, PROJECT_DESCRIPTOR_SCHEMA_VERSION,
-    PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION, ProjectCloudPublicationBinding, ProjectDeck,
-    ProjectDescriptor, ProjectLibraryMutation, ProjectTechnologyBinding,
-    ProjectTechnologyChangeAuthority, ProjectTechnologyChangeContext, ProjectWorkspace,
-    RegressionComparisonMethod, RegressionComparisonWindow, RegressionSpecificationPolicy,
-    RegressionTargetKind, RegressionTargetSelector, RegressionToleranceRule,
-    ResolvedHierarchyBinding, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
-    SavedOutputOrigin, SimulationPlanPayload, SimulationPlanPayloadRecord, SpecEntry,
-    SpecPointScope, SpecificationDefinition, SpecificationPolicy, SpecificationRole, StoredDeck,
-    StoredDeckFile, TextEncoding, UNGROUPED_NAME, default_view_search_order, group_namer,
-    new_stored_deck_name,
+    CellViewRef, ComplexExpressionPolicy, DEFAULT_STOP_VIEW_TYPES, DeckId, DeckSource, DeckText,
+    DeckTextBody, DesignVariable, DesignVariableDefect, DesignVariableQuantity,
+    DesignVariableRange, HierarchyBindingRule, MissingMeasurementPolicy,
+    MonteCarloSpecificationGate, NominalFailurePolicy, OpenCellView, OutputSelectionMode,
+    PROJECT_DESCRIPTOR_SCHEMA_VERSION, PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION,
+    ProjectCloudPublicationBinding, ProjectDeck, ProjectDescriptor, ProjectLibraryMutation,
+    ProjectTechnologyBinding, ProjectTechnologyChangeAuthority, ProjectTechnologyChangeContext,
+    ProjectWorkspace, RegressionComparisonMethod, RegressionComparisonWindow,
+    RegressionSpecificationPolicy, RegressionTargetKind, RegressionTargetSelector,
+    RegressionToleranceRule, ResolvedHierarchyBinding, SavedOutput, SavedOutputCompatibility,
+    SavedOutputKind, SavedOutputOrigin, SimulationPlanPayload, SimulationPlanPayloadRecord,
+    SpecEntry, SpecPointScope, SpecificationDefinition, SpecificationPolicy, SpecificationRole,
+    StoredDeck, StoredDeckFile, TextEncoding, default_view_search_order, new_stored_deck_name,
 };
 
 #[cfg(any(test, feature = "test-support"))]

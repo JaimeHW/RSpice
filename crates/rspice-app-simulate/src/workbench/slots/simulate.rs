@@ -6,7 +6,7 @@
 #[derive(Debug, Clone)]
 pub struct SimulateState {
     /// Destructive review for removing one record from the analysis plan —
-    /// an analysis, a design variable, a saved output or a capture group —
+    /// an analysis, a design variable or a saved output —
     /// raised only where removal orphans something.
     pub plan_removal_review: crate::workbench::app::dialogs::plan_removal::PlanRemovalReview,
     /// Why a removal the plan will not perform was refused before it was

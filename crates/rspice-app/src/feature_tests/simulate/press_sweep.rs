@@ -841,7 +841,7 @@ const MODALS_ESCAPE_DOES_NOT_CLOSE: &[&str] = &[];
 /// How many destructive controls the sweep finds.
 ///
 /// One, and the number is small for a reason worth stating: the fixtures the
-/// sweep opens seed no design variables, saved outputs or capture groups, so
+/// sweep opens seed no design variables or saved outputs, so
 /// each of those registries draws its `Remove` disabled and the sweep never
 /// enumerates it. Those four routes are pressed exhaustively by
 /// `plan_removal`, which seeds a record precisely so it can remove one. The

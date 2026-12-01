@@ -7,7 +7,6 @@
 mod accessibility;
 mod added_outputs;
 mod analysis_kinds;
-mod capture_groups;
 mod clicks;
 mod commit_rule;
 #[cfg(not(target_arch = "wasm32"))]

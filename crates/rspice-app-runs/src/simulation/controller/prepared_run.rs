@@ -40,7 +40,7 @@ use rspice_simulation::netlist_preparation::{
     validated_executable_hierarchy,
 };
 use rspice_simulation::output_contract::selection::{
-    effective_plan_capture, projection_occurrence_nets,
+    effective_plan_saved_outputs, projection_occurrence_nets,
 };
 use rspice_simulation::project_veriloga::preparation::external_veriloga_source_names;
 #[cfg(test)]
@@ -564,12 +564,10 @@ impl SimulationController {
         &self,
         model: &Model,
         explicit: &[crate::state::SavedOutput],
-        groups: &[crate::state::CaptureGroup],
     ) -> Result<
         (
             Vec<crate::state::SavedOutput>,
             Vec<rspice_simulation::output_contract::SavedOutputPreflightReport>,
-            crate::state::CaptureGroupMembership,
         ),
         PreparationError,
     > {
@@ -597,16 +595,15 @@ impl SimulationController {
         );
         let occurrences =
             projection_occurrence_nets(model.library_manager.catalog(), &projection, nets);
-        let (outputs, membership) = effective_plan_capture(
+        let outputs = effective_plan_saved_outputs(
             selection_mode,
             explicit,
-            groups,
             &root_schematic.document().probes,
             &occurrences,
             plan.id(),
         )?;
         let reports = self.saved_outputs_preflight(model, &outputs);
-        Ok((outputs, reports, membership))
+        Ok((outputs, reports))
     }
 
     /// Build the analysis-independent executable design deck used by

@@ -5,7 +5,6 @@
 //! screen, and the numerical controls resolve to exactly the values the run
 //! will use.
 
-pub(crate) mod capture_groups;
 mod field_editing;
 mod plan_removal;
 mod solver_options;

@@ -8,7 +8,6 @@ use rspice_design::stamped::Stamped;
 use rspice_design_model::cell_view::{CellViewRef, DEFAULT_SCHEMATIC_VIEW};
 use rspice_project_contract::*;
 use rspice_results::specification::*;
-use rspice_simulation_contract::capture_group::{self, CaptureGroup, CaptureGroupError};
 use rspice_simulation_contract::design_variable::*;
 use rspice_simulation_contract::plan_payload::{
     SimulationPlanPayload, SimulationPlanPayloadRecord,
@@ -16,8 +15,8 @@ use rspice_simulation_contract::plan_payload::{
 use rspice_simulation_contract::regression_policy::*;
 use rspice_simulation_contract::saved_output::*;
 use rspice_vocabulary::product::{
-    AnalysisInstanceId, CaptureGroupId, DesignVariableId, ObjectRevision, ResultDocumentId,
-    RevisionError, SavedOutputId, SimulationPlanId, SpecificationId,
+    AnalysisInstanceId, DesignVariableId, ObjectRevision, ResultDocumentId, RevisionError,
+    SavedOutputId, SimulationPlanId, SpecificationId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};

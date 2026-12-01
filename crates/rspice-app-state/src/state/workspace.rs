@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 mod annotation_restore;
-mod capture_group;
 mod design_intent;
 mod design_projection;
 mod hierarchy;
@@ -32,14 +31,6 @@ pub use veriloga_starter::{
     starter_hdl_source, starter_veriloga_source, verilog_module_name, verilog_port_declaration,
 };
 
-// The two functions are renamed on export: bare `normalize` and
-// `collation_key` say nothing about what they normalize outside their module,
-// and analysis names have functions by exactly those names.
-pub use capture_group::{
-    CaptureGroup, CaptureGroupMembership, CaptureGroupRule, MembershipMove, UNGROUPED_NAME,
-    collation_key as capture_group_collation_key, group_namer,
-    normalize_name as normalize_capture_group_name,
-};
 pub use design_intent::*;
 pub use design_projection::*;
 pub use hierarchy::*;

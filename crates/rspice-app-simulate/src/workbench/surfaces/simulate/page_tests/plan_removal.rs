@@ -20,8 +20,6 @@ use crate::workbench::simulate::test_host::SimulateTestHost;
 
 // ------------------------------------------------------------------ outputs
 
-// ----------------------------------------------------------- capture groups
-
 // ------------------------------------------------------- analysis regression
 
 /// Retained results, and nothing bound to it: still reviewed, still committed.

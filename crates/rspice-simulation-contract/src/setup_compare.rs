@@ -465,19 +465,19 @@ fn outputs(payload: &SimulationPlanPayload) -> Vec<Record> {
         |output| output.source_expression.clone(),
         &["name", "source_expression"],
     );
-    records.extend(named_records(
-        &payload.capture_groups,
-        |group| format!("Saving group {}", group.name),
-        |group| {
-            match group.save {
-                Some(true) => "saved",
-                Some(false) => "not saved",
-                None => "as each output says",
-            }
-            .to_owned()
-        },
-        &["name", "save"],
-    ));
+    records.extend(payload.save_blocks.iter().map(|rule| {
+        let (key, named) = match &rule.target {
+            crate::save_blocks::SaveBlockTarget::Instance(path) => ("Block", path.to_string()),
+            crate::save_blocks::SaveBlockTarget::Cell(cell) => ("Cell", cell.clone()),
+        };
+        Record::plain(
+            format!("{key} {named} when saving"),
+            match rule.keep {
+                crate::save_blocks::SaveBlockKeep::EveryLevel => "every level",
+                crate::save_blocks::SaveBlockKeep::Skip => "skipped",
+            },
+        )
+    }));
     records.extend(plain_records(
         "Specifications",
         &payload.specification_definitions,

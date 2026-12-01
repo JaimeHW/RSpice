@@ -78,13 +78,6 @@ pub enum SimulationConfigurationError {
         first_plan_id: SimulationPlanId,
         plan_id: SimulationPlanId,
     },
-    /// Every way a capture group can be refused, as that module states them.
-    #[error("simulation plan {plan_id}: {source}")]
-    CaptureGroup {
-        plan_id: SimulationPlanId,
-        #[source]
-        source: CaptureGroupError,
-    },
     #[error("simulation_plan_payloads[{plan_id}].specs[{index}] is invalid: {message}")]
     InvalidSpecification {
         plan_id: SimulationPlanId,

@@ -22,7 +22,6 @@ use rspice_design::projection::DesignProjection;
 use rspice_design::schematic::probe::SchematicProbe;
 use rspice_design_model::port::PortDirection;
 use rspice_results::saved_output::SavedOutputDisplayIntent;
-use rspice_simulation_contract::capture_group::{CaptureGroup, CaptureGroupMembership};
 use rspice_simulation_contract::output_policy::OutputSelectionMode;
 use rspice_simulation_contract::saved_output::{
     SavedOutput, SavedOutputCompatibility, SavedOutputOrigin,
@@ -223,28 +222,6 @@ struct PlottedCandidate {
     name: String,
 }
 
-/// The plan's effective output set, projected onto its capture groups.
-///
-/// Every route that forecasts or executes this plan's outputs comes through
-/// here, which is what makes the group overrides one decision rather than two:
-/// the page's storage forecast and the contracts a prepared run dispatches are
-/// the same projected records. [`effective_plan_saved_outputs`] resolves *which*
-/// outputs there are and is deliberately left un-projected so the selection
-/// rules can be tested without a group set; production callers want this.
-pub fn effective_plan_capture(
-    selection_mode: OutputSelectionMode,
-    explicit: &[SavedOutput],
-    groups: &[CaptureGroup],
-    probes: &[SchematicProbe],
-    occurrences: &[OccurrenceNets],
-    plan_id: SimulationPlanId,
-) -> Result<(Vec<SavedOutput>, CaptureGroupMembership), PreparationError> {
-    let mut outputs =
-        effective_plan_saved_outputs(selection_mode, explicit, probes, occurrences, plan_id)?;
-    let membership = crate::capture_ledger::project_onto_groups(groups, &mut outputs);
-    Ok((outputs, membership))
-}
-
 /// The distinct expressions the enabled schematic probes would have a run save.
 ///
 /// Keyed by [`prepared_output_expression_key`], so two probes on one net are
@@ -287,9 +264,11 @@ pub fn enabled_probe_output_count(probes: &[SchematicProbe]) -> usize {
 }
 
 /// Resolve the plan's effective saved-output set without mutating project
-/// data. The nets Save all plots belong to the prepared snapshot, use stable
-/// IDs, and therefore remain deterministic for an unchanged plan and topology.
-fn effective_plan_saved_outputs(
+/// data. Every route that forecasts or executes this plan's outputs comes
+/// through here. The nets Save all plots belong to the prepared snapshot, use
+/// stable IDs, and therefore remain deterministic for an unchanged plan and
+/// topology.
+pub fn effective_plan_saved_outputs(
     selection_mode: OutputSelectionMode,
     explicit: &[SavedOutput],
     probes: &[SchematicProbe],

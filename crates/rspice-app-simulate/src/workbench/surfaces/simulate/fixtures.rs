@@ -1,6 +1,5 @@
 //! What the Simulation Studio's cases seed and open: the active plan's
-//! identity, a capture group, and the variable import dialog opened on a
-//! sheet. The studio's own cases and the simulate feature's whole-application
+//! identity and the variable import dialog opened on a sheet. The studio's own cases and the simulate feature's whole-application
 //! tests share them.
 
 use crate::product::SimulationPlanId;
@@ -17,39 +16,6 @@ pub fn plan_id(model: &Model) -> crate::product::SimulationPlanId {
         .stable_analysis_plan()
         .expect("the test instance has a stable plan")
         .id()
-}
-
-/// Seed one plan with two outputs in different scopes and a group over the
-/// first, and hand back the group's identity.
-pub fn seed_capture_group(model: &mut Model) -> crate::product::CaptureGroupId {
-    use crate::state::{
-        CaptureGroup, CaptureGroupRule, InstancePath, SavedOutput, SavedOutputCompatibility,
-    };
-
-    let id = plan_id(model);
-    for (name, expression) in [("core_n", "V(x1.n)"), ("edge_n", "V(x2.n)")] {
-        let output = SavedOutput::new(
-            name,
-            expression,
-            SavedOutputCompatibility::AllCompatibleAnalyses,
-        )
-        .expect("valid saved output");
-        model
-            .workspace
-            .content
-            .add_saved_output(id, output)
-            .expect("the plan accepts the output");
-    }
-    let mut group = CaptureGroup::new("Core rails").expect("group name");
-    group.rules.push(CaptureGroupRule::for_scope(
-        InstancePath::parse("/x1").expect("scope"),
-    ));
-    group.save = Some(false);
-    model
-        .workspace
-        .content
-        .add_capture_group(id, group)
-        .expect("the plan accepts the group")
 }
 
 pub fn plan(model: &Model) -> SimulationPlanId {

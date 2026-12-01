@@ -4,7 +4,6 @@ use super::CaptureLedger;
 use crate::preparation::{PreparationError, PreparationStage};
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
-use rspice_simulation_contract::capture_group::{CaptureGroup, CaptureGroupMembership};
 use rspice_simulation_contract::output_policy::OutputSelectionMode;
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::product::AnalysisInstanceId;
@@ -62,7 +61,7 @@ pub fn plan_capture_workload<'a>(
 /// run may take, `storage_limit`.
 ///
 /// Only a lower bound refuses: [`CaptureLedger::proven_bytes`], from the same
-/// fold over the same groups the Save page's ledger prints, priced over the
+/// fold over the same outputs the Save panel's size reads, priced over the
 /// same per-analysis workload. A ceiling never does — an engine's result-value
 /// allowance or a transient's unknown point count says what a run might
 /// write, not what it will — and neither does an output whose size only the
@@ -70,9 +69,7 @@ pub fn plan_capture_workload<'a>(
 /// The store counts the bytes the run actually writes against the same
 /// ceiling and stops the run where they cross it.
 pub fn validate_plan_saved_output_budget<'a>(
-    groups: &[CaptureGroup],
     outputs: &[SavedOutput],
-    membership: &CaptureGroupMembership,
     tasks: impl Iterator<Item = (AnalysisInstanceId, &'a AnalysisSpec)> + Clone,
     workload: &crate::capture_ledger::CaptureWorkload,
     output_selection_mode: OutputSelectionMode,
@@ -83,11 +80,9 @@ pub fn validate_plan_saved_output_budget<'a>(
         .map(|output| crate::output_contract::preflight_saved_output(output, tasks.clone()))
         .collect::<Vec<_>>();
     let ledger = CaptureLedger::resolve(
-        groups,
         outputs,
         &reports,
-        membership,
-        output_selection_mode,
+        output_selection_mode == OutputSelectionMode::SaveAll,
         workload,
     );
     let forecast = ledger.proven_bytes();

@@ -14,7 +14,6 @@ use super::PreparedTask;
 use crate::capture_ledger::{CaptureLedger, plan_capture_workload};
 use crate::execution::run_memory::{MachineMemory, grouped, memory_words};
 use crate::preparation::{PreparationError, PreparationStage};
-use rspice_simulation_contract::capture_group::{CaptureGroup, CaptureGroupMembership};
 use rspice_simulation_contract::run_set::RunSetMachine;
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_simulation_contract::setup_state::SimulationSetup;
@@ -124,9 +123,7 @@ pub fn run_set_machine(memory: Option<MachineMemory>) -> RunSetMachine {
 /// it saves, priced over the run set at the points each analysis fixes
 /// before it solves, as the Save page prices them.
 pub(crate) fn proven_results_bytes(
-    groups: &[CaptureGroup],
     outputs: &[SavedOutput],
-    membership: &CaptureGroupMembership,
     tasks: &[PreparedTask],
     setup: &SimulationSetup,
 ) -> u64 {
@@ -145,11 +142,10 @@ pub(crate) fn proven_results_bytes(
         tasks.iter().map(|task| (task.instance_id(), task.run_at())),
     );
     CaptureLedger::resolve(
-        groups,
         outputs,
         &reports,
-        membership,
-        setup.save_policy.output_selection_mode,
+        setup.save_policy.output_selection_mode
+            == rspice_simulation_contract::output_policy::OutputSelectionMode::SaveAll,
         &workload,
     )
     .proven_bytes()

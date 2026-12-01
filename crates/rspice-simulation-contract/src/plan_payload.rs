@@ -3,9 +3,9 @@
 use rspice_vocabulary::product::{RunId, SimulationPlanId};
 use serde::{Deserialize, Serialize};
 
-use crate::capture_group::CaptureGroup;
 use crate::design_variable::DesignVariable;
 use crate::regression_policy::RegressionToleranceRule;
+use crate::save_blocks::SaveBlockRule;
 use crate::saved_output::SavedOutput;
 use rspice_results::specification::{SpecEntry, SpecificationDefinition, SpecificationPolicy};
 
@@ -16,13 +16,9 @@ pub struct SimulationPlanPayload {
     pub design_variables: Vec<DesignVariable>,
     #[serde(default)]
     pub saved_outputs: Vec<SavedOutput>,
-    /// Named capture policies over the saved outputs. Empty is the state every
-    /// project written before this model loads in, and it means exactly one
-    /// thing: every output belongs to the synthesized fallback group, which
-    /// overrides nothing. So an old project's forecast and its execution are
-    /// unchanged by the field's arrival.
+    /// The blocks a run keeps every signal inside, and the blocks it skips.
     #[serde(default)]
-    pub capture_groups: Vec<CaptureGroup>,
+    pub save_blocks: Vec<SaveBlockRule>,
     #[serde(default)]
     pub specs: Vec<SpecEntry>,
     /// Governed specification records. Empty means the project predates this
@@ -39,7 +35,7 @@ pub struct SimulationPlanPayload {
 
 impl SimulationPlanPayload {
     /// Whether a run under `after` computes and keeps what one under this
-    /// payload would: the same design variables and capture policies, and
+    /// payload would: the same design variables and block rules, and
     /// the same Save tick on every output both hold. Everything else here is
     /// read from a run once it has run (an output's name, expression,
     /// analyses and plot tick, the limits, the regression baseline), so
@@ -49,7 +45,7 @@ impl SimulationPlanPayload {
     #[must_use]
     pub fn runs_keep_the_same(&self, after: &Self) -> bool {
         self.design_variables == after.design_variables
-            && self.capture_groups == after.capture_groups
+            && self.save_blocks == after.save_blocks
             && self.saved_outputs.iter().all(|output| {
                 after
                     .saved_outputs
@@ -105,5 +101,19 @@ mod tests {
         let mut unsaved = before.clone();
         unsaved.saved_outputs[0].save = false;
         assert!(!before.runs_keep_the_same(&unsaved), "its Save tick");
+    }
+
+    /// A block rule changes what a run keeps.
+    #[test]
+    fn a_block_rule_changes_what_a_run_keeps() {
+        use crate::save_blocks::{SaveBlockKeep, SaveBlockTarget};
+        let before = SimulationPlanPayload::default();
+        let mut skipped = before.clone();
+        skipped.save_blocks.push(SaveBlockRule {
+            target: SaveBlockTarget::Cell("slice".to_owned()),
+            keep: SaveBlockKeep::Skip,
+        });
+        assert!(!before.runs_keep_the_same(&skipped));
+        assert!(skipped.runs_keep_the_same(&skipped.clone()));
     }
 }

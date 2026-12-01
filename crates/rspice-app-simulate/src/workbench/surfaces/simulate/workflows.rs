@@ -14,8 +14,6 @@ use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
-use crate::state::SavedOutput;
-
 pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     // The import's draft holds the whole sheet, so it is moved out and back
     // rather than copied every frame.

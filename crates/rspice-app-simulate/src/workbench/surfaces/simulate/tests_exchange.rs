@@ -147,7 +147,7 @@ pub(crate) fn read_test_setup(text: &str) -> Result<ReadSetup, String> {
     let pages = SimulationPlanPayload {
         design_variables: items(pages, "design_variables", "variables", &mut unread),
         saved_outputs: items(pages, "saved_outputs", "outputs", &mut unread),
-        capture_groups: items(pages, "capture_groups", "saving groups", &mut unread),
+        save_blocks: items(pages, "save_blocks", "block rules", &mut unread),
         specs: items(pages, "specs", "specification rows", &mut unread),
         specification_definitions: items(
             pages,
