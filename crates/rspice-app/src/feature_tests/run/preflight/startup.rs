@@ -1398,52 +1398,53 @@ fn a_loadbias_card_on_the_sheet_starts_the_solve_and_a_missing_file_is_refused()
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The latch as a deck the project keeps as text, starting from the bias
-/// file `load` names, with `bias.txt` kept with it holding the high state.
+/// The latch picked in the browser's way, with `bias.txt` holding the high
+/// state, as decks the project keeps as text: the latch in front, starting
+/// from the bias file `load` names.
 fn kept_latch(load: &str) -> RSpiceApp {
-    use rspice_app_code::workbench::documents::deck_files;
-    use rspice_app_state::state::{ProjectDeck, StoredDeck, StoredDeckFile, TextEncoding};
     let mut app = RSpiceApp::test_instance();
-    let deck = ProjectDeck::stored(StoredDeck {
-        name: "latch.cir".to_owned(),
-        text: format!(
-            "* latch\nB1 q 0 V=1.65-1.65*tanh(10*(V(qb)-1.65))\nRQ q 0 1meg\n\
-             B2 qb 0 V=1.65-1.65*tanh(10*(V(q)-1.65))\nRQB qb 0 1meg\n.loadbias {load}\n.op\n.end\n"
-        )
-        .into(),
-        encoding: TextEncoding::Utf8,
-        files: vec![StoredDeckFile {
-            path: "bias.txt".to_owned(),
-            text: "* .SAVEBIAS from circuit: latch\n\n.nodeset V(q)=3.3 V(qb)=0\n".into(),
-            encoding: TextEncoding::Utf8,
-        }],
-    });
-    let id = deck.id;
-    app.state.model.workspace.content.decks.push(deck);
-    let messages = app.state.workbench.messages();
-    deck_files::open_deck_by_id(
-        &mut app.state.model,
-        &mut app.state.code.netlist,
-        &mut app.state.code.netlist_open_documents,
-        &mut app.state.runs,
-        id,
-        messages,
-    )
-    .expect("the deck opens");
+    let deck = format!(
+        "* latch\nB1 q 0 V=1.65-1.65*tanh(10*(V(qb)-1.65))\nRQ q 0 1meg\n\
+         B2 qb 0 V=1.65-1.65*tanh(10*(V(q)-1.65))\nRQB qb 0 1meg\n.loadbias {load}\n.op\n.end\n"
+    );
+    let bias = "* .SAVEBIAS from circuit: latch\n\n.nodeset V(q)=3.3 V(qb)=0\n";
+    assert!(
+        app.state.import_deck_files(vec![
+            ("latch.cir".to_owned(), deck.into_bytes()),
+            ("bias.txt".to_owned(), bias.as_bytes().to_vec()),
+        ]),
+        "{:?}",
+        app.state.prompt_text()
+    );
     app.state.model.simulation.execution.run_intent =
         rspice_app_state::state::SimulationRunIntent::ManualDeck;
     app
 }
 
-/// A deck the project keeps as text reads its `.loadbias` file among the
-/// files kept with it, which is all a deck in the browser reads: the latch
-/// settles in the state the file names. A file the deck does not keep
-/// refuses the run, naming it and saying how to use it.
+/// A deck picked with the file its `.loadbias` card names keeps that file
+/// with it, and reads it there, which is all a deck in the browser reads:
+/// the latch settles in the state the file names. A file the deck does not
+/// keep refuses the run, naming it and saying how to use it.
 #[test]
 fn a_kept_decks_loadbias_card_reads_the_file_kept_with_it_and_a_missing_one_is_refused() {
     use rspice_app_runs::simulation::controller::test_execution::run_manual_deck_of;
     use rspice_simulation::results::SimulationResult;
     let app = kept_latch("bias.txt");
+    let decks = &app.state.model.workspace.content.decks;
+    let stored = decks[0].stored_deck().expect("kept as text");
+    assert_eq!(
+        (decks.len(), stored.name.as_str()),
+        (1, "latch.cir"),
+        "the file a .loadbias card names is the deck's, not a deck of its own"
+    );
+    assert_eq!(
+        stored
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["bias.txt"]
+    );
     let SimulationResult::DcOp(point) = run_manual_deck_of(&app.state) else {
         panic!("the deck solves its operating point");
     };

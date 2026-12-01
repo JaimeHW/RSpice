@@ -1,10 +1,10 @@
 //! Decks brought into a project that keeps them as text, where there is no
 //! file system to keep a deck in: SPICE files picked together, or one ZIP of
 //! them, stored or deflated. Each SPICE file no other picked file includes
-//! is a deck; the engine says which files include which, by reading each
-//! one among the others. The rest are kept with each deck, by their paths
-//! from it, for its include lines to read. Out again, a deck and its files
-//! are one ZIP.
+//! or starts from with `.loadbias` is a deck; the engine says which files
+//! read which, by reading each one among the others. The rest are kept with
+//! each deck, by their paths from it, for its lines to read. Out again, a
+//! deck and its files are one ZIP.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -147,6 +147,18 @@ fn decks_among(picked: &[Picked], messages: MessageCatalog) -> Result<Vec<Stored
                 rspice_design::deck::stored_file_path(dependency.resolved_path())
             }),
         );
+        // A `.loadbias` card reads its file from the deck's folder, as an
+        // include line does.
+        included.extend(bias_files_named(&file.text).filter_map(|name| {
+            rspice_core::netlist::BiasFileSourceProvider::load_bias_file_with_abort(
+                &processor,
+                &identity,
+                name,
+                &rspice_core::abort_signal::NoAbort,
+            )
+            .ok()
+            .map(|(resolved, _)| rspice_design::deck::stored_file_path(&resolved))
+        }));
     }
     let roots = picked
         .iter()
@@ -164,6 +176,16 @@ fn decks_among(picked: &[Picked], messages: MessageCatalog) -> Result<Vec<Stored
         return Err(messages.text(MessageId::NetlistImportNoDeck));
     }
     Ok(decks)
+}
+
+/// The files `text`'s `.loadbias` cards name, as each card spells it.
+fn bias_files_named(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|line| {
+        let (head, name) = line.trim().split_once(char::is_whitespace)?;
+        head.eq_ignore_ascii_case(".loadbias")
+            .then(|| name.trim().trim_matches(['"', '\'']))
+            .filter(|name| !name.is_empty())
+    })
 }
 
 /// `deck`, with each of `rest`, the picked files that are no deck, kept by
