@@ -1072,10 +1072,11 @@ impl CommandSet for ResultsCommand {
                     Ok(hop) => {
                         // The test opens, whichever it is, and the status bar
                         // names it once it has.
+                        let note = hop.note(cx.model);
                         cx.wb.outbox().push(OpenTestAt {
                             test: hop.test,
                             analysis: hop.instance,
-                            note: hop.note,
+                            note,
                         });
                         cx.execute(ids::SIMULATION_ANALYSES);
                     }

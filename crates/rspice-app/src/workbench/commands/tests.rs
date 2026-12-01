@@ -189,6 +189,20 @@ pub(crate) fn app_with_prepared_run(origin: RunOrigin) -> RSpiceApp {
                 .expect("valid prepared analysis provenance"),
             ),
         );
+    // A test's run keeps the setup it ran, as the run path writes it.
+    let model = &mut app.state.model;
+    let kept = plan_id.and_then(|test| {
+        rspice_simulation_contract::run_setup::TestSetup::of(
+            &model.sim_setup,
+            &model.workspace.content.simulation_plan_payloads,
+            test,
+        )
+        .and_then(|setup| setup.kept(None, Vec::new()))
+        .ok()
+    });
+    if let Some(run) = model.simulation.retained.runs.first_mut() {
+        run.setup = kept;
+    }
     app.state.model.simulation.view.active_run_idx = Some(0);
     app.state.model.simulation.view.active_analysis_idx = Some(0);
     app

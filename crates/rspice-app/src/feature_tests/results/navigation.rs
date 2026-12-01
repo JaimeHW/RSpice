@@ -200,9 +200,9 @@ fn open_producing_test_opens_the_test_that_made_the_run_when_another_is_open() {
 /// The analysis was written only when the hop resolved one, so the
 /// analysis-gone branch landed on the test with whatever had been highlighted
 /// before still highlighted — while the note beside it said nothing had been
-/// selected. Removing the analysis also moves the test on from the revision
-/// the run was prepared at, which the note says as well: the test is the same
-/// object, and it is not the version that made these numbers.
+/// selected. Removing the analysis also edits the test away from the setup
+/// the run kept, which the note says as well: the test is the same object,
+/// and it is not the setup that made these numbers.
 #[test]
 fn a_hop_to_a_test_that_no_longer_holds_the_analysis_clears_the_highlight() {
     let mut app = app_with_prepared_run(RunOrigin::ActivePlan);
@@ -232,7 +232,7 @@ fn a_hop_to_a_test_that_no_longer_holds_the_analysis_clears_the_highlight() {
         Some(
             format!(
                 "Opened {test}. The analysis that made this result is no longer in it. The \
-                 test has changed since this run."
+                 test has been edited since this run."
             )
             .as_str()
         ),
@@ -240,9 +240,8 @@ fn a_hop_to_a_test_that_no_longer_holds_the_analysis_clears_the_highlight() {
     );
 }
 
-/// Three different facts, three different refusals: a deck's run, a run
-/// that predates receipts, and a test since deleted are not one
-/// "unavailable".
+/// Three different facts, three different refusals: a deck's run, an
+/// imported dataset, and a test since deleted are not one "unavailable".
 #[test]
 fn each_reason_a_run_cannot_name_its_test_is_stated_exactly() {
     let mut app = RSpiceApp::test_instance();
@@ -252,18 +251,18 @@ fn each_reason_a_run_cannot_name_its_test_is_stated_exactly() {
         CommandAvailability::Disabled("no run is selected")
     );
 
-    let mut legacy = RSpiceApp::test_instance();
-    legacy.state.open_project_session();
-    legacy
+    let mut imported = RSpiceApp::test_instance();
+    imported.state.open_project_session();
+    imported
         .state
         .model
         .simulation
         .start_run()
-        .add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "legacy"));
-    legacy.state.model.simulation.view.active_run_idx = Some(0);
+        .add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "imported"));
+    imported.state.model.simulation.view.active_run_idx = Some(0);
     assert_eq!(
-        legacy.command_availability(ResultsCommand::OpenProducingPlan.key()),
-        CommandAvailability::Disabled("this run does not record the test that made it")
+        imported.command_availability(ResultsCommand::OpenProducingPlan.key()),
+        CommandAvailability::Disabled("this run was imported, so no test made it")
     );
 
     let manual = app_with_prepared_run(RunOrigin::ManualDeck);
