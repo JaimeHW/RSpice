@@ -1057,7 +1057,7 @@ fn from_run_fills_the_node_sets_with_a_kept_runs_operating_point() {
     page.pass(Vec::new());
     let caption = format!("From {run}: {} nodes", rows.len());
     assert!(
-        page.texts.iter().any(|text| *text == caption),
+        page.texts.contains(&caption),
         "the caption {caption:?} names the run: {:?}",
         page.texts
     );
