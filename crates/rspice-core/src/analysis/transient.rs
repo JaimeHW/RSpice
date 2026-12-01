@@ -1615,6 +1615,18 @@ pub struct TransientResult {
     /// The energy ledger and the efficiency report a deck asks for with `.TRAN ... STEADY` or
     /// `.OPTIONS EFFINPUT`/`EFFLOAD`; `None` for a run that was asked for neither.
     pub energy: Option<energy::TransientEnergyLedger>,
+    /// The files the deck's `.WAVE` cards write, in card order; empty without one.
+    pub wave_files: Vec<TransientWaveFile>,
+}
+
+/// A `.WAVE` card's file as a run wrote it: a PCM `.wav` file, whole, for a frontend to
+/// publish under the deck's folder or the project's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransientWaveFile {
+    /// Where the file goes, under the deck's folder.
+    pub file: crate::io::deck_file::DeckFile,
+    /// The file's bytes: header, then every sample.
+    pub bytes: Vec<u8>,
 }
 
 /// What a `.TRAN ... STEADY` run found: the clock it counted cycles by, when the circuit reached
@@ -2545,6 +2557,7 @@ impl TransientResultCompressed {
             store_traces,
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: self.post_results.fft.clone(),
         })
     }
@@ -2586,6 +2599,7 @@ mod tests {
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         }
     }
@@ -3074,6 +3088,7 @@ mod bus_tests {
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         assert!(result.digital_buses.is_empty());

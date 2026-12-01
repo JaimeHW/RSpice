@@ -1272,6 +1272,7 @@ mod tests {
                 store_traces: vec![],
                 steady_state: None,
                 energy: None,
+                wave_files: Vec::new(),
                 fft_results: vec![],
             },
         };

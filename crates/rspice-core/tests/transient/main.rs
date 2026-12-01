@@ -24,3 +24,4 @@ mod transient_noise;
 mod transient_passive_currents;
 mod transient_transmission_line;
 mod voltage_impulse_observations;
+mod wave_out;

@@ -507,6 +507,7 @@ mod tests {
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
 

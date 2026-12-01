@@ -27,6 +27,7 @@ fn fixture(time: f64, order: u32, coefficient: f64) -> TransientResult {
         store_traces: vec![],
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: vec![],
         voltage_impulses: None,
         current_impulses: Some(vec![

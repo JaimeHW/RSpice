@@ -18,6 +18,7 @@ use crate::netlist::Netlist;
 use crate::numerics::integration::BreakpointManager;
 use crate::numerics::is_integral_cycle_count;
 
+use super::interpolant;
 use super::result_rows::TransientRows;
 
 /// The tolerances a state's change is measured against.
@@ -530,15 +531,14 @@ impl SteadyStateMonitor {
     /// the step's linear interpolant.
     fn record_edge(&mut self, edge: Value, between: Option<Value>) {
         match between {
-            Some(time) if time > self.last_time => {
-                let fraction = ((edge - self.last_time) / (time - self.last_time)).clamp(0.0, 1.0);
-                for ((state, &from), &to) in
-                    self.edge.iter_mut().zip(&self.last_states).zip(&self.now)
-                {
-                    *state = fraction.mul_add(to - from, from);
-                }
-            }
-            _ => self.edge.copy_from_slice(&self.now),
+            Some(time) => interpolant::read_between(
+                (self.last_time, time),
+                edge,
+                &self.last_states,
+                &self.now,
+                &mut self.edge,
+            ),
+            None => self.edge.copy_from_slice(&self.now),
         }
         for ((low, high), &state) in self.low.iter_mut().zip(&mut self.high).zip(&self.edge) {
             *low = low.min(state);

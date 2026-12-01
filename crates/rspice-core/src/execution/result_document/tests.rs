@@ -143,6 +143,7 @@ fn transient_result() -> TransientResult {
         }],
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     }
 }

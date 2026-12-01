@@ -3549,6 +3549,7 @@ impl Engine {
                 store_traces: Vec::new(),
                 steady_state: None,
                 energy: None,
+                wave_files: Vec::new(),
                 fft_results: Vec::new(),
             };
 
@@ -5379,6 +5380,7 @@ impl Engine {
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         });
         if fixed_grid && let Some(result) = &mut result {

@@ -494,6 +494,7 @@ fn hierarchical_team_resistance_probes_resolve_xyce_colon_aliases() {
         }],
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
     let tran_value = XyceTestRunner::evaluate_atomic_tran_probe(probe, &netlist, &transient, 0.5)
@@ -4443,6 +4444,7 @@ fn uic_initial_current_source_probe_reports_zero() {
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
 
@@ -4486,6 +4488,7 @@ fn transient_resistor_power_probe_uses_recorded_branch_current() {
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
 
@@ -4529,6 +4532,7 @@ fn transient_resistor_instance_parameters_work_in_direct_expression_and_stateful
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
 
@@ -4585,6 +4589,7 @@ fn transient_voltage_source_power_probe_uses_recorded_branch_current() {
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
 
@@ -4839,6 +4844,7 @@ fn transient_comparison_accounts_for_printed_time_quantization() {
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
     let tolerance = runner.default_comparison_tolerance("v(1)");
@@ -4889,6 +4895,7 @@ fn transient_comparison_uses_local_samples_inside_prn_time_neighborhood() {
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
     let tolerance = runner
@@ -5216,6 +5223,7 @@ fn transient_output_interval_corridor_uses_adjacent_reference_rows() {
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
     let tolerance = runner.default_comparison_tolerance("v(1)");
@@ -14511,6 +14519,7 @@ fn reference_grid_diagnostic_does_not_replace_the_native_integrated_rms_contract
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
     let reference = XycePrnTable {
@@ -22235,6 +22244,7 @@ R1 1 0 1
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
 
@@ -22410,6 +22420,7 @@ fn transient_lead_currents_use_typed_traces_expressions_and_hierarchy_aliases() 
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
 

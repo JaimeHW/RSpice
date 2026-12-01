@@ -85,6 +85,7 @@ fn run(points: usize) -> TransientResult {
         store_traces: vec![],
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: vec![],
         voltage_impulses: None,
         current_impulses: None,

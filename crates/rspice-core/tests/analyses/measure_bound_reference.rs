@@ -117,6 +117,7 @@ fn sealed_measurement_reference_reaches_live_equation_reads_without_file_access(
         store_traces: Vec::new(),
         steady_state: None,
         energy: None,
+        wave_files: Vec::new(),
         fft_results: Vec::new(),
     };
     let results = rspice_core::analysis::evaluate_tran_measurements(&netlist, &waveform);

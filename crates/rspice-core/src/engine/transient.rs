@@ -1087,6 +1087,7 @@ use state::{
     AcceptedJunctionHistoryRestart, MosfetCompanionBranchTerms, MosfetGateCompanionCharges,
 };
 mod energy_ledger;
+mod interpolant;
 mod state_advanced_mos;
 pub(in crate::engine) mod state_capture;
 mod state_commit;
@@ -1096,6 +1097,7 @@ mod steady_state;
 mod step_control;
 mod step_proposal;
 mod switch_crossing;
+mod wave_out;
 use step_proposal::{
     PhysicalStepWindow, StepProposal, XYCE_FINISH_TOLERANCE, canonical_transient_step_time,
     canonical_transient_step_time_with_device_event, fit_physical_event_approach,
@@ -1142,7 +1144,7 @@ pub(in crate::engine) use history::{
     JfetTransientHistory, MosfetPeriodicChargeIncrements, MosfetTransientHistory,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DerivedTransientBranchCurrent {
     kind: DerivedTransientBranchCurrentKind,
     index: usize,
@@ -1225,7 +1227,7 @@ fn finished_run_refusal(finish: &crate::ModelFinish) -> SimulationError {
     ))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DerivedTransientBranchCurrentKind {
     LinearResistor,
     LinearCapacitor,
@@ -1277,6 +1279,8 @@ struct TransientCaptureRequest<'a> {
     saved_device_ops: Option<&'a SavedDeviceOps<'a>>,
     capture: &'a TransientCapturePlan,
     integral_trace: Option<&'a std::cell::RefCell<TransientIntegralTrace>>,
+    /// The run's `.WAVE` files, which take every accepted point.
+    waves: Option<&'a std::cell::RefCell<wave_out::WaveOutputs>>,
 }
 
 /// The run-lifetime buffers an accepted point's event state is taken into.
@@ -2339,7 +2343,25 @@ impl Engine {
         if !retain_all && !requests_derived_current {
             return Vec::new();
         }
+        Self::derived_transient_branch_candidates(circuit, existing_branch_names, &mut |name| {
+            retain_all
+                || netlist.saves.selects(&format!("I({name})"))
+                || netlist.saves.selects_power(name)
+                || netlist
+                    .output_requests
+                    .iter()
+                    .any(|request| request.selects_transient_device_current(name))
+        })
+    }
 
+    /// The lead currents the circuit solves no branch for but works out from a solution, those
+    /// `select` takes by device name: one per name, an MNA branch's name never, and the first
+    /// device to take a name keeping it.
+    fn derived_transient_branch_candidates(
+        circuit: &crate::circuit::CircuitData,
+        existing_branch_names: &[String],
+        select: &mut dyn FnMut(&str) -> bool,
+    ) -> Vec<DerivedTransientBranchCurrent> {
         // Real MNA branches take precedence over synthesized lead currents,
         // and the first derived device with a duplicate name wins.  The old
         // implementation preserved that rule by linearly scanning both the
@@ -2379,14 +2401,7 @@ impl Engine {
             if !seen_names.insert(name.to_ascii_lowercase()) {
                 return;
             }
-            if retain_all
-                || netlist.saves.selects(&format!("I({name})"))
-                || netlist.saves.selects_power(name)
-                || netlist
-                    .output_requests
-                    .iter()
-                    .any(|request| request.selects_transient_device_current(name))
-            {
+            if select(name) {
                 derived.push(branch);
             }
         };
@@ -2932,6 +2947,7 @@ impl Engine {
             saved_device_ops,
             capture,
             integral_trace,
+            waves,
         } = request;
         let TransientSampleSources {
             mosfet_history,
@@ -3081,6 +3097,29 @@ impl Engine {
                 report,
                 &observed,
             ));
+        }
+        if let Some(waves) = waves {
+            waves.borrow_mut().accept(
+                time,
+                circuit,
+                solution,
+                num_nodes,
+                Some(diode_history),
+                &|circuit| {
+                    circuit.transient_device_op_report(
+                        solution,
+                        &diode_history.cqd_prev,
+                        &bjt_history.accepted_terminal_currents,
+                        Some(&bjt_history.accepted_external_bc_current),
+                        Some([
+                            &jfet_history.accepted_cqgs,
+                            &jfet_history.accepted_cqgd,
+                            &jfet_history.accepted_cqds,
+                        ]),
+                        Some(&mosfet_history.accepted_displacement_currents),
+                    )
+                },
+            )?;
         }
         circuit.accept_generic_switch_transient_step();
         Ok(added_values)
@@ -5065,6 +5104,26 @@ impl Engine {
         // A deck asking for an efficiency report keeps every device's energy.
         let mut energy =
             energy_ledger::EnergyMeter::new(netlist, &circuit, tstop, self.voltage_reltol())?;
+        // A .WAVE signal that names nothing the circuit has, or a file larger than a WAV file
+        // holds, is refused before the run is solved.
+        let wave_outputs = if netlist.wave_files.is_empty() {
+            None
+        } else {
+            let nodes = circuit.node_names_sorted();
+            let solved_branches = circuit.branch_names_sorted();
+            wave_out::WaveOutputs::new(
+                self,
+                netlist,
+                wave_out::WaveNames {
+                    nodes: &nodes,
+                    solved_branches: &solved_branches,
+                    circuit: &circuit,
+                },
+                tstop,
+                abort,
+            )?
+            .map(std::cell::RefCell::new)
+        };
         if circuit.num_nodes() == 0
             && circuit.num_branches() == 0
             && !circuit.has_any_veriloga_devices()
@@ -5091,6 +5150,7 @@ impl Engine {
                 store_traces: Vec::new(),
                 steady_state: None,
                 energy: None,
+                wave_files: Vec::new(),
                 fft_results: Vec::new(),
             };
             if scheduled_checkpoint_times.iter().any(|time| *time != 0.0) {
@@ -6403,6 +6463,7 @@ impl Engine {
             store_traces,
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let mut external_sink = result_sink.map(std::cell::RefCell::borrow_mut);
@@ -6515,6 +6576,16 @@ impl Engine {
                 }
             }
             rows.push(resume_time)?;
+        }
+        if let Some(waves) = wave_outputs.as_ref() {
+            waves.borrow_mut().accept(
+                resume_time,
+                &mut circuit,
+                &solution,
+                num_nodes,
+                None,
+                &|circuit| circuit.initial_transient_device_op_report(&solution),
+            )?;
         }
         drop(branch_currents);
         if abort.is_aborted() {
@@ -12636,6 +12707,7 @@ impl Engine {
                                 saved_device_ops,
                                 capture: &capture_plan,
                                 integral_trace,
+                                waves: wave_outputs.as_ref(),
                             },
                         )?,
                     );
@@ -13442,6 +13514,7 @@ impl Engine {
                         saved_device_ops,
                         capture: &capture_plan,
                         integral_trace,
+                        waves: wave_outputs.as_ref(),
                     },
                 )?);
             total_output_nanos += output_start.elapsed().as_nanos();
@@ -14260,6 +14333,9 @@ impl Engine {
             (Some(checkpoint), _) => Some(TransientEnd::Checkpoint(checkpoint)),
             (None, finish) => finish.map(TransientEnd::Finished),
         };
+        if let Some(waves) = wave_outputs {
+            result.wave_files = waves.into_inner().finish(requested_stop)?;
+        }
         Ok((result, end, scheduled_checkpoints))
     }
 
@@ -17243,6 +17319,7 @@ D1 D 0 DMOD
             }],
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17421,6 +17498,7 @@ D1 D 0 DMOD
             }],
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17562,6 +17640,7 @@ D1 D 0 DMOD
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let config = CompressionConfig::none();
@@ -17604,6 +17683,7 @@ D1 D 0 DMOD
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17650,6 +17730,7 @@ D1 D 0 DMOD
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let channels =
@@ -17691,6 +17772,7 @@ D1 D 0 DMOD
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17749,6 +17831,7 @@ D1 D 0 DMOD
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let abort = crate::abort_signal::CountingAbort::new(2);
@@ -17904,6 +17987,7 @@ D1 D 0 DMOD
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
         let compressed = compress_for_test(
@@ -17961,6 +18045,7 @@ D1 D 0 DMOD
             store_traces: Vec::new(),
             steady_state: None,
             energy: None,
+            wave_files: Vec::new(),
             fft_results: Vec::new(),
         };
 

@@ -316,6 +316,8 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
         // The store carries no energy ledger.
         energy: None,
         fft_results: Vec::new(),
+        // A shell names its columns; the run published its WAV files.
+        wave_files: Vec::new(),
     })
 }
 
