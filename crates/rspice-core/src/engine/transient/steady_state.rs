@@ -612,10 +612,6 @@ impl SteadyStateMonitor {
             _ => edge,
         };
         self.phase = Phase::Found { start };
-        log::info!(
-            "steady state found at {} after {cycles} cycles",
-            seconds(edge)
-        );
     }
 
     /// What the run found, once it ended at `end`.
