@@ -1049,6 +1049,7 @@ mod result_rows;
 pub(in crate::engine) use result_rows::SavedDeviceOps;
 use result_rows::{TransientRowLayout, TransientRows};
 mod impulses;
+mod junction_turn_off;
 mod left_limit;
 mod sink_events;
 // Exact source-root ownership is prepared separately from the ordinary
@@ -7505,6 +7506,13 @@ impl Engine {
         // never meets its expression tolerance, is chased to the resolution of
         // time, and made that re-chase quadratic in the landings it takes.
         let mut veriloga_chase_root_bound: Option<Value> = None;
+        // The default dialect lands on a chargeless junction's turn-off; the
+        // compatibility dialects keep their simulators' own step control,
+        // and a locked grid's steps are prescribed.
+        let mut junction_turn_offs = (self.config.spice_dialect == SpiceDialect::BestAvailable
+            && locked_grid.is_none())
+        .then(|| junction_turn_off::JunctionTurnOffs::new(&circuit))
+        .flatten();
         // Consecutive re-chases of a landed root that fell back onto its
         // landing; see `VERILOGA_ROOT_STAGNATION_FRACTION`.
         let mut stagnant_root_landings = 0_usize;
@@ -9295,23 +9303,61 @@ impl Engine {
                 ($candidate_solution:expr, $candidate_time:expr, $phase_start:expr) => {{
                     let mut discontinuity = false;
                     let code_model_event = circuit.xspice_candidate_event_time(t, $candidate_time);
-                    if circuit.has_any_veriloga_devices() || code_model_event.is_some() {
-                        Self::evaluate_analog_candidate(&mut circuit, &mut matrix, $candidate_solution)?;
-                        let mut model_candidate = Self::inspect_transient_model_candidate(
-                            abort,
-                            &mut circuit, $candidate_time, dt, $candidate_solution,
-                            XspiceCompanionPolicy { coefficients: &coeff, xyce_one_step_order2 },
-                            timestep.hard_min_dt(), analysis_initial_step, analysis_final_step,
-                            residual_mixed_inspection.take(),
-                        )?;
+                    // A junction that stopped conducting inside the step
+                    // (`junction_turn_off`).
+                    let junction_turn_off = match junction_turn_offs.as_mut().and_then(|search| {
+                        search.cut(
+                            &circuit,
+                            (t, &solution),
+                            ($candidate_time, $candidate_solution),
+                            step_trap_order,
+                            timestep.hard_min_dt(),
+                            transient_lte_reltol,
+                        )
+                    }) {
+                        Some(junction_turn_off::JunctionCut::Land(time)) => Some(time),
+                        Some(junction_turn_off::JunctionCut::OrderOne) => {
+                            self.record_convergence(|quality| quality.record_timestep_reduction());
+                            trap_order = 1;
+                            timestep.force_step(dt);
+                            restore_rejected_transient_nonlinear_state!();
+                            total_middle_nanos += $phase_start.elapsed().as_nanos();
+                            continue;
+                        }
+                        None => None,
+                    };
+                    let inspects_models =
+                        circuit.has_any_veriloga_devices() || code_model_event.is_some();
+                    // A circuit with a junction to watch inspects every
+                    // candidate, so a landing that cuts nothing ends the run
+                    // of refinements as any model's does.
+                    if inspects_models || junction_turn_offs.is_some() {
+                        let mut model_candidate = if inspects_models {
+                            Self::evaluate_analog_candidate(&mut circuit, &mut matrix, $candidate_solution)?;
+                            Self::inspect_transient_model_candidate(
+                                abort,
+                                &mut circuit, $candidate_time, dt, $candidate_solution,
+                                XspiceCompanionPolicy { coefficients: &coeff, xyce_one_step_order2 },
+                                timestep.hard_min_dt(), analysis_initial_step, analysis_final_step,
+                                residual_mixed_inspection.take(),
+                            )?
+                        } else {
+                            super::analog_tasks::TransientModelCandidate {
+                                finish: None,
+                                refinement_time: None,
+                                analog_event_root: false,
+                                discontinuity: false,
+                            }
+                        };
                         // A code model's own event this candidate stepped
-                        // past is landed on as a mixed module's A/D crossing
-                        // is, whichever comes first.
-                        if let Some(event) = code_model_event
-                            && model_candidate.refinement_time.is_none_or(|root| event < root)
-                        {
-                            model_candidate.refinement_time = Some(event);
-                            model_candidate.analog_event_root = false;
+                        // past, or a junction's turn-off, is landed on as a
+                        // mixed module's A/D crossing is, whichever comes
+                        // first.
+                        for event in [code_model_event, junction_turn_off].into_iter().flatten() {
+                            if model_candidate.refinement_time.is_none_or(|root| event < root) {
+                                model_candidate.refinement_time = Some(event);
+                                model_candidate.analog_event_root = false;
+                            }
                         }
                         // A root the solver cannot separate from the accepted
                         // point is landed on the earliest interior time it can
