@@ -810,10 +810,10 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
                 writer.u8(0);
                 writer.usize(index);
                 writer.u8(match variation_source {
-                    rspice_simulation_contract::mc_draft::McVariationSource::ParameterTolerance => {
+                    rspice_simulation_contract::analysis_spec::McVariationSource::ParameterTolerance => {
                         0
                     }
-                    rspice_simulation_contract::mc_draft::McVariationSource::DeckStatistics => 1,
+                    rspice_simulation_contract::analysis_spec::McVariationSource::DeckStatistics => 1,
                 });
             }
             FamilyMember::StepPoint { index } => {

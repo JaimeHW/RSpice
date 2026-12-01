@@ -704,7 +704,7 @@ fn final_output(result: &SimulationResult) -> f64 {
 #[test]
 fn a_monte_carlo_trial_task_solves_the_transient_of_the_trial_the_whole_study_draws() {
     use crate::execution_options::FamilyMember;
-    use rspice_simulation_contract::mc_draft::McVariationSource;
+    use rspice_simulation_contract::analysis_spec::McVariationSource;
     let path = origin();
     let source =
         "Trial divider\n.param r={agauss(1k,100,1)}\nV1 in 0 1\nR1 in out {r}\nR2 out 0 1k\n.end\n";
@@ -794,7 +794,7 @@ fn a_step_point_task_solves_the_transient_of_its_point() {
 fn a_trial_that_ends_in_finish_returns_its_transient_up_to_the_finish() {
     use crate::execution_options::FamilyMember;
     use rspice_core::{ModelFinishPoint, ModelFinishTask};
-    use rspice_simulation_contract::mc_draft::McVariationSource;
+    use rspice_simulation_contract::analysis_spec::McVariationSource;
     let directory = std::env::temp_dir().join(format!(
         "rspice-headless-trial-finish-{}",
         std::process::id()
@@ -872,7 +872,7 @@ fn a_trial_that_ends_in_finish_returns_its_transient_up_to_the_finish() {
 #[test]
 fn a_member_outside_its_study_or_sweep_is_refused_by_name() {
     use crate::execution_options::FamilyMember;
-    use rspice_simulation_contract::mc_draft::McVariationSource;
+    use rspice_simulation_contract::analysis_spec::McVariationSource;
     let path = origin();
     let source = "Member divider\n.param r=1k\nV1 in 0 1\nR1 in out {r}\nR2 out 0 1k\n.end\n";
     for (cards, member, message) in [

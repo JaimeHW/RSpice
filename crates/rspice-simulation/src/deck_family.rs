@@ -26,7 +26,7 @@ use std::sync::Mutex;
 
 use rspice_core::netlist::{AnalysisCommand, MonteCarloCommand, MonteCarloDistribution};
 use rspice_core::{Engine, Netlist, NoAbort, ResourceLimits};
-use rspice_simulation_contract::mc_draft::McVariationSource;
+use rspice_simulation_contract::analysis_spec::McVariationSource;
 
 use crate::execution_options::FamilyMember;
 

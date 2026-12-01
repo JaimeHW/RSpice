@@ -173,7 +173,7 @@ pub enum WorkerAnalysisSpec {
     Parametric,
     MonteCarlo {
         #[serde(default)]
-        variation_source: crate::mc_draft::McVariationSource,
+        variation_source: crate::analysis_spec::McVariationSource,
         /// An older worker's request carries no subset, which the card spells
         /// as an absent `PARAMS` list: vary everything eligible.
         #[serde(default)]

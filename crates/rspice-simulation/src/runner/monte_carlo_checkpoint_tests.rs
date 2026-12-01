@@ -10,7 +10,7 @@ use crate::study::StudyRunConfig;
 use rspice_core::{NoAbort, ResourceLimits};
 use rspice_results::monte_carlo_checkpoint::StudyMonteCarloCheckpoint;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
-use rspice_simulation_contract::mc_draft::McVariationSource;
+use rspice_simulation_contract::analysis_spec::McVariationSource;
 use rspice_vocabulary::product::{AnalysisInstanceId, ObjectRevision};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

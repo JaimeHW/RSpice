@@ -62,7 +62,7 @@ fn monte_carlo_evaluator_compatibility_preserves_saved_op_and_solver_identity() 
             ".mc 2",
             &AnalysisSpec::MonteCarlo {
                 variation_source:
-                    rspice_simulation_contract::mc_draft::McVariationSource::ParameterTolerance,
+                    rspice_simulation_contract::analysis_spec::McVariationSource::ParameterTolerance,
                 params: vec![],
             },
             None,

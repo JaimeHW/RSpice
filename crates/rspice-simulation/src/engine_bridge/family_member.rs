@@ -17,8 +17,8 @@ use std::sync::Mutex;
 
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::netlist::AnalysisCommand;
+use rspice_simulation_contract::analysis_spec::McVariationSource;
 use rspice_simulation_contract::config::AnalysisConfig;
-use rspice_simulation_contract::mc_draft::McVariationSource;
 
 use super::{EngineBridge, SimulationInput, ensure_not_aborted};
 use crate::error::SimulationError;

@@ -47,7 +47,7 @@ pub enum FamilyMember {
     /// trial is a transient.
     MonteCarloTrial {
         index: usize,
-        variation_source: rspice_simulation_contract::mc_draft::McVariationSource,
+        variation_source: rspice_simulation_contract::analysis_spec::McVariationSource,
     },
     /// Point `index` of the deck's `.STEP` sweep, in sweep order. A point is
     /// a transient, a DC sweep, an AC analysis or a noise analysis.

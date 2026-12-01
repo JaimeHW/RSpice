@@ -9,7 +9,7 @@ use crate::error::{SimulationError, ensure_not_aborted};
 use rspice_core::analysis::monte_carlo::Distribution;
 use rspice_core::engine::{MonteCarloStudyConfig, MonteCarloVariationSource};
 use rspice_core::netlist::{AnalysisCommand, MonteCarloDistribution};
-use rspice_simulation_contract::mc_draft::McVariationSource;
+use rspice_simulation_contract::analysis_spec::McVariationSource;
 use rspice_simulation_contract::study_measurement::validate_measurements;
 use rspice_simulation_contract::worker_protocol::AnalysisExecutionEnvironment;
 

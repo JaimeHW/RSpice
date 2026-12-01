@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn both_monte_carlo_sources_apply_confidence_without_changing_trials() {
-        use rspice_simulation_contract::mc_draft::McVariationSource;
+        use rspice_simulation_contract::analysis_spec::McVariationSource;
         for (variation_source, parameter) in [
             (McVariationSource::ParameterTolerance, "1000"),
             (McVariationSource::DeckStatistics, "agauss(1000,100,1)"),

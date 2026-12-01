@@ -283,7 +283,7 @@ fn dc_mismatch_moment_controls_preserve_defaults_and_distinguish_policies() {
 fn an_unauthored_vary_only_leaves_the_plan_digest_unchanged() {
     let monte_carlo = |params: Vec<String>| AnalysisSpec::MonteCarlo {
         variation_source:
-            rspice_simulation_contract::mc_draft::McVariationSource::ParameterTolerance,
+            rspice_simulation_contract::analysis_spec::McVariationSource::ParameterTolerance,
         params,
     };
     let spec = monte_carlo(Vec::new());

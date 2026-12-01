@@ -31,8 +31,8 @@ use rspice_core::analysis::monte_carlo::Distribution;
 use rspice_core::engine::MonteCarloEnvironment;
 #[cfg(test)]
 use rspice_core::engine::MonteCarloStudyConfig;
+use rspice_simulation_contract::analysis_spec::McVariationSource;
 use rspice_simulation_contract::config::AnalysisConfig;
-use rspice_simulation_contract::mc_draft::McVariationSource;
 #[cfg(test)]
 use rspice_vocabulary::product::{AnalysisInstanceId, ObjectRevision};
 #[cfg(test)]

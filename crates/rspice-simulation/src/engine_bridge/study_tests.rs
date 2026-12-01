@@ -176,7 +176,7 @@ fn studio_deck_statistics_executes_native_process_and_expression_variations() {
     let run = || {
         crate::runner::study::monte_carlo::voltages::run(
             deck,
-            rspice_simulation_contract::mc_draft::McVariationSource::DeckStatistics,
+            rspice_simulation_contract::analysis_spec::McVariationSource::DeckStatistics,
             20,
             Some(crate::runner::AnalysisExecutionEnvironment {
                 temperature_celsius: 75.0,

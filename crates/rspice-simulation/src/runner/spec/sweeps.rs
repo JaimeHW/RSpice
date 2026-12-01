@@ -51,7 +51,7 @@ pub(super) fn run_sweep_spec(
 }
 
 fn run_monte_carlo(
-    variation_source: rspice_simulation_contract::mc_draft::McVariationSource,
+    variation_source: rspice_simulation_contract::analysis_spec::McVariationSource,
     options: &SpecExecutionOptions,
     checkpoint_observer: Option<&super::CheckpointObserver<'_>>,
     netlist: &str,

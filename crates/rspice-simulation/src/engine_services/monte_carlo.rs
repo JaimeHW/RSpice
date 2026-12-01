@@ -159,7 +159,7 @@ mod tests {
     use rspice_core::abort_signal::NoAbort;
     use rspice_core::engine::Engine;
     use rspice_core::engine::monte_carlo_deck_trial_seed as trial_seed;
-    use rspice_simulation_contract::mc_draft::McVariationSource;
+    use rspice_simulation_contract::analysis_spec::McVariationSource;
     use rspice_simulation_contract::worker_protocol::AnalysisExecutionEnvironment;
 
     struct AbortOnPoll {
