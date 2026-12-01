@@ -336,14 +336,8 @@ pub(super) fn participation_row(
     let table = || {
         built.get_or_init(|| PointTable::of_in(run_set, &|dimension| resolved.unit_of(dimension)))
     };
-    // As wide as the longest thing it can say for this run set.
-    let says = [
-        RUN_AT_CHOICES[0].to_owned(),
-        RUN_AT_CHOICES[1].to_owned(),
-        format!("{}: {matrix} of {matrix}", RUN_AT_CHOICES[2]),
-    ];
     let picked = rspice_ui_kit::panels::property_row_control(ui, "Points", |ui| {
-        let width = super::analysis_form::choice_width(ui, &says);
+        let width = super::analysis_form::choice_width(ui);
         crate::ui::widgets::select_panel(
             ui,
             "analysis-run-at",

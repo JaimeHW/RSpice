@@ -138,7 +138,7 @@ fn accuracy_row(ui: &mut Ui, setup: &mut TranSetup, facts: &AccuracyFacts) {
     let hover = accuracy_hover(setup, facts, &stated);
     let picked = field_cell(ui, "Accuracy", Some(&hover), |ui| {
         let salt = format!("analysis-field-{}-accuracy", ui.id().value());
-        let width = choice_width(ui, &choices);
+        let width = choice_width(ui);
         select(ui, &salt, "Accuracy", shown, &choices, width)
     });
     if let Some(index) = picked {

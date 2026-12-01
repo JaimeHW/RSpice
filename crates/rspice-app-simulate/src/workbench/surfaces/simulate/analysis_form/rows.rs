@@ -6,12 +6,13 @@ use rspice_ui_kit::widgets::control_height;
 
 const XF_ENABLED_CHOICES: &[&str] = &["Enabled", "Disabled"];
 
-/// The width of a well that holds a number or a short value: a quantity, a
-/// count, a tolerance, a word such as `auto`.
+/// The room a number or a short value needs: a quantity, a count, a
+/// tolerance, a word such as `auto`. Half the form's value column.
 pub(crate) const VALUE_WELL_WIDTH: f32 = 140.0;
 
-/// The width of a well that holds a name, an expression or a list: two value
-/// wells and the gap between them, so a picker beside a value fills it.
+/// The width of the form's value column, which every well and chooser of a
+/// form spans: two value wells and the gap between them, room for a name, an
+/// expression or a list.
 pub(crate) const NAME_WELL_WIDTH: f32 = 2.0 * VALUE_WELL_WIDTH + tokens::FORM_ROW_GAP;
 
 /// The memory key under which a form's wells are asked to fill their rows.
@@ -49,12 +50,11 @@ fn control_columns(ui: &Ui, width: f32) -> (f32, f32) {
     (label_left, wells_from(ui).unwrap_or(value_left))
 }
 
-/// How wide a value's well stands in the row `ui` lays out.
+/// How wide a value's well stands in the row `ui` lays out: the form's one
+/// value column, as wide as a name's, so every control of a form ends on the
+/// same right edge.
 pub(crate) fn value_width(ui: &Ui) -> f32 {
-    if wells_fill(ui) {
-        return ui.available_width();
-    }
-    VALUE_WELL_WIDTH.min(ui.available_width())
+    name_width(ui)
 }
 
 /// How wide a name's well stands in the row `ui` lays out.
@@ -65,15 +65,10 @@ pub(crate) fn name_width(ui: &Ui) -> f32 {
     NAME_WELL_WIDTH.min(ui.available_width())
 }
 
-/// How wide a chooser of `options` stands: as its longest choice needs, never
-/// narrower than a value's well nor wider than a name's.
-pub(crate) fn choice_width(ui: &Ui, options: &[String]) -> f32 {
-    if wells_fill(ui) {
-        return ui.available_width();
-    }
-    crate::ui::widgets::select_width(ui, options)
-        .clamp(VALUE_WELL_WIDTH, NAME_WELL_WIDTH)
-        .min(ui.available_width())
+/// How wide a chooser stands: the form's one value column, whatever its
+/// choices, so a form's choosers and wells end on the same right edge.
+pub(crate) fn choice_width(ui: &Ui) -> f32 {
+    name_width(ui)
 }
 
 /// One field of a form: the kit's property row, its label in the label
@@ -404,7 +399,7 @@ pub(in crate::workbench::surfaces) fn choice_row(
             .collect::<Vec<_>>();
         let current = options.get(*value).map_or("Choose one", String::as_str);
         let salt = format!("analysis-field-{}-{label}", ui.id().value());
-        let width = choice_width(ui, &options);
+        let width = choice_width(ui);
         if let Some(index) = select(ui, &salt, label, current, &options, width) {
             *value = index;
             true
@@ -483,7 +478,7 @@ pub(super) fn choice_row_with_disabled(
             .collect::<Vec<_>>();
         let current = options.get(*value).map_or("Choose one", String::as_str);
         let salt = format!("analysis-field-disabled-{}-{label}", ui.id().value());
-        let width = choice_width(ui, &options);
+        let width = choice_width(ui);
         if let Some(index) =
             select_with_disabled(ui, &salt, label, current, &options, disabled, width)
         {
@@ -508,9 +503,8 @@ pub(super) fn mono_input_with_suffix(
         .layout_no_wrap(suffix.to_owned(), suffix_font.clone(), t.color.text_dim)
         .size()
         .x;
-    // A value's well, and its unit after it.
-    let width =
-        (VALUE_WELL_WIDTH + ENVELOPE_INLINE_CONTROL_GAP + suffix_width).min(ui.available_width());
+    // A value's well, and its unit after it, across the form's value column.
+    let width = value_width(ui);
     ui.allocate_ui_with_layout(
         vec2(width, control_height(ui)),
         Layout::left_to_right(Align::Center),

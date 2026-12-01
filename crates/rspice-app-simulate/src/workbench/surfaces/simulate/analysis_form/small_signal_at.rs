@@ -53,7 +53,7 @@ pub(super) fn rows(
     };
     let picked = field_cell(ui, "At", Some(hover), |ui| {
         let salt = format!("analysis-field-{}-at", ui.id().value());
-        let width = choice_width(ui, &choices);
+        let width = choice_width(ui);
         select(ui, &salt, "At", &shown, &choices, width)
     });
     if let Some(index) = picked {

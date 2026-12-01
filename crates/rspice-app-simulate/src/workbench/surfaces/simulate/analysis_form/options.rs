@@ -233,7 +233,7 @@ fn field(
             let current = row.effective.clone();
             option_field(ui, shown, &tooltip, |ui| {
                 let salt = format!("analysis-option-{}", row.option.key());
-                let width = super::choice_width(ui, &choices);
+                let width = super::choice_width(ui);
                 select(ui, &salt, label, &current, &choices, width)
                     .and_then(|index| choices.get(index).cloned())
             })
