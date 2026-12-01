@@ -544,12 +544,12 @@ hex-encoded `Option:` chunks.
 
 ## Structured studies (`study`)
 
-A study is a version-1 JSON document naming a circuit and a graph of typed
+A study is a version-2 JSON document naming a circuit and a graph of typed
 analysis tasks:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "54dac9d3-e7c4-46d3-b2ae-9db058426b19",
   "circuit": { "path": "circuits/divider.cir" },
   "tasks": [
@@ -610,8 +610,9 @@ netlist each task executed, and the retained typed results with their native
 payloads, complex samples, units, result digests and the prepared-run receipt.
 It is published only after every task and its results validate, so a failure
 leaves an existing output unchanged, and it may not replace the study, circuit,
-include or configuration files. `save_policy.maximum_storage_bytes` bounds the
-retained evidence and the final document. Ctrl-C and `--timeout` cancel the run
+include or configuration files. `retention.disk_per_run_bytes` bounds the
+retained evidence and the final document; a study that states a `save_policy`
+and no `retention` is bounded at 10 GiB, the Preferences default. Ctrl-C and `--timeout` cancel the run
 (exit 130 and 124), and solver failures and failed authored measurements exit
 nonzero. STB margins that fall outside the swept band are recorded as
 unavailable without failing the study. Successful preparation is not evidence

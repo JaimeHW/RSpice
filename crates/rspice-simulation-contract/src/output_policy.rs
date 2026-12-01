@@ -86,20 +86,17 @@ impl SavedPrecision {
     }
 }
 
-/// Plan-owned result delivery and retention policy. These controls are part of
-/// the executable plan rather than project-global UI preferences: switching a
-/// plan switches the policy, and a prepared snapshot authenticates it.
+/// Plan-owned result delivery policy. These controls are part of the
+/// executable plan rather than project-global UI preferences: switching a
+/// plan switches the policy, and a prepared snapshot authenticates it. How
+/// many runs are kept, and the disk one may take, are the project's: see
+/// [`RunRetention`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationSavePolicy {
     /// How the plan chooses the quantities retained in each result dataset.
     #[serde(default)]
     pub output_selection_mode: OutputSelectionMode,
-    /// Maximum retained datasets produced by this plan. Golden baselines are
-    /// exempt and may make the limit temporarily unenforceable.
-    pub retained_dataset_limit: usize,
-    /// Hard preflight ceiling for the bounded saved-output forecast.
-    pub maximum_storage_bytes: u64,
     /// Whether contracts requesting live delivery may open a live stream.
     pub live_streaming_enabled: bool,
     /// Whether accepted transient samples are retained as failure diagnostics
@@ -131,8 +128,6 @@ impl Default for SimulationSavePolicy {
     fn default() -> Self {
         Self {
             output_selection_mode: OutputSelectionMode::SaveAll,
-            retained_dataset_limit: 20,
-            maximum_storage_bytes: 10 * 1024 * 1024 * 1024,
             live_streaming_enabled: true,
             retain_failure_diagnostics: true,
             levels: None,
@@ -153,39 +148,14 @@ impl SimulationSavePolicy {
             || self.power
             || self.device_quantities
     }
-
-    pub fn validate(self) -> Result<(), String> {
-        if self.retained_dataset_limit == 0 || self.retained_dataset_limit > 10_000 {
-            return Err("Plan retention must be from 1 through 10,000 datasets.".to_owned());
-        }
-        if self.maximum_storage_bytes == 0 {
-            return Err("The results storage limit must be greater than zero.".to_owned());
-        }
-        Ok(())
-    }
-
-    /// This policy with `retention`'s counts in place of the plan's own:
-    /// how many runs are kept, and the disk one may take, are the
-    /// project's to say. `None` keeps the plan's, as a study document
-    /// states them.
-    #[must_use]
-    pub fn retained_under(self, retention: Option<RunRetention>) -> Self {
-        let Some(retention) = retention else {
-            return self;
-        };
-        Self {
-            retained_dataset_limit: retention.runs_kept.clamp(1, RunRetention::MOST_RUNS_KEPT),
-            maximum_storage_bytes: retention.disk_per_run_bytes.max(1),
-            ..self
-        }
-    }
 }
 
 /// What a project keeps of its runs: how many each plan keeps, and the disk
 /// one run's saved outputs may take. Preferences give the default and the
-/// Results run list sets the project's own; a run is prepared under it,
-/// whatever its plan's [`SimulationSavePolicy`] counts say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Results run list sets the project's own, and every run is prepared under
+/// it. A study document states its own or takes the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunRetention {
     /// Runs a plan keeps before the oldest is dropped. Baselines are always
     /// kept.
@@ -197,7 +167,13 @@ pub struct RunRetention {
 }
 
 impl RunRetention {
-    /// The most runs a plan may keep, as [`SimulationSavePolicy::validate`]
-    /// bounds them.
+    /// The most runs a plan may keep.
     pub const MOST_RUNS_KEPT: usize = 10_000;
+
+    /// What Preferences keep until someone says otherwise: 20 runs a plan,
+    /// and 10 GiB a run.
+    pub const DEFAULT: Self = Self {
+        runs_kept: 20,
+        disk_per_run_bytes: 10 * 1024 * 1024 * 1024,
+    };
 }

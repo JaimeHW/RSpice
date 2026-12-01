@@ -22,7 +22,7 @@ use rspice_model_library::{
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
-pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 29;
+pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 31;
 
 /// Versioned, project-owned inputs required to reproduce a simulation plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]

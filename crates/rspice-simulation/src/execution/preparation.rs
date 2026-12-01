@@ -38,6 +38,9 @@ use rspice_vocabulary::canonical::content_digest;
 use rspice_vocabulary::product::ProcessCorner;
 use std::path::Path;
 
+/// What a project keeps of its runs, which [`RunPreparationInputs`] names.
+pub use rspice_simulation_contract::output_policy::RunRetention;
+
 pub struct RunPreparationInputs<'a, R, A> {
     pub analysis: AnalysisInputs<'a, R, A>,
     pub technology: ProjectTechnologyInputs<'a>,
@@ -75,9 +78,8 @@ pub struct RunPreparationInputs<'a, R, A> {
     /// The project's Added lines; the configured root's block ends every
     /// deck of the run.
     pub added_lines: &'a [rspice_design::added_lines::AddedLines],
-    /// What the project keeps of its runs, which the run is prepared under
-    /// in place of its plan's own counts. `None` keeps the plan's.
-    pub retention: Option<rspice_simulation_contract::output_policy::RunRetention>,
+    /// What the project keeps of its runs, which the run is prepared under.
+    pub retention: RunRetention,
 }
 
 impl<R, A> RunPreparationInputs<'_, R, A> {
@@ -91,11 +93,8 @@ impl<R, A> RunPreparationInputs<'_, R, A> {
     /// The plan's save policy under the project's retention: what the run
     /// saves is the plan's, how many runs are kept and the disk one may take
     /// are the project's.
-    fn save_policy(&self) -> rspice_simulation_contract::output_policy::SimulationSavePolicy {
-        self.analysis
-            .sim_setup
-            .save_policy
-            .retained_under(self.retention)
+    fn save_policy(&self) -> SavePolicy {
+        SavePolicy::plan_owned(self.analysis.sim_setup.save_policy, self.retention)
     }
 
     /// `executable_netlist` parsed and flattened once, under this run's
@@ -394,7 +393,8 @@ where
             inputs.analysis.sim_setup.reference_pvt,
             tasks.iter().map(|task| (task.instance_id(), task.run_at())),
         ),
-        &inputs.save_policy(),
+        inputs.analysis.sim_setup.save_policy.output_selection_mode,
+        inputs.retention.disk_per_run_bytes.max(1),
     )?;
     let tasks = attach_saved_output_contracts(tasks, &effective_saved_outputs)?;
     if tasks.is_empty() {
@@ -705,16 +705,7 @@ where
             run_set: Some(prepared_run_set),
             tasks,
             executable_netlist: netlist,
-            save_policy: {
-                let policy = inputs.save_policy();
-                SavePolicy::PlanOwned {
-                    output_selection_mode: policy.output_selection_mode,
-                    retained_dataset_limit: policy.retained_dataset_limit,
-                    maximum_storage_bytes: policy.maximum_storage_bytes,
-                    live_streaming_enabled: policy.live_streaming_enabled,
-                    retain_failure_diagnostics: policy.retain_failure_diagnostics,
-                }
-            },
+            save_policy: inputs.save_policy(),
             model_identities,
             project_model_sources,
             specifications,
@@ -1633,7 +1624,7 @@ mod tests {
                 compilation: None,
                 design_checks: rspice_design::drc::DrcConfig::default(),
                 added_lines: &[],
-                retention: None,
+                retention: rspice_simulation_contract::output_policy::RunRetention::DEFAULT,
             }
         }
     }

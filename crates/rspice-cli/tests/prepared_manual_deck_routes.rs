@@ -125,7 +125,7 @@ fn prepared_manual_snapshot(
         compilation: None,
         design_checks: Default::default(),
         added_lines: &[],
-        retention: None,
+        retention: rspice_simulation::execution::preparation::RunRetention::DEFAULT,
     };
     build_prepared_manual_deck(
         &inputs,

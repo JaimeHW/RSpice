@@ -5,7 +5,7 @@ use crate::preparation::{PreparationError, PreparationStage};
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::capture_group::{CaptureGroup, CaptureGroupMembership};
-use rspice_simulation_contract::output_policy::SimulationSavePolicy;
+use rspice_simulation_contract::output_policy::OutputSelectionMode;
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::product::AnalysisInstanceId;
 
@@ -58,8 +58,8 @@ pub fn plan_capture_workload<'a>(
     CaptureWorkload::narrowed(points_by_analysis, matrix, engine_task_points)
 }
 
-/// Refuse a plan whose retained evidence provably would not fit its declared
-/// ceiling.
+/// Refuse a plan whose retained evidence provably would not fit the disk one
+/// run may take, `storage_limit`.
 ///
 /// Only a lower bound refuses: [`CaptureLedger::proven_bytes`], from the same
 /// fold over the same groups the Save page's ledger prints, priced over the
@@ -75,7 +75,8 @@ pub fn validate_plan_saved_output_budget<'a>(
     membership: &CaptureGroupMembership,
     tasks: impl Iterator<Item = (AnalysisInstanceId, &'a AnalysisSpec)> + Clone,
     workload: &crate::capture_ledger::CaptureWorkload,
-    policy: &SimulationSavePolicy,
+    output_selection_mode: OutputSelectionMode,
+    storage_limit: u64,
 ) -> Result<(), PreparationError> {
     let reports = outputs
         .iter()
@@ -86,17 +87,17 @@ pub fn validate_plan_saved_output_budget<'a>(
         outputs,
         &reports,
         membership,
-        policy.output_selection_mode,
+        output_selection_mode,
         workload,
     );
     let forecast = ledger.proven_bytes();
-    if forecast > policy.maximum_storage_bytes {
+    if forecast > storage_limit {
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
                 "Saved outputs need at least {}, more than a run's {} storage limit",
                 rspice_simulation_contract::run_set::format_bytes(forecast),
-                rspice_simulation_contract::run_set::format_bytes(policy.maximum_storage_bytes)
+                rspice_simulation_contract::run_set::format_bytes(storage_limit)
             ),
         ));
     }

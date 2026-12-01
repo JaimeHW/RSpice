@@ -127,7 +127,7 @@ fn run_preparation_inputs_reading<'a>(
         compilation,
         design_checks: model.configured_root_design_check_config(),
         added_lines: &model.workspace.content.added_lines,
-        retention: Some(model.run_retention()),
+        retention: model.run_retention(),
     }
 }
 
@@ -399,7 +399,7 @@ impl FrozenRunInputs {
             compilation: self.compilation.as_ref(),
             design_checks: self.design_checks.clone(),
             added_lines: &self.added_lines,
-            retention: Some(self.retention),
+            retention: self.retention,
         }
     }
 }

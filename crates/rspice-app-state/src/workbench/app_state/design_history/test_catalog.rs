@@ -249,7 +249,6 @@ impl Model {
             );
         next.setup.session.options_draft =
             crate::simulation::plan::OptionsDialogState::from_options(&next.setup.options);
-        next.setup.save_policy.retained_dataset_limit = self.preferences.runs_kept();
         next.setup.model_bindings = model_bindings;
         next.workspace.content.migrate_inactive_plan_data(id);
         next.workspace.content.sync_legacy_specs_projection(id);

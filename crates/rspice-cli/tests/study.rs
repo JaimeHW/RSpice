@@ -29,7 +29,7 @@ fn fixture(root: &Path) -> Value {
     )
     .unwrap();
     json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "id": "54dac9d3-e7c4-46d3-b2ae-9db058426b19",
         "circuit": {"path": "circuits/divider.cir"},
         "tasks": [
@@ -249,10 +249,10 @@ fn study_run_protects_inputs_and_preserves_outputs_on_storage_failure() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(std::fs::read(&included).unwrap(), original);
     document["save_policy"] = json!({
-        "output_selection_mode": "save_all", "retained_dataset_limit": 1,
-        "maximum_storage_bytes": 5000, "live_streaming_enabled": false,
+        "output_selection_mode": "save_all", "live_streaming_enabled": false,
         "retain_failure_diagnostics": false
     });
+    document["retention"] = json!({"runs_kept": 1, "disk_per_run_bytes": 5000});
     save(&root, &document);
     let destination = root.join("result.json");
     std::fs::write(&destination, "previous result").unwrap();
@@ -1121,7 +1121,7 @@ fn data_file_study(root: &Path, circuit: &str) -> std::path::PathBuf {
     save(
         root,
         &json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "id": "0b6f0a4e-5f3c-4a39-9a43-3f3c6f0e2c71",
             "circuit": {"path": "circuits/stimulus.cir"},
             "tasks": [{"id": "replay", "analysis": {"Transient": {

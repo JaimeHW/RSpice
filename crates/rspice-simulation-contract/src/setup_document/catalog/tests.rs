@@ -39,7 +39,7 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
     let source_id = setup.analysis_plan.as_ref().unwrap().id();
     let source_instance_id = setup.analysis_plan.as_ref().unwrap().instances()[0].id();
     setup.options.reltol = 2.5e-5;
-    setup.save_policy.retained_dataset_limit = 7;
+    setup.save_policy.levels = Some(7);
     setup
         .run_set
         .dimensions
@@ -82,7 +82,7 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
     assert_eq!(setup.analysis_plan.as_ref().unwrap().id(), clone_id);
     assert_ne!(clone_id, source_id);
     assert_eq!(setup.options.reltol, 2.5e-5);
-    assert_eq!(setup.save_policy.retained_dataset_limit, 7);
+    assert_eq!(setup.save_policy.levels, Some(7));
     assert_eq!(clone.source_plan_id, source_id);
     assert_eq!(
         clone.analysis_identity_map,
@@ -127,7 +127,7 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         sources: vec!["VCORE".to_owned()],
     };
     setup.model_bindings[0].selected_corner = Some("FF".to_owned());
-    setup.save_policy.retained_dataset_limit = 3;
+    setup.save_policy.levels = Some(3);
 
     setup
         .activate_plan(source_id)
@@ -159,7 +159,7 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         Some("TT"),
         "switching restores the source plan's model section"
     );
-    assert_eq!(setup.save_policy.retained_dataset_limit, 7);
+    assert_eq!(setup.save_policy.levels, Some(7));
     assert_eq!(
         setup.inactive_plans()[0]
             .run_set()
@@ -179,12 +179,7 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         Some("FF"),
         "the clone retains its independently edited model section"
     );
-    assert_eq!(
-        setup.inactive_plans()[0]
-            .save_policy()
-            .retained_dataset_limit,
-        3
-    );
+    assert_eq!(setup.inactive_plans()[0].save_policy().levels, Some(3));
 }
 
 #[test]
@@ -341,7 +336,7 @@ fn a_duplicate_copies_every_part_of_the_setup() {
     let source_instance = clone_instance_id(&setup);
     setup.rename_plan(source, "ota_ac").unwrap();
     setup.options.reltol = 2.5e-5;
-    setup.save_policy.retained_dataset_limit = 7;
+    setup.save_policy.levels = Some(7);
     setup.reference_pvt.temperature_celsius = 85.0;
     setup.design_configuration = DesignConfiguration::Named(ConfigurationSetId::new());
     setup

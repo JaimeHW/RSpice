@@ -90,6 +90,24 @@ pub enum SavePolicy {
 }
 
 impl SavePolicy {
+    /// What a plan saves, under what its project keeps: the plan's choices,
+    /// with the runs kept and the disk one run may take from `retention`.
+    pub fn plan_owned(
+        policy: rspice_simulation_contract::output_policy::SimulationSavePolicy,
+        retention: rspice_simulation_contract::output_policy::RunRetention,
+    ) -> Self {
+        Self::PlanOwned {
+            output_selection_mode: policy.output_selection_mode,
+            retained_dataset_limit: retention.runs_kept.clamp(
+                1,
+                rspice_simulation_contract::output_policy::RunRetention::MOST_RUNS_KEPT,
+            ),
+            maximum_storage_bytes: retention.disk_per_run_bytes.max(1),
+            live_streaming_enabled: policy.live_streaming_enabled,
+            retain_failure_diagnostics: policy.retain_failure_diagnostics,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::RetainEngineProducedResults => "Retain engine-produced results",

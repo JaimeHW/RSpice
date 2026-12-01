@@ -14,7 +14,7 @@ const CIRCUIT: &str =
 
 fn example() -> Value {
     json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "id": "5001d7f3-8c60-42d0-9b18-0668251b1a0d",
         "circuit": { "path": "divider.cir" },
         "tasks": [{ "id": "bias", "analysis": "DcOp" }]
@@ -55,10 +55,10 @@ fn study_decode_rejects_unknown_fields_duplicates_trailing_values_and_versions()
     document["tasks"][0]["analysis_line"] = json!(".include unwanted.cir");
     assert!(decode(&document).is_err());
     document = example();
-    document["schema_version"] = json!(2);
+    document["schema_version"] = json!(1);
     assert!(matches!(
         decode(&document),
-        Err(StudyDocumentError::UnsupportedVersion(2))
+        Err(StudyDocumentError::UnsupportedVersion(1))
     ));
     document = example();
     document["id"] = json!("00000000-0000-0000-0000-000000000000");
@@ -67,7 +67,7 @@ fn study_decode_rejects_unknown_fields_duplicates_trailing_values_and_versions()
         format!("{} {{}}", example()),
         example()
             .to_string()
-            .replacen('{', "{\"schema_version\":1,", 1),
+            .replacen('{', "{\"schema_version\":2,", 1),
     ] {
         assert!(StudyDocument::from_json(&source, 1024 * 1024, &NoAbort).is_err());
     }

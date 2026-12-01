@@ -93,7 +93,7 @@ fn prepared_manual_run(source: &str, origin: &Path) -> Vec<Observation> {
         compilation: None,
         design_checks: Default::default(),
         added_lines: &[],
-        retention: None,
+        retention: rspice_simulation::execution::preparation::RunRetention::DEFAULT,
     };
     let snapshot = build_prepared_manual_deck(
         &inputs,

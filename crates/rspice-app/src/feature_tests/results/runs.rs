@@ -1026,7 +1026,6 @@ fn the_datasets_tab_draws_only_the_rows_in_view() {
     const RUNS: usize = 120;
     let mut state = session_with_a_run();
     state.model.simulation.retained.retained_dataset_limit = Some(RUNS);
-    state.model.sim_setup.save_policy.retained_dataset_limit = RUNS;
     for _ in 1..RUNS {
         run_plan(&mut state, [0.0, 0.2, 0.4, 1.0, 0.1]);
     }

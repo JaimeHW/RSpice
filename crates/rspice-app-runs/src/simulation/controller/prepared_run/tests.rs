@@ -2093,15 +2093,12 @@ fn dispatch_refuses_a_run_whose_added_lines_changed_after_its_check() {
 }
 
 /// A run is prepared under what the project keeps of its runs: its own
-/// counts where it sets them, else the ones Preferences set, whatever the
-/// plan's policy says; the frozen preparation a press hands the worker reads
-/// the same.
+/// counts where it sets them, else the ones Preferences set; the frozen
+/// preparation a press hands the worker reads the same.
 #[test]
 fn a_run_is_prepared_under_the_projects_retention_else_the_preferences() {
     use rspice_app_state::workbench::preferences::ScalarPreference;
     let mut state = runnable_state();
-    state.model.sim_setup.save_policy.retained_dataset_limit = 3;
-    state.model.sim_setup.save_policy.maximum_storage_bytes = 3 << 30;
     state
         .model
         .preferences

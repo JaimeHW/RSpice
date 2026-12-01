@@ -22,7 +22,6 @@ pub enum SimulationPlanCatalogError {
     /// A position past the end of the tests list.
     PositionOutOfRange(usize),
     InvalidModelBindings(String),
-    InvalidSavePolicy(String),
     InvalidPlan(AnalysisPlanError),
     /// A shared variable that is not a valid variable: its name and why.
     InvalidSharedVariable {
@@ -59,7 +58,6 @@ impl fmt::Display for SimulationPlanCatalogError {
                 position.saturating_add(1)
             ),
             Self::InvalidModelBindings(error) => formatter.write_str(error),
-            Self::InvalidSavePolicy(error) => formatter.write_str(error),
             Self::InvalidPlan(error) => error.fmt(formatter),
             Self::InvalidSharedVariable { name, reason } => {
                 write!(

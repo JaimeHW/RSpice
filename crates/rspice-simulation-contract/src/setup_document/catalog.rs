@@ -578,9 +578,6 @@ impl SimulationSetupDocument {
         ids.insert(active.id());
         validate_model_binding_list(&self.model_bindings)
             .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
-        self.save_policy
-            .validate()
-            .map_err(SimulationPlanCatalogError::InvalidSavePolicy)?;
 
         for stored in &self.inactive_plans {
             if !names.insert(stored.name().uniqueness_key()) {
@@ -595,10 +592,6 @@ impl SimulationSetupDocument {
             }
             validate_model_binding_list(stored.model_bindings())
                 .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
-            stored
-                .save_policy()
-                .validate()
-                .map_err(SimulationPlanCatalogError::InvalidSavePolicy)?;
             stored.analysis_plan().validate_structure()?;
         }
         self.validate_shared_variables()

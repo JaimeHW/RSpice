@@ -28,14 +28,12 @@ impl StudyDocument {
         input.preparation_limits = limits;
         input.execution_limits = limits;
         input.saved_outputs = self.saved_outputs.clone();
-        if let Some(policy) = self.save_policy {
-            input.save_policy = SavePolicy::PlanOwned {
-                output_selection_mode: policy.output_selection_mode,
-                retained_dataset_limit: policy.retained_dataset_limit,
-                maximum_storage_bytes: policy.maximum_storage_bytes,
-                live_streaming_enabled: policy.live_streaming_enabled,
-                retain_failure_diagnostics: policy.retain_failure_diagnostics,
-            };
+        if self.save_policy.is_some() || self.retention.is_some() {
+            input.save_policy = SavePolicy::plan_owned(
+                self.save_policy.unwrap_or_default(),
+                self.retention
+                    .unwrap_or(rspice_simulation_contract::output_policy::RunRetention::DEFAULT),
+            );
         }
         Ok(input)
     }

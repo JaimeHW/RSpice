@@ -88,7 +88,6 @@ impl SimSetupState {
         preferences: &crate::workbench::preferences::UserPreferences,
     ) -> Self {
         let mut setup = Self::new();
-        setup.save_policy.retained_dataset_limit = preferences.runs_kept();
         setup.options = Self::preferred_solver_options(preferences);
         setup.session.options_draft =
             crate::simulation::plan::OptionsDialogState::from_options(&setup.options);
@@ -197,30 +196,5 @@ mod tests {
             .unwrap()
             .insert("unexpected".to_owned(), serde_json::json!(true));
         assert!(serde_json::from_value::<SimSetupState>(wire).is_err());
-    }
-
-    /// A new project's plan keeps the number of runs Preferences sets, and
-    /// the shipped number is the one a plan has always kept.
-    #[test]
-    fn a_new_plan_keeps_the_runs_preferences_set() {
-        let mut preferences = crate::workbench::preferences::UserPreferences::default();
-        assert_eq!(
-            SimSetupState::new_with_user_preferences(&preferences)
-                .save_policy
-                .retained_dataset_limit,
-            SimulationSavePolicy::default().retained_dataset_limit
-        );
-        preferences
-            .set_scalar(
-                crate::workbench::preferences::ScalarPreference::RunsKept,
-                50,
-            )
-            .expect("fifty runs is an offered count");
-        assert_eq!(
-            SimSetupState::new_with_user_preferences(&preferences)
-                .save_policy
-                .retained_dataset_limit,
-            50
-        );
     }
 }

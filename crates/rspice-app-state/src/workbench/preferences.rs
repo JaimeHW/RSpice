@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use rspice_simulation_contract::output_policy::RunRetention;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -908,12 +909,11 @@ impl ScalarPreference {
             // Auto, for the reason the solver's threads default to every
             // core: a session moves between machines.
             Self::SimultaneousTasks => 0,
-            Self::RunsKept => 20,
+            Self::RunsKept => RunRetention::DEFAULT.runs_kept as u32,
             // The conventional depth of an EDA File menu.
             Self::RecentFilesListed => 8,
             Self::CheckpointBudgetMib => 512,
-            // 10 GiB, what a plan's own budget has always defaulted to.
-            Self::DiskPerRunMib => 10 * 1024,
+            Self::DiskPerRunMib => (RunRetention::DEFAULT.disk_per_run_bytes >> 20) as u32,
         }
     }
 

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use rspice_core::abort_signal::AbortSignal;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::numeric_override::AnalysisNumericOverride;
-use rspice_simulation_contract::output_policy::SimulationSavePolicy;
+use rspice_simulation_contract::output_policy::{RunRetention, SimulationSavePolicy};
 use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::product::SimulationPlanId;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ mod lowering;
 #[cfg(test)]
 mod tests;
 
-pub const STUDY_SCHEMA_VERSION: u32 = 1;
+pub const STUDY_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +38,11 @@ pub struct StudyDocument {
     pub saved_outputs: Vec<SavedOutput>,
     #[serde(default)]
     pub save_policy: Option<SimulationSavePolicy>,
+    /// The runs kept and the disk the run's results may take. A document
+    /// that states a save policy and no retention takes what Preferences
+    /// keep by default.
+    #[serde(default)]
+    pub retention: Option<RunRetention>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,7 +98,7 @@ pub enum StudyDocumentError {
     Json(#[from] serde_json::Error),
     #[error("Unknown study field: {0}")]
     UnknownField(String),
-    #[error("Unsupported study schema version {0}; supported version is 1")]
+    #[error("Unsupported study schema version {0}; supported version is {supported}", supported = STUDY_SCHEMA_VERSION)]
     UnsupportedVersion(u32),
     #[error("Unsupported study capability [{capability}]: {detail}")]
     UnsupportedCapability {
@@ -152,8 +157,15 @@ impl StudyDocument {
         {
             return Err(invalid("include search paths must not be empty"));
         }
-        if let Some(policy) = self.save_policy {
-            policy.validate().map_err(invalid)?;
+        if let Some(retention) = self.retention {
+            if !(1..=RunRetention::MOST_RUNS_KEPT).contains(&retention.runs_kept) {
+                return Err(invalid("retention.runs_kept must be from 1 through 10,000"));
+            }
+            if retention.disk_per_run_bytes == 0 {
+                return Err(invalid(
+                    "retention.disk_per_run_bytes must be greater than zero",
+                ));
+            }
         }
         Ok(())
     }

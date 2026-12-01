@@ -394,7 +394,7 @@ fn check_storage(bytes: u64, limit: u64) -> Result<(), CliError> {
     if bytes > limit {
         Err(failure::classified(
             format!(
-                "study result storage requires {bytes} bytes; save_policy.maximum_storage_bytes is {limit}"
+                "study result storage requires {bytes} bytes; a run may take {limit} (retention.disk_per_run_bytes)"
             ),
             "study.storage_limit",
             rspice_core::SimulationErrorCategory::ResourceLimit,
