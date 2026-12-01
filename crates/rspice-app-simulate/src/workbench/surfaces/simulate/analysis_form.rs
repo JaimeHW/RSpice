@@ -93,6 +93,16 @@ pub(super) struct OpContextAvailability {
     pub previous_state: bool,
     pub compatible_previous_state: bool,
     pub soa_violations: bool,
+    /// How many node sets the Options page holds: the user node voltages.
+    pub node_sets: usize,
+    /// Why From run… has nothing to fill them from, when it has not.
+    pub from_run: Option<&'static str>,
+}
+
+/// Where the operating-point form's From run… was pressed, kept for the
+/// editor to open the node sets' picker under it.
+pub(super) fn op_from_run_id() -> egui::Id {
+    egui::Id::new("workbench.simulate.op.from-run")
 }
 
 /// Render the form for `draft`.

@@ -430,6 +430,22 @@ pub(super) fn analysis_editor(
     if let Some(action) = checkpoint_action {
         transient_checkpoint_exchange::apply(cx, action);
     }
+    // The operating-point form's From run… fills the node sets, the user
+    // node voltages its initial guess starts from.
+    if let Some(anchor) =
+        ui.data_mut(|data| data.remove_temp::<egui::Pos2>(analysis_form::op_from_run_id()))
+    {
+        super::page_solver::open_from_run(
+            cx,
+            rspice_simulation_contract::options::StartupKind::NodeSet,
+            anchor,
+        );
+    }
+    super::page_solver::from_run_picker(
+        ui,
+        cx,
+        rspice_simulation_contract::options::StartupKind::NodeSet,
+    );
     let form_anchor_y = editor_response.inner;
     let form_anchor_content_y = content_space_anchor(form_anchor_y, scroll_content_origin_y);
 
@@ -831,6 +847,8 @@ impl FormContext {
             previous_state,
             compatible_previous_state,
             soa_violations,
+            node_sets: model.sim_setup.options.nodesets.len(),
+            from_run: super::page_solver::from_run_unavailable(model),
         };
         // Every field that names a net, a part, a source or a loop probe offers
         // the design's names of its kind and checks what it holds against them.

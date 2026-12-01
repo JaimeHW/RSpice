@@ -159,6 +159,31 @@ pub(super) fn op_temperature_row(
     });
 }
 
+/// The user node voltages: the Options page's node sets, counted, and From
+/// run… to fill them from an operating point a kept run solved.
+fn op_node_voltages_row(ui: &mut Ui, op_context: OpContextAvailability) {
+    let count = match op_context.node_sets {
+        0 => "No node sets".to_owned(),
+        1 => "1 node set".to_owned(),
+        n => format!("{n} node sets"),
+    };
+    field_cell(ui, OP_NODE_VOLTAGES, None, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(count);
+            let from = crate::ui::widgets::Button::new("From run\u{2026}")
+                .unavailable(op_context.from_run)
+                .show(ui);
+            if from.clicked() && op_context.from_run.is_none() {
+                let anchor = from.rect.left_bottom();
+                ui.data_mut(|data| data.insert_temp(super::op_from_run_id(), anchor));
+            }
+        });
+    });
+}
+
+/// The caption of the row that states the user node voltages.
+const OP_NODE_VOLTAGES: &str = "Node voltages";
+
 /// Render the operating-point fields.
 pub(super) fn fields(ui: &mut Ui, setup: &mut OpDialogState, op_context: OpContextAvailability) {
     setup.ensure_initialized();
@@ -175,6 +200,9 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut OpDialogState, op_context: OpConte
         &mut setup.initial_guess_idx,
         &initial_guess_disabled,
     );
+    if setup.initial_guess_idx == 2 {
+        op_node_voltages_row(ui, op_context);
+    }
     if setup.initial_guess_idx == 4 {
         ui.small("Use the latest saved OP as a starting guess across circuit changes. Node and branch names must still match; each point is solved again.");
     }

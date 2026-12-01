@@ -988,3 +988,145 @@ fn a_row_naming_a_net_the_design_lost_is_marked_and_refuses_the_run() {
         "{blockers}"
     );
 }
+
+/// The operating point of a kept run's first analysis that solved one, by
+/// net: what From run… fills a grid from.
+fn kept_operating_point(app: &RSpiceApp) -> Vec<(String, f64)> {
+    let run = app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .first()
+        .expect("a kept run");
+    run.analyses
+        .iter()
+        .find_map(|analysis| analysis.dc_op.as_ref())
+        .expect("the run kept an operating point")
+        .node_voltages
+        .iter()
+        .map(|value| (value.name.clone(), value.value))
+        .collect()
+}
+
+/// From run… over the node sets lists the test's kept runs; choosing one
+/// fills the grid with the operating point it solved, as rows the design
+/// names, each value the point's to the last digit, under a caption naming
+/// the run. The fill is one step of Undo, and Remove all is another.
+#[test]
+fn from_run_fills_the_node_sets_with_a_kept_runs_operating_point() {
+    let mut app = rc();
+    super::engine::add_operating_point(&mut app.state);
+    let _ = ran(&mut app, "out");
+    let solved = kept_operating_point(&app);
+    let run = app.state.model.simulation.retained.runs[0]
+        .name()
+        .to_owned();
+    let mut page = Page::open_on(app, SimulationPage::Solver);
+    let before = stored_options(&page.app);
+
+    let at = cell(&page, Grid::NodeSets, "From run\u{2026}");
+    page.click_at(at);
+    page.pass(Vec::new());
+    page.click(&run);
+    let rows = page.app.state.model.sim_setup.options.nodesets.clone();
+    assert!(!rows.is_empty(), "the grid is filled");
+    assert!(
+        page.app
+            .state
+            .model
+            .sim_setup
+            .options
+            .initial_conditions
+            .is_empty(),
+        "the other grid is left alone"
+    );
+    let out = rows
+        .iter()
+        .find(|row| row.net.eq_ignore_ascii_case("out"))
+        .expect("out is filled");
+    let solved_out = solved
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("V(out)"))
+        .expect("the point holds V(out)")
+        .1;
+    assert_eq!(out.value.parse::<f64>(), Ok(solved_out), "{out:?}");
+    // The capacitor is open at DC: out sits at the 1 V drive.
+    assert!((solved_out - 1.0).abs() < 1e-9, "{solved_out}");
+    page.pass(Vec::new());
+    let caption = format!("From {run}: {} nodes", rows.len());
+    assert!(
+        page.texts.iter().any(|text| *text == caption),
+        "the caption {caption:?} names the run: {:?}",
+        page.texts
+    );
+
+    let filled = stored_options(&page.app);
+    page.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        stored_options(&page.app),
+        before,
+        "one Undo takes the fill back"
+    );
+    page.app.execute_command_key(ids::REDO);
+    assert_eq!(stored_options(&page.app), filled);
+
+    page.pass(Vec::new());
+    let at = cell(&page, Grid::NodeSets, "Remove all");
+    page.click_at(at);
+    assert!(page.app.state.model.sim_setup.options.nodesets.is_empty());
+    page.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        stored_options(&page.app),
+        filled,
+        "one Undo puts them all back"
+    );
+}
+
+/// A kept run that solved no operating point, a transient on its own, is
+/// listed greyed with its reason, and choosing it fills nothing.
+#[test]
+fn a_kept_run_without_an_operating_point_is_greyed_with_its_reason() {
+    let mut app = rc();
+    let _ = ran(&mut app, "out");
+    let run = app.state.model.simulation.retained.runs[0]
+        .name()
+        .to_owned();
+    let mut page = Page::open_on(app, SimulationPage::Solver);
+    let at = cell(&page, Grid::InitialConditions, "From run\u{2026}");
+    page.click_at(at);
+    page.pass(Vec::new());
+    let greyed = format!("{run} (no operating point)");
+    page.click(&greyed);
+    assert!(
+        page.app
+            .state
+            .model
+            .sim_setup
+            .options
+            .initial_conditions
+            .is_empty(),
+        "a run with no operating point fills nothing"
+    );
+}
+
+/// The filter narrows a grid to the rows whose net holds what it is given.
+#[test]
+fn the_filter_narrows_a_grid_to_the_nets_holding_it() {
+    let mut page = Page::open_on(rc(), SimulationPage::Solver);
+    add_row(&mut page, Grid::NodeSets, "out", "0.5");
+    let shows_out = |page: &Page| {
+        page.controls
+            .iter()
+            .any(|control| control.label.starts_with("Edit Node: out"))
+    };
+    assert!(shows_out(&page));
+    page.retype("Filter node sets", "zz");
+    page.pass(Vec::new());
+    assert!(!shows_out(&page), "the filter hides out");
+    page.retype("Filter node sets", "OU");
+    page.pass(Vec::new());
+    assert!(shows_out(&page), "the filter keeps out, in any case");
+    assert_eq!(page.app.state.model.sim_setup.options.nodesets.len(), 1);
+}

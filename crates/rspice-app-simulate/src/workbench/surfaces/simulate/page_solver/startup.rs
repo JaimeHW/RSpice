@@ -20,7 +20,10 @@
 //! under their heads and Ctrl+V pastes such rows, a net the grid has taking
 //! the pasted value; the row menu does the same. The rows are the plan's
 //! options, written into the deck as `.IC` and `.NODESET` cards, so each edit
-//! is one step of Undo.
+//! is one step of Undo. Over each grid, a filter narrows the rows to the
+//! nets holding what it is given, the header counts them, From run… fills
+//! the grid from an operating point a kept run solved, under a caption that
+//! names it, and Remove all empties it; each is one step of Undo.
 
 use egui::Ui;
 use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net, startup_value};
@@ -33,12 +36,12 @@ use rspice_simulation_contract::options::{
 use rspice_ui_kit::panels::{panel_body, section_header};
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
 
-use crate::ui::tokens::Tokens;
-use crate::ui::widgets::Problem;
+use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
     fitted_standard_width,
 };
+use crate::ui::widgets::{Button, Problem, search_field};
 use crate::workbench::app_state::design_names::DesignNames;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
@@ -47,6 +50,8 @@ use crate::workbench::surfaces::simulate::name_field::{self, NOTHING_MATCHES, Na
 use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
 
 use super::commit_options_transaction;
+
+mod from_run;
 
 /// The design's nets as a row can name them, or why they cannot be read.
 pub(super) type Nets<'a> = Result<&'a [OccurrenceNets], &'a String>;
@@ -61,8 +66,9 @@ pub(super) struct Grid {
     refused: Option<RefusedCell>,
     /// The new row's net, taken, while its value is typed.
     adding: Option<String>,
-    /// The row a right-click raised the menu on, and where.
-    menu: Option<(usize, egui::Pos2)>,
+    /// The row a right-click raised the menu on, by its place in the table
+    /// and in the plan's list, and where.
+    menu: Option<(usize, usize, egui::Pos2)>,
     /// The row menu's Copy, for the table to carry out the next frame.
     copy_asked: bool,
     /// The frame the row menu's Paste asked for the clipboard in.
@@ -72,6 +78,14 @@ pub(super) struct Grid {
     /// What the open Node cell held when its list was last lit: typing again
     /// narrows the list and lights the net typed in full.
     listed_for: Option<String>,
+    /// What the filter field holds: the grid shows the rows whose net holds
+    /// it.
+    filter: String,
+    /// The rows the last From run… set and the caption naming where they
+    /// came from, shown while the grid still holds those rows.
+    filled: Option<(String, Vec<NodeVoltage>)>,
+    /// Where the From run… picker opens, while it is open.
+    picker: Option<egui::Pos2>,
 }
 
 /// Where a cell stands: a set row, by its place in the plan's list, or the
@@ -162,7 +176,16 @@ pub(super) fn show(
     // The band and the head reach the column's edges.
     let edges = ui.max_rect().x_range();
     let bottom = panel_body(ui, |ui| {
-        section_header(ui, kind.label(), None);
+        let rows = rows_of(kind, &cx.model.sim_setup.options);
+        let grid = &cx.state.options.grids[slot(kind)];
+        let shown = shown_rows(rows, &grid.filter).len();
+        let count = if grid.filter.trim().is_empty() {
+            rows.len().to_string()
+        } else {
+            format!("{shown} of {}", rows.len())
+        };
+        section_header(ui, kind.label(), Some(&count));
+        band(ui, cx, kind);
         let head = ui.cursor().top();
         table(ui, cx, kind, nets, variables);
         // The head is the band's grey: without the band's own rule between
@@ -176,6 +199,144 @@ pub(super) fn show(
     });
     row_menu(ui, cx, kind);
     bottom
+}
+
+/// The filter field's width: a net's address, typed in part.
+const FILTER_WIDTH: f32 = 160.0;
+
+/// The rows the filter shows, by their place in the plan's list: each whose
+/// net, as the deck spells it, holds what the filter holds, in any case.
+fn shown_rows(rows: &[NodeVoltage], filter: &str) -> Vec<usize> {
+    let filter = filter.trim().to_ascii_lowercase();
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            filter.is_empty() || row.deck_net().to_ascii_lowercase().contains(&filter)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Where the table's row `index` stands when it shows the rows `shown`: a set
+/// row, or the Add node… row under them.
+fn place_in(shown: &[usize], index: usize) -> Option<Place> {
+    match index.cmp(&shown.len()) {
+        std::cmp::Ordering::Less => Some(Place::Row(shown[index])),
+        std::cmp::Ordering::Equal => Some(Place::New),
+        std::cmp::Ordering::Greater => None,
+    }
+}
+
+/// The band over a grid: its filter, then From run… and Remove all at the
+/// trailing edge, and under them, while the grid holds the rows From run…
+/// set, the caption naming where they came from.
+fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
+    let unavailable = from_run_unavailable(cx.model);
+    let rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    let mut remove = false;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::same(tokens::FORM_ROW_GAP as i8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::FORM_ROW_GAP;
+                search_field(
+                    ui,
+                    egui::Id::new((table_id(kind), "filter")),
+                    &format!("Filter {}", kind.label().to_lowercase()),
+                    "Filter",
+                    FILTER_WIDTH,
+                    &mut grid.filter,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let empty = rows.is_empty().then_some("There are no rows to remove");
+                    if Button::new("Remove all")
+                        .unavailable(empty)
+                        .show(ui)
+                        .clicked()
+                        && empty.is_none()
+                    {
+                        remove = true;
+                    }
+                    let from = Button::new("From run\u{2026}")
+                        .unavailable(unavailable)
+                        .show(ui);
+                    if from.clicked() && unavailable.is_none() {
+                        grid.picker = Some(from.rect.left_bottom());
+                    }
+                });
+            });
+            if let Some((caption, _)) = grid.filled.as_ref().filter(|(_, filled)| *filled == rows) {
+                ui.add_space(tokens::FORM_ROW_GAP);
+                let t = Tokens::get(ui.ctx());
+                ui.add(egui::Label::new(
+                    egui::RichText::new(caption).color(t.color.text_dim),
+                ));
+            }
+        });
+    if remove {
+        let places = (0..rows.len()).map(Place::Row).collect::<Vec<_>>();
+        delete_rows(cx, kind, &places);
+    }
+    from_run_picker(ui, cx, kind);
+}
+
+/// Why From run… has nothing to offer: the test has no kept run.
+pub(in crate::workbench::surfaces::simulate) fn from_run_unavailable(
+    model: &crate::workbench::app_state::Model,
+) -> Option<&'static str> {
+    from_run::unavailable(model)
+}
+
+/// Open `kind`'s From run… picker at `anchor`: under the grid's band, or
+/// under the operating-point form's row that asked for it.
+pub(in crate::workbench::surfaces::simulate) fn open_from_run(
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    anchor: egui::Pos2,
+) {
+    cx.state.options.grids[slot(kind)].picker = Some(anchor);
+}
+
+/// `kind`'s From run… picker, while it is open. A choice replaces the
+/// grid's rows with the point's node voltages as one step of Undo, and the
+/// grid's caption names where they came from.
+pub(in crate::workbench::surfaces::simulate) fn from_run_picker(
+    ui: &Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+) {
+    let Some(anchor) = cx.state.options.grids[slot(kind)].picker else {
+        return;
+    };
+    let sources = from_run::sources(cx.model);
+    let names = cx.model.design_names();
+    let nets = cx.model.simulation_occurrence_nets();
+    let nets = nets.as_deref().map(Vec::as_slice);
+    let mut open = true;
+    let chosen = from_run::picker(
+        ui,
+        egui::Id::new((table_id(kind), "from-run")),
+        anchor,
+        &mut open,
+        &sources,
+        nets,
+        &names,
+    );
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    if !open {
+        grid.picker = None;
+    }
+    let Some(fill) = chosen else {
+        return;
+    };
+    grid.table.selection = None;
+    grid.table.others.clear();
+    grid.refused = None;
+    grid.adding = None;
+    if commit_rows(cx, kind, fill.rows.clone()).is_ok() {
+        cx.state.options.grids[slot(kind)].filled = Some((fill.caption, fill.rows));
+    }
 }
 
 /// What a row of the grid shows: its net as the deck spells it, its value,
@@ -232,7 +393,7 @@ enum Act {
     Cancel(OpenCell),
     Open(Place, Col),
     Delete(Vec<Place>),
-    Menu(usize, egui::Pos2),
+    Menu(usize, usize, egui::Pos2),
     Paste(String),
 }
 
@@ -246,17 +407,12 @@ fn table(
     let rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
     let names = cx.model.design_names();
     let grid = &mut cx.state.options.grids[slot(kind)];
-    let count = rows.len() + 1;
-    let place_at = |index: usize| -> Option<Place> {
-        match index.cmp(&rows.len()) {
-            std::cmp::Ordering::Less => Some(Place::Row(index)),
-            std::cmp::Ordering::Equal => Some(Place::New),
-            std::cmp::Ordering::Greater => None,
-        }
-    };
+    let shown = shown_rows(&rows, &grid.filter);
+    let count = shown.len() + 1;
+    let place_at = |index: usize| place_in(&shown, index);
     let index_of = |place: Place| match place {
-        Place::Row(index) => index,
-        Place::New => rows.len(),
+        Place::Row(index) => shown.iter().position(|&row| row == index),
+        Place::New => Some(shown.len()),
     };
     if grid
         .open
@@ -273,14 +429,14 @@ fn table(
         grid.refused = None;
     }
 
-    let mut cells = rows
+    let mut cells = shown
         .iter()
-        .map(|row| stored_cells(row, nets, &names, variables))
+        .map(|&index| stored_cells(&rows[index], nets, &names, variables))
         .collect::<Vec<_>>();
     cells.push(new_cells(grid.adding.as_deref()));
     if let Some(refused) = &grid.refused
-        && let Some(cell) = cells
-            .get_mut(index_of(refused.place))
+        && let Some(cell) = index_of(refused.place)
+            .and_then(|index| cells.get_mut(index))
             .and_then(|row| row.get_mut(refused.col.index()))
     {
         let sort = match refused.place {
@@ -293,9 +449,9 @@ fn table(
             .editable()
             .sort_by(sort);
     }
-    let keys = rows
+    let keys = shown
         .iter()
-        .map(|row| RowKey::Text(row.net.to_ascii_lowercase()))
+        .map(|&index| RowKey::Text(rows[index].net.to_ascii_lowercase()))
         .chain(std::iter::once(RowKey::Number(0)))
         .collect::<Vec<_>>();
 
@@ -345,11 +501,14 @@ fn table(
         grid.list.close();
         grid.listed_for = None;
     }
-    let editor = grid.open.as_mut().map(|open| CellEditor {
-        row: index_of(open.place),
-        column: open.col.index(),
-        text: &mut open.text,
-        focus: std::mem::take(&mut open.focus),
+    // A cell open on a row the filter hides stays open, unshown.
+    let editor = grid.open.as_mut().and_then(|open| {
+        Some(CellEditor {
+            row: index_of(open.place)?,
+            column: open.col.index(),
+            text: &mut open.text,
+            focus: std::mem::take(&mut open.focus),
+        })
     });
     let response = DataTable::new(table_id(kind), &columns, count)
         .state(&mut grid.table)
@@ -384,9 +543,13 @@ fn table(
         }
     }
     if let Some(request) = response.context_menu
-        && request.cell.row <= rows.len()
+        && let Some(place) = place_at(request.cell.row)
     {
-        acts.push(Act::Menu(request.cell.row, request.position));
+        let row = match place {
+            Place::Row(index) => index,
+            Place::New => rows.len(),
+        };
+        acts.push(Act::Menu(request.cell.row, row, request.position));
     }
     // A paste goes to an open cell's own field; else to the grid when it
     // has the keyboard, or when the row menu's Paste asked for the
@@ -430,8 +593,8 @@ fn table(
             }
             Act::Open(..) => {}
             Act::Delete(places) => delete_rows(cx, kind, &places),
-            Act::Menu(row, position) => {
-                cx.state.options.grids[slot(kind)].menu = Some((row, position));
+            Act::Menu(at, row, position) => {
+                cx.state.options.grids[slot(kind)].menu = Some((at, row, position));
                 ui.ctx().request_repaint();
             }
             Act::Paste(text) => paste_rows(cx, kind, &text, nets, variables),
@@ -886,7 +1049,7 @@ fn paste_rows(
 /// one of them, else on the row alone. On the Add node… row it picks the new
 /// row's net and pastes.
 fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
-    let Some((row, position)) = cx.state.options.grids[slot(kind)].menu else {
+    let Some((at, row, position)) = cx.state.options.grids[slot(kind)].menu else {
         return;
     };
     #[derive(Clone, Copy)]
@@ -947,9 +1110,9 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
     }
     if matches!(chosen, Some(Choice::Copy | Choice::Paste | Choice::Delete))
         && !adding
-        && !grid.table.is_selected(row)
+        && !grid.table.is_selected(at)
     {
-        grid.table.select(row, key);
+        grid.table.select(at, key);
     }
     match chosen {
         Some(Choice::Pick) => {
@@ -973,11 +1136,12 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         Some(Choice::Delete) => {
+            let shown = shown_rows(rows_of(kind, &cx.model.sim_setup.options), &grid.filter);
             let places = grid
                 .table
                 .selected_rows()
                 .into_iter()
-                .map(Place::Row)
+                .filter_map(|index| place_in(&shown, index))
                 .collect::<Vec<_>>();
             delete_rows(cx, kind, &places);
         }

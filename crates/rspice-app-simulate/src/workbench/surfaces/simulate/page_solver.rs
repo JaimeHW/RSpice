@@ -31,6 +31,7 @@ mod startup;
 pub(crate) use form::commit_open_field;
 #[cfg(test)]
 pub(crate) use form::{Field, apply_preset, commit_field, reset_field};
+pub(super) use startup::{from_run_picker, from_run_unavailable, open_from_run};
 
 /// What the page keeps between frames. Runtime-only: a half-typed or refused
 /// value is never plan data.

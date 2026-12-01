@@ -1,0 +1,210 @@
+//! From run…: a startup grid filled with the node voltages of an operating
+//! point a kept run of this test solved, as ordinary rows.
+//!
+//! The picker lists the test's kept runs, newest first. A run that solved one
+//! operating point fills the grid when it is chosen; one that solved several
+//! (a sweep, the points of a run set) opens on its points. A run that kept no
+//! operating point, a transient on its own, is greyed with that reason.
+
+use egui::Ui;
+use rspice_simulation_contract::options::NodeVoltage;
+
+use crate::workbench::app_state::Model;
+use crate::workbench::app_state::design_names::DesignNames;
+
+use super::{Nets, row_net};
+
+/// One operating point a run solved: its node voltages by name.
+pub(super) struct Point {
+    label: String,
+    volts: Vec<(String, f64)>,
+}
+
+/// One kept run, and the operating points it can fill a grid from or why it
+/// has none.
+pub(super) struct Source {
+    run: String,
+    points: Result<Vec<Point>, String>,
+}
+
+/// What a choice in the picker fills a grid with, and the caption that says
+/// where the rows came from.
+pub(super) struct Fill {
+    pub(super) caption: String,
+    pub(super) rows: Vec<NodeVoltage>,
+}
+
+/// The test's kept runs, newest first.
+fn kept_runs(model: &Model) -> Vec<&crate::state::SimulationRun> {
+    let plan = model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .map(|plan| plan.id());
+    let mut runs = model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .filter(|run| run.evidence_domain(plan).answers_a_plan_limit())
+        .collect::<Vec<_>>();
+    runs.sort_by(|left, right| right.id.cmp(&left.id));
+    runs
+}
+
+/// The test's kept runs, newest first, each with the operating points it
+/// kept.
+pub(super) fn sources(model: &Model) -> Vec<Source> {
+    kept_runs(model)
+        .into_iter()
+        .map(|run| {
+            let points = run
+                .analyses
+                .iter()
+                .filter_map(|analysis| {
+                    let op = analysis.dc_op.as_ref()?;
+                    let volts = op
+                        .node_voltages
+                        .iter()
+                        .filter(|value| value.value.is_finite())
+                        .map(|value| (node_of(&value.name).to_owned(), value.value))
+                        .collect::<Vec<_>>();
+                    (!volts.is_empty()).then(|| Point {
+                        label: analysis.label.clone(),
+                        volts,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let name = run.name().to_owned();
+            Source {
+                points: if points.is_empty() {
+                    Err(format!("{name} (no operating point)"))
+                } else {
+                    Ok(points)
+                },
+                run: name,
+            }
+        })
+        .collect()
+}
+
+/// `out` from the `V(out)` a result names a node voltage by.
+fn node_of(name: &str) -> &str {
+    name.strip_prefix("V(")
+        .or_else(|| name.strip_prefix("v("))
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(name)
+}
+
+/// A value as the shortest decimal that reads back as it: what the deck's
+/// card carries, so the run starts exactly where the point stood.
+fn exact(value: f64) -> String {
+    let magnitude = value.abs();
+    if value == 0.0 || (1e-4..1e15).contains(&magnitude) {
+        format!("{value}")
+    } else {
+        format!("{value:e}")
+    }
+}
+
+/// The rows `point` fills a grid with: each node voltage whose net a row
+/// can name, under the design's spelling. A device's internal node and
+/// ground are not rows.
+fn rows(point: &Point, nets: Nets<'_>, names: &DesignNames) -> Vec<NodeVoltage> {
+    let Ok(nets) = nets else {
+        return Vec::new();
+    };
+    let mut rows: Vec<NodeVoltage> = Vec::new();
+    for (node, volts) in &point.volts {
+        let Ok(net) = row_net(node, nets, names) else {
+            continue;
+        };
+        if rows.iter().any(|row| row.net.eq_ignore_ascii_case(&net)) {
+            continue;
+        }
+        rows.push(NodeVoltage {
+            net,
+            value: exact(*volts),
+        });
+    }
+    rows
+}
+
+/// What filling from `source`'s point `index` sets, and its caption: "From
+/// Run 3, point 2: 412 nodes", or "From Run 3: 2 nodes" for a run of one
+/// point.
+fn fill(source: &Source, index: usize, nets: Nets<'_>, names: &DesignNames) -> Option<Fill> {
+    let points = source.points.as_ref().ok()?;
+    let point = points.get(index)?;
+    let rows = rows(point, nets, names);
+    let count = match rows.len() {
+        1 => "1 node".to_owned(),
+        n => format!("{n} nodes"),
+    };
+    let caption = if points.len() > 1 {
+        format!("From {}, point {}: {count}", source.run, index + 1)
+    } else {
+        format!("From {}: {count}", source.run)
+    };
+    Some(Fill { caption, rows })
+}
+
+/// Why the picker has nothing to offer: no kept run of this test.
+pub(super) fn unavailable(model: &Model) -> Option<&'static str> {
+    kept_runs(model)
+        .is_empty()
+        .then_some("Run the test first: it has no kept run to fill the rows from")
+}
+
+/// The picker under the From run… button at `anchor`, while `open`: each
+/// kept run newest first, a run of several points opening on them. Returns
+/// the fill chosen.
+pub(super) fn picker(
+    ui: &Ui,
+    id: egui::Id,
+    anchor: egui::Pos2,
+    open: &mut bool,
+    sources: &[Source],
+    nets: Nets<'_>,
+    names: &DesignNames,
+) -> Option<Fill> {
+    let mut chosen = None;
+    egui::Popup::new(
+        id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(anchor),
+        egui::LayerId::new(egui::Order::Foreground, id),
+    )
+    .kind(egui::PopupKind::Menu)
+    .open_bool(open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        for (at, source) in sources.iter().enumerate() {
+            match &source.points {
+                Err(reason) => {
+                    // Greyed, its reason on its face: nothing to hover for.
+                    ui.add_enabled(false, egui::Button::new(reason));
+                }
+                Ok(points) if points.len() == 1 => {
+                    if ui.button(&source.run).clicked() {
+                        chosen = Some((at, 0));
+                    }
+                }
+                Ok(points) => {
+                    ui.menu_button(&source.run, |ui| {
+                        for (index, point) in points.iter().enumerate() {
+                            let label = format!("Point {}  {}", index + 1, point.label);
+                            if ui.button(label).clicked() {
+                                chosen = Some((at, index));
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    });
+    if chosen.is_some() {
+        *open = false;
+    }
+    chosen.and_then(|(at, index)| fill(&sources[at], index, nets, names))
+}
