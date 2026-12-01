@@ -118,9 +118,10 @@ pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
 
 /// Whether a run of `ran` computes and keeps what a run of `now` would:
 /// every page but Outputs set alike, and the same Save tick on every output
-/// both hold. The rest of Outputs, and the checks and limits on them, are
-/// read from a run after it, so a change to them leaves the run as it was;
-/// a Save tick turned does not, since a rerun would keep other signals.
+/// the run held. The rest of Outputs, and the checks and limits on them, are
+/// read from a run after it, so a change to them, or an output added since,
+/// leaves the run as it was; a Save tick turned on an output the run held
+/// does not, since a rerun would keep other signals.
 #[must_use]
 pub fn compute_alike(ran: &TestSetup, now: &TestSetup) -> bool {
     ran.payload.runs_keep_the_same(&now.payload)

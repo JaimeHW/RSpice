@@ -275,6 +275,7 @@ fn an_output_changed_since_leaves_a_run_computing_alike() {
 
 /// A Save tick turned on an output the run held makes a rerun keep other
 /// signals, so the run no longer computes and keeps what its test would.
+/// An output added since is read from the run whatever its tick says.
 #[test]
 fn a_save_tick_turned_since_leaves_a_run_computing_otherwise() {
     let ran = setup();
@@ -282,4 +283,16 @@ fn a_save_tick_turned_since_leaves_a_run_computing_otherwise() {
     let output = &mut now.payload.saved_outputs[0];
     output.save = !output.save;
     assert!(!compute_alike(&ran, &now));
+
+    let mut added = ran.clone();
+    let mut margin = added.payload.saved_outputs[0].clone();
+    margin.id = rspice_vocabulary::product::SavedOutputId::new();
+    margin.name = "margin".to_owned();
+    added.payload.saved_outputs.push(margin);
+    assert!(compute_alike(&ran, &added), "an output added since");
+    added.payload.saved_outputs[1].save = !added.payload.saved_outputs[1].save;
+    assert!(
+        compute_alike(&ran, &added),
+        "the Save tick of an output the run never held"
+    );
 }

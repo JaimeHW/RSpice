@@ -142,8 +142,8 @@ fn results_say_out_of_date(e: &mut Engineer) -> bool {
 }
 
 /// Outputs are read after a run, so a measurement added over it, or taken
-/// back, leaves the run current; turning an output's Save tick makes it
-/// out of date, since a rerun would keep other signals.
+/// back, leaves the run current; turning the Save tick of an output the run
+/// held makes it out of date, since a rerun would keep other signals.
 #[test]
 fn an_added_output_leaves_its_run_current_and_a_save_tick_does_not() {
     let mut engineer = Engineer::new_project("margin");
@@ -157,6 +157,9 @@ fn an_added_output_leaves_its_run_current_and_a_save_tick_does_not() {
     undo_once_restores(e, &before);
     assert!(!results_say_out_of_date(e), "taking it back");
     e.measure(PHASE_MARGIN);
+    // Run again, so the run holds the output whose tick turns.
+    e.run();
+    assert!(!results_say_out_of_date(e), "a run that holds the output");
 
     e.setup_page("Outputs");
     // Its row's Save tick, the table's only one: the test has no other
