@@ -451,3 +451,49 @@ fn names_start_at_any_root_or_at_root_over_the_linked_store() {
         assert!(error.contains(name), "{error}");
     }
 }
+
+/// Two separately compiled modules that use one package's nettype resolve
+/// through one function, so a net tying their ports is one net.
+///
+/// Each plan holds its own copy of the package's function. They name the same
+/// one, so the linked design holds a single entry and both sides of the tie
+/// carry its identity -- without which the tie reads as a join of nets of
+/// different kinds and is refused, which is the shape of every
+/// real-number-modelling library two modules share (IEEE 1800-2017 section
+/// 6.6.7).
+#[test]
+fn linked_instances_share_one_package_nettypes_resolution_function() {
+    let source = |number: &str| {
+        format!(
+            r#"`begin_keywords "1800-2017"
+package pk;
+  function real res_sum(input real drivers[]);
+    begin
+      res_sum = 0.0;
+      foreach (drivers[i]) res_sum = res_sum + drivers[i];
+    end
+  endfunction
+  nettype real rnet with res_sum;
+endpackage
+module source(r); output r; pk::rnet r; assign r={number}; endmodule
+`end_keywords
+"#
+        )
+    };
+    let first = CompiledDigitalDesign::compile(&source("1.25"), None).unwrap();
+    let second = CompiledDigitalDesign::compile(&source("2.75"), None).unwrap();
+    let linked = CompiledDigitalDesign::link(
+        "sum",
+        &[("a", &first), ("b", &second)],
+        &[net("sum", &[("a", "r"), ("b", "r")])],
+    )
+    .unwrap();
+    assert_eq!(
+        values(
+            linked
+                .run(&stimulus(&[], &[("sum", 0)], 1, &[&[]]))
+                .unwrap()
+        ),
+        vec![vec!["4.0"]]
+    );
+}

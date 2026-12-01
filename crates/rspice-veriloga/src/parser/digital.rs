@@ -1813,7 +1813,7 @@ impl Parser<'_> {
                 self.current_span(),
             ));
         }
-        if !self.dynamic_arrays.iter().any(|known| *known == array) {
+        if !self.dynamic_arrays.contains(&array) {
             // Over an array with declared bounds, IEEE 1800-2017 section
             // 12.7.3 iterates *those* bounds, so `foreach (mem[i])` over
             // `mem [1:4]` runs `i` from 1 to 4 and not from 0. This loop is
