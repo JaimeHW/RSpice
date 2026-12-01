@@ -136,6 +136,68 @@ fn a_wave_file_starts_at_the_tran_start_time() {
     );
 }
 
+const BUCK: &str = "\
+* buck, 100 kHz, 12 V to about 6 V into 10 ohm
+vin in 0 12
+vg g 0 pulse(0 5 0 10n 10n 4.99u 10u)
+s1 in sw g 0 swm
+d1 0 sw dmod
+l1 sw out 10u
+c1 out 0 1u
+rload out 0 10
+.model swm sw(ron=0.01 roff=1meg vt=2.5)
+.model dmod d(is=1e-9 rs=0.01)
+";
+
+/// LTspice 26.1.1 ends a `.TRAN ... STEADY` run's file with its steady-state window, and the file
+/// holds the start-up whether or not the run keeps it: its own buck demo writes the same bytes
+/// with and without NODISCARD, from 0 s to the window's end.
+#[test]
+fn a_steady_state_run_samples_to_its_window_end_and_keeps_the_start_up_in_its_file() {
+    const RATE: f64 = 123_457.0;
+    let deck = |tran: &str| {
+        format!("{BUCK}{tran}\n.wave out.wav 16 123457 {{V(out)/20}} {{V(g)/10}}\n.end\n")
+    };
+    let run = |tran: &str| {
+        let netlist = Netlist::parse(&deck(tran)).expect("the deck parses");
+        Engine::new(SimulationConfig::default())
+            .run_tran(&netlist, 2e-3, 2e-7)
+            .expect("the run solves")
+    };
+    let dropped = run(".tran 0 2m steady");
+    let kept = run(".tran 0 2m steady nodiscard");
+    let steady = dropped.steady_state.as_ref().expect("steady state found");
+    let (start, end) = steady.window.expect("a steady-state window");
+    assert!(steady.discarded_startup);
+    assert!(end < 1.5e-3, "the run stops at its window's end, {end} s");
+    assert!(
+        dropped.time[0] >= start - 1e-12,
+        "the result keeps the window only, from {} s",
+        dropped.time[0]
+    );
+
+    let data = file(&dropped, 0);
+    let due = end * RATE;
+    assert!(
+        (due - due.round()).abs() > 1e-6,
+        "no sample falls on the window's end"
+    );
+    assert_eq!(
+        data.frames(),
+        due.floor() as usize + 1,
+        "a sample at 0 s and at each 1/{RATE} s to the window's end at {end} s"
+    );
+    assert!(
+        data.sample(0, 0).abs() < 1e-3,
+        "the first sample is the start-up at 0 s: {}",
+        data.sample(0, 0)
+    );
+    assert_eq!(
+        dropped.wave_files, kept.wave_files,
+        "the file does not depend on what the run keeps"
+    );
+}
+
 #[test]
 fn a_signal_the_circuit_lacks_is_refused_before_the_run() {
     for (signal, reason) in [
