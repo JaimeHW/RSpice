@@ -2090,12 +2090,6 @@ pub fn open_operating_point(state: &mut CanvasParts<'_>) {
     state.workbench.activate(Workspace::Results);
 }
 
-/// The clicked instance's exact engine name, when exactly one is selected: the
-/// element the engine knows it by, inside the occurrence the tab is editing.
-///
-/// The name comparison downstream is the one
-/// [`crate::workbench::documents::result_document::op_inspector`] uses to walk
-/// the other way, so the two directions agree on what "this device" means.
 /// The occurrence of the one selected instance, when its master is a
 /// schematic a run can keep or skip.
 fn selected_block(
@@ -2172,6 +2166,12 @@ fn set_block_rule(state: &mut CanvasParts<'_>, keep: SaveBlockKeep) {
     state.prompt(outcome.map_or_else(|refusal| refusal, |()| detail));
 }
 
+/// The clicked instance's exact engine name, when exactly one is selected: the
+/// element the engine knows it by, inside the occurrence the tab is editing.
+///
+/// The name comparison downstream is the one
+/// [`crate::workbench::documents::result_document::op_inspector`] uses to walk
+/// the other way, so the two directions agree on what "this device" means.
 fn clicked_instance_name(state: &CanvasFacts<'_>) -> Option<String> {
     let id = state
         .model
