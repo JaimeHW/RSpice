@@ -1,0 +1,253 @@
+//! Two setups of one test, the second edited the way each page edits it:
+//! every edit is a row under its page, standing as it does, and nothing set
+//! alike is listed until every setting is asked for.
+
+use super::*;
+use crate::design_variable::DesignVariable;
+use crate::design_variable_quantity::DesignVariableQuantity;
+use crate::plan_model::SimulationPlan;
+use crate::plan_payload::SimulationPlanPayloadRecord;
+use crate::saved_output::{SavedOutput, SavedOutputCompatibility};
+use crate::setup_document::SimulationSetupDocument;
+use rspice_vocabulary::product::DesignVariableId;
+
+fn variable(name: &str, expression: &str) -> DesignVariable {
+    DesignVariable {
+        id: DesignVariableId::new(),
+        revision: Default::default(),
+        name: name.to_owned(),
+        expression: expression.to_owned(),
+        quantity: DesignVariableQuantity::Resistance,
+        description: String::new(),
+        allowed_range: None,
+        tunable: false,
+    }
+}
+
+/// A test with one transient, the variable `rload` and the output `V(out)`.
+fn setup() -> TestSetup {
+    setup_sharing(Vec::new())
+}
+
+/// [`setup`] in a project that shares the variables `shared`.
+fn setup_sharing(shared: Vec<DesignVariable>) -> TestSetup {
+    let mut document = SimulationSetupDocument {
+        shared_variables: shared,
+        ..SimulationSetupDocument::default()
+    };
+    let plan = SimulationPlan::new();
+    let test = plan.id();
+    document.analysis_plan = Some(plan);
+    let payload = SimulationPlanPayload {
+        design_variables: vec![variable("rload", "1k")],
+        saved_outputs: vec![
+            SavedOutput::new("V(out)", "V(out)", SavedOutputCompatibility::default())
+                .expect("a valid output"),
+        ],
+        ..SimulationPlanPayload::default()
+    };
+    TestSetup::of(
+        &document,
+        &[SimulationPlanPayloadRecord {
+            plan_id: test,
+            payload,
+        }],
+        test,
+    )
+    .expect("the open test exports")
+}
+
+/// `setup` with the first field named `key` anywhere in it set to `value`.
+fn with_field(setup: &TestSetup, key: &str, value: Value) -> TestSetup {
+    fn set(node: &mut Value, key: &str, value: &Value) -> bool {
+        match node {
+            Value::Object(fields) => {
+                if let Some(field) = fields.get_mut(key) {
+                    *field = value.clone();
+                    return true;
+                }
+                fields.values_mut().any(|field| set(field, key, value))
+            }
+            Value::Array(items) => items.iter_mut().any(|item| set(item, key, value)),
+            _ => false,
+        }
+    }
+    let mut written = serde_json::to_value(setup).expect("the setup writes");
+    assert!(set(&mut written, key, &value), "no field {key}");
+    serde_json::from_value(written).expect("the edited setup reads")
+}
+
+/// The analysis line a page shows, here its stop time alone.
+fn stop_line(instance: &AnalysisInstance, _: f64) -> String {
+    serde_json::to_value(instance.draft())
+        .ok()
+        .and_then(|draft| {
+            fn find(node: &Value) -> Option<String> {
+                match node {
+                    Value::Object(fields) => fields
+                        .get("stop")
+                        .and_then(Value::as_str)
+                        .map(|stop| format!("to {stop}"))
+                        .or_else(|| fields.values().find_map(find)),
+                    _ => None,
+                }
+            }
+            find(&draft)
+        })
+        .unwrap_or_default()
+}
+
+/// What a variable's value comes to, by its name, in each of two setups.
+type Values<'a> = (
+    &'a dyn Fn(&str) -> Option<String>,
+    &'a dyn Fn(&str) -> Option<String>,
+);
+
+fn rows(first: &TestSetup, second: &TestSetup, values: Values<'_>, all: bool) -> Vec<SettingRow> {
+    setting_rows(
+        &SetupSide {
+            setup: first,
+            value: values.0,
+        },
+        &SetupSide {
+            setup: second,
+            value: values.1,
+        },
+        &stop_line,
+        all,
+    )
+}
+
+fn silent(_: &str) -> Option<String> {
+    None
+}
+
+/// `(page, setting, standing)` of each row.
+fn standings(rows: &[SettingRow]) -> Vec<(&str, &str, Standing)> {
+    rows.iter()
+        .map(|row| (GROUPS[row.group], row.setting.as_str(), row.standing()))
+        .collect()
+}
+
+#[test]
+fn a_setup_sets_everything_as_itself_and_all_of_it_reads_alike() {
+    let setup = setup();
+    assert_eq!(rows(&setup, &setup, (&silent, &silent), false), []);
+    assert!(!differ(&setup, &setup));
+    let every = rows(&setup, &setup, (&silent, &silent), true);
+    assert!(every.len() > 20, "{every:?}");
+    assert!(every.iter().all(|row| row.standing() == Standing::Same));
+    // Every page with settings is there, in the order a test is set up.
+    let pages = every.iter().map(|row| row.group).collect::<Vec<_>>();
+    assert!(pages.is_sorted(), "{pages:?}");
+    for page in [
+        "Analyses",
+        "Variables",
+        "Outputs",
+        "Corners & sweeps",
+        "Options",
+    ] {
+        assert!(
+            every.iter().any(|row| GROUPS[row.group] == page),
+            "{page}: {every:?}"
+        );
+    }
+}
+
+#[test]
+fn each_kind_of_difference_is_a_row_under_its_page() {
+    let ran = setup();
+    let mut now = with_field(&ran, "reltol", serde_json::json!(5e-4));
+    now = with_field(&now, "stop", Value::from("2u"));
+    now = with_field(&now, "temperature_celsius", serde_json::json!(85.0));
+    now.payload.design_variables[0].expression = "2k".to_owned();
+    now.payload.design_variables.push(variable("cload", "1p"));
+    now.payload.saved_outputs.clear();
+    let ran_values = |name: &str| (name == "rload").then(|| "1 kΩ".to_owned());
+    let now_values = |name: &str| match name {
+        "rload" => Some("2 kΩ".to_owned()),
+        "cload" => Some("1 pF".to_owned()),
+        _ => None,
+    };
+    let differences = rows(&ran, &now, (&ran_values, &now_values), false);
+    assert_eq!(
+        standings(&differences),
+        [
+            ("Analyses", "Transient", Standing::Changed),
+            ("Variables", "rload", Standing::Changed),
+            ("Variables", "rload · value", Standing::Changed),
+            ("Variables", "cload", Standing::OnlySecond),
+            ("Outputs", "V(out)", Standing::OnlyFirst),
+            (
+                "Corners & sweeps",
+                "Reference temperature",
+                Standing::Changed
+            ),
+            ("Options", "reltol", Standing::Changed),
+        ],
+        "{differences:#?}"
+    );
+    let analysis = &differences[0];
+    assert_eq!(analysis.first.as_deref(), Some("to 1m"));
+    assert_eq!(analysis.second.as_deref(), Some("to 2u"));
+    assert!(differ(&ran, &now));
+}
+
+/// A field of an analysis its line does not show is listed on its own; one
+/// the line shows is not listed twice.
+#[test]
+fn an_analysis_field_its_line_does_not_show_is_listed_and_one_it_shows_is_not_twice() {
+    let ran = setup();
+    let now = with_field(&ran, "uic", Value::Bool(true));
+    let differences = rows(&ran, &now, (&silent, &silent), false);
+    assert_eq!(differences.len(), 1, "{differences:#?}");
+    assert_eq!(GROUPS[differences[0].group], "Analyses");
+    assert!(
+        differences[0].setting.starts_with("Transient · ")
+            && differences[0].setting.ends_with("uic"),
+        "{differences:#?}"
+    );
+    assert_eq!(differences[0].first.as_deref(), Some("off"));
+    assert_eq!(differences[0].second.as_deref(), Some("on"));
+    assert!(differ(&ran, &now));
+
+    let stopped = with_field(&ran, "stop", Value::from("2u"));
+    let differences = rows(&ran, &stopped, (&silent, &silent), false);
+    assert_eq!(
+        standings(&differences),
+        [("Analyses", "Transient", Standing::Changed)]
+    );
+}
+
+/// Identities and revisions count edits; they are not settings.
+#[test]
+fn an_edit_taken_back_leaves_nothing_to_list() {
+    let ran = setup();
+    let now = with_field(&ran, "revision", serde_json::json!(9));
+    assert!(!differ(&ran, &now));
+    assert_eq!(rows(&ran, &now, (&silent, &silent), false), []);
+}
+
+/// A shared variable the test reads is one of its variables, as its run
+/// reads it; one the test sets itself is read as the test sets it.
+#[test]
+fn a_shared_variable_the_test_reads_is_compared_as_one_of_its_variables() {
+    let ran = setup_sharing(vec![variable("vdd", "1.8"), variable("rload", "5k")]);
+    assert_eq!(
+        ran.shared_variables
+            .iter()
+            .map(|shared| shared.name.as_str())
+            .collect::<Vec<_>>(),
+        ["vdd"],
+        "the test sets rload itself"
+    );
+    let now = setup_sharing(vec![variable("vdd", "3.3"), variable("rload", "5k")]);
+    let differences = rows(&ran, &now, (&silent, &silent), false);
+    assert_eq!(
+        standings(&differences),
+        [("Variables", "vdd", Standing::Changed)],
+        "{differences:#?}"
+    );
+    assert_eq!(differences[0].first.as_deref(), Some("1.8"));
+    assert_eq!(differences[0].second.as_deref(), Some("3.3"));
+}
