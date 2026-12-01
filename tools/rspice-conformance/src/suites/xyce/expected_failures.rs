@@ -2083,6 +2083,7 @@ impl XyceTestRunner {
             value_offset,
             delay,
             repeat_from,
+            wav_channel,
         }) = &source_element.kind
         else {
             return Err("BUG 671 VPWL must remain a file-backed PWL voltage source".to_string());
@@ -2095,6 +2096,7 @@ impl XyceTestRunner {
             || value_offset.to_bits() != 0.0_f64.to_bits()
             || delay.to_bits() != 0.0_f64.to_bits()
             || repeat_from.is_some()
+            || wav_channel.is_some()
         {
             return Err(format!(
                 "BUG 671 VPWL source shape changed: {} {:?}",
