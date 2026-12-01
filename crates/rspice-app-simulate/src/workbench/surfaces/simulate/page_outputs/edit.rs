@@ -177,13 +177,7 @@ pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
             "A transient keeps its points at a new interval.".to_owned()
         }
         SaveChoice::RestoreDefaults => {
-            // The run counts and the disk a run may take are the project's,
-            // not the panel's.
-            policy = SimulationSavePolicy {
-                retained_dataset_limit: policy.retained_dataset_limit,
-                maximum_storage_bytes: policy.maximum_storage_bytes,
-                ..SimulationSavePolicy::default()
-            };
+            policy = SimulationSavePolicy::default();
             "A run saves what it saves by default.".to_owned()
         }
         SaveChoice::Mode(mode) => {
