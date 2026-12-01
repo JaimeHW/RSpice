@@ -25,6 +25,7 @@ pub mod participation;
 mod plan_configuration;
 mod plan_issue_wording;
 mod run_points;
+pub(crate) mod run_setup_view;
 mod shared_fields;
 pub(crate) mod tests_compare;
 pub(crate) mod tests_exchange;

@@ -521,6 +521,28 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
     ));
     overlays.push(("compare tests".to_owned(), app));
 
+    // Setup of this run, every setting listed, on a run of the open test.
+    let mut app = studio_route(SimulationPage::Analyses, None);
+    let model = &mut app.state.model;
+    let kept = rspice_simulation_contract::run_setup::TestSetup::of(
+        &model.sim_setup,
+        &model.workspace.content.simulation_plan_payloads,
+        model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("the fixture holds a stable plan")
+            .id(),
+    )
+    .and_then(|setup| setup.kept(None, Vec::new()))
+    .expect("the open test is kept");
+    let run = model.simulation.start_run();
+    run.setup = Some(kept);
+    let run = run.run_id;
+    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::RunSetup(
+        rspice_app_simulate::workbench::state::RunSetupDraft { run, all: true },
+    ));
+    overlays.push(("setup of this run".to_owned(), app));
+
     // The guided variable import, opened through its own entry point on a
     // sheet carrying a resolvable row and an unreadable one — both panes of
     // the dialog have something in them that way.
@@ -568,10 +590,11 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                 .map(|workflow| match workflow {
                     SimulationWorkflowDialog::CompareTests(_) => "CompareTests",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
+                    SimulationWorkflowDialog::RunSetup(_) => "RunSetup",
                 })
         })
         .collect();
-    let missing: Vec<&str> = ["CompareTests", "DesignVariableImport"]
+    let missing: Vec<&str> = ["CompareTests", "DesignVariableImport", "RunSetup"]
         .into_iter()
         .filter(|variant| !opened.contains(variant))
         .collect();

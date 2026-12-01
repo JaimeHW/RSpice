@@ -27,6 +27,7 @@
 pub enum SimulationWorkflowDialog {
     CompareTests(CompareTestsDraft),
     DesignVariableImport(DesignVariableImportDraft),
+    RunSetup(RunSetupDraft),
 }
 
 /// Why a spec-sheet import, or one row of it, cannot be adopted.
@@ -292,6 +293,14 @@ impl DesignVariableImportDraft {
 pub struct CompareTestsDraft {
     pub first: crate::product::SimulationPlanId,
     pub second: crate::product::SimulationPlanId,
+}
+
+/// The run Setup of this run reads, and whether it lists every setting or
+/// only those the test now sets differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunSetupDraft {
+    pub run: crate::product::RunId,
+    pub all: bool,
 }
 
 /// One spec-sheet row as the import reads it, before it is a variable.

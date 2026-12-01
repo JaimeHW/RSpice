@@ -68,6 +68,17 @@ fn a_run_keeps_the_setup_it_ran_through_a_save_and_a_reopen() {
 
     let reopened = saved_and_reopened(&state.model.simulation);
     assert_eq!(reopened.retained.runs[0].setup.as_ref(), Some(&kept));
+
+    let run = the_run(&state).run_id;
+    assert_eq!(
+        state.model.design_changed_since(run),
+        Some(false),
+        "the design stands as the run ran it"
+    );
+    if let Some(setup) = state.model.simulation.retained.runs[0].setup.as_mut() {
+        setup.design = Some(crate::product::ContentDigest::from_bytes([7; 32]));
+    }
+    assert_eq!(state.model.design_changed_since(run), Some(true));
 }
 
 #[test]

@@ -207,6 +207,11 @@ fn a_run_whose_test_was_deleted_or_that_stands_as_it_ran_is_refused_in_words() {
         model.restore_run_setup(unchanged),
         Err("The test is already set as Run 1 ran it.".to_owned())
     );
+    assert_eq!(
+        model.run_setup_restore_refusal(unchanged).as_deref(),
+        Some("The test is already set as Run 1 ran it."),
+        "the view's button is refused as Restore is"
+    );
 
     let second = model.add_test("second").expect("a second test opens");
     let run = run_now(&mut model);

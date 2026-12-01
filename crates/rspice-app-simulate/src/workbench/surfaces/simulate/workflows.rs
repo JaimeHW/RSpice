@@ -35,6 +35,9 @@ pub(super) fn simulation_workflow_dialog(ctx: &egui::Context, cx: &mut Cx<'_, Si
         SimulationWorkflowDialog::CompareTests(draft) => {
             super::tests_compare::compare_dialog(ctx, cx, draft);
         }
+        SimulationWorkflowDialog::RunSetup(draft) => {
+            super::run_setup_view::run_setup_dialog(ctx, cx, draft);
+        }
         // Moved out above.
         SimulationWorkflowDialog::DesignVariableImport(_) => {}
     }

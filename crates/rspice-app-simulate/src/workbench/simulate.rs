@@ -335,6 +335,12 @@ impl SimulateFeature {
         }
     }
 
+    /// Open Setup of this run on the run `run`, as a run's menu or Run
+    /// details asks, or say why it has none.
+    pub fn open_run_setup(cx: &mut Cx<'_, Self>, run: crate::product::RunId) {
+        crate::workbench::surfaces::simulate::run_setup_view::open(cx, run);
+    }
+
     /// Add `expression` to the open test's outputs as one step of Undo, or
     /// select the output that already reads it, as Results, the calculator
     /// or the dock's measurement form asks. The status bar names the test.

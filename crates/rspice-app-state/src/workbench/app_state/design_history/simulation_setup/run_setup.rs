@@ -62,12 +62,56 @@ impl Model {
         Ok((name, setup))
     }
 
+    /// Why the run `run`'s setup cannot be given back to its test now, if it
+    /// cannot: the run's test has been deleted, the project cannot be
+    /// edited, or the test already stands as the run ran it.
+    pub fn run_setup_restore_refusal(&self, run: RunId) -> Option<String> {
+        self.restorable(run).err()
+    }
+
+    /// Whether the design differs from the one the run `run` ran: what it
+    /// comes to now, under the configuration the run named, against what the
+    /// run kept. `None` where that cannot be said.
+    pub fn design_changed_since(&self, run: RunId) -> Option<bool> {
+        let kept = self
+            .simulation
+            .retained
+            .run_by_stable_id(run)?
+            .setup
+            .as_ref()?;
+        let ran = kept.design?;
+        let configuration = TestSetup::read(kept).ok()?.document.design_configuration;
+        let now = self
+            .workspace
+            .plan_inspect_design_projection(
+                configuration,
+                &self.library_manager,
+                &self.workspace.content.active_view,
+                &self.schematic,
+            )
+            .ok()?
+            .design_digest()?;
+        Some(now != ran)
+    }
+
     /// Make the test that ran `run` take back the setup the run ran, as one
     /// step of Undo, opening the test first when another is open. The design
-    /// is left as it is. Refused in a sentence where the run's test has been
-    /// deleted, the project cannot be edited, or the test already stands as
-    /// the run ran it.
+    /// is left as it is. Refused in a sentence where
+    /// [`Self::run_setup_restore_refusal`] says why.
     pub fn restore_run_setup(&mut self, run: RunId) -> Result<String, String> {
+        let (name, setup) = self.restorable(run)?;
+        let test = setup.test();
+        self.open_test(test)?;
+        let before = self.setup_snapshot(SetupParts::ALL);
+        let detail = format!("Restored the setup of {name}.");
+        restore(self, test, &SetupSnapshot::of_test_setup(&setup), &detail)?;
+        self.record_setup_change(&format!("{name} setup"), before);
+        Ok(detail)
+    }
+
+    /// The run `run`'s name and setup, where its test can take the setup
+    /// back now.
+    fn restorable(&self, run: RunId) -> Result<(String, TestSetup), String> {
         let (name, setup) = self.run_setup(run)?;
         let test = setup.test();
         if self.sim_setup.plan_name(test).is_none() {
@@ -93,12 +137,7 @@ impl Model {
         if !rspice_simulation_contract::setup_compare::differ(&setup, &now) {
             return Err(format!("The test is already set as {name} ran it."));
         }
-        self.open_test(test)?;
-        let before = self.setup_snapshot(SetupParts::ALL);
-        let detail = format!("Restored the setup of {name}.");
-        restore(self, test, &SetupSnapshot::of_test_setup(&setup), &detail)?;
-        self.record_setup_change(&format!("{name} setup"), before);
-        Ok(detail)
+        Ok((name, setup))
     }
 }
 
