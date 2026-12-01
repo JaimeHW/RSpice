@@ -841,7 +841,12 @@ fn a_tapped_row_names_its_run_on_the_status_line() {
         replay.app.state.workbench.runs_view.selected.is_some(),
         "the tap selects the task"
     );
-    assert_eq!(prompt(&replay.app), named);
+    let said = prompt(&replay.app);
+    let run = replay.app.state.model.simulation.retained.runs[0].id;
+    assert!(
+        said.starts_with(&format!("Run {run}, {named}: ")) && said.contains(" finished in "),
+        "the status line names the run, the task and its state: {said}"
+    );
 }
 
 /// A run renamed while the tab is open names its tasks by the new name: the
@@ -861,5 +866,10 @@ fn a_run_renamed_while_the_tab_is_open_names_its_tasks_anew() {
 
     replay.click(&row.label, egui::accesskit::Role::Row);
 
-    assert_eq!(prompt(&replay.app), named);
+    let said = prompt(&replay.app);
+    let run = replay.app.state.model.simulation.retained.runs[0].id;
+    assert!(
+        said.starts_with(&format!("Run {run}, {named}: ")) && said.contains(" finished in "),
+        "the status line names the run, the task and its state: {said}"
+    );
 }

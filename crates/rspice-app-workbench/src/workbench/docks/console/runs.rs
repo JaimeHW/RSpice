@@ -159,22 +159,47 @@ impl TaskRow {
         Some((ended - started).max(0.0))
     }
 
-    /// What the status line says of the task once it is selected: its run
-    /// by the name the reader gave it, and what failed and what to change.
-    /// Nothing for a task of a run that keeps its number for a name and has
-    /// nothing to say; the row shows the rest.
+    /// What the status line says of the task once it is selected, at
+    /// `now`, as one sentence: its run by number and by the name the reader
+    /// gave it, the analysis and its corner, its state with how long it
+    /// took, read as the Time cell reads it, and the whole message, which
+    /// the row may cut short.
     #[must_use]
-    pub fn status_line(&self) -> Option<String> {
-        let run = if self.run_name.is_empty() {
-            format!("Run {}", self.run)
-        } else {
-            self.run_name.clone()
-        };
-        match (self.run_name.is_empty(), self.message.is_empty()) {
-            (true, true) => None,
-            (false, true) => Some(run),
-            (_, false) => Some(format!("{run}: {}", self.message)),
+    pub fn status_line(&self, now: f64) -> String {
+        let mut line = format!("Run {}", self.run);
+        if !self.run_name.is_empty() {
+            line.push_str(&format!(", {}", self.run_name));
         }
+        line.push_str(&format!(": {}", self.analysis));
+        if !self.corner.is_empty() {
+            line.push_str(&format!(" ({})", self.corner));
+        }
+        let elapsed = self.seconds(now).map(crate::quantity::format_elapsed);
+        let took = elapsed
+            .as_ref()
+            .map(|elapsed| format!(" in {elapsed}"))
+            .unwrap_or_default();
+        line.push_str(&match self.state {
+            TaskState::Waiting => " is waiting".to_owned(),
+            TaskState::Running(_) => elapsed.map_or_else(
+                || " is running".to_owned(),
+                |elapsed| format!(" has been running for {elapsed}"),
+            ),
+            TaskState::Stopping(_) => " is stopping".to_owned(),
+            TaskState::Done => format!(" finished{took}"),
+            TaskState::Failed => " failed".to_owned(),
+            TaskState::Stopped => " was stopped".to_owned(),
+            TaskState::NotRun => " was not run".to_owned(),
+        });
+        let message = self.message.trim();
+        if !message.is_empty() {
+            line.push_str(": ");
+            line.push_str(message);
+        }
+        if !line.ends_with(['.', '!', '?']) {
+            line.push('.');
+        }
+        line
     }
 
     /// The message as Copy message puts it on the clipboard: the run, the
@@ -1381,9 +1406,7 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
             show_task(app.model_mut(), row);
             // The run's name and the whole message, which the row may cut
             // short, are read on the status line, not under the pointer.
-            if let Some(line) = row.status_line() {
-                app.workbench_mut().prompt(line);
-            }
+            app.workbench_mut().prompt(row.status_line(now));
         }
     }
     if let Some(at) = response.activate
