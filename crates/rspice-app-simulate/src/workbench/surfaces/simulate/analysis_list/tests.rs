@@ -328,3 +328,137 @@ fn analyses_solving_together_are_each_running_and_one_not_started_is_queued() {
         );
     }
 }
+
+/// The Settings cell of `id`'s row as the table holds it: its words, and the
+/// state at its right end with its mark.
+fn settings_cell(rows: &[ListRow], id: AnalysisInstanceId) -> String {
+    format!("{:?}", row_cells(&row(rows, id), false)[1])
+}
+
+/// An analysis whose form leaves out a field it cannot run without carries
+/// the failure mark in Settings and says what it needs, as one that needs
+/// another analysis does; choosing the field clears it. A steady state that
+/// loses its tone says so on its own row.
+#[test]
+fn an_analysis_whose_form_is_incomplete_says_what_it_needs() {
+    let mut harness = SimulateTestHost::harness();
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    let (pss, _) = plan.insert(AnalysisKind::Pss).expect("PSS inserts");
+    let set_tone = |tone: &str| {
+        let tone = tone.to_owned();
+        move |draft: &mut AnalysisDraft| {
+            if let AnalysisDraft::Pss(draft) = draft {
+                draft.tone_sources = tone;
+            }
+        }
+    };
+    plan.edit(pss, set_tone("VSRC"))
+        .expect("the PSS names its tone");
+    let (pstb, _) = plan.insert(AnalysisKind::Pstb).expect("PSTB inserts");
+    plan.bind_dependency(pstb, AnalysisKind::Pss, pss)
+        .expect("PSTB binds its PSS");
+    let set_probe = |probe: &str| {
+        let probe = probe.to_owned();
+        move |draft: &mut AnalysisDraft| {
+            if let AnalysisDraft::Pstb(draft) = draft {
+                draft.probe = probe;
+            }
+        }
+    };
+    plan.edit(pstb, set_probe(""))
+        .expect("the probe is cleared");
+
+    let shown = rows(&harness.model);
+    assert_eq!(
+        row(&shown, pstb).problem.as_deref(),
+        Some("needs a loop probe")
+    );
+    assert!(
+        settings_cell(&shown, pstb).contains(r#"Some(("needs a loop probe", Some(Failure)))"#),
+        "{}",
+        settings_cell(&shown, pstb)
+    );
+
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    plan.edit(pstb, set_probe("LP1"))
+        .expect("the probe is chosen");
+    assert_eq!(row(&rows(&harness.model), pstb).problem, None);
+
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    plan.edit(pss, set_tone(""))
+        .expect("the PSS loses its tone");
+    assert_eq!(
+        row(&rows(&harness.model), pss).problem.as_deref(),
+        Some("needs a periodic tone source")
+    );
+}
+
+/// Every kind with a field it cannot run without names that field when it
+/// is left empty.
+#[test]
+fn a_required_field_left_empty_is_named_on_the_row() {
+    use rspice_simulation_contract::drafts::{DcSetup, NoiseDraft, TranSetup};
+
+    let mut harness = SimulateTestHost::harness();
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    let mut add = |draft: AnalysisDraft| {
+        let kind = draft.kind();
+        let (id, _) = plan.insert(kind).expect("it inserts");
+        plan.edit(id, |held| *held = draft)
+            .expect("it takes the draft");
+        id
+    };
+    let cases = [
+        (
+            add(AnalysisDraft::Transient(TranSetup {
+                stop: String::new(),
+                ..TranSetup::default()
+            })),
+            "needs a stop time",
+        ),
+        (
+            add(AnalysisDraft::DcSweep(DcSetup {
+                source: String::new(),
+                ..DcSetup::default()
+            })),
+            "needs a sweep source",
+        ),
+        (
+            add(AnalysisDraft::Noise(NoiseDraft {
+                output: String::new(),
+                ..NoiseDraft::default()
+            })),
+            "needs an output node or expression",
+        ),
+        (
+            add({
+                let mut stability = AnalysisDraft::for_kind(AnalysisKind::Stb);
+                if let AnalysisDraft::Stb(draft) = &mut stability {
+                    draft.probe_source.clear();
+                }
+                stability
+            }),
+            "needs a loop probe",
+        ),
+    ];
+    let shown = rows(&harness.model);
+    for (id, needs) in cases {
+        assert_eq!(row(&shown, id).problem.as_deref(), Some(needs));
+    }
+}

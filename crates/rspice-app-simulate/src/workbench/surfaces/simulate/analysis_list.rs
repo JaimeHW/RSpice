@@ -370,25 +370,87 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
         .collect()
 }
 
-/// Why the analysis `id` cannot run, as its row says it: its own first
-/// finding, or else that an analysis it uses cannot run.
+/// Why each analysis of `plan` cannot run on its own account: the plan's
+/// first finding about it, or else what its own settings lack.
+fn own_problems(
+    setup: &SimSetupState,
+    plan: &crate::simulation::plan::SimulationPlan,
+) -> Vec<(AnalysisInstanceId, String)> {
+    let issues = plan.validation_issues();
+    plan.instances()
+        .iter()
+        .filter_map(|instance| {
+            let id = instance.id();
+            let problem = match issues.iter().find(|issue| issue_applies_to(issue, id)) {
+                Some(issue) => issue_reason(plan, issue),
+                None => settings_reason(&setup.analysis_draft_validation_error(instance.draft())?),
+            };
+            Some((id, problem))
+        })
+        .collect()
+}
+
+/// A refusal of an analysis's own settings as its row says it: "needs a
+/// loop probe" where a field it cannot run without is empty, and otherwise
+/// the refusal in the form's words.
+fn settings_reason(error: &str) -> String {
+    let error = error.trim().trim_end_matches('.');
+    if let Some(field) = missing_field(error) {
+        let field = field.to_lowercase();
+        let article = if field.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        return format!("needs {article} {field}");
+    }
+    let mut characters = error.chars();
+    match (characters.next(), characters.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => {
+            first.to_lowercase().chain(error.chars().skip(1)).collect()
+        }
+        _ => error.to_owned(),
+    }
+}
+
+/// The field a refusal says is empty, as the refusal names it: "Output node"
+/// from "Output node must be specified", "stop time" from "stop time: value
+/// is empty". The loop probe is named alike however a form words it.
+fn missing_field(error: &str) -> Option<&str> {
+    if matches!(error, "Choose the loop probe" | "Probe source required") {
+        return Some("loop probe");
+    }
+    let field = error
+        .strip_suffix(": value is empty")
+        .or_else(|| error.strip_suffix(" is empty"))
+        .or_else(|| error.strip_suffix(" is required"))
+        .or_else(|| error.strip_suffix(" required"))
+        .or_else(|| {
+            error
+                .split_once(" must be specified")
+                .map(|(field, _)| field)
+        })
+        .or_else(|| error.strip_prefix("Choose the "))?;
+    let field = field.strip_prefix("At least one ").unwrap_or(field).trim();
+    (!field.is_empty() && !field.contains(':')).then_some(field)
+}
+
+/// Why the analysis `id` cannot run, as its row says it: its own problem, or
+/// else that an analysis it uses cannot run.
 fn row_problem(
     plan: &crate::simulation::plan::SimulationPlan,
-    issues: &[AnalysisPlanIssue],
+    own: &[(AnalysisInstanceId, String)],
     id: AnalysisInstanceId,
 ) -> Option<String> {
-    if let Some(issue) = issues.iter().find(|issue| issue_applies_to(issue, id)) {
-        return Some(issue_reason(plan, issue));
+    let cannot_run = |id: AnalysisInstanceId| own.iter().find(|(other, _)| *other == id);
+    if let Some((_, problem)) = cannot_run(id) {
+        return Some(problem.clone());
     }
     let closure_ids = dependency_closure_ids(plan, id);
     plan.instances()
         .iter()
         .filter(|used| used.id() != id && closure_ids.contains(&used.id()))
-        .find(|used| {
-            issues
-                .iter()
-                .any(|issue| issue_applies_to(issue, used.id()))
-        })
+        .find(|used| cannot_run(used.id()).is_some())
         .map(|used| format!("uses {}, which cannot run", used.display_name()))
 }
 
@@ -417,15 +479,19 @@ pub(super) fn list_rows(
 ) -> Result<Vec<ListRow>, String> {
     let setup = &model.sim_setup;
     let plan = setup.stable_analysis_plan()?;
-    let rows = plan_rows(plan, setup.reference_pvt.temperature_celsius);
+    let rows = plan_rows(setup, plan);
     Ok(with_runs(model, plan, participation, &rows))
 }
 
 /// The rows the plan alone decides, in the order the list shows them: what
 /// each analysis is, what it uses and why it cannot run. Where each runs and
 /// how it last ran are [`with_runs`]'s.
-fn plan_rows(plan: &crate::simulation::plan::SimulationPlan, reference: f64) -> Vec<ListRow> {
-    let issues = plan.validation_issues();
+fn plan_rows(
+    setup: &SimSetupState,
+    plan: &crate::simulation::plan::SimulationPlan,
+) -> Vec<ListRow> {
+    let reference = setup.reference_pvt.temperature_celsius;
+    let own = own_problems(setup, plan);
     let instances = plan.instances();
     display_order(plan)
         .into_iter()
@@ -442,7 +508,7 @@ fn plan_rows(plan: &crate::simulation::plan::SimulationPlan, reference: f64) -> 
                 runs_at: String::new(),
                 runs_at_refusal: None,
                 last_run: LastRun::NotRun,
-                problem: row_problem(plan, &issues, id),
+                problem: row_problem(plan, &own, id),
             }
         })
         .collect()
@@ -518,7 +584,7 @@ pub(crate) fn kept_plan_rows(
     let rows = if let Some(kept) = kept {
         kept.rows
     } else {
-        let rows = std::sync::Arc::new(plan_rows(plan, reference));
+        let rows = std::sync::Arc::new(plan_rows(setup, plan));
         let kept = KeptRows {
             plan: plan.id(),
             revision: plan.revision(),
