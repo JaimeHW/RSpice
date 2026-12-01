@@ -1,4 +1,4 @@
-//! Existing retained-model vocabulary compatibility case.
+//! What the execution context keeps, and how it refuses what it cannot read.
 
 use super::*;
 
@@ -77,4 +77,51 @@ fn current_schema_rejects_every_retired_singleton_analysis_field() {
             "{error}"
         );
     }
+}
+
+/// A project's shared variables are saved with its tests and read back as
+/// they were; a setup saved in the format before them is refused in words
+/// that say what to do.
+#[test]
+fn the_shared_variables_are_saved_with_the_tests() {
+    use rspice_simulation_contract::design_variable::DesignVariable;
+    use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
+
+    let mut setup = SimulationSetup::new();
+    let vdd = DesignVariable::new(
+        "VDD",
+        "1.8",
+        DesignVariableQuantity::Voltage,
+        "",
+        None,
+        false,
+    )
+    .expect("a well-formed variable");
+    setup.shared_variables = vec![vdd.clone()];
+    let context = ProjectExecutionContext::from_setup(setup, Vec::new(), Vec::new(), None)
+        .expect("a context with shared variables validates");
+    let saved = serde_json::to_string(&context).expect("the context serializes");
+    let mut restored: ProjectExecutionContext =
+        serde_json::from_str(&saved).expect("the context reads back");
+    restored
+        .prepare_after_restore()
+        .expect("the current format restores");
+    restored.validate().expect("the restored context validates");
+    assert_eq!(restored.simulation_plan.shared_variables, [vdd]);
+
+    restored.schema_version = PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION - 1;
+    let refusal = restored
+        .prepare_after_restore()
+        .expect_err("the format before shared variables is refused");
+    let (previous, current) = (
+        PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION - 1,
+        PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
+    );
+    assert_eq!(
+        refusal,
+        format!(
+            "it was saved by an older RSpice (setup format {previous}; this version reads \
+             {current}) and cannot be converted. Open it in the RSpice that saved it."
+        )
+    );
 }

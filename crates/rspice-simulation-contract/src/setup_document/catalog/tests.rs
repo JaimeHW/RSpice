@@ -426,3 +426,60 @@ fn a_disabled_test_stays_out_wherever_it_is() {
     assert_eq!(restored.plan_enabled(second), Some(false));
     assert_eq!(restored.plan_enabled(first), Some(true));
 }
+
+fn shared(name: &str, expression: &str) -> crate::design_variable::DesignVariable {
+    crate::design_variable::DesignVariable::new(
+        name,
+        expression,
+        crate::design_variable_quantity::DesignVariableQuantity::Dimensionless,
+        "",
+        None,
+        false,
+    )
+    .expect("a well-formed variable")
+}
+
+/// The shared variables belong to the tests list: opening, adding and
+/// duplicating tests leaves them as they are, and each test's revision moves
+/// when what it runs with changes outside its own setup.
+#[test]
+fn the_shared_variables_stay_whichever_test_is_open() {
+    let mut setup = new_setup();
+    let first = setup.analysis_plan.as_ref().unwrap().id();
+    let vdd = shared("VDD", "1.8");
+    setup.shared_variables = vec![vdd.clone()];
+    let second = setup.create_plan("Second").expect("a fresh test commits");
+    setup.activate_plan(first).expect("the first test opens");
+    setup
+        .duplicate_plan(first, "Copy")
+        .expect("the copy commits");
+    assert_eq!(setup.shared_variables, [vdd]);
+
+    let stored_revision = |setup: &SimulationSetupDocument| {
+        setup
+            .inactive_plans()
+            .iter()
+            .find(|plan| plan.id() == second)
+            .unwrap()
+            .revision()
+    };
+    let before = stored_revision(&setup);
+    setup
+        .commit_plan_configuration_change(second, "Shared variables were edited.")
+        .expect("a stored test takes the change");
+    assert!(stored_revision(&setup) > before);
+}
+
+/// Two shared variables with one name, in any case, are refused in words.
+#[test]
+fn shared_variables_are_named_once() {
+    let mut setup = new_setup();
+    setup.shared_variables = vec![shared("VDD", "1.8"), shared("vdd", "3.3")];
+    let error = setup
+        .validate_plan_catalog()
+        .expect_err("one name is refused twice");
+    assert_eq!(
+        error.to_string(),
+        "A shared variable named vdd already exists."
+    );
+}

@@ -105,6 +105,17 @@ impl StoredSimulationPlan {
         }
     }
 
+    /// Commit a change to what this test runs with that its stored setup
+    /// does not hold, so a run it made before is no longer current.
+    pub(crate) fn commit_configuration_change(
+        &mut self,
+        detail: impl Into<String>,
+    ) -> Result<(), crate::plan_model::AnalysisPlanError> {
+        self.analysis_plan
+            .commit_configuration_change(detail)
+            .map(|_| ())
+    }
+
     pub fn rename(&mut self, name: SimulationPlanName) {
         self.name = name;
     }

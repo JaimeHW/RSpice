@@ -24,6 +24,15 @@ pub enum SimulationPlanCatalogError {
     InvalidModelBindings(String),
     InvalidSavePolicy(String),
     InvalidPlan(AnalysisPlanError),
+    /// A shared variable that is not a valid variable: its name and why.
+    InvalidSharedVariable {
+        name: String,
+        reason: String,
+    },
+    /// Two shared variables with one name, in any case.
+    DuplicateSharedVariable(String),
+    /// One shared variable listed twice.
+    DuplicateSharedVariableIdentity,
 }
 
 impl fmt::Display for SimulationPlanCatalogError {
@@ -52,6 +61,18 @@ impl fmt::Display for SimulationPlanCatalogError {
             Self::InvalidModelBindings(error) => formatter.write_str(error),
             Self::InvalidSavePolicy(error) => formatter.write_str(error),
             Self::InvalidPlan(error) => error.fmt(formatter),
+            Self::InvalidSharedVariable { name, reason } => {
+                write!(
+                    formatter,
+                    "The shared variable {name} cannot be kept: {reason}."
+                )
+            }
+            Self::DuplicateSharedVariable(name) => {
+                write!(formatter, "A shared variable named {name} already exists.")
+            }
+            Self::DuplicateSharedVariableIdentity => {
+                formatter.write_str("The project lists one shared variable twice.")
+            }
         }
     }
 }

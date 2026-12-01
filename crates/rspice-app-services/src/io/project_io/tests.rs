@@ -642,7 +642,10 @@ fn malformed_execution_context_is_never_silently_defaulted() {
     let error = load_project_text(&future.to_string(), None)
         .expect_err("future schema must fail")
         .console_text();
-    assert!(error.contains("unsupported execution-context schema version 999"));
+    assert!(
+        error.contains("saved by a newer RSpice (setup format 999;"),
+        "{error}"
+    );
 
     let mut duplicate_identity = valid.clone();
     let instances =

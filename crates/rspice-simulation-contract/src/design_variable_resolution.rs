@@ -13,6 +13,7 @@ use rspice_core::netlist::expr::{Expr, ParamContext, evaluate, parse_expression}
 
 use crate::design_variable::DesignVariable;
 use crate::design_variable_quantity::unit_refusal;
+use crate::effective_variables::VariableScope;
 
 /// Why a variable has no value.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +91,23 @@ impl ResolvedDesignVariables {
 /// resolved against the same values; a value outside its bounds is an error on
 /// its row, never clamped.
 pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignVariables {
+    resolve_in_scopes(variables, &[])
+}
+
+/// [`resolve_design_variables`] over a test's variables with where each comes
+/// from (`scopes`, one per variable; none means the test's own): a shared
+/// variable that names a variable only the test sets has no value, since the
+/// shared list cannot depend on one test.
+pub(crate) fn resolve_in_scopes(
+    variables: &[DesignVariable],
+    scopes: &[VariableScope],
+) -> ResolvedDesignVariables {
+    let shared = |index: usize| scopes.get(index) == Some(&VariableScope::Shared);
+    let test_only = |index: usize| {
+        scopes
+            .get(index)
+            .is_none_or(|scope| *scope == VariableScope::Own)
+    };
     let count = variables.len();
     let mut index_of = HashMap::<String, usize>::with_capacity(count);
     for (index, variable) in variables.iter().enumerate() {
@@ -118,16 +136,24 @@ pub fn resolve_design_variables(variables: &[DesignVariable]) -> ResolvedDesignV
             }
         };
         let mut unknown = Vec::new();
+        let mut test_only_names = Vec::new();
         for name in named_parameters(expression) {
             match index_of.get(&name) {
                 Some(&other) => {
                     needs[index].insert(other);
+                    if shared(index) && test_only(other) {
+                        test_only_names.push(variables[other].name.as_str());
+                    }
                 }
                 None => unknown.push(typed_spelling(&variables[index].expression, &name)),
             }
         }
         if !unknown.is_empty() {
             values[index] = Some(Err(Unresolved::Reason(not_defined(&unknown))));
+        } else if !test_only_names.is_empty() {
+            values[index] = Some(Err(Unresolved::Reason(set_by_this_test_alone(
+                &test_only_names,
+            ))));
         }
     }
 
@@ -307,6 +333,22 @@ fn not_defined(names: &[String]) -> String {
         format!("{} is not defined", names[0])
     } else {
         format!("{} are not defined", listed(&names))
+    }
+}
+
+/// Why a shared variable that names `names`, which only the test sets, has
+/// no value, and what to change.
+fn set_by_this_test_alone(names: &[&str]) -> String {
+    if names.len() == 1 {
+        format!(
+            "uses {}, which only this test sets: share {} too",
+            names[0], names[0]
+        )
+    } else {
+        format!(
+            "uses {}, which only this test sets: share them too",
+            listed(names)
+        )
     }
 }
 

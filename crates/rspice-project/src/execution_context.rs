@@ -22,7 +22,7 @@ use rspice_model_library::{
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
-pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 27;
+pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 28;
 
 /// Versioned, project-owned inputs required to reproduce a simulation plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,10 +120,7 @@ impl ProjectExecutionContext {
     /// plan state that is never persisted.
     pub fn prepare_after_restore(&mut self) -> Result<(), String> {
         if self.schema_version != PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported execution-context schema version {}; this build supports version {}",
-                self.schema_version, PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION
-            ));
+            return Err(saved_in_another_format(self.schema_version));
         }
         self.simulation_plan.prepare_after_restore();
         Ok(())
@@ -131,10 +128,7 @@ impl ProjectExecutionContext {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported execution-context schema version {}; this build supports version {}",
-                self.schema_version, PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION
-            ));
+            return Err(saved_in_another_format(self.schema_version));
         }
         validate_simulation_plan(&self.simulation_plan)?;
         validate_model_libraries(&self.model_libraries)?;
@@ -177,6 +171,24 @@ impl ProjectExecutionContext {
         binding
             .validate_model_library(&library.clone().into_model_library())
             .map_err(|error| error.to_string())
+    }
+}
+
+/// Why a setup saved in the format `version` does not open here, and what
+/// the reader can do about it, after "its saved simulation setup is
+/// invalid:".
+fn saved_in_another_format(version: u32) -> String {
+    let current = PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION;
+    if version > current {
+        format!(
+            "it was saved by a newer RSpice (setup format {version}; this version reads \
+             {current}). Update RSpice to open it."
+        )
+    } else {
+        format!(
+            "it was saved by an older RSpice (setup format {version}; this version reads \
+             {current}) and cannot be converted. Open it in the RSpice that saved it."
+        )
     }
 }
 

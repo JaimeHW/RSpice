@@ -1,11 +1,13 @@
 //! Stable persisted simulation setup document.
 //!
-//! Only these thirteen plan fields are written to a project, and only they are
-//! read back.
+//! Only the fields below are written to a project, and only they are read
+//! back.
 
 mod catalog;
 
 use crate::design_configuration::DesignConfiguration;
+use crate::design_variable::DesignVariable;
+use crate::effective_variables::EffectiveDesignVariables;
 use crate::output_policy::SimulationSavePolicy;
 use crate::plan_catalog::StoredSimulationPlan;
 use crate::plan_model::SimulationPlan;
@@ -56,4 +58,18 @@ pub struct SimulationSetupDocument {
     /// against; none while the plan checks none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soa_checks: Option<crate::soa_draft::SoaDialogState>,
+    /// The project's shared variables: every test reads each one unless it
+    /// sets the same name itself. They belong to the tests list, not to the
+    /// open test, so opening another test leaves them where they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_variables: Vec<DesignVariable>,
+}
+
+impl SimulationSetupDocument {
+    /// A test's variables `own` as its runs read them: the shared variables
+    /// under the test's own.
+    #[must_use]
+    pub fn variables_of(&self, own: &[DesignVariable]) -> EffectiveDesignVariables {
+        EffectiveDesignVariables::of(&self.shared_variables, own)
+    }
 }

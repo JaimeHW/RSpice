@@ -22,6 +22,7 @@ pub mod design_variable;
 pub mod design_variable_quantity;
 pub mod design_variable_resolution;
 pub mod drafts;
+pub mod effective_variables;
 pub mod envelope_draft;
 pub mod envelope_initialization;
 pub mod envelope_multirate;

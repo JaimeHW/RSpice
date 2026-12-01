@@ -601,6 +601,54 @@ impl SimulationSetupDocument {
                 .map_err(SimulationPlanCatalogError::InvalidSavePolicy)?;
             stored.analysis_plan().validate_structure()?;
         }
+        self.validate_shared_variables()
+    }
+
+    /// Every shared variable valid, named once in any case and listed once.
+    fn validate_shared_variables(&self) -> Result<(), SimulationPlanCatalogError> {
+        let mut names = HashSet::with_capacity(self.shared_variables.len());
+        let mut ids = HashSet::with_capacity(self.shared_variables.len());
+        for variable in &self.shared_variables {
+            variable.validate().map_err(|reason| {
+                SimulationPlanCatalogError::InvalidSharedVariable {
+                    name: variable.name.clone(),
+                    reason,
+                }
+            })?;
+            if !names.insert(variable.name.to_ascii_lowercase()) {
+                return Err(SimulationPlanCatalogError::DuplicateSharedVariable(
+                    variable.name.clone(),
+                ));
+            }
+            if !ids.insert(variable.id) {
+                return Err(SimulationPlanCatalogError::DuplicateSharedVariableIdentity);
+            }
+        }
+        Ok(())
+    }
+
+    /// Record that what the test `id` runs with changed outside its own
+    /// setup, as a shared variable it reads does, so a run it made before is
+    /// no longer current.
+    pub fn commit_plan_configuration_change(
+        &mut self,
+        id: SimulationPlanId,
+        detail: impl Into<String>,
+    ) -> Result<(), SimulationPlanCatalogError> {
+        if self
+            .analysis_plan
+            .as_ref()
+            .is_some_and(|plan| plan.id() == id)
+        {
+            return self
+                .commit_active_plan_configuration_change(detail)
+                .map(|_| ());
+        }
+        self.inactive_plans
+            .iter_mut()
+            .find(|plan| plan.id() == id)
+            .ok_or(SimulationPlanCatalogError::PlanNotFound(id))?
+            .commit_configuration_change(detail)?;
         Ok(())
     }
 
