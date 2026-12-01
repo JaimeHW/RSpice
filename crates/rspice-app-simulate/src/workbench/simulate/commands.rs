@@ -33,6 +33,15 @@ pub enum SimulateCommand {
     /// to set the four palette fields themselves, which is how the navigator
     /// came to arm a modal on eight routes that had nothing drawing it.
     AddAnalysis,
+    /// Add an empty test and open it with its name ready for typing, as the
+    /// tests list's New test does.
+    NewTest,
+    /// Compare the open test with another of the project's tests.
+    CompareTest,
+    /// Write the open test's whole setup to a file.
+    ExportSetup,
+    /// Add a test from a setup file.
+    ImportSetup,
     /// Open the Simulate workspace on one of its pages.
     Page(SimulationPage),
     /// Open the Verify workspace on one of its pages.
@@ -98,12 +107,16 @@ const STOP: &[ShortcutBinding] = &[
 
 impl SimulateCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::Run,
         Self::RunEnabledTests,
         Self::Stop,
         Self::Check,
         Self::AddAnalysis,
+        Self::NewTest,
+        Self::CompareTest,
+        Self::ExportSetup,
+        Self::ImportSetup,
         Self::Page(SimulationPage::Analyses),
         Self::Page(SimulationPage::Excitations),
         Self::Page(SimulationPage::Variables),
@@ -130,6 +143,10 @@ impl SimulateCommand {
             Self::Check => CommandKey::new("check"),
             Self::RunEnabledTests => CommandKey::new("run-enabled-tests"),
             Self::AddAnalysis => CommandKey::new("add-analysis"),
+            Self::NewTest => CommandKey::new("new-test"),
+            Self::CompareTest => CommandKey::new("compare-tests"),
+            Self::ExportSetup => CommandKey::new("export-test-setup"),
+            Self::ImportSetup => CommandKey::new("import-test-setup"),
             Self::Page(SimulationPage::Analyses) => ids::SIMULATION_ANALYSES,
             Self::Page(SimulationPage::Excitations) => ids::SIMULATION_EXCITATIONS,
             Self::Page(SimulationPage::Variables) => CommandKey::new("simulation-variables"),
@@ -202,6 +219,35 @@ impl SimulateCommand {
             ),
             Self::AddAnalysis => (
                 "Add analysis\u{2026}",
+                "Simulate",
+                navigates,
+                ShortcutContext::Global,
+                NONE,
+            ),
+            // The tests list's own menu rows, on the open test.
+            Self::NewTest => (
+                "New test",
+                "Simulate",
+                navigates,
+                ShortcutContext::Global,
+                NONE,
+            ),
+            Self::CompareTest => (
+                "Compare with\u{2026}",
+                "Simulate",
+                navigates,
+                ShortcutContext::Global,
+                NONE,
+            ),
+            Self::ExportSetup => (
+                "Export setup\u{2026}",
+                "Simulate",
+                navigates,
+                ShortcutContext::Global,
+                NONE,
+            ),
+            Self::ImportSetup => (
+                "Import setup\u{2026}",
                 "Simulate",
                 navigates,
                 ShortcutContext::Global,

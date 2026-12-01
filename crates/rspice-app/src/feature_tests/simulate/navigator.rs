@@ -221,3 +221,40 @@ fn the_rail_derives_nothing_from_the_design_to_draw() {
     assert_eq!(count(Derivation::RunSetValidation), 0);
     assert_eq!(count(Derivation::PlacedSources), 0);
 }
+
+/// The Simulate menu holds the tests list's own New test, Compare with\u{2026},
+/// Export setup\u{2026} and Import setup\u{2026}, on the open test, so none lives
+/// only under a right-click: New test adds a test and opens it.
+#[test]
+fn the_simulate_menu_holds_the_tests_lists_rows() {
+    use crate::feature_tests::replay::{Replay, only};
+    use egui::accesskit::Role;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Simulate);
+    let earlier = app.state.model.sim_setup.plan_order();
+    let mut replay = Replay::of(app);
+
+    let menu = replay.click("Simulate", Role::MenuItem);
+    for row in [
+        "New test",
+        "Compare with\u{2026}",
+        "Export setup\u{2026}",
+        "Import setup\u{2026}",
+    ] {
+        only(&menu, row, Role::MenuItem);
+    }
+    replay.click("New test", Role::MenuItem);
+
+    let setup = &replay.app.state.model.sim_setup;
+    assert_eq!(
+        setup.plan_order().len(),
+        earlier.len() + 1,
+        "a test is added"
+    );
+    let open = setup
+        .stable_analysis_plan()
+        .map(|plan| plan.id())
+        .expect("a test is open");
+    assert!(!earlier.contains(&open), "the new test is the open one");
+}

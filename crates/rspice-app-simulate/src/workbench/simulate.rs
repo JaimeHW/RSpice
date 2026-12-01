@@ -20,6 +20,7 @@ use crate::workbench::framework::feature::{
 use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::surfaces::simulate::drafts;
+use crate::workbench::surfaces::simulate::tests_list::TestsAction;
 use commands::SimulateCommand;
 
 /// The simulate feature.
@@ -103,7 +104,15 @@ impl CommandSet for SimulateCommand {
         let simulation = &reads.model.simulation;
         let runs_its_deck = reads.model.is_netlist_first_without_schematic();
         let (enabled, reason) = match self {
-            Self::AddAnalysis | Self::RunEnabledTests | Self::Page(_) if runs_its_deck => {
+            Self::AddAnalysis
+            | Self::RunEnabledTests
+            | Self::Page(_)
+            | Self::NewTest
+            | Self::CompareTest
+            | Self::ExportSetup
+            | Self::ImportSetup
+                if runs_its_deck =>
+            {
                 (false, "this project runs its deck, not a test")
             }
             // As Run: the enabled tests asked for while a run goes wait
@@ -149,11 +158,21 @@ impl CommandSet for SimulateCommand {
                 reads.runs.preflight.checking.is_none(),
                 "the engine is still building the decks of the last check",
             ),
-            Self::AddAnalysis => (
+            Self::AddAnalysis | Self::ExportSetup => (
                 reads.model.sim_setup.stable_analysis_plan().is_ok(),
                 "no test is open",
             ),
-            Self::Page(_) | Self::Verify(_) => (true, ""),
+            Self::CompareTest => {
+                if reads.model.sim_setup.stable_analysis_plan().is_err() {
+                    (false, "no test is open")
+                } else {
+                    (
+                        reads.model.sim_setup.plan_order().len() > 1,
+                        "the project has no other test to compare it with",
+                    )
+                }
+            }
+            Self::NewTest | Self::ImportSetup | Self::Page(_) | Self::Verify(_) => (true, ""),
         };
         if enabled {
             CommandAvailability::Available
@@ -214,6 +233,26 @@ impl CommandSet for SimulateCommand {
                 rspice_app_runs::workbench::preflight::start(&mut host, controller, false);
             }
             Self::AddAnalysis => open_analysis_catalog(cx.model, cx.wb),
+            // The tests list carries them out on the Simulate surface, which
+            // lends the frame a setup file is chosen in.
+            Self::NewTest | Self::CompareTest | Self::ExportSetup | Self::ImportSetup => {
+                let open = cx
+                    .model
+                    .sim_setup
+                    .stable_analysis_plan()
+                    .ok()
+                    .map(|plan| plan.id());
+                let action = match self {
+                    Self::NewTest => Some(TestsAction::New),
+                    Self::CompareTest => open.map(TestsAction::Compare),
+                    Self::ExportSetup => open.map(TestsAction::Export),
+                    _ => Some(TestsAction::Import),
+                };
+                if let Some(action) = action {
+                    cx.wb.activate(Workspace::Simulate);
+                    cx.state.tests_list.ask(action);
+                }
+            }
             Self::Page(page) => {
                 if drafts::commit_open_drafts(cx).is_err() {
                     return;

@@ -491,6 +491,11 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
     (
         ApplicationMenu::Simulate,
         &[
+            "New test | new-test |  | on",
+            "Compare with… | compare-tests |  | off: the project has no other test to compare it with",
+            "Export setup… | export-test-setup |  | on",
+            "Import setup… | import-test-setup |  | on",
+            "---",
             "Add analysis… | add-analysis |  | on",
             "---",
             "Setup >",

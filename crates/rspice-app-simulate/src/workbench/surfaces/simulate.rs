@@ -129,6 +129,11 @@ pub fn prepare(cx: &mut Cx<'_, SimulateFeature>) {
 
 /// Draw the surface [`prepare`] readied.
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    // What the Simulate menu asked of the tests, done as the list does it.
+    let asked = cx.state.tests_list.take_asked();
+    if !asked.is_empty() {
+        tests_list::apply_tests_actions(ui.ctx(), cx, asked);
+    }
     let t = Tokens::get(ui.ctx());
     egui::Frame::new().fill(t.color.bg_app).show(ui, |ui| {
         // A run of the plan held for more memory than is free asks above

@@ -617,6 +617,11 @@ const STANDARD_VALUES_MENU: &[MenuEntry] = &[
 const SIMULATE_MENU: &[MenuEntry] = &[
     // Every row acts on the open test, which the navigator's tests list
     // picks.
+    simulate(SimulateCommand::NewTest).access('N'),
+    simulate(SimulateCommand::CompareTest).access('M'),
+    simulate(SimulateCommand::ExportSetup).access('X'),
+    simulate(SimulateCommand::ImportSetup).access('I'),
+    Separator,
     simulate(SimulateCommand::AddAnalysis).access('A'),
     Separator,
     MenuEntry::submenu("Setup", SETUP_MENU).access('U'),

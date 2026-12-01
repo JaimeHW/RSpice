@@ -36,6 +36,21 @@ pub struct TestsListState {
     /// What the last check found in each test, by the revision it read: a
     /// test put away keeps its mark until it changes.
     findings: HashMap<SimulationPlanId, Findings>,
+    /// What the Simulate menu asked of the tests since the surface last drew.
+    asked: Vec<TestsAction>,
+}
+
+impl TestsListState {
+    /// Carry `action` out when the Simulate surface next draws, as if the
+    /// list's own menu had asked.
+    pub(crate) fn ask(&mut self, action: TestsAction) {
+        self.asked.push(action);
+    }
+
+    /// What the Simulate menu asked since the last call.
+    pub(crate) fn take_asked(&mut self) -> Vec<TestsAction> {
+        std::mem::take(&mut self.asked)
+    }
 }
 
 /// A name being typed into its row.
