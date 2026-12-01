@@ -3,9 +3,9 @@
 //! One table answers "may this analysis run on a circuit that contains this
 //! family of instances", and it is the only place that answer is written. Every
 //! analysis entry point asks it through [`Engine::ensure_analysis_capability`]
-//! before solver work, and [`capability_cell`] reads the same table, so a
-//! support table shown to a person is generated from the code that enforces
-//! it rather than restated beside it.
+//! before solver work, and [`capability_cell`] reads the same table, so any
+//! report of what a build admits is derived from the code that enforces it
+//! rather than restated beside it.
 //!
 //! A cell is one of three answers:
 //!
