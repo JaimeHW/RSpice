@@ -297,7 +297,8 @@ fn ladder_block_from(e: &mut Engineer, source: fn(&mut Engineer)) {
 /// Right-clicking a drawn block's instance offers its two save rows, each
 /// the plan's rule for that block: a press sets the rule as one step of the
 /// setup's history, and one Undo takes it back. A source's menu has neither
-/// row.
+/// row. The instance's menu is taller than the surface egui first lays it
+/// out in, so the rows below the fold are scrolled to, as a reader does.
 #[test]
 fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
     use egui::accesskit::Role;
@@ -363,6 +364,20 @@ fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
             && row(&shown, "Skip when saving").is_some(),
         "a drawn block's menu offers both rows"
     );
+    let over_the_menu = shown
+        .iter()
+        .find(|control| control.role == Role::Menu)
+        .expect("the menu is open")
+        .center;
+    e.step(vec![
+        egui::Event::PointerMoved(over_the_menu),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -1000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
     e.press("Save every level inside", Role::MenuItemCheckBox);
     let held = rules(e);
     assert_eq!(held.len(), 1, "{held:?}");
