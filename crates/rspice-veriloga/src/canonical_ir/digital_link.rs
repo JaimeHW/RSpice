@@ -273,7 +273,8 @@ pub fn link_digital_plans(
             {
                 let Some(&id) = resolver_map.get(resolver.index()) else {
                     return Err(error(format!(
-                        "digital instance '{}': net '{}' resolves through a function \n                         its own plan does not hold",
+                        "digital instance '{}': net '{}' resolves through a function \
+                         its own plan does not hold",
                         instance.name, signal.name
                     )));
                 };
