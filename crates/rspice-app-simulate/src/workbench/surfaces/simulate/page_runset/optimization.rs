@@ -18,7 +18,8 @@ use rspice_ui_kit::panels::{
 
 use crate::product::{DesignVariableId, SavedOutputId, SimulationPlanId};
 use crate::state::{
-    AnalysisResultFamilyMetadata, AnalysisType, DesignVariableQuantity, PreparedRunReceipt,
+    AnalysisResultFamilyMetadata, AnalysisType, DesignVariable, DesignVariableQuantity,
+    PreparedRunReceipt,
 };
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TABLE_EDGE_INSET,
@@ -382,7 +383,7 @@ fn variables(
     best: &Best,
     digits: usize,
 ) {
-    let rows: Vec<VariableRow> = page_variables::variables(cx.model, plan)
+    let rows: Vec<VariableRow> = page_variables::listed_variables(cx.model, plan)
         .iter()
         .filter(|variable| variable.tunable)
         .map(|variable| {
@@ -915,18 +916,37 @@ pub(super) fn use_best_values(cx: &mut Cx<'_, SimulateFeature>) {
     let best = Best::of(cx.model, plan);
     let digits = page_variables::significant_digits(cx.model);
     let mut updates: Vec<(DesignVariableId, String)> = Vec::new();
+    let mut overrides = Vec::new();
     let mut said = Vec::new();
-    for variable in page_variables::variables(cx.model, plan) {
+    for variable in page_variables::listed_variables(cx.model, plan) {
         if let Some(value) = best.variable(&variable.name) {
             said.push(format!(
                 "{} = {}",
                 variable.name,
                 page_variables::resolved_text(value, variable.quantity, digits)
             ));
-            updates.push((variable.id, written(value, "")));
+            let shared = cx
+                .model
+                .sim_setup
+                .shared_variables
+                .iter()
+                .any(|held| held.id == variable.id);
+            if shared {
+                // A shared variable's best value becomes this test's own:
+                // the shared value and every other test stay as they are.
+                match own_value(&variable, written(value, "")) {
+                    Ok(own) => overrides.push(own),
+                    Err(reason) => {
+                        record_plan_refusal(cx, reason);
+                        return;
+                    }
+                }
+            } else {
+                updates.push((variable.id, written(value, "")));
+            }
         }
     }
-    if updates.is_empty() {
+    if updates.is_empty() && overrides.is_empty() {
         record_plan_refusal(
             cx,
             "No optimization of this test has a best point yet.".to_owned(),
@@ -935,13 +955,31 @@ pub(super) fn use_best_values(cx: &mut Cx<'_, SimulateFeature>) {
     }
     let detail = format!("Used the best values: {}.", said.join(", "));
     if let Err(reason) = page_variables::commit(cx, plan, &detail, move |workspace, plan| {
-        workspace
-            .content
-            .update_design_variable_expressions(plan, &updates)
-            .map(|_| ())
+        if !updates.is_empty() {
+            workspace
+                .content
+                .update_design_variable_expressions(plan, &updates)?;
+        }
+        if !overrides.is_empty() {
+            workspace.content.add_design_variables(plan, overrides)?;
+        }
+        Ok(())
     }) {
         record_plan_refusal(cx, reason);
     }
+}
+
+/// The shared variable `shared` as one of this test's own at `value`: the
+/// value the test then runs with in place of the shared one.
+fn own_value(shared: &DesignVariable, value: String) -> Result<DesignVariable, String> {
+    DesignVariable::new(
+        shared.name.clone(),
+        value,
+        shared.quantity,
+        shared.description.clone(),
+        shared.allowed_range.clone(),
+        shared.tunable,
+    )
 }
 
 /// Whether the last optimization of the active test has best values to use.

@@ -16,7 +16,6 @@ use rspice_simulation::optimization::candidates::{
     CandidateMethod, CandidateSearch, CandidateVariable, NextCandidate, ScoredCandidate,
 };
 use rspice_simulation_contract::design_variable_quantity::read_number;
-use rspice_simulation_contract::effective_variables::VariableScope;
 use rspice_simulation_contract::run_set::{OptimizationMethod, OptimizationSetup, RunMode};
 use std::collections::BTreeMap;
 
@@ -78,15 +77,15 @@ impl ActiveOptimization {
             .plan_data(plan)
             .ok_or_else(|| "The test holds no variables to tune.".to_owned())?;
         let setup = model.sim_setup.run_set.optimization.clone();
-        // Each start is read as the run reads it, shared variables and all;
-        // what is tuned is the test's own, which the best point is written
-        // back into.
+        // Each start is read as the run reads it, shared variables and all,
+        // and a tunable shared variable is tuned as the value this test runs
+        // with: each candidate sets it for this test's run alone.
         let effective = model.variables_of_test(plan);
         let resolved = effective.resolve();
         let mut candidates = Vec::new();
         let mut variables = Vec::new();
         for (index, variable) in effective.iter().enumerate() {
-            if !variable.tunable || effective.scope(index) == Some(VariableScope::Shared) {
+            if !variable.tunable {
                 continue;
             }
             let name = variable.name.clone();
@@ -351,10 +350,30 @@ impl SimulationController {
         let mut frozen = state.freeze();
         let prepared = (|| {
             let model = frozen.model_mut();
+            // A shared variable's candidate value is set in this run's copy
+            // of the shared list: the test reads it there, and nothing kept
+            // changes.
+            let (shared, own): (Vec<_>, Vec<_>) = updates.into_iter().partition(|(id, _)| {
+                model
+                    .sim_setup
+                    .shared_variables
+                    .iter()
+                    .any(|variable| variable.id == *id)
+            });
+            for (id, value) in shared {
+                if let Some(variable) = model
+                    .sim_setup
+                    .shared_variables
+                    .iter_mut()
+                    .find(|variable| variable.id == id)
+                {
+                    variable.expression = value;
+                }
+            }
             model
                 .workspace
                 .content
-                .update_design_variable_expressions(active.plan, &updates)
+                .update_design_variable_expressions(active.plan, &own)
                 .map_err(|error| error.to_string())?;
             let run_set = &mut model.sim_setup.run_set;
             run_set.dimensions.clear();

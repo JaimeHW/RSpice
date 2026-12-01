@@ -15,6 +15,7 @@ use crate::workbench::design_system::section_header;
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use rspice_app_state::workbench::app_state::design_history::SetupParts;
 use rspice_app_state::workbench::app_state::model::Model;
+use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::effective_variables::VariableScope;
 
 use std::sync::Arc;
@@ -144,6 +145,9 @@ pub fn apply_best_to_design(state: &mut ResultsParts<'_>) -> Result<String, Stri
 struct BestApplication {
     plan: crate::product::SimulationPlanId,
     updates: Vec<(crate::product::DesignVariableId, String)>,
+    /// The tuned shared variables, each as this test's own at its best
+    /// value: the shared value and the other tests stay as they are.
+    overrides: Vec<DesignVariable>,
     /// The assignments, as the plan will read them: `RLOAD = 2345.5 ohm`.
     assignments: String,
 }
@@ -164,17 +168,16 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
         return Err("The active plan holds no design variables".to_owned());
     }
     let mut updates = Vec::with_capacity(best_variables.len());
+    let mut overrides = Vec::new();
     let mut assignments = Vec::with_capacity(best_variables.len());
     let mut missing = Vec::new();
     let mut unchanged = 0;
-    // The tuned variables are the test's own, each read as the run reads it.
+    // Each tuned variable is read as the run reads it; a shared one's best
+    // value is kept as this test's own.
     let effective = model.variables_of_test(plan);
     let resolved = effective.resolve();
     for (name, &value) in best_variables {
-        let Some((index, variable)) = effective
-            .named(name)
-            .filter(|(index, _)| effective.scope(*index) != Some(VariableScope::Shared))
-        else {
+        let Some((index, variable)) = effective.named(name) else {
             missing.push(name.as_str());
             continue;
         };
@@ -184,7 +187,21 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
         }
         let expression = design_expression(value, variable.quantity);
         assignments.push(format!("{} = {expression}", variable.name));
-        updates.push((variable.id, expression));
+        if effective.scope(index) == Some(VariableScope::Shared) {
+            overrides.push(
+                DesignVariable::new(
+                    variable.name.clone(),
+                    expression,
+                    variable.quantity,
+                    variable.description.clone(),
+                    variable.allowed_range.clone(),
+                    variable.tunable,
+                )
+                .map_err(|reason| format!("{name} cannot take its best value: {reason}"))?,
+            );
+        } else {
+            updates.push((variable.id, expression));
+        }
     }
     if !missing.is_empty() {
         return Err(format!(
@@ -192,15 +209,17 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
             missing.join(", ")
         ));
     }
-    if updates.is_empty() {
+    let varied = updates.len() + overrides.len();
+    if varied == 0 {
         return Err("The optimization varied no design variable".to_owned());
     }
-    if unchanged == updates.len() {
+    if unchanged == varied {
         return Err("The design already holds the best candidate".to_owned());
     }
     Ok(BestApplication {
         plan,
         updates,
+        overrides,
         assignments: assignments.join(", "),
     })
 }
@@ -266,8 +285,18 @@ fn commit_best(
     let outcome = workspace
         .content
         .update_design_variable_expressions(application.plan, &application.updates)
+        .map(|_| ())
+        .and_then(|()| {
+            if application.overrides.is_empty() {
+                Ok(())
+            } else {
+                workspace
+                    .content
+                    .add_design_variables(application.plan, application.overrides)
+            }
+        })
         .map_err(|error| error.to_string())
-        .and_then(|_| {
+        .and_then(|()| {
             workspace
                 .content
                 .validate_simulation_configuration()

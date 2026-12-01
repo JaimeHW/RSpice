@@ -115,3 +115,25 @@ fn use_best_values_writes_the_best_point_into_the_variables_as_one_step_of_undo(
     harness.model.undo_simulation_setup();
     assert_eq!(values(&harness, plan), ["RA = 1k", "RB = 1k"]);
 }
+
+/// A tunable shared variable is tuned for this test: its best value becomes
+/// the test's own, and the shared value every other test reads stays.
+#[test]
+fn use_best_values_keeps_a_shared_variables_best_value_as_the_tests_own() {
+    let (mut harness, plan) = optimized_once();
+    let ra = page_variables::variables(&harness.model, plan)[0].id;
+    harness
+        .model
+        .share_variable(plan, ra)
+        .expect("RA is shared");
+    assert_eq!(values(&harness, plan), ["RB = 1k"]);
+
+    use_best_values(&mut harness.cx());
+    assert_eq!(values(&harness, plan), ["RB = 2500", "RA = 7500"]);
+    assert_eq!(
+        harness.model.sim_setup.shared_variables[0].expression, "1k",
+        "the shared value stays"
+    );
+    harness.model.undo_simulation_setup();
+    assert_eq!(values(&harness, plan), ["RB = 1k"], "one Undo");
+}
