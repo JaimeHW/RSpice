@@ -1006,6 +1006,25 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
     // refuses to dispatch once the host no longer gives the bytes it sealed.
     sealed_source_dependencies.extend(deck_hdl_dependencies);
     PreparationError::check_abort(abort)?;
+    // The files the deck's `.LOADBIAS` cards name, from beside it, or among
+    // the files kept with a deck the project keeps as text. Each card stays
+    // on its line as a comment, so the deck's lines still read back to the
+    // files that wrote them.
+    let (expanded, source_lines) = match crate::preparation::bias_files::read_loads(
+        &expanded,
+        &|name| match manual.stored {
+            Some(stored) => crate::preparation::bias_files::read_kept(name, stored, source),
+            None => crate::preparation::bias_files::read_beside(name, origin, "deck"),
+        },
+        inputs.execution_limits(),
+        abort,
+    )? {
+        Some(loads) => (
+            loads.joined(&expanded),
+            source_lines.map(|(lines, mapped)| (lines, loads.commented(&mapped))),
+        ),
+        None => (expanded, source_lines),
+    };
     // One parse and one flattening serve the model checks, the deck's own
     // warnings (a dropped control command, a shadowed definition), which the
     // run advises as a headless run of the same deck does, and the snapshot

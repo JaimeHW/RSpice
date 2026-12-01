@@ -4,9 +4,11 @@
 //! Preparation reads a file the solve starts from, beside the design's root
 //! sheet, and seals its text into the analysis, so the run never reopens it
 //! and its identity holds what was read. A `.LOADBIAS` card in the deck is
-//! read the same way, and its file's cards join the deck's own. A file the
-//! point is saved to lands in the root sheet's folder and never outside it;
-//! the run writes it once it has kept the result.
+//! read the same way, and its file's cards join the deck's own. A deck the
+//! project keeps as text reads only the files kept with it, which is all a
+//! deck in the browser reads. A file the point is saved to lands in the
+//! root sheet's folder and never outside it; the run writes it once it has
+//! kept the result.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -85,6 +87,9 @@ pub(crate) fn read_beside(
         .map_err(|error| format!("The bias file {name} cannot be read: {error}"))
 }
 
+/// A design or deck in the browser has no folder of its own: only a deck
+/// the project keeps as text reads a bias file, among the files kept with
+/// it ([`read_kept`]).
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn read_beside(
     name: &str,
@@ -92,8 +97,37 @@ pub(crate) fn read_beside(
     what: &str,
 ) -> Result<(PathBuf, Arc<str>), String> {
     Err(format!(
-        "The bias file {name} is read from the {what}'s folder, which the browser cannot reach"
+        "The bias file {name} cannot be read: a {what} in the browser has no folder of its own \
+         to read it from"
     ))
+}
+
+/// The bias file `name` among the files kept with `stored`, a deck the
+/// project keeps as text, `text` being the deck's own: nothing is read from
+/// a disk for such a deck, on the desktop or in the browser.
+///
+/// # Errors
+///
+/// A name the deck keeps no file at, which is added to the deck to be used.
+pub(crate) fn read_kept(
+    name: &str,
+    stored: crate::execution::preparation::StoredDeckInputs<'_>,
+    text: &str,
+) -> Result<(PathBuf, Arc<str>), String> {
+    let (deck, files) = rspice_design::deck::stored_deck_sources(stored.name, text, stored.files);
+    let bundle = rspice_core::netlist::SealedSourceBundle::try_new_relative(files)
+        .map_err(|error| format!("The bias file {name} cannot be read: {error}"))?;
+    rspice_core::netlist::IncludeProcessor::new_sealed(&deck, bundle)
+        .load_bias_file_with_abort(&deck, name, &rspice_core::abort_signal::NoAbort)
+        .map_err(|error| match error {
+            ParseWithAbortError::Parse(ParseError::SourceNotInDeck {
+                requested, outside, ..
+            }) => format!(
+                "The bias file {requested} is {} this deck. Add the file to the deck to use it.",
+                if outside { "outside" } else { "not in" }
+            ),
+            error => format!("The bias file {name} cannot be read: {error}"),
+        })
 }
 
 /// What `.LOADBIAS` in [`read_loads`]'s deck spells, in any case.
@@ -524,5 +558,34 @@ mod tests {
         )
         .expect("nothing to read");
         assert!(unread.is_none());
+    }
+
+    /// A deck the project keeps as text reads a bias file among the files
+    /// kept with it, and a name it keeps no file at is refused, saying how
+    /// to use it.
+    #[test]
+    fn a_kept_deck_reads_its_bias_file_among_the_files_kept_with_it() {
+        use rspice_design::deck::{StoredDeckFile, TextEncoding};
+        let files = [StoredDeckFile {
+            path: "bias/start.txt".to_owned(),
+            text: ".nodeset V(out)=0.25\n".into(),
+            encoding: TextEncoding::Utf8,
+        }];
+        let stored = crate::execution::preparation::StoredDeckInputs {
+            name: "divider.cir",
+            files: &files,
+        };
+        let deck = "divider\n.loadbias bias/start.txt\n.end\n";
+        let (_, text) = read_kept("bias/start.txt", stored, deck).expect("kept");
+        assert_eq!(&*text, ".nodeset V(out)=0.25\n");
+        assert_eq!(
+            read_kept("gone.txt", stored, deck).expect_err("not kept"),
+            "The bias file gone.txt is not in this deck. Add the file to the deck to use it."
+        );
+        assert_eq!(
+            read_kept("C:/bias/start.txt", stored, deck).expect_err("a path on a disk"),
+            "The bias file C:/bias/start.txt is outside this deck. Add the file to the deck to \
+             use it."
+        );
     }
 }

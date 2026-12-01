@@ -1397,3 +1397,77 @@ fn a_loadbias_card_on_the_sheet_starts_the_solve_and_a_missing_file_is_refused()
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The latch as a deck the project keeps as text, starting from the bias
+/// file `load` names, with `bias.txt` kept with it holding the high state.
+fn kept_latch(load: &str) -> RSpiceApp {
+    use rspice_app_code::workbench::documents::deck_files;
+    use rspice_app_state::state::{ProjectDeck, StoredDeck, StoredDeckFile, TextEncoding};
+    let mut app = RSpiceApp::test_instance();
+    let deck = ProjectDeck::stored(StoredDeck {
+        name: "latch.cir".to_owned(),
+        text: format!(
+            "* latch\nB1 q 0 V=1.65-1.65*tanh(10*(V(qb)-1.65))\nRQ q 0 1meg\n\
+             B2 qb 0 V=1.65-1.65*tanh(10*(V(q)-1.65))\nRQB qb 0 1meg\n.loadbias {load}\n.op\n.end\n"
+        )
+        .into(),
+        encoding: TextEncoding::Utf8,
+        files: vec![StoredDeckFile {
+            path: "bias.txt".to_owned(),
+            text: "* .SAVEBIAS from circuit: latch\n\n.nodeset V(q)=3.3 V(qb)=0\n".into(),
+            encoding: TextEncoding::Utf8,
+        }],
+    });
+    let id = deck.id;
+    app.state.model.workspace.content.decks.push(deck);
+    let messages = app.state.workbench.messages();
+    deck_files::open_deck_by_id(
+        &mut app.state.model,
+        &mut app.state.code.netlist,
+        &mut app.state.code.netlist_open_documents,
+        &mut app.state.runs,
+        id,
+        messages,
+    )
+    .expect("the deck opens");
+    app.state.model.simulation.execution.run_intent =
+        rspice_app_state::state::SimulationRunIntent::ManualDeck;
+    app
+}
+
+/// A deck the project keeps as text reads its `.loadbias` file among the
+/// files kept with it, which is all a deck in the browser reads: the latch
+/// settles in the state the file names. A file the deck does not keep
+/// refuses the run, naming it and saying how to use it.
+#[test]
+fn a_kept_decks_loadbias_card_reads_the_file_kept_with_it_and_a_missing_one_is_refused() {
+    use rspice_app_runs::simulation::controller::test_execution::run_manual_deck_of;
+    use rspice_simulation::results::SimulationResult;
+    let app = kept_latch("bias.txt");
+    let SimulationResult::DcOp(point) = run_manual_deck_of(&app.state) else {
+        panic!("the deck solves its operating point");
+    };
+    let volts = |net: &str| {
+        point
+            .node_voltages
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(net))
+            .map(|(_, volts)| *volts)
+    };
+    assert!(
+        volts("q").is_some_and(|q| (q - 3.3).abs() < 1e-6)
+            && volts("qb").is_some_and(|qb| qb.abs() < 1e-6),
+        "the file sends the latch high: {:?}",
+        point.node_voltages
+    );
+
+    let app = kept_latch("gone.txt");
+    let refusal = rspice_app_runs::simulation::controller::SimulationController::new()
+        .prepare_deck_run(&app.state)
+        .expect_err("the deck keeps no gone.txt")
+        .to_string();
+    assert!(
+        refusal.contains("The bias file gone.txt is not in this deck. Add the file to the deck"),
+        "{refusal}"
+    );
+}
