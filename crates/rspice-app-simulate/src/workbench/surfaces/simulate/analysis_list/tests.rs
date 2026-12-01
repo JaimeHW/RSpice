@@ -377,10 +377,12 @@ fn an_analysis_whose_form_is_incomplete_says_what_it_needs() {
         row(&shown, pstb).problem.as_deref(),
         Some("needs a loop probe")
     );
+    let cell = settings_cell(&shown, pstb);
     assert!(
-        settings_cell(&shown, pstb).contains(r#"Some(("needs a loop probe", Some(Failure)))"#),
-        "{}",
-        settings_cell(&shown, pstb)
+        cell.contains(r#"text: "needs a loop probe""#)
+            && cell.contains("Problem(Failure)")
+            && cell.contains("state: None"),
+        "a row with no settings reads its reason in their place: {cell}"
     );
 
     let plan = harness

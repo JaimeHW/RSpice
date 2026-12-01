@@ -585,7 +585,15 @@ fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
         } else {
             Problem::Warning
         };
-        settings = settings.state(problem.clone(), Some(mark)).hint(problem);
+        // Beside settings the reason stands at the cell's right end; a row
+        // with no settings to state reads the reason in their place.
+        let stated = row.settings.iter().any(|run| !run.text().trim().is_empty());
+        settings = if stated {
+            settings.state(problem.clone(), Some(mark))
+        } else {
+            Cell::problem(problem.clone(), mark)
+        }
+        .hint(problem);
     }
     let runs_at = match &row.runs_at_refusal {
         Some(refusal) => Cell::text(&row.runs_at)
