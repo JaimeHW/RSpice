@@ -1024,6 +1024,37 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     stream.advance();
                     options.steady_state.node = Some(node);
                 }
+                OptionId::EfficiencyInput | OptionId::EfficiencyLoad => {
+                    let (name, role) = if matches!(row.id, OptionId::EfficiencyInput) {
+                        (
+                            "EFFINPUT",
+                            "the source whose delivered power is the input, as EFFINPUT=vin",
+                        )
+                    } else {
+                        (
+                            "EFFLOAD",
+                            "the device whose absorbed power is the output, as EFFLOAD=rload",
+                        )
+                    };
+                    let token = stream.peek().clone();
+                    let device = match &token.kind {
+                        TokenKind::Ident(_) => token.lexeme.clone(),
+                        TokenKind::StringLit(text) => text.trim().to_owned(),
+                        _ => String::new(),
+                    };
+                    if device.is_empty() {
+                        return Err(ParseError::Syntax {
+                            line: line_num,
+                            message: format!("{name} names {role}"),
+                        });
+                    }
+                    stream.advance();
+                    if matches!(row.id, OptionId::EfficiencyInput) {
+                        options.efficiency.input = Some(device);
+                    } else {
+                        options.efficiency.load = Some(device);
+                    }
+                }
                 OptionId::MaxEvtIter => {
                     let value = expect_value(stream, line_num, params)?;
                     let passes = parse_usize_option("MAXEVTITER", value, line_num)?;

@@ -5380,6 +5380,35 @@ impl SteadyStateOptions {
     }
 }
 
+/// RSpice's own `.OPTIONS EFFINPUT=<source> EFFLOAD=<device>`: the input and the load of a
+/// transient's efficiency report, where LTspice's rule (the circuit's one voltage source, its one
+/// current source or a resistor named Rload) does not settle them. Naming either asks for the
+/// report on any transient, as `.TRAN ... STEADY` does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EfficiencyOptions {
+    /// `.OPTIONS EFFINPUT`: the device whose delivered power is the input power.
+    pub input: Option<String>,
+    /// `.OPTIONS EFFLOAD`: the device whose absorbed power is the output power.
+    pub load: Option<String>,
+}
+
+impl EfficiencyOptions {
+    /// Whether the deck names the input or the load.
+    pub fn requested(&self) -> bool {
+        self.input.is_some() || self.load.is_some()
+    }
+
+    /// Overlay the settings `other` states.
+    pub fn merge(&mut self, other: &Self) {
+        if other.input.is_some() {
+            self.input.clone_from(&other.input);
+        }
+        if other.load.is_some() {
+            self.load.clone_from(&other.load);
+        }
+    }
+}
+
 /// Simulation options from .OPTIONS command
 ///
 /// Controls numerical parameters for simulation accuracy and convergence.
@@ -5692,6 +5721,8 @@ pub struct SimulationOptions {
     /// LTspice's `.TRAN ... STEADY` and `NODISCARD`, and the options that
     /// tune them.
     pub steady_state: SteadyStateOptions,
+    /// `.OPTIONS EFFINPUT` and `EFFLOAD`: the efficiency report's input and load.
+    pub efficiency: EfficiencyOptions,
     /// Ngspice XSPICE digital delay policy:
     /// 0 = default transport, 1 = default inertial,
     /// 2 = force transport, 3 = force inertial.
@@ -6025,6 +6056,7 @@ impl SimulationOptions {
             self.transient_startup_ramp = other.transient_startup_ramp;
         }
         self.steady_state.merge(&other.steady_state);
+        self.efficiency.merge(&other.efficiency);
         if other.digital_delay_type.is_some() {
             self.digital_delay_type = other.digital_delay_type;
         }

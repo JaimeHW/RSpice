@@ -7162,6 +7162,47 @@ mod tests {
     }
 
     #[test]
+    fn effinput_and_effload_name_the_efficiency_report_s_input_and_load() {
+        let netlist = Netlist::parse(
+            "efficiency options
+Vin in 0 12
+X1 in out conv
+Rout out 0 5
+             .subckt conv a b
+R1 a b 1
+.ends
+             .options effinput=Vin effload=Rout
+.tran 1u 1m
+.end
+",
+        )
+        .expect("the efficiency options parse");
+        let efficiency = &netlist.options.efficiency;
+        assert_eq!(efficiency.input.as_deref(), Some("Vin"));
+        assert_eq!(efficiency.load.as_deref(), Some("Rout"));
+        assert!(efficiency.requested());
+        let plain = Netlist::parse("plain
+V1 a 0 1
+R1 a 0 1k
+.tran 1u 1m
+.end
+")
+            .expect("a plain deck parses");
+        assert!(!plain.options.efficiency.requested());
+        let error = Netlist::parse(
+            "bad efficiency option
+V1 a 0 1
+R1 a 0 1k
+.options effload=1
+.tran 1u 1m
+.end
+",
+        )
+        .expect_err("a number is not a device name");
+        assert!(error.to_string().contains("EFFLOAD"), "{error}");
+    }
+
+    #[test]
     fn two_tran_cards_may_not_request_different_noise_realizations() {
         let shared = Netlist::parse(
             "two matching transient noise cards\n\

@@ -335,6 +335,7 @@ impl XyceTestRunner {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         })
     }
@@ -2530,6 +2531,7 @@ impl XyceTestRunner {
             ramptime,
             transient_startup_ramp,
             steady_state,
+            efficiency,
             digital_delay_type,
             xspice_event_trace_save,
             part_tolerances,
@@ -2646,6 +2648,7 @@ impl XyceTestRunner {
             && ramptime.is_none()
             && transient_startup_ramp.is_none()
             && *steady_state == rspice_core::netlist::SteadyStateOptions::default()
+            && *efficiency == rspice_core::netlist::EfficiencyOptions::default()
             && digital_delay_type.is_none()
             && xspice_event_trace_save.is_none()
             && itl1.is_none()
@@ -4618,6 +4621,7 @@ impl XyceTestRunner {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         }
     }
