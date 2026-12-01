@@ -1629,6 +1629,44 @@ pub struct TransientWaveFile {
     pub bytes: Vec<u8>,
 }
 
+impl TransientWaveFile {
+    /// Write the file under `directory`, the deck's folder, as [`publish_deck_file`] does;
+    /// returns where it landed.
+    pub fn publish_into(&self, directory: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        publish_deck_file(directory, &self.file, &self.bytes)
+    }
+}
+
+/// Where `file` lands under `directory`, the deck's folder.
+pub fn deck_file_destination(
+    directory: &std::path::Path,
+    file: &crate::io::deck_file::DeckFile,
+) -> std::path::PathBuf {
+    file.parts()
+        .fold(directory.to_path_buf(), |path, part| path.join(part))
+}
+
+/// Publish `bytes`, the whole of a file a deck's card writes, as `file` under `directory`, the
+/// deck's folder: written to a temporary file beside the destination and renamed into place, so
+/// the destination holds its previous bytes, or none, until the whole file is there. `file`
+/// already stays inside the folder. Returns where the file landed.
+pub fn publish_deck_file(
+    directory: &std::path::Path,
+    file: &crate::io::deck_file::DeckFile,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+
+    let destination = deck_file_destination(directory, file);
+    let mut staged = rspice_output::AtomicArtifactFile::prepare(&destination)
+        .map_err(rspice_output::AtomicArtifactError::into_io_error)?;
+    staged.write_all(bytes)?;
+    staged
+        .commit()
+        .map_err(rspice_output::AtomicArtifactError::into_io_error)?;
+    Ok(destination)
+}
+
 /// What a `.TRAN ... STEADY` run found: the clock it counted cycles by, when the circuit reached
 /// its periodic steady state, and which span of the run the result keeps.
 #[derive(Debug, Clone, PartialEq)]

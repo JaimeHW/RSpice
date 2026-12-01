@@ -240,6 +240,16 @@ pub fn prepare_headless_run(
             "Headless explicit studies require circuit-only source; move analysis cards into the task graph and run control scripts through their authored-deck host",
         ));
     }
+    // A `.WAVE` file lands beside the root deck; a sealed bundle has no folder to write it to.
+    crate::netlist_preparation::wave_files::refuse_unwritable(
+        &parsed,
+        if reads_files {
+            super::preparation::source_directory(Some(&origin))
+        } else {
+            None
+        }
+        .as_deref(),
+    )?;
     // Reject hierarchy amplification under the caller's policy before any
     // compatibility check can repeat flattening under default limits.
     let flattened =

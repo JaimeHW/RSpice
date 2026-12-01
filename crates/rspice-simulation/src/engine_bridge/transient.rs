@@ -212,7 +212,8 @@ impl EngineBridge {
                 }
                 match outcome {
                     stored::StoredOutcome::ReadBack(result) => result,
-                    stored::StoredOutcome::Stored(run) => {
+                    stored::StoredOutcome::Stored(mut run) => {
+                        let wave_files = std::mem::take(&mut run.shell.wave_files);
                         let (mut converted, convergence, assertions, verdicts) =
                             convert_stored_transient(
                                 &engine,
@@ -233,6 +234,7 @@ impl EngineBridge {
                         if let Some(verdicts) = verdicts {
                             verdicts.record(&mut converted);
                         }
+                        self.publish_wave_files(&wave_files, abort)?;
                         return Ok(converted);
                     }
                 }
@@ -274,6 +276,8 @@ impl EngineBridge {
             .map(|check| check.judge(&tran_result, netlist, abort))
             .transpose()?;
 
+        let mut tran_result = tran_result;
+        let wave_files = std::mem::take(&mut tran_result.wave_files);
         let mut converted =
             convert_transient_result(netlist, tran_result, config.start_time, abort)?;
         finish_transient(
@@ -286,7 +290,45 @@ impl EngineBridge {
         if let Some(verdicts) = verdicts {
             verdicts.record(&mut converted);
         }
+        self.publish_wave_files(&wave_files, abort)?;
         Ok(converted)
+    }
+
+    /// Write the files the deck's `.WAVE` cards wrote into the deck's folder, once the run
+    /// has converted: each through a temporary file renamed into place, so a run that fails or
+    /// is stopped leaves no file half written. A file every member of a sweep or study names
+    /// keeps the last member's.
+    fn publish_wave_files(
+        &self,
+        files: &[rspice_core::engine::TransientWaveFile],
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        ensure_not_aborted(abort)?;
+        let hdl = self.hdl_config();
+        for file in files {
+            // Preparation refuses a card no folder can take before the run solves.
+            let Some(directory) = hdl.deck_directory.as_deref() else {
+                return Err(SimulationError::InvalidConfig(
+                    crate::netlist_preparation::wave_files::no_folder(&file.file),
+                ));
+            };
+            let destination = rspice_core::engine::deck_file_destination(directory, &file.file);
+            let publish = || file.publish_into(directory).map(drop);
+            match &hdl.run_files {
+                Some(run) => run.publish_deck_file(&destination, self.member, publish),
+                None => publish().map(|()| true),
+            }
+            .map_err(|error| {
+                SimulationError::InvalidConfig(format!(
+                    ".WAVE could not write {}: {error}",
+                    destination.display()
+                ))
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -2118,5 +2160,57 @@ mod tests {
             .expect("the deck's measurement is reported");
         assert_eq!(vmax.error, None, "the measurement must evaluate");
         assert_eq!(vmax.value, Some(1.0));
+    }
+
+    /// The application writes a `.WAVE` file into the deck's folder once the run has finished;
+    /// of two members of a sweep that name one file, the later member's stays, whichever of
+    /// them finishes last, as LTspice keeps the last step's.
+    #[test]
+    fn a_wave_file_lands_in_the_decks_folder_and_the_last_member_keeps_it() {
+        let directory = std::env::temp_dir().join(format!(
+            "rspice_simulation_wave_files_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create the deck's folder");
+        let run = rspice_core::config::HdlRunFiles::default();
+        let solve = |member: u64, level: f64| {
+            let mut bridge =
+                EngineBridge::new().with_hdl_run(Some(run.clone()), Some(directory.clone()));
+            bridge.member = member;
+            let netlist = parse_netlist(&format!(
+                "* wave\nV1 a 0 {level}\nR1 a 0 1k\n.wave out.wav 16 1000 V(a)\n.end\n"
+            ));
+            bridge
+                .run_transient(
+                    &netlist,
+                    &TransientAnalysisConfig {
+                        stop_time: 10e-3,
+                        step_time: 1e-4,
+                        ..TransientAnalysisConfig::default()
+                    },
+                    &rspice_core::NoAbort,
+                )
+                .expect("the transient runs");
+            let bytes = std::fs::read(directory.join("out.wav")).expect("the file is written");
+            rspice_core::io::wav::read_wav(
+                &mut std::io::Cursor::new(bytes),
+                rspice_core::ResourceLimits::default(),
+            )
+            .expect("a WAV file")
+            .sample(0, 0)
+        };
+        let later = solve(1, 0.5);
+        let earlier = solve(0, 0.25);
+        let left: Vec<_> = std::fs::read_dir(&directory)
+            .expect("list the folder")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        let _ = std::fs::remove_dir_all(&directory);
+        assert!((later - 0.5).abs() < 1e-4, "{later}");
+        assert_eq!(
+            earlier, later,
+            "the earlier member does not replace the later one's file"
+        );
+        assert_eq!(left, ["out.wav"], "no staging file is left behind");
     }
 }

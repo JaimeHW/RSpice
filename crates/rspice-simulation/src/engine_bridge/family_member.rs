@@ -106,6 +106,7 @@ impl EngineBridge {
                     engine: engine.resolved_for_netlist(trial),
                     measurement_references: self.measurement_references.clone(),
                     soa_checks: self.soa_checks.clone(),
+                    member: index as u64,
                 };
                 let result = bridge.dispatch_analysis(config, trial, abort);
                 let failed = result.is_err();
@@ -186,6 +187,7 @@ impl EngineBridge {
             engine: self.engine.resolved_for_netlist(&point),
             measurement_references: self.measurement_references.clone(),
             soa_checks: self.soa_checks.clone(),
+            member: index as u64,
         }
         .dispatch_analysis(config, &point, abort)
     }

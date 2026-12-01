@@ -627,6 +627,11 @@ where
         &hierarchy.flattened,
         has_project_technology,
     )?;
+    // A `.WAVE` file lands beside the root sheet, which a run in the browser does not have.
+    crate::netlist_preparation::wave_files::refuse_unwritable(
+        &hierarchy.parsed,
+        source_directory(root_schematic.current_file()).as_deref(),
+    )?;
     PreparationError::check_abort(abort)?;
     let project_model_sources =
         prepared_project_model_sources_of(inputs.technology.models, &hierarchy)?;
@@ -1020,6 +1025,11 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         })
         .collect();
     let hierarchy = inputs.flattened(parsed, abort)?;
+    // A `.WAVE` file lands beside the deck, which a run in the browser does not have.
+    crate::netlist_preparation::wave_files::refuse_unwritable(
+        &hierarchy.parsed,
+        source_directory(origin).as_deref(),
+    )?;
     let deck_outputs = super::DeckOutputs::of(&hierarchy.parsed);
     reject_unresolved_models_in(
         &hierarchy.parsed,

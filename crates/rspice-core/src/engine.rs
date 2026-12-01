@@ -200,7 +200,8 @@ pub use result::{
     TransientFftHarmonic, TransientFftMetrics, TransientFftResult, TransientFftStatus,
     TransientFourierResult, TransientOutputProjection, TransientOutputRow, TransientOutputWalk,
     TransientPostResults, TransientResult, TransientSteadyState, TransientStoreTrace,
-    TransientUnsavedDeviceOps, TransientWaveFile, validate_digital_bus_table,
+    TransientUnsavedDeviceOps, TransientWaveFile, deck_file_destination, publish_deck_file,
+    validate_digital_bus_table,
 };
 pub use stb::StbAnalysisResult;
 pub use step::{MaterializedStepRun, StepPlan, StepPlanLimits};

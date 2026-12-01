@@ -45,6 +45,10 @@ pub struct EngineBridge {
     /// The plan's SOA limits a transient run through this bridge judges on
     /// its own solve.
     soa_checks: Option<std::sync::Arc<crate::engine_services::SoaRunConfig>>,
+    /// The member of the deck's `.STEP` sweep or `.MC` study this bridge
+    /// solves, by index; 0 outside one. A `.WAVE` file every member names
+    /// keeps the last member's.
+    member: u64,
 }
 
 /// The supply corner one PVT point is solved at.
@@ -173,6 +177,7 @@ impl EngineBridge {
             engine: rspice_core::Engine::default(),
             measurement_references: Default::default(),
             soa_checks: None,
+            member: 0,
         }
     }
 
@@ -188,6 +193,7 @@ impl EngineBridge {
             engine: rspice_core::Engine::try_new(config)?,
             measurement_references: Default::default(),
             soa_checks: None,
+            member: 0,
         })
     }
 
@@ -531,6 +537,7 @@ impl EngineBridge {
             engine: engine.resolved_for_netlist(netlist),
             measurement_references: Default::default(),
             soa_checks,
+            member: 0,
         }
         .dispatch_analysis(config, netlist, abort)
     }

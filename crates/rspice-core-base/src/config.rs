@@ -412,6 +412,10 @@ pub struct HdlRunConfig {
 /// analysis takes the next number from the record, and once an earlier
 /// analysis has opened a path in a mode, every later open of that path in
 /// that mode appends. Clones share one record; [`Default`] makes a new one.
+///
+/// It also records the files a deck's cards write whole, such as a `.WAVE`
+/// file, so the last member of a sweep or Monte Carlo study keeps a file every
+/// member names, however the members' solves interleave.
 #[derive(Debug, Clone, Default)]
 pub struct HdlRunFiles(std::sync::Arc<std::sync::Mutex<HdlRunFilesState>>);
 
@@ -422,6 +426,10 @@ struct HdlRunFilesState {
     /// Each path opened in a write mode that empties it: the mode's code, and
     /// the first analysis that opened it so.
     written: std::collections::BTreeMap<std::path::PathBuf, (u8, u64)>,
+    /// Each file a deck's card wrote whole, and the member of the run's sweep
+    /// or study that wrote it last.
+    #[serde(default)]
+    deck_files: std::collections::BTreeMap<std::path::PathBuf, u64>,
 }
 
 impl HdlRunFiles {
@@ -454,6 +462,30 @@ impl HdlRunFiles {
             *first = (mode, analysis);
         }
         first.1
+    }
+
+    /// Publish the file at `path` for the member `member` of the run's sweep
+    /// or study, with `publish`, unless a later member has published it: a
+    /// file every member names keeps the last member's, as LTspice keeps the
+    /// last step's. The record is held while `publish` runs, so two members
+    /// never publish one path at once. Returns whether it published.
+    pub fn publish_deck_file<E>(
+        &self,
+        path: &std::path::Path,
+        member: u64,
+        publish: impl FnOnce() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let mut state = self.state();
+        if state
+            .deck_files
+            .get(path)
+            .is_some_and(|&last| last > member)
+        {
+            return Ok(false);
+        }
+        publish()?;
+        state.deck_files.insert(path.to_path_buf(), member);
+        Ok(true)
     }
 
     /// Take on what `other` recorded: a run's record after a task the
