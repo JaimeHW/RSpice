@@ -27,6 +27,7 @@ mod control;
 mod corners;
 mod deck;
 mod document;
+mod efficiency;
 mod fft_document;
 mod fourier_document;
 mod frequency;

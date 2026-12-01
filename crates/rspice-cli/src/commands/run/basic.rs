@@ -1336,6 +1336,13 @@ fn finish_transient_outputs(
     if let Some(steady) = &result.steady_state {
         report_steady_state(ctx, steady)?;
     }
+    if let Some(report) = result
+        .energy
+        .as_ref()
+        .and_then(|ledger| ledger.report.as_ref())
+    {
+        super::efficiency::report_efficiency(ctx, report)?;
+    }
     finish_transient_products(
         ctx,
         result,
