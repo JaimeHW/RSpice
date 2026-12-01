@@ -18,8 +18,8 @@ rspice_core_base::family_features!(rspice_core_base, rspice_core_netlist);
 // The modules these read at the crate root, as they did inside
 // `rspice-core`. Crate-private: `rspice-core` states its own.
 use rspice_core_base::{
-    abort_signal, config, constants, expr, log_scope, naming, notice, numerics, op_label, resource,
-    solver,
+    abort_signal, config, constants, expr, io, log_scope, naming, notice, numerics, op_label,
+    resource, solver,
 };
 use rspice_core_netlist::netlist;
 

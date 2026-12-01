@@ -1,4 +1,4 @@
-//! Waveform file formats: reading and writing SPICE RAW, VCD and HDF5.
+//! Waveform file formats: reading and writing SPICE RAW, VCD, HDF5 and WAV.
 //!
 //! Reading and writing the same format used to sit in two unrelated places —
 //! the reader under `compat` (as a foreign-simulator shim) and the writers
@@ -17,6 +17,9 @@
 //! is what the CLI publishes and what the GUI's own HDF5 reader expects, so it
 //! is stated once here rather than agreed between two encoders.
 //!
+//! [`wav`] is LTspice's PCM `.wav` layout: the file `.WAVE` writes and a
+//! `wavefile=` source reads, one codec for both directions.
+//!
 //! Waveform *compression* is not here. `TransientResultCompressed` is a shape
 //! of transient result rather than a file format, so it lives beside the
 //! uncompressed one in `engine`.
@@ -26,6 +29,7 @@ pub mod json;
 pub mod ltspice_raw;
 pub mod raw_export;
 pub mod vcd;
+pub mod wav;
 pub mod xyce_prn;
 
 /// Whether converting validated decimal text erased a nonzero mantissa.

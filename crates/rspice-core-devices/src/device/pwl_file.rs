@@ -15,7 +15,7 @@
 
 use crate::Value;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 //=============================================================================
@@ -640,289 +640,47 @@ pub fn load_csv_with_limits<P: AsRef<Path>>(
     Ok(points)
 }
 
-/// Load a PCM WAV waveform under an explicit resource policy.
+/// Load a PCM WAV waveform under an explicit resource policy: its first
+/// channel, one point a sample, at the times the sample rate gives.
 ///
-/// Time is derived from the sample rate and values are normalized to the
-/// -1.0 to +1.0 range.
+/// Values are read in full-scale units as LTspice's `wavefile=` source reads
+/// them ([`crate::io::wav`]), and every bit depth from 1 to 32 is read.
 pub fn load_wav_with_limits<P: AsRef<Path>>(
     path: P,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<Vec<(Value, Value)>, PwlFileError> {
     let mut file = File::open(path.as_ref())?;
-    let metadata_bytes = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
-    crate::resource::ResourceLimitError::ensure(
-        crate::resource::ResourceKind::ExternalDataBytes,
-        metadata_bytes,
-        resource_limits.max_external_data_bytes,
-    )?;
-    let mut riff_header = [0u8; 12];
-
-    file.read_exact(&mut riff_header)
-        .map_err(|_| PwlFileError::WavError("File too small for WAV header".to_string()))?;
-
-    // Validate RIFF header
-    if &riff_header[0..4] != b"RIFF" || &riff_header[8..12] != b"WAVE" {
-        return Err(PwlFileError::WavError("Not a valid WAV file".to_string()));
-    }
-
-    let mut format = None;
-    let audio_data = loop {
-        let mut chunk_header = [0u8; 8];
-        match file.read_exact(&mut chunk_header) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                return Err(PwlFileError::WavError("Cannot find data chunk".to_string()));
-            }
-            Err(e) => return Err(PwlFileError::IoError(e)),
-        }
-
-        let chunk_id = &chunk_header[0..4];
-        let chunk_size = u32::from_le_bytes([
-            chunk_header[4],
-            chunk_header[5],
-            chunk_header[6],
-            chunk_header[7],
-        ]) as u64;
-
-        match chunk_id {
-            b"fmt " => {
-                if chunk_size < 16 {
-                    return Err(PwlFileError::WavError("fmt chunk is too small".to_string()));
-                }
-                let chunk_size = usize::try_from(chunk_size).map_err(|_| {
-                    PwlFileError::WavError("fmt chunk does not fit in memory".to_string())
-                })?;
-                crate::resource::ResourceLimitError::ensure(
-                    crate::resource::ResourceKind::ExternalDataBytes,
-                    chunk_size,
-                    resource_limits.max_external_data_bytes,
-                )?;
-                let mut fmt = Vec::new();
-                fmt.try_reserve_exact(chunk_size).map_err(|error| {
-                    PwlFileError::WavError(format!(
-                        "unable to reserve {chunk_size} fmt bytes: {error}"
-                    ))
-                })?;
-                fmt.resize(chunk_size, 0);
-                file.read_exact(&mut fmt)?;
-                if !chunk_size.is_multiple_of(2) {
-                    file.seek(SeekFrom::Current(1))?;
-                }
-                format = Some(WavPcmFormat::parse(&fmt)?);
-            }
-            b"data" => {
-                let format = format.ok_or_else(|| {
-                    PwlFileError::WavError("data chunk appeared before fmt chunk".to_string())
-                })?;
-                break read_wav_data_chunk(
-                    &mut file,
-                    chunk_size,
-                    format,
-                    resource_limits.max_external_data_bytes,
-                )?;
-            }
-            _ => {
-                let skip = chunk_size + (chunk_size % 2);
-                file.seek(SeekFrom::Current(skip as i64))?;
-            }
-        }
-    };
-
-    let WavAudioData {
-        data: audio_data,
-        data_size,
-        format,
-    } = audio_data;
-
-    let frame_bytes = format.frame_bytes;
-    if data_size == 0 {
+    let wav =
+        crate::io::wav::read_wav(&mut file, resource_limits).map_err(|error| match error {
+            crate::io::wav::WavError::Io(error) => PwlFileError::IoError(error),
+            crate::io::wav::WavError::ResourceLimit(error) => PwlFileError::ResourceLimit(error),
+            crate::io::wav::WavError::Format(message) => PwlFileError::WavError(message),
+        })?;
+    let frames = wav.frames();
+    if frames == 0 {
         return Err(PwlFileError::EmptyData);
     }
-    if data_size % frame_bytes != 0 {
-        return Err(PwlFileError::WavError(format!(
-            "data chunk size {data_size} is not aligned to {frame_bytes}-byte sample frames"
-        )));
-    }
-
-    let num_samples = usize::try_from(data_size / frame_bytes)
-        .map_err(|_| PwlFileError::WavError("sample count does not fit in memory".to_string()))?;
-    if num_samples == 0 {
-        return Err(PwlFileError::EmptyData);
-    }
-
-    let max_val = format.normalization_scale;
 
     // Every sample is kept, as LTspice plays a whole wavefile: dropping
     // samples to fit a count would alias the recording. The file's size is
     // bounded by the external-data policy; the table by the allocator.
     crate::resource::ResourceLimitError::ensure(
         crate::resource::ResourceKind::ExternalDataValues,
-        num_samples.saturating_mul(2),
+        frames.saturating_mul(2),
         resource_limits.max_external_data_values,
     )?;
     let mut points = Vec::new();
-    points.try_reserve_exact(num_samples).map_err(|error| {
+    points.try_reserve_exact(frames).map_err(|error| {
         PwlFileError::WavError(format!(
-            "unable to reserve {num_samples} WAV points ({} bytes): {error}",
-            num_samples.saturating_mul(std::mem::size_of::<(f64, f64)>())
+            "unable to reserve {frames} WAV points ({} bytes): {error}",
+            frames.saturating_mul(std::mem::size_of::<(f64, f64)>())
         ))
     })?;
-    let sample_period = 1.0 / format.sample_rate as f64;
-
-    for i in 0..num_samples {
-        let time = i as f64 * sample_period;
-        let offset = i * frame_bytes as usize;
-
-        let sample_value = match format.bits_per_sample {
-            8 => {
-                // 8-bit is unsigned
-                (audio_data[offset] as f64 - 128.0) / 128.0
-            }
-            16 => {
-                let val = i16::from_le_bytes([audio_data[offset], audio_data[offset + 1]]);
-                val as f64 / max_val
-            }
-            24 => {
-                let val = i32::from_le_bytes([
-                    0,
-                    audio_data[offset],
-                    audio_data[offset + 1],
-                    audio_data[offset + 2],
-                ]) >> 8;
-                val as f64 / max_val
-            }
-            32 => {
-                let val = i32::from_le_bytes([
-                    audio_data[offset],
-                    audio_data[offset + 1],
-                    audio_data[offset + 2],
-                    audio_data[offset + 3],
-                ]);
-                val as f64 / max_val
-            }
-            _ => {
-                return Err(PwlFileError::WavError(format!(
-                    "Unsupported bits per sample: {}",
-                    format.bits_per_sample
-                )));
-            }
-        };
-
-        points.push((time, sample_value));
+    let sample_period = 1.0 / f64::from(wav.format().sample_rate());
+    for frame in 0..frames {
+        points.push((frame as f64 * sample_period, wav.sample(frame, 0)));
     }
-
     Ok(points)
-}
-
-#[derive(Debug, Clone, Copy)]
-struct WavPcmFormat {
-    sample_rate: u32,
-    bits_per_sample: usize,
-    frame_bytes: u64,
-    normalization_scale: f64,
-}
-
-impl WavPcmFormat {
-    fn parse(fmt: &[u8]) -> Result<Self, PwlFileError> {
-        let audio_format = u16::from_le_bytes([fmt[0], fmt[1]]);
-        if audio_format != 1 {
-            return Err(PwlFileError::WavError(
-                "Only PCM format supported".to_string(),
-            ));
-        }
-
-        let num_channels = u16::from_le_bytes([fmt[2], fmt[3]]);
-        if num_channels == 0 {
-            return Err(PwlFileError::WavError(
-                "WAV channel count must be greater than zero".to_string(),
-            ));
-        }
-
-        let sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
-        if sample_rate == 0 {
-            return Err(PwlFileError::WavError(
-                "WAV sample rate must be greater than zero".to_string(),
-            ));
-        }
-
-        let block_align = u16::from_le_bytes([fmt[12], fmt[13]]) as u64;
-        let bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]) as usize;
-        let bytes_per_sample = match bits_per_sample {
-            8 | 16 | 24 | 32 => (bits_per_sample / 8) as u64,
-            other => {
-                return Err(PwlFileError::WavError(format!(
-                    "Unsupported bits per sample: {other}"
-                )));
-            }
-        };
-
-        let frame_bytes = u64::from(num_channels) * bytes_per_sample;
-        if block_align == 0 || block_align != frame_bytes {
-            return Err(PwlFileError::WavError(format!(
-                "WAV block alignment {block_align} does not match {frame_bytes}-byte sample frames"
-            )));
-        }
-
-        let normalization_scale = match bits_per_sample {
-            8 => 128.0,
-            16 => 32768.0,
-            24 => 8_388_608.0,
-            32 => 2_147_483_648.0,
-            _ => unreachable!("bits_per_sample was validated above"),
-        };
-
-        Ok(Self {
-            sample_rate,
-            bits_per_sample,
-            frame_bytes,
-            normalization_scale,
-        })
-    }
-}
-
-struct WavAudioData {
-    data: Vec<u8>,
-    data_size: u64,
-    format: WavPcmFormat,
-}
-
-fn read_wav_data_chunk(
-    file: &mut File,
-    data_size: u64,
-    format: WavPcmFormat,
-    external_data_limit: usize,
-) -> Result<WavAudioData, PwlFileError> {
-    let data_start = file.stream_position()?;
-    let file_len = file.metadata()?.len();
-    if data_size > file_len.saturating_sub(data_start) {
-        return Err(PwlFileError::WavError(format!(
-            "data chunk declares {data_size} bytes but file has only {} bytes remaining",
-            file_len.saturating_sub(data_start)
-        )));
-    }
-
-    let data_len = usize::try_from(data_size)
-        .map_err(|_| PwlFileError::WavError("data chunk does not fit in memory".to_string()))?;
-    crate::resource::ResourceLimitError::ensure(
-        crate::resource::ResourceKind::ExternalDataBytes,
-        data_len,
-        external_data_limit,
-    )?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(data_len).map_err(|error| {
-        PwlFileError::WavError(format!("unable to reserve {data_len} audio bytes: {error}"))
-    })?;
-    data.resize(data_len, 0);
-    file.read_exact(&mut data)?;
-    if !data_size.is_multiple_of(2) {
-        file.seek(SeekFrom::Current(1))?;
-    }
-
-    Ok(WavAudioData {
-        data,
-        data_size,
-        format,
-    })
 }
 
 /// Load PWL waveform from file (auto-detect format by extension)
@@ -1137,20 +895,43 @@ mod tests {
         assert_eq!(waveform.value_at_repeating(4.5, None), 3.0);
     }
 
+    /// LTspice 26.1.1 plays an 8-bit sample as its offset from 128 over 127: 1 is -1 V,
+    /// 255 is +1 V and 0 is -128/127 V.
     #[test]
     fn standard_pcm_wav_loads_samples() {
-        let path = write_temp_wav("standard", &pcm_wav_bytes(1, 8_000, 8, &[0, 128, 255]));
+        let path = write_temp_wav("standard", &pcm_wav_bytes(1, 8_000, 8, &[1, 128, 255, 0]));
 
         let points = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
             .expect("standard PCM WAV should load");
         let _ = fs::remove_file(&path);
 
-        assert_eq!(points.len(), 3);
+        assert_eq!(points.len(), 4);
         assert_eq!(points[0], (0.0, -1.0));
         assert!((points[1].0 - 1.0 / 8_000.0).abs() < 1e-15);
         assert_eq!(points[1].1, 0.0);
         assert!((points[2].0 - 2.0 / 8_000.0).abs() < 1e-15);
-        assert!((points[2].1 - 127.0 / 128.0).abs() < 1e-15);
+        assert_eq!(points[2].1, 1.0);
+        assert_eq!(points[3].1, -128.0 / 127.0);
+    }
+
+    /// LTspice writes 1 to 32 bits, each left-justified in whole bytes, and reads them all
+    /// back by their container: a 12-bit sample of -2048 is -1 V, and a 7-bit byte
+    /// reads as an 8-bit one.
+    #[test]
+    fn a_sample_of_any_depth_loads_by_its_container() {
+        let twelve = (-32768i16).to_le_bytes();
+        let path = write_temp_wav("twelve", &pcm_wav_bytes(1, 8_000, 12, &twelve));
+        let points = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
+            .expect("a 12-bit file loads");
+        let _ = fs::remove_file(&path);
+        assert_eq!(points, [(0.0, -1.0)]);
+
+        let path = write_temp_wav("seven", &pcm_wav_bytes(1, 8_000, 7, &[254]));
+        let points = load_wav_with_limits(&path, crate::resource::ResourceLimits::default())
+            .expect("a 7-bit file loads");
+        let _ = fs::remove_file(&path);
+        // +1 V written at 7 bits is 127 with its low bit cleared, offset to 254.
+        assert_eq!(points, [(0.0, 126.0 / 127.0)]);
     }
 
     #[test]
@@ -1195,7 +976,7 @@ mod tests {
     fn wav_loader_rejects_invalid_pcm_metadata_before_sample_math() {
         assert_wav_error_contains(pcm_wav_bytes(0, 8_000, 8, &[128]), "channel");
         assert_wav_error_contains(pcm_wav_bytes(1, 0, 8, &[128]), "sample rate");
-        assert_wav_error_contains(pcm_wav_bytes(1, 8_000, 7, &[128]), "bits per sample");
+        assert_wav_error_contains(pcm_wav_bytes(1, 8_000, 33, &[128; 5]), "bits per sample");
         assert_wav_error_contains(pcm_wav_bytes(1, 8_000, 16, &[0]), "data chunk size");
     }
 
