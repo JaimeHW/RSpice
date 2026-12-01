@@ -117,6 +117,79 @@ fn analysis_cards_become_the_drafts_of_their_analyses() {
     }
 }
 
+/// LTspice's stop at steady state comes across as the transient's own
+/// fields: `steady` without `nodiscard` drops the start-up, as its author
+/// meant, `nodiscard` keeps it, and the `.options` settings and `.wave` files
+/// that tune and record the run are the transient's settings and WAV rows. A
+/// file the engine will not write stays on the sheet with its reason.
+#[test]
+fn an_imported_steady_state_stop_keeps_its_settings_and_its_wav_files() {
+    use ForeignCardRole::{Analysis, Options, Other};
+    let plan = plan_cards(vec![
+        card(Analysis, ".tran 0 5m steady"),
+        card(Options, ".options sstol=2m ststclocks=4 ststnode=sw reltol=1m"),
+        card(Other, ".wave out.wav 24 48k V(out) {V(out)/2}"),
+        card(Other, r".wave C:\out.wav 16 44.1k V(out)"),
+    ]);
+    let [(_, AnalysisDraft::Transient(tran))] = plan.analyses.as_slice() else {
+        panic!("one transient draft, not {:?}", plan.analyses);
+    };
+    assert!(tran.steady.enabled, "{tran:?}");
+    assert!(!tran.steady.keep_startup, "steady without nodiscard drops the start-up");
+    assert_eq!(
+        (
+            tran.steady.tolerance.as_str(),
+            tran.steady.delay.as_str(),
+            tran.steady.cycles.as_str(),
+            tran.steady.node.as_str()
+        ),
+        ("2m", "", "4", "sw")
+    );
+    assert_eq!(plan.options.reltol, 1e-3);
+    let [file] = tran.wave_files.as_slice() else {
+        panic!("one WAV file, not {:?}", tran.wave_files);
+    };
+    assert_eq!(
+        (file.file.as_str(), file.bits.as_str(), file.signals.as_slice()),
+        ("out.wav", "24", ["V(out)".to_owned(), "V(out)/2".to_owned()].as_slice())
+    );
+    assert_eq!(
+        rspice_simulation_contract::spice_value::parse_spice_value_checked(&file.rate),
+        Ok(48e3)
+    );
+    assert_eq!(
+        plan.kept
+            .iter()
+            .map(|(_, reason)| reason.as_str())
+            .collect::<Vec<_>>(),
+        [
+            ".WAVE cannot write C:\\out.wav, because it is an absolute path, and a deck writes \
+             only inside its own folder."
+        ]
+    );
+    assert!(plan.notices.is_empty(), "{:?}", plan.notices);
+
+    let plan = plan_cards(vec![card(Analysis, ".tran 0 5m steady nodiscard")]);
+    let [(_, AnalysisDraft::Transient(tran))] = plan.analyses.as_slice() else {
+        panic!("one transient draft");
+    };
+    assert!(tran.steady.enabled && tran.steady.keep_startup, "{tran:?}");
+
+    // With no transient to hold them they pass through to the deck.
+    let plan = plan_cards(vec![
+        card(Analysis, ".op"),
+        card(Options, ".options sstol=2m"),
+        card(Other, ".wave out.wav 16 44.1k V(out)"),
+    ]);
+    assert_eq!(
+        plan.added_lines
+            .iter()
+            .map(|card| card.text.as_str())
+            .collect::<Vec<_>>(),
+        [".options sstol=2m", ".wave out.wav 16 44.1k V(out)"]
+    );
+}
+
 /// LTspice 26.1.1 and QSPICE, batch, with `.tran 1m` against `.tran 1u 1m`,
 /// `.tran 100n 1m` and `.tran 10n 1m`: the same accepted steps, the same
 /// stored points, and a largest step of 976.6 ns every time.

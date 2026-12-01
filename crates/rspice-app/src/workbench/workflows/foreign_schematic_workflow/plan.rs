@@ -6,10 +6,11 @@
 //! `.model`, `.func` and subcircuit text is model-library text. Solver
 //! options and a single `.temp` set the plan's options. A stepped run
 //! (`.step`, or a `.temp` list) is an axis of the plan's run set, and a
-//! `.meas` card a measurement the plan defines. Any other card the netlist
-//! can carry goes into the design's Added lines, which every run appends to
-//! the generated netlist. A card none of these can hold stays on the sheet,
-//! with the reason.
+//! `.meas` card a measurement the plan defines. A transient's stop at steady
+//! state, the settings `.options` gives it and its `.wave` files are fields
+//! of its draft. Any other card the netlist can carry goes into the design's
+//! Added lines, which every run appends to the generated netlist. A card none
+//! of these can hold stays on the sheet, with the reason.
 
 use rspice_design::foreign_schematic::{ForeignCard, ForeignCardRole, ForeignTool};
 use rspice_design::schematic::component_type::ComponentType;
@@ -19,6 +20,7 @@ use rspice_results::specification::{
 };
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
+use rspice_simulation_contract::drafts::{TranSetup, TranWaveFile};
 use rspice_simulation_contract::options::{IntegrationMethod, SimulationOptions, format_si_value};
 use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
 use rspice_simulation_contract::spice_value::parse_spice_value_checked;
@@ -61,6 +63,10 @@ const OUTPUT_OPTIONS: [&str; 10] = [
     "binary",
 ];
 
+/// The `.options` keys of LTspice's stop at steady state, which a transient's
+/// draft holds.
+const STEADY_OPTIONS: [&str; 4] = ["sstol", "ststdelay", "ststclocks", "ststnode"];
+
 /// The plan a drawing's cards state. `tool` wrote the drawing; `document` is
 /// the imported drawing, whose sources a stepped source names; `invalid` says
 /// why the plan would refuse an analysis draft.
@@ -73,6 +79,8 @@ pub(super) fn plan_from_cards(
     let mut plan = ForeignPlan::default();
     let mut steps = Vec::new();
     let mut measurements = Vec::new();
+    let mut steady = Vec::new();
+    let mut waves = Vec::new();
     for card in cards {
         match card.role {
             ForeignCardRole::Analysis => match analysis_draft(&card, tool) {
@@ -92,7 +100,7 @@ pub(super) fn plan_from_cards(
                 Err(reason) => plan.kept.push((card, reason)),
             },
             ForeignCardRole::Parameter => parameters(&mut plan, card),
-            ForeignCardRole::Options => options(&mut plan, card),
+            ForeignCardRole::Options => options(&mut plan, card, &mut steady),
             ForeignCardRole::Temperature => {
                 let values = card
                     .tokens
@@ -117,6 +125,7 @@ pub(super) fn plan_from_cards(
             ForeignCardRole::Include => plan.includes.push(card),
             // `.backanno` and `.end` tell the source program alone something.
             ForeignCardRole::SourceOnly => {}
+            ForeignCardRole::Other if card.keyword() == ".wave" => waves.push(card),
             ForeignCardRole::Other => {
                 if matches!(
                     card.keyword().as_str(),
@@ -139,6 +148,7 @@ pub(super) fn plan_from_cards(
             }
         }
     }
+    transient_cards(&mut plan, steady, waves);
     for card in steps {
         match sweep(&card, document) {
             Ok(dimension) => add_sweep(&mut plan, card, dimension),
@@ -614,7 +624,9 @@ fn value_length(text: &str) -> usize {
     text.len()
 }
 
-fn options(plan: &mut ForeignPlan, card: ForeignCard) {
+/// The plan's options an `.options` card sets. Its steady-state settings go
+/// to `steady`, each with its card, for the plan's transient.
+fn options(plan: &mut ForeignPlan, card: ForeignCard, steady: &mut Vec<(ForeignCard, String)>) {
     let mut unknown = Vec::new();
     let mut output = Vec::new();
     for word in card.tokens.iter().skip(1) {
@@ -624,6 +636,10 @@ fn options(plan: &mut ForeignPlan, card: ForeignCard) {
         };
         if OUTPUT_OPTIONS.contains(&key.as_str()) {
             output.push(word.clone());
+            continue;
+        }
+        if STEADY_OPTIONS.contains(&key.as_str()) && value.is_some() {
+            steady.push((card.clone(), word.clone()));
             continue;
         }
         let number = value.and_then(|value| parse_spice_value_checked(value).ok());
@@ -702,6 +718,86 @@ fn options(plan: &mut ForeignPlan, card: ForeignCard) {
     }
 }
 
+/// The steady-state settings of `.options` cards, each with its card, and the
+/// `.wave` cards, as fields of the plan's first transient: the form's
+/// settings and its WAV files. A setting or a file the engine refuses stays
+/// on the sheet with the engine's reason. With no transient they pass through
+/// as the design's Added lines, which the engine reads as it would have.
+fn transient_cards(
+    plan: &mut ForeignPlan,
+    steady: Vec<(ForeignCard, String)>,
+    waves: Vec<ForeignCard>,
+) {
+    let transient = plan.analyses.iter_mut().find_map(|(_, draft)| match draft {
+        AnalysisDraft::Transient(tran) => Some(tran),
+        _ => None,
+    });
+    let Some(tran) = transient else {
+        for (mut card, word) in steady {
+            card.text = format!("{} {word}", card.tokens[0]);
+            card.tokens = vec![card.tokens[0].clone(), word];
+            plan.added_lines.push(card);
+        }
+        plan.added_lines.extend(waves);
+        return;
+    };
+    for (card, word) in steady {
+        let (key, value) = word.split_once('=').unwrap_or((word.as_str(), ""));
+        let held = tran.steady.clone();
+        let field = match key.trim().to_ascii_lowercase().as_str() {
+            "sstol" => &mut tran.steady.tolerance,
+            "ststdelay" => &mut tran.steady.delay,
+            "ststclocks" => &mut tran.steady.cycles,
+            _ => &mut tran.steady.node,
+        };
+        value.trim().clone_into(field);
+        if let Some(reason) = steady_refusal(tran) {
+            tran.steady = held;
+            let mut kept = card;
+            kept.text = format!("{} {word}", kept.tokens[0]);
+            plan.kept.push((kept, reason));
+        }
+    }
+    for card in waves {
+        match wave_file(&card) {
+            Ok(file) => tran.wave_files.push(file),
+            Err(reason) => plan.kept.push((card, reason)),
+        }
+    }
+}
+
+/// Why the engine refuses `tran`'s steady-state settings, read while the stop
+/// is on whether or not its card turns it on.
+fn steady_refusal(tran: &TranSetup) -> Option<String> {
+    let mut on = TranSetup {
+        wave_files: Vec::new(),
+        ..tran.clone()
+    };
+    on.steady.enabled = true;
+    on.cards_configuration_error()
+}
+
+/// The WAV file a `.wave` card writes, as the engine reads it.
+fn wave_file(card: &ForeignCard) -> Result<TranWaveFile, String> {
+    use rspice_core::netlist::{Netlist, ParseError};
+    let deck = format!("* {}\n{}\n.end\n", card.keyword(), one_line(card));
+    let netlist = Netlist::parse(&deck).map_err(|error| match error {
+        ParseError::Syntax { message, .. } => message,
+        other => other.to_string(),
+    })?;
+    let file = netlist
+        .wave_files
+        .into_iter()
+        .next()
+        .ok_or_else(|| "it names no WAV file".to_owned())?;
+    Ok(TranWaveFile {
+        file: file.file.to_string(),
+        bits: file.bits.to_string(),
+        rate: format_si_value(f64::from(file.sample_rate)),
+        signals: file.channels,
+    })
+}
+
 /// The plan draft for one analysis card, and the card's words RSpice has no
 /// equivalent for.
 fn analysis_draft(
@@ -716,13 +812,22 @@ fn analysis_draft(
     let draft = match card.keyword().as_str() {
         ".tran" => {
             let mut uic = false;
+            let mut steady = false;
+            let mut nodiscard = None;
             let mut values = Vec::new();
             for word in words {
                 match word.to_ascii_lowercase().as_str() {
                     "uic" => uic = true,
-                    "startup" | "steady" | "nodiscard" | "step" => ignored.push(word.clone()),
+                    "steady" => steady = true,
+                    "nodiscard" => nodiscard = Some(word.clone()),
+                    "startup" | "step" => ignored.push(word.clone()),
                     _ => values.push(word.as_str()),
                 }
+            }
+            // Keeping the start-up means nothing without the stop at steady
+            // state.
+            if !steady {
+                ignored.extend(nodiscard.take());
             }
             let (step, stop, start, max_step) = match values.as_slice() {
                 [stop] => (None, *stop, None, None),
@@ -759,6 +864,10 @@ fn analysis_draft(
                     _ => format_si_value(ceiling),
                 };
                 tran.uic = uic;
+                // A card that stops at steady state without NODISCARD drops
+                // the start-up, as its author meant.
+                tran.steady.enabled = steady;
+                tran.steady.keep_startup = !steady || nodiscard.is_some();
             }
             draft
         }
