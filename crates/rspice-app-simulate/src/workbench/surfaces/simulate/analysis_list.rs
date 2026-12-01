@@ -383,7 +383,10 @@ fn own_problems(
             let id = instance.id();
             let problem = match issues.iter().find(|issue| issue_applies_to(issue, id)) {
                 Some(issue) => issue_reason(plan, issue),
-                None => settings_reason(&setup.analysis_draft_validation_error(instance.draft())?),
+                None => settings_reason(
+                    instance.draft(),
+                    setup.analysis_draft_validation_error(instance.draft())?,
+                ),
             };
             Some((id, problem))
         })
@@ -392,47 +395,12 @@ fn own_problems(
 
 /// A refusal of an analysis's own settings as its row says it: "needs a
 /// loop probe" where a field it cannot run without is empty, and otherwise
-/// the refusal in the form's words.
-fn settings_reason(error: &str) -> String {
-    let error = error.trim().trim_end_matches('.');
-    if let Some(field) = missing_field(error) {
-        let field = field.to_lowercase();
-        let article = if field.starts_with(['a', 'e', 'i', 'o', 'u']) {
-            "an"
-        } else {
-            "a"
-        };
-        return format!("needs {article} {field}");
+/// the form's own sentence.
+fn settings_reason(draft: &AnalysisDraft, refusal: String) -> String {
+    match draft.missing_required_field() {
+        Some(field) => format!("needs {}", field.named()),
+        None => refusal,
     }
-    let mut characters = error.chars();
-    match (characters.next(), characters.next()) {
-        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => {
-            first.to_lowercase().chain(error.chars().skip(1)).collect()
-        }
-        _ => error.to_owned(),
-    }
-}
-
-/// The field a refusal says is empty, as the refusal names it: "Output node"
-/// from "Output node must be specified", "stop time" from "stop time: value
-/// is empty". The loop probe is named alike however a form words it.
-fn missing_field(error: &str) -> Option<&str> {
-    if matches!(error, "Choose the loop probe" | "Probe source required") {
-        return Some("loop probe");
-    }
-    let field = error
-        .strip_suffix(": value is empty")
-        .or_else(|| error.strip_suffix(" is empty"))
-        .or_else(|| error.strip_suffix(" is required"))
-        .or_else(|| error.strip_suffix(" required"))
-        .or_else(|| {
-            error
-                .split_once(" must be specified")
-                .map(|(field, _)| field)
-        })
-        .or_else(|| error.strip_prefix("Choose the "))?;
-    let field = field.strip_prefix("At least one ").unwrap_or(field).trim();
-    (!field.is_empty() && !field.contains(':')).then_some(field)
 }
 
 /// Why the analysis `id` cannot run, as its row says it: its own problem, or

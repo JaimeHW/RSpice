@@ -405,60 +405,154 @@ fn an_analysis_whose_form_is_incomplete_says_what_it_needs() {
     );
 }
 
-/// Every kind with a field it cannot run without names that field when it
-/// is left empty.
+/// Every kind with a field it cannot run without names that field on its
+/// row when it is left empty, each kind added as the catalogue adds it and
+/// bound to the analysis it uses. A refusal that names no such field reads
+/// on the row exactly as the form says it.
 #[test]
 fn a_required_field_left_empty_is_named_on_the_row() {
-    use rspice_simulation_contract::drafts::{DcSetup, NoiseDraft, TranSetup};
-
     let mut harness = SimulateTestHost::harness();
     let plan = harness
         .model
         .sim_setup
         .stable_analysis_plan_mut()
         .expect("stable plan");
-    let mut add = |draft: AnalysisDraft| {
-        let kind = draft.kind();
+    let (pss, _) = plan.insert(AnalysisKind::Pss).expect("PSS inserts");
+    plan.edit(pss, |draft| {
+        if let AnalysisDraft::Pss(draft) = draft {
+            draft.tone_sources = "VSRC".to_owned();
+        }
+    })
+    .expect("the PSS names its tone");
+    let (tran, _) = plan
+        .insert(AnalysisKind::Transient)
+        .expect("a transient inserts");
+    let mut add = |kind: AnalysisKind, clear: fn(&mut AnalysisDraft)| {
         let (id, _) = plan.insert(kind).expect("it inserts");
-        plan.edit(id, |held| *held = draft)
-            .expect("it takes the draft");
+        if let [used] = kind.prerequisites() {
+            let prerequisite = if *used == AnalysisKind::Pss {
+                pss
+            } else {
+                tran
+            };
+            plan.bind_dependency(id, *used, prerequisite)
+                .expect("it binds what it uses");
+        }
+        plan.edit(id, clear).expect("it takes the edit");
         id
     };
     let cases = [
+        // The kinds that use another analysis come first, so the one each
+        // binds is still the nearest of its family above it.
         (
-            add(AnalysisDraft::Transient(TranSetup {
-                stop: String::new(),
-                ..TranSetup::default()
-            })),
+            add(AnalysisKind::Pac, |draft| {
+                if let AnalysisDraft::Pac(pac) = draft {
+                    pac.input_source.clear();
+                }
+            }),
+            "needs an input source",
+        ),
+        (
+            add(AnalysisKind::Pnoise, |draft| {
+                if let AnalysisDraft::Pnoise(pnoise) = draft {
+                    pnoise.output_node.clear();
+                }
+            }),
+            "needs an output node",
+        ),
+        (
+            add(AnalysisKind::Pxf, |draft| {
+                if let AnalysisDraft::Pxf(pxf) = draft {
+                    pxf.input_source.clear();
+                }
+            }),
+            "needs an input source",
+        ),
+        (
+            add(AnalysisKind::Fourier, |draft| {
+                if let AnalysisDraft::Fourier(fourier) = draft {
+                    fourier.output_node.clear();
+                }
+            }),
+            "needs an output node",
+        ),
+        (
+            add(AnalysisKind::Transient, |draft| {
+                if let AnalysisDraft::Transient(tran) = draft {
+                    tran.stop.clear();
+                }
+            }),
             "needs a stop time",
         ),
         (
-            add(AnalysisDraft::DcSweep(DcSetup {
-                source: String::new(),
-                ..DcSetup::default()
-            })),
+            add(AnalysisKind::DcSweep, |draft| {
+                if let AnalysisDraft::DcSweep(dc) = draft {
+                    dc.source.clear();
+                }
+            }),
             "needs a sweep source",
         ),
         (
-            add(AnalysisDraft::Noise(NoiseDraft {
-                output: String::new(),
-                ..NoiseDraft::default()
-            })),
+            add(AnalysisKind::Noise, |draft| {
+                if let AnalysisDraft::Noise(noise) = draft {
+                    noise.output.clear();
+                }
+            }),
             "needs an output node or expression",
         ),
         (
-            add({
-                let mut stability = AnalysisDraft::for_kind(AnalysisKind::Stb);
-                if let AnalysisDraft::Stb(draft) = &mut stability {
-                    draft.probe_source.clear();
+            add(AnalysisKind::PoleZero, |draft| {
+                if let AnalysisDraft::PoleZero(pz) = draft {
+                    pz.input_pos.clear();
                 }
-                stability
+            }),
+            "needs an input node",
+        ),
+        (
+            add(AnalysisKind::Sensitivity, |draft| {
+                if let AnalysisDraft::Sensitivity(sens) = draft {
+                    sens.output_expr.clear();
+                }
+            }),
+            "needs an output expression",
+        ),
+        (
+            add(AnalysisKind::Pss, |draft| {
+                if let AnalysisDraft::Pss(pss) = draft {
+                    pss.osc_mode = true;
+                    pss.osc_node.clear();
+                }
+            }),
+            "needs an oscillator node",
+        ),
+        (
+            add(AnalysisKind::Stb, |draft| {
+                if let AnalysisDraft::Stb(stb) = draft {
+                    stb.probe_source.clear();
+                }
             }),
             "needs a loop probe",
         ),
     ];
+    let worded = add(AnalysisKind::Transient, |draft| {
+        if let AnalysisDraft::Transient(tran) = draft {
+            tran.step = "soon".to_owned();
+        }
+    });
+
     let shown = rows(&harness.model);
     for (id, needs) in cases {
-        assert_eq!(row(&shown, id).problem.as_deref(), Some(needs));
+        assert_eq!(row(&shown, id).problem.as_deref(), Some(needs), "{id:?}");
     }
+    let setup = &harness.model.sim_setup;
+    let draft = setup
+        .stable_analysis_plan()
+        .expect("stable plan")
+        .instance(worded)
+        .expect("the transient is held")
+        .draft();
+    let said = setup
+        .analysis_draft_validation_error(draft)
+        .expect("the form refuses a step it cannot read");
+    assert_eq!(row(&shown, worded).problem, Some(said));
 }

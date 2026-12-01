@@ -58,6 +58,7 @@ pub mod pz_draft;
 pub mod quasi_periodic_controls;
 pub mod quasi_periodic_draft;
 pub mod regression_policy;
+pub mod required_field;
 pub mod resource_failure;
 pub mod result_storage;
 pub mod run_set;
