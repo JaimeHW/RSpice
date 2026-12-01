@@ -40,6 +40,7 @@ mod saved_outputs;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved_plan;
 mod setup_tab;
+mod shared_variables;
 mod stage;
 mod statement;
 mod studio;
