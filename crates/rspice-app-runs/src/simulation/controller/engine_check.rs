@@ -125,6 +125,9 @@ pub struct PreflightOutcome {
     /// When something did, the verdict describes inputs nobody will dispatch,
     /// and the prepared run was not retained.
     pub current: bool,
+    /// Whether everything the run reads still stands as it did at the press:
+    /// an edit that drops no run, such as one to the rules, moves it too.
+    pub inputs_stand: bool,
 }
 
 #[derive(Debug)]
@@ -320,7 +323,7 @@ impl SimulationController {
     /// The pipeline's verdict, once it has one. `None` while it runs or when
     /// none is in flight. A prepared run is retained here, when nothing has
     /// moved the retained run since the press.
-    pub(crate) fn poll_preflight(&mut self) -> Option<PreflightOutcome> {
+    pub(crate) fn poll_preflight(&mut self, state: &impl RunHost) -> Option<PreflightOutcome> {
         let report = match self.preflight.as_ref()?.receiver.try_recv() {
             Ok(report) => Some(report),
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -328,6 +331,7 @@ impl SimulationController {
         };
         let pending = self.preflight.take()?;
         let current = pending.generation == self.retained_run_generation;
+        let inputs_stand = pending.identity.run_set_moved_in(state).is_none();
         let Some(WorkerReport { local, verdict }) = report else {
             // The worker ended without sending: a stage it was in failed.
             let verdict = match pending.stage.lock().map(|stage| *stage) {
@@ -347,6 +351,7 @@ impl SimulationController {
                 local: None,
                 verdict,
                 current,
+                inputs_stand,
             });
         };
         let verdict = match verdict {
@@ -383,6 +388,7 @@ impl SimulationController {
             local,
             verdict,
             current,
+            inputs_stand,
         })
     }
 }
@@ -493,7 +499,7 @@ impl SimulationController {
         self.start_preflight(state)?;
         let mut waited = std::time::Duration::ZERO;
         let outcome = loop {
-            if let Some(outcome) = self.poll_preflight() {
+            if let Some(outcome) = self.poll_preflight(state) {
                 break outcome;
             }
             assert!(

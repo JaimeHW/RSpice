@@ -397,7 +397,8 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         local,
         verdict,
         current: retained,
-    }) = controller.poll_preflight()
+        inputs_stand,
+    }) = controller.poll_preflight(&*state)
     else {
         return;
     };
@@ -417,7 +418,9 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
     // The report the worker's checks collected replaces the one the press
     // left, which holds only the revisions it inspected, and the design check
     // they ran joins the session's findings, unless the design has moved
-    // since the press.
+    // since the press. Either way the pass decides nothing once what the run
+    // reads has moved, whatever the verdict: an edit to the rules moves none
+    // of the revisions the report names.
     let (mut report, design_stands) = match local {
         Some(LocalChecks {
             report,
@@ -425,6 +428,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         }) => (report, publish_design_check(state, design_check)),
         None => (pressed, true),
     };
+    let design_stands = design_stands && inputs_stand;
     let mut converters = Vec::new();
     match verdict {
         PreflightVerdict::Blocked => {}
