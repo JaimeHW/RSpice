@@ -2311,7 +2311,9 @@ fn the_netlist_workspace_writes_no_word_of_the_machinery() {
 /// tombstone, lineage, provenance, fail-closed, transaction, committed or
 /// schema anywhere a user reads (a label, a hover, a dialog, the Console, a
 /// status line, an error). Identities and revisions stay in the files and
-/// the code.
+/// the code. Nor "simulation plan" or "simulation root", the code's names for
+/// the test and the design it simulates, and no refusal opens on a
+/// "Correct …:" heading: it names the analysis and says the change.
 ///
 /// The scan reads the shipped code of the crates Simulate is drawn and run
 /// from, and of the files whose sentences reach it from below: the test's
@@ -2382,7 +2384,8 @@ fn the_simulate_workspace_writes_no_record_keeping_word() {
             if !prose || shown_nowhere(&blanked, literal.start) {
                 continue;
             }
-            let found = record_keeping_words(&words);
+            let mut found = record_keeping_words(&words);
+            found.extend(heading_refusal(&words));
             if !found.is_empty() {
                 let shown = file
                     .strip_prefix(crates)
@@ -2506,9 +2509,30 @@ fn record_keeping_words(words: &str) -> Vec<String> {
             .filter(|pair| matches!(pair[0], "fail" | "fails" | "failed") && pair[1] == "closed")
             .map(|pair| format!("{}-{}", pair[0], pair[1])),
     );
+    // "Simulation plan" and "simulation root" are the code's names for the
+    // test and the design it simulates; "simulation-plan" is the same phrase.
+    found.extend(
+        tokens
+            .windows(2)
+            .filter(|pair| {
+                pair[0] == "simulation" && matches!(pair[1], "plan" | "plans" | "root" | "roots")
+            })
+            .map(|pair| format!("{} {}", pair[0], pair[1])),
+    );
     found.sort();
     found.dedup();
     found
+}
+
+/// A refusal that opens on a "Correct …:" heading, as "Correct simulation
+/// plan: {issue}" or "Correct {name}: {error}" did, rather than naming the
+/// analysis and saying the change. Only a colon before the first full stop
+/// counts, so "Correct the stop time." is a sentence, not a heading.
+fn heading_refusal(words: &str) -> Option<String> {
+    let lower = words.trim_start().to_lowercase();
+    let first_sentence = lower.split('.').next().unwrap_or_default();
+    (lower.starts_with("correct ") && first_sentence.contains(':'))
+        .then(|| "a \"Correct …:\" heading".to_owned())
 }
 
 /// `text` with every `{…}` placeholder of a format string taken out, each
