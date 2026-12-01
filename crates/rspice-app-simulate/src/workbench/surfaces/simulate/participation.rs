@@ -275,7 +275,7 @@ pub(super) fn commit_run_at(
         Err(error) => {
             crate::workbench::simulate::record_plan_refusal(
                 cx,
-                super::lifecycle::failure_line("Run-set participation", &error),
+                super::lifecycle::failure_line("Run at", &error),
             );
             Err(error)
         }

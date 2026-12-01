@@ -402,9 +402,7 @@ pub(in crate::workbench::surfaces) fn choice_row(
             .iter()
             .map(|option| (*option).to_owned())
             .collect::<Vec<_>>();
-        let current = options
-            .get(*value)
-            .map_or("Schema unavailable", String::as_str);
+        let current = options.get(*value).map_or("Choose one", String::as_str);
         let salt = format!("analysis-field-{}-{label}", ui.id().value());
         let width = choice_width(ui, &options);
         if let Some(index) = select(ui, &salt, label, current, &options, width) {
@@ -483,9 +481,7 @@ pub(super) fn choice_row_with_disabled(
             .iter()
             .map(|option| (*option).to_owned())
             .collect::<Vec<_>>();
-        let current = options
-            .get(*value)
-            .map_or("Schema unavailable", String::as_str);
+        let current = options.get(*value).map_or("Choose one", String::as_str);
         let salt = format!("analysis-field-disabled-{}-{label}", ui.id().value());
         let width = choice_width(ui, &options);
         if let Some(index) =

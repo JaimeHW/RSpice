@@ -72,7 +72,7 @@ const REPORT_LABELS: [&str; 7] = [
 const REPORT_HOVERS: [&str; 7] = [
     "The deck net an analog node and a discrete port share. Select a row to show it on the \
      schematic.",
-    "The instance and port whose discrete side meets the net.",
+    "The device and port whose discrete side meets the net.",
     "A\u{2192}D reads the net into a logic input, D\u{2192}A drives it from a logic output, \
      A\u{2194}D both ways; R is a real-valued port.",
     "The connect module inserted on the net.",

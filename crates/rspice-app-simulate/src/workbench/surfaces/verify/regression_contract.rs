@@ -296,9 +296,20 @@ pub(super) fn regression_coverage_issues(
                 })
             })
         {
+            let name = baseline
+                .analyses
+                .iter()
+                .chain(&current.analyses)
+                .find(|analysis| {
+                    analysis.provenance.as_ref().is_some_and(|provenance| {
+                        provenance.source_domain() == domain
+                            && provenance.source_instance_id() == id
+                    })
+                })
+                .map_or("an analysis", |analysis| analysis.label.as_str());
             issues.push(RegressionCoverageIssue {
                 target: None,
-                label: format!("analysis · {id}"),
+                label: format!("analysis · {name}"),
                 detail: if in_baseline {
                     "analysis is missing from the candidate dataset".to_owned()
                 } else {
@@ -395,7 +406,7 @@ pub(super) fn derive_regression_checks(
                 },
                 name,
                 source_identity: format!(
-                    "{} · revision {} → {}",
+                    "{} · {} → {}",
                     baseline_provenance.source_instance_id(),
                     baseline_provenance.source_revision().get(),
                     current_provenance.source_revision().get()
@@ -586,7 +597,7 @@ pub(super) fn validate_regression_run(
 ) -> Result<&crate::state::PreparedRunReceipt, String> {
     let receipt = run
         .prepared_receipt()
-        .ok_or_else(|| "dataset has no current prepared-run authority".to_owned())?;
+        .ok_or_else(|| "this run cannot be compared; run the test again".to_owned())?;
     run.validate_provenance()?;
     if run.analyses.len() != receipt.tasks().len() {
         return Err(format!(
@@ -626,21 +637,14 @@ pub(super) fn validate_regression_run_for_plan(
         || receipt.simulation_plan_id() != Some(plan_id)
     {
         return Err(format!(
-            "dataset authority belongs to {}, not active simulation plan {plan_id}",
-            receipt.simulation_plan_id().map_or_else(
-                || match receipt.source_domain() {
-                    crate::state::AnalysisResultSourceDomain::SimulationPlan => {
-                        "an unidentified simulation plan".to_owned()
-                    }
-                    crate::state::AnalysisResultSourceDomain::ManualDeck => {
-                        "a manual deck".to_owned()
-                    }
-                    crate::state::AnalysisResultSourceDomain::LegacyUnclassified => {
-                        "an unclassified legacy source".to_owned()
-                    }
-                },
-                |owner| format!("simulation plan {owner}")
-            )
+            "this run comes from {}, not from the open test",
+            match receipt.source_domain() {
+                crate::state::AnalysisResultSourceDomain::SimulationPlan => "another test",
+                crate::state::AnalysisResultSourceDomain::ManualDeck => "a deck",
+                crate::state::AnalysisResultSourceDomain::LegacyUnclassified => {
+                    "an older project"
+                }
+            }
         ));
     }
     Ok(receipt)
@@ -733,7 +737,7 @@ pub(super) fn commit_regression_baseline(
         .regression_baseline_run = Some(run_id);
     if !simulation.set_run_retention(run_id, crate::state::RunRetention::GoldenBaseline) {
         return Err(format!(
-            "retained run {run_id} disappeared before its baseline classification could be committed"
+            "run {run_id} was removed before it became the reference; choose another run"
         ));
     }
     setup

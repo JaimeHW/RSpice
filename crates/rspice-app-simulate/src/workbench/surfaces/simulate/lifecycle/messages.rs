@@ -1,5 +1,6 @@
-//! The words a lifecycle outcome is announced in: the line for a committed change,
-//! the line for a refused one, and a removal refusal in the names analyses show under.
+//! The words an analysis edit is announced in: the line for a change that
+//! landed, the line for a refused one, and a removal refusal in the names
+//! analyses show under.
 
 use super::*;
 use crate::simulation::plan::AnalysisNumericOverride;
@@ -7,29 +8,40 @@ use crate::simulation::plan::AnalysisNumericOverride;
 /// Restate a refusal in the names the analyses show under.
 ///
 /// The backstop refusal is reached when the plan changed underneath a staged
-/// review, or when a caller went straight to the transaction — rare, and
-/// exactly when a reader has the least context to spend on decoding
-/// `Analysis 4f2a1b3c-… is still required by 9d10e2f4-…`. Only the identities
-/// are rewritten: the sentence, and the fail-closed guarantee it reports, stay
-/// the plan's own.
+/// review, or when a caller went straight to the plan — rare, and exactly
+/// when a reader needs to be told which analyses still use the one they
+/// tried to remove, by the names the list shows them under.
 pub(super) fn removal_refusal_naming_instances(model: &Model, error: &AnalysisPlanError) -> String {
     let AnalysisPlanError::ReferencedBy { target, dependents } = error else {
         return error.to_string();
     };
-    let named = |id: AnalysisInstanceId| format!("{} ({id})", analysis_display_name(model, id));
+    let users = dependents
+        .iter()
+        .map(|dependent| analysis_display_name(model, *dependent))
+        .collect::<Vec<_>>();
+    let (verb, them) = if users.len() == 1 {
+        ("uses", "it")
+    } else {
+        ("use", "them")
+    };
     format!(
-        "Analysis {} is still required by {}.",
-        named(*target),
-        dependents
-            .iter()
-            .map(|dependent| named(*dependent))
-            .collect::<Vec<_>>()
-            .join(", ")
+        "{} {verb} {}; remove {them} first.",
+        spoken_list(&users),
+        analysis_display_name(model, *target)
     )
 }
 
-/// Both of these only announce an outcome — the lifecycle status line and the
-/// Console record of it, through the funnel that writes the pair — so they
+/// `names` as a sentence lists them: "A", "A and B", "A, B and C".
+fn spoken_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Both of these only announce an outcome — the status line and the Console
+/// record of it, through the funnel that writes the pair — so they
 /// take the simulate feature's context rather than the application. A handler
 /// that took the whole app could mutate every subsystem to announce an outcome.
 pub(super) fn record_receipt(cx: &mut Cx<'_, SimulateFeature>, receipt: &AnalysisLifecycleReceipt) {
@@ -150,7 +162,14 @@ fn in_a_sentence(label: &str) -> String {
     }
 }
 
-/// The line [`record_failure`] announces for `action` refused with `error`.
+/// The line [`record_failure`] announces for `action` refused with `error`:
+/// the command, then what to change, as "Rename: Another analysis is already
+/// called 'Tran'; choose another name."
 pub(crate) fn failure_line(action: &str, error: &str) -> String {
-    format!("{action} rejected fail-closed: {error}. The stable plan is unchanged.")
+    let error = error.trim();
+    if error.ends_with(['.', '?', '!']) {
+        format!("{action}: {error}")
+    } else {
+        format!("{action}: {error}.")
+    }
 }

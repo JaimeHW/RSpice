@@ -187,7 +187,9 @@ pub(super) fn compatibility_refusal(
             | O::TransientNewtonBudget
             | O::TransientNoxSolver,
         ) => Some("Xyce-specific control; select Xyce compatibility on the Solver page to use it"),
-        (C::Xyce, O::Itl4) => Some("Xyce uses the analysis's NONLIN-TRAN MAXSTEP Newton budget"),
+        (C::Xyce, O::Itl4) => {
+            Some("Xyce uses the analysis's NONLIN-TRAN MAXSTEP Newton iteration limit")
+        }
         (C::Xyce, O::Trtol) => {
             Some("Xyce uses the TIMEINT truncation tolerances without the ngspice TRTOL multiplier")
         }

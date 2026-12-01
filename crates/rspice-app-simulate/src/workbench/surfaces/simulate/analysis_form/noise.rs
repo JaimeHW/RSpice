@@ -66,7 +66,7 @@ pub(super) fn noise_sweep_control(
     let current = selected
         .and_then(|index| NOISE_SWEEP_CHOICES.get(index))
         .copied()
-        .unwrap_or("Schema unavailable");
+        .unwrap_or("Choose one");
     let options = NOISE_SWEEP_CHOICES.map(str::to_owned);
     let width = ui.available_width();
     let explicit = matches!(sweep, NoiseSweepType::ExplicitFrequencyList);

@@ -175,7 +175,7 @@ fn apply_options(cx: &mut Cx<'_, SimulateFeature>, options: &SimulationOptions) 
             cx.model.sim_setup.session.options_draft = OptionsDialogState::from_options(options);
         }
         Err(error) => {
-            record_plan_refusal(cx, format!("Solver options were not committed: {error}"));
+            record_plan_refusal(cx, format!("The solver options were not changed. {error}"));
         }
     }
 }

@@ -77,9 +77,7 @@ pub(super) fn envelope_choice_row(
             .iter()
             .map(|option| (*option).to_owned())
             .collect::<Vec<_>>();
-        let current = options
-            .get(*value)
-            .map_or("Schema unavailable", String::as_str);
+        let current = options.get(*value).map_or("Choose one", String::as_str);
         let salt = format!("analysis-envelope-field-{}-{label}", ui.id().value());
         let selection =
             select_mono_with_response(ui, &salt, label, current, &options, ui.available_width());

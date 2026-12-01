@@ -51,7 +51,7 @@ pub(super) fn sp_port_fields(
         // is the second declaration this switch exists to remove.
         for port in placed {
             sub_header(ui, &format!("Port {}", port.port_number));
-            property_row(ui, "Instance", &port.reference);
+            property_row(ui, "Name", &port.reference);
             property_row(ui, "Role", &port.summary());
         }
     } else {

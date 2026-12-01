@@ -40,8 +40,11 @@ fn golden_regression_authority_is_scoped_to_the_active_plan() {
 
     assert!(validate_regression_run_for_plan(&run, owner).is_ok());
     let error = validate_regression_run_for_plan(&run, other).unwrap_err();
-    assert!(error.contains(&owner.to_string()));
-    assert!(error.contains(&other.to_string()));
+    assert!(error.contains("another test"), "{error}");
+    assert!(
+        !error.contains(&owner.to_string()) && !error.contains(&other.to_string()),
+        "the refusal names the tests, not their keys: {error}"
+    );
 }
 
 #[test]
@@ -451,10 +454,13 @@ fn coverage_union_blocks_dropped_measurement_waveform_analysis_and_orphan_rule()
     );
     assert!(issues.iter().any(|issue| issue.label.contains("v(out)")
         && issue.detail.contains("missing from the candidate")));
-    assert!(issues.iter().any(
-        |issue| issue.label.contains(&dropped_analysis_id.to_string())
-            && issue.detail.contains("analysis is missing")
-    ));
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.label.contains("dropped empty analysis")
+                && !issue.label.contains(&dropped_analysis_id.to_string())
+                && issue.detail.contains("analysis is missing"))
+    );
     assert!(
         issues.iter().any(
             |issue| issue.label.contains("orphan") && issue.detail.contains("absent from both")

@@ -739,7 +739,7 @@ pub fn apply_model_binding_action(cx: &mut Cx<'_, SimulateFeature>, action: Mode
     let before = cx.model.setup_snapshot(SetupParts::MODEL_BINDINGS);
     let mut candidate = cx.model.sim_setup.clone();
     let bindings = &mut candidate.model_bindings;
-    let gone = || "The model libraries changed before the edit committed.".to_owned();
+    let gone = || "The model libraries changed during the edit; make it again.".to_owned();
     let detail = match action {
         ModelBindingAction::SetCorner { index, corner } => {
             let Some(binding) = bindings.get_mut(index) else {

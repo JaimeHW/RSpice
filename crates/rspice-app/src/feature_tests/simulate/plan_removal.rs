@@ -509,13 +509,12 @@ fn the_refusal_hops_to_the_blocking_analysis_exactly_once() {
     );
 }
 
-/// The transaction stays fail-closed, and says so in names.
+/// The plan still refuses a blocked removal, and says so in names.
 ///
 /// The surface refuses a blocked removal before it opens anything, so the
 /// plan's own refusal is now only reached when the plan changed underneath a
-/// staged review. That is exactly when a reader has the least context to spend
-/// decoding two UUIDs, so the identities in the sentence are resolved to the
-/// names the analyses show under before it reaches the status strip.
+/// staged review. That is exactly when a reader has the least context, so the
+/// sentence names the analyses as the list shows them and says what to do.
 #[test]
 fn the_plan_transaction_refuses_a_blocked_removal_and_names_the_analyses() {
     use lifecycle::apply_confirmed_analysis_removal;
@@ -551,16 +550,12 @@ fn the_plan_transaction_refuses_a_blocked_removal_and_names_the_analyses() {
         .analysis_lifecycle_status
         .message()
         .to_owned();
-    assert!(
-        status.contains("Remove rejected fail-closed"),
-        "the transaction must still refuse fail-closed, got: {status}"
+    assert_eq!(
+        status, "Remove: Output spectrum uses Settling run; remove it first.",
+        "the refusal names both analyses by what they show under and says what to change"
     );
     assert!(
-        status.contains("Settling run") && status.contains("Output spectrum"),
-        "the refusal must name both analyses by what they show under, got: {status}"
-    );
-    assert!(
-        status.contains(&prerequisite.to_string()) && status.contains(&dependent.to_string()),
-        "and must keep the identities the plan actually refused on, got: {status}"
+        !status.contains(&prerequisite.to_string()) && !status.contains(&dependent.to_string()),
+        "and prints no internal key of either, got: {status}"
     );
 }

@@ -232,9 +232,9 @@ fn unread_source_note(unread: usize, total: usize) -> String {
         ("are", "They are", "drive")
     };
     format!(
-        "{unread} of {total} sources {verb} read by no enabled analysis in this plan \u{2014} \
-         named by none, and with no enabled analysis that reads every source. A disabled \
-         instance that names one is listed on its row and does not count. {subject} still \
+        "{unread} of {total} sources {verb} read by no enabled analysis in this test \u{2014} \
+         named by none, and with no enabled analysis that reads every source. A switched-off \
+         analysis that names one is listed on its row and does not count. {subject} still \
          netlisted and still {netlisted} the circuit."
     )
 }
@@ -413,7 +413,7 @@ fn source_row_verbs(
     let unreachable = elsewhere(model, source.occurrence.as_ref())
         .is_some()
         .then_some(
-            "This instance is drawn inside another occurrence; descend to it from the design \
+            "This source is drawn inside another sheet; open that sheet from the design \
          navigator's Excitations rail first",
         );
     let choices: Vec<page_kit::PopupChoice> = verbs

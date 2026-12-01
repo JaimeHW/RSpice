@@ -60,7 +60,7 @@ pub(super) fn check(ui: &mut Ui, model: &Model, session: &VerificationSessionSta
         }
         Check::Finish(finish) => {
             section_header_words(ui, finish.task.name(), Some(status_word(row.status)));
-            property_row(ui, "Instance", &finish.instance);
+            property_row(ui, "Device", &finish.instance);
             property_row(ui, "Model", &finish.model);
             property_row(ui, "Time", &finish_time(finish.point));
             if let Some(message) = &finish.message {
@@ -191,7 +191,7 @@ fn assertion_card(ui: &mut Ui, model: &Model, row: &CheckRow, assertion: &Assert
     }
     property_row(ui, "Checks", &assertion.target);
     if let Some(instance) = &assertion.instance {
-        property_row(ui, "Instance", instance);
+        property_row(ui, "Device", instance);
     }
     property_row(
         ui,

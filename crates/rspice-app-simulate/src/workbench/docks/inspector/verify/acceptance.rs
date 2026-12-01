@@ -34,7 +34,7 @@ const NOMINAL: [(NominalFailurePolicy, &str); 2] = [
 ];
 
 const MISSING: [(MissingMeasurementPolicy, &str); 2] = [
-    (MissingMeasurementPolicy::FailClosed, "Fail closed"),
+    (MissingMeasurementPolicy::FailClosed, "Count as a failure"),
     (
         MissingMeasurementPolicy::ReportUnmapped,
         "Report unmapped for review",

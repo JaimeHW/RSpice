@@ -14,11 +14,9 @@ use rspice_simulation::output_contract::SavedOutputPreflightReport;
 /// that cannot be resolved is not a plan that saves nothing.
 pub(super) fn plan_payload(model: &Model) -> Result<&SimulationPlanPayload, String> {
     let plan_id = model.sim_setup.stable_analysis_plan()?.id();
-    model
-        .workspace
-        .content
-        .plan_data(plan_id)
-        .ok_or_else(|| format!("simulation plan {plan_id} has no payload record in this workspace"))
+    model.workspace.content.plan_data(plan_id).ok_or_else(|| {
+        "the open test has no outputs record; save and reopen the project".to_owned()
+    })
 }
 
 /// The plan's output check: what each output resolves to against the design,

@@ -64,7 +64,7 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcMismatchDraft, names: FormNames<
     );
     hinted_input_row(
         ui,
-        "Moment point budget",
+        "Maximum moment points",
         &mut setup.moment_max_points,
         &defaults.max_points.to_string(),
     );

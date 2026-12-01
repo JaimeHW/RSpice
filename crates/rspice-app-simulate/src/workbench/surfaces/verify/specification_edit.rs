@@ -116,7 +116,7 @@ pub fn edit_policy(
             NominalFailurePolicy::RecordDisposition => "records a review disposition",
         },
         match policy.missing_measurement {
-            MissingMeasurementPolicy::FailClosed => "fails closed",
+            MissingMeasurementPolicy::FailClosed => "counts as a failure",
             MissingMeasurementPolicy::ReportUnmapped => "reports unmapped for review",
         },
         monte_carlo_gate_label(&policy.monte_carlo),

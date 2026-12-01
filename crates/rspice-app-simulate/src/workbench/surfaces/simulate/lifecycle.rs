@@ -249,7 +249,7 @@ pub fn apply_analysis_action(
                     invalidate_after_analysis_edit(cx);
                     record_receipt(cx, &receipt);
                 }
-                Err(error) => record_failure(cx, "Bind prerequisite", &error),
+                Err(error) => record_failure(cx, "Uses", &error),
             }
         }
         AnalysisAction::StartFromOwnSolve { prerequisite } => {
@@ -290,7 +290,7 @@ pub fn apply_analysis_action(
                         .unwrap_or_default();
                     cx.model.record_plan_receipt(line);
                 }
-                Err(error) => record_failure(cx, "Repair prerequisites", &error),
+                Err(error) => record_failure(cx, "Add what it needs", &error),
             }
         }
         AnalysisAction::PrepareAutonomousPss => {
@@ -357,7 +357,7 @@ pub fn apply_analysis_action(
                         .unwrap_or_default();
                     cx.model.record_plan_receipt(line);
                 }
-                Err(error) => record_failure(cx, "Configure PSS prerequisite", &error),
+                Err(error) => record_failure(cx, "Add a periodic steady state", &error),
             }
         }
         AnalysisAction::Remove => remove_analysis_instance(cx, id),
@@ -376,7 +376,9 @@ pub fn apply_analysis_action(
                     invalidate_after_analysis_edit(cx);
                     record_receipt(cx, &receipt);
                 }
-                Err(error) => record_failure(cx, "Enable state", &error),
+                Err(error) => {
+                    record_failure(cx, if enabled { "Switch on" } else { "Switch off" }, &error)
+                }
             }
         }
     }
