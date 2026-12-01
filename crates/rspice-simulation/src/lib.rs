@@ -35,6 +35,7 @@ pub mod result_conversion;
 pub mod results;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod results_store;
+pub mod run_report;
 pub mod sealed_source;
 pub mod study;
 pub mod study_document;

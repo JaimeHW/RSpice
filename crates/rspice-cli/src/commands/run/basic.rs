@@ -1378,74 +1378,16 @@ fn report_steady_state(
     ctx: &RunContext<'_>,
     steady: &rspice_core::engine::TransientSteadyState,
 ) -> Result<(), CliError> {
-    use crate::console::si_seconds;
     if let Some(warning) = &steady.warning {
         crate::observability::diagnostic("steady_state", None, format_args!("Warning: {warning}"));
     }
     if ctx.quiet {
         return Ok(());
     }
-    let period = match (steady.period, steady.switching_frequency()) {
-        (Some(period), Some(frequency)) => format!(
-            " of {}, a switching frequency of {}",
-            si_seconds(period),
-            si_hertz(frequency)
-        ),
-        _ => String::new(),
-    };
-    let clock = match &steady.clock {
-        rspice_core::engine::SteadyStateClock::Sources => "the sources' common period".to_owned(),
-        rspice_core::engine::SteadyStateClock::Node(node) => {
-            format!("the rising crossings of node {node}")
-        }
-    };
-    let Some(detected) = steady.detected_at else {
-        crate::console::line(format_args!(
-            "Steady state not reached: {} cycles{period} counted by {clock}",
-            steady.cycles
-        ))?;
-        if let Some((element, residual)) = &steady.last_settled {
-            crate::console::line(format_args!(
-                "{element} had not settled: its change over the last cycle was {residual:.3e} \
-                 of its swing"
-            ))?;
-        }
-        return Ok(());
-    };
-    crate::console::line(format_args!(
-        "Steady state reached at {} after {} cycles{period}, counted by {clock}",
-        si_seconds(detected),
-        steady.cycles
-    ))?;
-    if let Some((start, end)) = steady.window {
-        crate::console::line(format_args!(
-            "Steady-state window: {} to {}{}",
-            si_seconds(start),
-            si_seconds(end),
-            if steady.discarded_startup {
-                "; the start-up before it was discarded"
-            } else {
-                "; the start-up before it is kept"
-            }
-        ))?;
-    }
-    if let Some((element, residual)) = &steady.last_settled {
-        crate::console::line(format_args!(
-            "{element} settled last: its change over the last cycle was {residual:.3e} of its swing"
-        ))?;
+    for line in rspice_simulation::run_report::steady_state_lines(steady) {
+        crate::console::line(format_args!("{line}"))?;
     }
     Ok(())
-}
-
-/// A frequency in hertz with an SI prefix: `500 kHz`, `1.25 MHz`.
-fn si_hertz(hertz: f64) -> String {
-    let (scale, unit) = [(1e9, "GHz"), (1e6, "MHz"), (1e3, "kHz"), (1.0, "Hz")]
-        .into_iter()
-        .find(|(scale, _)| hertz.abs() >= *scale * (1.0 - 1e-12))
-        .unwrap_or((1.0, "Hz"));
-    let value = format!("{:.6}", hertz / scale);
-    let value = value.trim_end_matches('0').trim_end_matches('.');
-    format!("{value} {unit}")
 }
 
 fn finite_transient_columns(

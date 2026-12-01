@@ -115,7 +115,7 @@ fn latch() -> RSpiceApp {
 
 /// Run the plan and hand back its transient's trace of `net`, saved as
 /// `V(net)` or by the net's name: its times and volts.
-fn ran(app: &mut RSpiceApp, net: &str) -> (Vec<f64>, Vec<f64>) {
+pub(super) fn ran(app: &mut RSpiceApp, net: &str) -> (Vec<f64>, Vec<f64>) {
     app.invalidate_simulation_preflight();
     start(&mut app.state, &mut app.simulation_controller, false);
     app.settle_preflight();
@@ -1164,7 +1164,7 @@ fn with_op_bias(app: &mut RSpiceApp, load: &str, save: &str) {
 }
 
 /// A folder of its own for a design saved as `rc.rsch`, empty.
-fn design_folder(name: &str) -> std::path::PathBuf {
+pub(super) fn design_folder(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("rspice-op-bias-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the design's folder");

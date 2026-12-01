@@ -10,6 +10,36 @@ use rspice_core::abort_signal::AbortSignal;
 use rspice_core::engine::TransientResult;
 use std::collections::HashSet;
 
+/// State in the run's log what the transient found beyond its rows, as the
+/// CLI prints it: the steady state its `STEADY` card stopped at, and the
+/// efficiency report's summary. The engine states the warning of a run that
+/// did not reach steady state itself.
+pub(crate) fn log_findings(result: &TransientResult) {
+    for line in result
+        .steady_state
+        .iter()
+        .flat_map(crate::run_report::steady_state_lines)
+    {
+        log::info!("{line}");
+    }
+    if let Some(report) = result
+        .energy
+        .as_ref()
+        .and_then(|ledger| ledger.report.as_ref())
+    {
+        log::info!("{}", crate::run_report::efficiency_summary(report));
+    }
+}
+
+/// State in the run's log a file the run wrote: the WAV file a `.WAVE` card
+/// named, at `path`.
+pub(crate) fn log_written(path: &std::path::Path) {
+    log::info!(
+        "Saved the WAV file to {}",
+        crate::run_report::shown_path(path)
+    );
+}
+
 /// Transient analysis waveform data
 #[derive(Debug, Clone)]
 pub struct TransientData {

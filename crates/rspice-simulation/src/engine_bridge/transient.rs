@@ -213,6 +213,7 @@ impl EngineBridge {
                 match outcome {
                     stored::StoredOutcome::ReadBack(result) => result,
                     stored::StoredOutcome::Stored(mut run) => {
+                        crate::engine_services::log_transient_findings(&run.shell);
                         let wave_files = std::mem::take(&mut run.shell.wave_files);
                         let (mut converted, convergence, assertions, verdicts) =
                             convert_stored_transient(
@@ -276,6 +277,7 @@ impl EngineBridge {
             .map(|check| check.judge(&tran_result, netlist, abort))
             .transpose()?;
 
+        crate::engine_services::log_transient_findings(&tran_result);
         let mut tran_result = tran_result;
         let wave_files = std::mem::take(&mut tran_result.wave_files);
         let mut converted =
@@ -317,16 +319,19 @@ impl EngineBridge {
             };
             let destination = rspice_core::engine::deck_file_destination(directory, &file.file);
             let publish = || file.publish_into(directory).map(drop);
-            match &hdl.run_files {
+            let published = match &hdl.run_files {
                 Some(run) => run.publish_deck_file(&destination, self.member, publish),
                 None => publish().map(|()| true),
             }
             .map_err(|error| {
                 SimulationError::InvalidConfig(format!(
                     ".WAVE could not write {}: {error}",
-                    destination.display()
+                    crate::run_report::shown_path(&destination)
                 ))
             })?;
+            if published {
+                crate::engine_services::log_wave_file_written(&destination);
+            }
         }
         Ok(())
     }

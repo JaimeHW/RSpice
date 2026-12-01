@@ -43,6 +43,9 @@ pub(crate) mod test_entry;
 mod tf;
 pub(crate) use tf::{run_swept_tf_analysis, run_tf_analysis_with_bias};
 mod transient;
+pub(crate) use transient::{
+    log_findings as log_transient_findings, log_written as log_wave_file_written,
+};
 mod transient_state;
 // The store is kept by the desktop runner and by the browser worker's
 // session; a wasm32 build without the worker keeps none.
