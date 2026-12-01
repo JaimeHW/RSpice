@@ -58,6 +58,10 @@ fn read(load: &mut OpBiasFile, sheet: Option<&Path>) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// A bias file read: the file found and its text, or why it could not be
+/// read, in words that name it.
+pub(crate) type BiasFileText = Result<(PathBuf, Arc<str>), String>;
+
 /// The bias file `name`, read from the folder of `file`, the saved file of
 /// the design or deck (`what`) that names it, as LTspice reads a
 /// `.LOADBIAS` file: the file found and its text.
@@ -67,11 +71,7 @@ fn read(load: &mut OpBiasFile, sheet: Option<&Path>) -> Result<(), String> {
 /// A file that cannot be read, and a name with no folder to read it from,
 /// in words that name the file.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_beside(
-    name: &str,
-    file: Option<&Path>,
-    what: &str,
-) -> Result<(PathBuf, Arc<str>), String> {
+pub(crate) fn read_beside(name: &str, file: Option<&Path>, what: &str) -> BiasFileText {
     let named = rspice_core::netlist::source_path_literal_to_host_path(name);
     let deck = match file {
         Some(file) => file,
@@ -91,11 +91,7 @@ pub(crate) fn read_beside(
 /// the project keeps as text reads a bias file, among the files kept with
 /// it ([`read_kept`]).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn read_beside(
-    name: &str,
-    _file: Option<&Path>,
-    what: &str,
-) -> Result<(PathBuf, Arc<str>), String> {
+pub(crate) fn read_beside(name: &str, _file: Option<&Path>, what: &str) -> BiasFileText {
     Err(format!(
         "The bias file {name} cannot be read: a {what} in the browser has no folder of its own \
          to read it from"
@@ -113,7 +109,7 @@ pub(crate) fn read_kept(
     name: &str,
     stored: crate::execution::preparation::StoredDeckInputs<'_>,
     text: &str,
-) -> Result<(PathBuf, Arc<str>), String> {
+) -> BiasFileText {
     let (deck, files) = rspice_design::deck::stored_deck_sources(stored.name, text, stored.files);
     let bundle = rspice_core::netlist::SealedSourceBundle::try_new_relative(files)
         .map_err(|error| format!("The bias file {name} cannot be read: {error}"))?;
@@ -183,7 +179,7 @@ impl DeckBiasLoads {
 /// card, by its number.
 pub(crate) fn read_loads(
     deck: &str,
-    read: &dyn Fn(&str) -> Result<(PathBuf, Arc<str>), String>,
+    read: &dyn Fn(&str) -> BiasFileText,
     limits: rspice_core::ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<DeckBiasLoads>, PreparationError> {
@@ -503,7 +499,7 @@ mod tests {
         assert!(error.to_string().contains("bias.txt"), "{error}");
     }
 
-    fn file(text: &str) -> Result<(PathBuf, Arc<str>), String> {
+    fn file(text: &str) -> BiasFileText {
         Ok((PathBuf::from("bias.txt"), Arc::from(text)))
     }
 
@@ -537,7 +533,7 @@ mod tests {
     #[test]
     fn a_card_whose_file_cannot_be_used_is_refused_and_a_deck_without_one_reads_nothing() {
         let deck = "divider\nV1 in 0 1\nR1 in 0 1k\n.LoadBias bias.txt\n.op\n.end\n";
-        let refused = |read: &dyn Fn(&str) -> Result<(PathBuf, Arc<str>), String>| {
+        let refused = |read: &dyn Fn(&str) -> BiasFileText| {
             read_loads(deck, read, Default::default(), &NoAbort)
                 .expect_err("refused")
                 .to_string()
