@@ -5,7 +5,7 @@
 //! analysis's name and kind: "Periodic AC needs a periodic steady state
 //! before it." A finding that only a damaged file can produce is stated as
 //! damage and nothing more; its exact shape, identities included, is
-//! [`damage_details`], for the log.
+//! [`damage_details`], for the developer log.
 
 use rspice_vocabulary::product::AnalysisInstanceId;
 
@@ -217,14 +217,14 @@ pub fn issue_reason(plan: &SimulationPlan, issue: &AnalysisPlanIssue) -> String 
 }
 
 /// The exact shape of every damage finding in `plan`, identities included:
-/// what the log records where the interface says only that something is
-/// damaged.
+/// what the developer log records where the interface says only that
+/// something is damaged.
 #[must_use]
 pub fn damage_details(plan: &SimulationPlan) -> Vec<String> {
     plan.validation_issues()
         .iter()
         .filter(|issue| issue_is_damage(issue))
-        .map(ToString::to_string)
+        .map(|issue| format!("{issue:?}"))
         .collect()
 }
 

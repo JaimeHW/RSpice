@@ -550,8 +550,8 @@ fn conclude(
             .model_mut()
             .record(LogSeverity::Warning, LogSource::Studio, message);
     }
-    // The Problems page says only that an analysis is damaged; the log keeps
-    // exactly how.
+    // The Problems page says only that an analysis is damaged; the developer
+    // log keeps exactly how, keys included, which the Console never shows.
     if blocked {
         let damage = state
             .model()
@@ -560,9 +560,7 @@ fn conclude(
             .map(rspice_simulation_contract::plan_dependency::damage_details)
             .unwrap_or_default();
         for detail in damage {
-            state
-                .model_mut()
-                .record(LogSeverity::Warning, LogSource::Plan, detail);
+            log::warn!("damaged analysis in the saved test: {detail}");
         }
     }
 
@@ -764,7 +762,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         let instance_scope = if binding.instance_count == 1 {
             String::new()
         } else {
-            format!(" · {} instances", binding.instance_count)
+            format!(" · placed {} times", binding.instance_count)
         };
         let diagnostic = binding.diagnostic.clone().unwrap_or_else(|| {
             format!(
@@ -778,7 +776,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             check: "Hierarchy".to_owned(),
             headline: None,
             observed: format!("{diagnostic}{instance_scope}"),
-            required: "Bind every instance to a cell view that can run".to_owned(),
+            required: "Bind every placed cell to a view that can run".to_owned(),
             remediation: PreflightRemediation::DesignChecks,
         });
     }
@@ -1446,7 +1444,7 @@ pub(crate) fn stale_design_names(
 fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
     let error = error.trim().trim_end_matches('.');
     let missing = match error {
-        "Probe source required" | "Probe instance must be specified" => {
+        "Probe source required" | "Choose the loop probe" => {
             Some(("probe", "Choose the loop's probe to run"))
         }
         "sweep source is empty" => Some(("sweep source", "Choose the source to sweep")),

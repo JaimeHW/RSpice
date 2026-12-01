@@ -1821,9 +1821,9 @@ fn add_axis(
         if transaction.was_adopted() {
             Ok(())
         } else {
-            Err(transaction.refusal.as_ref().map_or_else(
-                || transaction.receipt.status_line(),
-                |refusal| refusal.message.clone(),
+            Err(transaction.refusal.map_or_else(
+                || "The corners and sweeps were not changed.".to_owned(),
+                |refusal| refusal.message,
             ))
         }
     };

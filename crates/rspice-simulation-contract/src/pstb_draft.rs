@@ -88,7 +88,7 @@ impl PstbConfig {
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
         if self.probe.is_empty() {
-            return Err("Probe instance must be specified".to_string());
+            return Err("Choose the loop probe".to_string());
         }
         if self.max_harmonics == 0 {
             return Err("Maximum harmonics must be at least 1".to_string());

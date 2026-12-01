@@ -81,7 +81,7 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
                 NoiseSweepType::Linear => FrequencySweep::Linear,
                 NoiseSweepType::Unsupported(index) => {
                     return Err(format!(
-                        "Noise sweep mode {index} is outside the supported schema"
+                        "Noise sweep mode {index} is not one RSpice runs; choose decade, octave or linear"
                     ));
                 }
             };

@@ -1101,13 +1101,13 @@ fn an_empty_point_selection_is_refused_by_name() {
     )
     .expect_err("a selection that names nothing runs nowhere");
     assert!(
-        refusal.message.contains("names no point"),
+        refusal.message.contains("none is chosen"),
         "{}",
         refusal.message
     );
     assert!(
-        refusal.message.contains("choose at least one point")
-            && refusal.message.contains("disable the instance"),
+        refusal.message.contains("Choose at least one point")
+            && refusal.message.contains("switch the analysis off"),
         "the refusal must name the fix: {}",
         refusal.message
     );

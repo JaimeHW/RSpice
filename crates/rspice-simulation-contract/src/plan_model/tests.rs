@@ -452,15 +452,15 @@ fn plan_diagnostics_render_as_concise_product_language() {
         prerequisite: AnalysisKind::OperatingPoint,
     };
     let text = issue.to_string();
-    assert!(text.contains(&dependent.to_string()));
-    assert!(text.contains("op prerequisite"));
-    assert!(!text.contains("MissingPrerequisite"));
+    assert_eq!(text, "An analysis needs an operating point before it.");
+    assert!(!text.contains(&dependent.to_string()));
 
     let error = AnalysisPlanError::InvalidPlan(vec![issue, AnalysisPlanIssue::NoEnabledInstances]);
     let text = error.to_string();
-    assert!(text.contains("Review 1 additional plan issue."));
-    assert!(!text.contains('['));
-    assert!(!text.contains("MissingPrerequisite"));
+    assert_eq!(
+        text,
+        "An analysis needs an operating point before it. The test has 1 more problem."
+    );
 }
 
 #[test]

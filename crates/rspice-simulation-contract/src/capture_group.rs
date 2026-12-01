@@ -62,10 +62,10 @@ use rspice_vocabulary::product::{
 /// matches on this; the workspace wraps it with the plan it happened in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureGroupError {
-    /// Named as well as numbered: a reader sees group names on the Save page,
-    /// and a position in a vector they cannot see is not an object they can go
-    /// and fix.
-    #[error("capture group '{name}' (capture_groups[{index}]) is invalid: {message}")]
+    /// Named, not numbered: a reader sees group names on the Save page, and a
+    /// position in a vector they cannot see is not an object they can go and
+    /// fix. The position stays in the value for the code that reads it.
+    #[error("capture group '{name}' is invalid: {message}")]
     Invalid {
         index: usize,
         name: String,
@@ -73,22 +73,21 @@ pub enum CaptureGroupError {
     },
     #[error("a capture group named '{name}' already exists")]
     NameConflict { name: String },
-    #[error("there is no capture group {group_id}")]
+    #[error("that capture group is no longer in this test")]
     NotFound { group_id: CaptureGroupId },
     #[error(
-        "saved output {output_id} is already named by capture group '{holder}', and an output is \
-         named by at most one group"
+        "that output is already in capture group '{holder}'; an output belongs to one group at most"
     )]
     MemberClaimed {
         output_id: SavedOutputId,
         holder: String,
     },
-    #[error("capture group identity {id} is already used by plan {first_plan_id}")]
+    #[error("two tests share one capture group; remove it from one of them")]
     DuplicateIdentity {
         id: CaptureGroupId,
         first_plan_id: SimulationPlanId,
     },
-    #[error("capture group {group_id} could not advance its revision: {source}")]
+    #[error("this capture group cannot take another change")]
     Revision {
         group_id: CaptureGroupId,
         #[source]

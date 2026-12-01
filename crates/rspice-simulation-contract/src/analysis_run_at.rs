@@ -53,24 +53,20 @@ impl AnalysisRunAt {
         };
         if keys.is_empty() {
             return Err(
-                "A point selection must name at least one point; an analysis that runs nowhere \
-                 produces no evidence. Disable the instance instead."
+                "Choose at least one point for this analysis to run at, or switch the analysis \
+                 off."
                     .to_owned(),
             );
         }
         if let Some(index) = keys.iter().position(|key| key.trim().is_empty()) {
             return Err(format!(
-                "Point selection entry {} is empty; every entry is one resolved point identity.",
+                "Chosen point {} is empty; name a point or remove it.",
                 index + 1
             ));
         }
         let unique: HashSet<&String> = keys.iter().collect();
         if unique.len() != keys.len() {
-            return Err(
-                "A point selection names each point once; a repeated identity would price one \
-                 point as two tasks."
-                    .to_owned(),
-            );
+            return Err("A point is chosen twice; choose each point once.".to_owned());
         }
         Ok(())
     }

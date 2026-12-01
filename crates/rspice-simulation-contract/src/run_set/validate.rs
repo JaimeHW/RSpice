@@ -168,7 +168,7 @@ pub fn validate_with_task_count(
             errors.push(RunSetError::about(
                 "RUNSET-DIMENSION-ID",
                 &dimension.id,
-                "Dimension identities must be present and unique.",
+                "This test's saved corners and sweeps are damaged: two sweeps share one name.",
             ));
         }
         seen_dimension_ids.push(&dimension.id);
@@ -179,7 +179,7 @@ pub fn validate_with_task_count(
                 errors.push(RunSetError::about(
                     "RUNSET-VALUE-ID",
                     &dimension.id,
-                    "Value identities must be present and globally unique.",
+                    "This test's saved corners and sweeps are damaged: two values share one name.",
                 ));
             }
         }
@@ -355,8 +355,7 @@ pub fn validate_with_task_count(
             id: "RUNSET-EXCLUSION-UNKNOWN",
             message: format!(
                 "{} of the declared exclusions name a point this space no longer contains, so they \
-                 subtract nothing: {}. They are retained by identity and apply again if those \
-                 values return.",
+                 subtract nothing: {}. They are kept and apply again if those values return.",
                 excluded.unknown.len(),
                 excluded.unknown.join("; ")
             ),

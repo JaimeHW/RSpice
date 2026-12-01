@@ -125,124 +125,95 @@ impl AnalysisPlanIssue {
 }
 
 impl fmt::Display for AnalysisPlanIssue {
+    /// The finding as a sentence that names no analysis: a reader of a load
+    /// error or a refused command sees what is wrong and what to change.
+    /// [`crate::plan_dependency::issue_sentence`] names the analyses where
+    /// the plan is at hand, and the developer log keeps the finding's exact
+    /// shape through its `Debug` form.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::plan_dependency::prerequisite_need;
         match self {
             Self::NoEnabledInstances => formatter.write_str("Switch on at least one analysis."),
-            Self::DuplicateInstanceId { id } => {
-                write!(formatter, "Analysis identity {id} appears more than once.")
+            Self::DuplicateInstanceId { .. } => {
+                formatter.write_str("An analysis appears more than once in the saved test.")
             }
-            Self::DuplicateTombstoneId { id } => {
-                write!(
-                    formatter,
-                    "Retired analysis identity {id} appears more than once."
-                )
+            Self::DuplicateTombstoneId { .. } => {
+                formatter.write_str("A removed analysis appears more than once in the saved test.")
             }
-            Self::ReusedTombstonedId { id } => write!(
-                formatter,
-                "Analysis identity {id} was retired and cannot be reused."
+            Self::ReusedTombstonedId { .. } => formatter.write_str(
+                "An analysis in the saved test was removed earlier and cannot come back.",
             ),
             Self::KindDraftMismatch {
-                id,
-                expected,
-                actual,
+                expected, actual, ..
             } => write!(
                 formatter,
-                "Analysis {id} is declared as {expected} but contains an {actual} draft."
+                "A {} analysis in the saved test holds {} settings.",
+                expected.label(),
+                actual.label()
             ),
-            Self::InvalidInstanceRevision { id } => write!(
-                formatter,
-                "Analysis {id} has an invalid creation or modification revision."
-            ),
-            Self::InvalidInstanceName { id } => {
-                write!(formatter, "Analysis {id} has an unusable name.")
+            Self::InvalidInstanceRevision { .. } | Self::InvalidLifecycle { .. } => {
+                formatter.write_str("An analysis in the saved test is damaged.")
             }
-            Self::DuplicateInstanceName { id, name } => write!(
-                formatter,
-                "Analysis {id} shares the name \"{name}\" with another analysis in this plan."
-            ),
-            Self::InvalidLifecycle { id, state, enabled } => {
-                let setting = if *enabled { "enabled" } else { "disabled" };
-                write!(
-                    formatter,
-                    "Analysis {id} has lifecycle state {state}, which is inconsistent with its {setting} setting."
-                )
+            Self::InvalidInstanceName { .. } => {
+                formatter.write_str("An analysis has a name RSpice cannot use; rename it.")
             }
-            Self::MissingPrerequisite {
-                dependent,
-                prerequisite,
-            } => write!(
-                formatter,
-                "Analysis {dependent} has no bound {prerequisite} prerequisite."
-            ),
-            Self::UnexpectedDependencyRole {
-                dependent,
-                prerequisite,
-            } => write!(
-                formatter,
-                "Analysis {dependent} does not accept a {prerequisite} prerequisite."
-            ),
-            Self::DuplicateDependencyRole {
-                dependent,
-                prerequisite,
-            } => write!(
-                formatter,
-                "Analysis {dependent} binds the {prerequisite} prerequisite more than once."
-            ),
-            Self::SelfDependency { dependent } => {
-                write!(formatter, "Analysis {dependent} cannot depend on itself.")
+            Self::DuplicateInstanceName { name, .. } => {
+                write!(formatter, "Two analyses are called \"{name}\"; rename one.")
             }
-            Self::DanglingDependency { dependent, target } => write!(
+            Self::MissingPrerequisite { prerequisite, .. } => write!(
                 formatter,
-                "Analysis {dependent} references missing prerequisite {target}."
+                "An analysis needs {} before it.",
+                prerequisite_need(*prerequisite)
+            ),
+            Self::UnexpectedDependencyRole { prerequisite, .. } => write!(
+                formatter,
+                "An analysis uses a {} it cannot use; choose what it uses again.",
+                prerequisite.label()
+            ),
+            Self::DuplicateDependencyRole { prerequisite, .. } => write!(
+                formatter,
+                "An analysis uses two {} analyses; choose what it uses again.",
+                prerequisite.label()
+            ),
+            Self::SelfDependency { .. } => {
+                formatter.write_str("An analysis uses itself; choose what it uses again.")
+            }
+            Self::DanglingDependency { .. } => formatter.write_str(
+                "An analysis uses one that is no longer in this test; choose what it uses again.",
             ),
             Self::WrongDependencyKind {
-                dependent,
                 prerequisite,
-                target,
                 actual,
+                ..
             } => write!(
                 formatter,
-                "Analysis {dependent} binds {target} as {prerequisite}, but that target is {actual}."
+                "An analysis that needs {} uses a {}; choose what it uses again.",
+                prerequisite_need(*prerequisite),
+                actual.label()
             ),
-            Self::DisabledDependency { dependent, target } => write!(
-                formatter,
-                "Analysis {dependent} requires enabled prerequisite {target}."
-            ),
-            Self::DependencyNotEarlier { dependent, target } => write!(
-                formatter,
-                "Analysis {dependent} must follow prerequisite {target}."
-            ),
-            Self::NearerCarrier {
-                dependent,
-                target,
-                nearer,
-            } => write!(
-                formatter,
-                "Analysis {dependent} is bound to periodic solve {target}, but its card reads the nearer {nearer}."
+            Self::DisabledDependency { .. } => {
+                formatter.write_str("An analysis uses one that is switched off; switch it on.")
+            }
+            Self::DependencyNotEarlier { .. } => formatter
+                .write_str("An analysis uses one that runs after it; move that one up the list."),
+            Self::NearerCarrier { .. } => formatter.write_str(
+                "An analysis uses a periodic steady state, but another one is nearer above it; \
+                 use the nearer one or move it below.",
             ),
             Self::IncompatibleDependencyConfiguration {
-                dependent,
                 prerequisite,
-                target,
                 detail,
+                ..
             } => write!(
                 formatter,
-                "Analysis {dependent} cannot use {prerequisite} prerequisite {target}: {detail}."
+                "An analysis cannot use its {}: {detail}.",
+                prerequisite.label()
             ),
-            Self::DependencyCycle { members } => {
-                formatter.write_str("The analysis dependency graph contains a cycle involving ")?;
-                for (index, member) in members.iter().enumerate() {
-                    if index > 0 {
-                        formatter.write_str(", ")?;
-                    }
-                    write!(formatter, "{member}")?;
-                }
-                formatter.write_str(".")
+            Self::DependencyCycle { .. } => formatter
+                .write_str("Analyses in this test wait on each other; choose what they use again."),
+            Self::InvalidTombstoneRevision { .. } => {
+                formatter.write_str("This test's saved analysis list is damaged.")
             }
-            Self::InvalidTombstoneRevision { id } => write!(
-                formatter,
-                "Retired analysis {id} has an invalid revision history."
-            ),
         }
     }
 }
@@ -326,23 +297,29 @@ pub enum AnalysisPlanError {
 }
 
 impl fmt::Display for AnalysisPlanError {
+    /// The refusal as a sentence that says what to change and names no
+    /// analysis by an internal key: the reader acted on the analysis it is
+    /// about. The developer log keeps the exact refusal through `Debug`.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::plan_dependency::prerequisite_need;
         match self {
-            Self::InstanceNotFound(id) => write!(formatter, "Analysis {id} does not exist."),
-            Self::DuplicateIdentity(id) => {
-                write!(formatter, "Analysis identity {id} is already active.")
+            Self::InstanceNotFound(_) => {
+                formatter.write_str("That analysis is no longer in this test.")
             }
-            Self::RetiredIdentity(id) => write!(
-                formatter,
-                "Analysis identity {id} was retired and cannot be reused."
+            Self::DuplicateIdentity(_) => {
+                formatter.write_str("That analysis is already in this test.")
+            }
+            Self::RetiredIdentity(_) => formatter.write_str(
+                "That analysis was removed from this test and cannot come back; add a new one.",
             ),
             Self::DraftKindMismatch { expected, actual } => write!(
                 formatter,
-                "The {expected} analysis contains an {actual} draft."
+                "A {} analysis cannot take {} settings.",
+                expected.label(),
+                actual.label()
             ),
-            Self::InvalidInstanceRevision { id } => write!(
-                formatter,
-                "Analysis {id} has an invalid creation or modification revision."
+            Self::InvalidInstanceRevision { .. } => formatter.write_str(
+                "That analysis is damaged in the saved test; remove it and add it again.",
             ),
             Self::EmptyInstanceName => {
                 formatter.write_str("An analysis name cannot be empty or only whitespace.")
@@ -356,97 +333,89 @@ impl fmt::Display for AnalysisPlanError {
             Self::InstanceNameNotSingleLine => {
                 formatter.write_str("An analysis name must be a single line.")
             }
-            Self::InstanceNameTaken { name, holder } => write!(
+            Self::InstanceNameTaken { name, .. } => write!(
                 formatter,
-                "Another analysis in this plan is already shown as \"{name}\" ({holder})."
+                "Another analysis is already called \"{name}\"; choose another name."
             ),
             Self::PositionOutOfBounds { position, length } => write!(
                 formatter,
-                "Position {} is outside this {length}-analysis plan.",
+                "Position {} is outside this {length}-analysis test.",
                 position.saturating_add(1)
             ),
-            Self::InstanceExecuting(id) => write!(
-                formatter,
-                "Analysis {id} is queued or executing and cannot be changed."
-            ),
-            Self::UnexpectedDependencyRole {
-                dependent,
-                prerequisite,
-            } => write!(
-                formatter,
-                "Analysis {dependent} does not accept a {prerequisite} prerequisite."
-            ),
-            Self::SelfDependency { dependent } => {
-                write!(formatter, "Analysis {dependent} cannot depend on itself.")
+            Self::InstanceExecuting(_) => {
+                formatter.write_str("That analysis is running; stop the run before changing it.")
             }
-            Self::DependencyTargetMissing { dependent, target } => write!(
+            Self::UnexpectedDependencyRole { prerequisite, .. } => write!(
                 formatter,
-                "Analysis {dependent} references missing prerequisite {target}."
+                "That analysis cannot use a {}.",
+                prerequisite.label()
+            ),
+            Self::SelfDependency { .. } => formatter.write_str("An analysis cannot use itself."),
+            Self::DependencyTargetMissing { .. } => formatter.write_str(
+                "The analysis it uses is no longer in this test; choose what it uses again.",
             ),
             Self::DependencyTargetWrongKind {
-                dependent,
-                target,
-                expected,
-                actual,
+                expected, actual, ..
             } => write!(
                 formatter,
-                "Analysis {dependent} requires {target} to be {expected}, but it is {actual}."
+                "It needs {}, but the analysis chosen is a {}.",
+                prerequisite_need(*expected),
+                actual.label()
             ),
-            Self::DependencyTargetDisabled { dependent, target } => write!(
-                formatter,
-                "Analysis {dependent} requires enabled prerequisite {target}."
-            ),
-            Self::DependencyTargetNotEarlier { dependent, target } => write!(
-                formatter,
-                "Analysis {dependent} must follow prerequisite {target}."
-            ),
+            Self::DependencyTargetDisabled { .. } => formatter
+                .write_str("The analysis it uses is switched off; switch that analysis on first."),
+            Self::DependencyTargetNotEarlier { .. } => formatter
+                .write_str("The analysis it uses runs after it; move that analysis up the list."),
             Self::DependencyConfigurationInvalid {
-                dependent,
                 prerequisite,
                 detail,
+                ..
             } => write!(
                 formatter,
-                "Analysis {dependent} cannot repair its {prerequisite} prerequisite: {detail}."
+                "It cannot use its {}: {detail}.",
+                prerequisite.label()
             ),
-            Self::ReferencedBy { target, dependents } => {
-                write!(formatter, "Analysis {target} is still required by ")?;
-                for (index, dependent) in dependents.iter().enumerate() {
-                    if index > 0 {
-                        formatter.write_str(", ")?;
-                    }
-                    write!(formatter, "{dependent}")?;
+            Self::ReferencedBy { dependents, .. } => {
+                if dependents.len() == 1 {
+                    formatter
+                        .write_str("Another analysis uses this one; remove that analysis first.")
+                } else {
+                    write!(
+                        formatter,
+                        "{} other analyses use this one; remove them first.",
+                        dependents.len()
+                    )
                 }
-                formatter.write_str(".")
             }
             Self::NumericOverrideNotApplicable {
-                id,
                 kind,
                 option,
                 reason,
+                ..
             } => write!(
                 formatter,
-                "{} analysis {id} cannot carry {}: {reason}.",
+                "{} cannot take {}: {reason}.",
                 kind.label(),
                 option.key()
             ),
-            Self::RunSetParticipationInvalid { id, kind, reason } => write!(
+            Self::RunSetParticipationInvalid { kind, reason, .. } => write!(
                 formatter,
-                "{} analysis {id} cannot take that run-set participation: {reason}",
+                "{} cannot run at those points: {reason}",
                 kind.label()
             ),
-            Self::InvalidConfigurationChangeDetail => formatter.write_str(
-                "Plan configuration change detail must be a non-empty single line of at most 512 characters.",
-            ),
-            Self::Revision(error) => error.fmt(formatter),
+            Self::InvalidConfigurationChangeDetail => {
+                formatter.write_str("That change cannot be described in one line of the log.")
+            }
+            Self::Revision(_) => formatter.write_str("This test cannot take another change."),
             Self::InvalidPlan(issues) => {
                 let Some(first) = issues.first() else {
-                    return formatter.write_str("The simulation plan is invalid.");
+                    return formatter.write_str("That change would leave this test unable to run.");
                 };
                 write!(formatter, "{first}")?;
                 if issues.len() > 1 {
                     write!(
                         formatter,
-                        " Review {} additional plan issue{}.",
+                        " The test has {} more problem{}.",
                         issues.len() - 1,
                         if issues.len() == 2 { "" } else { "s" }
                     )?;

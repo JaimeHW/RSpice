@@ -319,23 +319,18 @@ impl OpConfig {
         if self.selected_devices.iter().any(|name| {
             name.is_empty() || name.trim() != name || name.chars().any(char::is_whitespace)
         }) {
-            return Err(
-                "Selected operating-point device identities must be canonical netlist names".into(),
-            );
+            return Err("Name each selected operating-point device as the netlist names it".into());
         }
         if self
             .selected_devices
             .windows(2)
             .any(|pair| pair[0] >= pair[1])
         {
-            return Err(
-                "Selected operating-point device identities must be sorted and unique".into(),
-            );
+            return Err("Select each operating-point device once".into());
         }
         if self.violation_devices.is_empty() != self.violation_source_content_digest.is_none() {
             return Err(
-                "Operating-point SOA device evidence must carry its executable-source identity"
-                    .into(),
+                "The operating point's SOA devices must name the netlist they were found in".into(),
             );
         }
         if self.violation_devices.iter().any(|name| {
@@ -346,8 +341,7 @@ impl OpConfig {
             .any(|pair| pair[0] >= pair[1])
         {
             return Err(
-                "Operating-point violation device identities must be canonical, sorted, and unique"
-                    .into(),
+                "Name each operating-point SOA device once, as the netlist names it".into(),
             );
         }
         if let Some(previous) = &self.previous_state {

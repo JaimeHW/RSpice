@@ -83,7 +83,7 @@ pub(super) const NONLIN_TRAN: [OptionSpec; 7] = [
         key: "MAXSTEP",
         package: OptionPackage::NonlinTran,
         section: OverrideSection::TransientNewton,
-        label: "Newton budget per step · Xyce NONLIN-TRAN MAXSTEP",
+        label: "Newton iterations per step · Xyce NONLIN-TRAN MAXSTEP",
         value_kind: OverrideValueKind::IterationCount,
         value_hint: "whole iteration count",
         config_field: "transient_nonlinear_max_iterations",

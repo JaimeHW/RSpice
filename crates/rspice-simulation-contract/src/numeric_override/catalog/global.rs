@@ -99,7 +99,7 @@ pub(super) const GLOBAL: [OptionSpec; 22] = [
         key: "ITL1",
         package: OptionPackage::Global,
         section: OverrideSection::Convergence,
-        label: "Newton budget · ITL1",
+        label: "Newton iterations · ITL1",
         value_kind: OverrideValueKind::IterationCount,
         value_hint: "iteration count",
         config_field: "max_iterations",

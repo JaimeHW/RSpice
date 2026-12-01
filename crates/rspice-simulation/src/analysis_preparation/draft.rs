@@ -372,12 +372,16 @@ fn parse_usize(text: &str, field: &str) -> Result<usize, String> {
 fn parse_manifest_sweep(
     draft: &rspice_simulation_contract::drafts::FrequencySweepDraft,
 ) -> Result<(f64, f64, usize, FrequencySweep), String> {
-    let sweep = match draft.sweep {
-        0 => FrequencySweep::Decade,
-        1 => FrequencySweep::Octave,
-        2 => FrequencySweep::Linear,
-        _ => return Err("frequency sweep mode is outside the supported schema".to_owned()),
-    };
+    let sweep =
+        match draft.sweep {
+            0 => FrequencySweep::Decade,
+            1 => FrequencySweep::Octave,
+            2 => FrequencySweep::Linear,
+            _ => return Err(
+                "the frequency sweep mode is not one RSpice runs; choose linear, decade or octave"
+                    .to_owned(),
+            ),
+        };
     Ok((
         parse_si(&draft.start, "start frequency")?,
         parse_si(&draft.stop, "stop frequency")?,

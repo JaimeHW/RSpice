@@ -147,7 +147,7 @@ impl NoiseDraft {
             }
             NoiseSweepType::Unsupported(index) => {
                 return Err(format!(
-                    "noise sweep mode {index} is outside the supported schema"
+                    "noise sweep mode {index} is not one RSpice runs; choose decade, octave or linear"
                 ));
             }
         };

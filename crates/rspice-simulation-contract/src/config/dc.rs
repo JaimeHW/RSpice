@@ -177,7 +177,7 @@ impl DcSweepConfig {
                 "Bidirectional sweep carries the forward branch's final state into the reverse \
                  branch, and only an independent voltage or current source does that; sweeping \
                  '{}' re-solves a fresh operating point at every value, so the two branches \
-                 cannot disagree. Sweep a V or I instance, or turn the retrace off.",
+                 cannot disagree. Sweep a V or I source, or turn the retrace off.",
                 self.source.trim()
             ));
         }

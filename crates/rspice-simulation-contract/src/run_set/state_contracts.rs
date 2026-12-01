@@ -65,29 +65,6 @@ pub struct RunSetReceipt {
     pub digest: String,
 }
 
-impl RunSetReceipt {
-    /// The one-line form the page shows.
-    #[must_use]
-    pub fn status_line(&self) -> String {
-        match self.status {
-            RunSetReceiptStatus::Completed => format!(
-                "Run-set receipt #{} · {} · revision {} to {}",
-                self.sequence, self.action, self.before_revision, self.after_revision
-            ),
-            RunSetReceiptStatus::Blocked => format!(
-                "Run-set {} blocked · {} · revision {} retained",
-                self.action,
-                if self.error_ids.is_empty() {
-                    "validation failed".to_owned()
-                } else {
-                    self.error_ids.join(", ")
-                },
-                self.before_revision
-            ),
-        }
-    }
-}
-
 /// The plan's nominal point.
 ///
 /// A dimension the run set does not declare still has to resolve to something

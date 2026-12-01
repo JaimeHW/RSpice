@@ -511,7 +511,7 @@ impl NumericOverrideOption {
     /// sentence states it, and both the refusal and the ledger's origin cell
     /// use this one.
     pub const ACCURACY_TIER_OWNS_ITERATIONS: &'static str =
-        "its accuracy tier owns the Newton budget and is applied after the deck's options";
+        "its accuracy setting sets the Newton iteration count after the deck's options are read";
 
     /// Whether a plan states this option once for every analysis, and no
     /// analysis states it alone: the Newton tolerances, the junction and node

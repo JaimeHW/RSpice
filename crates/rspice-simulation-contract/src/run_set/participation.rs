@@ -170,9 +170,8 @@ pub fn participating_point_keys(
             if selected.is_empty() {
                 return Err(ParticipationRefusal {
                     orphaned_keys: Vec::new(),
-                    message: "This analysis is scoped to a point selection that names no point, \
-                              so it would run nowhere and produce no evidence. Re-open its point \
-                              selection and choose at least one point, or disable the instance."
+                    message: "This analysis runs at chosen points, but none is chosen. Choose at \
+                              least one point, or switch the analysis off."
                         .to_owned(),
                 });
             }

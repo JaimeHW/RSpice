@@ -97,7 +97,10 @@ impl HbNoiseDraft {
 pub fn validate_hbnoise(draft: &HbNoiseDraft) -> Option<String> {
     (|| {
         if draft.sweep.sweep > 2 {
-            return Err("frequency sweep mode is outside the supported schema".to_owned());
+            return Err(
+                "the frequency sweep mode is not one RSpice runs; choose linear, decade or octave"
+                    .to_owned(),
+            );
         }
         let max_sideband =
             draft.max_sideband.trim().parse::<usize>().map_err(|_| {

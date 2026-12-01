@@ -187,7 +187,7 @@ impl QpssDraft {
         };
         let spec = AnalysisSpec::Qpss {
             tones,
-            max_iterations: parse_positive_usize(&self.max_iterations, "QPSS iteration budget")?,
+            max_iterations: parse_positive_usize(&self.max_iterations, "QPSS maximum iterations")?,
             relative_tolerance: parse_positive(
                 &self.relative_tolerance,
                 "QPSS relative tolerance",

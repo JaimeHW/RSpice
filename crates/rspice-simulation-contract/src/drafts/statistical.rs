@@ -58,7 +58,7 @@ impl DcMismatchDraft {
                 .moment_max_points
                 .trim()
                 .parse()
-                .map_err(|_| "Moment integration point budget must be an integer".to_owned())?;
+                .map_err(|_| "Maximum moment points must be a whole number".to_owned())?;
         }
         options.validate().map_err(|error| error.to_string())?;
         Ok(options)

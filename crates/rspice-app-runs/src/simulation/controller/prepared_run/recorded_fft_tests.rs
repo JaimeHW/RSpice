@@ -285,7 +285,7 @@ fn an_fft_analysis_without_an_earlier_transient_is_refused_before_the_run() {
     assert!(
         errors
             .iter()
-            .any(|error| error.contains("has no bound tran prerequisite")),
+            .any(|error| error.contains("needs a transient before it")),
         "{errors:?}"
     );
 }

@@ -117,7 +117,7 @@ pub fn analysis_spec_to_config(spec: &AnalysisSpec) -> Result<AnalysisConfig, St
                 NoiseSweepType::Linear => FrequencySweep::Linear,
                 NoiseSweepType::Unsupported(index) => {
                     return Err(format!(
-                        "noise sweep mode {index} is outside the supported schema"
+                        "noise sweep mode {index} is not one RSpice runs; choose decade, octave or linear"
                     ));
                 }
             },

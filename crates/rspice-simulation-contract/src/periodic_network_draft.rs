@@ -151,7 +151,7 @@ pub fn validate_periodic_network(draft: &PeriodicNetworkDraft) -> Option<String>
         let stop = parse_positive(&draft.sweep.stop, "stop frequency")?;
         if stop < start { return Err("stop frequency must be at least start frequency".into()); }
         parse_positive_usize(&draft.sweep.points, "sweep point count")?;
-        if draft.sweep.sweep > 2 { return Err("frequency sweep mode is outside the supported schema".into()); }
+        if draft.sweep.sweep > 2 { return Err("the frequency sweep mode is not one RSpice runs; choose linear, decade or octave".into()); }
         if draft
             .max_sideband
             .trim()
