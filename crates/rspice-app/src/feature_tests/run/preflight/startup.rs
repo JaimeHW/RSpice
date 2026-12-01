@@ -1398,6 +1398,65 @@ fn a_loadbias_card_on_the_sheet_starts_the_solve_and_a_missing_file_is_refused()
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The RC block with a SPICE directive note holding `text` on the block's
+/// own sheet, which is the one open.
+fn rc_block_with_directive(text: &str) -> RSpiceApp {
+    use rspice_app_state::state::{DesignNote, DesignNoteKind};
+    let mut app = rc_in_a_block();
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes
+        .push(
+            DesignNote::new(
+                7_003,
+                Point::new(40, 400),
+                DesignNoteKind::SpiceDirective,
+                text,
+            )
+            .expect("a directive note"),
+        );
+    app.state.sync_active_schematic_to_workspace();
+    app
+}
+
+/// A `.loadbias` card on a block's sheet is read for the block, as LTspice
+/// reads one inside a subcircuit: its file names the block's own `out`, and
+/// the transient starts with V(/X1/out) at 0.25 V. A card naming a file that
+/// is not there refuses the run, naming the file.
+#[test]
+fn a_loadbias_card_on_a_blocks_sheet_starts_the_block_from_its_file() {
+    let dir = design_folder("block-card");
+    std::fs::write(
+        dir.join("block.txt"),
+        "* the block's start\n.ic V(out)=0.25\n",
+    )
+    .expect("the bias file");
+    let named = |file: &str| dir.join(file).display().to_string().replace('\\', "/");
+    let mut app = rc_block_with_directive(&format!(".loadbias {}", named("block.txt")));
+    let (_, volts) = ran(&mut app, "X1.OUT");
+    assert!(
+        volts[0] == 0.25,
+        "the transient starts at the file's .ic: {}",
+        volts[0]
+    );
+
+    let mut app = rc_block_with_directive(&format!(".loadbias {}", named("gone.txt")));
+    app.invalidate_simulation_preflight();
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let blockers = preflight_blockers(&app)
+        .iter()
+        .map(|issue| issue.observed.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        blockers.iter().any(|issue| issue.contains("gone.txt")),
+        "{blockers:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The latch picked in the browser's way, with `bias.txt` holding the high
 /// state, as decks the project keeps as text: the latch in front, starting
 /// from the bias file `load` names.

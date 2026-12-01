@@ -4,11 +4,12 @@
 //! Preparation reads a file the solve starts from, beside the design's root
 //! sheet, and seals its text into the analysis, so the run never reopens it
 //! and its identity holds what was read. A `.LOADBIAS` card in the deck is
-//! read the same way, and its file's cards join the deck's own. A deck the
-//! project keeps as text reads only the files kept with it, which is all a
-//! deck in the browser reads. A file the point is saved to lands in the
-//! root sheet's folder and never outside it; the run writes it once it has
-//! kept the result.
+//! read the same way, and its file's cards join the deck's own; one on a
+//! block's sheet sets the block's own nodes, as LTspice reads one inside a
+//! subcircuit. A deck the project keeps as text reads only the files kept
+//! with it, which is all a deck in the browser reads. A file the point is
+//! saved to lands in the root sheet's folder and never outside it; the run
+//! writes it once it has kept the result.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -183,11 +184,7 @@ pub(crate) fn read_loads(
     limits: rspice_core::ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<DeckBiasLoads>, PreparationError> {
-    if !deck
-        .as_bytes()
-        .windows(LOADBIAS.len())
-        .any(|word| word.eq_ignore_ascii_case(LOADBIAS))
-    {
+    if !spells_loadbias(deck) {
         return Ok(None);
     }
     // A deck the parse refuses is refused by the run's own parse, in its
@@ -228,15 +225,108 @@ pub(crate) fn read_loads(
         })?;
     let mut startup = String::new();
     for (_, _, text) in &files {
-        for line in text.lines() {
-            let line = line.trim().trim_start_matches('\u{feff}');
-            if !line.is_empty() && !line.starts_with('*') {
-                startup.push_str(line);
-                startup.push('\n');
-            }
+        for card in startup_lines(text) {
+            startup.push_str(card);
+            startup.push('\n');
         }
     }
     Ok(Some(DeckBiasLoads { cards, startup }))
+}
+
+/// Whether `deck` spells `.LOADBIAS` anywhere, in any case.
+fn spells_loadbias(deck: &str) -> bool {
+    deck.as_bytes()
+        .windows(LOADBIAS.len())
+        .any(|word| word.eq_ignore_ascii_case(LOADBIAS))
+}
+
+/// The lines of a bias file's `text` that write its cards.
+fn startup_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(|line| line.trim().trim_start_matches('\u{feff}'))
+        .filter(|line| !line.is_empty() && !line.starts_with('*'))
+}
+
+/// `deck` with each `.LOADBIAS` card written inside a `.subckt` body read
+/// where it stands: the card left as a comment and the startup cards of the
+/// file it names, read through `read`, following it in the body; `None` when
+/// no card stands in a body.
+///
+/// LTspice reads such a card for the block alone: its file's cards name the
+/// block's own nodes and set them at every instance of the block. A block's
+/// sheet in a design is written as such a body, so a card typed on it is read
+/// the same way.
+///
+/// # Errors
+///
+/// The refusal `read` words, and a line of a file that is not a startup
+/// card, by its number.
+pub(crate) fn read_block_loads(
+    deck: &str,
+    read: &dyn Fn(&str) -> BiasFileText,
+    abort: &dyn AbortSignal,
+) -> Result<Option<String>, PreparationError> {
+    if !spells_loadbias(deck) {
+        return Ok(None);
+    }
+    let newline = if deck.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines = deck.split_inclusive('\n').collect::<Vec<_>>();
+    let refuse = |words: String| PreparationError::new(PreparationStage::SourceChecks, words);
+    let mut joined = String::with_capacity(deck.len());
+    let mut read_any = false;
+    let mut depth = 0_usize;
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
+        let mut words = line.split_whitespace();
+        let head = words.next().unwrap_or_default();
+        if head.eq_ignore_ascii_case(".subckt") {
+            depth += 1;
+        } else if head.eq_ignore_ascii_case(".ends") {
+            depth = depth.saturating_sub(1);
+        } else if depth > 0 && head.eq_ignore_ascii_case(".loadbias") {
+            PreparationError::check_abort(abort)?;
+            let mut name = words.collect::<Vec<_>>().join(" ");
+            let mut end = index + 1;
+            while let Some(more) = lines
+                .get(end)
+                .and_then(|line| line.trim_start().strip_prefix('+'))
+            {
+                name.push(' ');
+                name.push_str(more.trim());
+                end += 1;
+            }
+            let name = name.trim().trim_matches(['"', '\'']);
+            let (path, text) = read(name).map_err(refuse)?;
+            // The same reading the form's field gets: a line that is not a
+            // startup card is refused, by its number.
+            let load = OpBiasFile {
+                name: name.to_owned(),
+                path: Some(path.display().to_string()),
+                text: Some(text.to_string()),
+            };
+            let mut probe = rspice_core::Netlist::parse("bias file\n.end\n")
+                .map_err(|error| refuse(error.to_string()))?;
+            start_from(&mut probe, &load, abort).map_err(|error| {
+                PreparationError::check_abort(abort)
+                    .err()
+                    .unwrap_or_else(|| refuse(error.to_string()))
+            })?;
+            for line in &lines[index..end] {
+                joined.push_str("* ");
+                joined.push_str(line);
+            }
+            for card in startup_lines(&text) {
+                joined.push_str(card);
+                joined.push_str(newline);
+            }
+            read_any = true;
+            index = end;
+            continue;
+        }
+        joined.push_str(line);
+        index += 1;
+    }
+    Ok(read_any.then_some(joined))
 }
 
 /// The files a deck's `.LOADBIAS` cards name, answered from what was read:
@@ -525,6 +615,44 @@ mod tests {
              R2 mid out 1k\nR3 out 0 1k\n.nodeset V(in)=1\n.op\n.nodeset V(out)=0.25\n\
              + V(mid)=0.5\n.end\n"
         );
+    }
+
+    /// A card inside a block's body is read where it stands, so its file's
+    /// cards set the block's own nodes; a card at the top is left to
+    /// [`read_loads`], and a file that cannot be used is refused.
+    #[test]
+    fn a_card_in_a_blocks_body_is_read_into_the_body() {
+        let deck = "rc\r\nX1 in out filter\r\n.subckt filter a b\r\nR1 a b 1k\r\n\
+                    .LOADBIAS\r\n+ 'start.txt'\r\nC1 b 0 1u\r\n.ends filter\r\n\
+                    .loadbias top.txt\r\nV1 in 0 1\r\n.op\r\n.end\r\n";
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |name: &str| {
+            asked.borrow_mut().push(name.to_owned());
+            file("* saved\n.ic V(b)=0.25\n")
+        };
+        let joined = read_block_loads(deck, &read, &NoAbort)
+            .expect("reads")
+            .expect("a card in a body");
+        assert_eq!(asked.into_inner(), ["start.txt"]);
+        assert_eq!(
+            joined,
+            "rc\r\nX1 in out filter\r\n.subckt filter a b\r\nR1 a b 1k\r\n\
+             * .LOADBIAS\r\n* + 'start.txt'\r\n.ic V(b)=0.25\r\nC1 b 0 1u\r\n.ends filter\r\n\
+             .loadbias top.txt\r\nV1 in 0 1\r\n.op\r\n.end\r\n"
+        );
+
+        let top = "rc\nV1 in 0 1\n.loadbias top.txt\n.op\n.end\n";
+        let unread = read_block_loads(top, &|name| panic!("{name} is read"), &NoAbort);
+        assert!(unread.expect("nothing to read").is_none());
+
+        let missing = read_block_loads(deck, &|name| Err(format!("{name} is gone")), &NoAbort)
+            .expect_err("refused")
+            .to_string();
+        assert!(missing.contains("start.txt is gone"), "{missing}");
+        let bad = read_block_loads(deck, &|_| file(".ic V(b)=1\nR2 a b 1k\n"), &NoAbort)
+            .expect_err("refused")
+            .to_string();
+        assert!(bad.contains("bias.txt") && bad.contains("line 2"), "{bad}");
     }
 
     /// A file that cannot be read refuses the run in the reader's words, a
