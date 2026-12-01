@@ -3,9 +3,10 @@
 //!
 //! Preparation reads a file the solve starts from, beside the design's root
 //! sheet, and seals its text into the analysis, so the run never reopens it
-//! and its identity holds what was read. A file the point is saved to lands
-//! in the root sheet's folder and never outside it; the run writes it once
-//! it has kept the result.
+//! and its identity holds what was read. A `.LOADBIAS` card in the deck is
+//! read the same way, and its file's cards join the deck's own. A file the
+//! point is saved to lands in the root sheet's folder and never outside it;
+//! the run writes it once it has kept the result.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +19,8 @@ use rspice_core::netlist::{
 };
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::config::OpBiasFile;
+
+use crate::preparation::{PreparationError, PreparationStage};
 
 /// `spec` with the bias files of an operating point bound beside `sheet`,
 /// the design's root sheet: a file the solve starts from read, and the file
@@ -41,23 +44,8 @@ pub fn bind(mut spec: AnalysisSpec, sheet: Option<&Path>) -> Result<AnalysisSpec
 }
 
 /// Read the file `load` names and check it holds only startup cards.
-#[cfg(not(target_arch = "wasm32"))]
 fn read(load: &mut OpBiasFile, sheet: Option<&Path>) -> Result<(), String> {
-    let named = rspice_core::netlist::source_path_literal_to_host_path(&load.name);
-    let deck = match sheet {
-        Some(sheet) => sheet,
-        None if named.is_absolute() => Path::new("."),
-        None => {
-            return Err(format!(
-                "Save the design first: the bias file {} is read from the design's folder",
-                load.name
-            ));
-        }
-    };
-    let processor = rspice_core::netlist::IncludeProcessor::new(deck);
-    let (path, text) = processor
-        .load_bias_file_with_abort(deck, &load.name, &rspice_core::abort_signal::NoAbort)
-        .map_err(|error| format!("The bias file {} cannot be read: {error}", load.name))?;
+    let (path, text) = read_beside(&load.name, sheet, "design")?;
     load.path = Some(path.display().to_string());
     load.text = Some(text.to_string());
     // The same reading the run starts from, on a deck of no nodes: a line
@@ -68,12 +56,182 @@ fn read(load: &mut OpBiasFile, sheet: Option<&Path>) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// The bias file `name`, read from the folder of `file`, the saved file of
+/// the design or deck (`what`) that names it, as LTspice reads a
+/// `.LOADBIAS` file: the file found and its text.
+///
+/// # Errors
+///
+/// A file that cannot be read, and a name with no folder to read it from,
+/// in words that name the file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_beside(
+    name: &str,
+    file: Option<&Path>,
+    what: &str,
+) -> Result<(PathBuf, Arc<str>), String> {
+    let named = rspice_core::netlist::source_path_literal_to_host_path(name);
+    let deck = match file {
+        Some(file) => file,
+        None if named.is_absolute() => Path::new("."),
+        None => {
+            return Err(format!(
+                "Save the {what} first: the bias file {name} is read from the {what}'s folder"
+            ));
+        }
+    };
+    rspice_core::netlist::IncludeProcessor::new(deck)
+        .load_bias_file_with_abort(deck, name, &rspice_core::abort_signal::NoAbort)
+        .map_err(|error| format!("The bias file {name} cannot be read: {error}"))
+}
+
 #[cfg(target_arch = "wasm32")]
-fn read(load: &mut OpBiasFile, _sheet: Option<&Path>) -> Result<(), String> {
+pub(crate) fn read_beside(
+    name: &str,
+    _file: Option<&Path>,
+    what: &str,
+) -> Result<(PathBuf, Arc<str>), String> {
     Err(format!(
-        "The bias file {} is read from the design's folder, which the browser cannot reach",
-        load.name
+        "The bias file {name} is read from the {what}'s folder, which the browser cannot reach"
     ))
+}
+
+/// What `.LOADBIAS` in [`read_loads`]'s deck spells, in any case.
+const LOADBIAS: &[u8] = b".loadbias";
+
+/// A deck's `.LOADBIAS` cards, read: the lines that wrote them and the
+/// startup cards of the files they name.
+#[derive(Debug)]
+pub(crate) struct DeckBiasLoads {
+    /// Each card's physical lines, counted from 0.
+    cards: Vec<std::ops::Range<usize>>,
+    /// The files' startup cards, in the order the deck names the files.
+    startup: String,
+}
+
+impl DeckBiasLoads {
+    /// `text`, the deck the loads were read from or one line for line the
+    /// same, with each card a comment.
+    pub(crate) fn commented(&self, text: &str) -> String {
+        let mut commented = String::with_capacity(text.len() + 2 * self.cards.len());
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            if self.cards.iter().any(|card| card.contains(&index)) {
+                commented.push_str("* ");
+            }
+            commented.push_str(line);
+        }
+        commented
+    }
+
+    /// `deck` as its run solves it: each card a comment, and the files'
+    /// startup cards after the deck's own, where the engine joins them.
+    pub(crate) fn joined(&self, deck: &str) -> String {
+        crate::netlist_preparation::splice_before_terminal_end_card(
+            &self.commented(deck),
+            &self.startup,
+        )
+    }
+}
+
+/// The files `deck`'s `.LOADBIAS` cards name, each read through `read`,
+/// which answers a name with the file and its text or a refusal in words,
+/// and checked to hold only startup cards; `None` for a deck that names
+/// none.
+///
+/// A run solves its deck with no folder to read a file from, so the files
+/// are read as the run is prepared and their cards travel in the deck
+/// ([`DeckBiasLoads::joined`]), where the run's identity covers what was
+/// read.
+///
+/// # Errors
+///
+/// The refusal `read` words, and a line of a file that is not a startup
+/// card, by its number.
+pub(crate) fn read_loads(
+    deck: &str,
+    read: &dyn Fn(&str) -> Result<(PathBuf, Arc<str>), String>,
+    limits: rspice_core::ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Option<DeckBiasLoads>, PreparationError> {
+    if !deck
+        .as_bytes()
+        .windows(LOADBIAS.len())
+        .any(|word| word.eq_ignore_ascii_case(LOADBIAS))
+    {
+        return Ok(None);
+    }
+    // A deck the parse refuses is refused by the run's own parse, in its
+    // words.
+    let Ok(mut netlist) = crate::netlist_preparation::parse_executable(deck, limits, abort) else {
+        PreparationError::check_abort(abort)?;
+        return Ok(None);
+    };
+    if netlist.bias_files.loads.is_empty() {
+        return Ok(None);
+    }
+    let lines = deck.lines().collect::<Vec<_>>();
+    let mut cards = Vec::with_capacity(netlist.bias_files.loads.len());
+    let mut files = Vec::with_capacity(netlist.bias_files.loads.len());
+    for load in &netlist.bias_files.loads {
+        PreparationError::check_abort(abort)?;
+        let first = load.origin.line.saturating_sub(1);
+        let continued = lines
+            .iter()
+            .skip(first + 1)
+            .take_while(|line| line.trim_start().starts_with('+'))
+            .count();
+        cards.push(first..first + 1 + continued);
+        let (path, text) = read(&load.path)
+            .map_err(|refusal| PreparationError::new(PreparationStage::SourceChecks, refusal))?;
+        files.push((load.path.clone(), path, text));
+    }
+    // The engine's own reading of each file against the deck's parameters:
+    // a line that is not a startup card is refused here, by its number.
+    netlist
+        .resolve_bias_loads_with_abort(&ReadFiles(&files), abort)
+        .map_err(|error| {
+            PreparationError::check_abort(abort)
+                .err()
+                .unwrap_or_else(|| {
+                    PreparationError::new(PreparationStage::SourceChecks, error.to_string())
+                })
+        })?;
+    let mut startup = String::new();
+    for (_, _, text) in &files {
+        for line in text.lines() {
+            let line = line.trim().trim_start_matches('\u{feff}');
+            if !line.is_empty() && !line.starts_with('*') {
+                startup.push_str(line);
+                startup.push('\n');
+            }
+        }
+    }
+    Ok(Some(DeckBiasLoads { cards, startup }))
+}
+
+/// The files a deck's `.LOADBIAS` cards name, answered from what was read:
+/// each by the name its card gives, the file found and its text.
+struct ReadFiles<'a>(&'a [(String, PathBuf, Arc<str>)]);
+
+impl BiasFileSourceProvider for ReadFiles<'_> {
+    fn load_bias_file_with_abort(
+        &self,
+        _deck: &Path,
+        requested_path: &str,
+        _abort: &dyn AbortSignal,
+    ) -> Result<(PathBuf, Arc<str>), ParseWithAbortError> {
+        self.0
+            .iter()
+            .find(|(name, ..)| name == requested_path)
+            .map(|(_, path, text)| (path.clone(), Arc::clone(text)))
+            .ok_or_else(|| {
+                ParseError::BiasFile(Box::new(BiasFileError::UnresolvedSource {
+                    origin: NetlistSourceLocation::in_memory(0),
+                    requested_path: requested_path.to_owned(),
+                }))
+                .into()
+            })
+    }
 }
 
 /// Place the file `save` names in the sheet's folder, refusing a name that
@@ -309,5 +467,62 @@ mod tests {
         let unread = OpBiasFile { text: None, ..load };
         let error = start_from(&mut netlist, &unread, &NoAbort).expect_err("never read");
         assert!(error.to_string().contains("bias.txt"), "{error}");
+    }
+
+    fn file(text: &str) -> Result<(PathBuf, Arc<str>), String> {
+        Ok((PathBuf::from("bias.txt"), Arc::from(text)))
+    }
+
+    /// A deck's card, continued or not, stays on its lines as a comment, and
+    /// the cards of the file it names follow the deck's own, before `.end`,
+    /// as the engine joins them.
+    #[test]
+    fn a_decks_card_becomes_a_comment_and_its_files_cards_follow_the_decks_own() {
+        let deck = "divider\nV1 in 0 1\n.loadbias\n+ \"start bias.txt\"\nR1 in mid 1k\n\
+                    R2 mid out 1k\nR3 out 0 1k\n.nodeset V(in)=1\n.op\n.end\n";
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |name: &str| {
+            asked.borrow_mut().push(name.to_owned());
+            file("\u{feff}* saved\n\n.nodeset V(out)=0.25\n+ V(mid)=0.5\n")
+        };
+        let loads = read_loads(deck, &read, Default::default(), &NoAbort)
+            .expect("reads")
+            .expect("the deck names a file");
+        assert_eq!(asked.into_inner(), ["start bias.txt"]);
+        assert_eq!(
+            loads.joined(deck),
+            "divider\nV1 in 0 1\n* .loadbias\n* + \"start bias.txt\"\nR1 in mid 1k\n\
+             R2 mid out 1k\nR3 out 0 1k\n.nodeset V(in)=1\n.op\n.nodeset V(out)=0.25\n\
+             + V(mid)=0.5\n.end\n"
+        );
+    }
+
+    /// A file that cannot be read refuses the run in the reader's words, a
+    /// line of a file that is not a startup card by its number, and a deck
+    /// that names no file reads none.
+    #[test]
+    fn a_card_whose_file_cannot_be_used_is_refused_and_a_deck_without_one_reads_nothing() {
+        let deck = "divider\nV1 in 0 1\nR1 in 0 1k\n.LoadBias bias.txt\n.op\n.end\n";
+        let refused = |read: &dyn Fn(&str) -> Result<(PathBuf, Arc<str>), String>| {
+            read_loads(deck, read, Default::default(), &NoAbort)
+                .expect_err("refused")
+                .to_string()
+        };
+        let missing = refused(&|name| Err(format!("The bias file {name} cannot be read")));
+        assert!(
+            missing.contains("The bias file bias.txt cannot be read"),
+            "{missing}"
+        );
+        let bad = refused(&|_| file(".nodeset V(in)=1\nR2 a b 1k\n"));
+        assert!(bad.contains("bias.txt") && bad.contains("line 2"), "{bad}");
+
+        let unread = read_loads(
+            "divider\nV1 in 0 1\n* .loadbias bias.txt\nR1 in 0 1k\n.op\n.end\n",
+            &|name| panic!("{name} is read"),
+            Default::default(),
+            &NoAbort,
+        )
+        .expect("nothing to read");
+        assert!(unread.is_none());
     }
 }

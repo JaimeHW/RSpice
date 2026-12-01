@@ -601,6 +601,22 @@ where
         &measurement_references,
         inputs.execution_limits(),
     )?;
+    // The files the design's `.LOADBIAS` cards name, from beside its root
+    // sheet as the operating-point form's field reads its file.
+    if let Some(loads) = crate::preparation::bias_files::read_loads(
+        &netlist,
+        &|name| {
+            crate::preparation::bias_files::read_beside(
+                name,
+                root_schematic.current_file(),
+                "design",
+            )
+        },
+        inputs.execution_limits(),
+        abort,
+    )? {
+        netlist = loads.joined(&netlist);
+    }
     // The files the design's code models read, from beside its root sheet.
     let data_files = crate::data_files::PreparedDataFiles::capture(
         &netlist,

@@ -1337,3 +1337,63 @@ fn a_bias_file_the_app_saves_starts_the_next_run_and_a_bad_one_is_refused() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The latch with a SPICE directive note holding `text` on its sheet, the
+/// design saved as `latch.rsch` in `dir`.
+fn latch_with_directive(dir: &std::path::Path, text: &str) -> RSpiceApp {
+    use rspice_app_state::state::{DesignNote, DesignNoteKind};
+    let mut app = latch();
+    app.state.model.schematic.session.current_file = Some(dir.join("latch.rsch"));
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes
+        .push(
+            DesignNote::new(
+                7_002,
+                Point::new(40, 400),
+                DesignNoteKind::SpiceDirective,
+                text,
+            )
+            .expect("a directive note"),
+        );
+    app.state.sync_active_schematic_to_workspace();
+    app
+}
+
+/// A `.loadbias` card typed on the sheet is read as the operating-point
+/// form's field is: its node voltages start the solve, so the latch settles
+/// in the state the file names. A card naming a file that is not there
+/// refuses the run, naming the file, as LTspice does.
+#[test]
+fn a_loadbias_card_on_the_sheet_starts_the_solve_and_a_missing_file_is_refused() {
+    let dir = design_folder("sheet-card");
+    std::fs::write(
+        dir.join("bias.txt"),
+        "* .SAVEBIAS from circuit: latch\n\n.nodeset V(q)=3.3 V(qb)=0\n",
+    )
+    .expect("the bias file");
+    let mut app = latch_with_directive(&dir, ".loadbias bias.txt");
+    let (_, volts) = ran(&mut app, "q");
+    assert!(
+        volts.iter().all(|v| (v - 3.3).abs() < 1e-9),
+        "the file sends the latch high: V(q) from {} to {}",
+        volts[0],
+        volts[volts.len() - 1]
+    );
+
+    let mut app = latch_with_directive(&dir, ".loadbias gone.txt");
+    app.invalidate_simulation_preflight();
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let blockers = preflight_blockers(&app)
+        .iter()
+        .map(|issue| issue.observed.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        blockers.iter().any(|issue| issue.contains("gone.txt")),
+        "{blockers:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
