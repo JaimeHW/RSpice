@@ -300,6 +300,14 @@ impl DesignProjection {
         &self.root
     }
 
+    /// The digest of the design as projected: the project's configuration,
+    /// design-management and connectivity authorities and every cell view,
+    /// the open editor's buffer among them. Equal digests, the same design.
+    /// `None` where the design could not be digested.
+    pub fn design_digest(&self) -> Option<ContentDigest> {
+        self.key.as_ref().map(|key| key.design_epoch)
+    }
+
     pub fn root_schematic(&self) -> Option<&ProjectedSchematic> {
         self.schematic_buffers
             .iter()

@@ -728,6 +728,8 @@ pub struct AuthorizedRunDispatch {
     configuration: Option<rspice_results::run_receipt::RunConfiguration>,
     /// What the run sets the engine to, as its run records it.
     facts: Option<rspice_results::run_facts::RunFacts>,
+    /// The setup its run keeps.
+    setup: Option<rspice_results::run_setup::RunSetup>,
     /// What one of its tasks needs of the machine's memory at its peak.
     task_memory_bytes: u64,
 }
@@ -879,6 +881,12 @@ impl AuthorizedRunDispatch {
     /// states. `None` for a run whose preparation read none.
     pub fn facts(&self) -> Option<&rspice_results::run_facts::RunFacts> {
         self.facts.as_ref()
+    }
+
+    /// The setup its run keeps: the test it was prepared from, written out.
+    /// `None` for a run no test made.
+    pub fn setup(&self) -> Option<&rspice_results::run_setup::RunSetup> {
+        self.setup.as_ref()
     }
 
     /// What one of the run's tasks needs of the machine's memory at its
@@ -1249,6 +1257,10 @@ pub struct PreparedRunSnapshot {
     /// What the run sets the engine to, once its preparation has read it.
     /// Not sealed: it is read from what is sealed.
     facts: Option<rspice_results::run_facts::RunFacts>,
+    /// The setup its run keeps, once the test it was prepared from is
+    /// written out. Not sealed: what it ran is sealed; this is the test that
+    /// said so.
+    setup: Option<rspice_results::run_setup::RunSetup>,
 }
 
 impl std::fmt::Debug for PreparedRunSnapshot {
@@ -2076,6 +2088,7 @@ impl PreparedRunSnapshot {
                 task_devices.unwrap_or(parsed_netlist.elements.len()),
             ),
             facts: None,
+            setup: None,
         };
 
         // Preflight/dispatch parity, enforced where every caller passes.
@@ -2272,6 +2285,7 @@ impl PreparedRunSnapshot {
             hierarchy_map,
             configuration: self.configuration,
             facts: self.facts,
+            setup: self.setup,
             task_memory_bytes: self.task_memory_bytes,
         })
     }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 /// The divider with both resistors at `{r-k}`, an operating point its one
 /// analysis, `k` at 1k and the plan's one axis sweeping `r` over `values`.
-fn sweep(values: &[&str]) -> RunTestHost {
+pub(super) fn sweep(values: &[&str]) -> RunTestHost {
     let mut state = pvt::divider();
     for component in &mut state.model.schematic.document_mut_for_test().components {
         if matches!(component.name.as_str(), "R1" | "R2") {
@@ -62,7 +62,7 @@ fn sweep(values: &[&str]) -> RunTestHost {
 }
 
 /// Update `controller` until it holds no run.
-fn settle(controller: &mut SimulationController, state: &mut RunTestHost) {
+pub(super) fn settle(controller: &mut SimulationController, state: &mut RunTestHost) {
     let export_io = MockExportWorkflowIo::default();
     controller.update(state, &export_io);
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -74,7 +74,7 @@ fn settle(controller: &mut SimulationController, state: &mut RunTestHost) {
 }
 
 /// Run the plan as Run does, and hand back the controller that ran it.
-fn run_the_sweep(state: &mut RunTestHost) -> SimulationController {
+pub(super) fn run_the_sweep(state: &mut RunTestHost) -> SimulationController {
     state.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
     state.sync_active_schematic_to_workspace();
     let mut controller = SimulationController::new();
@@ -87,7 +87,7 @@ fn run_the_sweep(state: &mut RunTestHost) -> SimulationController {
     controller
 }
 
-fn the_run(state: &RunTestHost) -> &crate::state::SimulationRun {
+pub(super) fn the_run(state: &RunTestHost) -> &crate::state::SimulationRun {
     state.model.simulation.retained.runs.first().expect("a run")
 }
 
@@ -132,7 +132,7 @@ fn stamps(run: &crate::state::SimulationRun) -> Vec<f64> {
 
 /// Fail the run's result at `index` for a reason that does not come again,
 /// as a solver that ran out of memory fails it.
-fn fail_once(state: &mut RunTestHost, index: usize) -> AnalysisInstanceId {
+pub(super) fn fail_once(state: &mut RunTestHost, index: usize) -> AnalysisInstanceId {
     let run = state
         .model
         .simulation
@@ -150,7 +150,7 @@ fn fail_once(state: &mut RunTestHost, index: usize) -> AnalysisInstanceId {
     failed
 }
 
-fn ask(state: &mut RunTestHost, tasks: Vec<AnalysisInstanceId>, words: &str) {
+pub(super) fn ask(state: &mut RunTestHost, tasks: Vec<AnalysisInstanceId>, words: &str) {
     let run = the_run(state).run_id;
     state.model.simulation.execution.run_again = Some(RunAgainRequest {
         run,
@@ -160,7 +160,7 @@ fn ask(state: &mut RunTestHost, tasks: Vec<AnalysisInstanceId>, words: &str) {
     });
 }
 
-fn set_variable(state: &mut RunTestHost, name: &str, expression: &str) {
+pub(super) fn set_variable(state: &mut RunTestHost, name: &str, expression: &str) {
     let plan = state
         .model
         .sim_setup

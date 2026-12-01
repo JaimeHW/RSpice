@@ -242,6 +242,20 @@ impl PreparedRunSnapshot {
         self.facts = Some(stated);
         self
     }
+
+    /// What the run sets the engine to, once its preparation has read it.
+    #[must_use]
+    pub fn facts(&self) -> Option<&RunFacts> {
+        self.facts.as_ref()
+    }
+
+    /// This snapshot with the setup its run keeps: the test it was prepared
+    /// from, written out by the layer that owns tests.
+    #[must_use]
+    pub fn with_setup(mut self, setup: Option<rspice_results::run_setup::RunSetup>) -> Self {
+        self.setup = setup;
+        self
+    }
 }
 
 #[cfg(test)]

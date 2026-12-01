@@ -96,6 +96,8 @@ mod run_again;
 mod run_inputs;
 mod run_lines;
 #[cfg(test)]
+mod run_setup_tests;
+#[cfg(test)]
 mod subset_run_tests;
 use rspice_app_state::state::{PlannedTask, TaskProgress};
 use run_lines::write_run_line;
@@ -754,10 +756,12 @@ impl SimulationController {
             run.set_campaign_membership(membership.clone())
                 .expect("campaign membership was validated before run creation");
         }
-        // What the run sets the engine to, read where it was prepared, and
-        // the plan and the simulator that run it. A run filled again keeps
-        // what it said of itself.
+        // What the run sets the engine to, read where it was prepared, the
+        // plan and the simulator that run it, and the setup it ran. A run
+        // filled again keeps what it said of itself and the setup it ran,
+        // which is the setup its tasks run again under.
         if filled.is_none() {
+            run.setup = dispatch.setup().cloned();
             run.facts = dispatch.facts().cloned().map(|mut facts| {
                 facts.simulator = run_lines::product_version();
                 facts.plan = plan_name.unwrap_or_default();

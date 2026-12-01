@@ -4,6 +4,7 @@
 //! includes, the sealed model set, and the export policy — so the run either
 //! begins fully determined or is refused with a reason.
 
+use rspice_simulation_contract::run_setup::TestSetup;
 use std::collections::HashSet;
 #[cfg(test)]
 use std::path::Path;
@@ -142,6 +143,8 @@ fn run_preparation_inputs_reading<'a>(
 pub(crate) struct FrozenRunPreparation {
     projection: rspice_design::projection::ConfigurationExecutionProjection,
     inputs: FrozenRunInputs,
+    /// The open test's setup at the press, which the run keeps.
+    setup: Option<TestSetup>,
 }
 
 struct FrozenRunInputs {
@@ -198,9 +201,15 @@ impl FrozenRunPreparation {
                 .position(|run| std::ptr::eq(run, active))
         });
         let configuration_sets = (**plan_configuration_sets(model)?).clone();
+        let setup = model
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .and_then(|plan| test_setup(model, plan.id()));
         Ok(Self {
             projection,
             inputs: FrozenRunInputs::of(state, configuration_sets, runs, active_run),
+            setup,
         })
     }
 
@@ -214,13 +223,19 @@ impl FrozenRunPreparation {
         abort: &dyn rspice_core::abort_signal::AbortSignal,
         progress: &dyn Fn(crate::simulation::execution::PreparationProgress),
     ) -> Result<(PreparedRunSnapshot, super::run_inputs::SourceFileAnswers), PreparationError> {
-        let Self { projection, inputs } = self;
+        let Self {
+            projection,
+            inputs,
+            setup,
+        } = self;
+        let design = projection.design_digest();
         let snapshot = crate::simulation::execution::preparation::build_prepared_run_set_reporting(
             &inputs.view(),
             projection,
             abort,
             progress,
         )?;
+        let snapshot = with_kept_setup(snapshot, setup.as_ref(), design);
         Ok((snapshot, inputs.source_files.into_answers()))
     }
 }
@@ -1323,6 +1338,7 @@ impl SimulationController {
         let execution_projection = model.plan_execution_projection().map_err(|error| {
             PreparationError::new(PreparationStage::DesignChecks, error.to_string())
         })?;
+        let design = execution_projection.design_digest();
         let configuration_sets = plan_configuration_sets(model)?;
         crate::simulation::execution::preparation::build_prepared_run_set(
             &RunPreparationInputs {
@@ -1331,6 +1347,7 @@ impl SimulationController {
             },
             execution_projection,
         )
+        .map(|snapshot| with_run_setup(model, snapshot, design))
     }
 
     fn build_prepared_manual_deck(
@@ -1343,6 +1360,50 @@ impl SimulationController {
             manual_source_inputs(state)?,
         )
     }
+}
+
+/// `snapshot` with the setup its run keeps, read from the test it was
+/// prepared from as `model` holds it, and the design it ran by `design`,
+/// its digest.
+fn with_run_setup(
+    model: &Model,
+    snapshot: PreparedRunSnapshot,
+    design: Option<crate::product::ContentDigest>,
+) -> PreparedRunSnapshot {
+    let setup = snapshot
+        .simulation_plan_id()
+        .and_then(|test| test_setup(model, test));
+    with_kept_setup(snapshot, setup.as_ref(), design)
+}
+
+/// The test `test`'s setup as `model` holds it.
+fn test_setup(model: &Model, test: crate::product::SimulationPlanId) -> Option<TestSetup> {
+    TestSetup::of(
+        &model.sim_setup,
+        &model.workspace.content.simulation_plan_payloads,
+        test,
+    )
+    .ok()
+}
+
+/// `snapshot` with `setup` kept, when it is the setup of the test the
+/// snapshot was prepared from: with the numbers its deck's variables came
+/// to and the design it ran by `design`, its digest.
+fn with_kept_setup(
+    snapshot: PreparedRunSnapshot,
+    setup: Option<&TestSetup>,
+    design: Option<crate::product::ContentDigest>,
+) -> PreparedRunSnapshot {
+    let Some(setup) = setup.filter(|setup| snapshot.simulation_plan_id() == Some(setup.test()))
+    else {
+        return snapshot;
+    };
+    let variables = snapshot
+        .facts()
+        .map(|facts| rspice_simulation_contract::run_setup::resolved_variables(&facts.variables))
+        .unwrap_or_default();
+    let kept = setup.kept(design, variables).ok();
+    snapshot.with_setup(kept)
 }
 
 /// The deck a manual run is prepared from: the deck in front of the netlist
