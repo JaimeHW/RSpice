@@ -1086,6 +1086,7 @@ mod xyce_dae;
 use state::{
     AcceptedJunctionHistoryRestart, MosfetCompanionBranchTerms, MosfetGateCompanionCharges,
 };
+mod energy_ledger;
 mod state_advanced_mos;
 pub(in crate::engine) mod state_capture;
 mod state_commit;
@@ -5061,6 +5062,9 @@ impl Engine {
                 landing: 0.0,
             },
         )?;
+        // A deck asking for an efficiency report keeps every device's energy.
+        let mut energy =
+            energy_ledger::EnergyMeter::new(netlist, &circuit, tstop, self.voltage_reltol())?;
         if circuit.num_nodes() == 0
             && circuit.num_branches() == 0
             && !circuit.has_any_veriloga_devices()
@@ -5086,6 +5090,7 @@ impl Engine {
                 device_op_traces: Vec::new(),
                 store_traces: Vec::new(),
                 steady_state: None,
+                energy: None,
                 fft_results: Vec::new(),
             };
             if scheduled_checkpoint_times.iter().any(|time| *time != 0.0) {
@@ -6397,6 +6402,7 @@ impl Engine {
             device_op_traces: Vec::new(),
             store_traces,
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let mut external_sink = result_sink.map(std::cell::RefCell::borrow_mut);
@@ -8159,6 +8165,20 @@ impl Engine {
             )? {
                 tstop = t;
             }
+        }
+        if let Some(meter) = energy.as_mut() {
+            meter.start(
+                t,
+                &mut circuit,
+                &solution,
+                TransientSampleSources {
+                    mosfet_history: &mosfet_history,
+                    jfet_history: &jfet_history,
+                    derived_branches: &derived_branch_currents,
+                    bjt_history: &bjt_history,
+                    diode_history: &diode_history,
+                },
+            )?;
         }
         // A floor fixed when the run started falls below what the clock
         // resolves once the clock is large against the maximum step
@@ -12620,9 +12640,27 @@ impl Engine {
                         )?,
                     );
                     total_output_nanos += output_start.elapsed().as_nanos();
+                    if let Some(meter) = energy.as_mut() {
+                        meter.accept(t, row_circuit, row_solution, row_sources)?;
+                    }
                     if left_limit.is_some() {
                         // The copy closed its step; the restart state closes it too.
                         circuit.accept_generic_switch_transient_step();
+                        // The next step leaves from the restart state, not from the row.
+                        if let Some(meter) = energy.as_mut() {
+                            meter.leave_from(
+                                t,
+                                &mut circuit,
+                                &solution,
+                                TransientSampleSources {
+                                    mosfet_history: &mosfet_history,
+                                    jfet_history: &jfet_history,
+                                    derived_branches: &derived_branch_currents,
+                                    bjt_history: &bjt_history,
+                                    diode_history: &diode_history,
+                                },
+                            )?;
+                        }
                     }
                     published_row_is_not_restart_state = left_limit.is_some();
                     retained_result_values = self.commit_accepted_transient_point(
@@ -13401,9 +13439,27 @@ impl Engine {
                     },
                 )?);
             total_output_nanos += output_start.elapsed().as_nanos();
+            if let Some(meter) = energy.as_mut() {
+                meter.accept(t, row_circuit, row_solution, row_sources)?;
+            }
             if left_limit.is_some() {
                 // The copy closed its step; the restart state closes it too.
                 circuit.accept_generic_switch_transient_step();
+                // The next step leaves from the restart state, not from the row.
+                if let Some(meter) = energy.as_mut() {
+                    meter.leave_from(
+                        t,
+                        &mut circuit,
+                        &solution,
+                        TransientSampleSources {
+                            mosfet_history: &mosfet_history,
+                            jfet_history: &jfet_history,
+                            derived_branches: &derived_branch_currents,
+                            bjt_history: &bjt_history,
+                            diode_history: &diode_history,
+                        },
+                    )?;
+                }
             }
             published_row_is_not_restart_state = left_limit.is_some();
             retained_result_values = self.commit_accepted_transient_point(
@@ -13885,6 +13941,8 @@ impl Engine {
             result.unsaved_device_ops = saved.unsaved();
         }
         result.steady_state = steady.as_ref().map(|monitor| monitor.report(t));
+        result.energy = energy
+            .map(|meter| meter.finish(result.steady_state.as_ref(), &netlist.options.efficiency));
         let steady_ended = steady
             .as_ref()
             .is_some_and(steady_state::SteadyStateMonitor::ended);
@@ -17172,6 +17230,7 @@ D1 D 0 DMOD
                 values: store.clone(),
             }],
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17349,6 +17408,7 @@ D1 D 0 DMOD
                 values: device_store.clone(),
             }],
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17489,6 +17549,7 @@ D1 D 0 DMOD
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig::none();
@@ -17530,6 +17591,7 @@ D1 D 0 DMOD
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17575,6 +17637,7 @@ D1 D 0 DMOD
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let channels =
@@ -17615,6 +17678,7 @@ D1 D 0 DMOD
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let config = CompressionConfig {
@@ -17672,6 +17736,7 @@ D1 D 0 DMOD
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let abort = crate::abort_signal::CountingAbort::new(2);
@@ -17826,6 +17891,7 @@ D1 D 0 DMOD
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let compressed = compress_for_test(
@@ -17882,6 +17948,7 @@ D1 D 0 DMOD
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 

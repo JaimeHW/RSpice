@@ -8303,6 +8303,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         }
     }
@@ -8330,6 +8331,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         }
     }
@@ -8518,6 +8520,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         assert!(
@@ -9133,6 +9136,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -9194,6 +9198,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -9246,6 +9251,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let results = evaluate_tran_measurements(&frac_netlist, &frac_result);
@@ -9287,6 +9293,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let results = evaluate_tran_measurements(&window_netlist, &window_result);
@@ -9338,6 +9345,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         let traces = evaluate_equation_measurements(
@@ -9539,6 +9547,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -9648,6 +9657,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -10017,6 +10027,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -10122,6 +10133,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -10240,6 +10252,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -10337,6 +10350,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -10410,6 +10424,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -10484,6 +10499,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -10908,6 +10924,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -11000,6 +11017,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 
@@ -11668,6 +11686,7 @@ mod tests {
             ],
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
 

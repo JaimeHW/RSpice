@@ -741,7 +741,7 @@ pub(super) fn apply(
 }
 
 /// The smallest span every one of `periods` repeats in, if one fits in `horizon`.
-fn common_period(periods: &[Value], horizon: Value) -> Option<Value> {
+pub(super) fn common_period(periods: &[Value], horizon: Value) -> Option<Value> {
     let longest = periods.iter().copied().fold(0.0, Value::max);
     if longest <= 0.0 {
         return None;

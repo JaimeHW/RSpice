@@ -30,6 +30,7 @@ fn fixture() -> TransientResult {
         event_only_nodes: Vec::new(),
         store_traces: vec![],
         steady_state: None,
+        energy: None,
         fft_results: vec![],
         voltage_impulses: None,
         current_impulses: Some(vec![

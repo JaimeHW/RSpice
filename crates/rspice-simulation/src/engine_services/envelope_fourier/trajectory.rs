@@ -281,6 +281,7 @@ mod tests {
             device_op_traces: vec![lead("iout", 1.0e-3), lead("ia", 2.0e-3)],
             store_traces: vec![],
             steady_state: None,
+            energy: None,
             fft_results: vec![],
             voltage_impulses: None,
             current_impulses: Some(vec![

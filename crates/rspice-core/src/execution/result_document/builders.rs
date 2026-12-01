@@ -1139,11 +1139,22 @@ impl AnalysisResultDocument {
             compression: compression.map(CompressionReportDocument::from),
         };
 
+        // An efficiency report travels as scalars, so every export of the document carries it.
+        let scalars = match result
+            .energy
+            .as_ref()
+            .and_then(|ledger| ledger.report.as_ref())
+        {
+            Some(report) => efficiency_scalars(report)?,
+            None => Vec::new(),
+        };
+
         Ok(
             Self::builder(analysis, ResultPayload::Tran(payload), point_count)
                 .axis(axis)
                 .signals(signals)
-                .device_states(device_states),
+                .device_states(device_states)
+                .scalars(scalars),
         )
     }
 
@@ -4445,4 +4456,107 @@ fn transient_payload_of(
             ),
         )),
     }
+}
+
+/// A transient's efficiency report as scalars: its window, the powers, the stored energy
+/// change, the efficiency and the checksum, then each device's dissipation, RMS current and peak
+/// current. Every value is a number, so a flat table carries them all; the window's kind and the
+/// input and load devices are in the labels.
+fn efficiency_scalars(
+    report: &crate::analysis::transient::energy::EfficiencyReport,
+) -> Result<Vec<ResultScalar>, ResultDocumentError> {
+    use crate::analysis::transient::energy::EfficiencyWindow;
+    let joule = || SignalUnit::Custom("J".to_owned());
+    // A value that is not finite is published without a value rather than refusing the whole
+    // document.
+    let real = |value: Option<Value>| ScalarValue::Real {
+        value: value.filter(|value| value.is_finite()),
+    };
+    let window = match report.window_kind {
+        EfficiencyWindow::SteadyState => "steady-state window",
+        EfficiencyWindow::LastPeriod => "last whole period",
+        EfficiencyWindow::WholeRun => "whole run",
+        EfficiencyWindow::Chosen => "chosen window",
+    };
+    let named = |label: &str, device: Option<&str>| match device {
+        Some(device) => format!("{label} ({device})"),
+        None => label.to_owned(),
+    };
+    let mut scalars = vec![
+        ResultScalar::new(
+            "efficiency_window_start",
+            format!("Efficiency window start ({window})"),
+            Some(SignalUnit::Second),
+            real(Some(report.window.0)),
+        )?,
+        ResultScalar::new(
+            "efficiency_window_end",
+            format!("Efficiency window end ({window})"),
+            Some(SignalUnit::Second),
+            real(Some(report.window.1)),
+        )?,
+        ResultScalar::new(
+            "efficiency",
+            "Efficiency",
+            Some(SignalUnit::Dimensionless),
+            real(report.efficiency),
+        )?,
+        ResultScalar::new(
+            "input_power",
+            named("Input power", report.input.device()),
+            Some(SignalUnit::Watt),
+            real(report.input_power),
+        )?,
+        ResultScalar::new(
+            "output_power",
+            named("Output power", report.load.device()),
+            Some(SignalUnit::Watt),
+            real(report.output_power),
+        )?,
+        ResultScalar::new(
+            "drive_power",
+            "Drive power",
+            Some(SignalUnit::Watt),
+            real(Some(report.drive_power)),
+        )?,
+        ResultScalar::new(
+            "stored_energy_change",
+            "Stored energy change",
+            Some(joule()),
+            real(Some(report.stored_energy_change)),
+        )?,
+        ResultScalar::new(
+            "energy_checksum",
+            "Energy checksum",
+            Some(joule()),
+            real(Some(report.checksum)),
+        )?,
+        ResultScalar::new(
+            "energy_checksum_tolerance",
+            "Energy checksum tolerance",
+            Some(joule()),
+            real(Some(report.checksum_tolerance)),
+        )?,
+    ];
+    for device in &report.devices {
+        let name = &device.name;
+        for (quantity, label, unit, value) in [
+            (
+                "dissipation",
+                "Dissipation",
+                SignalUnit::Watt,
+                device.dissipation,
+            ),
+            ("irms", "Irms", SignalUnit::Ampere, device.irms),
+            ("ipeak", "Ipeak", SignalUnit::Ampere, device.ipeak),
+        ] {
+            scalars.push(ResultScalar::new(
+                format!("{quantity}({name})"),
+                format!("{label}({name})"),
+                Some(unit),
+                real(Some(value)),
+            )?);
+        }
+    }
+    Ok(scalars)
 }

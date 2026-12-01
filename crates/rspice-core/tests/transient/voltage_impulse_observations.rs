@@ -32,6 +32,7 @@ fn fixture() -> TransientResult {
         device_op_traces: vec![],
         store_traces: vec![],
         steady_state: None,
+        energy: None,
         fft_results: vec![],
         current_impulses: None,
         voltage_impulses: Some(vec![

@@ -9,6 +9,7 @@ mod checkpoint_continuation;
 mod checkpoint_encoding;
 mod differential_startup;
 mod dynamic_state_topology;
+mod energy_ledger;
 mod monte_carlo_checkpoint_identity;
 mod steady_state;
 mod timestep_sequence;

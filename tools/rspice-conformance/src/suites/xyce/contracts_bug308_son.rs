@@ -953,6 +953,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         assert!(

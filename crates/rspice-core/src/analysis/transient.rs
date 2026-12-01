@@ -1,5 +1,6 @@
 //! Public time-domain result types and directive semantics.
 
+pub mod energy;
 pub mod waveform;
 
 use self::waveform::{
@@ -1611,6 +1612,9 @@ pub struct TransientResult {
     /// What a `.TRAN ... STEADY` run found; `None` for a run that did not look for a steady
     /// state.
     pub steady_state: Option<TransientSteadyState>,
+    /// The energy ledger and the efficiency report a deck asks for with `.TRAN ... STEADY` or
+    /// `.OPTIONS EFFINPUT`/`EFFLOAD`; `None` for a run that was asked for neither.
+    pub energy: Option<energy::TransientEnergyLedger>,
 }
 
 /// What a `.TRAN ... STEADY` run found: the clock it counted cycles by, when the circuit reached
@@ -2540,6 +2544,7 @@ impl TransientResultCompressed {
             unsaved_device_ops: self.unsaved_device_ops,
             store_traces,
             steady_state: None,
+            energy: None,
             fft_results: self.post_results.fft.clone(),
         })
     }
@@ -2580,6 +2585,7 @@ mod tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         }
     }
@@ -3067,6 +3073,7 @@ mod bus_tests {
             device_op_traces: Vec::new(),
             store_traces: Vec::new(),
             steady_state: None,
+            energy: None,
             fft_results: Vec::new(),
         };
         assert!(result.digital_buses.is_empty());

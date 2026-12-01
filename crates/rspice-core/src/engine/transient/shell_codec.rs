@@ -313,6 +313,8 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
         unsaved_device_ops,
         store_traces,
         steady_state,
+        // The store carries no energy ledger.
+        energy: None,
         fft_results: Vec::new(),
     })
 }

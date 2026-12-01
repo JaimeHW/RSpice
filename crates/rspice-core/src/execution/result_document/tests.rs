@@ -142,6 +142,7 @@ fn transient_result() -> TransientResult {
             values: vec![100.0, 110.0, 120.0],
         }],
         steady_state: None,
+        energy: None,
         fft_results: Vec::new(),
     }
 }
