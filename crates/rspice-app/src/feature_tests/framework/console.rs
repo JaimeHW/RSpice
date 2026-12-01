@@ -549,6 +549,34 @@ fn the_clear_control_clears_the_visible_page_through_its_command() {
     assert!(!ShellCommand::ClearConsole.is_enabled(&app));
 }
 
+/// Save shown… on the Console's bar writes the lines the log shows to the
+/// file the reader picks, as the row menu's Save shown… does.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn save_shown_on_the_bar_writes_the_shown_lines_to_the_picked_file() {
+    use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state
+        .model
+        .log_buffer
+        .warning(LogSource::Run, "kept for the record");
+    app.state.workbench.console_visible = true;
+    app.state.workbench.console_page = ConsolePage::Console;
+    let mut replay = crate::feature_tests::replay::Replay::of(app);
+    replay.frames(Vec::new());
+    let file =
+        std::env::temp_dir().join(format!("rspice-console-save-{}.log", std::process::id()));
+
+    script_next_choice(ScriptedChoice::Chose(file.clone()));
+    replay.click("Save shown\u{2026}", egui::accesskit::Role::Button);
+    let written = std::fs::read_to_string(&file);
+    std::fs::remove_file(&file).ok();
+
+    let written = written.expect("the log is written");
+    assert!(written.contains("kept for the record"), "{written}");
+}
+
 /// A run's log is a record. Its channel offers no Clear, and the command
 /// clears nothing from it, whatever the session's log holds.
 #[test]

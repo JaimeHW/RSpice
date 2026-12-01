@@ -137,6 +137,27 @@ fn source_link(
     Some((route, start..start + place.len()))
 }
 
+/// Save the lines the log shows to a file the reader names, as the row
+/// menu's Save shown… does, from the page's bar.
+pub fn save_shown(ctx: &egui::Context, state: &mut impl ConsoleHost) {
+    let mut view = std::mem::take(&mut state.workbench_mut().console_view);
+    let text = {
+        let source = source(state, &mut view);
+        let mut rows = lines::Rows::take(ctx);
+        rows.sync(source, &view);
+        let mut text = copy_of(source, &rows, |_| true);
+        rows.store(ctx);
+        text.push('\n');
+        text
+    };
+    let name = file_name(view.channel);
+    state.workbench_mut().console_view = view;
+    if let Err(error) = file_exchange::save_file(ctx, save_id(), LOG_FILE, name, text.into_bytes())
+    {
+        state.workbench_mut().prompt(error);
+    }
+}
+
 /// Say how a save the page started went, once the picker has answered.
 pub(super) fn collect_save(ctx: &egui::Context, state: &mut impl ConsoleHost) {
     let Some(outcome) = file_exchange::take_saved(ctx, save_id()) else {

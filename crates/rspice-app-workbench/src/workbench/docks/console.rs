@@ -248,8 +248,9 @@ fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
     );
 }
 
-/// The Console page's toolbar: the log's filters, and `clear` at the far end
-/// where the page offers it. Returns whether Clear was pressed.
+/// The Console page's toolbar: the log's filters, then Save shown… and
+/// `clear` at the far end where the page offers it. Returns whether Clear
+/// was pressed.
 ///
 /// The controls wrap on a compact shell, which has no room for them on one
 /// line and offers no Clear.
@@ -277,6 +278,15 @@ fn console_toolbar(
                     .on_disabled_hover_text(clear.label)
                     .clicked()
             });
+            // What the row menu's Save shown… does, on the bar, so a log is
+            // kept as a file without a right-click.
+            if crate::ui::widgets::Button::new("Save shown\u{2026}")
+                .show(ui)
+                .on_hover_text("Save the lines shown to a file.")
+                .clicked()
+            {
+                transcript::save_shown(ui.ctx(), state);
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 // Clipped across only: the row is as tall as an egui control,
                 // a point shorter than the chips, which lost their foot to a
