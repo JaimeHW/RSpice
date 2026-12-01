@@ -772,7 +772,7 @@ fn written_unit(text: &str, quantity: DesignVariableQuantity) -> Option<&str> {
 }
 
 /// `message` as a sentence: a capital first letter and a full stop.
-fn sentence(message: &str) -> String {
+pub(super) fn sentence(message: &str) -> String {
     let message = message.trim().trim_end_matches('.');
     let mut characters = message.chars();
     let Some(first) = characters.next() else {

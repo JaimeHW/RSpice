@@ -249,3 +249,14 @@ fn the_options_page_carries_every_option_the_engine_reads() {
         );
     }
 }
+
+/// With no test open, which only a broken project reaches, the Analyses
+/// page says so in sentences, not in the plan's lower-case fragments.
+#[test]
+fn with_no_test_open_the_analyses_page_says_so_in_sentences() {
+    let rendered = render_with(SimulationPage::Analyses, 1600.0, |app| {
+        app.state.model.sim_setup.analysis_plan = None;
+    });
+    assert!(rendered.contains("No test is open."), "{rendered}");
+    assert!(!rendered.contains("no test is open"), "{rendered}");
+}

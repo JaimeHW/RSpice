@@ -633,7 +633,11 @@ pub(super) fn analysis_list(
         Ok(rows) => rows,
         Err(error) => {
             flat_notice(ui, |ui| {
-                page_kit::note_line(ui, &error, page_kit::Tone::Error);
+                page_kit::note_line(
+                    ui,
+                    &super::page_variables::sentence(&error),
+                    page_kit::Tone::Error,
+                );
             });
             return;
         }

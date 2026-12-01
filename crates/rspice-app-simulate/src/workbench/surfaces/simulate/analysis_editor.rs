@@ -306,8 +306,16 @@ pub(super) fn analysis_editor(
             cx.state.simulation_surface_editor_anchor_y = None;
             record_failure(cx, &error);
             flat_notice(ui, |ui| {
-                page_kit::note_line(ui, "Plan unavailable", page_kit::Tone::Error);
-                page_kit::note_line(ui, &error, page_kit::Tone::Dim);
+                page_kit::note_line(
+                    ui,
+                    "The test's analyses cannot be shown.",
+                    page_kit::Tone::Error,
+                );
+                page_kit::note_line(
+                    ui,
+                    &super::page_variables::sentence(&error),
+                    page_kit::Tone::Dim,
+                );
             });
             return;
         }
