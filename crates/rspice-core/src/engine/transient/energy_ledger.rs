@@ -114,6 +114,14 @@ struct Part {
     main: bool,
 }
 
+/// The point a step leaves from: its time, every part's terminal voltages and currents, and
+/// each device's main current.
+struct Point {
+    time: Value,
+    terminals: Vec<(Value, Value)>,
+    current: Vec<Value>,
+}
+
 /// The deck's clock, for the report's last-whole-period window.
 #[derive(Debug, Clone, Copy)]
 struct Clock {
@@ -132,7 +140,7 @@ pub(super) struct EnergyMeter {
     terminals: Vec<(Value, Value)>,
     current: Vec<Value>,
     /// The same at the point the next step leaves from.
-    last: Option<(Value, Vec<(Value, Value)>, Vec<Value>)>,
+    last: Option<Point>,
     /// Each device's energy and integral of its main current's square so far.
     energy: Vec<Value>,
     current_squared: Vec<Value>,
@@ -642,6 +650,14 @@ impl EnergyMeter {
         }
     }
 
+    fn point(&self, time: Value) -> Point {
+        Point {
+            time,
+            terminals: self.terminals.clone(),
+            current: self.current.clone(),
+        }
+    }
+
     /// The run's first point.
     pub(super) fn start(
         &mut self,
@@ -652,7 +668,7 @@ impl EnergyMeter {
     ) -> Result<(), SimulationError> {
         self.measure(time, circuit, solution, sources)?;
         self.record(time);
-        self.last = Some((time, self.terminals.clone(), self.current.clone()));
+        self.last = Some(self.point(time));
         Ok(())
     }
 
@@ -668,7 +684,12 @@ impl EnergyMeter {
     ) -> Result<(), SimulationError> {
         self.measure(time, circuit, solution, sources)?;
         let held = method == IntegrationMethod::BackwardEuler;
-        if let Some((from, terminals, current)) = &mut self.last {
+        if let Some(Point {
+            time: from,
+            terminals,
+            current,
+        }) = &mut self.last
+        {
             let step = time - *from;
             for part in &self.parts {
                 let range = part.first..part.first + part.tap.terminals();
@@ -698,7 +719,7 @@ impl EnergyMeter {
             terminals.copy_from_slice(&self.terminals);
             current.copy_from_slice(&self.current);
         } else {
-            self.last = Some((time, self.terminals.clone(), self.current.clone()));
+            self.last = Some(self.point(time));
         }
         self.record(time);
         Ok(())
@@ -714,7 +735,7 @@ impl EnergyMeter {
         sources: TransientSampleSources<'_>,
     ) -> Result<(), SimulationError> {
         self.measure(time, circuit, solution, sources)?;
-        self.last = Some((time, self.terminals.clone(), self.current.clone()));
+        self.last = Some(self.point(time));
         Ok(())
     }
 
