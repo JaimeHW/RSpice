@@ -16,6 +16,7 @@ pub(super) mod analysis;
 mod assertion;
 mod bias;
 mod options;
+mod wave;
 pub(super) use options::parse_options_command;
 
 pub(super) fn parse_command(
@@ -47,6 +48,7 @@ pub(super) fn parse_command(
         assertions,
         vector_files,
         bias_files,
+        wave_files,
         saves,
         output_requests,
         startup_directives,
@@ -362,6 +364,18 @@ pub(super) fn parse_command(
                     .loads
                     .push(bias::parse_loadbias_command(stream, line_num, origin)?);
             }
+        }
+        ".WAVE" => {
+            let Some(wave_files) = wave_files else {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: ".WAVE writes a file for the whole deck; it cannot be written inside \
+                              a .SUBCKT body"
+                        .to_string(),
+                }
+                .into());
+            };
+            wave_files.push(wave::parse_wave_command(stream, line_num, params, origin)?);
         }
         ".SAVE" | ".PROBE" => {
             let directive = if cmd == ".SAVE" {

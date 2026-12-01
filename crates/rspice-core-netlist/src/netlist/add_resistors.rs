@@ -763,6 +763,7 @@ fn clone_netlist_with_abort(
     let measurements = clone_slice(&source.measurements, abort)?;
     let assertions = clone_slice(&source.assertions, abort)?;
     let vector_files = clone_slice(&source.vector_files, abort)?;
+    let wave_files = clone_slice(&source.wave_files, abort)?;
     check_abort(abort)?;
     let saves = source.saves.clone();
     check_abort(abort)?;
@@ -802,6 +803,7 @@ fn clone_netlist_with_abort(
         measurements,
         assertions,
         vector_files,
+        wave_files,
         saves,
         output_requests,
         options,

@@ -95,7 +95,7 @@ fn take_authored_initcond_path(stream: &mut TokenStream) -> Option<String> {
     quoted_path_lexeme(stream).or_else(|| take_authored_initcond_token(stream))
 }
 
-fn take_authored_initcond_token(stream: &mut TokenStream) -> Option<String> {
+pub(super) fn take_authored_initcond_token(stream: &mut TokenStream) -> Option<String> {
     let first = stream.peek().clone();
     if matches!(first.kind, TokenKind::Newline | TokenKind::Eof) {
         return None;

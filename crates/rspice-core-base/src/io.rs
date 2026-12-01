@@ -20,10 +20,14 @@
 //! [`wav`] is LTspice's PCM `.wav` layout: the file `.WAVE` writes and a
 //! `wavefile=` source reads, one codec for both directions.
 //!
+//! [`deck_file`] is where a file a deck's card names may go: under the
+//! deck's own folder, never outside it.
+//!
 //! Waveform *compression* is not here. `TransientResultCompressed` is a shape
 //! of transient result rather than a file format, so it lives beside the
 //! uncompressed one in `engine`.
 
+pub mod deck_file;
 pub mod hdf5;
 pub mod json;
 pub mod ltspice_raw;

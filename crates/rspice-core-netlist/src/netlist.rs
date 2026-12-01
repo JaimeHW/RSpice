@@ -73,6 +73,8 @@ mod spectre_statistics;
 pub mod spef;
 mod startup;
 mod topology;
+pub mod wave_file;
+pub use wave_file::WaveFile;
 mod xspice_params;
 mod xspice_parser;
 #[doc(hidden)]
@@ -1341,6 +1343,8 @@ pub struct Netlist {
     /// report checks after a transient. The file is read when the circuit is
     /// built, so a prepared run reads the bytes it sealed.
     pub vector_files: Vec<VectorFileReference>,
+    /// `.WAVE` cards in deck order: the WAV files a transient writes.
+    pub wave_files: Vec<WaveFile>,
     /// Output selection from .SAVE/.PROBE/.PRINT/.PLOT commands
     pub saves: SaveSet,
     /// Typed source/provenance sidecar for every output-producing directive.
@@ -4187,6 +4191,7 @@ impl Default for Netlist {
             measurements: Vec::new(),
             assertions: Vec::new(),
             vector_files: Vec::new(),
+            wave_files: Vec::new(),
             saves: SaveSet::default(),
             output_requests: Vec::new(),
             options: SimulationOptions::default(),
