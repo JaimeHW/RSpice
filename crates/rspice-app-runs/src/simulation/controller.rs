@@ -70,6 +70,8 @@ pub use deck_preparation::{
 #[cfg(any(test, feature = "test-support"))]
 pub use deck_preparation::{DeckPreparationHold, prepare_deck_runs_away_here};
 mod engine_check;
+#[cfg(any(test, feature = "test-support"))]
+pub use engine_check::HeldStage;
 pub use engine_check::{
     LocalCheckRun, LocalChecks, PreflightOutcome, PreflightStage, PreflightVerdict,
 };

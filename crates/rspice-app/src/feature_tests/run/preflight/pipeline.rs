@@ -75,7 +75,9 @@ fn design_is_checked(app: &RSpiceApp) -> bool {
 #[test]
 fn a_press_returns_before_its_design_is_checked_or_its_run_prepared() {
     let mut app = inverter_over_a_run_set();
-    let release = app.simulation_controller.hold_next_preflight_worker();
+    let release = app
+        .simulation_controller
+        .hold_next_preflight_worker(HeldStage::Checking);
 
     start(&mut app.state, &mut app.simulation_controller, true);
 
@@ -138,32 +140,31 @@ fn a_press_returns_before_its_design_is_checked_or_its_run_prepared() {
     );
 }
 
-/// Stop while the worker checks the design ends the pass on the next frame.
-/// The worker stops at its next stage boundary and never prepares the run,
-/// and nothing is left behind: no design check, no run retained, no report,
-/// no findings, nothing queued.
-#[test]
-fn stop_while_the_design_is_checked_queues_nothing_and_leaves_nothing_behind() {
-    use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticOwner;
-
+/// Press Run on the inverter with the worker held as it enters `stage`,
+/// press Stop there, let the worker go and let it end.
+fn stopped_at(stage: HeldStage) -> RSpiceApp {
     let mut app = inverter_over_a_run_set();
-    let release = app.simulation_controller.hold_next_preflight_worker();
+    let release = app.simulation_controller.hold_next_preflight_worker(stage);
     start(&mut app.state, &mut app.simulation_controller, true);
-    assert_eq!(
-        app.simulation_controller.preflight_stage(),
-        Some(PreflightStage::Checking)
-    );
+    app.await_preflight_stage(stage);
 
     assert!(app.command_key_enabled(SimulateCommand::Stop.key()));
     app.execute_command_key(SimulateCommand::Stop.key());
     poll(&mut app.state, &mut app.simulation_controller);
-    release.send(()).expect("the worker waits to check");
+    release.send(()).expect("the worker waits where it is held");
     await_workers(&app, 1);
     poll(&mut app.state, &mut app.simulation_controller);
+    app
+}
+
+/// What a stopped pass leaves: no run retained, no report, no findings,
+/// nothing queued, the stop stated, and a worker that ran `stages` and no
+/// further.
+fn assert_stopped_after(app: &RSpiceApp, stages: &[&str]) {
+    use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticOwner;
 
     assert!(app.state.runs.preflight.checking.is_none());
     assert!(app.simulation_controller.preflight_stage().is_none());
-    assert!(!design_is_checked(&app));
     assert!(app.simulation_controller.retained_run_deck().is_none());
     assert!(app.state.runs.preflight.report.is_none());
     assert!(!app.state.model.simulation.execution.trigger_simulation);
@@ -181,36 +182,70 @@ fn stop_while_the_design_is_checked_queues_nothing_and_leaves_nothing_behind() {
             .iter()
             .map(|(stage, _)| *stage)
             .collect::<Vec<_>>(),
-        ["checking", "finished"],
-        "the worker stops before it prepares anything"
+        stages,
     );
     assert!(
-        stated(&app, "Check stopped: you stopped it"),
+        stated(app, "Check stopped: you stopped it"),
         "the stop is stated"
     );
 }
 
-/// An edit while the worker prepares drops the retained run at its commit
-/// boundary, as every edit does. The pass still finishes, and what it found —
-/// the engine's refusal of the forced node — is published against the design
-/// as it stood at the press, so it reads stale. Nothing is retained or queued.
+/// Stop before the worker checks the design ends the pass on the next
+/// frame. The worker checks nothing and never prepares the run, and nothing
+/// is left behind.
 #[test]
-fn an_edit_during_preparation_queues_nothing_and_stales_what_the_pass_found() {
+fn stop_while_the_design_is_checked_queues_nothing_and_leaves_nothing_behind() {
+    let app = stopped_at(HeldStage::Checking);
+
+    assert_stopped_after(&app, &["checking", "finished"]);
+    assert!(!design_is_checked(&app));
+}
+
+/// Stop once the design is checked, before the run is prepared, ends the
+/// pass on the next frame: the worker prepares nothing, and nothing the pass
+/// decided is left behind.
+#[test]
+fn stop_before_the_run_is_prepared_queues_nothing() {
+    let app = stopped_at(HeldStage::Preparing);
+
+    assert_stopped_after(&app, &["checking", "preparing", "finished"]);
+}
+
+/// Stop once the run is prepared, before the engine builds its decks, ends
+/// the pass on the next frame: the engine builds nothing, and the prepared
+/// run is not retained.
+#[test]
+fn stop_before_the_engine_builds_anything_queues_nothing() {
+    let app = stopped_at(HeldStage::EngineChecking);
+
+    assert_stopped_after(
+        &app,
+        &["checking", "preparing", "engine checking", "finished"],
+    );
+}
+
+/// An edit while the worker is held at `stage` drops the retained run at its
+/// commit boundary, as every edit does. The pass still finishes, and what it
+/// found — the engine's refusal of the forced node — is published against
+/// the design as it stood at the press, so it reads stale. Nothing is
+/// retained or queued.
+fn an_edit_at_a_stage_queues_nothing_and_stales_what_the_pass_found(stage: HeldStage) {
     use rspice_app_state::state::{ComponentType, Point};
     use rspice_app_state::workbench::app_state::diagnostic_store::{
         BatchStanding, DiagnosticOwner,
     };
 
     let (mut app, _) = app_with_a_forced_capacitor_island(true);
-    let release = app.simulation_controller.hold_next_preflight_worker();
+    let release = app.simulation_controller.hold_next_preflight_worker(stage);
     start(&mut app.state, &mut app.simulation_controller, true);
+    app.await_preflight_stage(stage);
 
     app.state
         .model
         .schematic
         .add_component(ComponentType::Resistor, Point::new(300, 300));
     app.invalidate_simulation_preflight();
-    release.send(()).expect("the worker waits to check");
+    release.send(()).expect("the worker waits where it is held");
     app.settle_preflight();
 
     assert!(!app.state.model.simulation.execution.trigger_simulation);
@@ -249,12 +284,29 @@ fn an_edit_during_preparation_queues_nothing_and_stales_what_the_pass_found() {
     );
 }
 
+#[test]
+fn an_edit_while_the_design_is_checked_queues_nothing_and_stales_what_the_pass_found() {
+    an_edit_at_a_stage_queues_nothing_and_stales_what_the_pass_found(HeldStage::Checking);
+}
+
+#[test]
+fn an_edit_during_preparation_queues_nothing_and_stales_what_the_pass_found() {
+    an_edit_at_a_stage_queues_nothing_and_stales_what_the_pass_found(HeldStage::Preparing);
+}
+
+#[test]
+fn an_edit_while_the_engine_builds_queues_nothing_and_stales_what_the_pass_found() {
+    an_edit_at_a_stage_queues_nothing_and_stales_what_the_pass_found(HeldStage::EngineChecking);
+}
+
 /// A second Run press while the design is as the pass in flight froze it
 /// joins that pass: one worker prepares one run, and it is queued once.
 #[test]
 fn a_second_run_press_on_the_unedited_design_joins_the_pass_in_flight() {
     let mut app = inverter_over_a_run_set();
-    let release = app.simulation_controller.hold_next_preflight_worker();
+    let release = app
+        .simulation_controller
+        .hold_next_preflight_worker(HeldStage::Checking);
     start(&mut app.state, &mut app.simulation_controller, false);
     start(&mut app.state, &mut app.simulation_controller, true);
     assert!(
@@ -286,7 +338,9 @@ fn a_second_run_press_on_the_unedited_design_joins_the_pass_in_flight() {
 #[test]
 fn a_run_press_after_an_edit_restarts_the_pass_on_the_edited_design() {
     let mut app = inverter_over_a_run_set();
-    let release = app.simulation_controller.hold_next_preflight_worker();
+    let release = app
+        .simulation_controller
+        .hold_next_preflight_worker(HeldStage::Checking);
     start(&mut app.state, &mut app.simulation_controller, true);
 
     app.state

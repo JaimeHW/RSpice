@@ -163,29 +163,41 @@ fn a_rule_the_deck_demotes_lets_the_page_preflight_and_the_run_through_alike() {
     );
 }
 
-/// Press Run on the divider with a label on nothing, change what the rules
-/// say about it with `edit` while the worker prepares the run, and finish the
-/// pass.
-fn run_with_the_rules_edited_in_flight(edit: impl FnOnce(&mut AppState)) -> RSpiceApp {
+/// The divider with a label on nothing, its design checked, so a pass
+/// pressed on it does not check it again.
+fn checked_app_with_a_spare_label() -> RSpiceApp {
     let mut app = runnable_app();
     app.state
         .model
         .schematic
         .add_net_label(Point::new(600, 600), "spare".to_owned());
     app.state.sync_active_schematic_to_workspace();
-    let release = app.simulation_controller.hold_next_preflight_worker();
+    rspice_app_runs::workbench::preflight::check_design(&mut app.state).expect("the design checks");
+    app
+}
+
+/// Press Run on the divider with a label on nothing, checked at the press,
+/// change what the rules say about it with `edit` while the worker is held
+/// before it prepares the run, and finish the pass.
+fn run_with_the_rules_edited_in_flight(edit: impl FnOnce(&mut AppState)) -> RSpiceApp {
+    let mut app = checked_app_with_a_spare_label();
+    let release = app
+        .simulation_controller
+        .hold_next_preflight_worker(HeldStage::Preparing);
     start(&mut app.state, &mut app.simulation_controller, true);
+    app.await_preflight_stage(HeldStage::Preparing);
     edit(&mut app.state);
     release.send(()).expect("the worker waits to prepare");
     app.settle_preflight();
     app
 }
 
-/// A deck or a waiver edited while a pass builds its decks moves none of the
-/// revisions the pass inspected, and the dispatch refuses the run over it.
-/// The pass is held to the dispatch's identity of what it prepared, so it
-/// concludes stale: nothing is authorized or queued under rules that no
-/// longer stand.
+/// A deck or a waiver edited while a pass prepares the run moves none of the
+/// revisions the pass inspected, and the design was checked before the
+/// press, so no check of the pass's own stands in the way. What holds the
+/// pass is the identity of what the run reads, taken at the press, which
+/// the dispatch refuses the run over too: the pass concludes stale, and
+/// nothing is authorized or queued under rules that no longer stand.
 #[test]
 fn rules_edited_during_a_pass_authorize_nothing() {
     let promoted = run_with_the_rules_edited_in_flight(|state| {
@@ -264,23 +276,69 @@ fn a_run_press_after_the_rules_change_in_flight_restarts_the_pass() {
     }
 }
 
-/// Press Run on the divider with a label on nothing, change what the rules
-/// say about it with `edit` while the worker prepares the run, press Run
-/// again, and finish whatever pass that leaves.
+/// Press Run on the divider with a label on nothing, checked at the press,
+/// change what the rules say about it with `edit` while the worker is held
+/// before it prepares the run, press Run again, and finish whatever pass
+/// that leaves.
 fn run_again_with_the_rules_edited_in_flight(edit: impl FnOnce(&mut AppState)) -> RSpiceApp {
+    let mut app = checked_app_with_a_spare_label();
+    let release = app
+        .simulation_controller
+        .hold_next_preflight_worker(HeldStage::Preparing);
+    start(&mut app.state, &mut app.simulation_controller, true);
+    app.await_preflight_stage(HeldStage::Preparing);
+    edit(&mut app.state);
+    start(&mut app.state, &mut app.simulation_controller, true);
+    release.send(()).expect("the stale worker waits to prepare");
+    app.settle_preflight();
+    app
+}
+
+/// A pass pressed on a design already checked, and blocked by an error the
+/// rules raise, decides nothing once the rules change while it runs: the
+/// edit moves none of the revisions its report names, nor any check of the
+/// pass's own, but it moves what the run reads, so the blocked verdict is
+/// not kept as the design's.
+#[test]
+fn a_blocked_pass_over_a_checked_design_keeps_no_verdict_once_the_rules_change() {
+    let set_orphan_label = |app: &mut RSpiceApp, severity| {
+        app.state
+            .model
+            .workspace
+            .content
+            .design_rules
+            .set_severity(DrcViolationType::OrphanNetLabel, severity)
+            .expect("an orphan label's severity may be set");
+    };
     let mut app = runnable_app();
     app.state
         .model
         .schematic
         .add_net_label(Point::new(600, 600), "spare".to_owned());
     app.state.sync_active_schematic_to_workspace();
-    let release = app.simulation_controller.hold_next_preflight_worker();
+    set_orphan_label(&mut app, DrcSeverity::Error);
+    rspice_app_runs::workbench::preflight::check_design(&mut app.state).expect("the design checks");
+    let release = app
+        .simulation_controller
+        .hold_next_preflight_worker(HeldStage::Checking);
     start(&mut app.state, &mut app.simulation_controller, true);
-    edit(&mut app.state);
-    start(&mut app.state, &mut app.simulation_controller, true);
-    release.send(()).expect("the stale worker waits to prepare");
+    app.await_preflight_stage(HeldStage::Checking);
+    set_orphan_label(&mut app, DrcSeverity::Warning);
+    release.send(()).expect("the worker waits to check");
     app.settle_preflight();
-    app
+
+    assert!(
+        app.state.runs.preflight.report.is_none(),
+        "no blocked verdict is kept: {:?}",
+        app.state.runs.preflight.report
+    );
+    assert!(!app.state.model.simulation.execution.trigger_simulation);
+    assert!(
+        app.state.model.log_buffer.entries().any(|entry| entry
+            .message
+            .starts_with("Check stopped: the design changed")),
+        "the staleness is stated"
+    );
 }
 
 /// What waives the page's finding of `rule`, as its row offers it.

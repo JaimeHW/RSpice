@@ -7,6 +7,7 @@
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use crate::workbench::diagnostic_routes::apply_remediation;
+use rspice_app_runs::simulation::controller::HeldStage;
 use rspice_app_runs::workbench::preflight::{
     collect_report, poll, preparation_remediation, queue_retained_run, start,
     temperature_validity_advisories,
@@ -39,6 +40,29 @@ mod waivers;
 impl RSpiceApp {
     /// Block until the pass in flight has a verdict, and finish it, as the
     /// frame loop would on the frame that finds it.
+    /// Wait until the pass's worker has entered `stage`, where a test holds
+    /// it.
+    pub(crate) fn await_preflight_stage(&self, stage: HeldStage) {
+        let name = match stage {
+            HeldStage::Checking => "checking",
+            HeldStage::Preparing => "preparing",
+            HeldStage::EngineChecking => "engine checking",
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while !self
+            .simulation_controller
+            .preflight_worker_stages()
+            .iter()
+            .any(|(entered, _)| *entered == name)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker did not reach {name}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     pub(crate) fn settle_preflight(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
         while self.state.runs.preflight.checking.is_some() {
@@ -1090,13 +1114,17 @@ fn a_transient_only_plan_is_not_refused_for_a_forced_island() {
 }
 
 /// Stop while the engine builds a Run press's decks ends the pass on the next
-/// frame, whether or not its verdict has landed: nothing it found is
-/// published, the run it checked is not authorized, and nothing is queued.
+/// frame: nothing it found is published, the run it checked is not
+/// authorized, and nothing is queued.
 #[test]
 fn stop_during_the_engine_pass_authorizes_and_queues_nothing() {
     let (mut app, _) = app_with_a_forced_capacitor_island(false);
+    let release = app
+        .simulation_controller
+        .hold_next_preflight_worker(HeldStage::EngineChecking);
 
     start(&mut app.state, &mut app.simulation_controller, true);
+    app.await_preflight_stage(HeldStage::EngineChecking);
     assert!(
         app.state.runs.preflight.run_awaits_check(),
         "the press waits on the engine's pass over its decks"
@@ -1104,6 +1132,9 @@ fn stop_during_the_engine_pass_authorizes_and_queues_nothing() {
     assert!(app.command_key_enabled(SimulateCommand::Stop.key()));
     app.execute_command_key(SimulateCommand::Stop.key());
     app.settle_preflight();
+    release
+        .send(())
+        .expect("the worker waits for the engine's pass");
 
     assert!(app.state.runs.preflight.checking.is_none());
     assert!(app.state.runs.preflight.report.is_none());

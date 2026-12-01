@@ -387,18 +387,41 @@ impl SimulationController {
     }
 }
 
-/// Test-only control of the pipeline's worker: hold it before its first
-/// stage, and record which thread ran each stage.
+/// The stage a test holds a pipeline's worker at.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldStage {
+    /// Before it checks the design and collects what stops the run.
+    Checking,
+    /// Before it prepares the run.
+    Preparing,
+    /// Before the engine builds the decks.
+    EngineChecking,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl HeldStage {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Checking => "checking",
+            Self::Preparing => "preparing",
+            Self::EngineChecking => "engine checking",
+        }
+    }
+}
+
+/// Test-only control of the pipeline's worker: hold it before a stage, and
+/// record which thread ran each stage.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct PreflightTestHooks {
-    gate: Option<mpsc::Receiver<()>>,
+    gate: Option<(HeldStage, mpsc::Receiver<()>)>,
     stages: Arc<Mutex<Vec<(&'static str, std::thread::ThreadId)>>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) struct WorkerHooks {
-    gate: std::cell::Cell<Option<mpsc::Receiver<()>>>,
+    gate: std::cell::Cell<Option<(HeldStage, mpsc::Receiver<()>)>>,
     stages: Arc<Mutex<Vec<(&'static str, std::thread::ThreadId)>>>,
 }
 
@@ -414,14 +437,17 @@ impl PreflightTestHooks {
 
 #[cfg(any(test, feature = "test-support"))]
 impl WorkerHooks {
-    /// Record the stage beginning on this thread. The first stage the worker
-    /// enters waits until the test releases it, when it holds it.
+    /// Record the stage beginning on this thread. The stage the test holds
+    /// the worker at waits until the test releases it.
     fn enter(&self, stage: &'static str) {
         if let Ok(mut stages) = self.stages.lock() {
             stages.push((stage, std::thread::current().id()));
         }
-        if let Some(gate) = self.gate.take() {
-            let _ = gate.recv();
+        match self.gate.take() {
+            Some((held, gate)) if held.name() == stage => {
+                let _ = gate.recv();
+            }
+            other => self.gate.set(other),
         }
     }
 }
@@ -438,11 +464,12 @@ impl Drop for WorkerHooks {
 
 #[cfg(any(test, feature = "test-support"))]
 impl SimulationController {
-    /// Hold the next pipeline's worker before its first stage, until the
-    /// returned sender sends or is dropped.
-    pub fn hold_next_preflight_worker(&mut self) -> mpsc::Sender<()> {
+    /// Hold the next pipeline's worker as it enters `stage`, until the
+    /// returned sender sends or is dropped. A worker that ends before it
+    /// reaches the stage is not held.
+    pub fn hold_next_preflight_worker(&mut self, stage: HeldStage) -> mpsc::Sender<()> {
         let (release, gate) = mpsc::channel();
-        self.preflight_test_hooks.gate = Some(gate);
+        self.preflight_test_hooks.gate = Some((stage, gate));
         release
     }
 
