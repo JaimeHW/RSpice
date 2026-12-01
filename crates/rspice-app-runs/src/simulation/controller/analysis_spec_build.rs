@@ -181,11 +181,9 @@ mod manifest_tests {
     /// into the Simulate form's transient stop time is what the run is
     /// configured with.
     ///
-    /// `1ns` used to be refused outright by the parser behind this field — a
-    /// unit letter after a scale factor was an unsupported suffix — while `1A`
-    /// was accepted as 1e-18 seconds, because that table still had atto. Both
-    /// now read the way the engine reads them out of a deck: one nanosecond,
-    /// and one second with `A` as a neutral unit designator.
+    /// `1ns` and `1A` read the way the engine reads them out of a deck: one
+    /// nanosecond (a unit letter after a scale factor), and one second with `A`
+    /// as a neutral unit designator, never 1e-18 seconds.
     #[test]
     fn a_transient_stop_time_is_the_number_a_deck_would_read_from_the_same_text() {
         for (typed, expected) in [

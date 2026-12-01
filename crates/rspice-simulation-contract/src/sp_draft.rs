@@ -270,7 +270,7 @@ impl SpDialogState {
     /// `placed_port_count` is the design's answer, and it decides only the
     /// unchosen case: once the form has been told, the choice stands however
     /// the sheet is edited, because silently moving an analysis off the ports
-    /// it was configured against is the failure this switch replaces.
+    /// it was configured against is the failure this switch prevents.
     #[must_use]
     pub fn port_source(&self, placed_port_count: usize) -> SpPortSource {
         match self

@@ -29,9 +29,8 @@ pub enum SimulateCommand {
     /// Open the analysis catalogue over whatever workspace the reader is on.
     ///
     /// The navigator's creating action, the empty analysis rail and the
-    /// Simulate menu all arm the catalogue through this one command. They used
-    /// to set the four palette fields themselves, which is how the navigator
-    /// came to arm a modal on eight routes that had nothing drawing it.
+    /// Simulate menu all arm the catalogue through this one command, so no
+    /// route arms a modal that nothing draws.
     AddAnalysis,
     /// Add an empty test and open it with its name ready for typing, as the
     /// tests list's New test does.

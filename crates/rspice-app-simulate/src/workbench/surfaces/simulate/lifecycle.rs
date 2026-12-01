@@ -442,10 +442,8 @@ fn analysis_display_name(model: &Model, id: AnalysisInstanceId) -> String {
 /// Three outcomes, decided before anything opens.
 ///
 /// An analysis another one is bound to is *refused*. The plan's removal
-/// transaction refuses that case on exactly this predicate, so the destructive
-/// review this used to stage was a confirmation with only one possible ending:
-/// the reader authorised the removal, nothing was removed, and the notice they
-/// got afterwards named the blocking analyses by instance id. A refusal is not
+/// transaction refuses that case on exactly this predicate, so a confirmation
+/// could have only one ending, a removal that does not happen. A refusal is not
 /// a question, so it is not asked as one.
 ///
 /// An analysis with retained results and nothing bound to it is *reviewed*.

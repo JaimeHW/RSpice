@@ -78,12 +78,10 @@ pub struct PxfConfig {
     pub input_source: String,
     /// Input sideband index.
     ///
-    /// A PXF measures a transfer between a *pair* of sidebands — H(m -> n) and
-    /// H(n -> m) are different mixer paths, not one number read two ways — and
-    /// this is the half the form used to leave unsaid. It was pinned to a
-    /// literal `1` where the run configuration was built, so a mixer's
-    /// down-conversion path H(0 -> n) was not authorable from the Studio at
-    /// all while its up-conversion path was.
+    /// A PXF measures a transfer between a *pair* of sidebands (H(m -> n) and
+    /// H(n -> m) are different mixer paths, not one number read two ways), and
+    /// this is the input half, so a mixer's down-conversion path H(0 -> n) is
+    /// authored here as its up-conversion path is.
     pub input_sideband: i32,
     /// Maximum sideband index
     pub max_sideband: i32,

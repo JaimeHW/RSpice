@@ -61,10 +61,10 @@ pub fn parse_si_value(s: &str) -> Result<f64, ParseError> {
     let suffix = suffix.trim().to_lowercase();
 
     // No atto, in either spelling. `a` is a unit letter to every other reader
-    // in the toolchain — the engine's deck lexer has no atto at all — and the
-    // formatter below no longer writes one, so a decade nothing else reads
-    // would only be a way for an option's value to change meaning in transit.
-    // A sub-femto option is written and read as a plain exponent instead.
+    // in the toolchain (the engine's deck lexer has no atto at all) and the
+    // formatter below writes none, so a decade nothing else reads would only be
+    // a way for an option's value to change meaning in transit. A sub-femto
+    // option is written and read as a plain exponent instead.
     let decade = match suffix.as_str() {
         "" => 0,
         "t" | "tera" => 12,
@@ -87,7 +87,7 @@ pub fn parse_si_value(s: &str) -> Result<f64, ParseError> {
 ///
 /// `45u` is not `45.0 * 1e-6`: that product carries the rounding of the
 /// multiplication, so the value drifts by an ulp and a round trip through the
-/// options dialog no longer returns the number the user typed. Folding the
+/// options dialog would not return the number the user typed. Folding the
 /// decade into the literal's own exponent instead hands the whole thing to the
 /// correctly-rounded float parser, which returns the nearest double to the
 /// decimal value exactly once.
@@ -144,11 +144,10 @@ pub fn format_si_value(v: f64) -> String {
         return format!("{v}");
     };
 
-    // Below femto the ladder stops. The decade under it used to be written
-    // `a`, which the parser above no longer reads and no deck reader ever did,
-    // so a sub-femto option is written as the plain exponent every reader in
-    // the toolchain takes — and `{:e}` is already the shortest text that reads
-    // back as exactly this double, which is what this pair is for.
+    // Below femto the ladder stops: no reader in the toolchain takes a suffix
+    // for the decade under it, so a sub-femto option is written as the plain
+    // exponent every reader takes, and `{:e}` is already the shortest text that
+    // reads back as exactly this double, which is what this pair is for.
     if exponent < -15 {
         return format!("{mantissa}e{exponent}");
     }
@@ -309,8 +308,8 @@ mod tests {
     }
 
     /// The decade below femto has no suffix any reader in the toolchain takes,
-    /// so an option that lands there is written as an exponent and read back
-    /// as one. `1a` is not a value here any more, in either spelling.
+    /// so an option that lands there is written as an exponent and read back as
+    /// one. `1a` is not a value here, in either spelling.
     #[test]
     fn a_sub_femto_option_is_written_and_read_as_a_plain_exponent() {
         assert_eq!(format_si_value(1e-18), "1e-18");

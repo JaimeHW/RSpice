@@ -300,13 +300,10 @@ impl PlanRemovalRefusal {
     /// would have used.
     ///
     /// Not a review, and deliberately not shaped like one. The removal
-    /// transaction refuses an analysis any other instance is still bound to,
-    /// so a destructive confirmation for that case was a question whose only
-    /// answer was a refusal notice a frame later — the reader authorised the
-    /// removal, nothing was removed, and what they were told afterwards named
-    /// the blocking analyses by instance id. There is no primary action that
-    /// destroys anything here: the only thing to do about a blocked removal is
-    /// to go and look at what is blocking it.
+    /// transaction refuses an analysis any other instance is still bound to, so
+    /// a destructive confirmation for that case could only end in a refusal.
+    /// There is no primary action that destroys anything here: the only thing
+    /// to do about a blocked removal is to go and look at what is blocking it.
     pub(crate) fn process(&mut self, ctx: &Context) {
         if self.analysis.is_none() {
             return;

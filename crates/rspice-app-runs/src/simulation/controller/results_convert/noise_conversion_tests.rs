@@ -438,12 +438,11 @@ fn an_oscillator_publishes_the_carrier_it_converged_at_not_the_authored_guess() 
 
 /// With no carrier captured, a phase-noise result is refused, not guessed.
 ///
-/// Every dBc/Hz level in the spectrum is stated relative to the carrier,
-/// so a result that cannot say which carrier it was measured against is
-/// not a weaker result -- it is an unreadable one. Publishing the authored
-/// fundamental in its place is what made this look survivable: the field
-/// was always populated, and always plausible, and for an oscillator
-/// always wrong.
+/// Every dBc/Hz level in the spectrum is stated relative to the carrier, so a
+/// result that cannot say which carrier it was measured against is not a weaker
+/// result, it is an unreadable one. Publishing the authored fundamental in its
+/// place would make it look survivable: the field would always be populated,
+/// and always plausible, and for an oscillator always wrong.
 ///
 /// Dispatch cannot actually reach this state -- `validate_for_spec`
 /// refuses a `.PNOISE` task that carries no periodic-state artifact before

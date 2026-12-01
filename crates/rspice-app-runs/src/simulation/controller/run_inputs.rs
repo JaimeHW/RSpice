@@ -3,15 +3,12 @@
 //!
 //! A Run press prepares its run on a worker from inputs frozen at the press,
 //! has the engine build every deck, and retains the run once nothing refuses
-//! it; Validate prepares a manual deck and retains it. Dispatch used to
-//! prepare the whole run again from the live session and dispatch only if the
-//! two digests agreed: a second preparation, in the frame that starts the
-//! run, twelve seconds on a 14-family PDK design and five and a half on a
-//! half-megabyte deck in a debug build. The preparation that authorized the
-//! run is now the authority. Dispatch runs that snapshot, and in its frame
-//! checks only that nothing the snapshot was prepared from has moved since;
-//! when anything has, the run is refused and nothing is prepared or
-//! dispatched.
+//! it; Validate prepares a manual deck and retains it. The preparation that
+//! authorized the run is the authority: dispatch runs that snapshot, and in its
+//! frame checks only that nothing the snapshot was prepared from has moved
+//! since; when anything has, the run is refused and nothing is prepared or
+//! dispatched. A second preparation in the frame that starts the run would cost
+//! seconds on a PDK design.
 //!
 //! What a run is prepared from is the session state that
 //! `run_preparation_inputs` lends; for a run set, the configured root's

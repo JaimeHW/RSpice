@@ -3,9 +3,9 @@
 //!
 //! Four surfaces have to agree about which points an analysis visits: the Run
 //! Set page's forecast, its resolved point table, the specification registry's
-//! coverage advisory, and the Analyses page's own control. Each used to answer
-//! the question by multiplying the whole plan by the whole matrix, which is
-//! exactly the arithmetic participation exists to stop.
+//! coverage advisory, and the Analyses page's own control. None of them answers
+//! by multiplying the whole plan by the whole matrix, which is exactly the
+//! arithmetic participation exists to stop.
 //!
 //! [`PlanParticipation`] resolves it once per frame from the working plan and
 //! the working run set, through the same
@@ -147,14 +147,14 @@ impl PlanParticipation {
     /// refused participation visits nothing: it resolves to no point of the
     /// declared space at all.
     ///
-    /// This used to answer `true` everywhere for a refused instance, to keep a
-    /// per-point cost conservative. What that produced was a row whose "At"
-    /// cell excluded the instance, whose "Tasks" cell charged for it, and whose
-    /// hover named neither. The conservative number is still taken where the
-    /// budget is actually checked — [`super::workload::PlanWorkload`] prices a
-    /// refused instance at the whole matrix, because pricing it at zero is how
-    /// a budget silently shrinks — and the point table states that under itself
-    /// rather than folding it into a cell.
+    /// A refused instance answers `false` everywhere. Answering `true` to keep
+    /// a per-point cost conservative would give a row whose "At" cell excluded
+    /// the instance, whose "Tasks" cell charged for it, and whose hover named
+    /// neither. The conservative number is taken where the budget is actually
+    /// checked ([`super::workload::PlanWorkload`] prices a refused instance at
+    /// the whole matrix, because pricing it at zero is how a budget silently
+    /// shrinks), and the point table states that under itself rather than
+    /// folding it into a cell.
     ///
     /// A run set with no axes runs everything once, so its single point holds
     /// every instance.
@@ -505,9 +505,10 @@ const NAMED_DROPPED_POINTS: usize = 4;
 /// The points `keys` name, spelled the way the point table's `Point` column
 /// spells them.
 ///
-/// The refusal used to print the keys themselves — `dimension-cload-value-001`
-/// and its siblings — which names a row the operator can see on the page under
-/// a completely different name, and leaves them nothing to act on.
+/// The refusal names points as the table does, never by their keys
+/// (`dimension-cload-value-001` and its siblings), which name a row the
+/// operator can see on the page under a completely different name and leave
+/// them nothing to act on.
 fn dropped_point_names(state: &run_set::RunSetState, keys: &[String]) -> String {
     let named = keys
         .iter()

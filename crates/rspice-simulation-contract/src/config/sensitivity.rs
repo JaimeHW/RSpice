@@ -4,12 +4,12 @@ use crate::config::FrequencySweep;
 
 //=============================================================================
 
-/// What a plan saved before the filter existed computed.
+/// What a plan with no filter of its own computes.
 ///
-/// The Studio used to loop the engine's single-parameter primitive over every
-/// finite `.PARAM` of the deck, which is exactly the set `PARAM:*` names. A
-/// restored plan therefore states that in the engine's own words rather than
-/// silently becoming a different run under the same digest.
+/// `PARAM:*` names every finite `.PARAM` of the deck, which is the set such a
+/// plan computes the sensitivity to, so a restored plan states that in the
+/// engine's own words rather than silently becoming a different run under the
+/// same digest.
 pub const DESIGN_PARAMETERS_FILTER: &str = "PARAM:*";
 
 /// The serde default for every persisted and transported `filter` field.
@@ -213,9 +213,8 @@ impl SensitivityConfig {
                         "DEC/OCT sensitivity requires a positive start frequency".to_string(),
                     );
                 }
-                // An AC study with no frequency has no grid to solve on. It
-                // used to run silently at 1 Hz, which answered a question
-                // nobody asked.
+                // An AC study with no frequency has no grid to solve on;
+                // running it at 1 Hz would answer a question nobody asked.
                 None => errors.push("AC sensitivity requires a start frequency".to_string()),
                 Some(_) => {}
             }

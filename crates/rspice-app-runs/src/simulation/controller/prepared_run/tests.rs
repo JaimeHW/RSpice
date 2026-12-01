@@ -1679,15 +1679,13 @@ fn a_generated_run_set_names_its_unresolved_device_models() {
 /// A design whose root is sound and whose instantiated cell is not cannot be
 /// prepared, because the source checks read the whole hierarchy.
 ///
-/// Before they did, a defect one level down was invisible to the run gate:
-/// the deck emitted, the design checks passed on the root alone, and the
-/// solver met a circuit nobody had been told about. The cell here holds two
-/// independent voltage sources across one pair of nodes — a loop of ideal
-/// sources the solver cannot stamp, which is an error wherever it is drawn.
-/// The deck still emits, so the refusal is the checks' judgement about the
-/// circuit and not the generator's about the deck; and it is that one finding,
-/// stated inside the occurrence, so neither a check that stopped walking nor
-/// a refusal for some other reason passes this.
+/// Checks that read the root alone would let a defect one level down reach the
+/// solver. The cell here holds two independent voltage sources across one pair
+/// of nodes, a loop of ideal sources the solver cannot stamp, which is an error
+/// wherever it is drawn. The deck still emits, so the refusal is the checks'
+/// judgement about the circuit and not the generator's about the deck; and it
+/// is that one finding, stated inside the occurrence, so neither a check that
+/// stopped walking nor a refusal for some other reason passes this.
 #[test]
 fn an_error_inside_an_instantiated_cellview_refuses_the_run() {
     use crate::state::{

@@ -6,22 +6,17 @@
 //! the parser refuses does not degrade the run — it refuses the whole plan,
 //! every analysis in it, before a single solve starts.
 //!
-//! Harmonic balance shipped that way. `HbConfig::to_spice` wrote
-//! `.hb 1G harmonics=9 oversample=2`, the `.HB` arm of the netlist parser
-//! reads a `.HB` card as frequencies and nothing else (Xyce's spelling, and
-//! the only dialect that spells `.HB` at all), and so every plan holding an
-//! HB instance failed preparation. The analysis was advertised as available
-//! with no execution blocker against it, and could not be run at all.
-//!
-//! Nothing caught it because each emitter was only ever asserted against its
-//! own expected string. A string assertion passes for a key no parser knows —
-//! it is the same blind spot `dialog::options::model` names, and the same
-//! answer: read the emitted text back through the real parser.
+//! Each emitter is read back through the real parser rather than asserted
+//! against its own expected string. A string assertion passes for a key no
+//! parser knows (the same blind spot `dialog::options::model` names): a `.hb`
+//! card carrying `harmonics=` and `oversample=` passes one, while the `.HB` arm
+//! of the netlist parser reads a `.HB` card as frequencies and nothing else
+//! (Xyce's spelling, and the only dialect that spells `.HB` at all), so every
+//! plan holding an HB instance would fail preparation.
 //!
 //! This walks the whole catalogue rather than harmonic balance alone, because
-//! the defect is not about HB. Any emitter can drift from the parser, and the
-//! next one to do it will be found here rather than by a user whose plan will
-//! not start.
+//! any emitter can drift from the parser, and the next one to do it is found
+//! here rather than by a user whose plan will not start.
 
 use crate::simulation::multi_run::AnalysisSpec;
 use crate::simulation::plan::AnalysisKind;
@@ -59,12 +54,11 @@ const KINDS_THAT_EMIT_A_DIRECTIVE: usize = 29;
 /// The kinds whose default draft reaches no directive, and what they are
 /// waiting for.
 ///
-/// The walk used to skip them with a bare `let Ok(..) else { continue }`, so an
-/// emitter that *started* failing would lower the count and name nothing: the
-/// floor above is one short of the catalogue for exactly one kind, and no test
-/// said which. Naming them makes the exemption a decision. A kind added here
-/// has to state what a default draft cannot invent for it; a kind that stops
-/// emitting without being added fails this test.
+/// Naming them makes the exemption a decision: a bare
+/// `let Ok(..) else { continue }` would let an emitter that *started* failing
+/// lower the count and name nothing. A kind added here has to state what a
+/// default draft cannot invent for it; a kind that stops emitting without being
+/// added fails this test.
 ///
 /// Each entry is `{label} — {the refusal the emitter returned}`, so the
 /// exemption is the emitter's own words rather than a second account of them.
@@ -229,13 +223,11 @@ fn transient_drafts_preserve_start_maximum_step_and_uic_in_the_engine_card() {
 /// The periodic small-signal options reach the deck and read back as
 /// themselves.
 ///
-/// The third setting the parse walk cannot see, and the one this pair of cards
-/// used to lose outright: the drive amplitude, the sideband-zero choice and
-/// the three noise-reporting selections had no field on the engine's cards, so
-/// a `.pac` or `.pnoise` line was a card the parser accepted while the run
-/// behind it was configured by something the deck never said. A deck handed to
-/// a colleague produced different numbers from the studio session it came
-/// from, and nothing anywhere reported a difference.
+/// The third setting the parse walk cannot see: the drive amplitude, the
+/// sideband-zero choice and the three noise-reporting selections each have a
+/// field on the engine's cards, so a `.pac` or `.pnoise` line states what
+/// configures the run behind it, and a deck handed to a colleague produces the
+/// numbers the studio session did.
 ///
 /// So each is set away from its default, written, and read back through the
 /// same `manual_deck` reader a hand-written deck goes through.
@@ -353,8 +345,8 @@ fn the_periodic_transfer_and_stability_controls_reach_the_engines_own_card() {
     pxf.output_ref = "mid".to_owned();
     pxf.output_sideband = "-2".to_owned();
     pxf.input_source = "VSRC".to_owned();
-    // Sideband zero on the input: the baseband drive of a down-conversion
-    // path, and the value the run configuration used to overwrite with 1.
+    // Sideband zero on the input: the baseband drive of a down-conversion path,
+    // which the run configuration must not overwrite with 1.
     pxf.input_sideband = "0".to_owned();
     pxf.max_sideband = "3".to_owned();
 

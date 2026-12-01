@@ -82,8 +82,7 @@ const PORT_HEAD: [&str; 8] = [
 ///
 /// Lent by [`super::pages::show`] rather than resolved again here: resolving
 /// either one walks the design's nets, and the heading above this table needs
-/// the same answers, so a frame showing this page used to pay for the walk
-/// twice.
+/// the same answers, so one walk serves the frame.
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
@@ -486,7 +485,7 @@ fn elsewhere<'a>(model: &Model, occurrence: Option<&'a InstancePath>) -> Option<
 
 /// Whether the drawing on screen is showing this row's instance selected.
 ///
-/// The occurrence is part of the question now that the list crosses masters: a
+/// The occurrence is part of the question because the list crosses masters: a
 /// component id is unique inside one buffer and repeats across them, so a row
 /// naming an instance of a child master would otherwise paint itself selected
 /// whenever the sheet on screen happened to hold that id.

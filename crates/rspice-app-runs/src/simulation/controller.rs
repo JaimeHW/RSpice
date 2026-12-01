@@ -1315,10 +1315,10 @@ impl SimulationController {
 
         // A PVT declaration's turn assembles the family from the point results
         // the queue has already retained. It never reaches the runner: the
-        // points are the solve, and handing the declaration to an executor is
-        // what used to make an N-point sweep cost 2N. Its saved outputs are
-        // taken here all the same, because a declaration that skips the runner
-        // still produces a result an output contract was written against.
+        // points are the solve, and handing the declaration to an executor
+        // would make an N-point sweep cost 2N. Its saved outputs are taken here
+        // all the same, because a declaration that skips the runner still
+        // produces a result an output contract was written against.
         //
         // The registry decides, not the spec: it holds exactly the declarations
         // this dispatch expanded, so a parametric run that steps a design

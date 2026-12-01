@@ -1,17 +1,17 @@
 //! Preflight's run preparation and engine pass, off the UI thread.
 //!
-//! Preflight prepares the run a press would dispatch — every point's deck
+//! Preflight prepares the run a press would dispatch (every point's deck
 //! generated, its models materialized, its saved outputs bound against a parse
-//! of the deck — and then has the engine build each of those decks, without
+//! of the deck) and then has the engine build each of those decks, without
 //! solving, to learn what it refuses there. On a PDK design with a multi-point
-//! Run Set each stage costs seconds even in release. Doing them inside the
-//! frame that took the press froze the window for as long as they took.
+//! run set each stage costs seconds even in release, so neither runs inside the
+//! frame that took the press.
 //!
-//! The press now only freezes what preparation reads; one worker prepares
-//! from that copy and then builds the decks it prepared, in order. The frame
-//! loop polls it, the status line states the stage and how far it has got,
-//! and Stop cancels either stage. In the browser the worker runs inline, so
-//! there the press frame still does both stages, as it did before.
+//! The press only freezes what preparation reads; one worker prepares from that
+//! copy and then builds the decks it prepared, in order. The frame loop polls
+//! it, the status line states the stage and how far it has got, and Stop
+//! cancels either stage. In the browser the worker runs inline, so there the
+//! press frame does both stages.
 //!
 //! The prepared run is retained for dispatch when the pipeline ends, and only
 //! when nothing has dropped or replaced the retained run since the press: an

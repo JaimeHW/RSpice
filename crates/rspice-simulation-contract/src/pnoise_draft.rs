@@ -622,8 +622,8 @@ mod tests {
     }
 
     /// Phase noise is a different measurement from output-referred noise, and
-    /// the card now says which one it is instead of leaving the difference to
-    /// a typed option the deck cannot carry.
+    /// the card says which one it is rather than leaving the difference to a
+    /// typed option the deck cannot carry.
     #[test]
     fn the_card_states_phase_noise_outright() {
         assert_eq!(

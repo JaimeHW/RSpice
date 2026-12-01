@@ -5,17 +5,13 @@
 //! sub-header that numbers it, because a second fundamental is not a variant
 //! of the first: it is another one.
 //!
-//! Every solver control below the spectrum is one the engine's `HbConfig`
-//! reads. Eight of them used to be literals wired in three layers down —
-//! mixing order 5, abstol 1e-12, an automatic collocation grid, the exact
-//! Jacobian — or buffers the dialog carried with no row to type into, and an
-//! RF designer could not reach any of them without hand-writing a deck.
+//! Every solver control below the spectrum is one the engine's `HbConfig` reads
+//! (the mixing order, abstol, the collocation grid and the exact Jacobian among
+//! them), so an RF designer reaches each without hand-writing a deck.
 //!
-//! `Verbose` is the last of them, and it was the last for a reason: the engine
-//! writes that trace with `log::debug!` on the `rspice_core` target, which used
-//! to reach stderr and nothing else, so a switch for it would have turned on
-//! output the product could not show. A run now carries what the engine logs
-//! into its own Console log, so the switch turns on something a reader reads.
+//! `Verbose` turns on the trace the engine writes with `log::debug!` on the
+//! `rspice_core` target. A run carries what the engine logs into its own
+//! Console log, so the switch turns on something a reader reads.
 
 use egui::Ui;
 

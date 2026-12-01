@@ -252,10 +252,10 @@ fn sealing_a_failure_declares_a_new_dataset_generation() {
 /// The verdict flip, the lifecycle seal and the generation bump are one
 /// event, and one function performs it.
 ///
-/// Ten shipped paths used to flip `run.success` on their own, at a constant
-/// data version, under memos keyed on that version. A guard on the source is
-/// what keeps the eleventh from being written: nothing about
-/// `run.success = false` at a call site fails a test by itself.
+/// No path flips `run.success` on its own, at a constant data version, under
+/// memos keyed on that version. A guard on the source is what keeps such a path
+/// from being written: nothing about `run.success = false` at a call site fails
+/// a test by itself.
 #[test]
 fn no_shipped_path_fails_a_run_outside_the_sealing_helper() {
     let production = [
@@ -397,12 +397,11 @@ fn direct_trigger_is_blocked_by_current_drc_errors() {
 
 /// A schematic run seals the deck its engine read.
 ///
-/// Not a manual deck: this is exactly the run that used to leave nothing
-/// behind. The editor-buffer half of the netlist state stays empty, because
-/// nobody typed this deck — what is retained is the source the engine was
-/// handed, which is a different artifact and the only one that can answer
-/// "what did this actually solve". What the viewer then does with it is
-/// proved next door, in `netlist_document::tests`.
+/// Not a manual deck. The editor-buffer half of the netlist state stays empty,
+/// because nobody typed this deck: what is retained is the source the engine
+/// was handed, which is a different artifact and the only one that can answer
+/// "what did this actually solve". What the viewer then does with it is proved
+/// next door, in `netlist_document::tests`.
 #[test]
 fn a_schematic_run_retains_the_deck_it_executed() {
     let mut state = state_with_current_clean_drc();

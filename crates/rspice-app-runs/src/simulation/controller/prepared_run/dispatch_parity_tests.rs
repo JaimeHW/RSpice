@@ -320,9 +320,9 @@ fn a_default_pss_plan_prepares_a_receipt_instead_of_being_refused_at_dispatch() 
     drive_pss_from_the_fixture_supply(&mut state);
 
     // The default PSS retains twenty harmonics, and a retaining PSS queues a
-    // companion spectrum task. That companion is what carried the tag the
-    // receipt layer refused, so a plan with nothing unusual in it was reported
-    // runnable and then blocked.
+    // companion spectrum task. That companion carries a tag of its own, which
+    // the receipt layer must accept, or a plan with nothing unusual in it would
+    // be reported runnable and then blocked.
     let tags = queued_tags(&state).expect("a default PSS plan compiles");
     assert_eq!(
         tags,
@@ -357,13 +357,13 @@ fn a_default_pss_plan_prepares_a_receipt_instead_of_being_refused_at_dispatch() 
 
 #[test]
 fn the_periodic_network_kinds_seal_a_receipt() {
-    // HBSP, HBNOISE and PSP are the three advertised kinds whose tags the
-    // receipt layer refused. Their compiled queues must now authenticate.
+    // HBSP, HBNOISE and PSP are advertised kinds, so their compiled queues must
+    // authenticate.
     //
-    // These stop at the receipt rather than at a whole prepared snapshot,
-    // which is all the tag protocol is about. The HB-rooted pair reach a whole
-    // snapshot too now that the `.HB` card the dialog writes is one the parser
-    // reads — see `an_hb_rooted_plan_prepares_a_whole_receipt`.
+    // These stop at the receipt rather than at a whole prepared snapshot, which
+    // is all the tag protocol is about. The HB-rooted pair reach a whole
+    // snapshot too, because the `.HB` card the dialog writes is one the parser
+    // reads; see `an_hb_rooted_plan_prepares_a_whole_receipt`.
     for kind in [AnalysisKind::Hbsp, AnalysisKind::Hbnoise, AnalysisKind::Psp] {
         let mut state = preflight_ready_state();
         only(&mut state, &with_prerequisites(kind));
@@ -413,10 +413,9 @@ fn a_psp_plan_prepares_a_whole_receipt() {
 
 #[test]
 fn an_hb_rooted_plan_prepares_a_whole_receipt() {
-    // Harmonic balance is advertised with no execution blocker, and until the
-    // `.HB` card stopped carrying `harmonics=`/`oversample=` — keys the engine
-    // parser refuses — no plan holding one could be prepared at all. Every
-    // analysis in such a plan was refused, not just the HB.
+    // Harmonic balance is advertised with no execution blocker, and a `.HB`
+    // card carrying `harmonics=` or `oversample=` (keys the engine parser
+    // refuses) would refuse every analysis in its plan, not just the HB.
     //
     // HBSP and HBNOISE ride the same card through their prerequisite, so all
     // three are pinned together: whatever the HB dialog writes has to survive

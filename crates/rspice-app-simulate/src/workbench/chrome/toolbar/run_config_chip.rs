@@ -1266,9 +1266,8 @@ pub(in crate::workbench) fn deck_chip(
 }
 
 fn configured_pvt_count(model: &Model) -> usize {
-    // The plan-wide Run Set expands every enabled analysis. Legacy Corner and
-    // Temperature analysis drafts no longer own the workspace's PVT count and
-    // must not be added a second time in the chrome summary.
+    // The run set expands every enabled analysis, so its point count is the
+    // whole PVT count; no analysis draft adds points of its own.
     model.sim_setup.run_set.point_count().max(1)
 }
 

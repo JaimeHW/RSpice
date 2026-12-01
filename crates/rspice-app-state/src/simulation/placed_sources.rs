@@ -1,9 +1,9 @@
 //! Every excitation placed in the design, and what reads each one.
 //!
-//! Two questions are answered together here because answering them apart is
-//! what produced the dead end this replaces: a list of sources with no way to
-//! tell which are actually driving anything, beside a plan whose source fields
-//! name strings that may not correspond to a placed instance at all.
+//! Two questions are answered together here, which excitations are placed and
+//! what reads each, because either alone is a dead end: a list of sources with
+//! no way to tell which are actually driving anything, or a plan whose source
+//! fields name strings that may not correspond to a placed instance at all.
 //!
 //! The consumer side has exactly one walk of the plan, [`attribute_plan`], and
 //! the two match-arm sets it is handed — [`consumers_for`] for sources,
@@ -48,11 +48,11 @@
 //! [`placed_rf_ports`]. A port is not a waveform: it is a Z0 termination an
 //! S-parameter run indexes by port number, and only a port carrying a drive
 //! spec is a generator behind that impedance. Counting one as a source would
-//! make the number of placed excitations wrong — but leaving it out of this
-//! module altogether is what let an S-parameter testbench, whose every
-//! excitation is a placed port, report that the design places nothing at all.
-//! So a port gets the same two answers a source gets, off the same walk of the
-//! plan, in a list of its own.
+//! make the number of placed excitations wrong, but leaving it out of this
+//! module altogether would let an S-parameter testbench, whose every excitation
+//! is a placed port, report that the design places nothing at all. So a port
+//! gets the same two answers a source gets, off the same walk of the plan, in a
+//! list of its own.
 //!
 //! Each list is answered from two different questions, and the difference is
 //! which design is being asked about.
@@ -65,9 +65,8 @@
 //!   frozen [`DesignProjection`]: every occurrence the execution plan binds,
 //!   each master's own placed excitations tagged with the occurrence path the
 //!   run reaches them through. A source drawn inside a child master is driven
-//!   by the run and was in neither list, so the root of a hierarchical design
-//!   reported that it places no sources at all — on the studio page whose one
-//!   job is to say what drives the circuit.
+//!   by the run and is listed only here, so the studio page whose one job is
+//!   to say what drives the circuit reads this list.
 //!
 //! Multiplicity is per occurrence rather than per drawing, because that is
 //! what the run has. A run flattens the hierarchy, so one source drawn in a
@@ -182,10 +181,9 @@ pub struct PlacedSource {
 impl PlacedSource {
     /// Whether the run this plan would dispatch reads this source.
     ///
-    /// Disabled instances do not count. `consumers` used to be walked as a
-    /// whole here, so one disabled transient in the plan marked every placed
-    /// source "read" — which is the opposite of the finding this list exists to
-    /// surface.
+    /// Disabled instances do not count: walking `consumers` as a whole would
+    /// let one disabled transient in the plan mark every placed source "read",
+    /// which is the opposite of the finding this list exists to surface.
     #[must_use]
     pub fn is_read(&self) -> bool {
         self.consumers.iter().any(SourceConsumer::reads)
@@ -436,11 +434,9 @@ pub fn whole_design_excitations(
 
 /// How many independent sources the whole design places.
 ///
-/// The rail counted the open sheet while the page it opens counted the design,
-/// so a root drawing one supply over two instances that each place a source
-/// was offered "1" on the way into a heading reading `DESIGN · 3 sources`.
-/// Both now state this number, and it is the length of exactly the list
-/// [`whole_design_excitations`] hands the page.
+/// The rail and the page it opens both state this number, and it is the length
+/// of exactly the list [`whole_design_excitations`] hands the page, so the
+/// count on the way in matches the rows on the way out.
 ///
 /// Affordable on every frame because nothing here is recomputed while the
 /// design stands still: the projection is memoized on its own key — a digest
@@ -1581,11 +1577,9 @@ mod tests {
         assert_eq!(listed[0].quantity(), "V");
     }
 
-    /// A DC source is authored with its unit far more often than without it,
-    /// and the row used to drop the whole figure when it was: the parser
-    /// refused `5V`, `key_figure` swallowed the error with `.ok()?`, and the
-    /// page whose one job is to say what drives the circuit showed the bare
-    /// word `DC`.
+    /// A DC source is authored with its unit far more often than without it, so
+    /// `5V` reads as its figure: the page whose one job is to say what drives
+    /// the circuit never shows the bare word `DC` for it.
     #[test]
     fn a_dc_row_states_a_value_authored_with_its_unit() {
         let component = Component::new(1, ComponentType::VoltageSource, Point::origin())
@@ -1614,8 +1608,7 @@ mod tests {
     }
 
     /// Parameter figures carry units too: a pulse period authored `1ms` and a
-    /// sinusoid frequency authored `10kHz` both used to leave the row's figure
-    /// empty.
+    /// sinusoid frequency authored `10kHz` both fill the row's figure.
     #[test]
     fn a_parameter_figure_authored_with_its_unit_reaches_the_row() {
         let schematic = schematic_with(vec![

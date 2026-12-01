@@ -1137,9 +1137,9 @@ impl SimulationPlan {
             self.instances[index].draft.prepare_after_restore();
             let required_roles = Self::resolved_prerequisite_roles(&self.instances, index);
             let instance = &mut self.instances[index];
-            // Fourier now reads its bound transient artifact exclusively.
-            // These legacy options never changed the source solve. Do not
-            // transfer them to a potentially shared producer.
+            // Fourier reads only its bound transient artifact. These legacy
+            // options never changed the source solve, so they are not
+            // transferred to a potentially shared producer.
             if instance.kind == AnalysisKind::Fourier {
                 instance.numeric_override = None;
             }

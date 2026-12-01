@@ -758,11 +758,10 @@ mod tests {
 
     /// A fresh DC mismatch draft is the bare card `.DCMATCH OUT=V(out)`.
     ///
-    /// Read from the engine rather than pinned to numbers: the card's
-    /// defaults are parsed out of a bare `.DCMATCH` line and compared with
-    /// the draft's, so a default Studio run and a hand-written card are the
-    /// same analysis by construction. The draft used to open at `3` sigma
-    /// over `25` contributors, which named a study no card described.
+    /// Read from the engine rather than pinned to numbers: the card's defaults
+    /// are parsed out of a bare `.DCMATCH` line and compared with the draft's,
+    /// so a default Studio run and a hand-written card are the same analysis by
+    /// construction, and the draft never opens at a study no card describes.
     #[test]
     fn a_default_dc_mismatch_draft_is_the_bare_engine_card() {
         let draft = DcMismatchDraft::default();

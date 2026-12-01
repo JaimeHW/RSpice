@@ -1,11 +1,9 @@
 //! One analysis's advanced options, drawn as fields of its own form.
 //!
-//! They used to be a table: twenty-five rows of option, effective value and
-//! origin, with a press to open a row and three commands to close it. A table
-//! is the wrong shape for a form. An analysis's stop time and its truncation
-//! bound are the same kind of thing — a value this analysis states — and they
-//! now read the same way, in the same two-column grid, with the same label over
-//! the same well.
+//! A table is the wrong shape for a form. An analysis's stop time and its
+//! truncation bound are the same kind of thing, a value this analysis states,
+//! so they read the same way, in the same two-column grid, with the same label
+//! over the same well.
 //!
 //! A field shows the value the solve will use and nothing beside it. A well
 //! the plan states nothing for is empty and reads `default`, faint, inside

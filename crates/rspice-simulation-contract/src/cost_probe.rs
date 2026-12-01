@@ -3,9 +3,6 @@
 //! A surface that resolves the same thing twice looks exactly like one that
 //! resolves it once: both paint the same pixels, both pass every assertion
 //! about what they say, and the only difference is how long the frame took.
-//! The Analyses route expanded the declared space twice a frame for months —
-//! once for the rail's prices, once for the editor's run-points control — and
-//! nothing could have failed over it.
 //!
 //! So the derivations a studio frame is allowed to pay for once are
 //! counted here, and the routes that must not pay twice assert the count.

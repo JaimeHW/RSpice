@@ -248,16 +248,15 @@ impl SimulateFeature {
     /// drafts are each opened by a control on one setup page — a design
     /// variable from Variables, a saved output from Outputs, and so on.
     ///
-    /// The catalogue is the reason they are hosted together anyway. Its invoker is
-    /// the navigator's creating action, which the panel draws on all nine setup
-    /// routes, and `SimulateCommand::AddAnalysis`, which reaches it from the Simulate menu
-    /// and the palette on any workspace — but the catalogue itself was drawn from
-    /// the Analyses rail, so pressing that action anywhere else set
-    /// `palette_open` with nothing to render it. That flag is one of the terms
-    /// of [`crate::workbench::AppState::application_modal_open`], so the press
-    /// took every keyboard shortcut in the application with it and left no
-    /// painted modal to press Escape on. A host that runs once a frame wherever
-    /// the reader is standing cannot arm an overlay that no pass draws.
+    /// The catalogue is the reason they are hosted together anyway. Its invoker
+    /// is the navigator's creating action, which the panel draws on every setup
+    /// route, and `SimulateCommand::AddAnalysis`, which reaches it from the
+    /// Simulate menu and the palette on any workspace. `palette_open` is one of
+    /// the terms of [`crate::workbench::AppState::application_modal_open`], so
+    /// an overlay armed with nothing to render it would take every keyboard
+    /// shortcut in the application and leave no painted modal to press Escape
+    /// on. A host that runs once a frame wherever the reader is standing cannot
+    /// arm an overlay that no pass draws.
     pub fn render_workflow_dialogs(cx: &mut Cx<'_, Self>, ctx: &egui::Context) {
         checkpoint_exchange::poll(ctx, cx);
         transient_checkpoint_exchange::poll(ctx, cx);
@@ -268,24 +267,20 @@ impl SimulateFeature {
 
 /// The Analyses route with the stack and the editor side by side.
 ///
-/// The bar stays put over it, and each column scrolls its own content, and
-/// only when that content runs past the bottom of the window. The two used to
-/// share the surface's one scroll: reading down a long form carried the stack
-/// off the screen with it, and both columns were held to the window's height
-/// under a title in that same scroll, so the route scrolled by the title's
-/// height with nothing below to scroll to.
+/// The bar stays put over it, and each column scrolls its own content, and only
+/// when that content runs past the bottom of the window: reading down a long
+/// form never carries the list off the screen with it, and neither column
+/// scrolls by a title's height with nothing below to scroll to.
 fn split_analysis_route(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
     surface_width: f32,
     responsive_width: f32,
 ) {
-    // Resolved once for the route and lent to both columns. Resolving it
-    // expands the declared space, and the two columns each did it: the rail
-    // through the workload it prices its rows from, the editor through the
-    // participation its run-points control reads. One expansion answers both,
-    // and it is the same one, so the two columns cannot report a different
-    // space on the same frame.
+    // Resolved once for the route and lent to both columns: the list and the
+    // editor's run-points control both read it. Resolving it expands the
+    // declared space, so one expansion answers both, and the two columns cannot
+    // report a different space on the same frame.
     let participation = participation::PlanParticipation::resolve(cx.model);
     let body = ui.available_rect_before_wrap();
     let (stack_width, _) = analysis_split_widths(surface_width, responsive_width);

@@ -6,11 +6,11 @@
 //! name from the analysis card — because that is the one spelling the engine's
 //! `Netlist::frequency_data_table_points` resolver accepts.
 //!
-//! Three operations belong to that axis and were written per analysis before:
-//! parsing the field an author types, deciding which lists are legal, and
-//! writing the table the engine reads. A second copy that drifted by one
-//! decimal digit, one column keyword or one ordering rule would produce a deck
-//! that parses and sweeps a different axis than the form shows.
+//! Three operations belong to that axis and are written once, here: parsing the
+//! field an author types, deciding which lists are legal, and writing the table
+//! the engine reads. A second copy that drifted by one decimal digit, one
+//! column keyword or one ordering rule would produce a deck that parses and
+//! sweeps a different axis than the form shows.
 
 use crate::spice_value::parse_spice_value_checked;
 

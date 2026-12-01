@@ -109,10 +109,10 @@ fn one_ticked_test_runs() {
     controller.abort();
 }
 
-/// A test that cannot be started is filed as a finding about that test,
-/// where its failures would have been filed had it run, and the tests run
-/// again supersede it. It used to reach only the Console, so a run none of
-/// whose tests started left the Problems page empty.
+/// A test that cannot be started is filed as a finding about that test, where
+/// its failures would have been filed had it run, and the tests run again
+/// supersede it, so a run none of whose tests started still leaves its reasons
+/// on the Problems page.
 #[test]
 fn a_test_that_cannot_start_is_filed_until_a_rerun_supersedes_it() {
     let (mut state, first_plan_id, second_plan_id) = two_plan_campaign_state();

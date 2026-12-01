@@ -351,11 +351,10 @@ impl SimulateFeature {
 
 /// Arm the analysis catalogue, from wherever the reader asked for it.
 ///
-/// `palette_open` withdraws the application's keyboard, and the three routes
-/// that arm the catalogue — the navigator's creating action, the empty
-/// analysis rail and the Simulate menu — each used to write some of these
-/// four fields themselves. A route that forgot the query left the catalogue
-/// filtered by whatever the last search had been.
+/// `palette_open` withdraws the application's keyboard. The three routes that
+/// arm the catalogue (the navigator's creating action, the empty analysis rail
+/// and the Simulate menu) all come here, so every one sets the four fields
+/// together and the catalogue never opens filtered by the last search.
 fn open_analysis_catalog(model: &mut Model, wb: &mut WorkbenchSession) {
     // On tablet and phone the creating action is hosted by the navigator
     // drawer. Close that transient layer first, so the modal is never

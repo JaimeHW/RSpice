@@ -61,10 +61,9 @@ pub struct PssConfig {
     pub num_harmonics: usize,
     /// Whether the shooting solve traces its iterations to the Console.
     ///
-    /// The engine writes that trace with `log::debug!`, which used to reach
-    /// stderr and nothing a reader of this application could see; a run now
-    /// carries what it logs into its own Console log, which is what makes the
-    /// control worth offering.
+    /// The engine writes that trace with `log::debug!`, and a run carries what
+    /// it logs into its own Console log, which is what makes the control worth
+    /// offering.
     pub verbose: bool,
 }
 
@@ -719,11 +718,10 @@ mod tests {
 
     /// A draft written before the tone list existed restores as naming none.
     ///
-    /// The default was once the literal `"VIN_DIFF"` — a source name invented
-    /// from nothing, which the reader would then see in the Tone sources
-    /// field of a plan they never authored it into, and which the deck would
-    /// carry. It is empty now, and this pins that with real absent-key JSON:
-    /// rewriting the value to `""` would pass even if the default came back.
+    /// The default names no source: an invented name would show in the Tone
+    /// sources field of a plan the reader never authored it into, and the deck
+    /// would carry it. This pins that with real absent-key JSON: rewriting the
+    /// value to `""` would pass whatever the default named.
     #[test]
     fn a_draft_naming_no_tone_source_restores_as_naming_none() {
         let state = PssDialogState {

@@ -4,14 +4,11 @@
 //! exact project, topology and plan revision it inspected. The report is the
 //! authority a run is queued against; nothing here draws it.
 //!
-//! It used to draw it, in a modal over the design. That meant the one list of
-//! reasons a run would not start was readable only where the schematic was
-//! not, and acting on any of them meant dismissing the list first. The
-//! findings are now records in the canonical diagnostic store, where they sit
-//! beside every other condition that stands against the design, and where
-//! each one's own destination is what following the row does. What this module
-//! still owns is the pass itself: run the checks, prepare the immutable
-//! snapshot, and queue only what that snapshot authorizes.
+//! The findings are records in the canonical diagnostic store, where they sit
+//! beside every other condition that stands against the design, readable beside
+//! the schematic, and where each one's own destination is what following the
+//! row does. What this module owns is the pass itself: run the checks, prepare
+//! the immutable snapshot, and queue only what that snapshot authorizes.
 //!
 //! The local checks run in the frame that takes the press. What follows them
 //! does not: the run is prepared from inputs frozen at the press, and then
@@ -37,31 +34,6 @@ use rspice_app_state::workbench::app_state::model::Model;
 
 use super::app_state::run_preflight::PreflightCheck;
 
-/// Run every local preflight check and the engine's build pass, retain the
-/// exact report for the current project revision, and publish what it found.
-///
-/// The design rules are decided from Check Design's receipt for the
-/// configured design, which is run first only where none describes the
-/// design as it stands; its findings are the ones the page lists. The report
-/// carries one blocker that stands for them when any counts as an error. The
-/// open view is not checked: it is not what the run executes.
-///
-/// A blocked pass leaves the reader on the Problems page with the blockers
-/// listed; a clean one leaves them where they were. Either way the outcome is
-/// a Console line the notice centre lifts into a notice, which is where the
-/// reader is told of a finished job. It used to be a plan receipt, which no
-/// chrome draws and which the notice centre deliberately never lifts, so a
-/// clean pass with the Console collapsed said nothing anywhere.
-///
-/// When the checks before it pass, the pass ends on a worker, which prepares
-/// the run and has the engine build its decks; [`poll`] finishes it.
-///
-/// `queue` is Run's press: the same governed pass the explicit Preflight
-/// command starts, queueing only the exact immutable snapshot it authorizes.
-/// A retained current report is reusable; when it consumes the one-shot
-/// permit, the controller still refuses the snapshot if anything it was
-/// prepared from has moved. While the engine builds the decks, the run is
-/// queued when [`poll`] finds that they authorize it, and not before.
 /// Drop what the last check authorised, as any edit to what a run reads
 /// does: the check's verdict, and the run the controller prepared from it.
 pub fn invalidate(
@@ -133,6 +105,29 @@ pub fn run_design_check(
     outcome
 }
 
+/// Run every local preflight check and the engine's build pass, retain the
+/// exact report for the current project revision, and publish what it found.
+///
+/// The design rules are decided from Check Design's receipt for the
+/// configured design, which is run first only where none describes the
+/// design as it stands; its findings are the ones the page lists. The report
+/// carries one blocker that stands for them when any counts as an error. The
+/// open view is not checked: it is not what the run executes.
+///
+/// A blocked pass leaves the reader on the Problems page with the blockers
+/// listed; a clean one leaves them where they were. Either way the outcome is a
+/// Console line the notice centre lifts into a notice, which is where the
+/// reader is told of a finished job, with the Console collapsed or not.
+///
+/// When the checks before it pass, the pass ends on a worker, which prepares
+/// the run and has the engine build its decks; [`poll`] finishes it.
+///
+/// `queue` is Run's press: the same governed pass the explicit Preflight
+/// command starts, queueing only the exact immutable snapshot it authorizes.
+/// A retained current report is reusable; when it consumes the one-shot
+/// permit, the controller still refuses the snapshot if anything it was
+/// prepared from has moved. While the engine builds the decks, the run is
+/// queued when [`poll`] finds that they authorize it, and not before.
 pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, queue: bool) {
     // A pass replaces the run a hold kept, and a Run press asks again.
     state.runs_mut().preflight.held_for_memory = None;
@@ -1378,9 +1373,9 @@ pub fn preparation_remediation(
         // libraries, not by re-running the source checks that reported it.
         PreparationStage::ModelBindings => PreflightRemediation::PlanModels { library: None },
         // A netlist-stage failure is a defect in the deck the run would
-        // execute, so it opens the deck. Running the design checks again is
-        // what this used to do, and those checks had already passed — that is
-        // how the stage got as far as generating a netlist.
+        // execute, so it opens the deck. The design checks have already passed
+        // by then (that is how the stage got as far as generating a netlist),
+        // so running them again would show nothing new.
         PreparationStage::Netlist => PreflightRemediation::NetlistSource { line },
         PreparationStage::DesignChecks | PreparationStage::SourceChecks => {
             PreflightRemediation::DesignChecks

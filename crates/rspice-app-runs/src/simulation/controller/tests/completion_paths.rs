@@ -1753,10 +1753,9 @@ fn a_wholesale_catalogue_replacement_cannot_reuse_an_inspection_key_it_did_not_e
     );
 }
 
-/// A hand-written deck's `.param` values are read with the engineering
-/// notation parser, and a parameter authored with its unit used to be dropped
-/// outright: the deck said `tr=1ns`, the parser refused the `s`, and the
-/// controller carried no value for `tr` at all.
+/// A hand-written deck's `.param` values are read with the engineering notation
+/// parser, so a parameter authored with its unit (`tr=1ns`) reaches the
+/// controller with its value.
 #[test]
 fn manual_deck_parameters_authored_with_units_are_read() {
     let values = SimulationController::manual_deck_param_values(
@@ -1770,11 +1769,11 @@ fn manual_deck_parameters_authored_with_units_are_read() {
 
 /// Sealing an aborted run is a new generation of the retained evidence.
 ///
-/// The abort path appends a partial analysis, flips the run's verdict and
-/// seals its lifecycle, and it did all of that at a constant data version.
-/// Every workspace memo over that evidence is keyed on the version — the
-/// manifest's dataset digest among them — so the reader was left holding a
-/// projection of the run as it stood before the abort.
+/// The abort path appends a partial analysis, flips the run's verdict and seals
+/// its lifecycle, and every workspace memo over that evidence is keyed on the
+/// data version (the manifest's dataset digest among them), so the version
+/// moves with it, or the reader would be left holding a projection of the run
+/// as it stood before the abort.
 #[test]
 fn sealing_an_aborted_run_declares_a_new_dataset_generation() {
     let mut controller = SimulationController::new();

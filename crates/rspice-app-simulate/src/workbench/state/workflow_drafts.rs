@@ -2,17 +2,15 @@
 //!
 //! `state.rs` is the shell's persisted and navigational record: routes, dock
 //! geometry, which page each workspace is showing, which document is open.
-//! These are the opposite kind of thing, and the module they came from already
-//! said so — "editor drafts only... deliberately excluded from session
-//! persistence so an interrupted or cancelled workflow can never become
-//! authoritative project configuration after restart".
+//! These are the opposite kind of thing: editor drafts only, kept out of
+//! session persistence so an interrupted or cancelled workflow can never become
+//! authoritative project configuration after restart.
 //!
 //! That is the seam: everything here is one surface's uncommitted transaction,
 //! discarded on cancel and on restart, and nothing here is read by the
-//! navigation, layout or document-registry state it used to sit beside. Each
-//! draft names only `crate::product` identities and `crate::simulation`
-//! vocabulary, so the file sits at the same rank its parent does and adds no
-//! edge of its own.
+//! navigation, layout or document-registry state. Each draft names only
+//! `crate::product` identities and `crate::simulation` vocabulary, so the file
+//! sits at the same rank its parent does and adds no edge of its own.
 //!
 //! Each dialog keeps its committed inputs in a type of its own, so two dialogs
 //! growing at once merge as two disjoint types rather than colliding on one

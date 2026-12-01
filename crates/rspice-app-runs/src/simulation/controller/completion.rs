@@ -71,8 +71,7 @@ impl SimulationController {
                 self.end_completion(state, export_io, finishing.head, converted);
                 false
             }
-            // A conversion that failed fails the frame, as it did when the
-            // frame converted.
+            // A conversion that failed fails the frame.
             Err(panic) => std::panic::resume_unwind(panic),
         }
     }
@@ -130,7 +129,7 @@ impl SimulationController {
             artifact_failure,
             save_policy: self.current_save_policy,
             contracts,
-            // Asked once the contracts are taken, as it always was.
+            // Asked once the contracts are taken.
             deck_outputs: self
                 .previews_every_column()
                 .then(|| self.current_deck_outputs.clone()),

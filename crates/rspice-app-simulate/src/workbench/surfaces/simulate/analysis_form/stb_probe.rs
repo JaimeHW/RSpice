@@ -1,12 +1,11 @@
 //! The loop-stability forms' probe field.
 //!
-//! Loop-gain extraction is defined at one element: a 0 V source standing in
-//! the feedback path, which the engine looks up by name in the circuit's
-//! voltage-source table. For most of this studio's life the field that named
-//! it was free text, so the one input the analysis cannot do without was also
-//! the one input nothing checked. A name that matched no element produced a
-//! run that failed in the solver, naming a source the schematic had never
-//! heard of.
+//! Loop-gain extraction is defined at one element: a 0 V source standing in the
+//! feedback path, which the engine looks up by name in the circuit's
+//! voltage-source table. It is the one input the analysis cannot do without, so
+//! it is not free text nothing checks: a name that matched no element would
+//! produce a run that failed in the solver, naming a source the schematic never
+//! held.
 //!
 //! The field therefore offers the loop probes the drawing actually holds,
 //! picked from the list or on the schematic, and records which of the two
@@ -18,11 +17,10 @@
 //! entitled to refuse it.
 //!
 //! Both loop-stability analyses use it. PSTB breaks the same loop at the same
-//! element — a 0 V source in the feedback path, looked up by name — and its
-//! field stayed free text long after STB's stopped being one, so two forms
-//! answered the same question two different ways. The row takes the name and
-//! the reference rather than a dialog state, which is what lets one widget
-//! serve two drafts without either growing a copy of the other's fields.
+//! element (a 0 V source in the feedback path, looked up by name), so both
+//! forms answer the same question the same way. The row takes the name and the
+//! reference rather than a dialog state, which is what lets one widget serve
+//! two drafts without either growing a copy of the other's fields.
 
 use egui::Ui;
 

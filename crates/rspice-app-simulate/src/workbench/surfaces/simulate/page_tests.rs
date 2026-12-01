@@ -62,10 +62,8 @@ fn the_bypass_voltage_floor_commits_through_the_pages_own_channel() {
 
 /// Every option a page edits must survive a draft round trip.
 ///
-/// A field with no draft buffer was silently reset to a literal on the next
-/// commit, so a value the user set never reached the engine. The pivot
-/// thresholds, the DC-sweep budget and arc-length continuation all behaved
-/// that way before they were given buffers.
+/// A field with no draft buffer is reset to a literal on the next commit, so a
+/// value the user set never reaches the engine.
 #[test]
 fn every_edited_option_survives_a_draft_round_trip() {
     let options = SimulationOptions {

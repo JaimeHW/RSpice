@@ -73,12 +73,10 @@ pub struct PacConfig {
     pub include_dc: bool,
     /// Relative tolerance for the periodic solve, or `None` for plan policy.
     ///
-    /// The card carries `RELTOL=`, and until now the Studio's Solver options
-    /// channel owned it deck-wide: `periodic_solver_tolerances` forced
-    /// `.options reltol` onto every periodic dependent, so an analysis that
-    /// needed a tighter periodic solve than the rest of the deck had no way to
-    /// ask for one. An unauthored field still takes the plan's policy, which
-    /// is what every run before this authored.
+    /// The card carries `RELTOL=`, so an analysis that needs a tighter periodic
+    /// solve than the rest of the deck asks for one here rather than through
+    /// the deck-wide `.options reltol`. An unauthored field takes the plan's
+    /// policy.
     pub reltol: Option<f64>,
     /// Absolute tolerance for small-signal currents, or `None` for plan policy.
     pub abstol: Option<f64>,
@@ -485,10 +483,8 @@ mod tests {
     /// The exact card, in the engine's spelling.
     ///
     /// `directive_parse_ratchet` proves the engine reads whatever this writes.
-    /// This pins which card was written — in particular `out=`, which is the
-    /// keyword the engine's `.PAC` arm knows. The `output=` this used to write
-    /// parsed for months as a card no parser owned, and then as one the parser
-    /// refused outright.
+    /// This pins which card is written, in particular `out=`, which is the
+    /// keyword the engine's `.PAC` arm knows; the parser refuses `output=`.
     #[test]
     fn the_card_spells_its_output_probe_the_way_the_engine_reads_it() {
         assert_eq!(

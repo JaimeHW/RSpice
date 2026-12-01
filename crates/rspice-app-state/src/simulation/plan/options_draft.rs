@@ -12,10 +12,8 @@ use rspice_simulation_contract::options::{
 /// UI state for options dialog (string buffers for text editing).
 ///
 /// Every field of [`SimulationOptions`] that a surface can edit has a buffer
-/// here. A field that had no buffer was silently reset to a literal on the
-/// next commit, so a value the user set never survived a round trip — the
-/// matrix pivot thresholds, the DC-sweep iteration budget, and arc-length
-/// continuation all behaved that way before they were given buffers.
+/// here: a field with no buffer would be reset to a literal on the next commit,
+/// so a value the user set would never survive a round trip.
 #[derive(Debug, Clone)]
 pub struct OptionsDialogState {
     pub compatibility: SimulationCompatibility,

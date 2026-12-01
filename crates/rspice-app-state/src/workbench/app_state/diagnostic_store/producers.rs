@@ -124,11 +124,11 @@ impl Model {
 
     /// One record for an enabled test that never became a run.
     ///
-    /// Filed as the tests that ran file their failures — scoped to the
-    /// test's place among the enabled tests and named by the test — so the
-    /// Problems page lists it beside them, and a later run supersedes it as
-    /// it supersedes theirs. It used to reach only the Console, which left a
-    /// run of the enabled tests with a skipped test reading as clean.
+    /// Filed as the tests that ran file their failures (scoped to the test's
+    /// place among the enabled tests and named by the test), so the Problems
+    /// page lists it beside them, and a later run supersedes it as it
+    /// supersedes theirs: a run of the enabled tests with a skipped test never
+    /// reads as clean.
     ///
     /// A refusal is an attempt to measure the design all the same, so it
     /// supersedes what earlier runs and campaigns reported before it is

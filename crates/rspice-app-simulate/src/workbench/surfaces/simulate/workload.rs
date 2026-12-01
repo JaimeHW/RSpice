@@ -11,18 +11,14 @@
 //! count is a projection of the table rather than a second derivation of it:
 //! [`super::page_runset::exact_plan_task_count`] sums [`PlanWorkload::rows`],
 //! so the per-analysis rows an operator reads and the queue a dispatch
-//! authorizes cannot come apart. Before the table existed the scalar was
-//! computed inline and there was nowhere to ask *which* analysis the tasks
-//! belonged to; a per-analysis answer derived separately would have been a
-//! second opinion about the same queue.
+//! authorizes cannot come apart.
 //!
 //! Participation is not decided here either. Every row resolves through
-//! [`rspice_simulation_contract::run_set::participating_point_keys`] — the same
+//! [`rspice_simulation_contract::run_set::participating_point_keys`], the same
 //! resolver the prepared expansion mints tasks from, and the same one the Run
 //! Set page's [`super::participation::PlanParticipation`] reports. So a row
 //! that says an analysis visits four points names four points the queue
-//! actually contains. Two reporters of one resolver is not two derivations;
-//! two derivations is what the Plan Manager used to have.
+//! actually contains. Two reporters of one resolver is not two derivations.
 
 use crate::product::AnalysisInstanceId;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
@@ -281,11 +277,10 @@ impl PlanWorkload {
     /// own rate.
     ///
     /// This is the Run Set page's per-point cell, and it is a fold of the same
-    /// rows [`Self::total_tasks`] folds — over one point instead of over all of
-    /// them. Before it existed the cell printed the enabled-instance count on
-    /// every row, which is neither: it ignored participation, so a nominal-only
-    /// transient was charged to all fifteen points, and it ignored the rate, so
-    /// a PSS retaining a spectrum was charged one task instead of two.
+    /// rows [`Self::total_tasks`] folds, over one point instead of over all of
+    /// them. It reads participation, so a nominal-only transient is charged to
+    /// one point and not to all fifteen, and the rate, so a PSS retaining a
+    /// spectrum costs two tasks and not one.
     pub fn tasks_at_point(&self, participation: &PlanParticipation, key: &str) -> usize {
         self.rows
             .iter()
@@ -310,9 +305,8 @@ pub fn instance_task_rate(draft: &AnalysisDraft) -> Option<usize> {
 
 /// The tasks one point of `draft` costs, and why it is more than one.
 ///
-/// Lifted verbatim out of the scalar task count rather than re-derived: the two
-/// numbers were always the same arithmetic, and the only thing the table adds
-/// is somewhere to show the factors separately.
+/// The same arithmetic the scalar task count sums, not a re-derivation of it:
+/// the table adds only somewhere to show the factors separately.
 fn task_rate(draft: &AnalysisDraft) -> Result<(usize, Option<&'static str>), String> {
     match draft {
         AnalysisDraft::Pss(state) => {

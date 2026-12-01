@@ -293,17 +293,14 @@ fn select_graded_sweep_mode(draft: &mut AnalysisDraft, mode: usize) -> bool {
 /// Every form that grades its sweep names its point field after the mode
 /// selected beside it, and no form paints the ungraded spelling.
 ///
-/// Wave 4 routed AC, loop stability and noise through
-/// [`sweep_point_field_label`]; eleven further forms — S-parameter, PAC,
-/// PNOISE, PXF, DISTO, HBSP, HBNOISE, PSP, QPAC, QPNOISE and QPXF — still
-/// painted a bare `Points` beside the same three-mode selector. That is a
-/// false unit in two modes out of three, and it fails silently: nothing
-/// refuses the run, no diagnostic names it, and the sweep simply resolves
-/// to the wrong density by the span of the decade or octave range. The
-/// grid the engine actually builds is the shared SPICE one — see
+/// A bare `Points` beside the three-mode selector is a false unit in two modes
+/// out of three, and it fails silently: nothing refuses the run, no diagnostic
+/// names it, and the sweep simply resolves to the wrong density by the span of
+/// the decade or octave range. The grid the engine actually builds is the
+/// shared SPICE one (see
 /// `services::simulation_runner::helpers::generate_freq_points_with_abort`,
 /// where `dec` counts per decade, `oct` per octave and `lin` is the whole
-/// count — so `lin` really does mean the total.
+/// count), so `lin` really does mean the total.
 ///
 /// The assertion reads the *painted* text rather than the resolver, so a
 /// form that goes back to a literal fails here instead of passing on the
@@ -1001,10 +998,10 @@ fn a_form_never_paints_a_quantity_it_already_owns() {
         collisions.join("\n")
     );
 
-    // The one this test was written for, named so a regression reads as the
-    // defect rather than as an anonymous collision. Refused rather than merely
-    // unoffered: a PSS run ignores `.OPTIONS METHOD` entirely, so a stored
-    // value would be a bound nothing reads.
+    // Named, so a failure reads as this case rather than as an anonymous
+    // collision. Refused rather than merely unoffered: a PSS run ignores
+    // `.OPTIONS METHOD` entirely, so a stored value would be a bound nothing
+    // reads.
     let refusal = crate::simulation::plan::NumericOverrideOption::IntegrationMethod
         .refusal_for(AnalysisKind::Pss)
         .expect("a shooting solve reads its formula off the .PSS card");

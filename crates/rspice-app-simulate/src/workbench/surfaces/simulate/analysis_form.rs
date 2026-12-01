@@ -103,8 +103,8 @@ pub(super) fn form(
     locale: UiNumberLocale,
     envelope_modulation_sources: &[String],
     // The RF ports the design places, resolved once by the caller. The
-    // S-parameter form reads these rather than keeping a copy: an editable
-    // second declaration of the same ports is what this list replaces.
+    // S-parameter form reads these rather than keeping a copy, so the ports are
+    // declared in one place.
     placed_rf_ports: &[crate::simulation::placed_sources::PlacedRfPort],
     // The design's names, which every field naming a net, a part, a source
     // or a loop probe offers and checks against.

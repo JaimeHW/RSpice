@@ -102,10 +102,8 @@ fn paint_tone_mark(ui: &Ui, tone: Tone, left: f32, center_y: f32) -> f32 {
 /// `ui.label` with a bare string or an unfonted `RichText` paints in egui's
 /// default text style: 13 px of a family the theme assigns no weight to, which
 /// is a step and a half above every caption beside it and a register the token
-/// scale does not name. Ten lines shipped that way — a search's empty state, a
-/// predicate hint, two field labels, four plan-unavailable notices — each one
-/// slightly larger than the text it sat next to for no reason a reader could
-/// find.
+/// scale does not name, so a line drawn that way sits slightly larger than the
+/// text beside it for no reason a reader could find.
 ///
 /// Wrapped rather than elided: these are sentences, and half of one says less
 /// than none. A problem sets its mark on the first line, in front of the words.
@@ -620,7 +618,7 @@ pub(super) struct PopupChoice {
 /// of the one taken.
 ///
 /// egui's `menu_button` paints its own trigger in egui's default chrome and
-/// fills the list with `ui.button`, so a card head that used it carried two
+/// fills the list with `ui.button`, so a card head using it would carry two
 /// controls this workbench does not otherwise draw. The list geometry here is
 /// the select's option list, which is the only drop-down these pages have.
 ///
@@ -628,9 +626,10 @@ pub(super) struct PopupChoice {
 /// one with the pointer does. Only the available rows sense clicks, which is
 /// also what makes them focusable, so tabbing walks the choices that can be
 /// taken and skips the ones that state why they cannot. The explicit close is
-/// the half egui does not do: a `CloseOnClick` popup is dismissed by a *pointer*
-/// click and by nothing else, so Space or Enter on the focused row used to add
-/// the dimension and leave the list standing over the page it had just changed.
+/// the half egui does not do: a `CloseOnClick` popup is dismissed by a
+/// *pointer* click and by nothing else, so without it Space or Enter on the
+/// focused row would add the dimension and leave the list standing over the
+/// page it had just changed.
 pub(super) fn command_popup(
     ui: &mut Ui,
     id_salt: &str,

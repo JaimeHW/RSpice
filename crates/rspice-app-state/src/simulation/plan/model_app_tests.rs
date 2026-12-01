@@ -290,13 +290,10 @@ fn phase_noise_refuses_a_harmonic_balance_carrier() {
 
 /// Phase noise binds only to the carrier that has a phase to diffuse.
 ///
-/// This also used to assert that a PAC refuses a legacy HB-PSS prerequisite,
-/// through a draft with `method_idx = 1`. There is no such draft any more: the
-/// solver-mode chooser had one executable position and is retired, so the
-/// editor cannot ask for the harmonic-balance formulation at all. The refusal
-/// itself is not gone — `execution::artifact` and `spec::validation` still
-/// refuse a *sealed* specification that names it, and their own tests hold
-/// them to it — it simply has no reachable draft to be provoked from here.
+/// A PAC's refusal of the legacy HB-PSS prerequisite has no reachable draft to
+/// be provoked from here: the editor cannot ask for the harmonic-balance
+/// formulation. `execution::artifact` and `spec::validation` refuse a *sealed*
+/// specification that names it, and their own tests hold them to it.
 #[test]
 fn phase_noise_requires_an_autonomous_pss_prerequisite() {
     let mut plan = SimulationPlan::empty();

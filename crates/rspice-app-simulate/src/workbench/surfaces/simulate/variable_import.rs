@@ -345,11 +345,11 @@ fn read_sheet(source: &str) -> Result<CsvSheet, VariableImportRefusal> {
 /// Bind each declared column to the sheet field whose header names it.
 ///
 /// A header the import does not recognize binds nothing rather than refusing
-/// the sheet. That used to be a refusal because there was nowhere to say it:
-/// silently dropping a column an engineer wrote is how a sheet spelling its
-/// bound column `min` imports unbounded variables. The dialog now shows every
-/// binding, and states which of the sheet's own columns nothing is reading, so
-/// an unrecognized header is visible and correctable instead of fatal.
+/// the sheet. The dialog shows every binding, and states which of the sheet's
+/// own columns nothing is reading, so an unrecognized header is visible and
+/// correctable instead of fatal; dropping a column an engineer wrote silently
+/// is how a sheet spelling its bound column `min` would import unbounded
+/// variables.
 ///
 /// A column the sheet names twice is still refused. Both spellings are
 /// legitimate, nothing can choose between them, and a first-wins rule would
@@ -839,12 +839,12 @@ fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) -> bool {
                         }
                         // The last cell takes the room the row has left and no
                         // more. A refusal detail is a sentence, and an egui row
-                        // extends its items rather than wrapping them: laid out at
-                        // its natural width one sentence carried the row past the
-                        // pane, and the pane's own width out with it, so the note
-                        // beneath the table wrapped at a width the pane never had
-                        // and the surface's border was drawn two hundred points
-                        // outside the header and footer it belongs to.
+                        // extends its items rather than wrapping them: laid out
+                        // at its natural width one sentence would carry the row
+                        // past the pane, and the pane's own width out with it,
+                        // so the note beneath the table would wrap at a width
+                        // the pane never had and the surface's border would be
+                        // drawn outside the header and footer it belongs to.
                         match &row.refusal {
                             Some(refusal) => {
                                 crate::ui::widgets::paint_problem_mark(
@@ -1417,10 +1417,10 @@ pub(crate) mod tests {
         assert_eq!(registry(&harness, plan_id), ["RLOAD"]);
     }
 
-    /// A column the import does not recognize no longer refuses the sheet,
-    /// because the dialog can now show that nothing is reading it. What it must
-    /// never do is drop it silently — a sheet spelling its bound column `min`
-    /// would otherwise import unbounded variables with nothing saying so.
+    /// A column the import does not recognize does not refuse the sheet,
+    /// because the dialog shows that nothing is reading it. What it must never
+    /// do is drop it silently: a sheet spelling its bound column `min` would
+    /// otherwise import unbounded variables with nothing saying so.
     #[test]
     fn a_column_nothing_reads_is_named_rather_than_dropped() {
         let mut harness = SimulateTestHost::harness();

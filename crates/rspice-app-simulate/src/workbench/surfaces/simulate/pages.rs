@@ -62,9 +62,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
 ///
 /// The whole design rather than the open sheet, because that is the question
 /// this page asks. A source drawn inside a child master is netlisted, biases
-/// the circuit and is read by the analyses exactly as one drawn at the root is
-/// — and while this page read the editor's own buffer, the root of every
-/// hierarchical design was told it places no sources at all.
+/// the circuit and is read by the analyses exactly as one drawn at the root is,
+/// and the editor's own buffer would tell the root of every hierarchical design
+/// it places no sources at all.
 ///
 /// A design whose configuration does not resolve falls back to that buffer.
 /// The alternative is a page that answers "nothing" to "what drives this

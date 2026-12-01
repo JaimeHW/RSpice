@@ -243,8 +243,8 @@ const PLAN_TIGHTER_THAN_STEP_ORIGIN: &str = "plan preset \u{b7} tighter than the
 /// asks for a looser one than the plan already allows.
 ///
 /// Visible to the Advanced options section, which reports the same option for
-/// one analysis and used to show the authored number: two surfaces disagreeing
-/// about the ceiling the same run would step at.
+/// one analysis, so the two surfaces agree about the ceiling the same run steps
+/// at.
 pub(super) fn resolved_step_ceiling(
     authored: &str,
     plan_ceiling: Option<f64>,

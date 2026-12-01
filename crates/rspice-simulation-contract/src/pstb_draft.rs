@@ -61,12 +61,11 @@ impl PstbConfig {
     ///
     /// Every field this struct holds is written, at the value it holds, on
     /// every line. The engine's `.PSTB` card defaults each of these keys
-    /// (`PstbCard::DEFAULT_*`), so a key this writer omits is not absent from
-    /// the run — it is present at the card's constant. Controls were dropped
-    /// that way: an operator who moved the stability threshold or turned
-    /// subharmonic detection off got a line the engine ran at the default,
-    /// and nothing anywhere reported the difference. A card states what it
-    /// runs.
+    /// (`PstbCard::DEFAULT_*`), so a key this writer omitted would not be
+    /// absent from the run but present at the card's constant: an operator who
+    /// moved the stability threshold would get a line the engine ran at the
+    /// default, and nothing anywhere would report the difference. A card states
+    /// what it runs.
     pub fn to_spice(&self) -> String {
         format!(
             ".pstb probe={} maxharm={} stabilitythreshold={} detectsubharmonics={}",
@@ -97,9 +96,8 @@ impl PstbConfig {
         // physical boundary is |lambda| = 1: the parser refuses
         // `STABILITYTHRESHOLD` below one where it is written, and both the
         // engine entry and the in-studio runner refuse such a configuration
-        // outright. While the key stayed off the line this only misled the
-        // operator; now that the line carries it, a form that admitted 0.5
-        // would write a deck the engine cannot read.
+        // outright. The line carries the key, so a form that admitted 0.5 would
+        // write a deck the engine cannot read.
         if !self.stability_threshold.is_finite() || self.stability_threshold < 1.0 {
             return Err(
                 "Stability threshold must be a finite magnitude of at least one".to_string(),
@@ -272,9 +270,9 @@ mod tests {
     /// Every control the form holds appears on the line it writes.
     ///
     /// Asserted as a key set rather than one expected string: the point is not
-    /// the order of the keys, it is that none of them can go missing. Three
-    /// did, and a string assertion over the old shape passed the whole time
-    /// because it was written against what the emitter emitted.
+    /// the order of the keys, it is that none of them can go missing, and a
+    /// string assertion written against what the emitter emits passes whatever
+    /// it leaves out.
     #[test]
     fn the_directive_states_every_control_the_form_holds() {
         let config = PstbConfig {

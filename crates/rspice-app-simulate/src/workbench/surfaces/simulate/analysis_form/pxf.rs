@@ -1,9 +1,8 @@
 //! The periodic transfer form: the band, the two ends of the transfer, and
 //! the sideband each end is taken at.
 //!
-//! Both sidebands are authored here. The input one was pinned to 1 in the
-//! run-configuration builder, which left a mixer's down-conversion path
-//! unauthorable while its up-conversion path was not.
+//! Both sidebands are authored here, so a mixer's down-conversion path is as
+//! authorable as its up-conversion path.
 
 use egui::Ui;
 
@@ -73,10 +72,9 @@ pub(super) fn fields(
         &mut setup.input_source,
         names,
     );
-    // Both ends of the transfer, each next to the probe it belongs to.
-    // The input sideband was pinned to 1 in the run-configuration
-    // builder, so a mixer's down-conversion path was not authorable
-    // here while its up-conversion path was.
+    // Both ends of the transfer, each next to the probe it belongs to. The
+    // input sideband is authored here as the output one is, so a mixer's
+    // down-conversion path is reachable as its up-conversion path is.
     input_row(ui, "In sideband", &mut setup.input_sideband);
     input_row(ui, "Max sideband", &mut setup.max_sideband);
     plan_policy_tolerance_row(ui, "Relative tolerance", &mut setup.reltol);

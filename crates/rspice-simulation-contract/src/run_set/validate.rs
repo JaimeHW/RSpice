@@ -635,11 +635,10 @@ fn deterministic_point_count(state: &RunSetState) -> usize {
 /// The point count the forecast reports — the number an unnarrowed analysis is
 /// priced at — without the findings around it.
 ///
-/// The studio's workload projection needs exactly this and was running a whole
-/// validation to read it: a second set of errors and warnings, allocated and
-/// thrown away, on every frame that drew a task-rate card. Deriving it here
-/// rather than there keeps the number the page prices with and the number the
-/// page validates against the same one.
+/// The studio's workload projection needs exactly this, and reading it through
+/// a whole validation would allocate and throw away a second set of errors and
+/// warnings on every frame. Deriving it here keeps the number the page prices
+/// with and the number the page validates against the same one.
 #[must_use]
 pub fn forecast_point_count(state: &RunSetState) -> usize {
     deterministic_point_count(state)

@@ -63,11 +63,11 @@ const INERT_FIELDS: &[(AnalysisKind, &str, &str)] = &[
 /// this ratchet gives them.
 ///
 /// A draft opens without an output node, an input source, or a tone: a default
-/// cannot know one, and inventing one is how the studio used to hand out names
-/// the design did not carry. The consequence here is that such a draft refuses
-/// to build a spec at all, and every *other* field of that analysis then
-/// projects as the same refusal — the ratchet would report a whole form as
-/// dead because one name is missing.
+/// cannot know one, and inventing one would hand out names the design does not
+/// carry. The consequence here is that such a draft refuses to build a spec at
+/// all, and every *other* field of that analysis then projects as the same
+/// refusal, so the ratchet would report a whole form as dead because one name
+/// is missing.
 ///
 /// Supply the context an empty project cannot, then judge the fields. The named fields are still judged on their
 /// own, from the fixture value rather than from empty.

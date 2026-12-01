@@ -386,9 +386,7 @@ mod tests {
             resolved.convergence_config.damping_strategy,
             DampingStrategy::None
         );
-        // The defect this contract exists to close: `Fast` used to reset the
-        // reader's 1e-6 relative tolerance to 1e-3 in one analysis and keep it
-        // in another.
+        // `Fast` keeps the reader's 1e-6 relative tolerance in every analysis.
         assert_eq!(resolved.convergence_config.voltage_reltol, 1.0e-6);
     }
 

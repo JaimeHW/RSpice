@@ -183,12 +183,11 @@ fn open_code_document(
 /// Open the destination a dispatch finding named for itself.
 pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemediation) {
     match remediation {
-        // What the design checks found about the configured design, where it
-        // is drawn: the configured root opens, the Problems page lists its
+        // What the design checks found about the configured design, where it is
+        // drawn: the configured root opens, the Problems page lists its
         // findings, and the worst of them is the current one. Nothing is
-        // re-run. Following a finding used to run the checks again and open
-        // the PVT & Monte Carlo page, which replaced the evidence the reader
-        // was following and then left them somewhere it was not.
+        // re-run, so the evidence the reader was following stays in front of
+        // them.
         PreflightRemediation::DesignChecks => {
             let root = app
                 .state

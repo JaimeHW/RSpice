@@ -550,10 +550,10 @@ pub(super) fn mono_input_with_suffix(
 /// draft is bare Celsius), and an angular frequency in `rad/s`. Those are
 /// written back through [`format_engineering`], the deck's own formatter.
 ///
-/// The rule used to be "rewrite always", so typing `5ms` into Stop time and
-/// pressing Tab left `5.00000000000000010e-3` behind while `2u` beside it was
-/// untouched: a field that could not be relied on to hold what was typed into
-/// it, in the one notation the row's own helper text advertises.
+/// Rewriting always would leave `5.00000000000000010e-3` behind when `5ms` is
+/// typed into Stop time and Tab pressed, while `2u` beside it stayed untouched:
+/// a field that could not be relied on to hold what was typed into it, in the
+/// one notation the row's own helper text advertises.
 pub(super) fn normalize_quantity_on_focus_loss(
     response: &Response,
     value: &mut String,
@@ -635,10 +635,10 @@ pub(in crate::workbench::surfaces) fn switch_row(
             // center its contents across an oversized half-column.
             //
             // Bare, because `field_cell` has already painted the caption over
-            // it. What it announces is that caption and never its own state:
-            // the tick box this replaced was named by the word it was showing,
-            // so it said "Enabled" and a reader had no way to tell which of a
-            // form's booleans they had reached.
+            // it. What it announces is that caption and never its own state: a
+            // switch named by the word it shows would say "Enabled", and a
+            // reader could not tell which of a form's booleans they had
+            // reached.
             super::page_kit::switch_cell(ui, label, value).changed()
         })
         .inner

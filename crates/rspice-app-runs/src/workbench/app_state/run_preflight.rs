@@ -169,10 +169,9 @@ pub fn current_blocking_drc_result(model: &Model, facts: SlotFacts) -> Option<&D
 /// and the request that starts it. Reports never survive a project or
 /// application reload.
 ///
-/// There is no visibility flag any more. The pass used to open a dialog over
-/// the design to state what it found; its findings are now records in the
-/// canonical diagnostic store, so what the pass leaves behind is evidence
-/// rather than a window.
+/// There is no visibility flag: the pass's findings are records in the
+/// canonical diagnostic store, so what it leaves behind is evidence rather than
+/// a window.
 #[derive(Debug, Clone, Default)]
 pub struct PreflightDialogState {
     pub report: Option<PreflightReport>,

@@ -1,12 +1,12 @@
 //! The engine's own structural refusals, stated against the drawing.
 //!
-//! Once a run is prepared, every deck it dispatches is built the way the
-//! runner builds it, and what the engine refuses there is a blocker
-//! (`PreparedRunSnapshot::engine_refusals`). That replaced two checks this
-//! module used to make from drawing connectivity with a DC-conduction model of
-//! its own: they refused coupling capacitors the engine solves, ignored
-//! `.OPTIONS RSHUNT`, and restated the voltage-source loop the design rules
-//! already own. A refusal stated here is now one the engine makes.
+//! Once a run is prepared, every deck it dispatches is built the way the runner
+//! builds it, and what the engine refuses there is a blocker
+//! (`PreparedRunSnapshot::engine_refusals`). A refusal stated here is one the
+//! engine makes, never one drawn from a DC-conduction model of the drawing's
+//! own, which would refuse coupling capacitors the engine solves, ignore
+//! `.OPTIONS RSHUNT`, and restate the voltage-source loop the design rules
+//! already own.
 //!
 //! The engine names deck nodes and elements. Each is read back to the object
 //! drawn in the occurrence it belongs to, through the configured hierarchy the
