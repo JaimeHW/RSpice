@@ -7,6 +7,9 @@
 //! object selected is left out (`menu_entries`).
 
 use egui::{Context, Response};
+use rspice_simulation_contract::save_blocks::{
+    SaveBlockKeep, SaveBlockTarget, rule_for, with_rule,
+};
 
 use crate::state::command_catalog::CommandKey;
 use crate::state::{Point, Tool, ViewType};
@@ -278,6 +281,15 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         Some(ids::CREATE_SYMBOL_FROM_SCHEMATIC),
     ),
     ContextEntry::Separator,
+    // What a run keeps of the instance's block: check rows, each the Save
+    // panel's box of the same block.
+    named_row(
+        ContextAction::SaveEveryLevelInside,
+        "Save every level inside",
+        None,
+    ),
+    named_row(ContextAction::SkipWhenSaving, "Skip when saving", None),
+    ContextEntry::Separator,
     named_row(
         ContextAction::SheetProperties,
         "Sheet properties",
@@ -352,6 +364,9 @@ enum MenuSubject {
     Source,
     /// An instance whose master is a Verilog-A view.
     VerilogAInstance,
+    /// An instance whose master is a schematic: a drawn block, which a run
+    /// can keep or skip.
+    BlockInstance,
     /// Any other instance.
     Instance,
     /// The end of a part's pin.
@@ -386,6 +401,13 @@ fn menu_subject(state: &CanvasFacts<'_>, target: ContextTarget) -> MenuSubject {
     let instance = |id| {
         if state.veriloga_master_of_component(id).is_some() {
             MenuSubject::VerilogAInstance
+        } else if crate::workbench::app::actions::workspace::hierarchy_master_for_component(
+            state.model,
+            id,
+        )
+        .is_some()
+        {
+            MenuSubject::BlockInstance
         } else {
             MenuSubject::Instance
         }
@@ -513,7 +535,10 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
     if subject == S::Route || route_row {
         return subject == S::Route && route_row;
     }
-    let instance = matches!(subject, S::Instance | S::VerilogAInstance);
+    let instance = matches!(
+        subject,
+        S::Instance | S::BlockInstance | S::VerilogAInstance
+    );
     let part = instance || subject == S::Source;
     let turns = part || matches!(subject, S::NetLabel | S::Annotation | S::Selection);
     match action {
@@ -548,7 +573,10 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         }
         // A junction alone has nowhere to be copied to at a fixed offset.
         ContextAction::Duplicate => !matches!(subject, S::Canvas | S::Junction | S::Pin),
-        ContextAction::DescendHierarchy => subject == S::Instance,
+        ContextAction::DescendHierarchy => matches!(subject, S::Instance | S::BlockInstance),
+        ContextAction::SaveEveryLevelInside | ContextAction::SkipWhenSaving => {
+            subject == S::BlockInstance
+        }
         ContextAction::OpenVerilogAView => subject == S::VerilogAInstance,
         ContextAction::EditSymbolInPlace
         | ContextAction::UpdateInstanceInterface
@@ -1626,6 +1654,10 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
                 || subcircuit_source::selected_instance_subcircuit(state.model).is_some(),
             "Select one instance with a resolved schematic or subcircuit master",
         ),
+        ContextAction::SaveEveryLevelInside | ContextAction::SkipWhenSaving => (
+            block_rule(state).is_some(),
+            "Add an analysis first, then right-click an instance of a schematic block",
+        ),
         ContextAction::OpenVerilogAView => (
             state.selected_veriloga_source().is_some(),
             "Select one Verilog-A instance whose view owns its module's source",
@@ -1789,6 +1821,8 @@ pub fn execute_context_action(
             };
             state.prompt(message);
         }
+        ContextAction::SaveEveryLevelInside => set_block_rule(state, SaveBlockKeep::EveryLevel),
+        ContextAction::SkipWhenSaving => set_block_rule(state, SaveBlockKeep::Skip),
         ContextAction::ZoomBox => {
             state.model.schematic.session.editor.zoom_box.arm();
             state.prompt("Drag a box to zoom to it.");
@@ -2062,6 +2096,82 @@ pub fn open_operating_point(state: &mut CanvasParts<'_>) {
 /// The name comparison downstream is the one
 /// [`crate::workbench::documents::result_document::op_inspector`] uses to walk
 /// the other way, so the two directions agree on what "this device" means.
+/// The occurrence of the one selected instance, when its master is a
+/// schematic a run can keep or skip.
+fn selected_block(
+    state: &CanvasFacts<'_>,
+) -> Option<rspice_vocabulary::hierarchy_path::InstancePath> {
+    state.selected_hierarchy_master()?;
+    let id = state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .single_component()?;
+    let name = state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == id)?
+        .spice_instance_name();
+    state
+        .model
+        .workspace
+        .content
+        .occurrence_path()
+        .child(&name)
+        .ok()
+}
+
+/// The rule the open test holds for the selected instance's block: `None`
+/// when there is no such block or test, `Some(None)` when it holds none.
+fn block_rule(state: &CanvasFacts<'_>) -> Option<Option<SaveBlockKeep>> {
+    let block = selected_block(state)?;
+    let plan_id = state.model.sim_setup.stable_analysis_plan().ok()?.id();
+    let payload = state.model.workspace.content.plan_data(plan_id)?;
+    Some(rule_for(&payload.save_blocks, &SaveBlockTarget::Instance(block)).map(|rule| rule.keep))
+}
+
+/// Turn the selected block's `keep` rule on, or off when it holds it: one
+/// step of the setup's history, as the Save panel's box takes it.
+fn set_block_rule(state: &mut CanvasParts<'_>, keep: SaveBlockKeep) {
+    let facts = state.facts();
+    let (Some(block), Some(held)) = (selected_block(&facts), block_rule(&facts)) else {
+        state.prompt("Add an analysis first, then right-click an instance of a schematic block.");
+        return;
+    };
+    let Ok(plan_id) = state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .map(|plan| plan.id())
+    else {
+        return;
+    };
+    let keep = (held != Some(keep)).then_some(keep);
+    let detail = match keep {
+        Some(SaveBlockKeep::EveryLevel) => format!("A run saves every level inside {block}."),
+        Some(SaveBlockKeep::Skip) => format!("A run skips {block} when saving."),
+        None => format!("Keep and Depth decide what a run saves of {block}."),
+    };
+    let target = SaveBlockTarget::Instance(block);
+    let outcome =
+        state
+            .model
+            .commit_plan_payload(plan_id, &detail, "Schematic", |workspace, plan_id| {
+                let payload = workspace
+                    .content
+                    .plan_data_mut(plan_id)
+                    .ok_or_else(|| "The open test has no outputs record.".to_owned())?;
+                payload.save_blocks = with_rule(&payload.save_blocks, &target, keep);
+                Ok(())
+            });
+    state.prompt(outcome.map_or_else(|refusal| refusal, |()| detail));
+}
+
 fn clicked_instance_name(state: &CanvasFacts<'_>) -> Option<String> {
     let id = state
         .model
@@ -2180,10 +2290,11 @@ pub fn context_menu_view(
     let binding = context_menu_binding(state)?;
     let pin_marked = menu_pin(state, symbol_context, binding.target, binding.click_pos)
         .is_some_and(|(component, pin)| component.is_no_connect(&pin));
+    let kept = block_rule(state).flatten();
     let resolve = |entries: &[ContextEntry]| {
         entries
             .iter()
-            .map(|entry| resolve_entry(state, ctx, *entry, pin_marked))
+            .map(|entry| resolve_entry(state, ctx, *entry, (pin_marked, kept)))
             .collect::<Vec<_>>()
     };
     Some(ContextMenuView {
@@ -2207,13 +2318,14 @@ const fn canvas_key(action: ContextAction) -> Option<egui::Key> {
 }
 
 /// One catalog entry as the menu draws it: available or not and why, with
-/// its key, and checked when it is the No connection row of a pin that is
-/// marked (`pin_marked`).
+/// its key; checked when it is the No connection row of a pin that is
+/// marked (`pin_marked`), or a block row whose rule the instance holds
+/// (`kept`).
 fn resolve_entry(
     state: &CanvasFacts<'_>,
     ctx: &Context,
     entry: ContextEntry,
-    pin_marked: bool,
+    (pin_marked, kept): (bool, Option<SaveBlockKeep>),
 ) -> context_surface::ContextEntry {
     let ContextEntry::Command(command) = entry else {
         return context_surface::ContextEntry::Separator;
@@ -2237,7 +2349,12 @@ fn resolve_entry(
         shortcut,
         enabled,
         disabled_reason,
-        checked: (command.action == ContextAction::NoConnection).then_some(pin_marked),
+        checked: match command.action {
+            ContextAction::NoConnection => Some(pin_marked),
+            ContextAction::SaveEveryLevelInside => Some(kept == Some(SaveBlockKeep::EveryLevel)),
+            ContextAction::SkipWhenSaving => Some(kept == Some(SaveBlockKeep::Skip)),
+            _ => None,
+        },
     })
 }
 

@@ -300,6 +300,48 @@ impl SetupSnapshot {
 impl Model {
     /// The `parts` of the setup as they stand, for a commit to record.
     #[must_use]
+    /// Change the payload of `plan_id` through `change`, validated and
+    /// committed as one step of the setup's history named for `page`, and
+    /// record the plan's receipt. Returns the receipt's line, or why the
+    /// change was refused, everything left as it was.
+    pub fn commit_plan_payload(
+        &mut self,
+        plan_id: crate::product::SimulationPlanId,
+        detail: &str,
+        page: &str,
+        change: impl FnOnce(
+            &mut crate::state::ProjectWorkspace,
+            crate::product::SimulationPlanId,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let step = self.setup_snapshot(SetupParts::PLAN_DATA);
+        let mut workspace = self.workspace.clone();
+        let mut setup = self.sim_setup.clone();
+        let receipt = change(&mut workspace, plan_id)
+            .and_then(|()| {
+                workspace
+                    .content
+                    .validate_simulation_configuration()
+                    .map_err(|error| error.to_string())
+            })
+            .and_then(|()| {
+                // A change only to what is read from a run leaves the runs
+                // current; the plan's model says which changes are.
+                setup
+                    .commit_active_plan_payload_change(
+                        detail.to_owned(),
+                        self.workspace.content.plan_data(plan_id),
+                        workspace.content.plan_data(plan_id),
+                    )
+                    .map_err(|error| error.to_string())
+            })?;
+        self.workspace = workspace;
+        self.sim_setup = setup;
+        self.record_setup_change(page, step);
+        self.record_plan_receipt(receipt.status_line());
+        Ok(())
+    }
+
     pub fn setup_snapshot(&self, parts: SetupParts) -> SetupSnapshot {
         let setup = &self.sim_setup;
         let plan = self.active_plan_revision();

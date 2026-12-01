@@ -63,6 +63,11 @@ pub enum ContextAction {
     Duplicate,
     Delete,
     DescendHierarchy,
+    /// Keep every signal inside the instance when a run saves, or stop: a
+    /// check row.
+    SaveEveryLevelInside,
+    /// Skip the instance when a run saves, or stop: a check row.
+    SkipWhenSaving,
     /// A Verilog-A instance's master is a module, not a schematic, and has no
     /// occurrences to descend into: this opens the cell view instead.
     OpenVerilogAView,
