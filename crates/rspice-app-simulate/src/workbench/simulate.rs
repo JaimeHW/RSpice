@@ -75,6 +75,11 @@ impl SimulateFeature {
     }
 }
 
+/// Why Run waits while the run it started is held on the memory question:
+/// the band above the plan asks, and only its answer moves the run on.
+const HELD_FOR_MEMORY: &str =
+    "Run is waiting for your answer to the memory warning: choose Run anyway or Stop";
+
 impl CommandSet for SimulateCommand {
     type Feature = SimulateFeature;
     const REGISTERED: &'static [Self] = &Self::ALL;
@@ -104,9 +109,10 @@ impl CommandSet for SimulateCommand {
             // As Run: the enabled tests asked for while a run goes wait
             // behind it; only a press not yet started holds the next back.
             Self::RunEnabledTests => {
-                if simulation.execution.trigger_simulation
+                if reads.runs.preflight.held_for_memory.is_some() {
+                    (false, HELD_FOR_MEMORY)
+                } else if simulation.execution.trigger_simulation
                     || reads.runs.preparing_deck.is_some()
-                    || reads.runs.preflight.held_for_memory.is_some()
                     || reads.runs.waiting.enabled_tests.is_some()
                 {
                     (false, "the last Run is still starting")
@@ -118,11 +124,11 @@ impl CommandSet for SimulateCommand {
                 }
             }
             // A Run pressed while a run goes waits behind it; only a press
-            // not yet prepared holds the next one back.
+            // not yet prepared holds the next one back, and a run held on the
+            // memory question waits for its answer.
+            Self::Run if reads.runs.preflight.held_for_memory.is_some() => (false, HELD_FOR_MEMORY),
             Self::Run => (
-                !simulation.execution.trigger_simulation
-                    && reads.runs.preparing_deck.is_none()
-                    && reads.runs.preflight.held_for_memory.is_none(),
+                !simulation.execution.trigger_simulation && reads.runs.preparing_deck.is_none(),
                 "the last Run is still starting",
             ),
             Self::Stop => (

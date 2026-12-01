@@ -74,3 +74,34 @@ fn the_greyed_run_chip_pressed_says_why() {
 
     assert_eq!(prompt(&replay), "No test is open.");
 }
+
+/// While the run Run started is held on the memory question, Run is greyed,
+/// and pressed it names that question, not a start still under way.
+#[test]
+fn a_run_held_for_memory_greys_run_and_names_the_question() {
+    use rspice_simulation::execution::run_memory::{MachineMemory, MemoryWarning};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.runs.preflight.held_for_memory = Some(MemoryWarning {
+        devices: 2_400_000,
+        needed_bytes: 48 << 30,
+        memory: MachineMemory {
+            installed_bytes: 32 << 30,
+            free_bytes: 12 << 30,
+        },
+    });
+    let mut replay = simulate(app);
+    let run = replay
+        .frames(Vec::new())
+        .into_iter()
+        .find(|control| control.role == Role::Button && control.label.starts_with("Run the test"))
+        .expect("the toolbar draws Run");
+
+    replay.click(&run.label, Role::Button);
+
+    assert_eq!(
+        prompt(&replay),
+        "Run is waiting for your answer to the memory warning: choose Run anyway or Stop."
+    );
+}
+
