@@ -5,7 +5,6 @@ use super::engine::{add_operating_point, binned_library, enable_only, inverter_o
 use super::*;
 
 use rspice_app_runs::simulation::controller::{PreflightStage, SimulationController};
-use rspice_simulation::execution::PreparationProgress;
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
 /// The inverter on a binned PDK over three process sections and three
@@ -49,14 +48,32 @@ fn stated(app: &RSpiceApp, prefix: &str) -> bool {
         .any(|entry| entry.message.starts_with(prefix))
 }
 
-/// The frame that takes a Run press runs the local checks and freezes the
-/// run's inputs, and returns: preparing the run and building its decks are
-/// the worker's, on another thread. Held before it starts, the worker has
-/// prepared nothing when the press returns, and frames without its verdict
-/// finish nothing. Released, it prepares and checks the run, and the frame
-/// that finds the verdict queues it.
+/// Whether the session holds a check of the configured design that still
+/// describes it.
+fn design_is_checked(app: &RSpiceApp) -> bool {
+    use rspice_app_state::workbench::app_state::design_checks::CheckScope;
+
+    let root = app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    app.state
+        .model
+        .current_design_check(&root, CheckScope::Design, app.state.slot_facts())
+        .is_some()
+}
+
+/// The frame that takes a Run press copies what the pass reads and returns:
+/// checking the design, collecting what stops the run, preparing the run and
+/// building its decks are the worker's, on another thread. Held before it
+/// starts, the worker has checked and prepared nothing when the press
+/// returns, and frames without its verdict finish nothing. Released, it
+/// checks, prepares and builds the run, and the frame that finds the verdict
+/// publishes the design check it ran and queues the run.
 #[test]
-fn a_press_returns_before_its_run_is_prepared_or_checked() {
+fn a_press_returns_before_its_design_is_checked_or_its_run_prepared() {
     let mut app = inverter_over_a_run_set();
     let release = app.simulation_controller.hold_next_preflight_worker();
 
@@ -65,7 +82,11 @@ fn a_press_returns_before_its_run_is_prepared_or_checked() {
     assert!(app.state.runs.preflight.run_awaits_check());
     assert_eq!(
         app.simulation_controller.preflight_stage(),
-        Some(PreflightStage::Preparing(PreparationProgress::default()))
+        Some(PreflightStage::Checking)
+    );
+    assert!(
+        !design_is_checked(&app),
+        "the design is not checked in the frame that takes the press"
     );
     assert!(
         app.simulation_controller.retained_run_deck().is_none(),
@@ -78,9 +99,13 @@ fn a_press_returns_before_its_run_is_prepared_or_checked() {
     );
     assert!(!app.state.model.simulation.execution.trigger_simulation);
 
-    release.send(()).expect("the worker waits to prepare");
+    release.send(()).expect("the worker waits to check");
     app.settle_preflight();
 
+    assert!(
+        design_is_checked(&app),
+        "the check the worker ran is the session's"
+    );
     assert!(
         app.state.model.simulation.execution.trigger_simulation,
         "the authorized run is queued"
@@ -105,7 +130,7 @@ fn a_press_returns_before_its_run_is_prepared_or_checked() {
     let stages = app.simulation_controller.preflight_worker_stages();
     assert_eq!(
         stages.iter().map(|(stage, _)| *stage).collect::<Vec<_>>(),
-        ["preparing", "engine checking", "finished"]
+        ["checking", "preparing", "engine checking", "finished"]
     );
     assert!(
         stages.iter().all(|(_, thread)| *thread != ui),
@@ -113,30 +138,32 @@ fn a_press_returns_before_its_run_is_prepared_or_checked() {
     );
 }
 
-/// Stop while the worker prepares ends the pass on the next frame. The worker
-/// stops at its next stage boundary and never reaches the engine, and nothing
-/// is left behind: no run retained, no report, no findings, nothing queued.
+/// Stop while the worker checks the design ends the pass on the next frame.
+/// The worker stops at its next stage boundary and never prepares the run,
+/// and nothing is left behind: no design check, no run retained, no report,
+/// no findings, nothing queued.
 #[test]
-fn stop_during_preparation_queues_nothing_and_leaves_nothing_behind() {
+fn stop_while_the_design_is_checked_queues_nothing_and_leaves_nothing_behind() {
     use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticOwner;
 
     let mut app = inverter_over_a_run_set();
     let release = app.simulation_controller.hold_next_preflight_worker();
     start(&mut app.state, &mut app.simulation_controller, true);
-    assert!(matches!(
+    assert_eq!(
         app.simulation_controller.preflight_stage(),
-        Some(PreflightStage::Preparing(_))
-    ));
+        Some(PreflightStage::Checking)
+    );
 
     assert!(app.command_key_enabled(SimulateCommand::Stop.key()));
     app.execute_command_key(SimulateCommand::Stop.key());
     poll(&mut app.state, &mut app.simulation_controller);
-    release.send(()).expect("the worker waits to prepare");
+    release.send(()).expect("the worker waits to check");
     await_workers(&app, 1);
     poll(&mut app.state, &mut app.simulation_controller);
 
     assert!(app.state.runs.preflight.checking.is_none());
     assert!(app.simulation_controller.preflight_stage().is_none());
+    assert!(!design_is_checked(&app));
     assert!(app.simulation_controller.retained_run_deck().is_none());
     assert!(app.state.runs.preflight.report.is_none());
     assert!(!app.state.model.simulation.execution.trigger_simulation);
@@ -154,8 +181,8 @@ fn stop_during_preparation_queues_nothing_and_leaves_nothing_behind() {
             .iter()
             .map(|(stage, _)| *stage)
             .collect::<Vec<_>>(),
-        ["preparing", "finished"],
-        "the worker stops before the engine builds anything"
+        ["checking", "finished"],
+        "the worker stops before it prepares anything"
     );
     assert!(
         stated(&app, "Check stopped: you stopped it"),
@@ -183,7 +210,7 @@ fn an_edit_during_preparation_queues_nothing_and_stales_what_the_pass_found() {
         .schematic
         .add_component(ComponentType::Resistor, Point::new(300, 300));
     app.invalidate_simulation_preflight();
-    release.send(()).expect("the worker waits to prepare");
+    release.send(()).expect("the worker waits to check");
     app.settle_preflight();
 
     assert!(!app.state.model.simulation.execution.trigger_simulation);
@@ -234,7 +261,7 @@ fn a_second_run_press_on_the_unedited_design_joins_the_pass_in_flight() {
         app.state.runs.preflight.run_awaits_check(),
         "the press asks the pass in flight for its run"
     );
-    release.send(()).expect("the worker waits to prepare");
+    release.send(()).expect("the worker waits to check");
     app.settle_preflight();
 
     assert!(app.state.model.simulation.execution.trigger_simulation);
@@ -274,7 +301,7 @@ fn a_run_press_after_an_edit_restarts_the_pass_on_the_edited_design() {
     app.state.model.schematic.bump_topology_version();
     app.invalidate_simulation_preflight();
     start(&mut app.state, &mut app.simulation_controller, true);
-    release.send(()).expect("the stale worker waits to prepare");
+    release.send(()).expect("the stale worker waits to check");
     app.settle_preflight();
 
     assert!(stated(&app, "Check started again"), "the restart is stated");

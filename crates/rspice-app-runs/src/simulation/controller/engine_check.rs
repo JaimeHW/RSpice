@@ -1,17 +1,19 @@
-//! Preflight's run preparation and engine pass, off the UI thread.
+//! Preflight's checks, run preparation and engine pass, off the UI thread.
 //!
-//! Preflight prepares the run a press would dispatch (every point's deck
-//! generated, its models materialized, its saved outputs bound against a parse
-//! of the deck) and then has the engine build each of those decks, without
-//! solving, to learn what it refuses there. On a PDK design with a multi-point
-//! run set each stage costs seconds even in release, so neither runs inside the
-//! frame that took the press.
+//! A Run press checks the design, collects what stops the run, prepares the
+//! run it would dispatch (every point's deck generated, its models
+//! materialized, its saved outputs bound against a parse of the deck) and then
+//! has the engine build each of those decks, without solving, to learn what it
+//! refuses there. On a design of tens of thousands of parts the checks alone
+//! cost far more than a frame, and on a PDK design with a multi-point run set
+//! each later stage costs seconds even in release, so none of them runs inside
+//! the frame that took the press.
 //!
-//! The press only freezes what preparation reads; one worker prepares from that
-//! copy and then builds the decks it prepared, in order. The frame loop polls
-//! it, the status line states the stage and how far it has got, and Stop
-//! cancels either stage. In the browser the worker runs inline, so there the
-//! press frame does both stages.
+//! The press only copies what the pass reads; one worker checks that copy,
+//! prepares the run from it and then builds the decks it prepared, in order.
+//! The frame loop polls it, the status line states the stage and how far it
+//! has got, and Stop cancels any stage. In the browser the worker runs inline,
+//! so there the press frame does every stage.
 //!
 //! The prepared run is retained for dispatch when the pipeline ends, and only
 //! when nothing has dropped or replaced the retained run since the press: an
@@ -28,12 +30,18 @@ use super::run_inputs::{RetainedRunInputs, RunInputIdentity, SourceFileAnswers};
 use super::*;
 use crate::simulation::execution::{
     DeckBuildProgress, DeckConverters, EngineCheck, EngineRefusal, PreparationError,
-    PreparationProgress, PreparedRunMetadata, PreparedRunSnapshot,
+    PreparationProgress, PreparationStage, PreparedRunMetadata, PreparedRunSnapshot,
 };
+use crate::state::PreflightReport;
+use rspice_app_state::workbench::app_state::design_checks::WorkedOutDesignCheck;
+use rspice_app_state::workbench::app_state::model::SlotFacts;
+use rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt;
 
 /// Which stage a pipeline is in, and how far it has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreflightStage {
+    /// Checking the design and collecting what stops the run.
+    Checking,
     /// Preparing the run. The total is zero until the run's points are known,
     /// and stays zero for a run that is not expanded to any.
     Preparing(PreparationProgress),
@@ -41,8 +49,27 @@ pub enum PreflightStage {
     EngineChecking(DeckBuildProgress),
 }
 
+/// What a pass's checks before preparation found, on the copy of the
+/// session's model its press took.
+#[derive(Debug)]
+pub struct LocalChecks {
+    /// The report as those checks leave it: the revisions they inspected and
+    /// what they found.
+    pub report: PreflightReport,
+    /// The design check run on the way, for the session to publish: `None`
+    /// when a current check already described the design, an error when the
+    /// check could not run.
+    pub design_check: Option<Result<WorkedOutDesignCheck, String>>,
+}
+
+/// The checks a pass runs before preparation, over the copy of the session's
+/// model its press took and what the session's features stated then.
+pub type LocalCheckRun = fn(&mut Model, SlotFacts) -> LocalChecks;
+
 /// What the worker found.
 enum WorkerVerdict {
+    /// The checks before preparation found what stops the run.
+    Blocked,
     NotPrepared(PreparationError),
     Checked {
         snapshot: Box<PreparedRunSnapshot>,
@@ -51,9 +78,33 @@ enum WorkerVerdict {
     },
 }
 
+/// What the worker sends when it ends with a verdict.
+struct WorkerReport {
+    local: Option<LocalChecks>,
+    verdict: WorkerVerdict,
+}
+
+/// What a worker starts from.
+enum Job {
+    /// What preparing the run set reads, frozen at the press: how a test
+    /// prepares a run without the checks before preparation.
+    #[cfg(any(test, feature = "test-support"))]
+    Prepare(Box<FrozenRunPreparation>),
+    /// A copy of the session's model, checked before what preparation reads
+    /// is frozen from it. The machine's memory is read at the press, as
+    /// freezing there would read it.
+    Check {
+        model: Box<Model>,
+        facts: SlotFacts,
+        compilation: Option<ProjectCompileReceipt>,
+        machine_memory: Option<rspice_simulation::execution::preparation::MachineMemory>,
+        run: LocalCheckRun,
+    },
+}
+
 /// A pipeline in flight.
 pub(super) struct PendingPreflight {
-    receiver: mpsc::Receiver<WorkerVerdict>,
+    receiver: mpsc::Receiver<WorkerReport>,
     cancel: Arc<AtomicBool>,
     stage: Arc<Mutex<PreflightStage>>,
     /// The retained-run generation at the press.
@@ -66,6 +117,9 @@ pub(super) struct PendingPreflight {
 /// How a pipeline ended.
 #[derive(Debug)]
 pub struct PreflightOutcome {
+    /// What the checks before preparation found, for a pipeline that ran
+    /// them and ended with a verdict.
+    pub local: Option<LocalChecks>,
     pub verdict: PreflightVerdict,
     /// Whether nothing dropped or replaced the retained run since the press.
     /// When something did, the verdict describes inputs nobody will dispatch,
@@ -75,6 +129,9 @@ pub struct PreflightOutcome {
 
 #[derive(Debug)]
 pub enum PreflightVerdict {
+    /// The checks before preparation found what stops the run, so nothing
+    /// was prepared.
+    Blocked,
     /// Preparation refused the run.
     NotPrepared(PreparationError),
     /// The run was prepared, and retained when the outcome is current, and
@@ -97,18 +154,44 @@ fn set_stage(stage: &Mutex<PreflightStage>, now: PreflightStage) {
 
 impl SimulationController {
     /// Freeze what preparing the run set reads, and start a worker that
-    /// prepares it and then builds its decks. The retained run, and any
-    /// pipeline still in flight, are dropped. Fails, starting nothing, when
-    /// the configured root cannot be projected.
+    /// prepares it and then builds its decks, without the checks a press
+    /// runs first. The retained run, and any pipeline still in flight, are
+    /// dropped. Fails, starting nothing, when the configured root cannot be
+    /// projected.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn start_preflight(&mut self, state: &impl RunHost) -> Result<(), PreparationError> {
         self.cancel_preflight();
         self.clear_prepared_run();
         let frozen = FrozenRunPreparation::freeze(state)?;
+        self.spawn_preflight(state, Job::Prepare(Box::new(frozen)));
+        Ok(())
+    }
+
+    /// Copy the session's model, and start a worker that runs `checks` over
+    /// the copy and, when they find nothing that stops the run, prepares the
+    /// run from the copy and builds its decks. The retained run, and any
+    /// pipeline still in flight, are dropped. The press checks nothing.
+    pub(crate) fn start_checked_preflight(&mut self, state: &impl RunHost, checks: LocalCheckRun) {
+        self.cancel_preflight();
+        self.clear_prepared_run();
+        let job = Job::Check {
+            model: Box::new(state.model().clone()),
+            facts: state.slot_facts(),
+            compilation: state.veriloga_compilation().cloned(),
+            machine_memory: super::machine_memory::machine_memory(),
+            run: checks,
+        };
+        self.spawn_preflight(state, job);
+    }
+
+    fn spawn_preflight(&mut self, state: &impl RunHost, job: Job) {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let stage = Arc::new(Mutex::new(PreflightStage::Preparing(
-            PreparationProgress::default(),
-        )));
+        let stage = Arc::new(Mutex::new(match job {
+            #[cfg(any(test, feature = "test-support"))]
+            Job::Prepare(_) => PreflightStage::Preparing(PreparationProgress::default()),
+            Job::Check { .. } => PreflightStage::Checking,
+        }));
         let pending = PendingPreflight {
             receiver,
             cancel: Arc::clone(&cancel),
@@ -123,6 +206,48 @@ impl SimulationController {
             // generate bound, a parameter) polls the same flag, so a cancel
             // ends it too.
             rspice_core::engine::with_loop_abort(&cancel, || {
+                let (local, frozen) = match job {
+                    #[cfg(any(test, feature = "test-support"))]
+                    Job::Prepare(frozen) => (None, Ok(*frozen)),
+                    Job::Check {
+                        mut model,
+                        facts,
+                        compilation,
+                        machine_memory,
+                        run,
+                    } => {
+                        #[cfg(any(test, feature = "test-support"))]
+                        hooks.enter("checking");
+                        let local = run(&mut model, facts);
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if !local.report.blockers.is_empty() {
+                            let _ = sender.send(WorkerReport {
+                                local: Some(local),
+                                verdict: WorkerVerdict::Blocked,
+                            });
+                            return;
+                        }
+                        let frozen =
+                            FrozenRunPreparation::freeze_model(&model, compilation, machine_memory);
+                        (Some(local), frozen)
+                    }
+                };
+                let frozen = match frozen {
+                    Ok(frozen) => frozen,
+                    Err(error) => {
+                        let _ = sender.send(WorkerReport {
+                            local,
+                            verdict: WorkerVerdict::NotPrepared(error),
+                        });
+                        return;
+                    }
+                };
+                set_stage(
+                    &stage,
+                    PreflightStage::Preparing(PreparationProgress::default()),
+                );
                 #[cfg(any(test, feature = "test-support"))]
                 hooks.enter("preparing");
                 let prepared = frozen.prepare(&cancel, &|progress| {
@@ -151,12 +276,11 @@ impl SimulationController {
                     }
                 };
                 if !cancel.load(Ordering::Relaxed) {
-                    let _ = sender.send(verdict);
+                    let _ = sender.send(WorkerReport { local, verdict });
                 }
             });
         });
         self.preflight = Some(pending);
-        Ok(())
     }
 
     /// The stage the pipeline in flight is in, or `None` when none is.
@@ -197,28 +321,42 @@ impl SimulationController {
     /// none is in flight. A prepared run is retained here, when nothing has
     /// moved the retained run since the press.
     pub(crate) fn poll_preflight(&mut self) -> Option<PreflightOutcome> {
-        let verdict = match self.preflight.as_ref()?.receiver.try_recv() {
-            Ok(verdict) => Some(verdict),
+        let report = match self.preflight.as_ref()?.receiver.try_recv() {
+            Ok(report) => Some(report),
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
         let pending = self.preflight.take()?;
         let current = pending.generation == self.retained_run_generation;
-        let verdict = match verdict {
+        let Some(WorkerReport { local, verdict }) = report else {
             // The worker ended without sending: a stage it was in failed.
-            None => match pending.stage.lock().map(|stage| *stage) {
+            let verdict = match pending.stage.lock().map(|stage| *stage) {
                 Ok(PreflightStage::EngineChecking(_)) => PreflightVerdict::NoVerdict,
+                Ok(PreflightStage::Checking) => {
+                    PreflightVerdict::NotPrepared(PreparationError::new(
+                        PreparationStage::DesignChecks,
+                        "Checking the design ended without a verdict",
+                    ))
+                }
                 _ => PreflightVerdict::NotPrepared(PreparationError::new(
-                    crate::simulation::execution::PreparationStage::Netlist,
+                    PreparationStage::Netlist,
                     "Preparing the run ended without a verdict",
                 )),
-            },
-            Some(WorkerVerdict::NotPrepared(error)) => PreflightVerdict::NotPrepared(error),
-            Some(WorkerVerdict::Checked {
+            };
+            return Some(PreflightOutcome {
+                local: None,
+                verdict,
+                current,
+            });
+        };
+        let verdict = match verdict {
+            WorkerVerdict::Blocked => PreflightVerdict::Blocked,
+            WorkerVerdict::NotPrepared(error) => PreflightVerdict::NotPrepared(error),
+            WorkerVerdict::Checked {
                 snapshot,
                 check,
                 source_files,
-            }) => {
+            } => {
                 let metadata = Box::new(snapshot.metadata());
                 let retained = if current {
                     self.retain_prepared_run(
@@ -241,12 +379,16 @@ impl SimulationController {
                 }
             }
         };
-        Some(PreflightOutcome { verdict, current })
+        Some(PreflightOutcome {
+            local,
+            verdict,
+            current,
+        })
     }
 }
 
-/// Test-only control of the pipeline's worker: hold it before it prepares,
-/// and record which thread ran each stage.
+/// Test-only control of the pipeline's worker: hold it before its first
+/// stage, and record which thread ran each stage.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(super) struct PreflightTestHooks {
@@ -256,7 +398,7 @@ pub(super) struct PreflightTestHooks {
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) struct WorkerHooks {
-    gate: Option<mpsc::Receiver<()>>,
+    gate: std::cell::Cell<Option<mpsc::Receiver<()>>>,
     stages: Arc<Mutex<Vec<(&'static str, std::thread::ThreadId)>>>,
 }
 
@@ -264,7 +406,7 @@ pub(super) struct WorkerHooks {
 impl PreflightTestHooks {
     fn take_for_worker(&mut self) -> WorkerHooks {
         WorkerHooks {
-            gate: self.gate.take(),
+            gate: std::cell::Cell::new(self.gate.take()),
             stages: Arc::clone(&self.stages),
         }
     }
@@ -272,15 +414,13 @@ impl PreflightTestHooks {
 
 #[cfg(any(test, feature = "test-support"))]
 impl WorkerHooks {
-    /// Record the stage beginning on this thread. The first stage waits until
-    /// the test releases the worker, when it holds it.
+    /// Record the stage beginning on this thread. The first stage the worker
+    /// enters waits until the test releases it, when it holds it.
     fn enter(&self, stage: &'static str) {
         if let Ok(mut stages) = self.stages.lock() {
             stages.push((stage, std::thread::current().id()));
         }
-        if stage == "preparing"
-            && let Some(gate) = &self.gate
-        {
+        if let Some(gate) = self.gate.take() {
             let _ = gate.recv();
         }
     }
@@ -298,7 +438,7 @@ impl Drop for WorkerHooks {
 
 #[cfg(any(test, feature = "test-support"))]
 impl SimulationController {
-    /// Hold the next pipeline's worker before it prepares anything, until the
+    /// Hold the next pipeline's worker before its first stage, until the
     /// returned sender sends or is dropped.
     pub fn hold_next_preflight_worker(&mut self) -> mpsc::Sender<()> {
         let (release, gate) = mpsc::channel();
@@ -339,12 +479,12 @@ impl SimulationController {
         match outcome.verdict {
             PreflightVerdict::NotPrepared(error) => Err(error),
             PreflightVerdict::Checked { metadata, .. } if outcome.current => Ok(*metadata),
-            PreflightVerdict::Checked { .. } | PreflightVerdict::NoVerdict => {
-                Err(PreparationError::new(
-                    crate::simulation::execution::PreparationStage::Netlist,
-                    "The check ended before the run was kept",
-                ))
-            }
+            PreflightVerdict::Checked { .. }
+            | PreflightVerdict::Blocked
+            | PreflightVerdict::NoVerdict => Err(PreparationError::new(
+                PreparationStage::Netlist,
+                "The check ended before the run was kept",
+            )),
         }
     }
 }

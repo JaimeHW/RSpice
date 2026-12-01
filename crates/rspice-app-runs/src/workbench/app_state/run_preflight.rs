@@ -218,13 +218,14 @@ pub struct CheckedConverter {
     pub net: PreflightRemediation,
 }
 
-/// What a pass decided in the frame that took the press, held until the
-/// worker has prepared the run and the engine has built its decks.
+/// What the frame that took a press holds of its pass until the worker's
+/// verdict lands: the checks, the preparation and the engine's build of the
+/// decks are all the worker's.
 #[derive(Debug, Clone)]
 pub struct PreflightCheck {
-    /// The report as far as the press took it: the revisions it inspected,
-    /// and its advisories. What preparing the run and building its decks
-    /// finds joins it.
+    /// The revisions the press inspected, as a report that has found nothing
+    /// yet. The report the worker's checks collect replaces it; a verdict
+    /// that lands without one is stated against it.
     pub(in crate::workbench) report: PreflightReport,
     /// Whether the run is queued once the report authorizes it: a Run press
     /// rather than a check alone.

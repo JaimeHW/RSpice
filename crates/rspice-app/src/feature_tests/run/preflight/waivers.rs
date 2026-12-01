@@ -77,6 +77,7 @@ fn a_waived_error_is_run_and_an_unwaived_one_is_refused() {
     let target = target.expect("a case collision may be waived");
 
     start(&mut app.state, &mut app.simulation_controller, true);
+    app.settle_preflight();
     assert!(blocked(&app), "the error blocks preflight");
     assert!(
         !app.state.model.simulation.execution.trigger_simulation,

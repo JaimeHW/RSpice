@@ -583,7 +583,8 @@ fn schematic_coordinates_use_the_permanent_sheet_origin_and_status_context() {
 
 /// A preflight pass names its stage, and counts once it knows what it
 /// works through: the run's points while preparing, its decks while the
-/// engine builds them. A run of one point is not counted.
+/// engine builds them. Checking the design is not counted, nor is a run of
+/// one point.
 #[test]
 fn a_preflight_pass_states_its_stage_and_how_far_it_has_got() {
     use rspice_app_runs::simulation::controller::PreflightStage;
@@ -601,6 +602,10 @@ fn a_preflight_pass_states_its_stage_and_how_far_it_has_got() {
             total,
         }))
     };
+    assert_eq!(
+        preflight_status(PreflightStage::Checking),
+        "Checking the design"
+    );
     assert_eq!(preparing(0, 0), "Preparing");
     assert_eq!(preparing(1, 1), "Preparing");
     assert_eq!(preparing(3, 9), "Preparing · 3 of 9 points");

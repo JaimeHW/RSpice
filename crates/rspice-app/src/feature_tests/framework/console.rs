@@ -109,6 +109,7 @@ fn every_producer_puts_its_failures_on_the_page_as_canonical_records() {
                 // components cannot be dispatched, so the pass blocks.
                 app.state.model.schematic = rspice_app_state::state::SchematicState::default();
                 app.execute_command_key(SimulateCommand::Check.key());
+                app.settle_preflight();
             }
             DiagnosticOwner::Run => {
                 use rspice_results::convergence_attribution::{

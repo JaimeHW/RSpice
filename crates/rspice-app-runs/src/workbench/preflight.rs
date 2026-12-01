@@ -10,27 +10,27 @@
 //! row does. What this module owns is the pass itself: run the checks, prepare
 //! the immutable snapshot, and queue only what that snapshot authorizes.
 //!
-//! The local checks run in the frame that takes the press. What follows them
-//! does not: the run is prepared from inputs frozen at the press, and then
-//! the engine builds every deck it dispatches, without solving, and what it
-//! refuses there blocks the run. Both run on one worker; the pass finishes
-//! when the frame loop finds its verdict, and an edit made meanwhile leaves
-//! the verdict stale rather than racing it.
+//! The frame that takes the press only syncs the drawing and copies what the
+//! pass reads. One worker then checks the design, collects what stops the
+//! run, prepares the run from the copy, and has the engine build every deck
+//! it dispatches, without solving; what it refuses there blocks the run. The
+//! pass finishes when the frame loop finds its verdict, and an edit made
+//! meanwhile leaves the verdict stale rather than racing it.
 
 mod engine_refusals;
 mod first_run;
 
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::simulation::controller::{PreflightOutcome, PreflightVerdict};
+use crate::simulation::controller::{LocalChecks, PreflightOutcome, PreflightVerdict};
 use crate::simulation::execution::PreparationError;
 use crate::simulation::{RunHost, SimulationController};
 use crate::state::{
     PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
     PreparedPreflightContract,
 };
-use rspice_app_state::workbench::app_state::design_checks::CheckScope;
+use rspice_app_state::workbench::app_state::design_checks::{CheckScope, WorkedOutDesignCheck};
 use rspice_app_state::workbench::app_state::design_names::DesignNames;
-use rspice_app_state::workbench::app_state::model::Model;
+use rspice_app_state::workbench::app_state::model::{Model, SlotFacts};
 
 use super::app_state::run_preflight::PreflightCheck;
 
@@ -119,8 +119,10 @@ pub fn run_design_check(
 /// Console line the notice centre lifts into a notice, which is where the
 /// reader is told of a finished job, with the Console collapsed or not.
 ///
-/// When the checks before it pass, the pass ends on a worker, which prepares
-/// the run and has the engine build its decks; [`poll`] finishes it.
+/// The press syncs the drawing, reads the model files' standing on disk and
+/// copies the session's model. One worker then checks the design, collects
+/// what stops the run, prepares the run and has the engine build its decks;
+/// [`poll`] finishes the pass and publishes the design check it ran.
 ///
 /// `queue` is Run's press: the same governed pass the explicit Preflight
 /// command starts, queueing only the exact immutable snapshot it authorizes.
@@ -180,42 +182,79 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
         );
     }
     state.sync_active_schematic_to_workspace();
-    // In the frame that takes the press, before the report is collected from
-    // the receipt it leaves current: the worker reads a frozen copy of the
-    // inputs, and the store is the session's.
-    if let Err(error) = ensure_configured_design_check(state) {
-        state.model_mut().record(
-            LogSeverity::Error,
-            LogSource::Studio,
-            format!("Design checks could not run: {error}"),
-        );
-    }
     // The model files are judged as they are on disk at the press.
     state.model_mut().scan_source_drift();
-    let mut report = collect(state);
-    if report.blockers.is_empty() {
-        // The run is prepared, and the engine builds the decks it dispatches,
-        // on a worker over a copy of the inputs taken here. Only a prepared
-        // run has decks to build, so what the engine refuses is decided
-        // against exactly those decks, and it keeps the run from being
-        // authorized until the build says otherwise.
-        match controller.start_preflight(state) {
-            Ok(()) => {
-                let inputs_at_press = state
-                    .model()
-                    .dispatch_inputs_at_press(state.slot_facts())
-                    .ok();
-                state.runs_mut().preflight.checking = Some(Box::new(PreflightCheck {
-                    report,
-                    queue,
-                    inputs_at_press,
-                }));
-                return;
-            }
-            Err(error) => report.blockers.push(preparation_issue(state, &error)),
-        }
+    // Everything else the pass does is the worker's, over a copy of the
+    // session's model taken here: on a design of tens of thousands of parts,
+    // checking it and collecting what stops the run cost far more than a
+    // frame. Only a prepared run has decks to build, so what the engine
+    // refuses is decided against exactly those decks, and it keeps the run
+    // from being authorized until the build says otherwise.
+    controller.start_checked_preflight(state, local_checks);
+    let inputs_at_press = state
+        .model()
+        .dispatch_inputs_at_press(state.slot_facts())
+        .ok();
+    let pressed = inspected(state.model(), Vec::new(), Vec::new());
+    state.runs_mut().preflight.checking = Some(Box::new(PreflightCheck {
+        report: pressed,
+        queue,
+        inputs_at_press,
+    }));
+}
+
+/// The checks a pass runs before it prepares the run, on its worker, over
+/// the copy of the session's model its press took: Check Design over the
+/// configured design, unless a check of it still describes the design as it
+/// stands, then the collection that decides what stops the run. The check
+/// is published into the copy, so the collection decides the design rules
+/// from its receipt, and is handed back for [`poll`] to publish into the
+/// session, so the page lists what the pass decided from. The open view is
+/// not checked: it is not what the run executes.
+fn local_checks(model: &mut Model, facts: SlotFacts) -> LocalChecks {
+    let root = model.workspace.content.simulation_root_reference();
+    let design_check = model
+        .current_design_check(&root, CheckScope::Design, facts)
+        .is_none()
+        .then(|| -> Result<WorkedOutDesignCheck, String> {
+            let checked = model.work_out_design_check(root, CheckScope::Design, facts)?;
+            model.publish_worked_out_design_check(&checked, facts)?;
+            Ok(checked)
+        });
+    LocalChecks {
+        report: collect(model, facts),
+        design_check,
     }
-    conclude(state, controller, report, Vec::new(), None, queue);
+}
+
+/// Publish into the session the design check a pass ran on its worker, and
+/// say whether the design it checked is still the session's. A check that
+/// could not run, or whose findings the session's store refused, is said on
+/// the Console.
+fn publish_design_check(
+    state: &mut impl RunHost,
+    design_check: Option<Result<WorkedOutDesignCheck, String>>,
+) -> bool {
+    let failure = match design_check {
+        None => return true,
+        Some(Err(error)) => error,
+        Some(Ok(checked)) => {
+            let facts = state.slot_facts();
+            match state
+                .model_mut()
+                .publish_worked_out_design_check(&checked, facts)
+            {
+                Ok(published) => return published,
+                Err(error) => error,
+            }
+        }
+    };
+    state.model_mut().record(
+        LogSeverity::Error,
+        LogSource::Studio,
+        format!("Design checks could not run: {failure}"),
+    );
+    true
 }
 
 /// Whether the pass in flight, whose report is `report`, still checks the
@@ -355,6 +394,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         return;
     }
     let Some(PreflightOutcome {
+        local,
         verdict,
         current: retained,
     }) = controller.poll_preflight()
@@ -362,7 +402,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         return;
     };
     let Some(PreflightCheck {
-        mut report,
+        report: pressed,
         queue,
         inputs_at_press,
     }) = state
@@ -374,8 +414,20 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
     else {
         return;
     };
+    // The report the worker's checks collected replaces the one the press
+    // left, which holds only the revisions it inspected, and the design check
+    // they ran joins the session's findings, unless the design has moved
+    // since the press.
+    let (mut report, design_stands) = match local {
+        Some(LocalChecks {
+            report,
+            design_check,
+        }) => (report, publish_design_check(state, design_check)),
+        None => (pressed, true),
+    };
     let mut converters = Vec::new();
     match verdict {
+        PreflightVerdict::Blocked => {}
         PreflightVerdict::NotPrepared(error) => {
             report.blockers.push(preparation_issue(state, &error));
         }
@@ -420,7 +472,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         &topology_closure,
         state.model().active_plan_revision(),
     ) && (report.prepared.is_none() || controller.retained_run_is_current(state));
-    if retained && unedited {
+    if retained && unedited && design_stands {
         conclude(
             state,
             controller,
@@ -626,34 +678,20 @@ fn hold_for_memory(
 /// Whether the retained report authorizes a run while every revision it
 /// names is still current.
 fn retained_run_is_runnable(state: &impl RunHost) -> bool {
-    let project_revision = state.model().workspace.content.project.revision().get();
-    let (topology_root, topology_revision, topology_closure) =
-        state.model().configured_topology_revision();
-    let current_plan = state.model().active_plan_revision();
-    state
-        .runs()
-        .preflight
-        .report
-        .as_ref()
-        .is_some_and(|report| {
-            report.is_runnable_for(
-                project_revision,
-                &topology_root,
-                topology_revision,
-                &topology_closure,
-                current_plan,
-            )
-        })
-}
-
-/// Check Design over the configured design, unless a check of it still
-/// describes the design as it stands. Its receipt is what the pass decides
-/// the design rules from, and the page lists what it published, so the two
-/// cannot disagree; a design checked since its last edit is not checked
-/// again.
-fn ensure_configured_design_check(state: &mut impl RunHost) -> Result<(), String> {
-    let root = state.model().workspace.content.simulation_root_reference();
-    state.ensure_design_check(root)
+    // Asked first, because the design's revisions are not cheap on a large
+    // design and a press after an edit finds no report to weigh them against.
+    let Some(report) = state.runs().preflight.report.as_ref() else {
+        return false;
+    };
+    let model = state.model();
+    let (topology_root, topology_revision, topology_closure) = model.configured_topology_revision();
+    report.is_runnable_for(
+        model.workspace.content.project.revision().get(),
+        &topology_root,
+        topology_revision,
+        &topology_closure,
+        model.active_plan_revision(),
+    )
 }
 
 /// The report a pass over `state` collects, the configured design checked
@@ -661,9 +699,10 @@ fn ensure_configured_design_check(state: &mut impl RunHost) -> Result<(), String
 #[cfg(any(test, feature = "test-support"))]
 pub fn collect_report(state: &(impl RunHost + Clone)) -> PreflightReport {
     let mut state = state.clone();
-    let _ = ensure_configured_design_check(&mut state);
+    let root = state.model().workspace.content.simulation_root_reference();
+    let _ = state.ensure_design_check(root);
     state.model_mut().scan_source_drift();
-    collect(&state)
+    collect(state.model(), state.slot_facts())
 }
 
 /// The one blocker that stands for the configured root's design-rule errors.
@@ -692,11 +731,11 @@ fn design_rule_blocker(
     })
 }
 
-fn collect(state: &impl RunHost) -> PreflightReport {
+fn collect(model: &Model, facts: SlotFacts) -> PreflightReport {
     let mut blockers = Vec::new();
     let mut advisories = Vec::new();
-    let root_reference = state.model().plan_root_reference();
-    let inspection = state.model().plan_inspect_design_projection();
+    let root_reference = model.plan_root_reference();
+    let inspection = model.plan_inspect_design_projection();
     let execution_projection = inspection
         .clone()
         .and_then(|projection| projection.into_execution());
@@ -704,10 +743,9 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     // The design the plan names comes first: a configuration the project no
     // longer holds is the plan's to repair, on its Analyses page, and the
     // projection that fails for it says nothing more.
-    let plan_configuration = state
-        .model()
+    let plan_configuration = model
         .workspace
-        .plan_configuration_sets(state.model().sim_setup.design_configuration)
+        .plan_configuration_sets(model.sim_setup.design_configuration)
         .err();
     if let Some(error) = &plan_configuration {
         blockers.push(PreflightIssue {
@@ -812,12 +850,8 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         // Check Design walks the design the project marks for runs; a plan on
         // another configuration has its own root checked again by the run's
         // source gate as it is prepared.
-        let checked_root = state.model().workspace.content.simulation_root_reference();
-        if let Some(result) = state.model().current_design_check(
-            &checked_root,
-            CheckScope::Design,
-            state.slot_facts(),
-        ) {
+        let checked_root = model.workspace.content.simulation_root_reference();
+        if let Some(result) = model.current_design_check(&checked_root, CheckScope::Design, facts) {
             blockers.extend(design_rule_blocker(&checked_root, result));
         } else {
             blockers.push(PreflightIssue {
@@ -830,7 +864,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         }
     }
 
-    match state.model().sim_setup.stable_analysis_plan() {
+    match model.sim_setup.stable_analysis_plan() {
         Err(error) => blockers.push(PreflightIssue {
             check: "Analyses".to_owned(),
             headline: None,
@@ -839,9 +873,8 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
         Ok(plan) => {
-            let design_names = state.model().design_names();
-            let variables: Vec<String> = state
-                .model()
+            let design_names = model.design_names();
+            let variables: Vec<String> = model
                 .variables_of_test(plan.id())
                 .iter()
                 .map(|variable| variable.name.clone())
@@ -865,8 +898,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                 .iter()
                 .filter(|instance| instance.enabled())
             {
-                if let Some(error) = state
-                    .model()
+                if let Some(error) = model
                     .sim_setup
                     .analysis_draft_validation_error(instance.draft())
                 {
@@ -923,8 +955,8 @@ fn collect(state: &impl RunHost) -> PreflightReport {
     // reported as its own row so the operator sees what to change. A plan
     // that needs none, on a project that has none, is not a finding at all:
     // reporting it made every clean pass without a technology a warning.
-    let demand = state.model().technology_inputs().technology_demand();
-    match state.model().workspace.content.project.technology_binding() {
+    let demand = model.technology_inputs().technology_demand();
+    match model.workspace.content.project.technology_binding() {
         None if demand.is_empty() => {}
         None => blockers.extend(demand.reasons().iter().map(|reason| PreflightIssue {
             check: "Technology".to_owned(),
@@ -934,8 +966,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
             remediation: PreflightRemediation::ProjectTechnology,
         })),
         Some(binding) => {
-            if state
-                .model()
+            if model
                 .workspace
                 .content
                 .project
@@ -951,8 +982,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
-            if let Err(error) = state
-                .model()
+            if let Err(error) = model
                 .model_library_manager
                 .catalog()
                 .validate_attached_technology(Some(binding))
@@ -965,8 +995,7 @@ fn collect(state: &impl RunHost) -> PreflightReport {
                     remediation: PreflightRemediation::ProjectTechnology,
                 });
             }
-            if let Err(error) = state
-                .model()
+            if let Err(error) = model
                 .pdk_config
                 .technology_registry
                 .validate_project_binding(binding)
@@ -982,30 +1011,25 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         }
     }
 
-    let files_stop_the_run = model_file_findings(state.model(), &mut blockers, &mut advisories);
+    let files_stop_the_run = model_file_findings(model, &mut blockers, &mut advisories);
 
     // An unmet demand already owns the missing reference section and carries the
     // only remediation that resolves it; a second row would contradict it. A
     // model file that stops the run has said why on its own row, and the
     // sources it leaves unsealed would only say it again.
     if !files_stop_the_run
-        && (state
-            .model()
-            .technology_inputs()
-            .project_technology_in_effect()
-            || demand.is_empty())
-        && let Err(error) = state.model().run_reference_model_cards()
+        && (model.technology_inputs().project_technology_in_effect() || demand.is_empty())
+        && let Err(error) = model.run_reference_model_cards()
     {
-        let process = state.model().sim_setup.reference_pvt.process;
+        let process = model.sim_setup.reference_pvt.process;
         // The check is asked of the libraries the test binds and its answer
         // is a sentence about them, so the library is resolved from what the
         // failure *names* — the process — rather than parsed back out of that
         // sentence. The finding opens the test's Models page, where it picks
         // each library's section; a process exactly one of them declares
         // names that library, and anything else says what to pick.
-        let bindings = &state.model().sim_setup.model_bindings;
-        let providers = state
-            .model()
+        let bindings = &model.sim_setup.model_bindings;
+        let providers = model
             .model_library_manager
             .libraries_declaring_process(process)
             .into_iter()
@@ -1039,17 +1063,26 @@ fn collect(state: &impl RunHost) -> PreflightReport {
         });
     }
 
-    advisories.extend(temperature_validity_advisories(state.model()));
-    advisories.extend(unknown_output_signals(state.model()));
-    let (unmeasured, acceptance) = specification_findings(state.model());
+    advisories.extend(temperature_validity_advisories(model));
+    advisories.extend(unknown_output_signals(model));
+    let (unmeasured, acceptance) = specification_findings(model);
     blockers.extend(unmeasured);
     advisories.extend(acceptance);
 
-    let simulation_plan = state.model().active_plan_revision();
-    let (topology_root, topology_revision, topology_closure) =
-        state.model().configured_topology_revision();
+    inspected(model, blockers, advisories)
+}
+
+/// The report of a pass over `model` that found `blockers` and `advisories`,
+/// stamped with the revisions of the design and the plan it inspected.
+fn inspected(
+    model: &Model,
+    blockers: Vec<PreflightIssue>,
+    advisories: Vec<PreflightAdvisory>,
+) -> PreflightReport {
+    let simulation_plan = model.active_plan_revision();
+    let (topology_root, topology_revision, topology_closure) = model.configured_topology_revision();
     PreflightReport {
-        project_revision: state.model().workspace.content.project.revision().get(),
+        project_revision: model.workspace.content.project.revision().get(),
         topology_root,
         topology_revision,
         topology_closure,

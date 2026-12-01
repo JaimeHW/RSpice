@@ -17,6 +17,7 @@ use crate::state::{
 };
 use rspice_design::drc::{CheckReach, DrcConfig, DrcLocation, DrcResult, DrcViolationType};
 
+use super::diagnostic_store::DigestStamp;
 pub use super::diagnostic_store::{
     DiagnosticInputs, DiagnosticRecord, DiagnosticRoute, DiagnosticSubject, FindingKey,
     RelatedPlace, mint_canonical,
@@ -34,6 +35,21 @@ pub(in crate::workbench) use live::live_check_digest;
 pub const DESIGN_RULE_PRODUCER: &str = "rspice.design.rules";
 
 const DESIGN_CHECK_DIGEST_DOMAIN: &[u8] = b"rspice-interactive-design-check/v1\0";
+
+/// A design check worked out and ready to publish: what it found, the
+/// records the Problems page lists them by, and the design it checked. One
+/// worked out on a copy of the model is published into the model it was
+/// copied from only while that model's design is still the one checked.
+#[derive(Debug, Clone)]
+pub struct WorkedOutDesignCheck {
+    subject: CellViewRef,
+    scope: CheckScope,
+    result: DrcResult,
+    input_digest: ContentDigest,
+    stamp: DigestStamp,
+    records: Vec<DiagnosticRecord>,
+    coverage: RuleCoverage,
+}
 
 #[derive(Debug, Clone)]
 pub struct CellViewCheckReceipt {
@@ -352,6 +368,21 @@ impl Model {
         scope: CheckScope,
         facts: SlotFacts,
     ) -> Result<DrcResult, String> {
+        let checked = self.work_out_design_check(subject, scope, facts)?;
+        self.publish_checked_design(&checked, facts)?;
+        Ok(checked.result)
+    }
+
+    /// Check `subject` as far as `scope` reaches, as [`Self::run_design_check`]
+    /// does, and work out what publishing the check stores without storing
+    /// it. A check worked out on a copy of the model, off the frame, is
+    /// published into the model by [`Self::publish_worked_out_design_check`].
+    pub fn work_out_design_check(
+        &self,
+        subject: CellViewRef,
+        scope: CheckScope,
+        facts: SlotFacts,
+    ) -> Result<WorkedOutDesignCheck, String> {
         let config = self.design_check_config(&subject);
         // Checks run over the design as configured, not over the editor
         // buffer. That is what makes two sheets with coincident authored
@@ -387,8 +418,7 @@ impl Model {
                 &config,
             );
         }
-        self.publish_design_check_result(subject, config, result.clone(), scope, facts)?;
-        Ok(result)
+        self.work_out_publication(subject, config, result, scope, facts)
     }
 
     pub fn publish_active_design_check_result(
@@ -435,10 +465,24 @@ impl Model {
         &mut self,
         subject: CellViewRef,
         config: DrcConfig,
-        mut result: DrcResult,
+        result: DrcResult,
         scope: CheckScope,
         facts: SlotFacts,
     ) -> Result<(), String> {
+        let checked = self.work_out_publication(subject, config, result, scope, facts)?;
+        self.publish_checked_design(&checked, facts)
+    }
+
+    /// What publishing `result` as the check of `subject` stores, worked out
+    /// without storing it.
+    fn work_out_publication(
+        &self,
+        subject: CellViewRef,
+        config: DrcConfig,
+        mut result: DrcResult,
+        scope: CheckScope,
+        facts: SlotFacts,
+    ) -> Result<WorkedOutDesignCheck, String> {
         if !result.completed {
             return Err(
                 "an incomplete design-check result cannot replace the current results".to_owned(),
@@ -450,17 +494,14 @@ impl Model {
         // ones. Applying them again to a pass that already states them
         // changes nothing.
         config.waivers.apply(&mut result);
-        let is_active_subject =
-            owner_key(&subject) == owner_key(&self.workspace.content.active_schematic_reference());
-        let input_digest = self.diagnostic_live_digest(
-            &DiagnosticInputs::DesignCheck {
-                subject: subject.clone(),
-            },
-            facts,
-        )?;
+        let inputs = DiagnosticInputs::DesignCheck {
+            subject: subject.clone(),
+        };
+        let input_digest = self.diagnostic_live_digest(&inputs, facts)?;
+        let stamp = self.diagnostic_digest_stamp(&inputs, facts);
         // Canonical records are derived before anything is stored, because
-        // one of them needs to ask the live drawing where its object is and
-        // both insertions take the state mutably.
+        // one of them needs to ask the drawing where its object is and both
+        // insertions take the state mutably.
         let records = design_rule_records(
             self,
             facts.review_markers,
@@ -469,24 +510,61 @@ impl Model {
             StoredWaivers::Stated,
         );
         let coverage = check_coverage(self, &subject, scope, &result)?;
+        Ok(WorkedOutDesignCheck {
+            subject,
+            scope,
+            result,
+            input_digest,
+            stamp,
+            records,
+            coverage,
+        })
+    }
+
+    /// Publish a check [`Self::work_out_design_check`] worked out, on this
+    /// model or on a copy of it. Returns whether it was published: one whose
+    /// design is no longer this model's is not, since what it found describes
+    /// a design the model no longer holds.
+    pub fn publish_worked_out_design_check(
+        &mut self,
+        checked: &WorkedOutDesignCheck,
+        facts: SlotFacts,
+    ) -> Result<bool, String> {
+        let inputs = DiagnosticInputs::DesignCheck {
+            subject: checked.subject.clone(),
+        };
+        if !self.adopt_diagnostic_digest(&inputs, facts, &checked.stamp, checked.input_digest) {
+            return Ok(false);
+        }
+        self.publish_checked_design(checked, facts)?;
+        Ok(true)
+    }
+
+    fn publish_checked_design(
+        &mut self,
+        checked: &WorkedOutDesignCheck,
+        facts: SlotFacts,
+    ) -> Result<(), String> {
+        let is_active_subject = owner_key(&checked.subject)
+            == owner_key(&self.workspace.content.active_schematic_reference());
         // Published before the receipt is stored, because the store can
         // refuse a batch and the receipt cannot: a receipt stored first would
         // put findings on the canvas and the check pill that the Problems
         // page, refusing them, does not list.
         self.publish_superseding(
             DiagnosticInputs::DesignCheck {
-                subject: subject.clone(),
+                subject: checked.subject.clone(),
             },
-            records,
-            &coverage,
+            checked.records.clone(),
+            &checked.coverage,
             facts,
         )?;
         self.design_checks.insert(CellViewCheckReceipt {
             project_id: self.workspace.content.project.id(),
-            subject,
-            input_digest,
-            result,
-            scope,
+            subject: checked.subject.clone(),
+            input_digest: checked.input_digest,
+            result: checked.result.clone(),
+            scope: checked.scope,
             sequence: 0,
         });
         if is_active_subject {

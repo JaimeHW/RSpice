@@ -228,6 +228,7 @@ fn check_finds_what_an_analysis_validate_found() {
     .expect("the transient analysis takes the edit");
 
     app.execute_command_key(SimulateCommand::Check.key());
+    app.settle_preflight();
 
     let report = app
         .state

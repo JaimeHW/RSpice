@@ -1544,7 +1544,51 @@ impl Model {
     ) -> Result<ContentDigest, String> {
         inputs.live_digest(&DigestScope::new(self, facts))
     }
+
+    /// What the live digest of `inputs` is taken from here, kept beside a
+    /// digest taken on a copy of this model: see
+    /// [`Self::adopt_diagnostic_digest`].
+    pub(in crate::workbench) fn diagnostic_digest_stamp(
+        &self,
+        inputs: &DiagnosticInputs,
+        facts: SlotFacts,
+    ) -> DigestStamp {
+        DigestStamp(digest_memo::DigestKey::of(self, facts, inputs))
+    }
+
+    /// Whether `digest`, taken under `stamp` on this model or on a copy of
+    /// it, is the live digest of `inputs` here now. When it is, it is
+    /// remembered as theirs, so the store does not take it again. Inputs
+    /// whose key cannot be stated are digested again to tell.
+    pub(in crate::workbench) fn adopt_diagnostic_digest(
+        &self,
+        inputs: &DiagnosticInputs,
+        facts: SlotFacts,
+        stamp: &DigestStamp,
+        digest: ContentDigest,
+    ) -> bool {
+        match (&stamp.0, digest_memo::DigestKey::of(self, facts, inputs)) {
+            (Some(taken), Some(now)) => {
+                let stands = *taken == now;
+                if stands {
+                    self.diagnostics
+                        .digests
+                        .remember(inputs.key(), now, Ok(digest));
+                }
+                stands
+            }
+            _ => self
+                .diagnostic_live_digest(inputs, facts)
+                .is_ok_and(|now| now == digest),
+        }
+    }
 }
+
+/// What a live digest was taken from: the key of everything it read, or
+/// none where that cannot be stated cheaply. A digest taken on a copy of the
+/// model is the model's own while its stamp is the model's.
+#[derive(Debug, Clone)]
+pub struct DigestStamp(Option<digest_memo::DigestKey>);
 
 /// Where one published batch stands, digested within one scope.
 fn batch_standing(batch: &DiagnosticBatch, scope: &DigestScope<'_>) -> BatchStanding {

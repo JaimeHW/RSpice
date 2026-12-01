@@ -186,8 +186,23 @@ struct FrozenRunInputs {
 impl FrozenRunPreparation {
     /// Copy what preparing the run set reads. Fails as the synchronous path
     /// does when the configured root cannot be projected.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn freeze(state: &impl RunHost) -> Result<Self, PreparationError> {
-        let model = state.model();
+        Self::freeze_model(
+            state.model(),
+            state.veriloga_compilation().cloned(),
+            super::machine_memory::machine_memory(),
+        )
+    }
+
+    /// [`Self::freeze`], from `model`, the receipt of the project's
+    /// Verilog-A compilation and the machine's memory: what a pass reads of
+    /// the copy of the session its press took, once its checks have passed.
+    pub(crate) fn freeze_model(
+        model: &Model,
+        compilation: Option<rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
+        machine_memory: Option<rspice_simulation::execution::preparation::MachineMemory>,
+    ) -> Result<Self, PreparationError> {
         let projection = model.plan_execution_projection().map_err(|error| {
             PreparationError::new(PreparationStage::DesignChecks, error.to_string())
         })?;
@@ -208,7 +223,14 @@ impl FrozenRunPreparation {
             .and_then(|plan| test_setup(model, plan.id()));
         Ok(Self {
             projection,
-            inputs: FrozenRunInputs::of(state, configuration_sets, runs, active_run),
+            inputs: FrozenRunInputs::of(
+                model,
+                compilation,
+                machine_memory,
+                configuration_sets,
+                runs,
+                active_run,
+            ),
             setup,
         })
     }
@@ -254,7 +276,14 @@ impl FrozenDeckPreparation {
     pub(crate) fn freeze(state: &impl RunHost, deck: crate::simulation::ManualDeckCopy) -> Self {
         let configuration_sets = (*state.model().workspace.content.configuration_sets).clone();
         Self {
-            inputs: FrozenRunInputs::of(state, configuration_sets, Vec::new(), None),
+            inputs: FrozenRunInputs::of(
+                state.model(),
+                state.veriloga_compilation().cloned(),
+                super::machine_memory::machine_memory(),
+                configuration_sets,
+                Vec::new(),
+                None,
+            ),
             deck,
         }
     }
@@ -277,16 +306,18 @@ impl FrozenDeckPreparation {
 }
 
 impl FrozenRunInputs {
-    /// Copy what preparing a run reads of `state`, with the configuration
-    /// catalog its runs elaborate under, and the retained runs it reads with
-    /// the index of the active one among them.
+    /// Copy what preparing a run reads of `model`, beside the receipt of the
+    /// project's Verilog-A compilation and the machine's memory, with the
+    /// configuration catalog its runs elaborate under, and the retained runs
+    /// it reads with the index of the active one among them.
     fn of(
-        state: &impl RunHost,
+        model: &Model,
+        compilation: Option<rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
+        machine_memory: Option<rspice_simulation::execution::preparation::MachineMemory>,
         configuration_sets: rspice_design::configuration_set::ConfigurationSetCatalog,
         runs: Vec<crate::state::SimulationRun>,
         active_run: Option<usize>,
     ) -> Self {
-        let model = state.model();
         let schematic =
             rspice_design::projection::ProjectionSource::projection_source(&model.schematic);
         Self {
@@ -315,9 +346,9 @@ impl FrozenRunInputs {
                 .imported_transient_checkpoints
                 .clone(),
             max_parallel_workers: model.preferences.solver_worker_limit(),
-            machine_memory: super::machine_memory::machine_memory(),
+            machine_memory,
             library_folders: model.library_folders().to_vec(),
-            compilation: state.veriloga_compilation().cloned(),
+            compilation,
             design_checks: model.configured_root_design_check_config(),
             added_lines: model.workspace.content.added_lines.clone(),
             retention: model.run_retention(),
