@@ -157,9 +157,9 @@ fn stopped_at(stage: HeldStage) -> RSpiceApp {
     app
 }
 
-/// What a stopped pass leaves: no run retained, no report, no findings,
-/// nothing queued, the stop stated, and a worker that ran `stages` and no
-/// further.
+/// What a stopped pass leaves: no run retained, no report, none of the
+/// run's findings, nothing queued, the stop stated, and a worker that ran
+/// `stages` and no further.
 fn assert_stopped_after(app: &RSpiceApp, stages: &[&str]) {
     use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticOwner;
 
@@ -203,17 +203,22 @@ fn stop_while_the_design_is_checked_queues_nothing_and_leaves_nothing_behind() {
 
 /// Stop once the design is checked, before the run is prepared, ends the
 /// pass on the next frame: the worker prepares nothing, and nothing the pass
-/// decided is left behind.
+/// decided about the run is left behind. The design check it finished is
+/// the session's, so the next press need not check the design again.
 #[test]
-fn stop_before_the_run_is_prepared_queues_nothing() {
+fn stop_before_the_run_is_prepared_queues_nothing_and_keeps_the_design_check() {
     let app = stopped_at(HeldStage::Preparing);
 
     assert_stopped_after(&app, &["checking", "preparing", "finished"]);
+    assert!(
+        design_is_checked(&app),
+        "the check finished before the stop is kept"
+    );
 }
 
 /// Stop once the run is prepared, before the engine builds its decks, ends
 /// the pass on the next frame: the engine builds nothing, and the prepared
-/// run is not retained.
+/// run is not retained. The design check stays the session's.
 #[test]
 fn stop_before_the_engine_builds_anything_queues_nothing() {
     let app = stopped_at(HeldStage::EngineChecking);
@@ -222,6 +227,7 @@ fn stop_before_the_engine_builds_anything_queues_nothing() {
         &app,
         &["checking", "preparing", "engine checking", "finished"],
     );
+    assert!(design_is_checked(&app));
 }
 
 /// An edit while the worker is held at `stage` drops the retained run at its

@@ -12,8 +12,11 @@
 //! The press only copies what the pass reads; one worker checks that copy,
 //! prepares the run from it and then builds the decks it prepared, in order.
 //! The frame loop polls it, the status line states the stage and how far it
-//! has got, and Stop cancels any stage. In the browser the worker runs inline,
-//! so there the press frame does every stage.
+//! has got, and Stop cancels any stage: the design check and the collection
+//! ask between parts, rules, cellviews and sections, preparation and the
+//! engine between points and decks. A design check the worker had finished when the
+//! pass stopped is still handed to the session. In the browser the worker
+//! runs inline, so there the press frame does every stage.
 //!
 //! The prepared run is retained for dispatch when the pipeline ends, and only
 //! when nothing has dropped or replaced the retained run since the press: an
@@ -56,15 +59,26 @@ pub struct LocalChecks {
     /// The report as those checks leave it: the revisions they inspected and
     /// what they found.
     pub report: PreflightReport,
-    /// The design check run on the way, for the session to publish: `None`
-    /// when a current check already described the design, an error when the
-    /// check could not run.
-    pub design_check: Option<Result<WorkedOutDesignCheck, String>>,
+    /// The design check run on the way, for the session to publish.
+    pub design_check: DesignCheckRun,
 }
+
+/// The design check a pass ran: `None` when a current check already
+/// described the design, an error when the check could not run or was
+/// stopped.
+pub type DesignCheckRun = Option<Result<WorkedOutDesignCheck, String>>;
 
 /// The checks a pass runs before preparation, over the copy of the session's
 /// model its press took and what the session's features stated then.
-pub type LocalCheckRun = fn(&mut Model, SlotFacts) -> LocalChecks;
+#[derive(Clone, Copy)]
+pub struct LocalCheckRun {
+    /// Check the design, unless a current check already describes it, and
+    /// publish the check into the copy.
+    pub check_design: fn(&mut Model, SlotFacts) -> DesignCheckRun,
+    /// Collect what stops the run, from the copy as the check left it.
+    /// `None` once the worker has been told to stop.
+    pub collect: fn(&Model, SlotFacts) -> Option<PreflightReport>,
+}
 
 /// What the worker found.
 enum WorkerVerdict {
@@ -80,7 +94,9 @@ enum WorkerVerdict {
 
 /// What the worker sends when it ends with a verdict.
 struct WorkerReport {
-    local: Option<LocalChecks>,
+    /// The report the checks before preparation collected, for a pass that
+    /// ran them.
+    local: Option<PreflightReport>,
     verdict: WorkerVerdict,
 }
 
@@ -105,6 +121,9 @@ enum Job {
 /// A pipeline in flight.
 pub(super) struct PendingPreflight {
     receiver: mpsc::Receiver<WorkerReport>,
+    /// The design check, sent apart from the verdict as soon as it is
+    /// finished, so the session keeps it when the pass is stopped.
+    design_check: mpsc::Receiver<DesignCheckRun>,
     cancel: Arc<AtomicBool>,
     stage: Arc<Mutex<PreflightStage>>,
     /// The retained-run generation at the press.
@@ -189,6 +208,7 @@ impl SimulationController {
 
     fn spawn_preflight(&mut self, state: &impl RunHost, job: Job) {
         let (sender, receiver) = mpsc::channel();
+        let (checked, design_check) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stage = Arc::new(Mutex::new(match job {
             #[cfg(any(test, feature = "test-support"))]
@@ -197,6 +217,7 @@ impl SimulationController {
         }));
         let pending = PendingPreflight {
             receiver,
+            design_check,
             cancel: Arc::clone(&cancel),
             stage: Arc::clone(&stage),
             generation: self.retained_run_generation,
@@ -207,80 +228,92 @@ impl SimulationController {
         spawn_or_inline(move || {
             // A constant function or a loop the preparation evaluates (a
             // generate bound, a parameter) polls the same flag, so a cancel
-            // ends it too.
+            // ends it too, as it ends the design checks and the walks of the
+            // design's nets.
             rspice_core::engine::with_loop_abort(&cancel, || {
-                let (local, frozen) = match job {
-                    #[cfg(any(test, feature = "test-support"))]
-                    Job::Prepare(frozen) => (None, Ok(*frozen)),
-                    Job::Check {
-                        mut model,
-                        facts,
-                        compilation,
-                        machine_memory,
-                        run,
-                    } => {
+                rspice_design::interrupt::interruptible(&cancel, || {
+                    let (local, frozen) = match job {
                         #[cfg(any(test, feature = "test-support"))]
-                        hooks.enter("checking");
-                        let local = run(&mut model, facts);
-                        if cancel.load(Ordering::Relaxed) {
-                            return;
+                        Job::Prepare(frozen) => (None, Ok(*frozen)),
+                        Job::Check {
+                            mut model,
+                            facts,
+                            compilation,
+                            machine_memory,
+                            run,
+                        } => {
+                            #[cfg(any(test, feature = "test-support"))]
+                            hooks.enter("checking");
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let _ = checked.send((run.check_design)(&mut model, facts));
+                            let Some(report) = (run.collect)(&model, facts) else {
+                                return;
+                            };
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if !report.blockers.is_empty() {
+                                let _ = sender.send(WorkerReport {
+                                    local: Some(report),
+                                    verdict: WorkerVerdict::Blocked,
+                                });
+                                return;
+                            }
+                            let frozen = FrozenRunPreparation::freeze_model(
+                                &model,
+                                compilation,
+                                machine_memory,
+                            );
+                            (Some(report), frozen)
                         }
-                        if !local.report.blockers.is_empty() {
+                    };
+                    let frozen = match frozen {
+                        Ok(frozen) => frozen,
+                        Err(error) => {
                             let _ = sender.send(WorkerReport {
-                                local: Some(local),
-                                verdict: WorkerVerdict::Blocked,
+                                local,
+                                verdict: WorkerVerdict::NotPrepared(error),
                             });
                             return;
                         }
-                        let frozen =
-                            FrozenRunPreparation::freeze_model(&model, compilation, machine_memory);
-                        (Some(local), frozen)
-                    }
-                };
-                let frozen = match frozen {
-                    Ok(frozen) => frozen,
-                    Err(error) => {
-                        let _ = sender.send(WorkerReport {
-                            local,
-                            verdict: WorkerVerdict::NotPrepared(error),
-                        });
+                    };
+                    set_stage(
+                        &stage,
+                        PreflightStage::Preparing(PreparationProgress::default()),
+                    );
+                    #[cfg(any(test, feature = "test-support"))]
+                    hooks.enter("preparing");
+                    let prepared = frozen.prepare(&cancel, &|progress| {
+                        set_stage(&stage, PreflightStage::Preparing(progress));
+                    });
+                    if cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                };
-                set_stage(
-                    &stage,
-                    PreflightStage::Preparing(PreparationProgress::default()),
-                );
-                #[cfg(any(test, feature = "test-support"))]
-                hooks.enter("preparing");
-                let prepared = frozen.prepare(&cancel, &|progress| {
-                    set_stage(&stage, PreflightStage::Preparing(progress));
-                });
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let verdict = match prepared {
-                    Err(error) => WorkerVerdict::NotPrepared(error),
-                    Ok((snapshot, source_files)) => {
-                        set_stage(
-                            &stage,
-                            PreflightStage::EngineChecking(DeckBuildProgress::default()),
-                        );
-                        #[cfg(any(test, feature = "test-support"))]
-                        hooks.enter("engine checking");
-                        let check = snapshot.engine_check_reporting(&cancel, &|progress| {
-                            set_stage(&stage, PreflightStage::EngineChecking(progress));
-                        });
-                        WorkerVerdict::Checked {
-                            snapshot: Box::new(snapshot),
-                            check,
-                            source_files,
+                    let verdict = match prepared {
+                        Err(error) => WorkerVerdict::NotPrepared(error),
+                        Ok((snapshot, source_files)) => {
+                            set_stage(
+                                &stage,
+                                PreflightStage::EngineChecking(DeckBuildProgress::default()),
+                            );
+                            #[cfg(any(test, feature = "test-support"))]
+                            hooks.enter("engine checking");
+                            let check = snapshot.engine_check_reporting(&cancel, &|progress| {
+                                set_stage(&stage, PreflightStage::EngineChecking(progress));
+                            });
+                            WorkerVerdict::Checked {
+                                snapshot: Box::new(snapshot),
+                                check,
+                                source_files,
+                            }
                         }
+                    };
+                    if !cancel.load(Ordering::Relaxed) {
+                        let _ = sender.send(WorkerReport { local, verdict });
                     }
-                };
-                if !cancel.load(Ordering::Relaxed) {
-                    let _ = sender.send(WorkerReport { local, verdict });
-                }
+                });
             });
         });
         self.preflight = Some(pending);
@@ -309,15 +342,35 @@ impl SimulationController {
         })
     }
 
-    /// Stop the pipeline in flight. Its worker stops at the next stage
-    /// boundary, deck or abort point, and its verdict is dropped. Returns
-    /// whether a pipeline was in flight.
+    /// Stop the pipeline in flight. Its worker stops at the next part, rule,
+    /// section, stage boundary, deck or abort point, and its verdict is
+    /// dropped. A design check it had finished is kept for
+    /// [`Self::take_stopped_design_checks`]. Returns whether a pipeline was
+    /// in flight.
     pub(crate) fn cancel_preflight(&mut self) -> bool {
         let Some(pending) = self.preflight.take() else {
             return false;
         };
         pending.cancel.store(true, Ordering::Relaxed);
+        self.stopped_design_checks.push(pending.design_check);
         true
+    }
+
+    /// The design checks that stopped pipelines had finished, once each, for
+    /// the session to publish while they still describe its design. A worker
+    /// stopped before it finished its check sends none.
+    pub(crate) fn take_stopped_design_checks(&mut self) -> Vec<WorkedOutDesignCheck> {
+        let mut finished = Vec::new();
+        self.stopped_design_checks
+            .retain(|design_check| match design_check.try_recv() {
+                Ok(Some(Ok(checked))) => {
+                    finished.push(checked);
+                    false
+                }
+                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => false,
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+        finished
     }
 
     /// The pipeline's verdict, once it has one. `None` while it runs or when
@@ -332,6 +385,8 @@ impl SimulationController {
         let pending = self.preflight.take()?;
         let current = pending.generation == self.retained_run_generation;
         let inputs_stand = pending.identity.run_set_moved_in(state).is_none();
+        // Sent before the verdict, so it is here when the verdict is.
+        let design_check = pending.design_check.try_recv().ok().flatten();
         let Some(WorkerReport { local, verdict }) = report else {
             // The worker ended without sending: a stage it was in failed.
             let verdict = match pending.stage.lock().map(|stage| *stage) {
@@ -385,7 +440,10 @@ impl SimulationController {
             }
         };
         Some(PreflightOutcome {
-            local,
+            local: local.map(|report| LocalChecks {
+                report,
+                design_check,
+            }),
             verdict,
             current,
             inputs_stand,

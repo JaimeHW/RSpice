@@ -374,6 +374,9 @@ pub fn run_live_check(
         ..config.clone()
     };
     let report = check_one_view(schematic, &live, &components, &connectivity);
+    if !report.completed {
+        return DrcResult::new();
+    }
     let mut result = DrcResult::new();
     for finding in report
         .violations()
@@ -470,6 +473,11 @@ fn check_subject(
     let graph = InstanceGraph::walk(subject, reference, hierarchy);
     let globals = global_nodes(hierarchy);
     let occurrences = graph.occurrences();
+    // A check told to stop is heard between cellviews and between the
+    // steps of each, and returns unfinished.
+    if super::stopped() {
+        return DrcResult::new();
+    }
 
     // The ground rule is the one question no single cellview can answer, so it
     // is held back until the whole walk has been extracted.
@@ -510,6 +518,9 @@ fn check_subject(
             globals: &globals,
         };
         let (components, connectivity) = extract_view(view.document, hierarchy, &context);
+        if super::stopped() {
+            return DrcResult::new();
+        }
         design_reaches_ground |= reaches_ground(&components);
         if index == SUBJECT || reach == CheckReach::Hierarchy {
             let config_here = match &below_config {
@@ -517,6 +528,9 @@ fn check_subject(
                 _ => &view_config,
             };
             let mut report = check_one_view(view.document, config_here, &components, &connectivity);
+            if !report.completed {
+                return DrcResult::new();
+            }
             // A ground mark the deck does not write as node 0 is a fact of the
             // cellview that draws it, unlike whether the design reaches node 0
             // at all, so it is stated with that cellview's findings — whoever
@@ -565,6 +579,9 @@ fn check_subject(
             subject_inputs = Some((components, connectivity));
         }
     }
+    if super::stopped() {
+        return DrcResult::new();
+    }
 
     let mut result = DrcResult::new();
     let mut next_id = 0;
@@ -599,6 +616,9 @@ fn check_subject(
             ..config.clone()
         };
         let ground = DrcChecker::with_config(ground_only).check(components, connectivity);
+        if !ground.completed {
+            return DrcResult::new();
+        }
         for finding in ground.violations() {
             result.add_violation(restated(finding, next_id, None, None));
             next_id += 1;
@@ -783,6 +803,10 @@ fn extract_components(
     }
 
     for comp in &schematic.components {
+        // A stopped check reads no further; its caller sees the stop.
+        if super::stopped() {
+            break;
+        }
         let terminals = bound.get(&comp.id).map(Vec::as_slice).unwrap_or_default();
         let mut pins = Vec::with_capacity(terminals.len());
         let declared_directions =
@@ -1291,6 +1315,9 @@ fn check_one_view(
     let severity_overrides = &config.severity_overrides;
     let mut checker = DrcChecker::with_config(config.clone());
     let mut result = checker.check(components, connectivity);
+    if !result.completed {
+        return result;
+    }
     append_connectivity_diagnostics(connectivity, &mut result, severity_overrides);
     append_vector_width_violations(
         connectivity,

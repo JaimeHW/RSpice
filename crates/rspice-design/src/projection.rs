@@ -416,10 +416,14 @@ impl DesignProjection {
             }
         }
         let nets = build();
-        self.nets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(folded, Arc::clone(&nets));
+        // A build told to stop may have ended early; what it made is handed
+        // back to the work that stopped, never kept.
+        if !crate::interrupt::interrupted() {
+            self.nets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(folded, Arc::clone(&nets));
+        }
         nets
     }
 }

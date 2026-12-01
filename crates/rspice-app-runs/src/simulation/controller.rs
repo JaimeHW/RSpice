@@ -73,7 +73,7 @@ mod engine_check;
 #[cfg(any(test, feature = "test-support"))]
 pub use engine_check::HeldStage;
 pub use engine_check::{
-    LocalCheckRun, LocalChecks, PreflightOutcome, PreflightStage, PreflightVerdict,
+    DesignCheckRun, LocalCheckRun, LocalChecks, PreflightOutcome, PreflightStage, PreflightVerdict,
 };
 #[cfg(test)]
 pub(crate) mod dc_history_tests;
@@ -338,6 +338,9 @@ pub struct SimulationController {
     retained_run_generation: u64,
     /// Preflight's preparation and engine pass, while they run.
     preflight: Option<engine_check::PendingPreflight>,
+    /// Where each stopped pipeline sends the design check it had finished,
+    /// until it has sent it or ended without one.
+    stopped_design_checks: Vec<std::sync::mpsc::Receiver<engine_check::DesignCheckRun>>,
     #[cfg(any(test, feature = "test-support"))]
     preflight_test_hooks: engine_check::PreflightTestHooks,
     /// A deck's run being prepared away from the frame, from the deck a Run
@@ -435,6 +438,7 @@ impl SimulationController {
             retained_run_inputs: None,
             retained_run_generation: 0,
             preflight: None,
+            stopped_design_checks: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             preflight_test_hooks: engine_check::PreflightTestHooks::default(),
             deck_preparation: None,
@@ -1065,6 +1069,9 @@ impl SimulationController {
         self.cached_netlist = None;
         self.clear_prepared_run();
         self.cancel_preflight();
+        // What a stopped pipeline checked is a design the session no longer
+        // holds.
+        self.stopped_design_checks.clear();
         self.cancel_deck_run_preparation();
         self.current_config = None;
         self.current_spec = None;

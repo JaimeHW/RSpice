@@ -377,6 +377,9 @@ impl Model {
     /// does, and work out what publishing the check stores without storing
     /// it. A check worked out on a copy of the model, off the frame, is
     /// published into the model by [`Self::publish_worked_out_design_check`].
+    ///
+    /// On a run's worker, a Stop is heard between the steps of the check and
+    /// of what publishing it stores, and ends it with an error.
     pub fn work_out_design_check(
         &self,
         subject: CellViewRef,
@@ -396,6 +399,7 @@ impl Model {
                 &self.schematic,
             )
             .map_err(|error| error.to_string())?;
+        if_stopped()?;
         let checked = projected_buffer(&projection, &subject)?;
         let hierarchy = rspice_design::hierarchy::HierarchySource::from_design_projection(
             self.library_manager.catalog(),
@@ -408,6 +412,7 @@ impl Model {
             config.clone(),
             scope.reach(),
         );
+        if_stopped()?;
         if scope == CheckScope::Design {
             let reads = rspice_design::drc::check_reads(checked, &subject, &hierarchy);
             rspice_design::drc::append_unused_cellviews(
@@ -499,6 +504,7 @@ impl Model {
         };
         let input_digest = self.diagnostic_live_digest(&inputs, facts)?;
         let stamp = self.diagnostic_digest_stamp(&inputs, facts);
+        if_stopped()?;
         // Canonical records are derived before anything is stored, because
         // one of them needs to ask the drawing where its object is and both
         // insertions take the state mutably.
@@ -509,7 +515,9 @@ impl Model {
             &result,
             StoredWaivers::Stated,
         );
+        if_stopped()?;
         let coverage = check_coverage(self, &subject, scope, &result)?;
+        if_stopped()?;
         Ok(WorkedOutDesignCheck {
             subject,
             scope,
@@ -1301,6 +1309,16 @@ fn subject_has_interface(model: &Model, subject: &CellViewRef) -> bool {
         .iter()
         .find(|(buffer, _)| buffer.eq_ignore_ascii_case(&key))
         .is_none_or(|(_, schematic)| schematic.document().has_interface())
+}
+
+/// An error once the check has been told to stop (see
+/// [`rspice_design::interrupt`]), so a design check on a run's worker ends at
+/// the next step.
+fn if_stopped() -> Result<(), String> {
+    if rspice_design::interrupt::interrupted() {
+        return Err("the design check was stopped before it finished".to_owned());
+    }
+    Ok(())
 }
 
 /// The digest of everything one cell view's checks read, as it stands now.

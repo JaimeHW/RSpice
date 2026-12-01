@@ -410,3 +410,26 @@ fn a_memo_slot_is_built_once_per_cell_view_and_folds_its_key() {
     assert_eq!(builds.get(), 2, "a different cell view owns its own slot");
     assert!(!Arc::ptr_eq(&first, &other));
 }
+
+/// A build told to stop may have ended early, so its slot keeps nothing it
+/// made: the next ask builds the nets again.
+#[test]
+fn a_memo_slot_keeps_nothing_a_stopped_build_made() {
+    let (workspace, libraries, reference, active) = workspace_with_two_cell_views();
+    let projection = projection_of(&workspace, &libraries, &reference, &active);
+    let root_key = projection.root().key();
+    let builds = std::cell::Cell::new(0_u32);
+    let build = || {
+        builds.set(builds.get() + 1);
+        Arc::new(builds.get()) as Arc<dyn std::any::Any + Send + Sync>
+    };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+
+    rspice_design::interrupt::interruptible(&stop, || projection.memo_nets(&root_key, build));
+    let kept = projection.memo_nets(&root_key, build);
+
+    assert_eq!(builds.get(), 2, "the stopped build is not kept");
+    assert_eq!(kept.downcast_ref::<u32>(), Some(&2));
+    let again = projection.memo_nets(&root_key, build);
+    assert!(Arc::ptr_eq(&kept, &again), "a finished build is kept");
+}

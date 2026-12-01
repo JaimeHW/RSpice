@@ -301,9 +301,12 @@ impl Model {
                 root,
             ),
         );
-        LISTED.with_borrow_mut(|slot| {
-            *slot = Some((Arc::downgrade(&projection), Arc::clone(&listed)));
-        });
+        // A list a stopped walk cut short is not kept.
+        if !rspice_design::interrupt::interrupted() {
+            LISTED.with_borrow_mut(|slot| {
+                *slot = Some((Arc::downgrade(&projection), Arc::clone(&listed)));
+            });
+        }
         Ok(listed)
     }
 

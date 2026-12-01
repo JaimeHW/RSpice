@@ -103,6 +103,10 @@ pub(super) fn fold_nets(
 ) -> HashMap<String, NetInfo> {
     let mut nets: HashMap<String, NetInfo> = HashMap::new();
     for net in &connectivity.nets {
+        // A stopped check folds no further; the checker sees the stop.
+        if super::stopped() {
+            return nets;
+        }
         let name = net.spice_name();
         let tapped = connectivity.tapped_nets.contains(&net.id);
         let entry = nets.entry(name.clone()).or_default();
@@ -113,6 +117,9 @@ pub(super) fn fold_nets(
     }
 
     for component in components {
+        if super::stopped() {
+            return nets;
+        }
         let identity = component_identity(component);
         for pin in &component.pins {
             let terminal = DrcLocation::Terminal {

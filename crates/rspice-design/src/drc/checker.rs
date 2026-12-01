@@ -208,47 +208,55 @@ impl DrcChecker {
         self.next_id = 0;
         let mut result = DrcResult::new();
 
+        // A check told to stop is heard between rules: what they found so
+        // far is returned unfinished.
+        if super::stopped() {
+            return result;
+        }
         let net_map = fold_nets(components, connectivity);
 
         // Check for duplicate component names
-        if self.config.check_duplicate_names {
+        if self.config.check_duplicate_names && !super::stopped() {
             self.check_component_references(components, &mut result);
             self.check_duplicate_names(components, &mut result);
         }
 
-        if self.config.check_component_parameters {
+        if self.config.check_component_parameters && !super::stopped() {
             self.check_component_parameters(components, &mut result);
         }
 
-        if self.config.check_unknown_components {
+        if self.config.check_unknown_components && !super::stopped() {
             self.check_unknown_components(components, &mut result);
             self.check_instance_references(components, &mut result);
         }
 
-        if self.config.check_unconnected_pins {
+        if self.config.check_unconnected_pins && !super::stopped() {
             self.check_unconnected_pins(components, &mut result);
             self.check_orphan_net_labels(connectivity, &mut result);
             self.check_dangling_wires(&net_map, &mut result);
         }
 
         // Check for missing ground
-        if self.config.check_missing_ground {
+        if self.config.check_missing_ground && !super::stopped() {
             self.check_missing_ground(components, &net_map, &mut result);
         }
 
         // Check for floating nodes
-        if self.config.check_floating_nodes {
+        if self.config.check_floating_nodes && !super::stopped() {
             self.check_floating_nodes(&net_map, &mut result);
         }
 
         // Check mutually exclusive driver contracts on the resolved net map.
-        if self.config.check_shorted_outputs {
+        if self.config.check_shorted_outputs && !super::stopped() {
             self.check_source_to_source(components, &net_map, &mut result);
             self.check_shorted_outputs(&net_map, &mut result);
             self.check_duplicate_bus_member_drivers(&net_map, &mut result);
             self.check_undriven_nets(&net_map, &mut result);
         }
 
+        if super::stopped() {
+            return result;
+        }
         result.completed = true;
         result.duration_ms = start.elapsed().as_millis() as u64;
         result
@@ -320,6 +328,9 @@ impl DrcChecker {
         let mut components = components.iter().collect::<Vec<_>>();
         components.sort_by_key(|component| component.id);
         for component in components {
+            if super::stopped() {
+                break;
+            }
             let component_name = component_identity(component);
             let mut missing_parameters = component.missing_parameters.iter().collect::<Vec<_>>();
             missing_parameters.sort();

@@ -10,6 +10,7 @@ pub mod fast_hash;
 pub mod foreign_schematic;
 pub mod freed_away;
 pub mod hierarchy;
+pub mod interrupt;
 pub mod library;
 pub mod model_bound_symbol;
 pub mod netlist_document;

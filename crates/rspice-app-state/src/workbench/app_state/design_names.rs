@@ -541,7 +541,10 @@ impl Model {
                 .with_models(probes[2].clone())
                 .with_model_parameters(model_parameters),
         );
-        LISTED.with_borrow_mut(|slot| *slot = Some((key, probes, Arc::clone(&names))));
+        // Names a stopped walk cut short are not kept.
+        if !rspice_design::interrupt::interrupted() {
+            LISTED.with_borrow_mut(|slot| *slot = Some((key, probes, Arc::clone(&names))));
+        }
         names
     }
 }

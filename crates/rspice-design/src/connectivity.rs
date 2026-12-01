@@ -262,7 +262,8 @@ pub fn open_terminals(
 
 /// The pass with every phase that joins nets run: conductors traced, vectors
 /// projected, then ports, labels and ground applied, in the label-winner
-/// order.
+/// order. Told to stop (see [`crate::interrupt`]), it runs no further phase,
+/// and what it joined is unfinished.
 fn joined<'a, S, G>(
     schematic: &'a SchematicDocument,
     resolve_symbol: &'a S,
@@ -273,11 +274,19 @@ where
     G: Fn(&str) -> Option<String>,
 {
     let mut pass = Pass::new(schematic, resolve_symbol, promote_label);
-    pass.trace_conductors();
-    pass.project_vector_nets();
-    pass.apply_interface_ports();
-    pass.apply_net_labels();
-    pass.identify_ground();
+    let phases: [fn(&mut Pass<'a, S, G>); 5] = [
+        Pass::trace_conductors,
+        Pass::project_vector_nets,
+        Pass::apply_interface_ports,
+        Pass::apply_net_labels,
+        Pass::identify_ground,
+    ];
+    for phase in phases {
+        if crate::interrupt::interrupted() {
+            break;
+        }
+        phase(&mut pass);
+    }
     pass
 }
 
@@ -1093,6 +1102,9 @@ where
     fn identify_ground(&mut self) {
         let schematic = self.schematic;
         for (index, component) in schematic.components.iter().enumerate() {
+            if crate::interrupt::interrupted() {
+                return;
+            }
             if component.kind != ComponentType::Ground {
                 continue;
             }

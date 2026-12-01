@@ -28,3 +28,11 @@ pub use waivers::{
     CheckWaivers, DRC_WAIVER_SCHEMA_VERSION, DrcWaiver, DrcWaivers, WaiverEditRefusal,
     location_key, waiver_site,
 };
+
+/// Whether the check has been told to stop; see [`crate::interrupt`]. A
+/// check asks between rules, between cellviews and between the parts it
+/// reads, and one that stops returns with [`DrcResult::completed`] false,
+/// which nothing publishes.
+fn stopped() -> bool {
+    crate::interrupt::interrupted()
+}

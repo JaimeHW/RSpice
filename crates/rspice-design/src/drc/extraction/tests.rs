@@ -2336,3 +2336,27 @@ fn a_behavioral_source_reads_the_nodes_its_expression_names() {
     resistor.value = "v(b7)".to_owned();
     assert!(expression_reads(&resistor).is_empty());
 }
+
+/// A check told to stop states nothing and says it did not finish, so
+/// nothing publishes it. Left to run, the same check finds both open legs.
+#[test]
+fn a_stopped_check_states_nothing_and_is_not_finished() {
+    let mut top = SchematicDocument::default();
+    top.components.push(open_resistor(1, "R1"));
+    let views: HashMap<String, SchematicDocument> = HashMap::new();
+    let hierarchy = HierarchySource::from_buffers(&views);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+
+    let stopped = crate::interrupt::interruptible(&stop, || {
+        run_check_with_hierarchy(&top, &hierarchy, connectivity_only())
+    });
+    assert!(!stopped.completed);
+    assert_eq!(stopped.total_count(), 0);
+
+    let finished = run_check_with_hierarchy(&top, &hierarchy, connectivity_only());
+    assert!(finished.completed);
+    assert_eq!(
+        of_type(&finished, DrcViolationType::UnconnectedPin).len(),
+        2
+    );
+}

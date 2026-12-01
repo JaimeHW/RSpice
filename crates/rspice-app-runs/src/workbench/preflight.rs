@@ -21,7 +21,9 @@ mod engine_refusals;
 mod first_run;
 
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::simulation::controller::{LocalChecks, PreflightOutcome, PreflightVerdict};
+use crate::simulation::controller::{
+    DesignCheckRun, LocalCheckRun, LocalChecks, PreflightOutcome, PreflightVerdict,
+};
 use crate::simulation::execution::PreparationError;
 use crate::simulation::{RunHost, SimulationController};
 use crate::state::{
@@ -181,6 +183,9 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
             "Check started again: the design changed while it was checked.".to_owned(),
         );
     }
+    // A check a stopped pass finished describes the design this press
+    // checks, unless it has moved since.
+    publish_stopped_design_checks(state, controller);
     state.sync_active_schematic_to_workspace();
     // The model files are judged as they are on disk at the press.
     state.model_mut().scan_source_drift();
@@ -190,7 +195,13 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
     // frame. Only a prepared run has decks to build, so what the engine
     // refuses is decided against exactly those decks, and it keeps the run
     // from being authorized until the build says otherwise.
-    controller.start_checked_preflight(state, local_checks);
+    controller.start_checked_preflight(
+        state,
+        LocalCheckRun {
+            check_design: check_configured_design,
+            collect,
+        },
+    );
     let inputs_at_press = state
         .model()
         .dispatch_inputs_at_press(state.slot_facts())
@@ -203,27 +214,31 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
     }));
 }
 
-/// The checks a pass runs before it prepares the run, on its worker, over
-/// the copy of the session's model its press took: Check Design over the
-/// configured design, unless a check of it still describes the design as it
-/// stands, then the collection that decides what stops the run. The check
-/// is published into the copy, so the collection decides the design rules
-/// from its receipt, and is handed back for [`poll`] to publish into the
-/// session, so the page lists what the pass decided from. The open view is
-/// not checked: it is not what the run executes.
-fn local_checks(model: &mut Model, facts: SlotFacts) -> LocalChecks {
+/// The design check a pass runs first on its worker, over the copy of the
+/// session's model its press took: Check Design over the configured design,
+/// unless a check of it still describes the design as it stands. The check
+/// is published into the copy, so the collection that follows decides the
+/// design rules from its receipt, and is handed back for [`poll`] to publish
+/// into the session, so the page lists what the pass decided from, even
+/// when the pass is stopped after it. The open view is not checked: it is
+/// not what the run executes.
+fn check_configured_design(model: &mut Model, facts: SlotFacts) -> DesignCheckRun {
     let root = model.workspace.content.simulation_root_reference();
-    let design_check = model
+    model
         .current_design_check(&root, CheckScope::Design, facts)
         .is_none()
         .then(|| -> Result<WorkedOutDesignCheck, String> {
             let checked = model.work_out_design_check(root, CheckScope::Design, facts)?;
             model.publish_worked_out_design_check(&checked, facts)?;
             Ok(checked)
-        });
-    LocalChecks {
-        report: collect(model, facts),
-        design_check,
+        })
+}
+
+/// Publish into the session each design check a stopped pass had finished,
+/// as a pass that ends publishes its own.
+fn publish_stopped_design_checks(state: &mut impl RunHost, controller: &mut SimulationController) {
+    for checked in controller.take_stopped_design_checks() {
+        publish_design_check(state, Some(Ok(checked)));
     }
 }
 
@@ -231,10 +246,7 @@ fn local_checks(model: &mut Model, facts: SlotFacts) -> LocalChecks {
 /// say whether the design it checked is still the session's. A check that
 /// could not run, or whose findings the session's store refused, is said on
 /// the Console.
-fn publish_design_check(
-    state: &mut impl RunHost,
-    design_check: Option<Result<WorkedOutDesignCheck, String>>,
-) -> bool {
+fn publish_design_check(state: &mut impl RunHost, design_check: DesignCheckRun) -> bool {
     let failure = match design_check {
         None => return true,
         Some(Err(error)) => error,
@@ -372,6 +384,7 @@ fn contract_of(
 /// findings are still published, against the inputs as they stood at the
 /// press, so they read as stale rather than as current.
 pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
+    publish_stopped_design_checks(state, controller);
     if state.runs_mut().preflight.take_check_cancel_request() {
         cancel(state, controller);
         return;
@@ -706,7 +719,7 @@ pub fn collect_report(state: &(impl RunHost + Clone)) -> PreflightReport {
     let root = state.model().workspace.content.simulation_root_reference();
     let _ = state.ensure_design_check(root);
     state.model_mut().scan_source_drift();
-    collect(state.model(), state.slot_facts())
+    collect(state.model(), state.slot_facts()).expect("only a run's worker is told to stop")
 }
 
 /// The one blocker that stands for the configured root's design-rule errors.
@@ -735,11 +748,21 @@ fn design_rule_blocker(
     })
 }
 
-fn collect(model: &Model, facts: SlotFacts) -> PreflightReport {
+/// `None` once the collection has been told to stop (see
+/// [`rspice_design::interrupt`]). It asks between its sections, so a Stop
+/// ends it at the next one.
+fn unless_stopped() -> Option<()> {
+    (!rspice_design::interrupt::interrupted()).then_some(())
+}
+
+/// What stops the run and what is said beside it, collected from `model`.
+/// `None` once the run's worker has been told to stop.
+fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     let mut blockers = Vec::new();
     let mut advisories = Vec::new();
     let root_reference = model.plan_root_reference();
     let inspection = model.plan_inspect_design_projection();
+    unless_stopped()?;
     let execution_projection = inspection
         .clone()
         .and_then(|projection| projection.into_execution());
@@ -848,6 +871,7 @@ fn collect(model: &Model, facts: SlotFacts) -> PreflightReport {
         }
     }
 
+    unless_stopped()?;
     if execution_projection.is_ok() {
         // Check Design's own receipt for the configured design: the
         // configuration and the waivers the page states its findings under.
@@ -877,7 +901,9 @@ fn collect(model: &Model, facts: SlotFacts) -> PreflightReport {
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
         Ok(plan) => {
+            unless_stopped()?;
             let design_names = model.design_names();
+            unless_stopped()?;
             let variables: Vec<String> = model
                 .variables_of_test(plan.id())
                 .iter()
@@ -954,6 +980,7 @@ fn collect(model: &Model, facts: SlotFacts) -> PreflightReport {
         }
     }
 
+    unless_stopped()?;
     // A project need not have a technology; if it has one it must be valid,
     // and if the plan needs one it must have one. Each demanding entity is
     // reported as its own row so the operator sees what to change. A plan
@@ -1015,7 +1042,9 @@ fn collect(model: &Model, facts: SlotFacts) -> PreflightReport {
         }
     }
 
+    unless_stopped()?;
     let files_stop_the_run = model_file_findings(model, &mut blockers, &mut advisories);
+    unless_stopped()?;
 
     // An unmet demand already owns the missing reference section and carries the
     // only remediation that resolves it; a second row would contradict it. A
@@ -1067,13 +1096,17 @@ fn collect(model: &Model, facts: SlotFacts) -> PreflightReport {
         });
     }
 
+    unless_stopped()?;
     advisories.extend(temperature_validity_advisories(model));
+    unless_stopped()?;
     advisories.extend(unknown_output_signals(model));
+    unless_stopped()?;
     let (unmeasured, acceptance) = specification_findings(model);
     blockers.extend(unmeasured);
     advisories.extend(acceptance);
+    unless_stopped()?;
 
-    inspected(model, blockers, advisories)
+    Some(inspected(model, blockers, advisories))
 }
 
 /// The report of a pass over `model` that found `blockers` and `advisories`,

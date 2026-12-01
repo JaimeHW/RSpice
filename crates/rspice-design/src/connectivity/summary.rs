@@ -402,6 +402,12 @@ fn collect_design_nets(
     let mut master_pins: HashMap<String, PinCarriers> = HashMap::new();
     let no_carriers = PinCarriers::new();
     for component in &schematic.components {
+        // Told to stop, the summary reads no further parts and states no
+        // nets: nothing keeps what a stopped summary returns; see
+        // `crate::interrupt`.
+        if crate::interrupt::interrupted() {
+            return Vec::new();
+        }
         // A ground symbol or an interface port is a name for a net, not a
         // conductor on it.
         let conductor = !component.kind.spice_prefix().is_empty();
@@ -525,6 +531,9 @@ fn collect_design_nets(
         })
         .collect();
 
+    if crate::interrupt::interrupted() {
+        return Vec::new();
+    }
     // Reading order: interface ports, then named nets, then autonamed.
     let autonamed = |name: &str| {
         name.strip_prefix("net")
