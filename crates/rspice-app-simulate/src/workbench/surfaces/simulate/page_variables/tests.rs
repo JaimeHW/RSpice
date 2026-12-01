@@ -38,12 +38,57 @@ fn names(harness: &FeatureHarness<SimulateFeature>, plan_id: SimulationPlanId) -
         .collect()
 }
 
+/// The variable `name` as its row reads it: the test's own, else the shared
+/// one.
 fn stored<'a>(harness: &'a FeatureHarness<SimulateFeature>, name: &str) -> &'a DesignVariable {
     let plan_id = plan_id(&harness.model).expect("a stable plan");
     variables(&harness.model, plan_id)
         .iter()
+        .chain(&harness.model.sim_setup.shared_variables)
         .find(|variable| variable.name == name)
-        .unwrap_or_else(|| panic!("the plan owns no variable {name}"))
+        .unwrap_or_else(|| panic!("the test reads no variable {name}"))
+}
+
+/// Share `variables` with every test, each a number with no label, as one
+/// step of the tests list.
+fn share(harness: &mut FeatureHarness<SimulateFeature>, variables: &[(&str, &str)]) {
+    let made = variables
+        .iter()
+        .map(|(name, value)| {
+            DesignVariable::new(
+                *name,
+                *value,
+                DesignVariableQuantity::Dimensionless,
+                "",
+                None,
+                false,
+            )
+            .expect("a valid variable")
+        })
+        .collect::<Vec<_>>();
+    harness
+        .model
+        .edit_shared_variables("adding the shared variables", |shared| {
+            shared.extend(made);
+            Ok(())
+        })
+        .expect("the project shares them");
+}
+
+fn shared(harness: &FeatureHarness<SimulateFeature>) -> Vec<(String, String, bool)> {
+    harness
+        .model
+        .sim_setup
+        .shared_variables
+        .iter()
+        .map(|variable| {
+            (
+                variable.name.clone(),
+                variable.expression.clone(),
+                variable.tunable,
+            )
+        })
+        .collect()
 }
 
 /// Open `col` of `name` as a click does, type `text` over it and close it as
@@ -402,7 +447,7 @@ fn a_value_its_bounds_exclude_states_the_value_in_the_readers_digits_then_the_bo
 fn a_variable_added_in_place_is_one_step_of_undo() {
     let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
 
-    begin_add(&mut harness.cx(), plan_id);
+    begin_add(&mut harness.cx(), plan_id, false);
     assert_eq!(open_at(&harness), Some((Row::New, Col::Name)));
     type_into_new_row(&mut harness, "RL").expect("a free name");
     assert_eq!(
@@ -438,7 +483,7 @@ fn a_variable_added_in_place_is_one_step_of_undo() {
 fn the_new_rows_name_is_refused_on_its_cell_and_escape_lets_the_row_go() {
     let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
 
-    begin_add(&mut harness.cx(), plan_id);
+    begin_add(&mut harness.cx(), plan_id, false);
     let taken = type_into_new_row(&mut harness, "w1").expect_err("W1 holds it");
     assert_eq!(taken, "w1 is taken by another variable.");
     assert_eq!(refused(&harness), Some(("w1".to_owned(), taken)));
@@ -459,15 +504,134 @@ fn the_new_rows_name_is_refused_on_its_cell_and_escape_lets_the_row_go() {
     assert_eq!(refused(&harness), None);
 }
 
+/// The shared variables are listed first under their own head, the test's
+/// own under another; a shared name the test sets itself is one row, its
+/// shared value struck through before the test's own.
+#[test]
+fn shared_rows_stand_first_and_a_value_the_test_sets_strikes_the_shared_one() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("VDD", "1.05")]);
+    let mut view = View::default();
+    assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, None));
+    assert!(
+        view.groups(None).is_empty(),
+        "no heads while nothing is shared"
+    );
+
+    share(&mut harness, &[("VDD", "1.0"), ("VCM", "VDD/2")]);
+    let shared_list = harness.model.sim_setup.shared_variables.clone();
+    assert!(view.refresh(
+        plan_id,
+        variables(&harness.model, plan_id),
+        &shared_list,
+        4,
+        None
+    ));
+    let listed = view
+        .variables()
+        .iter()
+        .map(|variable| (variable.name.as_str(), variable.expression.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(listed, [("VDD", "1.05"), ("VCM", "VDD/2"), ("W1", "4u")]);
+    let heads = view
+        .groups(None)
+        .iter()
+        .map(|group| (group.label.clone(), group.first_row))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        heads,
+        [
+            ("Shared by every test".to_owned(), 0),
+            ("This test".to_owned(), 2)
+        ]
+    );
+    assert_eq!(view.rows[0][Col::Value.index()].text, "1.0  1.05");
+    assert_eq!(
+        view.rows[1][Col::Resolved.index()].text,
+        "0.5250",
+        "VCM reads the value this test sets"
+    );
+}
+
+#[test]
+fn a_shared_variable_added_in_place_is_one_step_of_undo_for_every_test() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
+    share(&mut harness, &[("VDD", "1.8")]);
+
+    begin_add(&mut harness.cx(), plan_id, true);
+    let taken = type_into_new_row(&mut harness, "vdd").expect_err("VDD holds it");
+    assert_eq!(taken, "vdd is taken by another shared variable.");
+    open_cell(&mut harness.cx(), Row::New, Col::Name);
+    type_into_new_row(&mut harness, "VCM").expect("a free name");
+    type_into_new_row(&mut harness, "VDD/2").expect("a value");
+
+    assert_eq!(
+        shared(&harness),
+        [
+            ("VDD".to_owned(), "1.8".to_owned(), false),
+            ("VCM".to_owned(), "VDD/2".to_owned(), false)
+        ]
+    );
+    assert_eq!(names(&harness, plan_id), ["W1"], "the test's own stay");
+    harness.model.undo_simulation_setup();
+    assert_eq!(shared(&harness).len(), 1);
+    harness.model.redo_simulation_setup();
+    assert_eq!(shared(&harness).len(), 2);
+}
+
+/// A shared row's value, tunable mark and the row itself change for every
+/// test, each one step of Undo; on a row the test sets itself they change
+/// the test's own value alone.
+#[test]
+fn a_shared_row_is_edited_marked_and_deleted_for_every_test_as_single_steps() {
+    let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("VCM", "0.6")]);
+    share(&mut harness, &[("VDD", "1.8"), ("VCM", "0.9")]);
+
+    type_into(&mut harness, "VDD", Col::Value, "1.2").expect("a value that reads");
+    assert_eq!(shared(&harness)[0].1, "1.2");
+    type_into(&mut harness, "VCM", Col::Value, "0.7").expect("a value that reads");
+    assert_eq!(shared(&harness)[1].1, "0.9", "the shared value stays");
+    assert_eq!(stored(&harness, "VCM").expression, "0.7");
+    harness.model.undo_simulation_setup();
+    harness.model.undo_simulation_setup();
+    assert_eq!(shared(&harness)[0].1, "1.8");
+
+    let vdd = stored(&harness, "VDD").id;
+    let w1 = stored(&harness, "W1").id;
+    set_tunable(&mut harness.cx(), plan_id, &[vdd, w1], true);
+    assert!(shared(&harness)[0].2);
+    assert!(stored(&harness, "W1").tunable);
+    harness.model.undo_simulation_setup();
+    assert!(!shared(&harness)[0].2, "one Undo clears both marks");
+    assert!(!stored(&harness, "W1").tunable);
+
+    delete(&mut harness.cx(), plan_id, &[vdd]);
+    assert_eq!(shared(&harness).len(), 1);
+    harness.model.undo_simulation_setup();
+    assert_eq!(
+        shared(&harness)[0].0,
+        "VDD",
+        "Undo brings it back for every test"
+    );
+
+    let own_vcm = stored(&harness, "VCM").id;
+    delete(&mut harness.cx(), plan_id, &[own_vcm]);
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+    assert_eq!(
+        stored(&harness, "VCM").expression,
+        "0.9",
+        "the test reads the shared value again"
+    );
+}
+
 #[test]
 fn a_new_row_with_nothing_typed_goes_and_one_with_no_value_is_refused() {
     let (mut harness, plan_id) = seeded(&[]);
 
-    begin_add(&mut harness.cx(), plan_id);
+    begin_add(&mut harness.cx(), plan_id, false);
     type_into_new_row(&mut harness, "").expect("nothing typed");
     assert!(harness.state.variables.adding.is_none());
 
-    begin_add(&mut harness.cx(), plan_id);
+    begin_add(&mut harness.cx(), plan_id, false);
     type_into_new_row(&mut harness, "RL").expect("a free name");
     let waiting = super::super::drafts::commit_open_drafts(&mut harness.cx())
         .expect_err("a name with no value is not a variable");

@@ -180,6 +180,9 @@ pub struct DesignVariableImportRow {
     pub name: String,
     /// The row resolved against the current column mapping.
     pub draft: DesignVariableDraft,
+    /// Whether the row's scope is every test: it joins the project's shared
+    /// variables rather than the test's own.
+    pub shared: bool,
     /// Why this row cannot be adopted, if it cannot.
     pub refusal: Option<VariableImportRefusal>,
     /// Whether the operator has this row ticked. A refused row is never ticked

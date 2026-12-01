@@ -312,8 +312,8 @@ fn export_writes_every_variable_to_the_picked_file() {
 
     assert_eq!(
         written.expect("the sheet is written"),
-        "name,quantity,value,minimum,maximum,tunable,description\r\n\
-         W1,Dimensionless,4u,,,no,\r\n\
-         W2,Dimensionless,2*W1,,,no,\r\n"
+        "name,quantity,value,minimum,maximum,tunable,description,scope\r\n\
+         W1,Dimensionless,4u,,,no,,this test\r\n\
+         W2,Dimensionless,2*W1,,,no,,this test\r\n"
     );
 }

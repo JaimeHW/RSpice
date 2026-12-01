@@ -131,8 +131,9 @@ fn export_id() -> egui::Id {
 /// file is not load-bearing. Only the name and the value are required: the
 /// rest fall back to their defaults, which is what makes a two-column sheet a
 /// complete import rather than a partial one. A row with no quantity is a
-/// plain number, because the quantity is a label.
-const COLUMNS: [&str; 7] = [
+/// plain number, because the quantity is a label. A row with no scope is the
+/// test's own, as every row of a sheet written before the scope column was.
+const COLUMNS: [&str; 8] = [
     "name",
     "quantity",
     "value",
@@ -140,6 +141,7 @@ const COLUMNS: [&str; 7] = [
     "maximum",
     "tunable",
     "description",
+    "scope",
 ];
 
 const NAME: usize = 0;
@@ -149,6 +151,7 @@ const MINIMUM: usize = 3;
 const MAXIMUM: usize = 4;
 const TUNABLE: usize = 5;
 const DESCRIPTION: usize = 6;
+const SCOPE: usize = 7;
 
 const REQUIRED: [usize; 2] = [NAME, EXPRESSION];
 
@@ -205,19 +208,21 @@ fn refuse(cx: &mut Cx<'_, SimulateFeature>, refusal: &VariableImportRefusal) {
     record_plan_refusal(cx, format!("Nothing was imported. {}", refusal.message()));
 }
 
-/// Write every variable of the plan to a CSV file the import reads back the
-/// same. A save that lands says nothing; one that fails says why.
+/// Write every variable the test reads, the shared ones and its own, to a
+/// CSV file the import reads back the same. A save that lands says nothing;
+/// one that fails says why.
 pub(super) fn export_to_file(
     ctx: &egui::Context,
     cx: &mut Cx<'_, SimulateFeature>,
-    variables: &[DesignVariable],
+    shared: &[DesignVariable],
+    own: &[DesignVariable],
 ) {
     let saved = file_exchange::save_file(
         ctx,
         export_id(),
         EXPORT_SHEET,
         EXPORT_SHEET.fallback_name.to_owned(),
-        sheet_text(variables).into_bytes(),
+        sheet_text(shared, own).into_bytes(),
     );
     if let Err(error) = saved {
         record_plan_refusal(cx, error);
@@ -233,7 +238,7 @@ pub(super) fn poll_export(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>)
 
 /// Every variable as the import reads it: the import's columns, one line per
 /// variable in the plan's order, fields quoted where they need it.
-pub fn sheet_text(variables: &[DesignVariable]) -> String {
+pub fn sheet_text(shared: &[DesignVariable], own: &[DesignVariable]) -> String {
     let field = |text: &str| {
         if text.contains([',', '"', '\n', '\r']) {
             format!("\"{}\"", text.replace('"', "\"\""))
@@ -243,7 +248,11 @@ pub fn sheet_text(variables: &[DesignVariable]) -> String {
     };
     let mut text = COLUMNS.join(",");
     text.push_str("\r\n");
-    for variable in variables {
+    let scoped = shared
+        .iter()
+        .map(|variable| (variable, ALL_TESTS))
+        .chain(own.iter().map(|variable| (variable, THIS_TEST)));
+    for (variable, scope) in scoped {
         let (minimum, maximum) = variable.allowed_range.as_ref().map_or(("", ""), |range| {
             (range.minimum.as_str(), range.maximum.as_str())
         });
@@ -255,6 +264,7 @@ pub fn sheet_text(variables: &[DesignVariable]) -> String {
         cells[MAXIMUM] = maximum;
         cells[TUNABLE] = if variable.tunable { "yes" } else { "no" };
         cells[DESCRIPTION] = variable.description.as_str();
+        cells[SCOPE] = scope;
         let line = cells.map(field).join(",");
         text.push_str(&line);
         text.push_str("\r\n");
@@ -444,16 +454,20 @@ fn resolve_rows(model: &Model, plan_id: SimulationPlanId, draft: &mut DesignVari
     let mut rows = Vec::with_capacity(draft.cells.len());
     for (line, cells) in &draft.cells {
         let resolved = draft_from_row(cells, &binding);
-        let (row_draft, refusal) = match resolved {
-            Ok(row_draft) => {
+        let (row_draft, shared, refusal) = match resolved {
+            Ok((row_draft, shared)) => {
                 let refusal = design_variable_from_draft_categorized(&row_draft)
                     .err()
                     .map(|(defect, detail)| {
                         refusal_for_defect(defect, *line, &row_draft.name, detail)
                     });
-                (row_draft, refusal)
+                (row_draft, shared, refusal)
             }
-            Err(refusal) => (DesignVariableDraft::default(), Some(refusal.at_line(*line))),
+            Err(refusal) => (
+                DesignVariableDraft::default(),
+                false,
+                Some(refusal.at_line(*line)),
+            ),
         };
         let name = refusal
             .as_ref()
@@ -465,6 +479,7 @@ fn resolve_rows(model: &Model, plan_id: SimulationPlanId, draft: &mut DesignVari
             line: *line,
             name,
             draft: row_draft,
+            shared,
             refusal,
             accepted: adoptable && !previously_declined.contains(line),
         });
@@ -483,20 +498,30 @@ fn mark_collisions(
     plan_id: SimulationPlanId,
     draft: &mut DesignVariableImportDraft,
 ) {
-    // Keyed by the lower-case name, as the plan compares names, so a sheet of
-    // ten thousand rows is checked in one pass rather than row against row.
-    let owned = model
+    // Keyed by the scope and the lower-case name, as the plan compares names,
+    // so a sheet of ten thousand rows is checked in one pass rather than row
+    // against row. A shared name and one of the test's own may match: the
+    // test's value then wins in the test.
+    let keyed = |shared: bool, variables: &[DesignVariable]| {
+        variables
+            .iter()
+            .map(|variable| {
+                (
+                    (shared, variable.name.to_ascii_lowercase()),
+                    variable.name.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let own = model
         .workspace
         .content
         .plan_data(plan_id)
-        .map(|payload| {
-            payload
-                .design_variables
-                .iter()
-                .map(|variable| (variable.name.to_ascii_lowercase(), variable.name.clone()))
-                .collect::<std::collections::HashMap<_, _>>()
-        })
-        .unwrap_or_default();
+        .map_or(&[][..], |payload| payload.design_variables.as_slice());
+    let owned = keyed(false, own)
+        .into_iter()
+        .chain(keyed(true, &model.sim_setup.shared_variables))
+        .collect::<std::collections::HashMap<_, _>>();
 
     for row in &mut draft.rows {
         if matches!(row.refusal, Some(VariableImportRefusal::Collision { .. })) {
@@ -504,18 +529,23 @@ fn mark_collisions(
         }
     }
 
-    let mut taken = std::collections::HashMap::<String, String>::new();
+    let mut taken = std::collections::HashMap::<(bool, String), String>::new();
     for row in &mut draft.rows {
         if row.refusal.is_some() || !row.accepted {
             continue;
         }
         let name = row.name.clone();
-        let key = name.to_ascii_lowercase();
+        let key = (row.shared, name.to_ascii_lowercase());
         if let Some(existing) = owned.get(&key) {
+            let detail = if row.shared {
+                format!("the project already shares a variable named '{existing}'")
+            } else {
+                format!("this plan already owns a design variable named '{existing}'")
+            };
             row.refusal = Some(VariableImportRefusal::Collision {
                 line: row.line,
                 subject: name,
-                detail: format!("this plan already owns a design variable named '{existing}'"),
+                detail,
             });
             continue;
         }
@@ -800,6 +830,13 @@ fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) -> bool {
                             egui::RichText::new(&row.name)
                                 .font(theme::mono(tokens::FS_0, FontWeight::Medium)),
                         );
+                        if row.shared {
+                            ui.label(
+                                egui::RichText::new("All tests")
+                                    .font(theme::sans(tokens::FS_MICRO, FontWeight::Regular))
+                                    .color(tokens.color.text_dim),
+                            );
+                        }
                         // The last cell takes the room the row has left and no
                         // more. A refusal detail is a sentence, and an egui row
                         // extends its items rather than wrapping them: laid out at
@@ -882,19 +919,41 @@ fn commit_selected_rows(
         .id();
 
     let mut variables = Vec::new();
+    let mut shared = Vec::new();
     for row in draft.accepted_rows() {
         let variable =
             design_variable_from_draft_categorized(&row.draft).map_err(|(defect, detail)| {
                 refusal_for_defect(defect, row.line, &row.name, detail).message()
             })?;
-        variables.push(variable);
+        if row.shared {
+            shared.push(variable);
+        } else {
+            variables.push(variable);
+        }
     }
-    let count = variables.len();
+    let count = variables.len() + shared.len();
     let source_name = draft.source_name.clone();
     let detail = format!(
         "Imported {count} design variable{} from {source_name}.",
         if count == 1 { "" } else { "s" }
     );
+    if !shared.is_empty() {
+        // The shared rows reach every test: the import is one step of the
+        // tests list, the test's own rows with them.
+        let description = format!(
+            "importing {count} variable{} from {source_name}",
+            if count == 1 { "" } else { "s" }
+        );
+        cx.model
+            .edit_variables(plan_id, &description, move |held, own| {
+                held.extend(shared);
+                own.extend(variables);
+                Ok(())
+            })?;
+        crate::workbench::simulate::invalidate_preflight(cx);
+        cx.model.record_plan_receipt(detail.clone());
+        return Ok(detail);
+    }
     commit_plan_change(cx, plan_id, &detail, move |workspace, plan_id| {
         workspace
             .content
@@ -921,10 +980,11 @@ fn same_column(column: &str, header: &str) -> bool {
     key(column) == key(header)
 }
 
+/// A sheet row as a variable's draft, and whether its scope is every test.
 fn draft_from_row(
     row: &[String],
     columns: &[Option<usize>; COLUMNS.len()],
-) -> Result<DesignVariableDraft, VariableImportRefusal> {
+) -> Result<(DesignVariableDraft, bool), VariableImportRefusal> {
     let cell = |column: usize| {
         columns[column]
             .and_then(|field| row.get(field))
@@ -953,7 +1013,9 @@ fn draft_from_row(
     // the sheet, not about the variable: nothing has been asserted about the
     // name, the dimension or the bounds yet.
     let unknown_option = |detail: String| schema(0, format!("{name}: {detail}"));
-    Ok(DesignVariableDraft {
+    let shared =
+        enumerated("scope", cell(SCOPE), &SCOPE_CHOICES, Some(0)).map_err(unknown_option)? == 1;
+    let draft = DesignVariableDraft {
         name: name.to_owned(),
         expression: expression.to_owned(),
         quantity: enumerated(
@@ -974,7 +1036,8 @@ fn draft_from_row(
         tunable: enumerated("tunable", cell(TUNABLE), &TUNABLE_CHOICES, Some(0))
             .map_err(unknown_option)?
             == 1,
-    })
+    };
+    Ok((draft, shared))
 }
 
 /// Compose the draft's `minimum … maximum` bound from the two columns.
@@ -1061,6 +1124,24 @@ fn unlabelled() -> usize {
         .position(|quantity| *quantity == DesignVariableQuantity::Dimensionless)
         .unwrap_or_default()
 }
+
+/// The scope column's words for a variable every test reads, and for one
+/// the test alone reads.
+const ALL_TESTS: &str = "all tests";
+const THIS_TEST: &str = "this test";
+
+/// A scope cell names every test or this test alone, in the export's words
+/// or the short ones a sheet is likely to carry.
+const SCOPE_CHOICES: [(&str, usize); 8] = [
+    (THIS_TEST, 0),
+    (ALL_TESTS, 1),
+    ("test", 0),
+    ("testbench", 0),
+    ("own", 0),
+    ("shared", 1),
+    ("every test", 1),
+    ("project", 1),
+];
 
 /// A tunable cell is a yes or a no, in the spellings a sheet is likely to use.
 const TUNABLE_CHOICES: [(&str, usize); 8] = [
@@ -1537,7 +1618,7 @@ pub(crate) mod tests {
         commit_selected_rows(&mut harness.cx(), &draft).expect("the sheet adopts");
         let exported = stored(&harness, plan_id);
         assert_eq!(exported.len(), 4);
-        let text = sheet_text(&exported);
+        let text = sheet_text(&[], &exported);
         assert_eq!(text.lines().count(), 5, "a header and every variable");
 
         let mut again = SimulateTestHost::harness();
@@ -1562,6 +1643,90 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(fields(&stored(&again, again_plan)), fields(&exported));
+    }
+
+    /// The scope column sends each row to the variables every test reads or
+    /// to the test's own, as one step; a test's own row may take a shared
+    /// name. An export writes the scope, and reads back the same.
+    #[test]
+    fn the_scope_column_sends_each_row_to_every_test_or_to_this_one() {
+        let pairs = |variables: &[DesignVariable]| {
+            variables
+                .iter()
+                .map(|variable| (variable.name.clone(), variable.expression.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mut harness = SimulateTestHost::harness();
+        let plan_id = plan(&harness.model);
+        let sheet = "name,value,scope\nVDD,1.8,all tests\nW1,4u,this test\nVDD,1.2,\n";
+        let draft = open(&harness.model, &mut harness.state, plan_id, sheet);
+        assert_eq!(
+            draft.accepted_count(),
+            3,
+            "the test's VDD stands beside the shared"
+        );
+        commit_selected_rows(&mut harness.cx(), &draft).expect("the sheet adopts");
+        let shared = harness.model.sim_setup.shared_variables.clone();
+        let own = stored(&harness, plan_id);
+        assert_eq!(pairs(&shared), [("VDD".to_owned(), "1.8".to_owned())]);
+        assert_eq!(
+            pairs(&own),
+            [
+                ("W1".to_owned(), "4u".to_owned()),
+                ("VDD".to_owned(), "1.2".to_owned())
+            ]
+        );
+
+        let text = sheet_text(&shared, &own);
+        assert!(
+            text.contains("VDD,Dimensionless,1.8,,,no,,all tests"),
+            "{text}"
+        );
+        let mut again = SimulateTestHost::harness();
+        let again_plan = plan(&again.model);
+        let draft = open(&again.model, &mut again.state, again_plan, &text);
+        commit_selected_rows(&mut again.cx(), &draft).expect("the export adopts");
+        assert_eq!(
+            pairs(&again.model.sim_setup.shared_variables),
+            pairs(&shared)
+        );
+        assert_eq!(pairs(&stored(&again, again_plan)), pairs(&own));
+
+        again
+            .model
+            .undo_simulation_setup()
+            .expect("a step to undo")
+            .expect("the import is undone");
+        assert!(again.model.sim_setup.shared_variables.is_empty());
+        assert!(stored(&again, again_plan).is_empty(), "one step took both");
+    }
+
+    /// A shared row whose name the project shares already is refused, and
+    /// says so.
+    #[test]
+    fn a_shared_row_the_project_shares_already_is_refused() {
+        let mut harness = SimulateTestHost::harness();
+        let plan_id = plan(&harness.model);
+        let first = open(
+            &harness.model,
+            &mut harness.state,
+            plan_id,
+            "name,value,scope\nVDD,1.8,shared\n",
+        );
+        commit_selected_rows(&mut harness.cx(), &first).expect("the first sheet adopts");
+        let again = open(
+            &harness.model,
+            &mut harness.state,
+            plan_id,
+            "name,value,scope\nvdd,1.2,shared\n",
+        );
+        assert_eq!(
+            again.rows[0]
+                .refusal
+                .as_ref()
+                .map(VariableImportRefusal::detail),
+            Some("the project already shares a variable named 'VDD'")
+        );
     }
 
     /// A sheet is read whatever its length: ten thousand rows preview and

@@ -20,7 +20,7 @@ fn every_refused_row_is_inside_the_dialog_that_refuses_it() {
     const SHEET: &str = "name,quantity,expression,minimum,maximum,scope,description\n\
          RFB,resistance,47k,10k,100k,testbench,feedback resistor\n\
          CFB,capacitance,2.2p,,,testbench,feedback capacitor\n\
-         RLOAD,resistance,1k,,,project,collides with the plan\n\
+         RLOAD,resistance,1k,,,testbench,collides with the plan\n\
          IBIAS,current,banana,,,testbench,not a current\n\
          VREF,voltage,2.5V,3V,2V,testbench,inverted bounds\n";
 

@@ -136,6 +136,23 @@ impl Model {
         self.commit_shared_change(format!("keeping {name} in {test}"), next, Some(plan))
     }
 
+    /// Change the project's shared variables and the own variables of the
+    /// test `plan` together with `change`, as one step of the tests list
+    /// named `description`: an edit that reaches a shared variable and one
+    /// of the test's own at once, such as deleting both.
+    pub fn edit_variables(
+        &mut self,
+        plan: SimulationPlanId,
+        description: &str,
+        change: impl FnOnce(&mut Vec<DesignVariable>, &mut Vec<DesignVariable>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut next = self.clone_for_tests_list();
+        let mut own = std::mem::take(&mut next.own_variables_mut(plan)?.design_variables);
+        change(&mut next.setup.shared_variables, &mut own)?;
+        next.own_variables_mut(plan)?.design_variables = own;
+        self.commit_shared_change(description.to_owned(), next, Some(plan))
+    }
+
     /// Adopt `next`, whose shared list (and the own variables of `test`)
     /// a step changed, and record the step.
     fn commit_shared_change(

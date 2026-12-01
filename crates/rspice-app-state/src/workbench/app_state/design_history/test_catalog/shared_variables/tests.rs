@@ -175,6 +175,31 @@ fn a_variable_is_shared_and_kept_in_a_test_in_one_step() {
     );
 }
 
+/// A shared variable and one of the test's own deleted together are one
+/// step, and its Undo brings both back.
+#[test]
+fn a_shared_and_an_own_variable_change_together_in_one_step() {
+    let mut model = model();
+    let open = model.sim_setup.stable_analysis_plan().unwrap().id();
+    set_own(&mut model, "W", "4u");
+    model
+        .edit_shared_variables("adding the shared variable VDD", |shared| {
+            shared.push(variable("VDD", "1.8"));
+            Ok(())
+        })
+        .unwrap();
+    model
+        .edit_variables(open, "deleting VDD and W", |shared, own| {
+            shared.clear();
+            own.clear();
+            Ok(())
+        })
+        .unwrap();
+    assert!(reads(&model, open).is_empty());
+    undo(&mut model);
+    assert_eq!(reads(&model, open), pairs(&[("VDD", "1.8"), ("W", "4u")]));
+}
+
 /// A shared variable that would use a variable only one test sets is
 /// refused, and nothing changes.
 #[test]

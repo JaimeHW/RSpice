@@ -42,8 +42,8 @@ use crate::state::{
     DesignVariable, DesignVariableQuantity, DesignVariableRange, ProjectWorkspace, SimulationPage,
 };
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun, Tone,
-    fitted_standard_width, reading_runs,
+    Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TableState, TextRun,
+    Tone, fitted_standard_width, reading_runs,
 };
 use crate::ui::widgets::{Button, PageBarFilter, Problem};
 use crate::workbench::app_state::Model;
@@ -164,6 +164,7 @@ pub struct VariablesPage {
 pub(super) struct BarPresses {
     filter: Option<String>,
     add: bool,
+    add_shared: bool,
     sweep: bool,
     import: bool,
     export: bool,
@@ -179,11 +180,13 @@ enum Row {
     New,
 }
 
-/// What has been typed into the new row so far.
+/// What has been typed into the new row so far, and whether it is to be a
+/// variable every test reads, drawn last under the shared head.
 #[derive(Debug, Clone, Default)]
 struct NewRow {
     name: String,
     value: String,
+    shared: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -225,9 +228,17 @@ struct View {
     )>,
     /// What the design names, when it resolves: the rows' other source.
     uses: Option<Arc<DesignParameterUses>>,
+    /// The variables listed, a row each: the shared ones first (one the test
+    /// sets itself as the test's own record), then the test's own others.
+    listed: Vec<DesignVariable>,
+    /// How many of the listed rows stand under the shared head.
+    shared_rows: usize,
     /// The names the design uses that no variable defines, in name order,
     /// each drawn as a row after the variables.
     awaiting: Vec<String>,
+    /// Where the new row is drawn, while there is one: last under the
+    /// shared head for a shared variable, else after every row.
+    new_row: Option<usize>,
     rows: Vec<Vec<Cell>>,
     /// One key per row, and one more for the new row after them.
     keys: Vec<RowKey>,
@@ -264,26 +275,31 @@ impl View {
             return false;
         }
         // Each value resolved as the run reads it, the shared variables
-        // under the test's own; the test's own stand after them.
+        // under the test's own.
         let effective = EffectiveDesignVariables::of(shared, variables);
         let resolution = effective.resolve();
-        let first_own = effective.len() - variables.len();
+        let at = effective
+            .variables()
+            .iter()
+            .enumerate()
+            .map(|(index, variable)| (variable.id, index))
+            .collect::<std::collections::HashMap<_, _>>();
         self.awaiting = uses.as_deref().map_or_else(Vec::new, |uses| {
             uses.names()
                 .filter(|name| effective.named(name).is_none())
                 .map(str::to_owned)
                 .collect()
         });
-        self.rows = variables
+        let listed = listed(shared, variables);
+        self.rows = listed
             .iter()
-            .enumerate()
-            .map(|(index, variable)| {
-                row_cells(
-                    variable,
-                    resolution.value(first_own + index),
-                    digits,
-                    uses.as_deref(),
-                )
+            .map(|(variable, set_aside)| {
+                let resolved = at.get(&variable.id).and_then(|at| resolution.value(*at));
+                let mut cells = row_cells(variable, resolved, digits, uses.as_deref());
+                if let Some(set_aside) = set_aside {
+                    cells[Col::Value.index()] = overridden_cell(set_aside, variable);
+                }
+                cells
             })
             .chain(
                 self.awaiting
@@ -291,15 +307,20 @@ impl View {
                     .map(|name| awaiting_cells(name, uses.as_deref())),
             )
             .collect();
-        self.keys = variables
+        self.keys = listed
             .iter()
-            .map(|variable| RowKey::Text(variable.id.to_string()))
+            .map(|(variable, _)| RowKey::Text(variable.id.to_string()))
             .chain(
                 self.awaiting
                     .iter()
                     .map(|name| RowKey::Text(format!("design {name}"))),
             )
             .chain(std::iter::once(RowKey::Text(String::new())))
+            .collect();
+        self.shared_rows = shared.len();
+        self.listed = listed
+            .into_iter()
+            .map(|(variable, _)| variable.clone())
             .collect();
         self.source = Some((plan_id, variables.to_vec(), shared.to_vec(), digits));
         self.uses = uses;
@@ -317,37 +338,50 @@ impl View {
         }
     }
 
+    /// The variables listed, in the page's order.
     fn variables(&self) -> &[DesignVariable] {
-        self.source
-            .as_ref()
-            .map_or(&[], |(_, variables, _, _)| variables.as_slice())
+        &self.listed
+    }
+
+    /// Where the row made at `made` among the rows is drawn: one further on
+    /// past the new row.
+    fn drawn(&self, made: usize) -> usize {
+        made + usize::from(self.new_row.is_some_and(|new| made >= new))
+    }
+
+    /// Which of the rows made is drawn at `index`, the new row's excepted.
+    fn made(&self, index: usize) -> usize {
+        index - usize::from(self.new_row.is_some_and(|new| index > new))
     }
 
     fn row_of(&self, id: DesignVariableId) -> Option<usize> {
-        self.variables()
+        self.listed
             .iter()
             .position(|variable| variable.id == id)
+            .map(|made| self.drawn(made))
     }
 
     /// The row of the variable, or of the name the design uses, called `name`.
     fn row_named(&self, name: &str) -> Option<usize> {
-        self.variables()
+        self.listed
             .iter()
             .position(|variable| variable.name == name)
             .or_else(|| {
                 self.awaiting
                     .iter()
                     .position(|awaiting| awaiting == name)
-                    .map(|at| self.variables().len() + at)
+                    .map(|at| self.listed.len() + at)
             })
+            .map(|made| self.drawn(made))
     }
 
     /// The name on the row drawn at `index`, the new row's excepted.
     fn name_at(&self, index: usize) -> Option<&str> {
         match self.row_at(index) {
-            Row::Stored(_) => self
-                .variables()
-                .get(index)
+            Row::Stored(id) => self
+                .listed
+                .iter()
+                .find(|variable| variable.id == id)
                 .map(|variable| variable.name.as_str()),
             Row::Awaiting(at) => self.awaiting.get(at).map(String::as_str),
             Row::New => None,
@@ -355,24 +389,118 @@ impl View {
     }
 
     /// Where `row` is drawn: the design's names after the variables, and the
-    /// new row after both.
+    /// new row where [`Self::new_row`] puts it.
     fn index(&self, row: Row, adding: bool) -> Option<usize> {
         match row {
             Row::Stored(id) => self.row_of(id),
-            Row::Awaiting(at) => (at < self.awaiting.len()).then(|| self.variables().len() + at),
-            Row::New => adding.then_some(self.rows.len()),
+            Row::Awaiting(at) => {
+                (at < self.awaiting.len()).then(|| self.drawn(self.listed.len() + at))
+            }
+            Row::New => adding.then(|| self.new_row.unwrap_or(self.rows.len())),
         }
     }
 
     /// The row drawn at `index`.
     fn row_at(&self, index: usize) -> Row {
-        let stored = self.variables().len();
-        match self.variables().get(index) {
+        if self.new_row == Some(index) {
+            return Row::New;
+        }
+        let made = self.made(index);
+        let stored = self.listed.len();
+        match self.listed.get(made) {
             Some(variable) => Row::Stored(variable.id),
-            None if index - stored < self.awaiting.len() => Row::Awaiting(index - stored),
+            None if made - stored < self.awaiting.len() => Row::Awaiting(made - stored),
             None => Row::New,
         }
     }
+
+    /// The key of the row drawn at `index`.
+    fn key_at(&self, index: usize) -> Option<RowKey> {
+        match self.row_at(index) {
+            Row::New => Some(RowKey::Text(String::new())),
+            _ => self.keys.get(self.made(index)).cloned(),
+        }
+    }
+
+    /// The group heads: the shared rows under one, the test's own under
+    /// the other, while the project shares any variable.
+    fn groups(&self, adding: Option<&NewRow>) -> Vec<Group> {
+        let new_shared = adding.is_some_and(|adding| adding.shared);
+        if self.shared_rows == 0 && !new_shared {
+            return Vec::new();
+        }
+        vec![
+            Group::new("Shared by every test", 0),
+            Group::new("This test", self.shared_rows + usize::from(new_shared)),
+        ]
+    }
+}
+
+impl VariablesPage {
+    /// Put the new row where it is drawn: last under the shared head for a
+    /// shared variable, else after every row.
+    fn place_new_row(&mut self) {
+        let view = &mut self.view;
+        view.new_row = self.adding.as_ref().map(|adding| {
+            if adding.shared {
+                view.shared_rows
+            } else {
+                view.rows.len()
+            }
+        });
+    }
+}
+
+/// The rows the page lists, in its order: each shared variable, as the
+/// test's own record with the shared one it sets aside where the test sets
+/// the name itself, then the test's own others.
+fn listed<'v>(
+    shared: &'v [DesignVariable],
+    own: &'v [DesignVariable],
+) -> Vec<(&'v DesignVariable, Option<&'v DesignVariable>)> {
+    let names = shared
+        .iter()
+        .map(|variable| variable.name.to_ascii_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+    let mut rows = Vec::with_capacity(shared.len() + own.len());
+    for held in shared {
+        match own
+            .iter()
+            .find(|mine| mine.name.eq_ignore_ascii_case(&held.name))
+        {
+            Some(mine) => rows.push((mine, Some(held))),
+            None => rows.push((held, None)),
+        }
+    }
+    rows.extend(
+        own.iter()
+            .filter(|mine| !names.contains(&mine.name.to_ascii_lowercase()))
+            .map(|mine| (mine, None)),
+    );
+    rows
+}
+
+/// The variables the page lists for the test `plan_id`, in its order.
+pub(crate) fn listed_variables(model: &Model, plan_id: SimulationPlanId) -> Vec<DesignVariable> {
+    listed(&model.sim_setup.shared_variables, variables(model, plan_id))
+        .into_iter()
+        .map(|(variable, _)| variable.clone())
+        .collect()
+}
+
+/// The Value of a shared variable the test sets itself: the shared value
+/// struck through and muted, then the test's own.
+fn overridden_cell(shared: &DesignVariable, own: &DesignVariable) -> Cell {
+    Cell::runs(vec![
+        TextRun::Struck(shared.expression.clone()),
+        TextRun::Muted("  ".to_owned()),
+        TextRun::Value(own.expression.clone()),
+    ])
+    .hint(format!(
+        "This test sets {} to {} in place of the shared {}.",
+        own.name, own.expression, shared.expression
+    ))
+    .editable()
 }
 
 /// The new row's cells: only its name and value open, and nothing it holds
@@ -672,7 +800,7 @@ fn plain(error: &SimulationConfigurationError) -> String {
 }
 
 /// The active plan, when it resolves.
-pub(super) fn plan_id(model: &Model) -> Option<SimulationPlanId> {
+pub(crate) fn plan_id(model: &Model) -> Option<SimulationPlanId> {
     model
         .sim_setup
         .stable_analysis_plan()
@@ -688,11 +816,36 @@ pub(super) fn variables(model: &Model, plan_id: SimulationPlanId) -> &[DesignVar
         .map_or(&[], |payload| payload.design_variables.as_slice())
 }
 
+/// The variable `id`, the open test's own or a shared one.
 fn variable(model: &Model, id: DesignVariableId) -> Option<&DesignVariable> {
     let plan_id = plan_id(model)?;
     variables(model, plan_id)
         .iter()
+        .chain(&model.sim_setup.shared_variables)
         .find(|variable| variable.id == id)
+}
+
+/// Whether the variable `id` is one every test reads.
+fn is_shared(model: &Model, id: DesignVariableId) -> bool {
+    model
+        .sim_setup
+        .shared_variables
+        .iter()
+        .any(|variable| variable.id == id)
+}
+
+/// Apply `change` to the project's shared variables and the test's own
+/// together, as one step of the tests list named `description` ("editing
+/// the shared variable VDD"), or say why it was refused.
+fn commit_shared(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    description: &str,
+    change: impl FnOnce(&mut Vec<DesignVariable>, &mut Vec<DesignVariable>) -> Result<(), String>,
+) -> Result<(), String> {
+    cx.model.edit_variables(plan_id, description, change)?;
+    invalidate_preflight(cx);
+    Ok(())
 }
 
 pub(super) fn significant_digits(model: &Model) -> usize {
@@ -726,6 +879,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     } else {
         cx.state.variables.view.clear();
     }
+    cx.state.variables.place_new_row();
     super::variable_import::poll_export(ui.ctx(), cx);
     forget_what_is_gone(cx);
 
@@ -736,7 +890,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         // After the table, so a cell the press took the keyboard from has
         // been committed first.
         if pressed.add {
-            begin_add(cx, plan_id);
+            begin_add(cx, plan_id, false);
+        }
+        if pressed.add_shared {
+            begin_add(cx, plan_id, true);
         }
         if pressed.sweep
             && let Some(Row::Stored(id)) = selected_row(cx)
@@ -747,9 +904,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if pressed.import {
         super::variable_import::import_from_file(ui.ctx(), cx);
     }
-    if pressed.export {
-        let variables = cx.state.variables.view.variables().to_vec();
-        super::variable_import::export_to_file(ui.ctx(), cx, &variables);
+    if pressed.export
+        && let Some(plan_id) = plan
+    {
+        let shared = cx.model.sim_setup.shared_variables.clone();
+        let own = variables(cx.model, plan_id).to_vec();
+        super::variable_import::export_to_file(ui.ctx(), cx, &shared, &own);
     }
 }
 
@@ -781,6 +941,13 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let add = Button::new("Add variable")
         .enabled(plan)
         .show(ui)
+        .on_hover_text("Add a variable this test alone reads.")
+        .on_disabled_hover_text(NO_PLAN)
+        .clicked();
+    let add_shared = Button::new("Add shared variable")
+        .enabled(plan)
+        .show(ui)
+        .on_hover_text("Add a variable every test reads.")
         .on_disabled_hover_text(NO_PLAN)
         .clicked();
     let sweep = Button::new("Sweep\u{2026}")
@@ -802,6 +969,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     BarPresses {
         filter,
         add,
+        add_shared,
         sweep,
         import,
         export,
@@ -817,13 +985,27 @@ pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, mut presses: BarPre
     cx.state.variables.pressed = presses;
 }
 
-/// Append the new row with its name open, or go back to it when it is there.
-fn begin_add(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
+/// Append the new row with its name open, or go back to it when it is there:
+/// last under the shared head when it is to be `shared`, else after every
+/// row.
+fn begin_add(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, shared: bool) {
     if let Some(cell) = cx.state.variables.open.take() {
         let _ = close_cell(cx, plan_id, cell);
     }
+    if cx
+        .state
+        .variables
+        .adding
+        .as_ref()
+        .is_some_and(|adding| adding.shared != shared)
+    {
+        let_new_row_go(cx);
+    }
     let page = &mut cx.state.variables;
-    let adding = page.adding.get_or_insert_with(NewRow::default);
+    let adding = page.adding.get_or_insert_with(|| NewRow {
+        shared,
+        ..NewRow::default()
+    });
     let col = if adding.name.is_empty()
         || page
             .refused
@@ -851,6 +1033,7 @@ fn begin_add(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
     });
     page.reveal = true;
     page.view.revision += 1;
+    page.place_new_row();
     cx.state.selected_design_variable = None;
 }
 
@@ -929,7 +1112,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     };
     match wanted {
         Some(row) if table.selected_row() != Some(row) => {
-            table.select(row, view.keys.get(row).cloned());
+            table.select(row, view.key_at(row));
         }
         None => table.selection = None,
         Some(_) => {}
@@ -962,9 +1145,22 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         }),
         _ => None,
     };
+    // The new row of a shared variable stands among the rows, so the keys
+    // are put in the order drawn.
+    let moved_keys;
+    let keys = if view.new_row.is_some_and(|new| new < view.rows.len()) {
+        moved_keys = (0..count)
+            .filter_map(|index| view.key_at(index))
+            .collect::<Vec<_>>();
+        moved_keys.as_slice()
+    } else {
+        &view.keys[..count]
+    };
+    let groups = view.groups(adding.as_ref());
     let response = DataTable::new(TABLE_ID, &columns, count)
         .state(table)
-        .keys(&view.keys[..count])
+        .keys(keys)
+        .groups(&groups)
         .standard_rows()
         .cell_selection()
         .multi_select()
@@ -1163,10 +1359,10 @@ fn shown_cells(
     new_row: Option<&NewRow>,
     (refused, half_range): (Option<&RefusedCell>, Option<&HalfRange>),
 ) -> Vec<Cell> {
-    let mut cells = match (view.rows.get(index), new_row) {
-        (Some(cells), _) => cells.clone(),
-        (None, Some(adding)) => new_row_cells(adding),
-        (None, None) => Vec::new(),
+    let mut cells = match (view.row_at(index), new_row) {
+        (Row::New, Some(adding)) => new_row_cells(adding),
+        (Row::New, None) => Vec::new(),
+        _ => view.rows.get(view.made(index)).cloned().unwrap_or_default(),
     };
     overlay(&mut cells, view.row_at(index), refused, half_range);
     cells
@@ -1316,6 +1512,7 @@ fn let_new_row_go(cx: &mut Cx<'_, SimulateFeature>) {
         page.refused = None;
     }
     page.view.revision += 1;
+    page.place_new_row();
 }
 
 /// Apply what was typed into `cell`. A refusal keeps the text on the cell,
@@ -1377,11 +1574,21 @@ fn apply_new(
                 return Ok(());
             }
             validate_parameter_name(&text).map_err(|reason| sentence(&reason))?;
-            if variables(cx.model, plan_id)
+            // A shared variable is named once among the shared; a test's own
+            // may take a shared name, and its value then wins in the test.
+            let (held, taken) = if adding.shared {
+                (
+                    cx.model.sim_setup.shared_variables.as_slice(),
+                    "another shared variable",
+                )
+            } else {
+                (variables(cx.model, plan_id), "another variable")
+            };
+            if held
                 .iter()
                 .any(|variable| variable.name.eq_ignore_ascii_case(&text))
             {
-                return Err(format!("{text} is taken by another variable."));
+                return Err(format!("{text} is taken by {taken}."));
             }
             adding.name = text;
         }
@@ -1422,14 +1629,26 @@ fn add_new(
     plan_id: SimulationPlanId,
     adding: NewRow,
 ) -> Result<(), String> {
-    let NewRow { name, value } = adding;
+    let NewRow {
+        name,
+        value,
+        shared,
+    } = adding;
     let quantity = quantity_written(&value).unwrap_or(DesignVariableQuantity::Dimensionless);
     let variable = DesignVariable::new(name.clone(), value, quantity, "", None, false)
         .map_err(|reason| sentence(&reason))?;
-    let detail = format!("Created design variable {name}.");
-    commit(cx, plan_id, &detail, move |workspace, plan_id| {
-        workspace.content.add_design_variable(plan_id, variable)
-    })?;
+    if shared {
+        let description = format!("adding the shared variable {name}");
+        commit_shared(cx, plan_id, &description, move |list, _| {
+            list.push(variable);
+            Ok(())
+        })?;
+    } else {
+        let detail = format!("Created design variable {name}.");
+        commit(cx, plan_id, &detail, move |workspace, plan_id| {
+            workspace.content.add_design_variable(plan_id, variable)
+        })?;
+    }
     let_new_row_go(cx);
     cx.state.selected_design_variable = Some(name);
     cx.state.variables.reveal = true;
@@ -1611,7 +1830,18 @@ fn replace(
     let Some(mut replacement) = variable(cx.model, id).cloned() else {
         return Err("The variable is no longer in this test.".to_owned());
     };
+    let name = replacement.name.clone();
     apply(&mut replacement);
+    if is_shared(cx.model, id) {
+        let description = format!("editing the shared variable {name}");
+        return commit_shared(cx, plan_id, &description, move |shared, _| {
+            replacement.validate().map_err(|reason| sentence(&reason))?;
+            if let Some(held) = shared.iter_mut().find(|held| held.id == id) {
+                *held = replacement;
+            }
+            Ok(())
+        });
+    }
     commit(cx, plan_id, detail, move |workspace, plan_id| {
         workspace
             .content
@@ -1667,11 +1897,10 @@ fn set_tunable(
     ids: &[DesignVariableId],
     on: bool,
 ) {
-    let changed = variables(cx.model, plan_id)
-        .iter()
+    let changed = listed_variables(cx.model, plan_id)
+        .into_iter()
         .filter(|variable| ids.contains(&variable.id) && variable.tunable != on)
-        .map(|variable| {
-            let mut variable = variable.clone();
+        .map(|mut variable| {
             variable.tunable = on;
             variable
         })
@@ -1683,6 +1912,32 @@ fn set_tunable(
         (several, true) => format!("Marked {} variables tunable.", several.len()),
         (several, false) => format!("Cleared the tunable mark of {} variables.", several.len()),
     };
+    if changed
+        .iter()
+        .any(|variable| is_shared(cx.model, variable.id))
+    {
+        let description = match (changed.as_slice(), on) {
+            ([one], true) => format!("marking {} tunable", one.name),
+            ([one], false) => format!("clearing the tunable mark of {}", one.name),
+            (several, true) => format!("marking {} variables tunable", several.len()),
+            (several, false) => format!("clearing the tunable mark of {} variables", several.len()),
+        };
+        if let Err(reason) = commit_shared(cx, plan_id, &description, move |shared, own| {
+            for variable in changed {
+                if let Some(held) = shared
+                    .iter_mut()
+                    .chain(own.iter_mut())
+                    .find(|held| held.id == variable.id)
+                {
+                    *held = variable;
+                }
+            }
+            Ok(())
+        }) {
+            record_plan_refusal(cx, reason);
+        }
+        return;
+    }
     if let Err(reason) = commit(cx, plan_id, &detail, move |workspace, plan_id| {
         changed.into_iter().try_for_each(|variable| {
             workspace
@@ -1698,7 +1953,7 @@ fn set_tunable(
 /// Delete the variables `ids`, as one step of Undo; the row after the last
 /// of them, or before the first at the end, takes the selection.
 fn delete(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, ids: &[DesignVariableId]) {
-    let list = variables(cx.model, plan_id);
+    let list = listed_variables(cx.model, plan_id);
     let gone = |variable: &&DesignVariable| ids.contains(&variable.id);
     let names = list
         .iter()
@@ -1722,14 +1977,28 @@ fn delete(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, ids: &[De
         _ => format!("Removed design variables {listed}."),
     };
     let ids = ids.to_vec();
-    match commit(cx, plan_id, &detail, move |workspace, plan_id| {
-        ids.iter().try_for_each(|id| {
-            workspace
-                .content
-                .remove_design_variable(plan_id, *id)
-                .map(|_| ())
+    let outcome = if ids.iter().any(|id| is_shared(cx.model, *id)) {
+        commit_shared(
+            cx,
+            plan_id,
+            &format!("deleting {listed}"),
+            move |shared, own| {
+                shared.retain(|variable| !ids.contains(&variable.id));
+                own.retain(|variable| !ids.contains(&variable.id));
+                Ok(())
+            },
+        )
+    } else {
+        commit(cx, plan_id, &detail, move |workspace, plan_id| {
+            ids.iter().try_for_each(|id| {
+                workspace
+                    .content
+                    .remove_design_variable(plan_id, *id)
+                    .map(|_| ())
+            })
         })
-    }) {
+    };
+    match outcome {
         Ok(()) => {
             if cx
                 .state
@@ -1750,7 +2019,7 @@ fn delete(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, ids: &[De
 /// Copy the variable `id` under the first free name, as one step of Undo,
 /// and select the copy.
 fn duplicate(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, id: DesignVariableId) {
-    let list = variables(cx.model, plan_id);
+    let list = listed_variables(cx.model, plan_id);
     let Some(name) = list
         .iter()
         .find(|variable| variable.id == id)
@@ -1762,6 +2031,31 @@ fn duplicate(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, id: De
         list.iter()
             .any(|variable| variable.name.eq_ignore_ascii_case(candidate))
     });
+    if is_shared(cx.model, id) {
+        let Some(source) = variable(cx.model, id).cloned() else {
+            return;
+        };
+        let named = copy.clone();
+        let description = format!("duplicating {name} as {copy}");
+        match commit_shared(cx, plan_id, &description, move |shared, _| {
+            shared.push(
+                DesignVariable::new(
+                    named,
+                    source.expression,
+                    source.quantity,
+                    source.description,
+                    source.allowed_range,
+                    source.tunable,
+                )
+                .map_err(|reason| sentence(&reason))?,
+            );
+            Ok(())
+        }) {
+            Ok(()) => cx.state.selected_design_variable = Some(copy),
+            Err(reason) => record_plan_refusal(cx, format!("{name} was not duplicated: {reason}")),
+        }
+        return;
+    }
     let detail = format!("Duplicated design variable {name} as {copy}.");
     let named = copy.clone();
     match commit(cx, plan_id, &detail, move |workspace, plan_id| {
@@ -1782,7 +2076,7 @@ fn sweep_variable(
     plan_id: SimulationPlanId,
     id: DesignVariableId,
 ) {
-    let list = variables(cx.model, plan_id);
+    let list = listed_variables(cx.model, plan_id);
     let Some(index) = list.iter().position(|variable| variable.id == id) else {
         return;
     };
@@ -1928,6 +2222,8 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         Copy,
         Paste,
         Duplicate,
+        Share,
+        Keep,
         Delete,
     }
     let page = &cx.state.variables;
@@ -1958,6 +2254,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         .iter()
         .filter(|id| variable(cx.model, **id).is_some_and(|variable| variable.tunable))
         .count();
+    let shared = stored.is_some_and(|id| is_shared(cx.model, id));
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let mut open = true;
     let mut chosen = None;
@@ -1968,6 +2265,10 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
     .kind(egui::PopupKind::Menu)
+    // A menu, not a stack of buttons: one column of full-width rows in the
+    // menu style, shortcuts at the right.
+    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+    .style(egui::containers::menu::menu_style)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
@@ -2009,6 +2310,21 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
             if ui.button("Duplicate").clicked() {
                 chosen = Some(Choice::Duplicate);
             }
+            if shared {
+                if ui
+                    .button("Keep in this test only")
+                    .on_hover_text("Take it out of every other test and keep it in this one.")
+                    .clicked()
+                {
+                    chosen = Some(Choice::Keep);
+                }
+            } else if ui
+                .button("Share with every test")
+                .on_hover_text("Make this value the one every test reads.")
+                .clicked()
+            {
+                chosen = Some(Choice::Share);
+            }
             ui.separator();
             if ui
                 .add(egui::Button::new("Delete").shortcut_text("Del"))
@@ -2032,8 +2348,25 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         (Some(Choice::Duplicate), Some(id)) => duplicate(cx, plan_id, id),
+        (Some(Choice::Share), Some(id)) => {
+            let shared = cx.model.share_variable(plan_id, id);
+            settle_move(cx, shared);
+        }
+        (Some(Choice::Keep), Some(id)) => {
+            let kept = cx.model.keep_variable_in_test(plan_id, id);
+            settle_move(cx, kept);
+        }
         (Some(Choice::Delete), Some(_)) => delete(cx, plan_id, &reached),
         _ => {}
+    }
+}
+
+/// After the row menu moved a variable into or out of the shared list: the
+/// check is out of date, or the refusal is said.
+fn settle_move(cx: &mut Cx<'_, SimulateFeature>, moved: Result<(), String>) {
+    match moved {
+        Ok(()) => invalidate_preflight(cx),
+        Err(reason) => record_plan_refusal(cx, reason),
     }
 }
 
@@ -2045,7 +2378,7 @@ fn copy_rows(cx: &mut Cx<'_, SimulateFeature>, row: Row, name: &str) {
         return;
     };
     if !page.table.is_selected(index) {
-        page.table.select(index, page.view.keys.get(index).cloned());
+        page.table.select(index, page.view.key_at(index));
         cx.state.selected_design_variable = Some(name.to_owned());
     }
     cx.state.variables.copy_asked = true;
