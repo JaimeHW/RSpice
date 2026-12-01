@@ -127,6 +127,7 @@ struct TableOffsets {
     observers: u32,
     overrides: u32,
     aliases: u32,
+    resolvers: u32,
 }
 
 /// An instance scope's path with its root renamed to the instance: each
@@ -223,6 +224,7 @@ pub fn link_digital_plans(
             source_files.insert(file, index(source_count, "source file")?);
             source_count += 1;
         }
+        let resolver_base = tables.resolvers;
         let first_signal = slots.len();
         for (offset, signal) in instance.plan.signals.iter().enumerate() {
             if offset & 1023 == 0 {
@@ -232,6 +234,14 @@ pub fn link_digital_plans(
             let mut signal = signal.clone();
             signal.name = format!("{}.{}", instance.name, signal.name).into();
             signal.span.source_file_id = source_files[&signal.span.source_file_id];
+            // A net of a real nettype carries the identity of its resolution
+            // function, which moves with this instance's entries.
+            if let DigitalSignalKind::Real(DigitalRealResolution::Function(resolver)) = signal.kind
+            {
+                signal.kind = DigitalSignalKind::Real(DigitalRealResolution::Function(
+                    DigitalRealResolverId(resolver.0 + resolver_base),
+                ));
+            }
             slots.push(signal);
         }
         let mut port_names = BTreeMap::new();
@@ -276,6 +286,13 @@ pub fn link_digital_plans(
             .aliases
             .checked_add(index(instance.plan.signal_aliases.len(), "port alias")?)
             .ok_or_else(|| error("linked port alias count exceeds u32"))?;
+        tables.resolvers = tables
+            .resolvers
+            .checked_add(index(
+                instance.plan.real_resolvers.len(),
+                "real nettype resolution function",
+            )?)
+            .ok_or_else(|| error("linked resolution function count exceeds u32"))?;
         layouts.push(Layout {
             tables: instance_tables,
             instance,
@@ -635,6 +652,20 @@ pub fn link_digital_plans(
                 notifier: check.notifier.map(signal),
                 ..check.clone()
             });
+        }
+        // A resolution function reaches nothing of the design: its body runs
+        // against the values of a net's drivers and its own variables, so
+        // only the files its spans name move with it. Each instance keeps its
+        // own entries, in the order it holds them, which is where the signal
+        // kinds copied above were pointed.
+        for resolver in &source.real_resolvers {
+            let mut resolver = resolver.clone();
+            resolver.id = DigitalRealResolverId(resolver.id.0 + layout.tables.resolvers);
+            relocate_span(&mut resolver.span, &layout.map);
+            for routine in &mut resolver.routines {
+                relocate_span(&mut routine.span, &layout.map);
+            }
+            plan.real_resolvers.push(resolver);
         }
         for process in &source.processes {
             check_cancel(control)?;

@@ -391,21 +391,30 @@ impl Unit {
         };
         let (found_in, declared) = match &target.package {
             Some(package) => self.scoped(package, &target.name, target.span)?,
-            None => self.lookup(scope, &target.name, target.span)?.ok_or_else(|| {
-                nettype_error(
-                    format!(
-                        "the resolution function `{}` of nettype `{}` is not declared in {}, \
-                         and nothing it imports declares it (IEEE 1800-2017 sections 6.6.7 \
-                         and 26.3)",
-                        target.written(),
-                        nettype.name,
-                        scope.describe()
-                    ),
-                    target.span,
-                )
-            })?,
+            None => self
+                .lookup(scope, &target.name, target.span)?
+                .ok_or_else(|| {
+                    nettype_error(
+                        format!(
+                            "the resolution function `{}` of nettype `{}` is not declared in \
+                             {}, and nothing it imports declares it; a real nettype resolves \
+                             through `{RESOLVER_SIGNATURE}` (IEEE 1800-2017 sections 6.6.7 \
+                             and 26.3)",
+                            target.written(),
+                            nettype.name,
+                            scope.describe()
+                        ),
+                        target.span,
+                    )
+                })?,
         };
-        resolver_of(declared, target, &nettype.name, found_in.qualify(&target.name)).map(Some)
+        resolver_of(
+            declared,
+            target,
+            &nettype.name,
+            found_in.qualify(&target.name),
+        )
+        .map(Some)
     }
 
     /// Bind the imports and nettypes of a SystemVerilog module.

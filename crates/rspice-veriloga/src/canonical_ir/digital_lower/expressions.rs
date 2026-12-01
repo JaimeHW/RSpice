@@ -387,7 +387,10 @@ fn system_function_shape(
                 real: false,
             }
         }
-        "$rtoi" | "$clog2" => integer(true),
+        // IEEE 1800-2017 section 20.7: an array query returns an integer.
+        // Of them this compiler reads `$size`, and only of a nettype
+        // resolution function's driver array (section 6.6.7).
+        "$rtoi" | "$clog2" | "$size" => integer(true),
         "$itor" => real,
         crate::analog_tasks::CDS_GET_ANALOG_VALUE => real,
         name if super::super::digital_value::DigitalMathFunction::from_name(name).is_some() => real,
@@ -445,6 +448,9 @@ enum Work<'a> {
     Element(BlockId, &'a ArrayLiteralElement),
     Concat(BlockId, usize, u32),
     ArrayRead(BlockId, &'a SmolStr, Span, bool),
+    /// `drivers[i]` of a nettype resolution function's driver array, with
+    /// the index already lowered (IEEE 1800-2017 section 6.6.7).
+    ResolverDriver(BlockId),
     ArrayOffset(BlockId, Vec<(i64, i64)>, Vec<bool>),
     BitSelect(BlockId, ValueId, VectorBounds, bool),
     ArraySelect(BlockId, &'a crate::ast::ArraySelectExpr, VectorBounds),
@@ -582,6 +588,15 @@ pub(super) fn lower_prepared(
                 } else {
                     lowerer.analog_array_read_value(block, name, span, index, signed)
                 });
+                continue;
+            }
+            Work::ResolverDriver(block) => {
+                let index = values.pop().expect("driver index");
+                values.push(lowerer.builder.push(
+                    block,
+                    CfgValueType::Real,
+                    CfgValueKind::DigitalResolverDriver { index },
+                ));
                 continue;
             }
             Work::IndexedSelect(block, input, range, signed, width, ascending) => {
@@ -763,6 +778,17 @@ pub(super) fn lower_prepared(
                 } else {
                     pending.push(Work::Elements(block, &value.elements, 1));
                 }
+            }
+            // `drivers[i]` inside a nettype's resolution function: the
+            // value of one driver of the net being resolved, which the
+            // kernel answers at the index asked for (section 6.6.7).
+            Expression::ArrayAccess(access) if lowerer.is_driver_array(&access.array) => {
+                pending.push(Work::ResolverDriver(block));
+                pending.push(Work::Expression(
+                    block,
+                    &access.index,
+                    value_mode(shapes.get(&access.index)),
+                ));
             }
             Expression::ArrayAccess(access) => {
                 if lowerer.digital_array(&access.array).is_some()
@@ -980,6 +1006,41 @@ pub(super) fn lower_prepared(
                         values.push(lowerer.real_constant(0.0));
                     }
                 }
+            }
+            // `$size(drivers)` and `drivers.size()`, inside a nettype's
+            // resolution function: how many drivers the net being resolved
+            // has, and the bound of a `foreach` over them.
+            Expression::SystemFunction(function) if lowerer.driver_array_count(function) => {
+                values.push(lowerer.builder.push(
+                    block,
+                    CfgValueType::Integer,
+                    CfgValueKind::DigitalResolverDriverCount,
+                ));
+            }
+            Expression::Call(call)
+                if call.args.is_empty() && lowerer.is_driver_array_size(&call.name) =>
+            {
+                values.push(lowerer.builder.push(
+                    block,
+                    CfgValueType::Integer,
+                    CfgValueKind::DigitalResolverDriverCount,
+                ));
+            }
+            // The whole array has no value of its own: section 6.6.7 gives
+            // the function the driver values to read, not an array to pass
+            // on, copy or assign.
+            Expression::Identifier(identifier) if lowerer.is_driver_array(&identifier.name) => {
+                lowerer.error(
+                    format!(
+                        "`{}` is the driver array of a nettype's resolution function, which can \
+                         only be indexed (`{0}[i]`), iterated (`foreach ({0}[i])`) or asked for \
+                         its size (`{0}.size()`); the array itself has no value (IEEE 1800-2017 \
+                         section 6.6.7)",
+                        identifier.name
+                    ),
+                    identifier.span,
+                );
+                values.push(lowerer.real_constant(0.0));
             }
             Expression::SystemFunction(function) if function.name == "$bitstoreal" && real => {
                 if let Some(input) = function.args.first() {

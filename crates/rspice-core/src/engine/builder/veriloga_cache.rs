@@ -2798,16 +2798,20 @@ fn registered_at_default_resolution(
                 && !signal.nettype
         })
     });
-    let Some(net) = plain.filter(|_| canonical.wreal_resolution != DigitalRealResolution::Single)
-    else {
-        return Ok(Some(entry));
-    };
+    // `.options wreal_resolution` names one of the four Verilog-AMS
+    // spellings, so a nettype's own resolution function never stands here
+    // and no option of the deck's can disagree with it.
     let option = match canonical.wreal_resolution {
-        DigitalRealResolution::Single => "single",
+        DigitalRealResolution::Single | DigitalRealResolution::Function(_) => {
+            return Ok(Some(entry));
+        }
         DigitalRealResolution::Sum => "sum",
         DigitalRealResolution::Average => "avg",
         DigitalRealResolution::Minimum => "min",
         DigitalRealResolution::Maximum => "max",
+    };
+    let Some(net) = plain else {
+        return Ok(Some(entry));
     };
     Err(cache_refusal(
         path,

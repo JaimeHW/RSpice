@@ -963,6 +963,21 @@ pub enum CfgValueKind {
         port: DigitalSignalId,
         index: ValueId,
     },
+    /// How many drivers the net being resolved has, inside a nettype's
+    /// resolution function (IEEE 1800-2017 section 6.6.7): `drivers.size()`
+    /// or `$size(drivers)` of its driver array, and the bound of a
+    /// `foreach` over it.
+    ///
+    /// Pinned to its block like [`Self::DigitalDriverQuery`] and for the
+    /// same reason: it is a question put to the kernel about a net, not a
+    /// derivation of anything in the function.
+    DigitalResolverDriverCount,
+    /// One driver's value, inside a nettype's resolution function:
+    /// `drivers[index]` of its driver array. An index outside the array
+    /// refuses the resolution rather than answering a value no driver has.
+    DigitalResolverDriver {
+        index: ValueId,
+    },
     /// Normalize a repeat count: X/Z and signed nonpositive values become zero.
     /// Integral operands retain their width; real operands convert to integer.
     DigitalRepeatCount {
@@ -1509,6 +1524,8 @@ impl CfgValueKind {
             | Self::DigitalRealSignalRead { .. }
             | Self::DigitalTime { .. }
             | Self::DigitalDriverQuery { .. }
+            | Self::DigitalResolverDriverCount
+            | Self::DigitalResolverDriver { .. }
             | Self::DigitalDelayTicks { .. }
             | Self::DigitalRepeatCount { .. }
             | Self::DigitalAnalogPotential { .. }
@@ -1874,6 +1891,8 @@ impl CfgValueKind {
                 indices.iter().map(|&(index, _)| index).collect()
             }
             Self::DigitalArrayRead { index, .. } => vec![*index],
+            Self::DigitalResolverDriverCount => Vec::new(),
+            Self::DigitalResolverDriver { index } => vec![*index],
             Self::DigitalPackedBlockingWrite { select, value, .. } => {
                 select.operand().into_iter().chain([*value]).collect()
             }
@@ -2274,6 +2293,8 @@ impl CfgValueKind {
                 }
             }
             Self::DigitalArrayRead { index, .. } => *index = map(*index),
+            Self::DigitalResolverDriverCount => {}
+            Self::DigitalResolverDriver { index } => *index = map(*index),
             Self::DigitalPackedBlockingWrite { select, value, .. } => {
                 select.map_operands(&mut map);
                 *value = map(*value);

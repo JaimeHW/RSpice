@@ -131,6 +131,12 @@ pub struct Parser<'a> {
     /// Whether a module's generate regions and instance arrays are unrolled
     /// as it is read; see [`Self::reading_syntax_only`].
     elaborates: bool,
+    /// The dynamic-array arguments of the routine whose body is being read,
+    /// whose `name.size()` is the array query `$size(name)` (IEEE 1800-2017
+    /// sections 7.5.2 and 20.7) and not a call of a routine `size` below a
+    /// scope called `name`. Read from the argument list, so a name that was
+    /// not declared an array keeps the hierarchical reading.
+    dynamic_arrays: Vec<SmolStr>,
 }
 
 impl<'a> Parser<'a> {
@@ -169,6 +175,7 @@ impl<'a> Parser<'a> {
             delay_select: Default::default(),
             language: SourceLanguage::VerilogAms,
             elaborates: true,
+            dynamic_arrays: Vec::new(),
         }
     }
 
@@ -3952,6 +3959,24 @@ impl<'a> Parser<'a> {
 
                     // Regular function call
                     let args = self.parse_arg_list()?;
+                    // `drivers.size()` of a dynamic-array argument is the
+                    // array query `$size(drivers)` (IEEE 1800-2017 sections
+                    // 7.5.2 and 20.7), which is how a nettype's resolution
+                    // function asks how many drivers the net has.
+                    if args.is_empty()
+                        && let Some(array) = name.strip_suffix(".size")
+                        && self.dynamic_arrays.iter().any(|known| known == array)
+                    {
+                        let span = start.extend(self.previous_span());
+                        return Ok(Expression::SystemFunction(SystemFunction {
+                            name: "$size".into(),
+                            args: vec![Expression::Identifier(Identifier {
+                                name: array.into(),
+                                span: start,
+                            })],
+                            span,
+                        }));
+                    }
                     return Ok(Expression::Call(CallExpr {
                         resolved_builtin: false,
                         name,

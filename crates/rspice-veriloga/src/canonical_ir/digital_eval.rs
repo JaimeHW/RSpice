@@ -224,6 +224,19 @@ pub trait DigitalEnvironment {
         None
     }
 
+    /// The values of the drivers of the net being resolved, for a real
+    /// nettype's resolution function (IEEE 1800-2017 section 6.6.7).
+    ///
+    /// Only a host that is resolving a net has any, which is why the default
+    /// is empty rather than absent: outside a resolution the array has no
+    /// entries, so `drivers.size()` answers zero and every `drivers[i]` is
+    /// out of range. A resolution function cannot be called from anywhere
+    /// else — nothing in a process reaches one — so the empty default is a
+    /// statement about hosts, not a value any design can observe.
+    fn resolution_drivers(&self) -> &[f64] {
+        &[]
+    }
+
     /// Accept one driver's contribution to a real net.
     ///
     /// The real twin of [`drive_signal`](Self::drive_signal), and it carries no
@@ -2056,6 +2069,122 @@ pub(crate) fn evaluate_constant_expression(
         .map(ScalarRef::into_owned)
 }
 
+/// A real nettype's resolution function, made ready to run (IEEE 1800-2017
+/// section 6.6.7).
+///
+/// Built once per function and kept by the host, because what the
+/// interpreter needs of it — a plan holding its routines and a process
+/// holding its entry — is the same on every call, and a net resolved at
+/// every settle cannot afford to build either again. Only the driver values
+/// and the working set change from call to call.
+pub struct RealResolverRuntime {
+    name: smol_str::SmolStr,
+    plan: CanonicalDigitalPlan,
+    process: CfgDigitalProcess,
+    result: ValueId,
+}
+
+impl RealResolverRuntime {
+    /// Prepare `resolver` to be called.
+    pub fn new(resolver: &super::digital::DigitalRealResolver) -> Self {
+        Self {
+            name: resolver.name.clone(),
+            plan: CanonicalDigitalPlan {
+                routines: resolver.routines.clone(),
+                ..Default::default()
+            },
+            process: CfgDigitalProcess {
+                time_scale: Default::default(),
+                id: 0usize.into(),
+                kind: super::digital::DigitalProcessKind::Initial,
+                function: resolver.function.clone(),
+                static_sensitivity: None,
+                span: resolver.span,
+                origin: None,
+            },
+            result: resolver.result,
+        }
+    }
+
+    /// The function's name as its author wrote it, for a message about a
+    /// call that failed.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Call the function over the values of one net's drivers.
+    ///
+    /// `scratch` is the caller's so that a host resolving many nets reuses
+    /// one working set. No step limit is imposed: a resolution function that
+    /// cannot finish is an author's endless loop, and capping it would answer
+    /// a net with a number the function never returned.
+    pub fn resolve(
+        &self,
+        drivers: &[f64],
+        scratch: &mut DigitalEvalScratch,
+    ) -> Result<f64, DigitalEvalError> {
+        /// Nothing of the design: the function's whole input is the driver
+        /// array, and anything it writes makes the call an effect rather
+        /// than a resolution.
+        struct ResolutionEnvironment<'d> {
+            drivers: &'d [f64],
+            wrote: bool,
+        }
+        impl DigitalEnvironment for ResolutionEnvironment<'_> {
+            fn resolution_drivers(&self) -> &[f64] {
+                self.drivers
+            }
+            fn read_clock(&self) -> Option<DigitalClock> {
+                None
+            }
+            fn read_signal(&self, _: DigitalSignalId) -> Option<FourStateValue> {
+                None
+            }
+            fn write_signal(&mut self, _: DigitalSignalId, _: FourStateValue) {
+                self.wrote = true;
+            }
+            fn defer_update(&mut self, _: DigitalDeferredUpdate) {
+                self.wrote = true;
+            }
+            fn write_real_signal(&mut self, _: DigitalSignalId, _: f64) {
+                self.wrote = true;
+            }
+            fn read_real_signal(&self, _: DigitalSignalId) -> Option<f64> {
+                None
+            }
+            fn read_analog_potential(&self, _: DigitalAnalogProbeId) -> Option<f64> {
+                None
+            }
+            fn drive_real_signal(&mut self, _: DigitalRealDrive) {
+                self.wrote = true;
+            }
+            fn drive_signal(&mut self, _: DigitalDrive) {
+                self.wrote = true;
+            }
+        }
+        let mut environment = ResolutionEnvironment {
+            drivers,
+            wrote: false,
+        };
+        let outcome = Interpreter::new(&self.plan, &self.process, &mut environment, scratch)
+            .run(self.process.function.entry, None);
+        let refuse = |detail: String| DigitalEvalError::InvalidEventExpression {
+            value: self.result,
+            detail,
+        };
+        if !matches!(outcome?, DigitalProcessOutcome::Finished) || environment.wrote {
+            return Err(refuse(
+                "a resolution function must finish without runtime effects".into(),
+            ));
+        }
+        match scratch.table.get(&self.process.function, self.result)? {
+            ScalarRef::Real(value) => Ok(value),
+            other => Err(refuse(format!(
+                "a resolution function returns a real, and this one answered {other:?}"
+            ))),
+        }
+    }
+}
 struct Interpreter<'a, 's, E: ?Sized> {
     plan: &'a CanonicalDigitalPlan,
     process: &'a CfgDigitalProcess,
@@ -3312,6 +3441,35 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                     });
                 }
                 Ok(DigitalScalar::FourState(value))
+            }
+            // The drivers of the net a resolution function is resolving
+            // (IEEE 1800-2017 section 6.6.7). The array belongs to the
+            // kernel, not to the function's frame, so both of these ask the
+            // environment at the moment they run.
+            CfgValueKind::DigitalResolverDriverCount => {
+                let count = self.environment.resolution_drivers().len();
+                Ok(DigitalScalar::Integer(
+                    i32::try_from(count).unwrap_or(i32::MAX),
+                ))
+            }
+            CfgValueKind::DigitalResolverDriver { index } => {
+                let offset = match self.scalar(*index)? {
+                    ScalarRef::Integer(value) => usize::try_from(value).ok(),
+                    ScalarRef::FourState(value) => {
+                        value.to_u64().and_then(|value| usize::try_from(value).ok())
+                    }
+                    ScalarRef::Real(_) => None,
+                    ScalarRef::Effect => return Err(DigitalEvalError::EffectValueRead(*index)),
+                };
+                // Section 7.4.6: a read outside an unpacked array's bounds
+                // answers the element type's default, which for `real` is
+                // 0.0. A negative index, an `x` one and one past the last
+                // driver all read as out of bounds.
+                let value = offset
+                    .and_then(|offset| self.environment.resolution_drivers().get(offset))
+                    .copied()
+                    .unwrap_or(0.0);
+                Ok(DigitalScalar::Real(value))
             }
             CfgValueKind::DigitalTime { query } => {
                 use super::digital::DigitalTimeQuery;

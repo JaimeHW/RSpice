@@ -175,7 +175,10 @@ pub(super) fn bind(
                 name.insert(0, '$');
             }
             let name = SmolStr::from(name);
-            let id = super::append_signal(borrowed, name.clone(), signals, arrays);
+            // A hierarchical reference names a variable of a routine or a
+            // named block, never a net, so no resolution function can reach
+            // here and where a scope's resolvers start does not matter.
+            let id = super::append_signal(borrowed, name.clone(), &[], signals, arrays);
             created.insert((scope, local.clone()), id);
             match local {
                 DigitalLocalReference::Routine { routine, item } => {

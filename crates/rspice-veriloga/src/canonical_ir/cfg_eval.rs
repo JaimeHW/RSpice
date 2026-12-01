@@ -1469,6 +1469,8 @@ impl<S: CfgScalar> Evaluator<'_, S> {
             | CfgValueKind::DigitalRealSignalRead { .. }
             | CfgValueKind::DigitalTime { .. }
             | CfgValueKind::DigitalDriverQuery { .. }
+            | CfgValueKind::DigitalResolverDriverCount
+            | CfgValueKind::DigitalResolverDriver { .. }
             | CfgValueKind::DigitalDelayTicks { .. }
             | CfgValueKind::DigitalRepeatCount { .. }
             | CfgValueKind::DigitalAnalogPotential { .. }

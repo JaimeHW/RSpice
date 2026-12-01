@@ -267,6 +267,7 @@ pub(super) fn lower(
                 prefix: "",
                 constant: true,
                 local_storage: &HashMap::new(),
+                driver_array: None,
             },
         )?);
     }

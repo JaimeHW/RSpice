@@ -161,11 +161,24 @@ impl Parser<'_> {
         } else {
             TokenKind::Endfunction
         };
+        // `drivers.size()` in the body is the array's own size method, not a
+        // call into a scope named `drivers`; the argument list is what says
+        // which names are arrays.
+        let outer_arrays = std::mem::replace(
+            &mut self.dynamic_arrays,
+            arguments
+                .iter()
+                .filter(|argument| argument.dynamic_array)
+                .map(|argument| argument.name.clone())
+                .collect(),
+        );
         let body = if self.check(end) {
-            DigitalStatement::Null(self.current_span())
+            Ok(DigitalStatement::Null(self.current_span()))
         } else {
-            self.parse_digital_statement()?
+            self.parse_digital_statement()
         };
+        self.dynamic_arrays = outer_arrays;
+        let body = body?;
         self.expect(end)?;
         Ok(DigitalRoutine {
             kind,

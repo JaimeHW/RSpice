@@ -388,6 +388,17 @@ impl CanonicalDigitalPlan {
                     signal.name
                 )));
             }
+            // A net of a real nettype resolves through the plan's own entry
+            // for its resolution function, so the identity it carries has to
+            // name one (IEEE 1800-2017 section 6.6.7).
+            if let Some(DigitalRealResolution::Function(resolver)) = signal.kind.resolution()
+                && self.real_resolver(resolver).is_none()
+            {
+                return Err(error(format!(
+                    "digital signal '{}' resolves through a function this plan does not hold",
+                    signal.name
+                )));
+            }
         }
         for alias in &self.bit_aliases {
             for endpoint in [alias.left, alias.right] {
@@ -661,6 +672,26 @@ impl CanonicalDigitalPlan {
                 return Err(error("digital routines must have dense IDs"));
             }
             self.check_routine(routine)?;
+        }
+        for (index, resolver) in self.real_resolvers.iter().enumerate() {
+            if resolver.id.index() != index || resolver.name.is_empty() {
+                return Err(error(
+                    "a real nettype's resolution functions must have dense IDs and names",
+                ));
+            }
+            // Its routines are its own, numbered from zero, and each keeps its
+            // variables in a frame: the kernel may enter the function again
+            // while it is settling a net, so nothing of one call survives
+            // into the next.
+            for (index, routine) in resolver.routines.iter().enumerate() {
+                if routine.id.index() != index || !routine.automatic {
+                    return Err(error(format!(
+                        "the resolution function `{}` must hold its own routines, numbered \
+                         from zero, each keeping its variables in a frame",
+                        resolver.name
+                    )));
+                }
+            }
         }
         let mut stand_ins = HashSet::new();
         for external in &self.external_routines {

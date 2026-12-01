@@ -57,6 +57,11 @@ pub struct AnalyzedDigital {
     pub processes: Vec<AnalyzedDigitalProcess>,
     /// Tasks and functions, in declaration order.
     pub routines: Vec<super::digital_routines::AnalyzedDigitalRoutine>,
+    /// The resolution functions of the module's nettypes (IEEE 1800-2017
+    /// section 6.6.7), in the order its nets first name them. A nettype net
+    /// of the module indexes this list; see
+    /// [`crate::ast::DigitalNetKind::Nettype`].
+    pub resolution_functions: Vec<crate::ast::NettypeResolver>,
     /// The module's generate blocks (IEEE 1364-2005 section 12.4), by path
     /// below it (`g[0]`, `g[0].inner`), each after the block holding it.
     pub generate_blocks: Vec<SmolStr>,
@@ -433,6 +438,15 @@ impl DigitalSignalClass {
             Self::Variable(_) => None,
         }
     }
+
+    /// The resolution function of a nettype net, by its index in the
+    /// module's resolution functions (IEEE 1800-2017 section 6.6.7).
+    pub const fn nettype_resolution(self) -> Option<u32> {
+        match self {
+            Self::Net(kind) => kind.nettype_resolution(),
+            Self::Variable(_) => None,
+        }
+    }
 }
 
 /// Resolved packed bounds of a vector.
@@ -703,6 +717,9 @@ pub struct ElaboratedDigitalInstance {
     /// The instance's tasks and functions: each instance has its own static
     /// storage for them (IEEE 1364-2005 section 10.2.3).
     pub routines: Vec<super::digital_routines::AnalyzedDigitalRoutine>,
+    /// The resolution functions of the instantiated module's nettypes,
+    /// which its own nettype nets index (IEEE 1800-2017 section 6.6.7).
+    pub resolution_functions: Vec<crate::ast::NettypeResolver>,
     /// The instance's generate blocks, by path below it.
     pub generate_blocks: Vec<SmolStr>,
     /// The instance's hierarchical routine names, relative to it.
@@ -965,6 +982,7 @@ impl SemanticAnalyzer {
             bit_aliases: Vec::new(),
             processes,
             routines,
+            resolution_functions: module.resolution_functions.clone(),
             generate_blocks: generate_blocks(module),
             // Generate expansion rebinds a name it defers under a symbol of
             // its own, so both tables are asked.

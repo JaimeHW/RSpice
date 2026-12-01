@@ -105,6 +105,7 @@ fn scalar_impl(
         static_local_count: 0,
         block_path: Vec::new(),
         named_locals: Vec::new(),
+        driver_array: None,
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
@@ -603,6 +604,7 @@ fn resolve_one(
         static_local_count: 0,
         block_path: Vec::new(),
         named_locals: Vec::new(),
+        driver_array: None,
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
@@ -817,6 +819,7 @@ pub(super) fn initializer(
         static_local_count: 0,
         block_path: Vec::new(),
         named_locals: Vec::new(),
+        driver_array: None,
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);

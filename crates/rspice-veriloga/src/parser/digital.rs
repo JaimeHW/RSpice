@@ -1792,7 +1792,9 @@ impl Parser<'_> {
         self.advance(); // `foreach`
         self.expect(TokenKind::LParen)?;
         let array_span = self.current_span();
-        let array: SmolStr = self.expect_identifier("the array a `foreach` loop reads")?.into();
+        let array: SmolStr = self
+            .expect_identifier("the array a `foreach` loop reads")?
+            .into();
         self.expect(TokenKind::LBracket)?;
         let index_span = self.current_span();
         let index: SmolStr = self

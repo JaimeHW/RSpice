@@ -2016,7 +2016,7 @@ impl DigitalHost {
             .current_sequence()
             .ok_or(DigitalRunError::EventSequenceOverflow)?;
         let process_kind = process.kind;
-        self.check_expression_error()?;
+        self.check_evaluation_failures()?;
         self.expression_updates
             .extend(self.store.take_expression_captures());
         for capture in self.store.take_event_captures() {
@@ -2211,7 +2211,7 @@ impl DigitalHost {
             self.store
                 .current_sequence()
                 .ok_or(DigitalRunError::EventSequenceOverflow)?;
-            self.check_expression_error()?;
+            self.check_evaluation_failures()?;
             // A changed operand of a `force` or procedural `assign` updates
             // its target before the round's changes are dispatched.
             self.store.settle_overrides().map_err(|error| {
@@ -2322,7 +2322,18 @@ impl DigitalHost {
         }
     }
 
-    fn check_expression_error(&mut self) -> Result<(), DigitalRunError> {
+    /// Raise whatever an evaluation left behind: a resolution function that
+    /// failed, then an event expression that did. Both are run failures, and
+    /// both are recorded rather than returned where they happen, because the
+    /// code that meets them is settling a net or testing an expression and
+    /// has no error to give back.
+    fn check_evaluation_failures(&mut self) -> Result<(), DigitalRunError> {
+        if let Some((name, error)) = self.store.take_resolver_failure() {
+            return Err(DigitalRunError::Evaluation {
+                process: format!("the resolution function `{name}` of a real nettype"),
+                error,
+            });
+        }
         if let Some((index, error)) = self.store.take_expression_error() {
             return Err(DigitalRunError::Evaluation {
                 process: self.describe(index),

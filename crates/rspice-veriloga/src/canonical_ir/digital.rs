@@ -381,13 +381,16 @@ pub enum DigitalSensitivityOrigin {
 ///
 /// [`Self::Single`] is Verilog-AMS LRM 2.4 section 6.5.3 — "there can be a
 /// maximum of one driver of a real-valued net" — and is what a plain `wreal`
-/// selects. The other four are the real-number-modelling extension the LRM does
+/// selects. The next four are the real-number-modelling extension the LRM does
 /// not define, opted into by writing `wrealsum`, `wrealavg`, `wrealmin` or
 /// `wrealmax` on the declaration.
 ///
 /// The fold itself is the *kernel's*, exactly as IEEE 1364-2005 table 4-1's is:
 /// which value a net takes from several drivers is a simulation rule over the
 /// whole net, and the compiler's job is to say which rule, not to apply it.
+/// [`Self::Function`] is the one case where the rule is the *design's* — the
+/// function IEEE 1800-2017 section 6.6.7 lets a nettype name — and even then
+/// the kernel decides when to apply it and over which drivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DigitalRealResolution {
     /// One driver, and a second is refused.
@@ -397,10 +400,17 @@ pub enum DigitalRealResolution {
     Average,
     Minimum,
     Maximum,
+    /// The resolution function of the net's nettype (IEEE 1800-2017 section
+    /// 6.6.7), by its entry in [`CanonicalDigitalPlan::real_resolvers`].
+    Function(DigitalRealResolverId),
 }
 
 impl DigitalRealResolution {
-    /// The net-type keyword that selects this resolution.
+    /// The net-type keyword a net of this resolution is declared with.
+    ///
+    /// `nettype` for [`Self::Function`]: no net-type keyword selects a
+    /// resolution function, since what selects it is the `with` clause of
+    /// the nettype the net is declared with.
     pub const fn keyword(self) -> &'static str {
         match self {
             Self::Single => "wreal",
@@ -408,7 +418,13 @@ impl DigitalRealResolution {
             Self::Average => "wrealavg",
             Self::Minimum => "wrealmin",
             Self::Maximum => "wrealmax",
+            Self::Function(_) => "nettype",
         }
+    }
+
+    /// Whether a net of this resolution admits more than one driver.
+    pub const fn folds_drivers(self) -> bool {
+        !matches!(self, Self::Single)
     }
 }
 
@@ -1546,6 +1562,12 @@ pub struct CanonicalDigitalPlan {
     /// order. A call names its entry here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routines: Vec<DigitalRoutine>,
+    /// The resolution functions of the design's nettypes (IEEE 1800-2017
+    /// section 6.6.7), in the order the nets first name them. A real net
+    /// whose resolution is [`DigitalRealResolution::Function`] names its
+    /// entry here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub real_resolvers: Vec<DigitalRealResolver>,
     /// One entry per `force`, `release`, procedural `assign` or `deassign`
     /// statement (IEEE 1364-2005 section 9.3), in lowering order. A
     /// [`CfgValueKind::DigitalOverride`](super::cfg::CfgValueKind::DigitalOverride)
@@ -2438,6 +2460,62 @@ impl CanonicalDigitalPlan {
             .get(id.index())
             .filter(|routine| routine.id == id)
     }
+
+    pub fn real_resolver(&self, id: DigitalRealResolverId) -> Option<&DigitalRealResolver> {
+        self.real_resolvers
+            .get(id.index())
+            .filter(|resolver| resolver.id == id)
+    }
+}
+
+/// Dense identity of one real-net resolution function of the design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DigitalRealResolverId(pub u32);
+
+impl DigitalRealResolverId {
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl std::fmt::Display for DigitalRealResolverId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "resolver#{}", self.0)
+    }
+}
+
+/// One nettype's resolution function, lowered (IEEE 1800-2017 section
+/// 6.6.7).
+///
+/// Lowered on its own rather than as one of the design's [`DigitalRoutine`]s,
+/// because it is not one: nothing calls it from a process, it reads no signal
+/// of the design and writes nothing, and the kernel enters it while resolving
+/// a net rather than while running a process. What it holds is what
+/// [`crate::canonical_ir::evaluate_real_resolution`] needs to run it: the
+/// entry function, the value its result lands in, and the functions its body
+/// calls.
+///
+/// Its driver array is not an argument. The values of the net's drivers reach
+/// the body through
+/// [`CfgValueKind::DigitalResolverDriver`](super::cfg::CfgValueKind::DigitalResolverDriver)
+/// and their count through `DigitalResolverDriverCount`, the way a connect
+/// module's `$driver_state` reads the drivers of its port: the kernel owns
+/// the drivers of a net, so it hands them over at the call rather than the
+/// plan carrying storage for them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DigitalRealResolver {
+    pub id: DigitalRealResolverId,
+    /// The function's name, as the nettype's `with` clause wrote it: what a
+    /// refusal about this resolution prints.
+    pub name: SmolStr,
+    /// The entry function, which calls `routines[0]` and yields its result.
+    pub function: CfgFunction,
+    /// The value of `function` that holds the resolved value.
+    pub result: super::ids::ValueId,
+    /// The function itself, first, and everything its body calls.
+    pub routines: Vec<DigitalRoutine>,
+    pub span: SourceSpanRef,
 }
 
 /// Dense identity of one task or function of the elaborated design.

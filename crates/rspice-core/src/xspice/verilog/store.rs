@@ -109,11 +109,13 @@ use rspice_veriloga::canonical_ir::VectorBounds;
 use rspice_veriloga::canonical_ir::cfg::CfgValueKind;
 use rspice_veriloga::canonical_ir::digital::{
     CanonicalDigitalPlan, DigitalDriver, DigitalDriverId, DigitalProcessKind,
-    DigitalRealResolution, DigitalSchedulingRegion, DigitalSignal, DigitalSignalKind,
+    DigitalRealResolution, DigitalRealResolverId, DigitalSchedulingRegion, DigitalSignal,
+    DigitalSignalKind,
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalClock, DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError,
     DigitalEvalScratch, DigitalExpressionWait, DigitalRealDrive, DigitalWaitRequest,
+    RealResolverRuntime,
 };
 use rspice_veriloga::canonical_ir::digital_value::DigitalEventCount;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
@@ -121,7 +123,7 @@ use rspice_veriloga::canonical_ir::ids::{DigitalAnalogProbeId, DigitalSignalId};
 use rspice_veriloga::four_state::FourStateBit;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// IEEE 1364-2005 table 4-1: the value one `wire` bit takes from two drivers.
@@ -356,6 +358,16 @@ pub(crate) struct DigitalSignalStore {
     expression_waits: BTreeMap<u64, ExpressionSubscription>,
     expression_inputs: Vec<BTreeSet<u64>>,
     expression_scratch: DigitalEvalScratch,
+    /// Every resolution function the plan declares, made ready to run and
+    /// held in resolver id order (IEEE 1800-2017 section 6.6.7). Empty for
+    /// every plan with no real nettype, which is every plan the four
+    /// Verilog-AMS resolutions serve.
+    real_resolvers: Arc<[RealResolverRuntime]>,
+    /// The first resolution that failed, with the function's name, for the
+    /// host to report. Written through `&self` because resolving a net is a
+    /// read of the store: a failure recorded here is a run failure, so only
+    /// the first one matters and the rest are a consequence of it.
+    resolver_failure: OnceLock<(String, DigitalEvalError)>,
     expression_error: Option<(usize, DigitalEvalError)>,
     expression_captures: Vec<(u64, DigitalDeferredUpdate)>,
     /// Current value of every four-state signal, at its declared width.
@@ -864,6 +876,12 @@ impl DigitalSignalStore {
             expression_waits: BTreeMap::new(),
             expression_inputs: vec![BTreeSet::new(); count],
             expression_scratch: DigitalEvalScratch::new(),
+            real_resolvers: plan
+                .real_resolvers
+                .iter()
+                .map(RealResolverRuntime::new)
+                .collect(),
+            resolver_failure: OnceLock::new(),
             expression_error: None,
             expression_captures: Vec::new(),
             overrides: Default::default(),
@@ -1639,6 +1657,11 @@ impl DigitalSignalStore {
         // shall be zero (0.0)." Answered from the clause rather than by folding
         // an empty sequence, so that the three resolutions with no identity do
         // not each need an answer for a case the standard already gives one.
+        //
+        // A net of a real nettype answers the same, and its resolution
+        // function is not called: the function is what combines drivers, and
+        // a net with none has nothing for it to combine, so the net holds
+        // what its data type holds unwritten, which for `real` is 0.0.
         if contributions.peek().is_none() {
             return 0.0;
         }
@@ -1662,9 +1685,67 @@ impl DigitalSignalStore {
             }
             DigitalRealResolution::Minimum => contributions.fold(f64::INFINITY, f64::min),
             DigitalRealResolution::Maximum => contributions.fold(f64::NEG_INFINITY, f64::max),
+            // A real nettype's own resolution function (IEEE 1800-2017
+            // section 6.6.7). The whole net's drivers go in at once, because
+            // the function sees the array and not a running total: nothing
+            // says a user's rule is associative, so folding pairwise could
+            // answer a number the function never returns.
+            //
+            // The order is the design's and not the schedule's: each member
+            // net of the connection in signal order, then each of its
+            // drivers in declaration order, then the external drivers bound
+            // to it. Which driver last ran never reaches the array, so the
+            // same design resolves to the same number however its processes
+            // happened to be ordered.
+            DigitalRealResolution::Function(resolver) => {
+                let drivers: Vec<f64> = contributions.collect();
+                self.call_resolver(resolver, &drivers)
+            }
         }
     }
 
+
+    /// Call a real nettype's resolution function over the values of one net's
+    /// drivers (IEEE 1800-2017 section 6.6.7).
+    ///
+    /// A fresh working set per call: resolving a net is a read of the store,
+    /// and a store shared behind an `Arc` has no scratch of its own to lend
+    /// through `&self`. Only a design that declares a resolution function
+    /// pays for it — no other net kind reaches here — and the allocation is
+    /// one `Vec` per settle of such a net. Were it to matter, the scratch
+    /// would move into the resolver's runtime behind its own lock, which is
+    /// a change to this method and nothing else.
+    ///
+    /// A function that fails leaves the net at `0.0` and records the failure
+    /// for the host to raise. The number is not an answer and is never meant
+    /// to be read: the run stops at the next drain.
+    fn call_resolver(&self, resolver: DigitalRealResolverId, drivers: &[f64]) -> f64 {
+        let Some(runtime) = self.real_resolvers.get(resolver.index()) else {
+            // A sealed plan cannot reach here: its signals are checked
+            // against its own table. Recorded rather than ignored so a plan
+            // built another way does not resolve silently to zero.
+            let _ = self.resolver_failure.set((
+                format!("a net names the resolution function {resolver}"),
+                DigitalEvalError::UnsealedPlan,
+            ));
+            return 0.0;
+        };
+        let mut scratch = DigitalEvalScratch::new();
+        match runtime.resolve(drivers, &mut scratch) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self
+                    .resolver_failure
+                    .set((runtime.name().to_owned(), error));
+                0.0
+            }
+        }
+    }
+
+    /// The first resolution that failed, if one did.
+    pub(crate) fn take_resolver_failure(&mut self) -> Option<(String, DigitalEvalError)> {
+        self.resolver_failure.take()
+    }
     /// The contribution slot of one driver, if the plan declared it.
     fn contribution_slot(&self, driver: DigitalDriverId) -> Option<usize> {
         let span = self.spans.get(usize::from(driver.signal))?;

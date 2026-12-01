@@ -559,6 +559,10 @@ fn kernel_region_metrics(
             CfgValueKind::DigitalDriverQuery { query, port, .. } => {
                 write!(out, "digital-driver-query:{query:?}:{}", usize::from(*port))
             }
+            CfgValueKind::DigitalResolverDriverCount => {
+                write!(out, "digital-resolver-driver-count")
+            }
+            CfgValueKind::DigitalResolverDriver { .. } => write!(out, "digital-resolver-driver"),
             CfgValueKind::DigitalAnalogVariable { probe, array_index } => {
                 write!(out, "digital-analog-variable:{probe}:{array_index:?}")
             }

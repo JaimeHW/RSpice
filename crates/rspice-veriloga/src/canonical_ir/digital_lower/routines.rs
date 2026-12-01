@@ -449,6 +449,10 @@ pub(super) struct RoutineScope<'a> {
     /// The storage hierarchical references gave this scope's routine items,
     /// by `(routine, item)` (section 12.5); such an item lives there.
     pub local_storage: &'a HashMap<(SmolStr, SmolStr), DigitalSignalId>,
+    /// The driver array of a nettype resolution function, when that is
+    /// what is being lowered (section 6.6.7); see
+    /// [`super::ProcessLowerer::driver_array`].
+    pub driver_array: Option<SmolStr>,
 }
 
 /// Lower one routine of a scope.
@@ -476,6 +480,7 @@ pub(super) fn lower_routine(
         prefix,
         constant,
         local_storage,
+        driver_array,
     } = scope;
     let mut lowerer = ProcessLowerer {
         calls: calls.tables_for(Some(scope)),
@@ -500,6 +505,7 @@ pub(super) fn lower_routine(
         static_local_count: 0,
         block_path: Vec::new(),
         named_locals: Vec::new(),
+        driver_array,
     };
     let kind = if routine.is_function() {
         DigitalScopeKind::Function

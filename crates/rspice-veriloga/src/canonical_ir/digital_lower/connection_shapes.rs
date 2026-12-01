@@ -20,7 +20,9 @@ impl<'a> ConnectionShapes<'a> {
         let digital = &module.digital;
         // Only shapes are asked of this table, and a borrowed declaration
         // already has its target's shape.
-        let (signals, arrays, ids) = lower_signals(&digital.signals, |_| false)?;
+        // Shapes only: what a connection needs of a signal is its width and
+        // its value domain, so how a real net resolves is never read here.
+        let (signals, arrays, ids) = lower_signals(&digital.signals, &[], |_| false)?;
         let constants = constants::resolve(
             &digital.constants,
             digital.time_scale,
@@ -86,6 +88,7 @@ impl<'a> ConnectionShapes<'a> {
             static_local_count: 0,
             block_path: Vec::new(),
             named_locals: Vec::new(),
+            driver_array: None,
         };
         let shape = expressions::shape(&lowerer, expression);
         (!shape.real).then_some(shape.width)

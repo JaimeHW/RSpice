@@ -377,6 +377,9 @@ fn apply_wreal_resolution(
     use canonical_ir::digital::DigitalRealResolution;
     let resolution = match resolution {
         DigitalRealResolution::Single => return,
+        // `.options wreal_resolution` names one of the four Verilog-AMS
+        // spellings, and no option names a nettype's resolution function.
+        DigitalRealResolution::Function(_) => return,
         DigitalRealResolution::Sum => ast::WrealResolution::Sum,
         DigitalRealResolution::Average => ast::WrealResolution::Average,
         DigitalRealResolution::Minimum => ast::WrealResolution::Minimum,

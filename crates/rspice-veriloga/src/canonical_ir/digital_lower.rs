@@ -97,6 +97,7 @@ mod expressions;
 mod local_arrays;
 mod local_storage;
 mod overrides;
+mod real_resolvers;
 mod references;
 mod routines;
 mod system_calls;
@@ -108,10 +109,10 @@ use super::cfg::{CfgTerminator, CfgValueKind, CfgValueType, CfgVariable, Digital
 use super::diagnostic::{CompilerPhase, IrDiagnostic, SourceSpanRef};
 use super::digital::{
     CanonicalDigitalPlan, CfgDigitalProcess, DigitalAnalogProbe, DigitalDriver, DigitalDriverId,
-    DigitalEdge, DigitalProcessKind, DigitalRealResolution, DigitalSchedulingRegion,
-    DigitalScopeId, DigitalScopeKind, DigitalSensitivityOrigin, DigitalSensitivityTerm,
-    DigitalSignal, DigitalSignalKind, DigitalStaticSensitivity, DigitalWriteSelect,
-    DigitalWriteTarget,
+    DigitalEdge, DigitalProcessKind, DigitalRealResolution, DigitalRealResolverId,
+    DigitalSchedulingRegion, DigitalScopeId, DigitalScopeKind, DigitalSensitivityOrigin,
+    DigitalSensitivityTerm, DigitalSignal, DigitalSignalKind, DigitalStaticSensitivity,
+    DigitalWriteSelect, DigitalWriteTarget,
 };
 use super::digital_value::{
     ArithmeticOp, BitwiseOp, DigitalCaseMatch, FourStateValue, LogicalOp, RealArithmeticOp,
@@ -522,12 +523,25 @@ fn lower_with_analog_variables(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // The resolution functions of the design's nettypes, numbered before any
+    // signal is lowered: a nettype net names its own scope's entry, so each
+    // scope's numbering has to start somewhere known (section 6.6.7).
+    let (real_resolvers, resolver_maps) = real_resolvers::lower_all(
+        std::iter::once(digital.resolution_functions.as_slice()).chain(
+            digital
+                .instances
+                .iter()
+                .map(|instance| instance.resolution_functions.as_slice()),
+        ),
+        digital.time_scale,
+    )?;
     // A declaration borrowed for a hierarchical reference takes no storage: it
     // is bound to its target's signal once every scope's signals exist.
     let root_references = &digital.signal_references;
-    let (mut signals, mut arrays, mut root_signal_ids) = lower_signals(&digital.signals, |name| {
-        references::is_reference(root_references, name)
-    })?;
+    let (mut signals, mut arrays, mut root_signal_ids) =
+        lower_signals(&digital.signals, &resolver_maps[0], |name| {
+            references::is_reference(root_references, name)
+        })?;
     let mut elaborated: HashMap<SmolStr, DigitalSignalId> = digital
         .signals
         .iter()
@@ -548,7 +562,7 @@ fn lower_with_analog_variables(
     let mut real_aliases = Vec::new();
     let mut signal_aliases = Vec::new();
     let mut frame_signal_ids = Vec::with_capacity(digital.instances.len());
-    for instance in &digital.instances {
+    for (frame, instance) in digital.instances.iter().enumerate() {
         let mut ids = vec![DigitalSignalId::new(0); instance.signals.len()];
         for (index, signal) in instance.signals.iter().enumerate() {
             if signal.declared.element_alias.is_some()
@@ -593,6 +607,7 @@ fn lower_with_analog_variables(
                     let id = append_signal(
                         &signal.declared,
                         signal.name.clone(),
+                        &resolver_maps[frame + 1],
                         &mut signals,
                         &mut arrays,
                     );
@@ -1092,6 +1107,7 @@ fn lower_with_analog_variables(
                 prefix: "",
                 constant: false,
                 local_storage: locals.routine_items(0),
+                driver_array: None,
             },
         ) {
             Ok(lowered) => plan_routines.push(lowered),
@@ -1191,6 +1207,7 @@ fn lower_with_analog_variables(
                     prefix: &prefix,
                     constant: false,
                     local_storage: locals.routine_items(frame + 1),
+                    driver_array: None,
                 },
             ) {
                 Ok(lowered) => plan_routines.push(lowered),
@@ -1639,6 +1656,7 @@ fn lower_with_analog_variables(
     CanonicalDigitalPlan {
         timing,
         content_identity: [0; 32],
+        real_resolvers,
         dump_parameters,
         external_signals,
         external_routines,
@@ -1727,7 +1745,11 @@ fn lower_with_analog_variables(
 /// what value a net takes from the drivers it legally has; this owns whether
 /// the net may have them. A net declared `wrealsum`, `wrealavg`, `wrealmin` or
 /// `wrealmax` says it may, and is not checked here at all — its fold is the
-/// store's, exactly as a `wire`'s is.
+/// store's, exactly as a `wire`'s is. So does a net of a nettype that names a
+/// resolution function (IEEE 1800-2017 section 6.6.7): the function says how
+/// its drivers combine, so having several is what the declaration asked for.
+/// Only a nettype *without* one is refused here, and the refusal says which
+/// clause would admit them.
 fn reject_overdriven_real_nets(
     signals: &[DigitalSignal],
     drivers: &[DigitalDriver],
@@ -1754,15 +1776,20 @@ fn reject_overdriven_real_nets(
         let count = on_this_net.len();
         // A real nettype (IEEE 1800-2017 section 6.6.7) declared without a
         // resolution function admits one driver, and `wreal_resolution` does
-        // not reach it, so the refusal names each driver where it stands.
+        // not reach it, so the refusal names each driver where it stands and
+        // says what would admit them: the nettype's own `with` clause, which
+        // is the only thing that combines the drivers of such a net.
         if signal.nettype {
             for (index, driver) in on_this_net.iter().enumerate() {
                 diagnostics.push(DigitalLoweringDiagnostic::refusal_with_kind(
                     DigitalRefusalKind::InvalidContribution,
                     format!(
-                        "`{}` is a net of a real nettype with no resolution function, and this \
-                         is driver {} of its {count}; IEEE 1800-2017 section 6.6.7 permits such \
-                         a net one driver, and `wreal_resolution` does not apply to it",
+                        "`{}` is a net of a real nettype that names no resolution function, and \
+                         this is driver {} of its {count}; such a net takes one driver, so give \
+                         the nettype a resolution function to combine them — `nettype real \
+                         rnet with f;`, where `f` is `function real f(input real drivers[]);` \
+                         (IEEE 1800-2017 section 6.6.7). `wreal_resolution` does not apply to \
+                         a nettype net",
                         signal.name,
                         index + 1,
                     ),
@@ -2129,6 +2156,7 @@ fn lower_continuous_assign(
         static_local_count: 0,
         block_path: Vec::new(),
         named_locals: Vec::new(),
+        driver_array: None,
     };
 
     let delay = match &assignment.assignment.delay {
@@ -2313,6 +2341,7 @@ fn lower_continuous_assign(
 
 fn lower_signals(
     declarations: &[AnalyzedDigitalSignal],
+    resolvers: &[DigitalRealResolverId],
     borrowed: impl Fn(&str) -> bool,
 ) -> Result<
     (
@@ -2328,7 +2357,13 @@ fn lower_signals(
     let mut allocated = HashMap::new();
     for (index, signal) in declarations.iter().enumerate() {
         if signal.element_alias.is_none() && !borrowed(&signal.name) {
-            let id = append_signal(signal, signal.name.clone(), &mut signals, &mut arrays);
+            let id = append_signal(
+                signal,
+                signal.name.clone(),
+                resolvers,
+                &mut signals,
+                &mut arrays,
+            );
             ids[index] = id;
             allocated.insert(signal.name.as_str(), id);
         }
@@ -2356,7 +2391,7 @@ fn lower_signals(
         }
         let id = DigitalSignalId::new(base.index() + alias.offset);
         let actual = &signals[usize::from(id)];
-        let expected = lower_signal(signal, id, actual.name.clone());
+        let expected = lower_signal(signal, id, actual.name.clone(), resolvers);
         if !matches!(actual.kind, DigitalSignalKind::Real(_))
             || actual.kind != expected.kind
             || actual.procedurally_assignable
@@ -2374,6 +2409,7 @@ fn lower_signals(
 fn append_signal(
     signal: &AnalyzedDigitalSignal,
     name: SmolStr,
+    resolvers: &[DigitalRealResolverId],
     signals: &mut Vec<DigitalSignal>,
     arrays: &mut Vec<super::digital::DigitalArray>,
 ) -> DigitalSignalId {
@@ -2407,11 +2443,12 @@ fn append_signal(
                 array
                     .element_name_with_layout(&layout, offset as usize)
                     .expect("array element"),
+                resolvers,
             ));
         }
         arrays.push(array);
     } else {
-        signals.push(lower_signal(signal, base, name));
+        signals.push(lower_signal(signal, base, name, resolvers));
     }
     base
 }
@@ -2441,7 +2478,18 @@ fn lower_signal(
     signal: &AnalyzedDigitalSignal,
     id: DigitalSignalId,
     name: SmolStr,
+    resolvers: &[DigitalRealResolverId],
 ) -> DigitalSignal {
+    // A nettype net names a resolution function by where it stands in its own
+    // scope's `with` clauses; `resolvers` says which of the plan's entries
+    // each of those is (IEEE 1800-2017 section 6.6.7). A scope lowered for
+    // its shapes alone is given no table and declares no net, so a net there
+    // would resolve as a lone driver does.
+    let resolution = signal
+        .class
+        .nettype_resolution()
+        .and_then(|index| resolvers.get(index as usize).copied())
+        .map(DigitalRealResolution::Function);
     DigitalSignal {
         local: None,
         initial_value: None,
@@ -2449,6 +2497,12 @@ fn lower_signal(
         name,
         kind: match (signal.class.is_real(), signal.class.wreal_resolution()) {
             (false, _) => DigitalSignalKind::FourState,
+            // A nettype net with a resolution function answers `None` to
+            // `wreal_resolution`, because no net-type keyword names what it
+            // does; `resolution` above is what it does.
+            (true, _) if resolution.is_some() => {
+                DigitalSignalKind::Real(resolution.expect("checked"))
+            }
             (true, Some(resolution)) => DigitalSignalKind::Real(match resolution {
                 WrealResolution::Single => DigitalRealResolution::Single,
                 WrealResolution::Sum => DigitalRealResolution::Sum,
@@ -2530,6 +2584,7 @@ fn lower_process(
         static_local_count: 0,
         block_path: Vec::new(),
         named_locals: Vec::new(),
+        driver_array: None,
     };
 
     lowerer.process = Some(id);
@@ -2880,6 +2935,16 @@ struct ProcessLowerer<'a> {
     /// The variables of named blocks a dump can list, by hierarchical name
     /// below the compiled root (`blk.v`); empty unless the design dumps.
     named_locals: Vec<(DigitalLocalId, SmolStr)>,
+    /// The driver array of the nettype resolution function being lowered:
+    /// the name of its one argument (IEEE 1800-2017 section 6.6.7).
+    ///
+    /// Not a local and not a signal, because the values in it are the
+    /// kernel's: the body reads them through
+    /// [`CfgValueKind::DigitalResolverDriver`] at the index it asks for, and
+    /// asks their count through `DigitalResolverDriverCount`. `None` in
+    /// every other body, where the name denotes whatever it ordinarily
+    /// would.
+    driver_array: Option<SmolStr>,
 }
 
 impl ProcessLowerer<'_> {
@@ -2890,6 +2955,31 @@ impl ProcessLowerer<'_> {
             message,
             SourceSpanRef::from(span),
         ));
+    }
+
+    /// Whether `name` is the driver array of the nettype resolution
+    /// function being lowered (IEEE 1800-2017 section 6.6.7).
+    fn is_driver_array(&self, name: &str) -> bool {
+        self.driver_array.as_deref() == Some(name)
+    }
+
+    /// Whether `name` is `drivers.size`, the dynamic array's own size
+    /// method written on the driver array (IEEE 1800-2017 section 7.5.2).
+    /// The parser rewrites the call into `$size(drivers)`, so this answers
+    /// only for a name that reached here another way.
+    fn is_driver_array_size(&self, name: &str) -> bool {
+        name.strip_suffix(".size")
+            .is_some_and(|array| self.is_driver_array(array))
+    }
+
+    /// `$size(drivers)` or `$dimensions(drivers)` on the driver array: the
+    /// number of drivers the net being resolved has.
+    fn driver_array_count(&self, function: &crate::ast::SystemFunction) -> bool {
+        function.name == "$size"
+            && match function.args.as_slice() {
+                [Expression::Identifier(identifier)] => self.is_driver_array(&identifier.name),
+                _ => false,
+            }
     }
 
     /// Refuse what the standard rules out, as a source error at `span`.
@@ -5087,6 +5177,10 @@ impl ProcessLowerer<'_> {
 
     fn is_real_expression_leaf(&self, expression: &Expression) -> bool {
         match expression {
+            // A driver of a real net carries a real; its count is an
+            // integer (IEEE 1800-2017 section 6.6.7).
+            Expression::ArrayAccess(access) if self.is_driver_array(&access.array) => true,
+            Expression::Identifier(identifier) if self.is_driver_array(&identifier.name) => true,
             Expression::Call(call) if self.user_function(call).is_some() => self
                 .user_function(call)
                 .and_then(|function| function.result)
