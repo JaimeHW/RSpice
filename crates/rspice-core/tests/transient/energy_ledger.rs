@@ -409,6 +409,99 @@ fn transistors_and_controlled_sources_keep_the_checksum() {
     }
 }
 
+const VDMOS_BUCK: &str = "\
+* vdmos buck, 250 kHz, 12 V to about 6 V into 2 ohm
+vin in 0 12
+vg gd sw pulse(0 10 0 20n 20n 1.96u 4u)
+rg gd g 4.7
+m1 in g sw nm
+d1 0 sw dmod
+l1 sw out 22u
+c1 out 0 22u
+rload out 0 2
+.model nm vdmos(vto=3 kp=8 rd=20m rs=10m cgdmax=800p cgdmin=60p a=0.6 cgs=900p cjo=400p is=1e-11 rb=20m)
+.model dmod d(is=1e-9 rs=0.01 cjo=100p)
+.tran 0 2m steady
+.end
+";
+
+/// LTspice 26.1.1's average power in the VDMOS buck's switch and diode over RSpice's
+/// steady-state window, in watts.
+const M1_LTSPICE: f64 = 0.2408177;
+const D1_LTSPICE: f64 = 0.8237547;
+
+#[test]
+fn a_vdmos_buck_s_switch_loses_what_ltspice_says_it_does() {
+    let result = run(VDMOS_BUCK, 2e-3, 40e-9);
+    let report = report(&result);
+    assert!(report.uncovered.is_empty(), "{:?}", report.uncovered);
+    assert!(
+        report.checksum_holds(),
+        "checksum {} J against {} J",
+        report.checksum,
+        report.checksum_tolerance
+    );
+    // LTspice 26.1.1's .MEAS AVG of the device's terminal power over the same window, at the
+    // same step ceiling.
+    let input = report.input_power.expect("vin is the input");
+    for (device, ltspice) in [("m1", M1_LTSPICE), ("d1", D1_LTSPICE)] {
+        let power = dissipation(report, device);
+        assert!(
+            (power - ltspice).abs() < 2e-3 * input,
+            "{device}: {power} W, LTspice {ltspice} W, of {input} W in"
+        );
+    }
+}
+
+const COMPACT_STAGE: &str = "\
+* {family}: a pulsed gate into a resistor and a capacitor
+vdd vdd 0 1.8
+vg g 0 pulse(0 1.8 0 1n 1n 9n 20n)
+rd vdd d 20k
+cl d 0 20f
+m1 d g 0 0 nmod w=10u l=1u
+.model nmod nmos {card}
+.options effinput=vdd effload=rd
+.end
+";
+
+#[test]
+fn compact_models_keep_the_checksum() {
+    for (family, card) in [
+        ("BSIM3", "level=8"),
+        ("BSIM4", "level=54 version=4.8"),
+        ("B3SOI FD", "level=55"),
+        ("B3SOI DD", "level=56"),
+        ("B3SOI PD", "level=57"),
+        (
+            "EKV 2.6",
+            "level=260 cox=4.379e-3 xj=22.53n vto=0.5706 gamma=0.6707 phi=0.45 kp=232.1u \
+             e0=42.216meg ucrit=3.146e6 lambda=0.2283 q0=230u lk=0.4u",
+        ),
+    ] {
+        let deck = COMPACT_STAGE
+            .replace("{family}", family)
+            .replace("{card}", card);
+        let result = run(&deck, 100e-9, 0.2e-9);
+        let report = report(&result);
+        assert_eq!(report.window_kind, EfficiencyWindow::LastPeriod, "{family}");
+        assert!(
+            report.uncovered.is_empty(),
+            "{family}: {:?}",
+            report.uncovered
+        );
+        assert!(
+            report.checksum_holds(),
+            "{family}: checksum {} J against {} J, {} of the power through it",
+            report.checksum,
+            report.checksum_tolerance,
+            relative_checksum(report)
+        );
+        let power = dissipation(report, "m1");
+        assert!(power > 0.0, "{family}: m1 {power} W");
+    }
+}
+
 #[test]
 fn a_report_naming_a_device_the_circuit_lacks_is_refused_before_it_solves() {
     let deck = "\

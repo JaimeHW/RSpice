@@ -19,6 +19,11 @@ pub(super) struct LeftLimitRow {
     pub jfet: JfetTransientHistory,
     pub diode: DiodeTransientHistory,
     pub mosfet: MosfetTransientHistory,
+    pub vdmos: VdmosTransientHistory,
+    pub b3soi: B3SoiTransientHistory,
+    pub bsim3: Bsim3TransientHistory,
+    pub bsim4: Bsim4TransientHistory,
+    pub ekv26: Ekv26TransientHistory,
 }
 
 /// The event step as the ordinary acceptance would see it.
@@ -112,6 +117,11 @@ impl Engine {
             jfet,
             diode,
             mosfet,
+            vdmos,
+            b3soi,
+            bsim3,
+            bsim4,
+            ekv26,
         })
     }
 }

@@ -1270,6 +1270,18 @@ struct TransientSampleSources<'a> {
     derived_branches: &'a [DerivedTransientBranchCurrent],
     bjt_history: &'a BjtTransientHistory,
     diode_history: &'a DiodeTransientHistory,
+    charges: ChargeHistories<'a>,
+}
+
+/// The accepted charge histories of the families whose terminal currents the energy ledger reads
+/// off their own stamps.
+#[derive(Clone, Copy)]
+struct ChargeHistories<'a> {
+    vdmos: &'a VdmosTransientHistory,
+    b3soi: &'a B3SoiTransientHistory,
+    bsim3: &'a Bsim3TransientHistory,
+    bsim4: &'a Bsim4TransientHistory,
+    ekv26: &'a Ekv26TransientHistory,
 }
 
 /// How much of it the run asked to keep.
@@ -2955,6 +2967,7 @@ impl Engine {
             derived_branches,
             bjt_history,
             diode_history,
+            charges: _,
         } = sources;
         let TransientSample {
             solution,
@@ -8248,6 +8261,13 @@ impl Engine {
                     derived_branches: &derived_branch_currents,
                     bjt_history: &bjt_history,
                     diode_history: &diode_history,
+                    charges: ChargeHistories {
+                        vdmos: &vdmos_history,
+                        b3soi: &b3soi_history,
+                        bsim3: &bsim3_history,
+                        bsim4: &bsim4_history,
+                        ekv26: &ekv26_history,
+                    },
                 },
             )?;
         }
@@ -12670,6 +12690,13 @@ impl Engine {
                                 derived_branches: &derived_branch_currents,
                                 bjt_history: &row.bjt,
                                 diode_history: &row.diode,
+                                charges: ChargeHistories {
+                                    vdmos: &row.vdmos,
+                                    b3soi: &row.b3soi,
+                                    bsim3: &row.bsim3,
+                                    bsim4: &row.bsim4,
+                                    ekv26: &row.ekv26,
+                                },
                             },
                         ),
                         None => (
@@ -12681,6 +12708,13 @@ impl Engine {
                                 derived_branches: &derived_branch_currents,
                                 bjt_history: &bjt_history,
                                 diode_history: &diode_history,
+                                charges: ChargeHistories {
+                                    vdmos: &vdmos_history,
+                                    b3soi: &b3soi_history,
+                                    bsim3: &bsim3_history,
+                                    bsim4: &bsim4_history,
+                                    ekv26: &ekv26_history,
+                                },
                             },
                         ),
                     };
@@ -12736,6 +12770,13 @@ impl Engine {
                                     derived_branches: &derived_branch_currents,
                                     bjt_history: &bjt_history,
                                     diode_history: &diode_history,
+                                    charges: ChargeHistories {
+                                        vdmos: &vdmos_history,
+                                        b3soi: &b3soi_history,
+                                        bsim3: &bsim3_history,
+                                        bsim4: &bsim4_history,
+                                        ekv26: &ekv26_history,
+                                    },
                                 },
                             )?;
                         }
@@ -13477,6 +13518,13 @@ impl Engine {
                         derived_branches: &derived_branch_currents,
                         bjt_history: &row.bjt,
                         diode_history: &row.diode,
+                        charges: ChargeHistories {
+                            vdmos: &row.vdmos,
+                            b3soi: &row.b3soi,
+                            bsim3: &row.bsim3,
+                            bsim4: &row.bsim4,
+                            ekv26: &row.ekv26,
+                        },
                     },
                 ),
                 None => (
@@ -13488,6 +13536,13 @@ impl Engine {
                         derived_branches: &derived_branch_currents,
                         bjt_history: &bjt_history,
                         diode_history: &diode_history,
+                        charges: ChargeHistories {
+                            vdmos: &vdmos_history,
+                            b3soi: &b3soi_history,
+                            bsim3: &bsim3_history,
+                            bsim4: &bsim4_history,
+                            ekv26: &ekv26_history,
+                        },
                     },
                 ),
             };
@@ -13542,6 +13597,13 @@ impl Engine {
                             derived_branches: &derived_branch_currents,
                             bjt_history: &bjt_history,
                             diode_history: &diode_history,
+                            charges: ChargeHistories {
+                                vdmos: &vdmos_history,
+                                b3soi: &b3soi_history,
+                                bsim3: &bsim3_history,
+                                bsim4: &bsim4_history,
+                                ekv26: &ekv26_history,
+                            },
                         },
                     )?;
                 }

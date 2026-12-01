@@ -29,15 +29,31 @@ impl Sum {
     }
 }
 
-struct PowerStamp<'a> {
+/// The currents a stamp draws into each electrical row at a solution: each row's stamped
+/// conductances times the solution, less its right-hand side. Evaluated at the point a device was
+/// linearized at, that is the current the device carries into the row there.
+pub(crate) struct RowStamp<'a> {
     solution: &'a [Value],
     nodes: usize,
     excluded: &'a [NodeId],
     rows: Vec<(NodeId, Sum)>,
     invalid: bool,
 }
-impl PowerStamp<'_> {
-    fn add_current(&mut self, row: NodeId, current: Value) {
+impl<'a> RowStamp<'a> {
+    /// A stamp read at `solution` over the circuit's `nodes` node rows, leaving out the
+    /// `excluded` rows and branch columns.
+    pub(crate) fn new(solution: &'a [Value], nodes: usize, excluded: &'a [NodeId]) -> Self {
+        Self {
+            solution,
+            nodes,
+            excluded,
+            rows: Vec::new(),
+            invalid: false,
+        }
+    }
+
+    /// Add `current` into the device at `row`.
+    pub(crate) fn add_current(&mut self, row: NodeId, current: Value) {
         // Thermal, excess-phase and charge-deficit coordinates are not volts;
         // branch-equation rows beyond the nodal prefix are not electrical KCL.
         if row == 0 || row > self.nodes || self.excluded.contains(&row) {
@@ -52,9 +68,21 @@ impl PowerStamp<'_> {
             self.rows.push((row, sum));
         }
     }
+    /// Each row the stamp reached, with the current into the device there.
+    pub(crate) fn currents(self) -> Result<Vec<(NodeId, Value)>, String> {
+        if self.invalid {
+            return Err("non-finite stamped current".into());
+        }
+        Ok(self
+            .rows
+            .into_iter()
+            .map(|(node, current)| (node, current.total()))
+            .collect())
+    }
+
     fn power(self) -> Result<Value, String> {
         let mut power = Sum::default();
-        for (node, current) in self.rows {
+        for (node, current) in &self.rows {
             let voltage = self
                 .solution
                 .get(node - 1)
@@ -69,7 +97,7 @@ impl PowerStamp<'_> {
         }
     }
 }
-impl MatrixStamper for PowerStamp<'_> {
+impl MatrixStamper for RowStamp<'_> {
     fn stamp(&mut self, row: NodeId, col: NodeId, value: Value) {
         if row == 0
             || col == 0
@@ -95,13 +123,7 @@ fn conductive_power(
     nodes: usize,
     excluded: &[NodeId],
 ) -> Result<Value, String> {
-    let mut stamp = PowerStamp {
-        solution,
-        nodes,
-        excluded,
-        rows: Vec::new(),
-        invalid: false,
-    };
+    let mut stamp = RowStamp::new(solution, nodes, excluded);
     // Native stamps can consume limiter/startup cache flags through interior
     // mutability. Observe an isolated copy so reporting cannot change the next
     // Newton iterate. These admitted native implementations write RHS through
@@ -128,7 +150,205 @@ fn soi_exclusions(
         .collect()
 }
 
+/// The device families whose terminal currents are read off their own stamps: the static stamp
+/// at the accepted solution, and the charge companion at the currents the step integrated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StampedFamily {
+    Vdmos,
+    Bsim3,
+    Bsim4,
+    B3soiDd,
+    B3soiFd,
+    B3soiPd,
+    Ekv26,
+}
+
+impl StampedFamily {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Vdmos,
+        Self::Bsim3,
+        Self::Bsim4,
+        Self::B3soiDd,
+        Self::B3soiFd,
+        Self::B3soiPd,
+        Self::Ekv26,
+    ];
+
+    /// The family's name in [`CircuitData::device_inventory`].
+    pub(crate) fn inventory_name(self) -> &'static str {
+        match self {
+            Self::Vdmos => "vdmos",
+            Self::Bsim3 => "bsim3",
+            Self::Bsim4 => "bsim4",
+            Self::B3soiDd => "b3soidd",
+            Self::B3soiFd => "b3soifd",
+            Self::B3soiPd => "b3soipd",
+            Self::Ekv26 => "ekv",
+        }
+    }
+}
+
 impl CircuitData {
+    /// How many devices of `family` the circuit has.
+    pub(crate) fn stamped_count(&self, family: StampedFamily) -> usize {
+        match family {
+            StampedFamily::Vdmos => self.vdmoses.devices.len(),
+            StampedFamily::Bsim3 => self.bsim3v3.devices.len(),
+            StampedFamily::Bsim4 => self.bsim4v8.devices.len(),
+            StampedFamily::B3soiDd => self.b3soi.devices.len(),
+            StampedFamily::B3soiFd => self.b3soi_fd.devices.len(),
+            StampedFamily::B3soiPd => self.b3soi_pd.devices.len(),
+            StampedFamily::Ekv26 => self.ekv26s.devices.len(),
+        }
+    }
+
+    /// The name of `family`'s device at `index`, the rows it stamps (its external and internal
+    /// electrical nodes, its drain first, without ground), and the states it stamps that are not
+    /// voltages: a thermal or charge-deficit node, an initial-condition constraint.
+    pub(crate) fn stamped_device(
+        &self,
+        family: StampedFamily,
+        index: usize,
+    ) -> (&str, Vec<NodeId>, Vec<NodeId>) {
+        let (name, nodes, excluded): (&str, Vec<NodeId>, Vec<NodeId>) = match family {
+            StampedFamily::Vdmos => {
+                let d = &self.vdmoses.devices[index];
+                let di = d.drain_int.unwrap_or(d.drain);
+                let nodes = vec![
+                    d.drain,
+                    d.gate,
+                    d.source,
+                    d.bulk,
+                    d.drain_drift.unwrap_or(di),
+                    di,
+                    d.source_int.unwrap_or(d.source),
+                    d.d1_prime.unwrap_or(d.source),
+                ];
+                (&d.name, nodes, Vec::new())
+            }
+            StampedFamily::Bsim3 => {
+                let d = &self.bsim3v3.devices[index];
+                let nodes = vec![d.node_drain, d.node_gate, d.node_source, d.node_bulk];
+                (&d.name, nodes, vec![d.node_charge_deficit])
+            }
+            StampedFamily::Bsim4 => {
+                let d = &self.bsim4v8.devices[index];
+                let nodes = vec![
+                    d.node_drain_external,
+                    d.node_drain,
+                    d.node_gate_external,
+                    d.node_gate_mid,
+                    d.node_gate,
+                    d.node_source_external,
+                    d.node_source,
+                    d.node_bulk_external,
+                    d.node_bulk,
+                    d.node_drain_body,
+                    d.node_source_body,
+                ];
+                (&d.name, nodes, vec![d.node_charge_deficit])
+            }
+            StampedFamily::B3soiDd => {
+                let d = &self.b3soi.devices[index];
+                let nodes = vec![
+                    d.node_drain,
+                    d.node_gate_external,
+                    d.node_gate,
+                    d.node_source,
+                    d.node_e,
+                    d.node_body,
+                    d.node_p,
+                ];
+                (&d.name, nodes, soi_exclusions(d.node_temp, d.instance_ic()))
+            }
+            StampedFamily::B3soiFd => {
+                let d = &self.b3soi_fd.devices[index];
+                let nodes = vec![
+                    d.node_drain,
+                    d.node_gate,
+                    d.node_source,
+                    d.node_e,
+                    d.node_body,
+                ];
+                (&d.name, nodes, soi_exclusions(d.node_temp, d.instance_ic()))
+            }
+            StampedFamily::B3soiPd => {
+                let d = &self.b3soi_pd.devices[index];
+                let nodes = vec![
+                    d.node_drain,
+                    d.node_gate,
+                    d.node_source,
+                    d.node_e,
+                    d.node_body,
+                    d.node_p,
+                ];
+                (&d.name, nodes, soi_exclusions(d.node_temp, d.instance_ic()))
+            }
+            StampedFamily::Ekv26 => {
+                let d = &self.ekv26s.devices[index];
+                (&d.name, d.nodes().to_vec(), Vec::new())
+            }
+        };
+        let mut rows = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            if node != 0
+                && node <= self.num_nodes()
+                && !excluded.contains(&node)
+                && !self.non_electrical_state_nodes.contains(&node)
+                && !rows.contains(&node)
+            {
+                rows.push(node);
+            }
+        }
+        (name, rows, excluded)
+    }
+
+    /// The currents `family`'s device at `index` draws into its rows at `solution` through its
+    /// static stamp: its conduction, without its charges' currents.
+    pub(crate) fn static_row_currents(
+        &self,
+        family: StampedFamily,
+        index: usize,
+        solution: &[Value],
+    ) -> Result<Vec<(NodeId, Value)>, String> {
+        let nodes = self.num_nodes();
+        macro_rules! currents {
+            ($device:expr, $excluded:expr) => {{
+                let excluded: Vec<NodeId> = $excluded;
+                let mut stamp = RowStamp::new(solution, nodes, &excluded);
+                // An isolated copy, as for the power observation: a stamp can move a limiter.
+                $device
+                    .clone()
+                    .stamp_nonlinear(solution, &mut stamp, &mut []);
+                stamp.currents()
+            }};
+        }
+        match family {
+            StampedFamily::Vdmos => currents!(self.vdmoses.devices[index], Vec::new()),
+            StampedFamily::Bsim3 => {
+                let d = &self.bsim3v3.devices[index];
+                currents!(d, vec![d.node_charge_deficit])
+            }
+            StampedFamily::Bsim4 => {
+                let d = &self.bsim4v8.devices[index];
+                currents!(d, vec![d.node_charge_deficit])
+            }
+            StampedFamily::B3soiDd => {
+                let d = &self.b3soi.devices[index];
+                currents!(d, soi_exclusions(d.node_temp, d.instance_ic()))
+            }
+            StampedFamily::B3soiFd => {
+                let d = &self.b3soi_fd.devices[index];
+                currents!(d, soi_exclusions(d.node_temp, d.instance_ic()))
+            }
+            StampedFamily::B3soiPd => {
+                let d = &self.b3soi_pd.devices[index];
+                currents!(d, soi_exclusions(d.node_temp, d.instance_ic()))
+            }
+            StampedFamily::Ekv26 => currents!(self.ekv26s.devices[index], Vec::new()),
+        }
+    }
+
     pub(super) fn add_conductive_power_observations(
         &self,
         report: &mut DeviceOpReport,

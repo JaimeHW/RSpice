@@ -4,9 +4,13 @@
 //!
 //! A device's terminal currents are the ones Kirchhoff's current law sums at the accepted
 //! solution, read as the run's own current outputs read them: a solved branch unknown, or the
-//! current the device's companion carries at that point. Its power is the sum over its terminals
-//! of each one's voltage times the current into it. A device's builder-made series resistances
-//! are accounted under the device, and a state that is not an electrical node carries no power.
+//! current the device's companion carries at that point. A compact model's are read off its own
+//! stamps: its static stamp evaluated at the accepted solution, plus its charge companion stamped
+//! there with the charge currents the step integrated, each of which carries, at the point it was
+//! linearized at, the current the device draws there. Its power is the sum over its terminals,
+//! internal nodes included, of each one's voltage times the current into it. A device's
+//! builder-made series resistances are accounted under the device, and a state that is not an
+//! electrical node carries no power.
 //!
 //! A step adds each terminal's energy as the step's own integration rule balances it. A
 //! trapezoidal step adds the terminal's mean voltage times its mean current times the step, so
@@ -30,7 +34,8 @@ use crate::analysis::transient::TransientSteadyState;
 use crate::analysis::transient::energy::{
     EfficiencyWindow, LedgerDevice, LedgerKind, TransientEnergyLedger,
 };
-use crate::circuit::SteadyDrive;
+use crate::circuit::{RowStamp, StampedFamily, SteadyDrive};
+use crate::device::mosfet::b3soi::common::SoiCompanionCurrents;
 use crate::netlist::EfficiencyOptions;
 
 /// The device families whose terminal currents the ledger reads, as
@@ -49,6 +54,13 @@ const COVERED_FAMILIES: &[&str] = &[
     "diode",
     "bjt",
     "mosfet",
+    "bsim3",
+    "bsim4",
+    "b3soidd",
+    "b3soifd",
+    "b3soipd",
+    "ekv",
+    "vdmos",
     "jfet",
     "memristor",
     "vswitch",
@@ -87,6 +99,9 @@ enum Tap {
     Bjt { index: usize },
     /// The JFET at `index`: the currents into its drain, gate and source.
     Jfet { index: usize },
+    /// The compact model `index` names among the meter's stamped devices: the currents into
+    /// each of its `rows`.
+    Stamped { index: usize, rows: usize },
 }
 
 impl Tap {
@@ -99,6 +114,7 @@ impl Tap {
             Self::Mosfet { .. } => 4,
             Self::Bjt { .. } => 5,
             Self::Jfet { .. } => 3,
+            Self::Stamped { rows, .. } => *rows,
         }
     }
 }
@@ -112,6 +128,17 @@ struct Part {
     tap: Tap,
     first: usize,
     main: bool,
+}
+
+/// A compact model whose currents are read off its own stamps: its family, its index there, and
+/// the rows it stamps, its drain first.
+#[derive(Debug, Clone)]
+struct Stamped {
+    family: StampedFamily,
+    index: usize,
+    rows: Vec<NodeId>,
+    /// The states its stamps reach that are not voltages.
+    excluded: Vec<NodeId>,
 }
 
 /// The point a step leaves from: its time, every part's terminal voltages and currents, and
@@ -132,6 +159,9 @@ struct Clock {
 /// A run's energy ledger as it is kept.
 pub(super) struct EnergyMeter {
     parts: Vec<Part>,
+    stamped: Vec<Stamped>,
+    /// The families a device of stamped a row outside its own: its power is not all read.
+    strays: Vec<&'static str>,
     ledger: TransientEnergyLedger,
     by_name: HashMap<String, usize>,
     clock: Option<Clock>,
@@ -162,6 +192,8 @@ impl EnergyMeter {
         }
         let mut meter = Self {
             parts: Vec::new(),
+            stamped: Vec::new(),
+            strays: Vec::new(),
             ledger: TransientEnergyLedger {
                 reltol,
                 ..TransientEnergyLedger::default()
@@ -436,6 +468,23 @@ impl EnergyMeter {
             let device = self.device(&jfet.name, LedgerKind::Device, false);
             self.part(device, Tap::Jfet { index }, true);
         }
+        for family in StampedFamily::ALL {
+            for index in 0..circuit.stamped_count(family) {
+                let (name, rows, excluded) = circuit.stamped_device(family, index);
+                let device = self.device(name, LedgerKind::Device, false);
+                let tap = Tap::Stamped {
+                    index: self.stamped.len(),
+                    rows: rows.len(),
+                };
+                self.stamped.push(Stamped {
+                    family,
+                    index,
+                    rows,
+                    excluded,
+                });
+                self.part(device, tap, true);
+            }
+        }
         let switches = circuit
             .vswitches
             .iter()
@@ -626,6 +675,48 @@ impl EnergyMeter {
                     fill(slots, &voltage, &nodes, &currents[..3]);
                     currents[0]
                 }
+                Tap::Stamped { index, .. } => {
+                    let Stamped {
+                        family,
+                        index,
+                        rows,
+                        excluded,
+                    } = &self.stamped[index];
+                    let mut currents = circuit
+                        .static_row_currents(*family, *index, solution)
+                        .map_err(SimulationError::Circuit)?;
+                    let mut stamp = RowStamp::new(solution, circuit.num_nodes(), excluded);
+                    charge_currents(
+                        circuit,
+                        *family,
+                        *index,
+                        solution,
+                        sources.charges,
+                        &mut stamp,
+                    );
+                    currents.extend(stamp.currents().map_err(SimulationError::Circuit)?);
+                    for slot in slots.iter_mut() {
+                        *slot = (0.0, 0.0);
+                    }
+                    for (row, current) in currents {
+                        match rows.iter().position(|&own| own == row) {
+                            Some(at) => slots[at].1 += current,
+                            None if current != 0.0
+                                && !circuit.non_electrical_state_nodes.contains(&row) =>
+                            {
+                                let name = family.inventory_name();
+                                if !self.strays.contains(&name) {
+                                    self.strays.push(name);
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    for (slot, &row) in slots.iter_mut().zip(rows) {
+                        slot.0 = voltage(row);
+                    }
+                    slots.first().map_or(0.0, |slot| slot.1)
+                }
             };
             if part.main {
                 self.current[part.device] += current;
@@ -748,6 +839,15 @@ impl EnergyMeter {
         choice: &EfficiencyOptions,
     ) -> TransientEnergyLedger {
         let mut ledger = std::mem::take(&mut self.ledger);
+        // A family whose stamp reached a row the ledger does not read is not covered.
+        for family in std::mem::take(&mut self.strays) {
+            let count = self
+                .stamped
+                .iter()
+                .filter(|device| device.family.inventory_name() == family)
+                .count();
+            ledger.uncovered.push((family.to_owned(), count));
+        }
         let steady_window = steady.and_then(|steady| {
             steady.window.map(|(start, end)| {
                 if steady.discarded_startup {
@@ -778,6 +878,164 @@ impl EnergyMeter {
         };
         ledger.report = ledger.report(window, kind, choice).ok();
         ledger
+    }
+}
+
+/// The currents the charges of `family`'s device at `index` carry at the accepted point, into
+/// `stamp`: its charge companion stamped at the accepted voltages with the charge currents the
+/// step integrated, which is the current the companion carries at the point it was linearized
+/// at. Any positive integration gain gives the same currents there.
+fn charge_currents(
+    circuit: &crate::circuit::CircuitData,
+    family: StampedFamily,
+    index: usize,
+    solution: &[Value],
+    charges: ChargeHistories<'_>,
+    stamp: &mut RowStamp<'_>,
+) {
+    let at = |column: &[Value], index: usize| column.get(index).copied().unwrap_or(0.0);
+    let soi = |history: &B3SoiTransientHistory, index: usize| SoiCompanionCurrents {
+        cqg: at(&history.cqg_prev, index),
+        cqb: at(&history.cqb_prev, index),
+        cqd: at(&history.cqd_prev, index),
+        cqe: at(&history.cqe_prev, index),
+        cqth: at(&history.cqth_prev, index),
+    };
+    match family {
+        StampedFamily::Vdmos => {
+            let device = &circuit.vdmoses.devices[index];
+            let history = charges.vdmos;
+            for ((pos, neg), current) in [
+                (device.gate_source_charge_nodes(), &history.cqgs_prev),
+                (device.gate_drain_charge_nodes(), &history.cqgd_prev),
+                (device.gate_bulk_charge_nodes(), &history.cqgb_prev),
+                (device.drain_source_charge_nodes(), &history.cqds_prev),
+                (device.body_source_charge_nodes(), &history.cqbs_prev),
+                (device.body_drain_charge_nodes(), &history.cqbd_prev),
+                (device.d1_charge_nodes(), &history.cqd1_prev),
+            ] {
+                let current = at(current, index);
+                stamp.add_current(pos, current);
+                stamp.add_current(neg, -current);
+            }
+        }
+        StampedFamily::Bsim3 => {
+            let device = &circuit.bsim3v3.devices[index];
+            let history = charges.bsim3;
+            let (charge, mode) = device.charge_at(solution);
+            let (cqg, cqb, cqd) = (
+                at(&history.cqg_prev, index),
+                at(&history.cqb_prev, index),
+                at(&history.cqd_prev, index),
+            );
+            if device.uses_trnqs() {
+                device.stamp_trnqs_charge_companion_with_probe(
+                    &charge,
+                    mode,
+                    1.0,
+                    cqg,
+                    cqb,
+                    cqd,
+                    at(&history.cqcheq_prev, index),
+                    at(&history.cqcdump_prev, index),
+                    solution,
+                    stamp,
+                    false,
+                );
+            } else {
+                device.stamp_charge_companion(&charge, mode, 1.0, cqg, cqb, cqd, solution, stamp);
+            }
+        }
+        StampedFamily::Bsim4 => {
+            let device = &circuit.bsim4v8.devices[index];
+            let history = charges.bsim4;
+            let (charge, mode) = device.charge_at(solution);
+            let (cqg, cqgmid, cqb, cqd, cqbs, cqbd) = (
+                at(&history.cqg_prev, index),
+                at(&history.cqgmid_prev, index),
+                at(&history.cqb_prev, index),
+                at(&history.cqd_prev, index),
+                at(&history.cqbs_prev, index),
+                at(&history.cqbd_prev, index),
+            );
+            if device.uses_trnqs() {
+                device.remove_trnqs_dc_anchor(stamp);
+                device.stamp_trnqs_charge_companion_with_probe(
+                    &charge,
+                    mode,
+                    1.0,
+                    cqg,
+                    cqgmid,
+                    cqb,
+                    cqd,
+                    cqbs,
+                    cqbd,
+                    at(&history.cqcheq_prev, index),
+                    at(&history.cqcdump_prev, index),
+                    solution,
+                    stamp,
+                    false,
+                );
+            } else {
+                device.stamp_charge_companion(
+                    &charge, mode, 1.0, cqg, cqgmid, cqb, cqd, cqbs, cqbd, solution, stamp,
+                );
+            }
+        }
+        // One history holds the SOI devices, DD then FD then PD.
+        StampedFamily::B3soiDd => {
+            let device = &circuit.b3soi.devices[index];
+            if !device.charges_suppressed() {
+                let charge = device.charge_at(solution);
+                device.stamp_charge_companion(
+                    &charge,
+                    1.0,
+                    soi(charges.b3soi, index),
+                    solution,
+                    stamp,
+                );
+            }
+        }
+        StampedFamily::B3soiFd => {
+            let device = &circuit.b3soi_fd.devices[index];
+            if !device.charges_suppressed() {
+                let at = circuit.b3soi.devices.len() + index;
+                let charge = device.charge_at(solution);
+                device.stamp_charge_companion(
+                    &charge,
+                    1.0,
+                    soi(charges.b3soi, at),
+                    solution,
+                    stamp,
+                );
+            }
+        }
+        StampedFamily::B3soiPd => {
+            let device = &circuit.b3soi_pd.devices[index];
+            if !device.charges_suppressed() {
+                let at = circuit.b3soi.devices.len() + circuit.b3soi_fd.devices.len() + index;
+                let charge = device.charge_at(solution);
+                device.stamp_charge_companion(
+                    &charge,
+                    1.0,
+                    soi(charges.b3soi, at),
+                    solution,
+                    stamp,
+                );
+            }
+        }
+        StampedFamily::Ekv26 => {
+            let device = &circuit.ekv26s.devices[index];
+            let charge = device.dynamic_charge_vector_at_solution(solution);
+            let current = charges
+                .ekv26
+                .cq_prev
+                .get(index)
+                .copied()
+                .unwrap_or_default();
+            let history = std::array::from_fn(|row| current[row] - charge[row]);
+            device.stamp_dynamic_companion(solution, 1.0, &history, stamp);
+        }
     }
 }
 

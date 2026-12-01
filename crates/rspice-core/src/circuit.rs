@@ -69,6 +69,7 @@ mod introspection;
 pub use introspection::{
     DcBranchVoltageLoop, DeviceOpEntry, DeviceOpReport, ModuleOpQuantity, ModuleOpReport,
 };
+pub(crate) use introspection::{RowStamp, StampedFamily};
 mod linear_stamping;
 mod magnetic;
 #[cfg(feature = "veriloga")]
