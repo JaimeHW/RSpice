@@ -11,21 +11,68 @@ use rspice_core::engine::{
 /// Significant digits a run log's readings are stated to.
 const READING_DIGITS: usize = 4;
 
+/// How a run report writes its quantities: the application's readings, or
+/// the CLI's own.
+pub trait Readings {
+    /// A time: `16 ms`.
+    fn seconds(&self, seconds: f64) -> String;
+    /// A frequency: `1 kHz`.
+    fn hertz(&self, hertz: f64) -> String;
+    /// A fraction, as a percent: `0.01589 %`.
+    fn percent(&self, fraction: f64) -> String;
+}
+
+/// The application's readings: four significant digits and an SI prefix, as
+/// every other reading in the application is written.
+pub struct AppReadings;
+
+impl Readings for AppReadings {
+    fn seconds(&self, seconds: f64) -> String {
+        reading(seconds, "s")
+    }
+
+    fn hertz(&self, hertz: f64) -> String {
+        reading(hertz, "Hz")
+    }
+
+    fn percent(&self, fraction: f64) -> String {
+        reading(100.0 * fraction, "%")
+    }
+}
+
+/// One line of what a run found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// Whether the line warns: the run stopped before the steady state it
+    /// asked for gave it a window.
+    pub warns: bool,
+    pub text: String,
+}
+
 /// What a steady-state run found: when, after how many cycles of what clock,
 /// the window it kept and whether the start-up before it was, and the state
-/// that settled last with its residual. A run that found none says so, and
-/// which state had not settled. The run's warning, when it has one, is the
-/// engine's own line. `seconds` and `hertz` write a time and a frequency.
+/// that settled last with its residual. A run that found none says so, with
+/// the stop time it reached and that it keeps every point, and which state
+/// had not settled; a run that found it too late for its window says that.
+/// Those two lines warn, and are the run's only statement of it: the engine
+/// states only a window the stop time cut short. `stop` is the time the run
+/// ended.
 pub fn steady_state_lines(
     steady: &TransientSteadyState,
-    seconds: impl Fn(f64) -> String,
-    hertz: impl Fn(f64) -> String,
-) -> Vec<String> {
+    stop: f64,
+    readings: &impl Readings,
+) -> Vec<Finding> {
+    let fact = |text: String| Finding { warns: false, text };
+    let warning = |text: String| Finding { warns: true, text };
+    let cycles = match steady.cycles {
+        1 => "1 cycle".to_owned(),
+        count => format!("{count} cycles"),
+    };
     let period = match (steady.period, steady.switching_frequency()) {
         (Some(period), Some(frequency)) => format!(
             " of {}, a switching frequency of {}",
-            seconds(period),
-            hertz(frequency)
+            readings.seconds(period),
+            readings.hertz(frequency)
         ),
         _ => String::new(),
     };
@@ -34,40 +81,47 @@ pub fn steady_state_lines(
         SteadyStateClock::Node(node) => format!("the rising crossings of node {node}"),
     };
     let Some(detected) = steady.detected_at else {
-        let mut lines = vec![format!(
-            "Steady state not reached: {} cycles{period} counted by {clock}",
-            steady.cycles
-        )];
+        let mut lines = vec![warning(format!(
+            "Steady state not reached by the stop time, {}, after {cycles}{period}, counted by \
+             {clock}; the run keeps every point",
+            readings.seconds(stop)
+        ))];
         if let Some((element, residual)) = &steady.last_settled {
-            lines.push(format!(
-                "{element} had not settled: its change over the last cycle was {residual:.3e} \
-                 of its swing"
-            ));
+            lines.push(fact(format!(
+                "{element} had not settled: its change over the last cycle was {} of its swing",
+                readings.percent(*residual)
+            )));
         }
         return lines;
     };
-    let mut lines = vec![format!(
-        "Steady state reached at {} after {} cycles{period}, counted by {clock}",
-        seconds(detected),
-        steady.cycles
-    )];
+    let reached = format!(
+        "Steady state reached at {} after {cycles}{period}, counted by {clock}",
+        readings.seconds(detected)
+    );
+    let mut lines = vec![match steady.window {
+        Some(_) => fact(reached),
+        None => warning(format!(
+            "{reached}, but the stop time came before the steady-state window began; the run \
+             keeps every point"
+        )),
+    }];
     if let Some((start, end)) = steady.window {
-        lines.push(format!(
+        lines.push(fact(format!(
             "Steady-state window: {} to {}{}",
-            seconds(start),
-            seconds(end),
+            readings.seconds(start),
+            readings.seconds(end),
             if steady.discarded_startup {
                 "; the start-up before it was discarded"
             } else {
                 "; the start-up before it is kept"
             }
-        ));
+        )));
     }
     if let Some((element, residual)) = &steady.last_settled {
-        lines.push(format!(
-            "{element} settled last: its change over the last cycle was {residual:.3e} of its \
-             swing"
-        ));
+        lines.push(fact(format!(
+            "{element} settled last: its change over the last cycle was {} of its swing",
+            readings.percent(*residual)
+        )));
     }
     lines
 }
@@ -231,8 +285,10 @@ pub fn shown_path(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{efficiency_summary, shown_path};
-    use rspice_core::engine::{EfficiencyPick, EfficiencyReport, EfficiencyWindow};
+    use super::{AppReadings, Finding, efficiency_summary, shown_path, steady_state_lines};
+    use rspice_core::engine::{
+        EfficiencyPick, EfficiencyReport, EfficiencyWindow, SteadyStateClock, TransientSteadyState,
+    };
     use std::path::Path;
 
     /// A canonical drive or share path reads as it is typed; a device path,
@@ -354,5 +410,67 @@ mod tests {
             assert_eq!(summary, stated);
             assert!(!summary.contains("settled"), "{summary}");
         }
+    }
+
+    /// Each steady-state outcome reads once, in the application's readings,
+    /// a residual as a percent: a window found and kept; steady state found
+    /// too late for its window, which warns; and none found by the stop time,
+    /// which warns with the stop time and that every point is kept.
+    #[test]
+    fn the_steady_state_lines_state_each_outcome_once() {
+        let steady = |detected_at, window| TransientSteadyState {
+            clock: SteadyStateClock::Sources,
+            period: Some(1e-3),
+            cycles: 16,
+            detected_at,
+            window,
+            discarded_startup: false,
+            last_settled: Some(("CIN".to_owned(), 1.589e-4)),
+            warning: None,
+        };
+        let fact = |text: &str| Finding {
+            warns: false,
+            text: text.to_owned(),
+        };
+        let warning = |text: &str| Finding {
+            warns: true,
+            text: text.to_owned(),
+        };
+        let reached = "Steady state reached at 16 ms after 16 cycles of 1 ms, a switching \
+                       frequency of 1 kHz, counted by the sources' common period";
+        assert_eq!(
+            steady_state_lines(
+                &steady(Some(16e-3), Some((16e-3, 20e-3))),
+                20e-3,
+                &AppReadings
+            ),
+            [
+                fact(reached),
+                fact("Steady-state window: 16 ms to 20 ms; the start-up before it is kept"),
+                fact("CIN settled last: its change over the last cycle was 0.01589 % of its swing"),
+            ]
+        );
+        assert_eq!(
+            steady_state_lines(&steady(Some(16e-3), None), 17e-3, &AppReadings)[0],
+            warning(&format!(
+                "{reached}, but the stop time came before the steady-state window began; the \
+                 run keeps every point"
+            ))
+        );
+        let mut never = steady(None, None);
+        never.cycles = 1;
+        assert_eq!(
+            steady_state_lines(&never, 1.5e-3, &AppReadings),
+            [
+                warning(
+                    "Steady state not reached by the stop time, 1.5 ms, after 1 cycle of 1 ms, \
+                     a switching frequency of 1 kHz, counted by the sources' common period; the \
+                     run keeps every point"
+                ),
+                fact(
+                    "CIN had not settled: its change over the last cycle was 0.01589 % of its swing"
+                ),
+            ]
+        );
     }
 }

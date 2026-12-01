@@ -12,18 +12,20 @@ use std::collections::HashSet;
 
 /// State in the run's log what the transient found beyond its rows, in the
 /// application's readings: the steady state its `STEADY` card stopped at, as
-/// the CLI prints it, and the efficiency report's summary. The engine states
-/// the warning of a run that did not reach steady state itself.
-pub(crate) fn log_findings(result: &TransientResult) {
-    use crate::run_report::{reading, steady_state_lines};
-    for line in result.steady_state.iter().flat_map(|steady| {
-        steady_state_lines(
-            steady,
-            |seconds| reading(seconds, "s"),
-            |hertz| reading(hertz, "Hz"),
-        )
-    }) {
-        log::info!("{line}");
+/// the CLI prints it, a run that stopped short of it as a warning, and the
+/// efficiency report's summary. `stop` is the time the run ended.
+pub(crate) fn log_findings(result: &TransientResult, stop: Value) {
+    use crate::run_report::{AppReadings, steady_state_lines};
+    for finding in result
+        .steady_state
+        .iter()
+        .flat_map(|steady| steady_state_lines(steady, stop, &AppReadings))
+    {
+        if finding.warns {
+            log::warn!("{}", finding.text);
+        } else {
+            log::info!("{}", finding.text);
+        }
     }
     if let Some(report) = result
         .energy

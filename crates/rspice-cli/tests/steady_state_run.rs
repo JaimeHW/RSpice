@@ -46,6 +46,13 @@ fn a_steady_run_reports_its_steady_state_and_writes_only_its_window() {
         stdout.contains("the start-up before it was discarded"),
         "{stdout}"
     );
+    // A residual reads as a percent of the swing.
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains(" settled last: ") && line.ends_with(" % of its swing")),
+        "{stdout}"
+    );
     let text = std::fs::read_to_string(&csv).expect("read the csv");
     let time = common::csv_column(&text, "time");
     let (first, last) = (time[0], time[time.len() - 1]);

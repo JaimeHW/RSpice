@@ -213,7 +213,10 @@ impl EngineBridge {
                 match outcome {
                     stored::StoredOutcome::ReadBack(result) => result,
                     stored::StoredOutcome::Stored(mut run) => {
-                        crate::engine_services::log_transient_findings(&run.shell);
+                        crate::engine_services::log_transient_findings(
+                            &run.shell,
+                            config.stop_time,
+                        );
                         let wave_files = std::mem::take(&mut run.shell.wave_files);
                         let (mut converted, convergence, assertions, verdicts) =
                             convert_stored_transient(
@@ -277,7 +280,7 @@ impl EngineBridge {
             .map(|check| check.judge(&tran_result, netlist, abort))
             .transpose()?;
 
-        crate::engine_services::log_transient_findings(&tran_result);
+        crate::engine_services::log_transient_findings(&tran_result, config.stop_time);
         let mut tran_result = tran_result;
         let wave_files = std::mem::take(&mut tran_result.wave_files);
         let mut converted =

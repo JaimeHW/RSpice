@@ -159,9 +159,10 @@ fn a_wav_row_the_run_cannot_write_is_refused_before_run() {
 
 /// A transient that stops at steady state writes its WAV file beside the
 /// design, and its run's log says, as the CLI does, when steady state came,
-/// once, the window kept, the state that settled last and the efficiency,
-/// then names the file it saved. A run whose stop time comes first warns that
-/// it never found steady state.
+/// once, the window kept, the state that settled last, its residual as a
+/// percent, and the efficiency, then names the file it saved. A run whose
+/// stop time comes first warns once that it never found steady state, with
+/// the stop time.
 #[test]
 fn a_steady_run_writes_its_wav_file_and_logs_what_it_found() {
     use rspice_vocabulary::diagnostics::LogSeverity;
@@ -202,7 +203,7 @@ fn a_steady_run_writes_its_wav_file_and_logs_what_it_found() {
     assert!(
         lines
             .iter()
-            .any(|(_, line)| line.contains(" settled last: ")),
+            .any(|(_, line)| line.contains(" settled last: ") && line.ends_with(" % of its swing")),
         "{lines:#?}"
     );
     assert!(
@@ -221,17 +222,17 @@ fn a_steady_run_writes_its_wav_file_and_logs_what_it_found() {
     app.state.model.simulation.retained.runs.clear();
     let _ = ran(&mut app, "out");
     let lines = logged(&app);
+    let not_reached = lines
+        .iter()
+        .filter(|(_, line)| line.contains("not reached"))
+        .collect::<Vec<_>>();
     assert!(
-        lines.iter().any(|(severity, line)| {
-            *severity == LogSeverity::Warning
-                && line.contains("had not reached a periodic steady state")
-        }),
-        "{lines:#?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|(_, line)| line.starts_with("Steady state not reached: ")),
+        matches!(
+            not_reached.as_slice(),
+            [(LogSeverity::Warning, line)]
+                if line.starts_with("Steady state not reached by the stop time, 1.5 ms, after ")
+                    && line.ends_with("; the run keeps every point")
+        ),
         "{lines:#?}"
     );
     let _ = std::fs::remove_dir_all(dir);

@@ -654,7 +654,10 @@ impl SteadyStateMonitor {
             ),
             Phase::Ended { start, end } => (Some((start, end)), None),
         };
-        if let Some(warning) = &warning {
+        // A run that found no steady state, or found it too late for its window, is stated by
+        // the run's report with every fact here; a window the stop time cut short is stated
+        // here alone, since only the engine knows the cycles the window asked for.
+        if let (Phase::Window { .. }, Some(warning)) = (&self.phase, &warning) {
             log::warn!("{warning}");
         }
         TransientSteadyState {

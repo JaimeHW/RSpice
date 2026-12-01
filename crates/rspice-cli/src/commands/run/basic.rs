@@ -1334,7 +1334,8 @@ fn finish_transient_outputs(
         }
     }
     if let Some(steady) = &result.steady_state {
-        report_steady_state(ctx, steady)?;
+        let stop = result.time.last().copied().unwrap_or_default();
+        report_steady_state(ctx, steady, stop)?;
     }
     if let Some(report) = result
         .energy
@@ -1377,6 +1378,7 @@ fn steady_span(
 fn report_steady_state(
     ctx: &RunContext<'_>,
     steady: &rspice_core::engine::TransientSteadyState,
+    stop: f64,
 ) -> Result<(), CliError> {
     if let Some(warning) = &steady.warning {
         crate::observability::diagnostic("steady_state", None, format_args!("Warning: {warning}"));
@@ -1384,14 +1386,49 @@ fn report_steady_state(
     if ctx.quiet {
         return Ok(());
     }
-    for line in rspice_simulation::run_report::steady_state_lines(
-        steady,
-        crate::console::si_seconds,
-        si_hertz,
-    ) {
-        crate::console::line(format_args!("{line}"))?;
+    for finding in rspice_simulation::run_report::steady_state_lines(steady, stop, &CliReadings) {
+        crate::console::line(format_args!("{}", finding.text))?;
     }
     Ok(())
+}
+
+/// The CLI's readings, in ASCII: a time and a frequency with an SI prefix, a
+/// fraction as a percent.
+struct CliReadings;
+
+impl rspice_simulation::run_report::Readings for CliReadings {
+    fn seconds(&self, seconds: f64) -> String {
+        crate::console::si_seconds(seconds)
+    }
+
+    fn hertz(&self, hertz: f64) -> String {
+        si_hertz(hertz)
+    }
+
+    fn percent(&self, fraction: f64) -> String {
+        si_percent(fraction)
+    }
+}
+
+/// A fraction as a percent to four significant digits, in ASCII: `0.01589 %`,
+/// and with an exponent far from unity, `1.589e-7 %`.
+fn si_percent(fraction: f64) -> String {
+    let percent = 100.0 * fraction;
+    if percent == 0.0 || !percent.is_finite() {
+        return format!("{percent} %");
+    }
+    let decade = percent.abs().log10().floor();
+    if !(-4.0..6.0).contains(&decade) {
+        return format!("{percent:.3e} %");
+    }
+    let decimals = (3.0 - decade).max(0.0) as usize;
+    let text = format!("{percent:.decimals$}");
+    let text = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &text
+    };
+    format!("{text} %")
 }
 
 /// A frequency in hertz with an SI prefix: `500 kHz`, `1.25 MHz`.
