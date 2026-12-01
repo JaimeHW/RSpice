@@ -731,9 +731,21 @@ fn run_at_block(
 
 /// The Netlist band: the line this analysis adds to the deck, in the deck's
 /// notation, or why it adds none. When the form's own mark above already
-/// says why, the band says nothing more: the line follows once the form is
-/// whole.
+/// says why, the band is not drawn at all, so no heading stands over
+/// nothing: it returns with the line once the form is whole.
 fn netlist_block(ui: &mut Ui, statement: &Result<String, String>, mark: Option<&str>) {
+    let refusal = statement.as_ref().err().and_then(|error| {
+        let reason = netlist_reason(error);
+        let marked = mark.is_some_and(|mark| {
+            mark.trim()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(reason)
+        });
+        (!marked).then(|| netlist_refusal(reason))
+    });
+    if statement.is_err() && refusal.is_none() {
+        return;
+    }
     section_header(ui, "Netlist", None);
     ui.add_space(tokens::FORM_ROW_GAP);
     match statement {
@@ -748,15 +760,9 @@ fn netlist_block(ui: &mut Ui, statement: &Result<String, String>, mark: Option<&
                 .wrap(),
             );
         }
-        Err(error) => {
-            let reason = netlist_reason(error);
-            let marked = mark.is_some_and(|mark| {
-                mark.trim()
-                    .trim_end_matches('.')
-                    .eq_ignore_ascii_case(reason)
-            });
-            if !marked {
-                problem_line(ui, Problem::Warning, &netlist_refusal(reason));
+        Err(_) => {
+            if let Some(refusal) = &refusal {
+                problem_line(ui, Problem::Warning, refusal);
             }
         }
     }
