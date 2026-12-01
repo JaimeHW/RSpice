@@ -311,6 +311,62 @@ fn add_file_keeps_a_missing_include_where_its_line_reads_it() {
     assert!(netlist.contains("E1 out vss inp vss 2"), "{netlist}");
 }
 
+/// A `.loadbias` card naming a file the deck kept as text does not keep is
+/// the error on its line, offering Add file… as a missing include does; the
+/// file picked is kept where the card reads it, the deck checks clean, and
+/// its run starts from the file's cards.
+#[test]
+fn a_loadbias_file_the_deck_does_not_keep_offers_add_file_on_its_line() {
+    let mut app = RSpiceApp::test_instance();
+    let deck = "* rc\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1u\n.loadbias bias/start.txt\n.op\n.end\n";
+    assert!(
+        app.state
+            .import_deck_files(vec![("rc.cir".to_owned(), deck.as_bytes().to_vec())])
+    );
+    let error = finding_saying(
+        &mut app,
+        "bias/start.txt is not in this deck. Add the file to the deck to use it.",
+    );
+    assert_eq!(error.line, Some(4), "{error:?}");
+    assert_eq!(
+        error
+            .canonical
+            .quick_fixes
+            .first()
+            .map(|fix| fix.label.as_str()),
+        Some("Add file…")
+    );
+    let request = netlist_document::language::add_file_request_for_finding(
+        &app.state.code.netlist,
+        error.canonical.diagnostic_id,
+    )
+    .expect("the fix asks for a file");
+    assert_eq!(
+        (request.keep_as.as_str(), request.rewrite_to.as_deref()),
+        ("bias/start.txt", None)
+    );
+
+    app.state
+        .add_deck_file_bytes(&request, "start.txt", b".nodeset V(out)=0.5\n")
+        .expect("the file is kept");
+
+    checked_again(&mut app);
+    let errors = app
+        .state
+        .code
+        .netlist
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.severity == rspice_vocabulary::diagnostics::DiagnosticSeverity::Error
+        })
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect::<Vec<_>>();
+    assert!(errors.is_empty(), "{errors:?}");
+    let netlist = dispatched(&mut app.state).expect("the deck runs");
+    assert!(netlist.contains("\n.nodeset V(out)=0.5\n"), "{netlist}");
+}
+
 /// Each line naming a file the deck kept as text does not keep offers Add
 /// file… for its own file, and the other line still does once one is added.
 #[test]

@@ -304,11 +304,23 @@ impl Netlist {
             let (resolved, content) = provider
                 .load_bias_file_with_abort(deck, &load.path, abort)
                 .map_err(|error| {
-                    map_abort_parse_error(error, |_| {
-                        ParseError::BiasFile(Box::new(BiasFileError::SourceUnavailable {
+                    map_abort_parse_error(error, |error| match error {
+                        // A deck kept as text that does not keep the file
+                        // names it at the card, as an include line does, so
+                        // its checker can offer to add the file there.
+                        ParseError::SourceNotInDeck {
+                            origin: None,
+                            requested,
+                            outside,
+                        } => ParseError::SourceNotInDeck {
+                            origin: Some(load.origin.clone()),
+                            requested,
+                            outside,
+                        },
+                        _ => ParseError::BiasFile(Box::new(BiasFileError::SourceUnavailable {
                             origin: load.origin.clone(),
                             requested_path: load.path.clone(),
-                        }))
+                        })),
                     })
                 })?;
             records.extend(self.bias_file_records(load, &resolved, &content, abort)?);
@@ -693,6 +705,35 @@ mod tests {
             "{error}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A deck kept as text that does not keep the file its card names says
+    /// so at the card, as a missing include does, so its checker can offer
+    /// to add the file where the card reads it.
+    #[test]
+    fn a_kept_deck_without_the_file_names_it_at_the_card() {
+        let deck = PathBuf::from("/decks/top.cir");
+        let source = format!("{DIVIDER}.loadbias bias/start.txt\n.op\n.end\n");
+        let bundle =
+            super::super::SealedSourceBundle::try_new_relative([(deck.clone(), source.clone())])
+                .expect("the deck alone");
+        let error = Netlist::parse_with_path_and_sealed_sources_and_options_and_abort(
+            &source,
+            &deck,
+            bundle,
+            Default::default(),
+            &crate::abort_signal::NoAbort,
+        )
+        .expect_err("the deck keeps no bias file");
+        let ParseWithAbortError::Parse(ParseError::SourceNotInDeck {
+            origin: Some(origin),
+            requested,
+            outside: false,
+        }) = error
+        else {
+            panic!("{error}");
+        };
+        assert_eq!((origin.line, requested.as_str()), (5, "bias/start.txt"));
     }
 
     #[test]
