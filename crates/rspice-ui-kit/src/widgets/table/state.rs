@@ -320,6 +320,10 @@ pub struct Group {
     pub first_row: usize,
     /// The band states how many rows it holds after its label.
     pub counted: bool,
+    /// Facts about the group at the band's right end, and the tone its
+    /// values take.
+    pub facts: Vec<super::TextRun>,
+    pub facts_tone: super::Tone,
 }
 
 impl Group {
@@ -328,7 +332,19 @@ impl Group {
             label: label.into(),
             first_row,
             counted: true,
+            facts: Vec::new(),
+            facts_tone: super::Tone::Neutral,
         }
+    }
+
+    /// The same group with facts about it at its band's right end: what
+    /// its rows share and what they come to together, its values in
+    /// `tone`'s ink and the words around them muted.
+    #[must_use]
+    pub fn facts(mut self, facts: Vec<super::TextRun>, tone: super::Tone) -> Self {
+        self.facts = facts;
+        self.facts_tone = tone;
+        self
     }
 
     /// The same group with its label alone on its band: rows that are not

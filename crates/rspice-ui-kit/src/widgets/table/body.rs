@@ -22,6 +22,9 @@ use super::{
 
 /// Side of the fold mark in front of a group's label.
 const FOLD_MARK_SIDE: f32 = 12.0;
+/// How far a page's drawing in a cell stands in from the row's top and
+/// bottom edges.
+const PAINTING_INSET: f32 = 4.0;
 /// A meter's thickness, and its gap above the row's bottom edge.
 const METER_H: f32 = 2.0;
 const METER_LIFT: f32 = 4.0;
@@ -75,23 +78,48 @@ fn progress_room(ui: &Ui, cell: &Cell, progress: Progress, font: &egui::FontId) 
     };
     let figures = width(cell.runs.iter().map(TextRun::text).collect());
     match progress {
-        Progress::Done(_) => figures.max(width("100%".to_owned())),
+        Progress::Done(_) => figures.max(width(widest_share(&cell.runs))),
         Progress::Unknown => figures,
     }
     .ceil()
 }
 
+/// The widest a share's figures run to at the places they are given in:
+/// `100%` for whole percent, `100.0 %` for `92.5 %`, so every bar in a
+/// column keeps one length whatever share each states.
+fn widest_share(runs: &[TextRun]) -> String {
+    let mut widest = String::new();
+    let mut value = true;
+    for run in runs {
+        match run {
+            TextRun::Value(figures) if value => {
+                value = false;
+                widest.push_str("100");
+                if let Some((_, places)) = figures.split_once('.') {
+                    widest.push('.');
+                    widest.extend(places.chars().map(|_| '0'));
+                }
+            }
+            run => widest.push_str(run.text()),
+        }
+    }
+    if value {
+        widest.push_str("100%");
+    }
+    widest
+}
+
 /// A progress cell's bar across `span`, less `room` for its figures at the
 /// right end: a faint track, and over it from its left the share done, or a
-/// sweep crossing it while the work does not say, in the secondary ink, or a
-/// fainter one for a dimmed cell. The sweep stands still under reduced
-/// motion. Returns the room for the figures.
+/// sweep crossing it while the work does not say, in `ink`: the secondary
+/// ink, a fainter one for a dimmed cell, or a toned cell's tone. The sweep
+/// stands still under reduced motion. Returns the room for the figures.
 fn paint_progress(
     ui: &Ui,
     (cell, clip): (Rect, Rect),
     span: egui::Rangef,
     (progress, room): (Progress, f32),
-    dimmed: bool,
+    ink: egui::Color32,
 ) -> egui::Rangef {
     let t = Tokens::get(ui.ctx());
     let painter = ui.painter().with_clip_rect(clip);
@@ -123,11 +151,6 @@ fn paint_progress(
                 bar.y_range(),
             )
         }
-    };
-    let ink = if dimmed {
-        t.color.border_strong
-    } else {
-        t.color.text_dim
     };
     if shown.width() > 0.0 {
         paint_fill(&painter, bar, shown, ink);
@@ -541,6 +564,13 @@ impl DataTable<'_> {
                 cell_rect,
             );
             let mut span = self.text_span(column_index, cell_rect);
+            if let Some(painting) = &cell.painting {
+                let room = Rect::from_x_y_ranges(
+                    span,
+                    cell_rect.top() + PAINTING_INSET..=cell_rect.bottom() - PAINTING_INSET,
+                );
+                (painting.0)(&ui.painter().with_clip_rect(clip), room);
+            }
             let words_start = span.min;
             if cell.unsaved {
                 span.max = (span.max - UNSAVED_ROOM).max(span.min);
@@ -702,13 +732,19 @@ impl DataTable<'_> {
             let words = match cell.progress {
                 Some(progress) => {
                     let room = progress_room(ui, cell, progress, &font);
-                    span =
-                        paint_progress(ui, (cell_rect, clip), span, (progress, room), cell.dimmed);
+                    let ink = match cell.ink {
+                        _ if cell.dimmed => t.color.border_strong,
+                        Ink::Toned(Tone::Error) => t.color.err,
+                        Ink::Toned(Tone::Caution) => t.color.warn,
+                        _ => t.color.text_dim,
+                    };
+                    span = paint_progress(ui, (cell_rect, clip), span, (progress, room), ink);
                     Words {
                         text: if cell.runs.is_empty() { "" } else { &cell.text },
                         ..words
                     }
                 }
+                None if cell.painting.is_some() => Words { text: "", ..words },
                 None => words,
             };
             let painted = if cell.runs.is_empty() {
@@ -1179,6 +1215,7 @@ impl DataTable<'_> {
             folded,
             foldable,
             fold_room,
+            facts: (facts, facts_tone),
         } = head;
         let (rect, response) = ui.allocate_exact_size(
             vec2(geometry.content_width(), height),
@@ -1247,7 +1284,35 @@ impl DataTable<'_> {
             let count_room = count
                 .as_ref()
                 .map_or(0.0, |count| count.size().x + CELL_PAD);
-            let room = (shown.right() - TABLE_EDGE_INSET - count_room - words_left).max(0.0);
+            let facts = (!facts.is_empty()).then(|| {
+                let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+                let value_ink = match facts_tone {
+                    Tone::Neutral => t.color.text,
+                    Tone::Caution => t.color.warn,
+                    Tone::Error => t.color.err,
+                };
+                let mut job = egui::text::LayoutJob::default();
+                for run in facts {
+                    let ink = match run {
+                        TextRun::Value(_) => value_ink,
+                        TextRun::Muted(_) | TextRun::Struck(_) => t.color.text_dim,
+                    };
+                    job.append(run.text(), 0.0, egui::TextFormat::simple(font.clone(), ink));
+                }
+                painter.layout_job(job)
+            });
+            let facts_room = facts
+                .as_ref()
+                .map_or(0.0, |facts| facts.size().x + 2.0 * CELL_PAD);
+            let room =
+                (shown.right() - TABLE_EDGE_INSET - count_room - facts_room - words_left).max(0.0);
+            if let Some(facts) = facts {
+                let at = pos2(
+                    shown.right() - TABLE_EDGE_INSET - facts.size().x,
+                    shown.center().y - facts.size().y * 0.5,
+                );
+                painter.galley(at, facts, t.color.text_dim);
+            }
             let label_font = theme::sans(tokens::FS_0, FontWeight::Medium);
             let words = elide_text(ui, label, &label_font, room);
             let words = painter.layout_no_wrap(words, label_font, t.color.text);
@@ -1284,6 +1349,8 @@ pub(super) struct GroupHead<'a> {
     /// draws the mark: its table's other bands, or the table it continues,
     /// fold.
     pub(super) fold_room: bool,
+    /// Facts at the band's right end, and the tone of their values.
+    pub(super) facts: (&'a [TextRun], Tone),
 }
 
 /// The next editable cell of `cells` from `column`, one way or the other.

@@ -524,6 +524,20 @@ pub struct Cell {
     /// A progress bar in place of the words, the runs beside it: how far the
     /// work the row names has gone.
     progress: Option<Progress>,
+    /// What the page paints in the cell in place of its words.
+    painting: Option<CellPainting>,
+}
+
+/// A drawing a page paints in a cell itself, a small plot of the values the
+/// row stands for: given a painter clipped to the cell and the room between
+/// the cell's pads, a little short of the row's height.
+#[derive(Clone)]
+pub struct CellPainting(std::sync::Arc<dyn Fn(&egui::Painter, Rect) + Send + Sync>);
+
+impl std::fmt::Debug for CellPainting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CellPainting")
+    }
 }
 
 /// How far the work a progress cell names has gone, for [`Cell::progress`].
@@ -573,6 +587,7 @@ impl Cell {
             dimmed: false,
             meter: None,
             progress: None,
+            painting: None,
         }
     }
 
@@ -819,6 +834,14 @@ impl Cell {
         cell
     }
 
+    /// The cell drawn by the page in place of its words: `paint` is given a
+    /// painter clipped to the cell and the room it may fill. The words say
+    /// what the drawing shows, for a reader, a copy and the filter.
+    pub fn painted(mut self, paint: impl Fn(&egui::Painter, Rect) + Send + Sync + 'static) -> Self {
+        self.painting = Some(CellPainting(std::sync::Arc::new(paint)));
+        self
+    }
+
     /// The row's level in a tree and, when it has children, whether they
     /// show.
     fn branch(&self) -> (u8, Option<bool>) {
@@ -1023,6 +1046,14 @@ pub struct DataTable<'a> {
     /// A column head answers a press, or a secondary press, with its menu.
     /// The column head open for entry, painted as a field in its place.
     head_editor: Option<HeadEditor<'a>>,
+    /// Every row's height, when not the table's line height; group bands
+    /// keep the line height.
+    row_height: Option<f32>,
+    /// Rows taller than the rest, by their place in the page's order.
+    tall_rows: &'a [(usize, f32)],
+    /// The first group's band and rows stay under the head while the rest
+    /// scroll.
+    pin_first_group: bool,
 }
 
 /// Where a table's columns stood the frame it last drew, for a table that
@@ -1278,6 +1309,97 @@ struct Arrangement {
     shown: Vec<usize>,
 }
 
+/// How tall a table's lines are: a group's band, a row, and the rows taller
+/// than the rest.
+#[derive(Debug, Clone, Copy)]
+struct LineHeightsOf<'h> {
+    band: f32,
+    row: f32,
+    tall: &'h [(usize, f32)],
+}
+
+/// Where each of a run of lines stands from the first's top: every line at
+/// one height, or each line's own top where heights differ.
+struct LineTops {
+    count: usize,
+    uniform: f32,
+    /// One more than there are lines, the last the run's bottom; empty when
+    /// every line is `uniform` tall.
+    tops: Vec<f32>,
+}
+
+impl LineTops {
+    fn new(lines: &[Line], heights: LineHeightsOf<'_>) -> Self {
+        let height = |line: &Line| match *line {
+            Line::Group { .. } => heights.band,
+            Line::Row(row) => heights
+                .tall
+                .iter()
+                .find(|(tall, _)| *tall == row)
+                .map_or(heights.row, |(_, height)| *height),
+        };
+        let uniform = (heights.band - heights.row).abs() < f32::EPSILON
+            || !lines.iter().any(|line| matches!(line, Line::Group { .. }));
+        if uniform && heights.tall.is_empty() {
+            return Self {
+                count: lines.len(),
+                uniform: heights.row,
+                tops: Vec::new(),
+            };
+        }
+        let mut tops = Vec::with_capacity(lines.len() + 1);
+        let mut top = 0.0;
+        tops.push(top);
+        for line in lines {
+            top += height(line);
+            tops.push(top);
+        }
+        Self {
+            count: lines.len(),
+            uniform: heights.row,
+            tops,
+        }
+    }
+
+    /// Line `line`'s top; the run's bottom for one past the last.
+    fn top(&self, line: usize) -> f32 {
+        let line = line.min(self.count);
+        if self.tops.is_empty() {
+            line as f32 * self.uniform
+        } else {
+            self.tops[line]
+        }
+    }
+
+    fn height(&self, line: usize) -> f32 {
+        self.top(line + 1) - self.top(line)
+    }
+
+    fn total(&self) -> f32 {
+        self.top(self.count)
+    }
+
+    /// The line at `y`, or the last when `y` is past them all.
+    fn at(&self, y: f32) -> usize {
+        let line = if self.tops.is_empty() {
+            (y.max(0.0) / self.uniform.max(1.0)).floor() as usize
+        } else {
+            self.tops.partition_point(|top| *top <= y).saturating_sub(1)
+        };
+        line.min(self.count)
+    }
+
+    /// How many lines start above `y`: the end of the run a view down to
+    /// `y` shows.
+    fn end(&self, y: f32) -> usize {
+        if self.tops.is_empty() {
+            ((y.max(0.0) / self.uniform.max(1.0)).ceil() as usize).min(self.count)
+        } else {
+            self.tops[..self.count].partition_point(|top| *top < y)
+        }
+    }
+}
+
 /// What an arrangement was made from: the row count, the groups and which
 /// are folded, the filter, the sort and the rows' revision.
 fn arrangement_key(
@@ -1337,7 +1459,45 @@ impl<'a> DataTable<'a> {
             continues: None,
             copy: false,
             head_editor: None,
+            row_height: None,
+            tall_rows: &[],
+            pin_first_group: false,
         }
+    }
+
+    /// Rows `height` tall, for rows that carry a small plot: the group
+    /// bands keep the table's own line height.
+    pub fn row_height(mut self, height: f32) -> Self {
+        self.row_height = Some(height);
+        self
+    }
+
+    /// Some rows taller than the rest: each `(row, height)`, by the row's
+    /// place in the page's order.
+    pub fn tall_rows(mut self, rows: &'a [(usize, f32)]) -> Self {
+        self.tall_rows = rows;
+        self
+    }
+
+    /// Where the rows a pinned first group holds end: none when no group is
+    /// pinned.
+    fn pinned_rows_end(&self) -> usize {
+        match self.groups {
+            [first, ..] if self.pin_first_group && first.first_row == 0 => self
+                .groups
+                .get(1)
+                .map_or(self.rows, |next| next.first_row.min(self.rows)),
+            _ => 0,
+        }
+    }
+
+    /// The first group's band and its rows stay under the head while the
+    /// rest scroll, as a spreadsheet's frozen rows do: a block of facts
+    /// about the columns, read beside whichever rows are in view. Its rows
+    /// keep the page's order; a sort orders the rows that scroll.
+    pub fn pin_first_group(mut self) -> Self {
+        self.pin_first_group = true;
+        self
     }
 
     /// The column head open for entry, painted as a field in its place; how
@@ -1707,8 +1867,16 @@ impl<'a> DataTable<'a> {
                         .collect::<Vec<_>>();
                     (keys, sort.direction)
                 });
+                // Pinned rows keep the page's order.
+                let pinned_end = self.pinned_rows_end();
                 let order = sort_keys.as_ref().map(|(keys, direction)| {
-                    move |left: usize, right: usize| keys[left].order(&keys[right], *direction)
+                    move |left: usize, right: usize| {
+                        if left < pinned_end && right < pinned_end {
+                            Ordering::Equal
+                        } else {
+                            keys[left].order(&keys[right], *direction)
+                        }
+                    }
                 });
                 let lines = arrange(
                     self.rows,
@@ -1743,13 +1911,37 @@ impl<'a> DataTable<'a> {
                 made
             }
         };
-        let lines = &arrangement.lines;
+        // The first group's lines stay under the head; the rest scroll.
+        let pinned = if self.pinned_rows_end() > 0
+            && matches!(
+                arrangement.lines.first(),
+                Some(Line::Group { group: 0, .. })
+            ) {
+            1 + arrangement.lines[1..]
+                .iter()
+                .take_while(|line| matches!(line, Line::Row(_)))
+                .count()
+        } else {
+            0
+        };
+        let (pinned_lines, lines) = arrangement.lines.split_at(pinned);
         let shown = &arrangement.shown;
+        // A band is a line tall; a row, the page's height for its rows.
+        let band_line_h = row_h;
+        let row_h = self.row_height.unwrap_or(row_h);
+        let heights = LineHeightsOf {
+            band: band_line_h,
+            row: row_h,
+            tall: self.tall_rows,
+        };
+        let pinned_tops = LineTops::new(pinned_lines, heights);
+        let tops = LineTops::new(lines, heights);
 
         // Where the columns go.
         let bands_h = band_h * self.bands.len() as f32;
-        let mut body_max = (self.max_height - bands_h - head_h).max(row_h);
-        let lines_h = row_h * lines.len() as f32;
+        let pinned_h = pinned_tops.total();
+        let mut body_max = (self.max_height - bands_h - head_h - pinned_h).max(row_h);
+        let lines_h = tops.total();
         // A table in a pane that scrolls shows every row. One in a panel
         // body that does not is as tall as its rows when they fit in what
         // the page gave it and the panel leaves it; when they do not, it
@@ -1762,7 +1954,7 @@ impl<'a> DataTable<'a> {
                 Some(lines_h)
             }
             PanelFit::WholeRows => {
-                let room = (ui.available_height() - bands_h - head_h)
+                let room = (ui.available_height() - bands_h - head_h - pinned_h)
                     .max(LEAST_SCROLLED_ROWS * row_h)
                     .min(body_max);
                 if lines_h > room + 0.5 {
@@ -2002,7 +2194,7 @@ impl<'a> DataTable<'a> {
         let reveal_y = reveal
             .and_then(|row| lines.iter().position(|line| *line == Line::Row(row)))
             .and_then(|line| {
-                let top = line as f32 * row_h;
+                let (top, row_h) = (tops.top(line), tops.height(line));
                 let height = if memory.height > 0.0 {
                     memory.height
                 } else {
@@ -2023,6 +2215,10 @@ impl<'a> DataTable<'a> {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (head_block, head_response) =
             ui.allocate_exact_size(vec2(available, bands_h + head_h), Sense::hover());
+        let pinned_block = (pinned_h > 0.0).then(|| {
+            ui.allocate_exact_size(vec2(available, pinned_h), Sense::hover())
+                .0
+        });
         ui.spacing_mut().item_spacing = spacing;
         let viewport_left = head_block.left();
 
@@ -2082,8 +2278,8 @@ impl<'a> DataTable<'a> {
                 viewport
             };
             let total = lines.len();
-            let mut first = (viewport.min.y / row_h).floor() as usize;
-            let mut last = (viewport.max.y / row_h).ceil() as usize + 1;
+            let mut first = tops.at(viewport.min.y);
+            let mut last = tops.end(viewport.max.y) + 1;
             if last > total {
                 let span = last.saturating_sub(first);
                 last = total;
@@ -2097,7 +2293,7 @@ impl<'a> DataTable<'a> {
             let top = ui.max_rect().top();
             let band = Rect::from_x_y_ranges(
                 ui.max_rect().x_range(),
-                top + first as f32 * row_h..=top + last as f32 * row_h,
+                top + tops.top(first)..=top + tops.top(last),
             );
             // The rows belong to the table's one keyboard stop, so a reader
             // hears them as its rows.
@@ -2107,7 +2303,8 @@ impl<'a> DataTable<'a> {
             }
             ui.scope_builder(builder, |ui| {
                 ui.skip_ahead_auto_ids(first);
-                for line in &lines[first..last] {
+                for (at, line) in lines[first..last].iter().enumerate() {
+                    let line_h = tops.height(first + at);
                     match *line {
                         Line::Group { group, rows: count } => {
                             let label = &self.groups[group].label;
@@ -2119,8 +2316,9 @@ impl<'a> DataTable<'a> {
                                     .is_some_and(|state| state.is_folded(label)),
                                 foldable: state.is_some(),
                                 fold_room,
+                                facts: (&self.groups[group].facts, self.groups[group].facts_tone),
                             };
-                            if self.group_head(ui, view, &geometry, row_h, head) {
+                            if self.group_head(ui, view, &geometry, line_h, head) {
                                 folds.push(label.clone());
                             }
                         }
@@ -2135,7 +2333,7 @@ impl<'a> DataTable<'a> {
                                     index,
                                     view,
                                     geometry: &geometry,
-                                    height: row_h,
+                                    height: line_h,
                                     selected: marked.is_some() || chosen.contains(&index),
                                     selected_column: marked.and_then(|selection| selection.column),
                                     stateful: state.is_some(),
@@ -2198,6 +2396,67 @@ impl<'a> DataTable<'a> {
         };
         memory.offset_y = output.state.offset.y;
         memory.height = output.inner_rect.height();
+        // The pinned lines, under the head, scrolled sideways with the body.
+        if let Some(block) = pinned_block {
+            let content = Rect::from_min_size(
+                pos2(viewport_left - view.offset, block.top()),
+                vec2(geometry.content_width(), block.height()),
+            );
+            let mut pinned_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(content)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            pinned_ui.set_clip_rect(block.intersect(ui.clip_rect()));
+            pinned_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for (at, line) in pinned_lines.iter().enumerate() {
+                let line_h = pinned_tops.height(at);
+                match *line {
+                    Line::Group { group, rows: count } => {
+                        let label = &self.groups[group].label;
+                        let head = body::GroupHead {
+                            label,
+                            rows: self.groups[group].counted.then_some(count),
+                            folded: state.as_deref().is_some_and(|state| state.is_folded(label)),
+                            foldable: state.is_some(),
+                            fold_room,
+                            facts: (&self.groups[group].facts, self.groups[group].facts_tone),
+                        };
+                        if self.group_head(&mut pinned_ui, view, &geometry, line_h, head) {
+                            folds.push(label.clone());
+                        }
+                    }
+                    Line::Row(index) => {
+                        let marked = selected.as_ref().filter(|selection| selection.row == index);
+                        let row = self.row(
+                            &mut pinned_ui,
+                            body::RowPlace {
+                                index,
+                                view,
+                                geometry: &geometry,
+                                height: line_h,
+                                selected: marked.is_some() || chosen.contains(&index),
+                                selected_column: marked.and_then(|selection| selection.column),
+                                stateful: state.is_some(),
+                                bottom: block.bottom(),
+                            },
+                            rows.get(index),
+                            None,
+                        );
+                        take_focus |= self.answer(
+                            &mut response,
+                            state.as_deref_mut(),
+                            Pressed {
+                                index,
+                                modifiers,
+                                shown,
+                            },
+                            row,
+                        );
+                    }
+                }
+            }
+        }
         if let Some(state) = state.as_deref_mut() {
             state.scroll_x = view.offset;
             for label in &folds {

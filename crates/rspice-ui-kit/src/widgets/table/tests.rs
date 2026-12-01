@@ -1278,3 +1278,97 @@ fn a_menu_open_over_the_table_takes_the_keys_and_gives_them_back_when_it_closes(
     );
     assert_eq!(state.selected_row(), Some(2));
 }
+
+/// A pinned first group stays under the head in the page's order while the
+/// rows after it sort and scroll under it.
+#[test]
+fn a_pinned_first_group_stands_under_the_head_while_the_rest_sort() {
+    let ctx = context();
+    let columns = named_columns();
+    let keys = keys_for(40);
+    let groups = [Group::new("Statistics", 0), Group::new("Trials", 3)];
+    let mut state = TableState {
+        sort: Some(Sort {
+            column: 1,
+            direction: SortDirection::Descending,
+        }),
+        ..TableState::default()
+    };
+    let draw = |state: &mut TableState| {
+        frame(&ctx, WIDTH, Vec::new(), |ui| {
+            DataTable::new("pinned", &columns, 40)
+                .state(state)
+                .keys(&keys)
+                .groups(&groups)
+                .pin_first_group()
+                .max_height(300.0)
+                .reveal_selection(true)
+                .show(ui, named_row)
+        })
+        .1
+    };
+    let _ = draw(&mut state);
+    let geometry = draw(&mut state);
+    let order = shown(&geometry, 40);
+    assert_eq!(
+        order[..3],
+        [0, 1, 2],
+        "the pinned rows keep the page's order"
+    );
+    assert_eq!(order[3..6], [39, 38, 37], "the rest sort");
+    let head = head(&geometry, 0);
+    let first = geometry.one("table.line.0").expect("a pinned row");
+    assert!(first.top() > head.bottom() - 0.5 && first.top() < head.bottom() + 40.0);
+    let second = geometry.one("table.line.1").expect("a pinned row");
+
+    // Scrolled to the last row, row 3, the pinned rows still stand under
+    // the head.
+    state.selection = Some(Selection {
+        row: 3,
+        key: Some(keys[3].clone()),
+        column: None,
+    });
+    let _ = draw(&mut state);
+    let geometry = draw(&mut state);
+    let line = |row: usize| geometry.one(&format!("table.line.{row}"));
+    assert_eq!(line(1), Some(second), "the pinned rows stay put");
+    let pinned_bottom = line(2).expect("a pinned row").bottom();
+    let last = line(3).expect("the last row is drawn");
+    assert!(
+        last.top() >= pinned_bottom - 0.5,
+        "{last:?} under {pinned_bottom}"
+    );
+    // Rows scrolled out of view are laid out behind the pinned block, and
+    // clipped there.
+    assert!(
+        line(39).is_none_or(|row| row.bottom() <= pinned_bottom + 0.5),
+        "the first sorted row has scrolled away"
+    );
+}
+
+/// Rows take the height the page asks, a tall row its own, and a group's
+/// band keeps a line's height.
+#[test]
+fn rows_take_the_height_asked_and_bands_keep_theirs() {
+    let ctx = context();
+    let columns = named_columns();
+    let groups = [Group::new("First", 0), Group::new("Second", 3)];
+    let tall = [(1, 60.0)];
+    let geometry = frame(&ctx, WIDTH, Vec::new(), |ui| {
+        DataTable::new("tall", &columns, 6)
+            .groups(&groups)
+            .row_height(36.0)
+            .tall_rows(&tall)
+            .show(ui, named_row)
+    })
+    .1;
+    let line = |row: usize| geometry.one(&format!("table.line.{row}")).expect("drawn");
+    assert_eq!(line(0).height(), 36.0);
+    assert_eq!(line(1).height(), 60.0);
+    assert_eq!(line(2).top(), line(1).bottom());
+    let band = line(3).top() - line(2).bottom();
+    assert!(
+        band > 0.0 && band < 36.0,
+        "a band keeps a line's height: {band}"
+    );
+}
