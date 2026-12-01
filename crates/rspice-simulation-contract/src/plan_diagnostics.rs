@@ -147,7 +147,7 @@ impl fmt::Display for AnalysisPlanIssue {
                 expected, actual, ..
             } => write!(
                 formatter,
-                "A {} analysis in the saved test holds {} settings.",
+                "An analysis in the saved test is marked {} but holds {} settings.",
                 expected.label(),
                 actual.label()
             ),
@@ -314,7 +314,7 @@ impl fmt::Display for AnalysisPlanError {
             ),
             Self::DraftKindMismatch { expected, actual } => write!(
                 formatter,
-                "A {} analysis cannot take {} settings.",
+                "This {} analysis cannot take {} settings.",
                 expected.label(),
                 actual.label()
             ),

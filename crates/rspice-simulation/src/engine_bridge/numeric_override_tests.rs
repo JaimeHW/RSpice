@@ -701,7 +701,7 @@ fn an_option_the_kind_cannot_use_is_refused_and_stores_nothing() {
             "200",
         )
         .expect_err("the operating point's accuracy tier owns its Newton budget");
-    assert!(error.contains("accuracy tier"), "{error}");
+    assert!(error.contains("accuracy setting"), "{error}");
     assert!(record.is_empty());
 }
 

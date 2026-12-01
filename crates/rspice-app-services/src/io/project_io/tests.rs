@@ -665,7 +665,7 @@ fn malformed_execution_context_is_never_silently_defaulted() {
     let error = load_project_text(&mismatched_draft.to_string(), None)
         .expect_err("declared kind and draft kind must agree")
         .console_text();
-    assert!(error.contains("declared as ac"), "{error}");
+    assert!(error.contains("is marked AC but holds Noise settings"), "{error}");
 
     let mut unsupported = valid.clone();
     serialized_analysis_instance_mut(&mut unsupported, "tran")["kind"] =
