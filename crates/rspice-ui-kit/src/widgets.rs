@@ -52,6 +52,7 @@ pub fn take_refused_press(ctx: &egui::Context) -> Option<String> {
 }
 
 mod advisory_band;
+mod anchored_panel;
 mod button;
 mod canvas_entry;
 mod check_box;
@@ -89,6 +90,7 @@ mod view_switch;
 pub use advisory_band::{
     HeldRunAnswer, HeldRunBand, advisory_band, held_run_band, refused_run_band,
 };
+pub use anchored_panel::AnchoredPanel;
 pub use button::{Button, IconButton, compact_height, control_height};
 pub use canvas_entry::{CanvasEntry, CanvasEntryChoice, CanvasEntryRows};
 pub use check_box::{CHECK_BOX_SIDE, CheckState, paint_check_box, paint_radio_mark};

@@ -42,6 +42,8 @@ pub struct Button<'a> {
     /// Why the button is greyed: its disabled hover, and what a press on it
     /// says on the status bar.
     refusal: Option<String>,
+    /// Whether its label takes the warning tone.
+    warn: bool,
 }
 
 /// The least room a standard button keeps above and below its label, when
@@ -102,7 +104,16 @@ impl<'a> Button<'a> {
             accessible_label: None,
             problem: None,
             refusal: None,
+            warn: false,
         }
+    }
+
+    /// The label in the warning tone while `warn`: a button whose state the
+    /// reader must act on, such as Save over the limit.
+    #[must_use]
+    pub const fn warn(mut self, warn: bool) -> Self {
+        self.warn = warn;
+        self
     }
 
     /// The same button greyed for `reason`, when there is one. The reason
@@ -331,6 +342,8 @@ impl<'a> Button<'a> {
             } else {
                 c.accent_ink
             }
+        } else if self.warn {
+            c.warn
         } else {
             c.text
         };
