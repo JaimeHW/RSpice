@@ -1,4 +1,5 @@
-//! Where a junction with no stored charge stops conducting inside a step.
+//! Where a device changes conduction inside a step: a chargeless junction
+//! turning off, or an ideal switch changing state.
 //!
 //! A diode with no junction or diffusion charge has no state of its own, so no
 //! truncation term watches it: when its forward current falls to zero inside a
@@ -12,49 +13,70 @@
 //! the corner with the derivative from before it, and the switch node rang
 //! from point to point at the trapezoidal rule's undamped alternation.
 //!
-//! The turn-off is an event of the circuit's own state, so it is located the
-//! way a model event is: a candidate across which a junction went from
-//! forward conduction to none is rejected, and the step is cut to the
-//! turn-off, where the stepper lands exactly and restarts integration as it
-//! does at a breakpoint. The turn-off is where the junction's forward current,
-//! extrapolated from the accepted points before it, reaches zero: along the
-//! parabola through the last three, or the line through the last two where
-//! the parabola has no zero in the step. Across an inductor's straight line
-//! that is exact; along a curved current a landing short of the zero is
-//! accepted and the next extrapolation starts nearer it. A junction whose
-//! extrapolation does not reach zero inside the step was turned off by
-//! something else that changed there, a source edge or a switch, and that
-//! instant is its owner's to locate.
+//! An ideal switch is watched by its threshold truncation, which closes on
+//! the threshold to within a thousandth of the control's scale and lets the
+//! step that crosses overshoot by about that much. On a slow control that is
+//! most of a step: a hysteretic buck's feedback moves a millivolt in 8 ns, so
+//! each change of state was dated wherever the step grid put it, and the
+//! converter's cycles, each timed by the last, settled into whichever
+//! sequence of grid phases the run fell into first, repeating every cycle at
+//! one ceiling and every seventh at the next.
 //!
-//! The search stops when the forward current left at the accepted point is
-//! within RELTOL of the current the approach began from: the junction has
-//! turned off at that point to the tolerance the solver holds the rest of the
-//! step to. Measured against the point before instead, each landing's
-//! remainder was a few percent of the last one's, and the chase went on down
-//! to the solver's floor. The step that takes the rest is solved at order
-//! one, as the step leaving a breakpoint is: the junction's node is then free
-//! of it and settles at once, and the trapezoidal rule carried the jump on
-//! as an alternation that the controller then resolved in steps a hundredth
-//! of a nanosecond long.
+//! Both changes are events of the circuit's own state, so they are located the
+//! way a model event is: a candidate across which one happens is rejected,
+//! and the step is cut to it, where the stepper lands exactly and restarts
+//! integration at order one as it does at a breakpoint.
+//!
+//! A junction's turn-off is where its forward current, extrapolated from the
+//! accepted points before it, reaches zero: along the parabola through the
+//! last three, or the line through the last two where the parabola has no
+//! zero in the step. Across an inductor's straight line that is exact; along
+//! a curved current a landing short of the zero is accepted and the next
+//! extrapolation starts nearer it. A junction whose extrapolation does not
+//! reach zero inside the step was turned off by something else that changed
+//! there, a source edge or a switch, and that instant is its owner's to
+//! locate. The search stops when the forward current left at the accepted
+//! point is within RELTOL of the current the approach began from: the
+//! junction has turned off at that point to the tolerance the solver holds
+//! the rest of the step to. Measured against the point before instead, each
+//! landing's remainder was a few percent of the last one's, and the chase
+//! went on down to the solver's floor.
+//!
+//! A switch's change is where its control's chord across the step crosses the
+//! threshold, read as [`super::switch_crossing`] reads it for a locked step,
+//! and it is dated to RELTOL of the run's step ceiling, the resolution the run
+//! asked for. A step whose end lies within that of the change dates it
+//! already, as the threshold truncation's closing steps across a fast gate
+//! edge do; landing there anyway cost a buck converter a tenth more points
+//! and moved nothing in its sixth digit. Otherwise the cut lands half that
+//! short of the change, so the landing still holds the switch's state and
+//! the change falls at the start of the step after it, which is solved at
+//! order one: a step that ended past the change took the new state's slope
+//! at its end for the old one it followed, and its trapezoid carried half
+//! the change across the whole step.
+//!
+//! The step that takes the rest of a change is solved at order one, as the
+//! step leaving a breakpoint is: the trapezoidal rule carried a junction's
+//! jump on as an alternation that the controller then resolved in steps a
+//! hundredth of a nanosecond long.
 
+use super::switch_crossing::{crossing, switch_control, switch_count};
 use super::*;
 use crate::circuit::CircuitData;
 
-/// How many cuts one accepted point may take toward a turn-off before its
-/// next candidate is taken as it stands. A cut lands on the extrapolation's
-/// zero, which a candidate that crosses again only brings to that
-/// candidate's end; more than a couple means the extrapolation is not
-/// converging on a zero of the current.
+/// How many cuts one accepted point may take toward a change before its next
+/// candidate is taken as it stands. A cut lands on the change's estimate,
+/// which a candidate that crosses again only brings to that candidate's end;
+/// more than a couple means the estimate is not converging on the change.
 const CUTS_PER_POINT: usize = 8;
 
-/// What a candidate across a junction's turn-off asks of its step.
+/// What a candidate across a change of conduction asks of its step.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum JunctionCut {
-    /// Cut the step to end at this time, the turn-off.
+pub(super) enum ConductionCut {
+    /// Cut the step to end at this time.
     Land(Value),
-    /// Solve the step again at order one: the junction had already turned
-    /// off at the accepted point, to the tolerance, and the step takes the
-    /// rest.
+    /// Solve the step again at order one: the change had already happened at
+    /// the accepted point, to the tolerance, and the step takes the rest.
     OrderOne,
 }
 
@@ -64,9 +86,10 @@ struct Sample {
     currents: Vec<Value>,
 }
 
-/// The turn-off search across the run: the chargeless diodes it watches and
-/// their currents at the last three accepted points it saw.
-pub(super) struct JunctionTurnOffs {
+/// The search across the run: the chargeless diodes and ideal switches it
+/// watches, and the junctions' currents at the last three accepted points it
+/// saw.
+pub(super) struct ConductionChanges {
     /// Indices into the circuit's diodes of those with no stored charge.
     diodes: Vec<usize>,
     /// The accepted points, oldest first, the last one the point the step
@@ -79,6 +102,8 @@ pub(super) struct JunctionTurnOffs {
     /// Each junction's forward current at the accepted point its approach to
     /// a turn-off was first cut from, while the approach lasts.
     approach: Vec<Option<Value>>,
+    /// How many switches there are, in [`switch_control`] order.
+    switches: usize,
 }
 
 /// The first zero after `time` of the current through the samples `points`
@@ -112,8 +137,8 @@ fn extrapolated_zero(points: &[(Value, Value)]) -> Option<Value> {
         .or(line)
 }
 
-impl JunctionTurnOffs {
-    /// The search for `circuit`, or `None` when it has no junction to watch.
+impl ConductionChanges {
+    /// The search for `circuit`, or `None` when it has nothing to watch.
     pub(super) fn new(circuit: &CircuitData) -> Option<Self> {
         let diodes: Vec<usize> = circuit
             .diodes
@@ -125,8 +150,10 @@ impl JunctionTurnOffs {
             })
             .map(|(index, _)| index)
             .collect();
-        (!diodes.is_empty()).then(|| Self {
+        let switches = switch_count(circuit);
+        (!diodes.is_empty() || switches > 0).then(|| Self {
             approach: vec![None; diodes.len()],
+            switches,
             diodes,
             samples: Vec::with_capacity(3),
             cuts: 0,
@@ -171,13 +198,14 @@ impl JunctionTurnOffs {
     }
 
     /// What the step from `accepted`, solved at `order`, should do when a
-    /// junction conducting forward there conducts none at `candidate`: end at
-    /// the turn-off, or, where the junction had already turned off at the
-    /// accepted point to within RELTOL of the current its approach began from,
-    /// be solved again at order one. `None` when no junction turned off inside
-    /// the step, when the turn-off lies within `hard_min_dt` of the accepted
-    /// point or within RELTOL of the step of its end, or when the step that
-    /// takes the rest of a turn-off is already at order one.
+    /// device changes conduction before `candidate`: end at the change, or,
+    /// where the change had already happened at the accepted point to its
+    /// tolerance, be solved again at order one. `None` when nothing changed
+    /// inside the step, when the change lies within `hard_min_dt` of the
+    /// accepted point or within its tolerance of the step's end, or when the
+    /// step that takes the rest of a change is already at order one. A
+    /// switch's change is dated to `switch_resolution`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn cut(
         &mut self,
         circuit: &CircuitData,
@@ -186,7 +214,8 @@ impl JunctionTurnOffs {
         order: u8,
         hard_min_dt: Value,
         reltol: Value,
-    ) -> Option<JunctionCut> {
+        switch_resolution: Value,
+    ) -> Option<ConductionCut> {
         let (time, solution) = accepted;
         let (end, candidate_solution) = candidate;
         let interval = end - time;
@@ -197,9 +226,13 @@ impl JunctionTurnOffs {
         if self.cuts >= CUTS_PER_POINT {
             return None;
         }
-        let candidate_currents = self.currents(circuit, candidate_solution);
         let mut earliest: Option<Value> = None;
-        let mut rest_of_turn_off = false;
+        let mut rest_of_change = false;
+        let mut land = |at: Value| {
+            earliest = Some(earliest.map_or(at, |earliest: Value| earliest.min(at)));
+        };
+
+        let candidate_currents = self.currents(circuit, candidate_solution);
         let mut points = Vec::with_capacity(3);
         for (k, &after) in candidate_currents.iter().enumerate() {
             let forward = self.samples.last()?.currents[k];
@@ -208,7 +241,7 @@ impl JunctionTurnOffs {
             }
             // Already off at the accepted point, to the solver's tolerance.
             if forward <= reltol * self.approach[k].unwrap_or(forward) {
-                rest_of_turn_off |= self.approach[k].is_some();
+                rest_of_change |= self.approach[k].is_some();
                 continue;
             }
             points.clear();
@@ -228,15 +261,37 @@ impl JunctionTurnOffs {
                 continue;
             }
             self.approach[k].get_or_insert(forward);
-            earliest = Some(earliest.map_or(root, |earliest| earliest.min(root)));
+            land(root);
         }
-        if let Some(root) = earliest {
+
+        let resolution = switch_resolution.max(hard_min_dt);
+        for index in 0..self.switches {
+            let from = switch_control(circuit, solution, index, false);
+            let to = switch_control(circuit, candidate_solution, index, true);
+            let Some(fraction) = crossing(circuit, index, from, to) else {
+                continue;
+            };
+            let change = fraction * interval;
+            // The step's end dates the change to the resolution.
+            if interval - change <= resolution {
+                continue;
+            }
+            // So does the accepted point: the step takes it from its start.
+            if change <= resolution {
+                rest_of_change = true;
+                continue;
+            }
+            // Short of the change, so the landing holds the state.
+            land(time + change - 0.5 * resolution);
+        }
+
+        if let Some(at) = earliest {
             self.cuts += 1;
-            return Some(JunctionCut::Land(root));
+            return Some(ConductionCut::Land(at));
         }
-        if rest_of_turn_off && order > 1 && !self.reordered {
+        if rest_of_change && order > 1 && !self.reordered {
             self.reordered = true;
-            return Some(JunctionCut::OrderOne);
+            return Some(ConductionCut::OrderOne);
         }
         None
     }

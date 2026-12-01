@@ -51,7 +51,7 @@ const RESTART_FRACTION: Value = 0.1;
 /// The `index`th ideal switch's control, voltage switches first, in circuit
 /// order: at a candidate as the crossing reads it, else as the solution
 /// holds it. A switch that is not ideal reads NaN, which crosses nothing.
-fn switch_control(
+pub(super) fn switch_control(
     circuit: &CircuitData,
     solution: &[Value],
     index: usize,
@@ -64,14 +64,19 @@ fn switch_control(
     control.unwrap_or(Value::NAN)
 }
 
-fn switch_count(circuit: &CircuitData) -> usize {
+pub(super) fn switch_count(circuit: &CircuitData) -> usize {
     circuit.vswitches.len() + circuit.iswitches.len()
 }
 
 /// The fraction of the chord from `from` to `to` at which the `index`th
 /// ideal switch's control crosses the threshold that changes its accepted
 /// state.
-fn crossing(circuit: &CircuitData, index: usize, from: Value, to: Value) -> Option<Value> {
+pub(super) fn crossing(
+    circuit: &CircuitData,
+    index: usize,
+    from: Value,
+    to: Value,
+) -> Option<Value> {
     match index.checked_sub(circuit.vswitches.len()) {
         None => circuit.vswitches[index].crossing_fraction(from, to),
         Some(index) => circuit.iswitches[index].crossing_fraction(from, to),

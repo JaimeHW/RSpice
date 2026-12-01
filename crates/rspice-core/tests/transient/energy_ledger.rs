@@ -215,9 +215,10 @@ fn a_dcm_inductor_stores_nothing_over_whole_cycles() {
 
 #[test]
 fn an_unsettled_self_clocked_run_reports_over_its_node_s_last_period() {
-    // Stopped long before its output settles, the hysteretic buck has a period but no window.
-    let deck = HYSTERETIC_BUCK.replace(".tran 0 3m uic steady", ".tran 0 100u uic steady");
-    let result = run(&deck, 100e-6, 10e-9);
+    // Stopped one cycle after its start-up, the hysteretic buck has a period but no window. Its
+    // cycles repeat from about 55 us, to well inside SSTOL, so a 100 us run finds its window.
+    let deck = HYSTERETIC_BUCK.replace(".tran 0 3m uic steady", ".tran 0 60u uic steady");
+    let result = run(&deck, 60e-6, 10e-9);
     let steady = result
         .steady_state
         .as_ref()
@@ -226,7 +227,7 @@ fn an_unsettled_self_clocked_run_reports_over_its_node_s_last_period() {
     let period = steady.period.expect("the switching node has crossed");
     let report = report(&result);
     assert_eq!(report.window_kind, EfficiencyWindow::LastPeriod);
-    assert!((report.window.1 - 100e-6).abs() < 1e-15);
+    assert!((report.window.1 - 60e-6).abs() < 1e-15);
     assert!((report.span() - period).abs() < 1e-12 * period);
     assert!(report.checksum_holds(), "{}", report.checksum);
 }

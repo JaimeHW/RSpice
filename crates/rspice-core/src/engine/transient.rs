@@ -1048,8 +1048,8 @@ mod breakpoints;
 mod result_rows;
 pub(in crate::engine) use result_rows::SavedDeviceOps;
 use result_rows::{TransientRowLayout, TransientRows};
+mod conduction_change;
 mod impulses;
-mod junction_turn_off;
 mod left_limit;
 mod sink_events;
 // Exact source-root ownership is prepared separately from the ordinary
@@ -7506,12 +7506,13 @@ impl Engine {
         // never meets its expression tolerance, is chased to the resolution of
         // time, and made that re-chase quadratic in the landings it takes.
         let mut veriloga_chase_root_bound: Option<Value> = None;
-        // The default dialect lands on a chargeless junction's turn-off; the
-        // compatibility dialects keep their simulators' own step control,
-        // and a locked grid's steps are prescribed.
-        let mut junction_turn_offs = (self.config.spice_dialect == SpiceDialect::BestAvailable
+        // The default dialect lands on a chargeless junction's turn-off and an
+        // ideal switch's change; the compatibility dialects keep their
+        // simulators' own step control, and a locked grid's steps are
+        // prescribed, its switches cut by `switch_crossings`.
+        let mut conduction_changes = (self.config.spice_dialect == SpiceDialect::BestAvailable
             && locked_grid.is_none())
-        .then(|| junction_turn_off::JunctionTurnOffs::new(&circuit))
+        .then(|| conduction_change::ConductionChanges::new(&circuit))
         .flatten();
         // Consecutive re-chases of a landed root that fell back onto its
         // landing; see `VERILOGA_ROOT_STAGNATION_FRACTION`.
@@ -9303,9 +9304,9 @@ impl Engine {
                 ($candidate_solution:expr, $candidate_time:expr, $phase_start:expr) => {{
                     let mut discontinuity = false;
                     let code_model_event = circuit.xspice_candidate_event_time(t, $candidate_time);
-                    // A junction that stopped conducting inside the step
-                    // (`junction_turn_off`).
-                    let junction_turn_off = match junction_turn_offs.as_mut().and_then(|search| {
+                    // A junction that stopped conducting inside the step, or a
+                    // switch that changed there (`conduction_change`).
+                    let conduction_change = match conduction_changes.as_mut().and_then(|search| {
                         search.cut(
                             &circuit,
                             (t, &solution),
@@ -9313,10 +9314,11 @@ impl Engine {
                             step_trap_order,
                             timestep.hard_min_dt(),
                             transient_lte_reltol,
+                            transient_lte_reltol * hinted_max_step,
                         )
                     }) {
-                        Some(junction_turn_off::JunctionCut::Land(time)) => Some(time),
-                        Some(junction_turn_off::JunctionCut::OrderOne) => {
+                        Some(conduction_change::ConductionCut::Land(time)) => Some(time),
+                        Some(conduction_change::ConductionCut::OrderOne) => {
                             self.record_convergence(|quality| quality.record_timestep_reduction());
                             trap_order = 1;
                             timestep.force_step(dt);
@@ -9328,10 +9330,10 @@ impl Engine {
                     };
                     let inspects_models =
                         circuit.has_any_veriloga_devices() || code_model_event.is_some();
-                    // A circuit with a junction to watch inspects every
-                    // candidate, so a landing that cuts nothing ends the run
-                    // of refinements as any model's does.
-                    if inspects_models || junction_turn_offs.is_some() {
+                    // A circuit with a junction or switch to watch inspects
+                    // every candidate, so a landing that cuts nothing ends the
+                    // run of refinements as any model's does.
+                    if inspects_models || conduction_changes.is_some() {
                         let mut model_candidate = if inspects_models {
                             Self::evaluate_analog_candidate(&mut circuit, &mut matrix, $candidate_solution)?;
                             Self::inspect_transient_model_candidate(
@@ -9350,10 +9352,10 @@ impl Engine {
                             }
                         };
                         // A code model's own event this candidate stepped
-                        // past, or a junction's turn-off, is landed on as a
+                        // past, or a change of conduction, is landed on as a
                         // mixed module's A/D crossing is, whichever comes
                         // first.
-                        for event in [code_model_event, junction_turn_off].into_iter().flatten() {
+                        for event in [code_model_event, conduction_change].into_iter().flatten() {
                             if model_candidate.refinement_time.is_none_or(|root| event < root) {
                                 model_candidate.refinement_time = Some(event);
                                 model_candidate.analog_event_root = false;
