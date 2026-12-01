@@ -25,6 +25,7 @@ pub(super) fn analysis_config_from_spec(spec: &AnalysisSpec) -> Option<AnalysisC
             violation_devices,
             violation_source_content_digest,
             run_point,
+            bias_files,
         } => Some(AnalysisConfig::DcOp(
             rspice_simulation_contract::config::OpConfig {
                 temperature_mode: *temperature_mode,
@@ -41,6 +42,7 @@ pub(super) fn analysis_config_from_spec(spec: &AnalysisSpec) -> Option<AnalysisC
                 violation_devices: violation_devices.clone(),
                 violation_source_content_digest: *violation_source_content_digest,
                 run_point: run_point.clone(),
+                bias_files: bias_files.clone(),
             },
         )),
         AnalysisSpec::DcSweep {

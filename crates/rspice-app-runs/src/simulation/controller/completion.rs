@@ -261,6 +261,12 @@ impl SimulationController {
                         }
                     }
                 });
+                let prepared_bias_save = target_run_id.and_then(|_| {
+                    self.prepare_bias_save(
+                        &sim_result,
+                        state.model().schematic.session.current_file.as_deref(),
+                    )
+                });
                 self.apply_result_side_effects(state, &sim_result);
                 // A transient its results storage stopped keeps the rows it
                 // wrote: its result stands, and the stop is said beside it.
@@ -295,6 +301,7 @@ impl SimulationController {
                         produced_artifact,
                         artifact_failed,
                         prepared_touchstone_export,
+                        prepared_bias_save,
                         storage_stop,
                         solved_transient,
                         truncation_line,
@@ -505,6 +512,7 @@ impl SimulationController {
             produced_artifact,
             artifact_failed,
             mut prepared_touchstone_export,
+            mut prepared_bias_save,
             storage_stop,
             solved_transient,
             truncation_line,
@@ -581,6 +589,9 @@ impl SimulationController {
                     }
                     if let Some(prepared) = prepared_touchstone_export.take() {
                         self.commit_touchstone_export(state.model_mut(), export_io, prepared);
+                    }
+                    if let Some(prepared) = prepared_bias_save.take() {
+                        self.commit_bias_save(state.model_mut(), export_io, prepared);
                     }
                 }
                 // The artifact failure has its own line above.
@@ -779,6 +790,7 @@ pub(super) struct CompletionHead {
     produced_artifact: Option<rspice_simulation::execution_artifact::ExecutionArtifactEnvelope>,
     artifact_failed: bool,
     prepared_touchstone_export: Option<super::touchstone::PreparedTouchstoneExport>,
+    prepared_bias_save: Option<super::bias_save::PreparedBiasSave>,
     storage_stop: Option<crate::state::ResultsStorageStop>,
     solved_transient:
         Option<Arc<rspice_results::convergence_quality::TransientConvergenceEvidence>>,

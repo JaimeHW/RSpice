@@ -73,6 +73,18 @@ impl EngineBridge {
             .map_err(SimulationError::InvalidConfig)?;
         let validated_startup_directives = netlist.startup_directives().len();
         let mut execution_netlist = netlist.clone();
+        // A bias file the analysis starts from joins the deck's startup
+        // cards, as a `.LOADBIAS` card's would.
+        if let Some(load) = &config.bias_files.load {
+            crate::preparation::bias_files::start_from(&mut execution_netlist, load, abort)
+                .map_err(|error| {
+                    if error.is_aborted() {
+                        SimulationError::Aborted
+                    } else {
+                        SimulationError::InvalidConfig(error.to_string())
+                    }
+                })?;
+        }
         if config.node_initialization == OpNodeInitialization::ValidateOnly {
             rspice_core::netlist::validate_startup_directives_with_abort(
                 &mut execution_netlist,

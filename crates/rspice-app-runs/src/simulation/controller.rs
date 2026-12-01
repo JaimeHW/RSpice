@@ -106,6 +106,7 @@ mod subset_run_tests;
 use rspice_app_state::state::{PlannedTask, TaskProgress};
 use run_lines::write_run_line;
 
+mod bias_save;
 mod run_queue;
 mod stored_results;
 mod task_pool;

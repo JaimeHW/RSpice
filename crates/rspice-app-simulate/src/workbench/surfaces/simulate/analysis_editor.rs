@@ -948,6 +948,15 @@ fn analysis_form_body(
             // Under the analysis's own parameters, because that is what
             // they are: a bound this analysis states, in the same grid and
             // with the same label over the same well.
+            // The files an operating point starts from and saves to, named
+            // from the root sheet's folder.
+            if let AnalysisDraft::OperatingPoint(setup) = draft {
+                analysis_form::op_bias_files(
+                    ui,
+                    setup,
+                    model.schematic.session.current_file.as_deref(),
+                );
+            }
             if let AnalysisDraft::Transient(setup) = draft {
                 *checkpoint_action = analysis_form::transient_checkpoint_sources(
                     ui,

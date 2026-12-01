@@ -15,6 +15,7 @@ mod disto;
 mod envelope;
 mod fourier;
 mod harmonic_balance;
+pub(super) use operating_point::bias_files as op_bias_files;
 pub(super) use small_signal_at::TransientChoice;
 pub(super) use transient::AccuracyFacts;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;

@@ -782,6 +782,14 @@ pub(super) fn nondefault_op_config() -> rspice_simulation_contract::config::OpCo
             nominal_supply_voltage: Some(1.0),
             supply_source_names: vec!["VDD".to_owned()],
         },
+        bias_files: OpBiasFiles {
+            load: Some(Box::new(OpBiasFile {
+                name: "start.txt".to_owned(),
+                path: Some("C:/design/start.txt".to_owned()),
+                text: Some(".nodeset V(out)=1.25\n".to_owned()),
+            })),
+            save: OpBiasFile::named("solved.txt"),
+        },
     }
 }
 

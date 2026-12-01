@@ -33,8 +33,9 @@ pub use sensitivity::{
 pub use transient::TransientAnalysisConfig;
 
 pub use operating_point::{
-    OpAccuracy, OpAnnotation, OpConfig, OpDeviceDetail, OpHomotopy, OpInitialGuess,
-    OpNodeInitialization, OpPreviousState, OpRunPointContext, OpSaveDevice, OpTemperatureMode,
+    OpAccuracy, OpAnnotation, OpBiasFile, OpBiasFiles, OpConfig, OpDeviceDetail, OpHomotopy,
+    OpInitialGuess, OpNodeInitialization, OpPreviousState, OpRunPointContext, OpSaveDevice,
+    OpTemperatureMode,
 };
 
 pub use recorded_fft::{

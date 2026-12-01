@@ -27,6 +27,7 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             violation_devices,
             violation_source_content_digest,
             run_point,
+            bias_files,
         } => OpConfig {
             temperature_mode: *temperature_mode,
             temperature_celsius: *temperature_celsius,
@@ -42,6 +43,7 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             violation_devices: violation_devices.clone(),
             violation_source_content_digest: *violation_source_content_digest,
             run_point: run_point.clone(),
+            bias_files: bias_files.clone(),
         }
         .validate(),
         AnalysisSpec::Transient {

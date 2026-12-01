@@ -433,6 +433,28 @@ fn encode_op_config(writer: &mut CanonicalWriter, config: &OpConfig) {
         config.violation_source_content_digest.as_ref(),
         config.run_point.clone(),
     );
+    encode_op_bias_files(writer, &config.bias_files);
+}
+
+/// The bias files an operating point starts from and saves to, with what
+/// preparation read from the one it starts from. A tail written only when
+/// there are some, so an operating point without them digests as it did
+/// before they existed.
+fn encode_op_bias_files(
+    writer: &mut CanonicalWriter,
+    files: &rspice_simulation_contract::config::OpBiasFiles,
+) {
+    if files.is_empty() {
+        return;
+    }
+    writer.domain("op-bias-files");
+    for file in [&files.load, &files.save] {
+        writer.option(file.as_ref(), |writer, file| {
+            writer.string(&file.name);
+            writer.option(file.path.as_ref(), |writer, path| writer.string(path));
+            writer.option(file.text.as_ref(), |writer, text| writer.string(text));
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

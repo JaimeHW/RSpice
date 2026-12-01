@@ -26,6 +26,7 @@ pub fn analysis_spec_to_config(spec: &AnalysisSpec) -> Result<AnalysisConfig, St
             violation_devices,
             violation_source_content_digest,
             run_point,
+            bias_files,
         } => Ok(AnalysisConfig::DcOp(
             rspice_simulation_contract::config::OpConfig {
                 temperature_mode: *temperature_mode,
@@ -42,6 +43,7 @@ pub fn analysis_spec_to_config(spec: &AnalysisSpec) -> Result<AnalysisConfig, St
                 violation_devices: violation_devices.clone(),
                 violation_source_content_digest: *violation_source_content_digest,
                 run_point: run_point.clone(),
+                bias_files: bias_files.clone(),
             },
         )),
         AnalysisSpec::DcSweep {
@@ -628,5 +630,6 @@ where
         violation_devices: config.violation_devices,
         violation_source_content_digest: config.violation_source_content_digest,
         run_point: config.run_point,
+        bias_files: config.bias_files,
     })
 }

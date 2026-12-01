@@ -346,6 +346,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 violation_devices,
                 violation_source_content_digest,
                 run_point,
+                bias_files,
             } => Self::DcOp(crate::config::OpConfig {
                 temperature_mode: *temperature_mode,
                 temperature_celsius: *temperature_celsius,
@@ -361,6 +362,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
                 violation_devices: violation_devices.clone(),
                 violation_source_content_digest: *violation_source_content_digest,
                 run_point: run_point.clone(),
+                bias_files: bias_files.clone(),
             }),
             AnalysisSpec::DcSweep {
                 source_name,
@@ -737,6 +739,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
                 violation_devices: config.violation_devices,
                 violation_source_content_digest: config.violation_source_content_digest,
                 run_point: config.run_point,
+                bias_files: config.bias_files,
             },
             WorkerAnalysisSpec::DcSweep {
                 source_name,

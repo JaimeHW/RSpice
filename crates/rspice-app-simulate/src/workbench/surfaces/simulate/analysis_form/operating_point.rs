@@ -184,6 +184,87 @@ fn op_node_voltages_row(ui: &mut Ui, op_context: OpContextAvailability) {
 /// The caption of the row that states the user node voltages.
 const OP_NODE_VOLTAGES: &str = "Node voltages";
 
+/// The caption of the row naming the bias file the solve starts from.
+pub(in crate::workbench::surfaces::simulate) const OP_BIAS_LOAD: &str = "Start from bias file";
+
+/// The caption of the row naming the bias file the solved point is saved to.
+pub(in crate::workbench::surfaces::simulate) const OP_BIAS_SAVE: &str = "Save bias to file";
+
+/// What the bias file's picker offers.
+#[cfg(not(target_arch = "wasm32"))]
+const BIAS_FILE: crate::io::file_exchange::FileKind = crate::io::file_exchange::FileKind {
+    label: "Bias file",
+    extensions: &["txt"],
+    subject: "The bias file",
+    fallback_name: "Bias file",
+};
+
+/// Why the bias file cannot be chosen from disk, where it cannot.
+#[cfg(not(target_arch = "wasm32"))]
+const CHOOSE_UNAVAILABLE: Option<&str> = None;
+#[cfg(target_arch = "wasm32")]
+const CHOOSE_UNAVAILABLE: Option<&str> = Some("The browser cannot reach the design's folder");
+
+/// The bias files: the one the solve starts from, typed or chosen, and the
+/// one the solved point is saved to once the run keeps it. Each is a name
+/// from the root sheet's folder (`sheet`'s), written under the analysis's
+/// `.op` as its `.loadbias` or `.savebias` card; a blank name writes none.
+pub(in crate::workbench::surfaces::simulate) fn bias_files(
+    ui: &mut Ui,
+    setup: &mut OpDialogState,
+    sheet: Option<&std::path::Path>,
+) {
+    field_cell(ui, OP_BIAS_LOAD, None, |ui| {
+        ui.horizontal(|ui| {
+            let choose = crate::ui::widgets::Button::new("Choose\u{2026}");
+            let gap = ui.spacing().item_spacing.x;
+            let width = (ui.available_width() - CHOOSE_WIDTH - gap).max(CHOOSE_WIDTH);
+            mono_input(ui, OP_BIAS_LOAD, &mut setup.bias_load, width);
+            let chosen = choose
+                .min_width(CHOOSE_WIDTH)
+                .unavailable(CHOOSE_UNAVAILABLE)
+                .show(ui);
+            if chosen.clicked()
+                && CHOOSE_UNAVAILABLE.is_none()
+                && let Some(name) = choose_bias_file(sheet)
+            {
+                setup.bias_load = name;
+            }
+        });
+    });
+    field_cell(ui, OP_BIAS_SAVE, None, |ui| {
+        mono_input(ui, OP_BIAS_SAVE, &mut setup.bias_save, ui.available_width())
+    });
+}
+
+/// The width of the bias file's Choose… button.
+const CHOOSE_WIDTH: f32 = 84.0;
+
+/// The file the reader picks, named from the root sheet's folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn choose_bias_file(sheet: Option<&std::path::Path>) -> Option<String> {
+    let path = crate::io::file_exchange::pick_source_path(BIAS_FILE)?;
+    Some(name_beside(&path, sheet))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn choose_bias_file(_sheet: Option<&std::path::Path>) -> Option<String> {
+    None
+}
+
+/// `path` as the form names it: from the root sheet's folder when it lies
+/// there, with forward slashes, and whole when it does not.
+#[cfg(not(target_arch = "wasm32"))]
+fn name_beside(path: &std::path::Path, sheet: Option<&std::path::Path>) -> String {
+    sheet
+        .and_then(std::path::Path::parent)
+        .and_then(|folder| path.strip_prefix(folder).ok())
+        .map_or_else(
+            || path.display().to_string(),
+            |relative| relative.to_string_lossy().replace('\\', "/"),
+        )
+}
+
 /// Render the operating-point fields.
 pub(super) fn fields(ui: &mut Ui, setup: &mut OpDialogState, op_context: OpContextAvailability) {
     setup.ensure_initialized();

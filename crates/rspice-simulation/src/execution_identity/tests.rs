@@ -814,6 +814,13 @@ fn operating_point_digest_is_sensitive_to_every_contract_field() {
             ..OpRunPointContext::default()
         }
     );
+    changed!(
+        bias_files,
+        rspice_simulation_contract::config::OpBiasFiles {
+            load: rspice_simulation_contract::config::OpBiasFile::named("bias.txt"),
+            save: None,
+        }
+    );
 
     for variant in variants {
         assert_ne!(

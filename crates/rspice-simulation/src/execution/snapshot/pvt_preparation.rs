@@ -781,6 +781,7 @@ pub(super) fn operating_point_config(
             violation_devices,
             violation_source_content_digest,
             run_point,
+            bias_files,
         } => Some(OpConfig {
             temperature_mode: *temperature_mode,
             temperature_celsius: *temperature_celsius,
@@ -796,6 +797,7 @@ pub(super) fn operating_point_config(
             violation_devices: violation_devices.clone(),
             violation_source_content_digest: *violation_source_content_digest,
             run_point: run_point.clone(),
+            bias_files: bias_files.clone(),
         }),
         _ => None,
     }
@@ -819,6 +821,7 @@ pub(super) fn operating_point_spec(
         violation_devices: config.violation_devices.clone(),
         violation_source_content_digest: config.violation_source_content_digest,
         run_point: config.run_point.clone(),
+        bias_files: config.bias_files.clone(),
     }
 }
 

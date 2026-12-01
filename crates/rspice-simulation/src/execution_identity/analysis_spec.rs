@@ -21,7 +21,10 @@ use rspice_simulation_contract::config::OpConfig;
 use rspice_simulation_contract::options::IntegrationMethod;
 use rspice_simulation_contract::periodic_carrier::PeriodicCarrier;
 
-use super::{CanonicalWriter, canonical_analysis_kind, encode_op_config, encode_op_fields};
+use super::{
+    CanonicalWriter, canonical_analysis_kind, encode_op_bias_files, encode_op_config,
+    encode_op_fields,
+};
 
 #[cfg(test)]
 #[test]
@@ -424,23 +427,27 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             violation_devices,
             violation_source_content_digest,
             run_point,
-        } => encode_op_fields(
-            writer,
-            *temperature_mode,
-            *temperature_celsius,
-            *initial_guess,
-            *node_initialization,
-            *homotopy,
-            *annotation,
-            *device_detail,
-            *save_device_op,
-            *accuracy,
-            selected_devices,
-            previous_state.as_ref(),
-            violation_devices,
-            violation_source_content_digest.as_ref(),
-            run_point.clone(),
-        ),
+            bias_files,
+        } => {
+            encode_op_fields(
+                writer,
+                *temperature_mode,
+                *temperature_celsius,
+                *initial_guess,
+                *node_initialization,
+                *homotopy,
+                *annotation,
+                *device_detail,
+                *save_device_op,
+                *accuracy,
+                selected_devices,
+                previous_state.as_ref(),
+                violation_devices,
+                violation_source_content_digest.as_ref(),
+                run_point.clone(),
+            );
+            encode_op_bias_files(writer, bias_files);
+        }
         AnalysisSpec::Pac
         | AnalysisSpec::Pnoise
         | AnalysisSpec::Pxf

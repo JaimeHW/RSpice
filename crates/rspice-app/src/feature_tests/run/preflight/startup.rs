@@ -1130,3 +1130,205 @@ fn the_filter_narrows_a_grid_to_the_nets_holding_it() {
     assert!(shows_out(&page), "the filter keeps out, in any case");
     assert_eq!(page.app.state.model.sim_setup.options.nodesets.len(), 1);
 }
+
+/// The operating point's bias files set to `load` and `save` (blank for
+/// none), the operating point selected on the Analyses page.
+fn with_op_bias(app: &mut RSpiceApp, load: &str, save: &str) {
+    use rspice_app_state::simulation::plan::AnalysisDraft;
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan");
+    let id = plan
+        .instances()
+        .iter()
+        .find(|instance| matches!(instance.draft(), AnalysisDraft::OperatingPoint(_)))
+        .map(|instance| instance.id())
+        .expect("the test holds an operating point");
+    let (load, save) = (load.to_owned(), save.to_owned());
+    plan.edit(id, |draft| {
+        if let AnalysisDraft::OperatingPoint(op) = draft {
+            op.bias_load = load;
+            op.bias_save = save;
+        }
+    })
+    .expect("the operating point takes its bias files");
+    app.state.simulate.active_analysis_instance = Some(id);
+}
+
+/// A folder of its own for a design saved as `rc.rsch`, empty.
+fn design_folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rspice-op-bias-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the design's folder");
+    dir
+}
+
+/// The OP form's two bias-file fields, typed in, are stated in the Netlist
+/// band under the analysis's .op, as the cards LTspice names them with: a
+/// name holding a space quoted.
+#[test]
+fn the_op_forms_bias_files_reach_the_netlist() {
+    let mut app = rc();
+    super::engine::add_operating_point(&mut app.state);
+    with_op_bias(&mut app, "", "");
+    let mut page = Page::open_on(app, SimulationPage::Analyses);
+    let says = |page: &Page, words: &str| page.texts.iter().any(|text| text.contains(words));
+    assert!(!says(&page, ".loadbias"), "a blank field states no card");
+    page.retype("Start from bias file", "start.txt");
+    page.retype("Save bias to file", "solved bias.txt");
+    page.pass(Vec::new());
+    assert!(says(&page, ".loadbias start.txt"), "{:?}", page.texts);
+    assert!(
+        says(&page, ".savebias \"solved bias.txt\""),
+        "{:?}",
+        page.texts
+    );
+    let statement = page
+        .app
+        .simulation_controller
+        .analysis_draft_directive(
+            &page.app.state.model,
+            page.app
+                .state
+                .model
+                .sim_setup
+                .stable_analysis_plan()
+                .expect("the plan")
+                .instances()
+                .iter()
+                .find(|instance| {
+                    matches!(
+                        instance.draft(),
+                        rspice_app_state::simulation::plan::AnalysisDraft::OperatingPoint(_)
+                    )
+                })
+                .expect("the operating point")
+                .draft(),
+        )
+        .expect("the statement");
+    assert_eq!(
+        statement,
+        ".op\n.loadbias start.txt\n.savebias \"solved bias.txt\""
+    );
+}
+
+/// Choose… beside Start from bias file names the picked file from the
+/// design's folder, with forward slashes, and a file elsewhere whole.
+#[test]
+fn choose_names_the_bias_file_from_the_designs_folder() {
+    use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
+    let dir = design_folder("choose");
+    let mut app = rc();
+    app.state.model.schematic.session.current_file = Some(dir.join("rc.rsch"));
+    super::engine::add_operating_point(&mut app.state);
+    with_op_bias(&mut app, "", "");
+    let mut page = Page::open_on(app, SimulationPage::Analyses);
+    let chosen = |page: &Page| {
+        page.app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("the plan")
+            .instances()
+            .iter()
+            .find_map(|instance| match instance.draft() {
+                rspice_app_state::simulation::plan::AnalysisDraft::OperatingPoint(op) => {
+                    Some(op.bias_load.clone())
+                }
+                _ => None,
+            })
+            .expect("the operating point")
+    };
+
+    script_next_choice(ScriptedChoice::Chose(dir.join("bias").join("start.txt")));
+    page.click("Choose\u{2026}");
+    page.pass(Vec::new());
+    assert_eq!(chosen(&page), "bias/start.txt");
+
+    let elsewhere = std::env::temp_dir().join("elsewhere-bias.txt");
+    script_next_choice(ScriptedChoice::Chose(elsewhere.clone()));
+    page.click("Choose\u{2026}");
+    page.pass(Vec::new());
+    assert_eq!(chosen(&page), elsewhere.display().to_string());
+
+    script_next_choice(ScriptedChoice::Cancelled);
+    page.click("Choose\u{2026}");
+    page.pass(Vec::new());
+    assert_eq!(
+        chosen(&page),
+        elsewhere.display().to_string(),
+        "a cancelled pick leaves the field alone"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Save bias to file writes the solved point beside the design once the run
+/// keeps it, in LTspice's layout, and names the file in the run's log. Start
+/// from bias file reads that file back and the next run starts from it. A
+/// file holding another kind of line is refused before the run, by its line,
+/// and so is one that is not there.
+#[test]
+fn a_bias_file_the_app_saves_starts_the_next_run_and_a_bad_one_is_refused() {
+    let dir = design_folder("app");
+    let mut app = rc();
+    app.state.model.schematic.session.current_file = Some(dir.join("rc.rsch"));
+    super::engine::add_operating_point(&mut app.state);
+    with_op_bias(&mut app, "", "bias.txt");
+    let _ = ran(&mut app, "out");
+    let saved = std::fs::read_to_string(dir.join("bias.txt")).expect("the run saved its point");
+    assert!(saved.starts_with("* .SAVEBIAS from circuit: "), "{saved}");
+    assert!(saved.contains("\n.nodeset "), "{saved}");
+    // The capacitor is open at DC: out sits at the 1 V drive.
+    assert!(saved.contains(" V(out)=1"), "{saved}");
+    let logged = |app: &RSpiceApp| {
+        app.state
+            .model
+            .simulation
+            .retained
+            .runs
+            .iter()
+            .flat_map(|run| run.log.lines().iter().map(|line| line.message.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        logged(&app).iter().any(|line| {
+            line.starts_with("Saved the operating point to ") && line.ends_with("bias.txt")
+        }),
+        "{:?}",
+        logged(&app)
+    );
+
+    with_op_bias(&mut app, "bias.txt", "");
+    let _ = ran(&mut app, "out");
+
+    let refused = |app: &mut RSpiceApp| {
+        app.invalidate_simulation_preflight();
+        start(&mut app.state, &mut app.simulation_controller, false);
+        app.settle_preflight();
+        preflight_blockers(app)
+            .iter()
+            .map(|issue| issue.observed.clone())
+            .collect::<Vec<_>>()
+    };
+    std::fs::write(dir.join("bias.txt"), format!("{saved}R1 a b 1k\n")).expect("spoiled");
+    let blockers = refused(&mut app);
+    assert!(
+        blockers
+            .iter()
+            .any(|issue| issue.contains("bias.txt") && issue.contains("line 4")),
+        "{blockers:?}"
+    );
+    with_op_bias(&mut app, "gone.txt", "");
+    let blockers = refused(&mut app);
+    assert!(
+        blockers
+            .iter()
+            .any(|issue| issue.contains("The bias file gone.txt cannot be read")),
+        "{blockers:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

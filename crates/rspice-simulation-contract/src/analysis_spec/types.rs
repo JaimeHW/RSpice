@@ -112,6 +112,8 @@ pub enum AnalysisSpec {
         violation_devices: Vec<String>,
         violation_source_content_digest: Option<rspice_vocabulary::product::ContentDigest>,
         run_point: OpRunPointContext,
+        #[serde(default, skip_serializing_if = "crate::config::OpBiasFiles::is_empty")]
+        bias_files: crate::config::OpBiasFiles,
     },
     /// DC sweep
     DcSweep {
@@ -632,6 +634,7 @@ impl AnalysisSpec {
             violation_devices: config.violation_devices,
             violation_source_content_digest: config.violation_source_content_digest,
             run_point: config.run_point,
+            bias_files: config.bias_files,
         }
     }
 }

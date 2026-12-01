@@ -774,9 +774,12 @@ const HELD_SELECTION_CEILING: usize = 6;
 /// [`the_run_set_sheet_presses_answer_without_a_dialog`] is theirs. The
 /// Models page's Add file… is the same seam again, model files in; the
 /// window-driven tests in `model_file.rs` script its answer and see the files
-/// come back. Exact, like the others: if the harness ever grows a way to see
-/// any of them, its entry has to go.
+/// come back. The operating point's Choose…, beside Start from bias file, is
+/// the seam once more, a bias file in; `startup.rs` scripts its answer and
+/// sees the field name the file. Exact, like the others: if the harness ever
+/// grows a way to see any of them, its entry has to go.
 const PRESSES_THIS_HARNESS_CANNOT_SEE: &[&str] = &[
+    "analysis options · Operating point: Button \"Choose…\"",
     "Models: Button \"Add file…\"",
     "RunSet: Button \"Export…\"",
     "RunSet: Button \"Import…\"",

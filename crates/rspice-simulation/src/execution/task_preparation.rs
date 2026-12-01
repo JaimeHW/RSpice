@@ -48,6 +48,15 @@ where
                 continue;
             }
         };
+        // An operating point's bias files: the one it starts from read, and
+        // the one it saves to placed, beside the root sheet.
+        let spec = match crate::preparation::bias_files::bind(spec, source_path) {
+            Ok(spec) => spec,
+            Err(error) => {
+                errors.push(format!("{}: {error}", instance.display_name()));
+                continue;
+            }
+        };
         let analysis_line = match crate::analysis_preparation::analysis_spec_to_spice_line(
             &inputs,
             instance.draft(),

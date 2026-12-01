@@ -286,6 +286,90 @@ pub struct OpConfig {
     /// Exact run-point position used by final-point-only retention.
     #[serde(default)]
     pub run_point: OpRunPointContext,
+    /// The bias file the solve starts from and the one it saves to.
+    #[serde(default, skip_serializing_if = "OpBiasFiles::is_empty")]
+    pub bias_files: OpBiasFiles,
+}
+
+/// The bias files an operating point starts from and saves its solved point
+/// to, as LTspice's `.LOADBIAS` and `.SAVEBIAS` name them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpBiasFiles {
+    /// The file whose node voltages the solve starts from, as node sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<Box<OpBiasFile>>,
+    /// The file the solved point is written to once the run keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<Box<OpBiasFile>>,
+}
+
+/// One bias file: the name the form gives, and what preparation found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpBiasFile {
+    /// The file as the form names it, from the root sheet's folder.
+    pub name: String,
+    /// The file preparation resolved the name to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// What preparation read from a file the solve starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl OpBiasFile {
+    /// The file `name` names, nothing resolved yet; `None` for a blank name.
+    pub fn named(name: &str) -> Option<Box<Self>> {
+        let name = name.trim();
+        (!name.is_empty()).then(|| {
+            Box::new(Self {
+                name: name.to_owned(),
+                path: None,
+                text: None,
+            })
+        })
+    }
+
+    /// The name as a deck card writes it: quoted when it holds a space.
+    fn card_name(&self) -> String {
+        if self.name.chars().any(char::is_whitespace) {
+            format!("\"{}\"", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+impl OpBiasFiles {
+    pub const fn is_empty(&self) -> bool {
+        self.load.is_none() && self.save.is_none()
+    }
+
+    /// The cards the files are written as under the analysis's `.op`.
+    pub fn cards(&self) -> Vec<String> {
+        let mut cards = Vec::new();
+        if let Some(load) = &self.load {
+            cards.push(format!(".loadbias {}", load.card_name()));
+        }
+        if let Some(save) = &self.save {
+            cards.push(format!(".savebias {}", save.card_name()));
+        }
+        cards
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (file, field) in [(&self.load, "start from"), (&self.save, "save to")] {
+            if let Some(file) = file
+                && (file.name.trim().is_empty() || file.name.contains(['\n', '\r', '"']))
+            {
+                return Err(format!(
+                    "Name the bias file to {field} on one line, without quotes"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for OpConfig {
@@ -305,12 +389,14 @@ impl Default for OpConfig {
             violation_devices: Vec::new(),
             violation_source_content_digest: None,
             run_point: OpRunPointContext::default(),
+            bias_files: OpBiasFiles::default(),
         }
     }
 }
 
 impl OpConfig {
     pub fn validate(&self) -> Result<(), String> {
+        self.bias_files.validate()?;
         if !self.temperature_celsius.is_finite() || self.temperature_celsius <= -273.15 {
             return Err(
                 "Operating-point temperature must be finite and above absolute zero".into(),

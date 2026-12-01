@@ -28,6 +28,13 @@ pub struct OpDialogState {
     pub save_device_op_idx: usize,
     #[serde(default = "default_accuracy_idx")]
     pub accuracy_idx: usize,
+    /// The bias file the solve starts from, from the root sheet's folder;
+    /// blank for none.
+    #[serde(default)]
+    pub bias_load: String,
+    /// The bias file the solved point is saved to; blank for none.
+    #[serde(default)]
+    pub bias_save: String,
 
     #[serde(default, skip_serializing)]
     pub save_all: Option<bool>,
@@ -69,6 +76,16 @@ impl OpDialogState {
             device_detail_idx: index_of(&OpDeviceDetail::ALL, config.device_detail),
             save_device_op_idx: index_of(&OpSaveDevice::ALL, config.save_device_op),
             accuracy_idx: index_of(&OpAccuracy::ALL, config.accuracy),
+            bias_load: config
+                .bias_files
+                .load
+                .as_ref()
+                .map_or_else(String::new, |file| file.name.clone()),
+            bias_save: config
+                .bias_files
+                .save
+                .as_ref()
+                .map_or_else(String::new, |file| file.name.clone()),
             save_all: None,
             save_op_info: None,
             source_stepping: None,
@@ -128,6 +145,10 @@ impl OpDialogState {
             violation_devices: Vec::new(),
             violation_source_content_digest: None,
             run_point: OpRunPointContext::default(),
+            bias_files: crate::config::OpBiasFiles {
+                load: crate::config::OpBiasFile::named(&self.bias_load),
+                save: crate::config::OpBiasFile::named(&self.bias_save),
+            },
         };
         config.validate()?;
         Ok(config)
