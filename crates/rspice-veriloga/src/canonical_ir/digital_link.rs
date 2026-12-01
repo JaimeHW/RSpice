@@ -118,6 +118,10 @@ struct Layout<'a> {
     /// Where this instance's system call sites, scopes and observers start in
     /// the linked plan's tables.
     tables: TableOffsets,
+    /// The linked plan's entry for each resolution function this instance
+    /// holds, by the position the instance holds it at. Not an offset like
+    /// the tables above: instances share an entry for the same function.
+    resolvers: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -127,7 +131,6 @@ struct TableOffsets {
     observers: u32,
     overrides: u32,
     aliases: u32,
-    resolvers: u32,
 }
 
 /// An instance scope's path with its root renamed to the instance: each
@@ -159,6 +162,15 @@ pub fn link_digital_plans(
     let mut layouts = Vec::new();
     let mut source_count = 0usize;
     let mut tables = TableOffsets::default();
+    // One entry per resolution function, not per instance that uses one. Two
+    // instances of modules that share a package nettype resolve through the
+    // same function, and a net of one tied to a port of the other is a single
+    // net -- which holds only while both sides name the same entry, since a
+    // net carries its resolution in its kind and a tie compares kinds. Keyed
+    // by the name the function is known by, which carries the package or
+    // module it was declared in, so two functions of the same short name in
+    // different scopes stay apart.
+    let mut resolver_ids: BTreeMap<SmolStr, u32> = BTreeMap::new();
     let mut plan = CanonicalDigitalPlan {
         timing: instances[0].plan.timing,
         ..Default::default()
@@ -212,6 +224,13 @@ pub fn link_digital_plans(
             .chain(instance.plan.analog_probes.iter().map(|item| item.span))
             .chain(instance.plan.system_calls.iter().map(|item| item.span))
             .chain(instance.plan.routines.iter().map(|item| item.span))
+            // A resolution function has spans of its own, in the file that
+            // declares it -- which can be a file nothing else of the design
+            // is written in, a package of a real-number-modelling library
+            // being the ordinary case.
+            .chain(instance.plan.real_resolvers.iter().flat_map(|item| {
+                std::iter::once(item.span).chain(item.routines.iter().map(|routine| routine.span))
+            }))
             .chain(instance.plan.overrides.iter().flat_map(|item| {
                 std::iter::once(item.span)
                     .chain(item.value.as_ref().map(|value| value.evaluator.span))
@@ -224,7 +243,21 @@ pub fn link_digital_plans(
             source_files.insert(file, index(source_count, "source file")?);
             source_count += 1;
         }
-        let resolver_base = tables.resolvers;
+        let mut resolver_map = Vec::with_capacity(instance.plan.real_resolvers.len());
+        for resolver in &instance.plan.real_resolvers {
+            // A function a package declares carries the package in its name,
+            // and two instances that use the same package nettype hold the
+            // one function. A function a module declares is that module's
+            // own and its name carries no scope, so two instances that each
+            // declare a `res` hold two functions and are kept apart here.
+            let key: SmolStr = if resolver.name.contains("::") {
+                resolver.name.clone()
+            } else {
+                format!("{}::{}", instance.name, resolver.name).into()
+            };
+            let next = index(resolver_ids.len(), "real nettype resolution function")?;
+            resolver_map.push(*resolver_ids.entry(key).or_insert(next));
+        }
         let first_signal = slots.len();
         for (offset, signal) in instance.plan.signals.iter().enumerate() {
             if offset & 1023 == 0 {
@@ -238,8 +271,14 @@ pub fn link_digital_plans(
             // function, which moves with this instance's entries.
             if let DigitalSignalKind::Real(DigitalRealResolution::Function(resolver)) = signal.kind
             {
+                let Some(&id) = resolver_map.get(resolver.index()) else {
+                    return Err(error(format!(
+                        "digital instance '{}': net '{}' resolves through a function \n                         its own plan does not hold",
+                        instance.name, signal.name
+                    )));
+                };
                 signal.kind = DigitalSignalKind::Real(DigitalRealResolution::Function(
-                    DigitalRealResolverId(resolver.0 + resolver_base),
+                    DigitalRealResolverId(id),
                 ));
             }
             slots.push(signal);
@@ -286,15 +325,9 @@ pub fn link_digital_plans(
             .aliases
             .checked_add(index(instance.plan.signal_aliases.len(), "port alias")?)
             .ok_or_else(|| error("linked port alias count exceeds u32"))?;
-        tables.resolvers = tables
-            .resolvers
-            .checked_add(index(
-                instance.plan.real_resolvers.len(),
-                "real nettype resolution function",
-            )?)
-            .ok_or_else(|| error("linked resolution function count exceeds u32"))?;
         layouts.push(Layout {
             tables: instance_tables,
+            resolvers: resolver_map,
             instance,
             first_signal,
             port_names,
@@ -655,12 +688,16 @@ pub fn link_digital_plans(
         }
         // A resolution function reaches nothing of the design: its body runs
         // against the values of a net's drivers and its own variables, so
-        // only the files its spans name move with it. Each instance keeps its
-        // own entries, in the order it holds them, which is where the signal
-        // kinds copied above were pointed.
-        for resolver in &source.real_resolvers {
+        // only the files its spans name move with it. An instance that names
+        // a function an earlier one already linked adds no entry of its own:
+        // they share the one the signal kinds copied above were pointed at.
+        for (held, resolver) in source.real_resolvers.iter().enumerate() {
+            let id = DigitalRealResolverId(layout.resolvers[held]);
+            if resolver_linked(&plan, id) {
+                continue;
+            }
             let mut resolver = resolver.clone();
-            resolver.id = DigitalRealResolverId(resolver.id.0 + layout.tables.resolvers);
+            resolver.id = id;
             relocate_span(&mut resolver.span, &layout.map);
             for routine in &mut resolver.routines {
                 relocate_span(&mut routine.span, &layout.map);
@@ -875,6 +912,14 @@ fn qualify_probe_node(instance: &str, node: &str) -> String {
     } else {
         format!("{instance}.{node}")
     }
+}
+
+/// Whether an earlier instance already linked the entry `id` names.
+///
+/// Entries are handed out in the order the instances are walked and pushed in
+/// that same order, so an id below the table's length is one already in it.
+fn resolver_linked(plan: &CanonicalDigitalPlan, id: DigitalRealResolverId) -> bool {
+    id.index() < plan.real_resolvers.len()
 }
 
 fn relocate_span(span: &mut SourceSpanRef, map: &DigitalLinkedInstance) {

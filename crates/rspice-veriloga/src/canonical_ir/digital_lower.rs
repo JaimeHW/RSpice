@@ -539,7 +539,7 @@ fn lower_with_analog_variables(
     // is bound to its target's signal once every scope's signals exist.
     let root_references = &digital.signal_references;
     let (mut signals, mut arrays, mut root_signal_ids) =
-        lower_signals(&digital.signals, &resolver_maps[0], |name| {
+        lower_signals(&digital.signals, Some(&resolver_maps[0]), |name| {
             references::is_reference(root_references, name)
         })?;
     let mut elaborated: HashMap<SmolStr, DigitalSignalId> = digital
@@ -607,7 +607,7 @@ fn lower_with_analog_variables(
                     let id = append_signal(
                         &signal.declared,
                         signal.name.clone(),
-                        &resolver_maps[frame + 1],
+                        Some(&resolver_maps[frame + 1]),
                         &mut signals,
                         &mut arrays,
                     );
@@ -2341,7 +2341,7 @@ fn lower_continuous_assign(
 
 fn lower_signals(
     declarations: &[AnalyzedDigitalSignal],
-    resolvers: &[DigitalRealResolverId],
+    resolvers: Option<&[DigitalRealResolverId]>,
     borrowed: impl Fn(&str) -> bool,
 ) -> Result<
     (
@@ -2356,6 +2356,23 @@ fn lower_signals(
     let mut ids = vec![DigitalSignalId::new(0); declarations.len()];
     let mut allocated = HashMap::new();
     for (index, signal) in declarations.iter().enumerate() {
+        // A net that names a `with` clause its scope's table has no entry for
+        // would otherwise resolve as a lone driver does, which is a silent
+        // answer to a broken table rather than a wrong one the author can see.
+        if let (Some(position), Some(table)) = (signal.class.nettype_resolution(), resolvers)
+            && table.get(position as usize).is_none()
+        {
+            return Err(vec![DigitalLoweringDiagnostic::invariant(
+                format!(
+                    "net `{}` resolves through the {} resolution function of its scope, \
+                     which lowered {} of them",
+                    signal.name,
+                    position + 1,
+                    table.len()
+                ),
+                signal.span.into(),
+            )]);
+        }
         if signal.element_alias.is_none() && !borrowed(&signal.name) {
             let id = append_signal(
                 signal,
@@ -2409,7 +2426,7 @@ fn lower_signals(
 fn append_signal(
     signal: &AnalyzedDigitalSignal,
     name: SmolStr,
-    resolvers: &[DigitalRealResolverId],
+    resolvers: Option<&[DigitalRealResolverId]>,
     signals: &mut Vec<DigitalSignal>,
     arrays: &mut Vec<super::digital::DigitalArray>,
 ) -> DigitalSignalId {
@@ -2478,7 +2495,7 @@ fn lower_signal(
     signal: &AnalyzedDigitalSignal,
     id: DigitalSignalId,
     name: SmolStr,
-    resolvers: &[DigitalRealResolverId],
+    resolvers: Option<&[DigitalRealResolverId]>,
 ) -> DigitalSignal {
     // A nettype net names a resolution function by where it stands in its own
     // scope's `with` clauses; `resolvers` says which of the plan's entries
@@ -2488,7 +2505,7 @@ fn lower_signal(
     let resolution = signal
         .class
         .nettype_resolution()
-        .and_then(|index| resolvers.get(index as usize).copied())
+        .and_then(|index| resolvers?.get(index as usize).copied())
         .map(DigitalRealResolution::Function);
     DigitalSignal {
         local: None,
@@ -4803,6 +4820,36 @@ impl ProcessLowerer<'_> {
         };
         match self.resolved_signal(name) {
             Some(signal) => Some(DigitalWriteTarget { signal, select }),
+            None if self.is_driver_array(name) => {
+                // IEEE 1800-2017 section 6.6.7: a resolution function "shall
+                // not resize the dynamic array input argument nor shall it
+                // write to any part of the dynamic array input argument".
+                self.error(
+                    format!(
+                        "`{name}` is the driver array of a nettype's resolution function, \
+                         which cannot be written to or resized; section 6.6.7 of IEEE \
+                         1800-2017 gives the function the net's driver values to read"
+                    ),
+                    span,
+                );
+                None
+            }
+            None if self.driver_array.is_some() => {
+                // Lowering a nettype's resolution function, whose scope holds
+                // its own variables, its parameters and the net's driver
+                // array and nothing else, so an unresolved name is a reach
+                // for the design.
+                self.error(
+                    format!(
+                        "`{name}` is not one of this function's own names; a resolution \
+                         function is entered with the values of the net's drivers and \
+                         nothing else, so its body may use those, its own variables and \
+                         its parameters (IEEE 1800-2017 section 6.6.7)"
+                    ),
+                    span,
+                );
+                None
+            }
             None => {
                 self.error(
                     format!(

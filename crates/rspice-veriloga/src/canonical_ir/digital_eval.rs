@@ -2115,10 +2115,16 @@ impl RealResolverRuntime {
 
     /// Call the function over the values of one net's drivers.
     ///
-    /// `scratch` is the caller's so that a host resolving many nets reuses
-    /// one working set. No step limit is imposed: a resolution function that
-    /// cannot finish is an author's endless loop, and capping it would answer
-    /// a net with a number the function never returned.
+    /// `scratch` is the caller's so that a host resolving one net many times
+    /// reuses one working set. It must not be shared between two different
+    /// functions: each carries its body in a plan of its own, and those
+    /// plans are alike enough -- one process, numbered zero, and no content
+    /// identity -- that a set carried across from another function would be
+    /// taken for this one's and its held values read as this one's.
+    ///
+    /// No step limit is imposed: a resolution function that cannot finish is
+    /// an author's endless loop, and capping it would answer a net with a
+    /// number the function never returned.
     pub fn resolve(
         &self,
         drivers: &[f64],

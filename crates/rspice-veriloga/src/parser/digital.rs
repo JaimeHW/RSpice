@@ -1813,6 +1813,27 @@ impl Parser<'_> {
                 self.current_span(),
             ));
         }
+        if !self.dynamic_arrays.iter().any(|known| *known == array) {
+            // Over an array with declared bounds, IEEE 1800-2017 section
+            // 12.7.3 iterates *those* bounds, so `foreach (mem[i])` over
+            // `mem [1:4]` runs `i` from 1 to 4 and not from 0. This loop is
+            // built for the driver array of a nettype's resolution function,
+            // which has no declared bounds and starts at zero, so an array
+            // that has them is refused rather than iterated from zero.
+            return Err(ParseError::new(
+                ParseErrorKind::UnsupportedConstruct {
+                    context: "foreach".to_string(),
+                    found: format!(
+                        "`foreach ({array}[{index}])`: this compiler iterates the driver \
+                         array of a nettype's resolution function; over an array with \
+                         declared bounds a `foreach` iterates those bounds (IEEE \
+                         1800-2017 section 12.7.3), which it does not do yet -- write a \
+                         `for` loop over the array's own bounds"
+                    ),
+                },
+                array_span,
+            ));
+        }
         self.expect(TokenKind::RBracket)?;
         self.expect(TokenKind::RParen)?;
         let body = self.parse_digital_statement()?;

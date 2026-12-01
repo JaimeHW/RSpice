@@ -22,7 +22,7 @@ impl<'a> ConnectionShapes<'a> {
         // already has its target's shape.
         // Shapes only: what a connection needs of a signal is its width and
         // its value domain, so how a real net resolves is never read here.
-        let (signals, arrays, ids) = lower_signals(&digital.signals, &[], |_| false)?;
+        let (signals, arrays, ids) = lower_signals(&digital.signals, None, |_| false)?;
         let constants = constants::resolve(
             &digital.constants,
             digital.time_scale,

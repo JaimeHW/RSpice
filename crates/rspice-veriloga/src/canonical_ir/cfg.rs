@@ -973,8 +973,10 @@ pub enum CfgValueKind {
     /// derivation of anything in the function.
     DigitalResolverDriverCount,
     /// One driver's value, inside a nettype's resolution function:
-    /// `drivers[index]` of its driver array. An index outside the array
-    /// refuses the resolution rather than answering a value no driver has.
+    /// `drivers[index]` of its driver array. An index outside the array,
+    /// one that is negative and one carrying `x` all read as the element
+    /// type's default, which IEEE 1800-2017 section 7.4.6 and its Table 7-1
+    /// make 0.0 for a `real`.
     DigitalResolverDriver {
         index: ValueId,
     },

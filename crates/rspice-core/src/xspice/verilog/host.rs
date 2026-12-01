@@ -2226,7 +2226,12 @@ impl DigitalHost {
             self.schedule_pending_drives(tick)?;
             self.store.drain_transitions_into(drained);
             if drained.is_empty() {
-                return Ok(());
+                // Asked once more on the way out: the settling above can
+                // fail while producing no transition at all -- a resolution
+                // function that answers the value its net already holds, and
+                // fails -- and a failure left in the store would then be
+                // reported against whatever ran next, or not at all.
+                return self.check_evaluation_failures();
             }
             // A module path's source changing (IEEE 1364-2005 section 14).
             self.note_path_changes(drained, tick);

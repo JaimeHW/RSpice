@@ -284,6 +284,13 @@ endmodule
 /// weights driver `i` by `i + 1`, so a net whose drivers are declared `a`
 /// then `b` resolves differently from one declared `b` then `a`, and neither
 /// answer depends on which process ran last.
+///
+/// Which order that is, the standard does not say: section 6.6.7 describes
+/// the array's contents and its size and fixes no order for its entries. So
+/// declaration order is this compiler's choice, taken because it is the one
+/// order a reader can see in the source, and what the test pins is that the
+/// answer does not move with the schedule. A library that wants an answer
+/// that holds in every tool resolves without regard to the order.
 #[test]
 fn a_resolution_functions_driver_array_follows_the_declaration_order() {
     let source = |first: &str, second: &str| {

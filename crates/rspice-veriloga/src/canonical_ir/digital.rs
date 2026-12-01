@@ -422,11 +422,6 @@ impl DigitalRealResolution {
         }
     }
 
-    /// Whether a net of this resolution admits more than one driver.
-    pub const fn folds_drivers(self) -> bool {
-        !matches!(self, Self::Single)
-    }
-
     /// Whether a net of this resolution resolves through a function the
     /// nettype's author wrote (IEEE 1800-2017 section 6.6.7) rather than
     /// through one of the Verilog-AMS rules the kernel holds itself.

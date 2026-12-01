@@ -246,7 +246,17 @@ impl CanonicalDigitalPlan {
                 &self.system_calls,
                 &self.observers,
                 &self.routines,
-                (&self.overrides, &self.strength, &self.delays),
+                // A plan whose nets resolve through different functions is a
+                // different plan: a checkpoint taken under one of them must
+                // not be accepted against another, since the net's value is
+                // whatever its function answers. Grouped with the three
+                // below because a tuple is serialized up to sixteen wide.
+                (
+                    &self.overrides,
+                    &self.strength,
+                    &self.delays,
+                    &self.real_resolvers,
+                ),
             ),
         )
         .map_err(|detail| error(format!("cannot hash digital plan: {detail}")))?;
@@ -258,6 +268,10 @@ impl CanonicalDigitalPlan {
             .map(|process| &process.function)
             .chain(self.observers.iter().map(|observer| &observer.function))
             .chain(self.routines.iter().map(|routine| &routine.function))
+            .chain(self.real_resolvers.iter().flat_map(|resolver| {
+                std::iter::once(&resolver.function)
+                    .chain(resolver.routines.iter().map(|routine| &routine.function))
+            }))
             .chain(
                 self.overrides
                     .iter()
@@ -691,6 +705,17 @@ impl CanonicalDigitalPlan {
                         resolver.name
                     )));
                 }
+            }
+            // The value its call answers has to be one of its entry
+            // function's, or reading the answer indexes past that function's
+            // values. A plan read back from an artifact is checked here and
+            // nowhere else, so an id outside the table would otherwise reach
+            // the interpreter.
+            if usize::from(resolver.result) >= resolver.function.values.len() {
+                return Err(error(format!(
+                    "the resolution function `{}` must answer one of its own values",
+                    resolver.name
+                )));
             }
         }
         let mut stand_ins = HashSet::new();
