@@ -503,6 +503,37 @@ fn compact_models_keep_the_checksum() {
 }
 
 #[test]
+fn a_core_s_windings_carry_its_power() {
+    for (title, windings, load) in [
+        ("one winding", "l1 2 0 200\nk1 l1 1 nlcore\n", "r1"),
+        (
+            "two windings",
+            "l1 2 0 200\nl2 3 0 100\nr2 3 0 1k\nk1 l1 l2 1 nlcore\n",
+            "r2",
+        ),
+    ] {
+        let deck = format!(
+            "* a nonlinear core, {title}\nvs 1 0 sin(0 1 1k)\nr1 1 2 1k\n{windings}\
+             .model nlcore core gap=.1 path=1 area=1e-4\n\
+             .options effinput=vs effload={load}\n.end\n"
+        );
+        let result = run(&deck, 2e-3, 2e-6);
+        let report = report(&result);
+        assert!(
+            report.uncovered.is_empty(),
+            "{title}: {:?}",
+            report.uncovered
+        );
+        assert!(
+            report.checksum_holds(),
+            "{title}: checksum {} J against {} J",
+            report.checksum,
+            report.checksum_tolerance
+        );
+    }
+}
+
+#[test]
 fn a_report_naming_a_device_the_circuit_lacks_is_refused_before_it_solves() {
     let deck = "\
 * no such load

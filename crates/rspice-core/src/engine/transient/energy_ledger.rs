@@ -39,7 +39,9 @@ use crate::device::mosfet::b3soi::common::SoiCompanionCurrents;
 use crate::netlist::EfficiencyOptions;
 
 /// The device families whose terminal currents the ledger reads, as
-/// [`crate::circuit::CircuitData::device_inventory`] names them. A K card has no terminals.
+/// [`crate::circuit::CircuitData::device_inventory`] names them. A K card has no terminals, and
+/// a magnetic core has none of its own: its windings are inductors the ledger reads, so its loss
+/// and its stored energy are theirs.
 const COVERED_FAMILIES: &[&str] = &[
     "resistor",
     "capacitor",
@@ -67,6 +69,7 @@ const COVERED_FAMILIES: &[&str] = &[
     "iswitch",
     "switch",
     "coupling",
+    "core",
 ];
 
 /// How one part of a device draws its terminal currents.
