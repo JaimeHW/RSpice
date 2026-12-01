@@ -153,6 +153,7 @@ pub(crate) fn run_setup_dialog(
     let mut restore_pressed = false;
     let choice = Dialog::new(format!("Setup of {}", reading.name), "Close")
         .size(DialogSize::SimulationWorkflow)
+        .description("Shows the settings this run ran with beside its test's settings now.")
         // As tall as the window allows whichever the filter shows, so the
         // bar stays where it is and the list scrolls inside the table.
         .fill_available_height()

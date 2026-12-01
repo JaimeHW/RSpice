@@ -562,6 +562,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Results workspace", 0),
     ("analysis options · Operating point", 12),
     ("compare tests", 0),
+    ("setup of this run", 8),
     ("design variable import", 12),
 ];
 
@@ -707,7 +708,9 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 ///
 /// The plan manager and the clone dialog went, the tests list in their
 /// place, and Compare came (196).
-const PRESSED_FLOOR: usize = 196;
+///
+/// Setup of this run came with its eight controls (204).
+const PRESSED_FLOOR: usize = 204;
 
 /// Controls that are wired to nothing.
 ///
@@ -749,7 +752,10 @@ const DEAD_CONTROLS: &[&str] = &[];
 ///
 /// Five since Corners & sweeps chooses its run mode: its selected "Sweeps and
 /// corners" holds its selection the same way.
-const HELD_SELECTION_CEILING: usize = 5;
+///
+/// Six since Setup of this run: its fixture shows every setting, and its
+/// selected "All" holds its selection the same way.
+const HELD_SELECTION_CEILING: usize = 6;
 
 /// Presses whose whole product leaves this process.
 ///
@@ -818,6 +824,7 @@ const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("RunSet", 1, 0),
     ("Solver", 1, 0),
     ("analysis options · Operating point", 2, 0),
+    ("setup of this run", 1, 0),
 ];
 
 /// Modals a sweep press opened that Escape does not close here.
@@ -1144,7 +1151,8 @@ surface_press_cases! {
     (22, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
     (23, "compare tests", every_control_on_the_compare_dialog_answers_its_press),
-    (24, "design variable import",
+    (24, "setup of this run", every_control_on_the_setup_of_this_run_answers_its_press),
+    (25, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 
