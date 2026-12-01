@@ -7181,13 +7181,15 @@ R1 a b 1
         assert_eq!(efficiency.input.as_deref(), Some("Vin"));
         assert_eq!(efficiency.load.as_deref(), Some("Rout"));
         assert!(efficiency.requested());
-        let plain = Netlist::parse("plain
+        let plain = Netlist::parse(
+            "plain
 V1 a 0 1
 R1 a 0 1k
 .tran 1u 1m
 .end
-")
-            .expect("a plain deck parses");
+",
+        )
+        .expect("a plain deck parses");
         assert!(!plain.options.efficiency.requested());
         let error = Netlist::parse(
             "bad efficiency option
