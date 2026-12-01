@@ -1,0 +1,106 @@
+//! A run's setup given back to its test, as one step of the test's history.
+//!
+//! The run keeps the setup it ran; restoring it makes every part of the
+//! test what the run ran with, through one plan transaction, recorded as
+//! one step that Undo takes back whole. The design is never touched: a run
+//! keeps which design it ran, not a copy of it.
+
+use super::*;
+use crate::product::RunId;
+use rspice_simulation_contract::run_setup::TestSetup;
+
+impl SetupParts {
+    /// Every part of the setup.
+    pub const ALL: Self = Self::OPTIONS
+        .and(Self::SAVE_POLICY)
+        .and(Self::MODEL_BINDINGS)
+        .and(Self::PLAN_DATA)
+        .and(Self::ANALYSES)
+        .and(Self::RUN_SET)
+        .and(Self::REFERENCE_PVT)
+        .and(Self::DESIGN_CONFIGURATION)
+        .and(Self::SOA_CHECKS);
+}
+
+impl SetupSnapshot {
+    /// Every part of the setup as `setup` holds it.
+    fn of_test_setup(setup: &TestSetup) -> Self {
+        let document = &setup.document;
+        Self {
+            plan: Some((document.source_plan_id, document.source_revision)),
+            parts: SetupParts::ALL,
+            options: Some(Box::new(document.options.clone())),
+            save_policy: Some(Box::new(document.save_policy)),
+            model_bindings: Some(document.model_bindings.clone()),
+            plan_data: Some(Some(Box::new(setup.payload.clone()))),
+            analyses: Some(Box::new(document.analysis_plan.clone())),
+            run_set: Some(Box::new(document.run_set.snapshot())),
+            reference_pvt: Some(document.reference_pvt),
+            design_configuration: Some(document.design_configuration),
+            soa_checks: Some(document.soa_checks.clone().map(Box::new)),
+        }
+    }
+}
+
+impl Model {
+    /// The setup the run `run` ran, read back as its test's, with the run's
+    /// name. Refused, in a sentence naming the run, where the run is gone,
+    /// no test made it, or its test has since been deleted.
+    pub fn run_setup(&self, run: RunId) -> Result<(String, TestSetup), String> {
+        let run = self
+            .simulation
+            .retained
+            .run_by_stable_id(run)
+            .ok_or("That run is no longer kept.")?;
+        let name = run.name().to_owned();
+        let kept = run
+            .setup
+            .as_ref()
+            .ok_or_else(|| format!("{name} was not made by a test, so it has no setup."))?;
+        let setup =
+            TestSetup::read(kept).map_err(|_| format!("{name}'s setup could not be read."))?;
+        Ok((name, setup))
+    }
+
+    /// Make the test that ran `run` take back the setup the run ran, as one
+    /// step of Undo, opening the test first when another is open. The design
+    /// is left as it is. Refused in a sentence where the run's test has been
+    /// deleted, the project cannot be edited, or the test already stands as
+    /// the run ran it.
+    pub fn restore_run_setup(&mut self, run: RunId) -> Result<String, String> {
+        let (name, setup) = self.run_setup(run)?;
+        let test = setup.test();
+        if self.sim_setup.plan_name(test).is_none() {
+            return Err(format!(
+                "The test that made {name} has been deleted, so its setup cannot be restored."
+            ));
+        }
+        if !self.project_open.is_open() {
+            return Err(format!(
+                "{name}'s setup cannot be restored without an open project."
+            ));
+        }
+        if self.safe_mode.project_read_only() {
+            return Err(format!(
+                "{name}'s setup cannot be restored while the project is read-only."
+            ));
+        }
+        let now = TestSetup::of(
+            &self.sim_setup,
+            &self.workspace.content.simulation_plan_payloads,
+            test,
+        )?;
+        if !rspice_simulation_contract::setup_compare::differ(&setup, &now) {
+            return Err(format!("The test is already set as {name} ran it."));
+        }
+        self.open_test(test)?;
+        let before = self.setup_snapshot(SetupParts::ALL);
+        let detail = format!("Restored the setup of {name}.");
+        restore(self, test, &SetupSnapshot::of_test_setup(&setup), &detail)?;
+        self.record_setup_change(&format!("{name} setup"), before);
+        Ok(detail)
+    }
+}
+
+#[cfg(test)]
+mod tests;
