@@ -36,7 +36,9 @@ mod grouped;
 
 use grouped::points_table;
 pub(crate) use grouped::specification_facts;
-pub(super) use grouped::{MARK_COLUMN_W, failure_wash, limit_runs, reading, reading_cell};
+pub(super) use grouped::{
+    MARK_COLUMN_W, failure_wash, limit_runs, reading, reading_cell, used_fraction,
+};
 
 /// The transposed arrangement's table: a specification a row.
 const SPECIFICATIONS_ID: &str = "verify.corners";
@@ -913,12 +915,22 @@ pub(super) fn corners_csv(sheet: &Sheet, transposed: bool, failing_only: bool) -
 
 /// Write the sheet as Corners shows it to a file the reader picks.
 fn export_corners(cx: &mut Cx<'_, SimulateFeature>, csv: &str) {
+    export_csv(cx, ("Export Corners", "corners.csv", "corners"), csv);
+}
+
+/// Write `csv` to a file the reader picks: the dialog's title, the file's
+/// default name, and what was exported, as a refusal names it.
+pub(super) fn export_csv(
+    cx: &mut Cx<'_, SimulateFeature>,
+    (title, default_name, what): (&str, &str, &str),
+    csv: &str,
+) {
     use crate::workbench::workflows::export_workflow::SaveDialogConfig;
 
     let result: Result<(), String> = (|| {
         let Some(path) = cx.handles.export_io.show_save_dialog(SaveDialogConfig {
-            title: "Export Corners",
-            default_name: "corners.csv",
+            title,
+            default_name,
             filter_name: "Comma-separated values",
             filter_extensions: &["csv"],
         })?
@@ -932,7 +944,7 @@ fn export_corners(cx: &mut Cx<'_, SimulateFeature>, csv: &str) {
     })();
     record_action(
         &mut cx.state.verification,
-        result.map_err(|error| format!("The corners were not exported: {error}")),
+        result.map_err(|error| format!("The {what} were not exported: {error}")),
     );
 }
 
@@ -1077,6 +1089,7 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         runs: &RunChoice::default(),
         summary,
         actions: &actions,
+        views: None,
     }
     .show(ui);
     let action = output

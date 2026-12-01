@@ -29,7 +29,7 @@ use crate::workbench::simulate::SimulateFeature;
 pub(in crate::workbench) fn verify(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     match cx.state.verification_page {
         VerificationPage::Specifications => specification::specifications(ui, cx),
-        VerificationPage::MonteCarlo => monte_carlo::show(ui, cx.model, &cx.state.verification),
+        VerificationPage::MonteCarlo => monte_carlo::show(ui, cx),
         VerificationPage::Corners => point::show(ui, cx.model, &cx.state.verification),
         VerificationPage::Checks => check::check(ui, cx.model, &cx.state.verification),
         VerificationPage::Reference => reference::reference(ui, &cx.state.verification),

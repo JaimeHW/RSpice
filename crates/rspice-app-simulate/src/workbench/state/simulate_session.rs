@@ -108,6 +108,30 @@ pub struct ReferenceToleranceDraft {
     pub focus: bool,
 }
 
+/// The two ways Monte Carlo shows a run: each specification's yield, or
+/// each trial's values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonteCarloView {
+    #[default]
+    Yield,
+    Trials,
+}
+
+/// What the Monte Carlo inspector states: a specification, at the point its
+/// row stands for when the trials ran at several, or one trial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MonteCarloChoice {
+    Specification {
+        measurement: String,
+        point: Option<usize>,
+    },
+    /// A trial, by the analysis that ran it and its number.
+    Trial {
+        analysis: usize,
+        number: Option<usize>,
+    },
+}
+
 /// The limit cell of the Monte Carlo table, open for entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YieldLimitDraft {
@@ -220,16 +244,36 @@ pub struct VerificationSessionState {
     /// specifications with none.
     #[serde(default)]
     pub corners_failing_only: bool,
-    /// The Monte Carlo table's selected specification, sort and scroll.
+    /// Monte Carlo shows its yield per specification, or its trials.
+    #[serde(default)]
+    pub monte_carlo_view: MonteCarloView,
+    /// The Yield view's selected specification, sort and scroll.
     #[serde(skip)]
     pub monte_carlo_table: crate::ui::widgets::table::TableState,
-    /// The selected specification's failing trials: the selected trial.
+    /// The Trials view's selected trial, sort, folds and scroll.
     #[serde(skip)]
     pub monte_carlo_trials_table: crate::ui::widgets::table::TableState,
-    /// The point the Monte Carlo view states its trials at, by its place in
-    /// the run's points; `None` states every point's trials together.
+    /// The point the Trials view shows the trials of, by its place in the
+    /// run's points, when the trials ran at several.
     #[serde(skip)]
     pub monte_carlo_point: Option<usize>,
+    /// The campaign the Trials view shows, by its place among the run's,
+    /// when the specifications were judged over different trials.
+    #[serde(skip)]
+    pub monte_carlo_campaign: Option<usize>,
+    /// The Trials view shows only the trials that fail a specification.
+    #[serde(default)]
+    pub monte_carlo_failing_only: bool,
+    /// The specifications the Trials view hides, by measurement.
+    #[serde(default)]
+    pub monte_carlo_hidden: Vec<String>,
+    /// What the Monte Carlo inspector states.
+    #[serde(skip)]
+    pub monte_carlo_chosen: Option<MonteCarloChoice>,
+    /// The inspector draws a specification's trials as a quantile plot
+    /// rather than a histogram.
+    #[serde(default)]
+    pub monte_carlo_quantile: bool,
     /// The Checks view's table: its selection, sort and sideways scroll.
     #[serde(skip)]
     pub checks_table: crate::ui::widgets::table::TableState,

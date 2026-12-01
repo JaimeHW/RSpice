@@ -87,6 +87,7 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         runs: &RunChoice::default(),
         summary: (total > 0).then(|| checks_summary(checks)),
         actions: shown,
+        views: None,
     }
     .show(ui);
     let clicked = output.action.and_then(|index| shown.get(index));

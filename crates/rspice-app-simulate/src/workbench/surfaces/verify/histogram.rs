@@ -1,33 +1,21 @@
-//! The distribution of one Monte Carlo output, drawn as a histogram.
-//!
-//! It is the Results histogram's plot: the same renderer, axes, engineering
-//! ticks with the unit stated once at the axis end, outlined bars, tagged
-//! markers and washed fail zone. It is drawn in the page's inks on the page's
-//! ground, since it shares one frame with the failing-trial list beside it.
+//! The distribution of one Monte Carlo output, binned.
 //!
 //! What is Verify's own: the trials the verification sheet fails, guard band
-//! and all, are stacked at each bar's foot in the error tone; the histogram
-//! only counts them. A limit is the strong rule, tagged with its value at its
-//! top; the mean is a dot with a drop line, tagged `µ`; mean ± 3 standard
-//! deviations are thin dashed rules. The bins are laid so a limit falls on a
-//! bin edge.
+//! and all, are counted at each bin apart from the rest; the histogram only
+//! counts them. The bins are laid so a limit falls on a bin edge, and the
+//! axis reaches the samples, the limits and the mean ± 3 standard
+//! deviations.
 //!
 //! Everything is computed from the exact retained samples. A run that kept no
 //! samples has no histogram.
 
-use egui::{Context, Rect, Stroke, Ui, pos2};
+use egui::{Color32, Context};
 
-use crate::ui::plot::{self, Axis, InteractionMode, Marker, MarkerShape, PlotSpec, XScale};
 use crate::ui::tokens::Tokens;
 
 /// The count axis's headroom over the tallest bar, as the Results histogram
 /// leaves it, so the tags at the top stand clear of the bars.
 const HEADROOM: f64 = 1.18;
-/// How far below the limits' tags the ±3σ tags sit, so the two rows never
-/// collide.
-const SIGMA_TAG_DROP: f32 = 20.0;
-/// Width of a limit's rule: the strongest line on the plot.
-const LIMIT_RULE_W: f32 = 2.0;
 
 /// Which side of a limit fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +70,7 @@ impl HistogramModel {
     }
 
     /// The bin `value` falls in.
-    fn bin_at(&self, value: f64) -> Option<usize> {
+    pub(super) fn bin_at(&self, value: f64) -> Option<usize> {
         self.edges
             .windows(2)
             .position(|edge| edge[0] <= value && value < edge[1])
@@ -200,171 +188,22 @@ pub(super) fn tick_text(value: f64, step: f64, unit: &str) -> String {
     )
 }
 
-/// The plot's description of `model`: where its rules stand, what its tags
-/// say and how it reads under the pointer. Bars and limit rules are painted
-/// by the caller's underlay.
-pub(super) fn histogram_spec<'a>(
-    unit: &str,
-    model: &HistogramModel,
-    accessible: (&'a str, &'a str),
-    tokens: &Tokens,
-) -> PlotSpec<'a> {
-    let c = tokens.color;
-    let (low, high) = model.axis;
-    let mut spec = PlotSpec::new(
-        Axis::linear(low, high, unit),
-        XScale::Linear,
-        Axis::linear_with(0.0, model.count_top(), "trials", 5),
-    )
-    .accessible_name(accessible.0)
-    .accessible_detail(accessible.1);
-    if model.std_dev > 0.0 {
-        for (side, tag) in [(-3.0, "\u{2212}3\u{03c3}"), (3.0, "+3\u{03c3}")] {
-            spec.markers.push(Marker {
-                label_dy: SIGMA_TAG_DROP,
-                ..Marker::limit_line(model.mean + side * model.std_dev, c.text_dim, tag)
-            });
-        }
-    }
-    spec.markers.push(Marker {
-        x: model.mean,
-        y: model.count_top() * 0.86,
-        color: c.accent,
-        label: format!("\u{00b5} {}", super::format_value(model.mean, unit)),
-        drop_line: true,
-        label_dy: 0.0,
-        shape: MarkerShape::Point,
-    });
-    for bound in &model.limits {
-        spec.markers
-            .push(Marker::limit_line(bound.value, c.err, bound.tag(unit)));
-    }
-    spec
-}
-
-/// Paint `model` across the rest of `ui`, as the Results histogram paints a
-/// distribution, with the failing trials stacked at each bar's foot.
-pub(super) fn paint_histogram(ui: &mut Ui, output: &str, unit: &str, model: &HistogramModel) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    #[cfg(any(test, feature = "test-support"))]
-    super::raster::probe(ui, "histogram", ui.available_rect_before_wrap());
-    let total = model.counts.iter().sum::<usize>();
-    let failing = model.failing.iter().sum::<usize>();
-    let name = format!("{output} histogram");
-    let detail = format!(
-        "{total} trials, {failing} failing; bin counts {}",
-        model
-            .counts
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let mut spec = histogram_spec(unit, model, (&name, &detail), &t);
-    let (low, high) = model.axis;
-    // The failing part of a bar takes the passing part's wash in the error
-    // tone, and its outline in the error ink.
-    let fail_fill = c
-        .err
-        .gamma_multiply(f32::from(c.accent_dim.a()) / f32::from(u8::MAX));
-    spec.underlay = Some(Box::new(move |painter, mapper| {
-        // The fail zones washed, as the Results histogram washes them.
-        let wash = c.err.gamma_multiply(0.09);
-        for bound in &model.limits {
-            let x = mapper.x(bound.value.clamp(low, high));
-            let zone = match bound.side {
-                Side::Floor => mapper.rect.with_max_x(x),
-                Side::Ceiling => mapper.rect.with_min_x(x),
-            };
-            painter.rect_filled(zone, 0.0, wash);
-        }
-        let bar = |from: usize, to: usize, edge: &[f64]| {
-            let left = mapper.x(edge[0]) + 1.0;
-            let right = (mapper.x(edge[1]) - 1.0).max(left + 1.0);
-            Rect::from_min_max(
-                pos2(left, mapper.y(to as f64)),
-                pos2(right, mapper.y(from as f64)),
-            )
-        };
-        for ((edge, &count), &failing) in model
-            .edges
-            .windows(2)
-            .zip(&model.counts)
-            .zip(&model.failing)
-        {
-            if count > failing {
-                painter.rect(
-                    bar(failing, count, edge),
-                    0.0,
-                    c.accent_dim,
-                    Stroke::new(1.0, c.accent),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            if failing > 0 {
-                painter.rect(
-                    bar(0, failing, edge),
-                    0.0,
-                    fail_fill,
-                    Stroke::new(1.0, c.err),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-        for bound in &model.limits {
-            let x = mapper.x(bound.value).round();
-            painter.vline(x, mapper.rect.y_range(), Stroke::new(LIMIT_RULE_W, c.err));
-        }
-    }));
-    let readout = |value: f64| {
-        let mut rows = vec![
-            (output.to_owned(), super::format_value(value, unit)),
-            (
-                "Trials".to_owned(),
-                model
-                    .bin_at(value)
-                    .map_or(0, |bin| model.counts[bin])
-                    .to_string(),
-            ),
-        ];
-        if let Some(failing) = model
-            .bin_at(value)
-            .map(|bin| model.failing[bin])
-            .filter(|failing| *failing > 0)
-        {
-            rows.push(("Failing".to_owned(), failing.to_string()));
-        }
-        rows
-    };
-    // The bins are the sheet's own, so the reader reads them rather than
-    // pans or zooms them.
-    plot::set_interaction_mode(ui.ctx(), InteractionMode::Select);
-    let _inks = PageInks::wear(ui.ctx());
-    let _ = plot::show(
-        ui,
-        &spec,
-        &mut plot::DecimationCache::default(),
-        None,
-        Some(&readout),
-    );
-}
-
 /// The page's inks in place of the canvas theme's while a plot that sits on
-/// the page draws, and the canvas theme's again once it has: the plot's
-/// ground is the page's, so its ticks, grid and frame take the page's tones
-/// in either mode.
-struct PageInks {
+/// the page or a panel draws, and the canvas theme's again once it has: the
+/// plot's ground is the one it stands on, so its ticks, grid and frame take
+/// the page's tones in either mode.
+pub(super) struct PageInks {
     ctx: Context,
     worn: Tokens,
 }
 
 impl PageInks {
-    fn wear(ctx: &Context) -> Self {
+    /// Wear the page's inks over `ground` until the guard drops.
+    pub(super) fn wear(ctx: &Context, ground: Color32) -> Self {
         let worn = (*Tokens::get(ctx)).clone();
         let mut page = worn.clone();
         let c = &mut page.color;
-        c.canvas_bg = c.bg_app;
+        c.canvas_bg = ground;
         c.canvas_grid = c.border;
         c.canvas_frame = c.border_strong;
         c.canvas_text = c.text;

@@ -42,7 +42,8 @@ use regression_contract::*;
 use specifications::specifications;
 
 pub(crate) use corners::{FactSection, point_facts, specification_facts};
-pub(crate) use monte_carlo::{campaign_facts, monte_carlo_gate, trial_facts, yields_below_gate};
+pub(crate) use monte_carlo::inspect::show as monte_carlo_inspector;
+pub(crate) use monte_carlo::{monte_carlo_gate, yields_below_gate};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let page = cx.state.verification_page;
@@ -73,6 +74,18 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             VerificationPage::Reference => reference_view(ui, cx),
         }
     });
+}
+
+/// The inspector's heading while Verify shows Monte Carlo, and the kind of
+/// thing it states: the chosen specification or trial; `None` with nothing
+/// chosen, or on another page.
+pub fn monte_carlo_heading(
+    model: &Model,
+    simulate: &SimulateState,
+) -> Option<(String, &'static str)> {
+    (simulate.verification_page == VerificationPage::MonteCarlo)
+        .then(|| monte_carlo::inspect::heading(model, &simulate.verification))
+        .flatten()
 }
 
 /// Whether the window is phone-width, the width the app's own layout turns

@@ -329,6 +329,23 @@ const MONTE_CARLO_SEED: u64 = 0x1A2B;
 /// `trials`, each measuring its own (name, unit, value)s. Only an output
 /// every trial measured is a variable of the family.
 fn campaign(seed: u64, trials: Vec<Vec<(&str, &str, f64)>>) -> AnalysisResult {
+    campaign_of(
+        seed,
+        trials
+            .into_iter()
+            .map(|trial| {
+                trial
+                    .into_iter()
+                    .map(|(name, unit, value)| (name, unit, Some(value)))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// [`campaign`] whose trials may leave a measurement without a value, as a
+/// trial that did not finish does.
+fn campaign_of(seed: u64, trials: Vec<Vec<(&str, &str, Option<f64>)>>) -> AnalysisResult {
     let count = trials.len();
     let names = trials
         .first()
@@ -343,7 +360,7 @@ fn campaign(seed: u64, trials: Vec<Vec<(&str, &str, f64)>>) -> AnalysisResult {
                     trial
                         .iter()
                         .find(|(measured, _, _)| measured == name)
-                        .map(|(_, _, value)| *value)
+                        .and_then(|(_, _, value)| *value)
                 })
                 .collect::<Option<Vec<f64>>>()?;
             let mean = samples.iter().sum::<f64>() / count as f64;
@@ -380,9 +397,11 @@ fn campaign(seed: u64, trials: Vec<Vec<(&str, &str, f64)>>) -> AnalysisResult {
                             (*unit).to_owned(),
                         )),
                         name: (*name).to_owned(),
-                        value: Some(*value),
-                        passed: true,
-                        error: None,
+                        value: *value,
+                        passed: value.is_some(),
+                        error: value
+                            .is_none()
+                            .then(|| "The trial did not converge.".to_owned()),
                     })
                     .collect(),
             )
@@ -523,6 +542,42 @@ pub fn seed_monte_carlo_at_two_points(model: &mut Model) {
         ],
     );
     set_limits(model, vec![limit("gain", Some(40.0), None, "dB")]);
+    refresh_verification(model);
+}
+
+/// One seeded Monte Carlo campaign: its point (process, supply,
+/// temperature) or none, and each trial's (name, unit, value)s, a `None`
+/// value a measurement the trial did not finish.
+pub type SeededCampaign<'a> = (
+    Option<(&'a str, f64, f64)>,
+    Vec<Vec<(&'a str, &'a str, Option<f64>)>>,
+);
+
+/// One Monte Carlo campaign per entry of `campaigns`, judged against
+/// `limits`.
+pub fn seed_monte_carlo_campaigns(
+    model: &mut Model,
+    campaigns: Vec<SeededCampaign<'_>>,
+    limits: Vec<SpecEntry>,
+) {
+    let source = AnalysisInstanceId::new();
+    let analyses = campaigns
+        .into_iter()
+        .enumerate()
+        .map(|(index, (point, trials))| {
+            let seed = MONTE_CARLO_SEED + 0x100 * index as u64;
+            match point {
+                Some((process, volts, celsius)) => attributed_at(
+                    campaign_of(seed, trials),
+                    source,
+                    run_set_point(process, volts, celsius),
+                ),
+                None => attributed(campaign_of(seed, trials)),
+            }
+        })
+        .collect();
+    seed_analyses(model, analyses);
+    set_limits(model, limits);
     refresh_verification(model);
 }
 

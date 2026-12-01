@@ -88,7 +88,7 @@ pub(in super::super) fn reading(value: f64, unit: &str) -> Vec<TextRun> {
 /// How much of its limit `value` uses: its share of a ceiling, a floor's
 /// share of it, or its distance from a range's middle over half the range;
 /// `None` for a specification with no limit.
-fn used_fraction(row: &Row, value: f64) -> Option<f32> {
+pub(in super::super) fn used_fraction(row: &Row, value: f64) -> Option<f32> {
     let used = match row.comparison.bounds() {
         (None, Some(max)) if max > 0.0 => value / max,
         (Some(min), None) if min > 0.0 && value > 0.0 => min / value,

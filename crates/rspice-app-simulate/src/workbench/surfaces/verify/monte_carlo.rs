@@ -1,18 +1,20 @@
-//! Monte Carlo: the yield of every specification over the run's trials.
+//! Monte Carlo: what the run's trials gave each specification, in two views.
 //!
-//! One row per specification the trials answered, its limit beside its
-//! statistics, as the ADE Assembler yield view and the ADS yield summary put
-//! them: the yield with its confidence interval, the distribution's mean,
-//! sigma and extremes, its capability, and how many trials failed. Under the
-//! table, the selected row's histogram beside the trials that failed it (over
-//! them on a phone), one frame filling the page to the dock; a trial opens in
-//! Results as the one member of its family. Nothing selected, the view
-//! selects the first row whose yield does not hold, else the first.
+//! Yield, as it opens: a row per specification, its limit entered in its
+//! cell, its trials drawn small, its yield on a meter beside the interval,
+//! then the distribution's mean, spread and capability and how many trials
+//! failed it, under a band per analysis it measures; over trials at several
+//! points, a band per point stating that point's joint yield. Trials: the
+//! sheet of every trial's values, a column per specification, under the
+//! Statistics rows that stay put while the trials scroll. A specification
+//! or a trial chosen in either is stated whole in the inspector, and a trial
+//! opens in Results as the one member of its family.
 //!
 //! Every number is the verification sheet's. A trial passes or fails by the
-//! sheet's word, a yield is the acceptance gate's own count, and a row's
-//! yield is judged by the plan's Monte Carlo gate the way the sign-off
-//! judges it: an ungated plan holds only when every trial does.
+//! sheet's word, a trial that gave no value among the failures, a yield is
+//! the acceptance gate's own count, and a row's yield is judged by the
+//! plan's Monte Carlo gate the way the sign-off judges it: an ungated plan
+//! holds only when every trial does.
 //!
 //! The limit is entered in its cell. It is the plan's requirement, the one
 //! every view judges against, and the run is judged against it again the
@@ -22,31 +24,30 @@ use rspice_results::specification::{MonteCarloSpecificationGate, SpecificationCo
 use rspice_results::verification::{JointYield, Row, Sheet, Statistics, Trial, YieldCount};
 use rspice_results::yield_analysis::{DistributionStats, monte_carlo_provenance};
 
-use super::super::super::state::YieldLimitDraft;
-use super::corners::{Evidence, FactSection, limit_text, open_in_results, point_name};
-use super::histogram::{Bound, Side, histogram_model, paint_histogram};
-use super::toolbar::{PageToolbar, RunChoice, Summary, empty_line};
-use super::verdict::{Verdict, VerdictCell};
+use super::super::super::state::{MonteCarloChoice, MonteCarloView, YieldLimitDraft};
+use super::corners::{Evidence, FactSection, export_csv, limit_text, open_in_results, point_name};
+use super::toolbar::{
+    PageToolbar, RunChoice, RunRole, Summary, SummaryInk, ToolbarAction, ToolbarViews, empty_line,
+};
 use super::*;
+use crate::ui::widgets::MenuRow;
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, SortKey,
-    TABLE_EDGE_INSET, TABLE_ROW_H, TableState,
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 
-/// The share of the body the table may take before its rows scroll; the
-/// detail fills everything under it.
-const TABLE_SHARE: f32 = 0.4;
-/// The failing-trial list's columns: a trial's number and the value it failed
-/// with. The seed that repeats a trial is the run's, shown once in the
-/// inspector.
-const TRIAL_W: f32 = 72.0;
-const VALUE_W: f32 = 96.0;
-/// Width of the failing-trial list beside the histogram: its columns.
-const TRIALS_W: f32 = TRIAL_W + VALUE_W;
+pub(crate) mod inspect;
+mod model;
+mod plots;
+mod spark;
+mod trials_view;
+mod yield_view;
 
-/// The column a limit is entered in.
-pub(super) const LIMIT_COLUMN: usize = 1;
+/// The views' names, in the order the toolbar's segmented group shows them.
+const VIEWS: [(MonteCarloView, &str); 2] = [
+    (MonteCarloView::Yield, "Yield"),
+    (MonteCarloView::Trials, "Trials"),
+];
 
 /// The trials one row states: every one, or those at the point the reader
 /// picked.
@@ -120,39 +121,6 @@ pub(super) fn population(statistics: &Statistics, point: Option<usize>) -> Optio
     })
 }
 
-/// The points the trials ran at, when they ran at more than one.
-pub(super) fn trial_points(sheet: &Sheet) -> Vec<usize> {
-    let mut points = sheet
-        .rows
-        .iter()
-        .filter_map(|row| row.statistics.as_ref())
-        .flat_map(|statistics| statistics.per_point.iter().filter_map(|here| here.point))
-        .collect::<Vec<_>>();
-    points.sort_unstable();
-    points.dedup();
-    points
-}
-
-/// The point the view states, once the reader's pick is checked against the
-/// run: a point the trials no longer ran at states every point.
-pub(super) fn shown_point(sheet: &Sheet, session: &VerificationSessionState) -> Option<usize> {
-    session
-        .monte_carlo_point
-        .filter(|point| trial_points(sheet).contains(point))
-}
-
-/// The specifications the table lists, by their place in the sheet.
-pub(super) fn monte_carlo_rows(sheet: &Sheet, point: Option<usize>) -> Vec<usize> {
-    (0..sheet.rows.len())
-        .filter(|row| {
-            sheet.rows[*row]
-                .statistics
-                .as_ref()
-                .is_some_and(|statistics| population(statistics, point).is_some())
-        })
-        .collect()
-}
-
 /// Whether a yield holds under the plan's Monte Carlo gate: the gate's own
 /// predicate when one is set, and every trial when none is.
 pub(super) fn yield_holds(count: &YieldCount, gate: &MonteCarloSpecificationGate) -> bool {
@@ -223,13 +191,23 @@ fn gate_text(gate: &MonteCarloSpecificationGate) -> Option<String> {
     }
 }
 
-/// The toolbar's line: the joint yield over every judged specification, and
-/// whether the plan's gate clears; in the failing tone when a specification's
-/// yield does not hold.
+/// The toolbar's summary: the run's joint yield and how many trials pass,
+/// over how many corners when they ran at several, its interval, how the
+/// plan's gate judges the specifications' yields, and how many trials did
+/// not finish; behind the failure mark when a yield does not hold. Its
+/// figures stand bright among muted words, what fails in the failing tone.
+/// A row too narrow for it takes it without the interval, then without the
+/// count.
 ///
 /// The joint yield is the run's, over every trial at every point: the gate
-/// signs off the whole population, whichever point the table states.
-pub(super) fn monte_carlo_summary(sheet: &Sheet, gate: &MonteCarloSpecificationGate) -> Summary {
+/// signs off the whole population. Over different trials there is none, and
+/// the lowest campaign's stands for it.
+pub(super) fn monte_carlo_summary(
+    (sheet, digest): (&Sheet, &model::Digest),
+    gate: &MonteCarloSpecificationGate,
+) -> Summary {
+    let words = |text: &str| (text.to_owned(), SummaryInk::Words);
+    let figure = |text: String| (text, SummaryInk::Figure);
     let judged = sheet.rows.iter().any(|row| {
         row.statistics
             .as_ref()
@@ -239,23 +217,70 @@ pub(super) fn monte_carlo_summary(sheet: &Sheet, gate: &MonteCarloSpecificationG
         .into_iter()
         .map(|row| row.name.as_str())
         .collect::<Vec<_>>();
-    let mut text = match sheet.joint_yield {
-        Some(JointYield::Counted { passing, total, .. }) if total > 0 => {
-            let count = YieldCount {
-                passing,
-                total,
-                interval: rspice_results::population::wilson_interval(passing, total),
-            };
-            let mut text = format!("Joint yield {:.1} % ({passing} / {total})", count.percent());
-            if let Some(interval) = count.interval {
-                text.push_str(&format!(" \u{00b7} {}", interval_text(interval)));
+    let campaigns = &digest.campaigns;
+    let corners = campaigns
+        .iter()
+        .map(|campaign| campaign.points().into_iter().flatten().count())
+        .max()
+        .unwrap_or(0);
+    let (lead, count, interval) = match (model::run_joint(sheet), &sheet.joint_yield) {
+        (Some(joint), _) => {
+            let mut count = vec![
+                words(" \u{00b7} "),
+                figure(joint.passing.to_string()),
+                words(" of "),
+                figure(joint.total.to_string()),
+                words(" trials pass"),
+            ];
+            if corners > 1 {
+                count.push(words(&format!(" over {corners} corners")));
             }
-            text
+            let interval = joint.interval.map_or_else(Vec::new, |(low, high)| {
+                let whole = high - low >= 5.0;
+                vec![
+                    words(" \u{00b7} 95 % CI "),
+                    figure(format!(
+                        "{}\u{2013}{} %",
+                        percent(low, whole),
+                        percent(high, whole)
+                    )),
+                ]
+            });
+            (
+                vec![
+                    words("Joint yield "),
+                    figure(format!("{} %", model::yield_figure(&joint))),
+                ],
+                count,
+                interval,
+            )
         }
-        Some(JointYield::DifferentTrials) => {
-            "Joint yield not computed: judged over different trials".to_owned()
+        (None, Some(JointYield::DifferentTrials)) => {
+            let lowest = campaigns
+                .iter()
+                .filter_map(|campaign| campaign.joint(None))
+                .filter(|joint| joint.total > 0)
+                .min_by(|a, b| a.percent().total_cmp(&b.percent()));
+            let lead = lowest.map_or_else(
+                || vec![words("Joint yield by campaign")],
+                |lowest| {
+                    vec![
+                        words("Lowest joint yield "),
+                        figure(format!("{} %", model::yield_figure(&lowest))),
+                    ]
+                },
+            );
+            (
+                lead,
+                vec![
+                    words(" \u{00b7} "),
+                    figure(campaigns.len().to_string()),
+                    words(" campaigns over different trials"),
+                ],
+                Vec::new(),
+            )
         }
-        Some(JointYield::Counted { .. }) | None => {
+        (None, _) => {
             let trials = sheet
                 .rows
                 .iter()
@@ -263,45 +288,56 @@ pub(super) fn monte_carlo_summary(sheet: &Sheet, gate: &MonteCarloSpecificationG
                 .map(|statistics| statistics.trials.len())
                 .max()
                 .unwrap_or(0);
-            format!("{trials} trials \u{00b7} no limits")
+            (
+                vec![
+                    figure(trials.to_string()),
+                    words(" trials \u{00b7} no limits"),
+                ],
+                Vec::new(),
+                Vec::new(),
+            )
         }
     };
-    if let Some(gate_words) = gate_text(gate).filter(|_| judged) {
-        match failing.as_slice() {
-            [] => text.push_str(&format!(" \u{00b7} clears {gate_words}")),
-            [name] => text.push_str(&format!(" \u{00b7} {name} below {gate_words}")),
-            several => text.push_str(&format!(" \u{00b7} {} below {gate_words}", several.len())),
-        }
-    }
-    if failing.is_empty() {
-        Summary::plain(text)
-    } else {
-        Summary::failing(text)
-    }
-}
-
-/// A row's yield cell: the percentage, its interval on hover, coloured only
-/// when it does not hold.
-fn yield_cell(count: Option<YieldCount>, gate: &MonteCarloSpecificationGate) -> Cell {
-    let Some(count) = count.filter(|count| count.total > 0) else {
-        return Cell::absent();
+    let verdict = gate_text(gate)
+        .filter(|_| judged)
+        .map_or_else(Vec::new, |gate_words| match failing.as_slice() {
+            [] => vec![words(&format!(" \u{00b7} clears {gate_words}"))],
+            [name] => vec![
+                words(" \u{00b7} "),
+                (format!("{name} below {gate_words}"), SummaryInk::Failing),
+            ],
+            several => vec![
+                words(" \u{00b7} "),
+                (
+                    format!("{} below {gate_words}", several.len()),
+                    SummaryInk::Failing,
+                ),
+            ],
+        });
+    let unfinished = match digest.unfinished {
+        0 => Vec::new(),
+        1 => vec![
+            words(" \u{00b7} "),
+            ("1 trial did not finish".to_owned(), SummaryInk::Failing),
+        ],
+        many => vec![
+            words(" \u{00b7} "),
+            (format!("{many} trials did not finish"), SummaryInk::Failing),
+        ],
     };
-    let shown = count.percent();
-    let cell = Cell::number(format!("{shown:.1} %")).sort_by(SortKey::Number(shown));
-    let cell = match count.interval {
-        Some(interval) => cell.hint(format!(
-            "{} of {} trials \u{00b7} {} (Wilson)",
-            count.passing,
-            count.total,
-            interval_text(interval)
-        )),
-        None => cell,
+    let problem = (!failing.is_empty()).then_some(Problem::Failure);
+    let form = |parts: &[&Vec<(String, SummaryInk)>]| {
+        Summary::in_runs(
+            parts.iter().flat_map(|part| part.iter().cloned()).collect(),
+            problem,
+        )
     };
-    if yield_holds(&count, gate) {
-        cell
-    } else {
-        cell.judged(Verdict::Fail)
-    }
+    form(&[&lead, &count, &interval, &verdict, &unfinished]).or_shorter(vec![
+        form(&[&lead, &count, &verdict, &unfinished]),
+        form(&[&lead, &verdict, &unfinished]),
+        form(&[&lead, &unfinished]),
+        form(&[&lead]),
+    ])
 }
 
 /// Apply what the reader typed into a limit cell, or say why it was not.
@@ -330,44 +366,6 @@ fn commit_limit(
     .map(|_| ())
 }
 
-/// The trial the reader selected in the failing-trial list: its
-/// specification's place in the sheet and its own in that row's statistics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SelectedTrial {
-    pub(crate) row: usize,
-    pub(crate) trial: usize,
-}
-
-/// The specification row selected in the Monte Carlo table, while the table
-/// lists it.
-pub(super) fn selected_row(sheet: &Sheet, session: &VerificationSessionState) -> Option<usize> {
-    let Some(RowKey::Number(key)) = session.monte_carlo_table.selected_key() else {
-        return None;
-    };
-    let row = usize::try_from(*key).ok()?;
-    monte_carlo_rows(sheet, shown_point(sheet, session))
-        .contains(&row)
-        .then_some(row)
-}
-
-/// The failing trial selected under the selected row, while the list holds
-/// it.
-pub(crate) fn selected_trial(
-    sheet: &Sheet,
-    session: &VerificationSessionState,
-) -> Option<SelectedTrial> {
-    let row = selected_row(sheet, session)?;
-    let Some(RowKey::Number(key)) = session.monte_carlo_trials_table.selected_key() else {
-        return None;
-    };
-    let trial = usize::try_from(*key).ok()?;
-    let statistics = sheet.rows[row].statistics.as_ref()?;
-    population(statistics, shown_point(sheet, session))?
-        .failing()
-        .contains(&trial)
-        .then_some(SelectedTrial { row, trial })
-}
-
 /// Where a trial sits in its analysis's family, for the family view's
 /// filter. A Corners & sweeps trial is an analysis of its own, which opens
 /// whole.
@@ -388,98 +386,48 @@ fn trial_evidence(run: &crate::state::SimulationRun, trial: &Trial) -> Option<Ev
     })
 }
 
-/// A trial's number as the analysis requested it.
-fn trial_number(trial: &Trial) -> String {
-    trial
-        .index()
-        .map_or_else(|| "\u{2014}".to_owned(), |index| format!("{}", index + 1))
-}
-
 /// A seed in decimal, as the Monte Carlo setup takes it and Results spells
 /// it, so a seed read here can be typed back into the setup.
 fn seed_text(seed: u64) -> String {
     seed.to_string()
 }
 
-/// What the inspector states of the selected failing trial.
-pub(crate) fn trial_facts(model: &Model, session: &VerificationSessionState) -> Vec<FactSection> {
-    let Some(sheet) = model.simulation.verification_sheet() else {
-        return Vec::new();
-    };
-    let Some(selected) = selected_trial(sheet, session) else {
-        return Vec::new();
-    };
-    let row = &sheet.rows[selected.row];
-    let Some(trial) = row
-        .statistics
-        .as_ref()
-        .and_then(|statistics| statistics.trials.get(selected.trial))
-    else {
-        return Vec::new();
-    };
-    let mut rows = vec![(
-        "Value".to_owned(),
-        trial.value.map_or_else(
-            || "No value".to_owned(),
-            |value| format_value(value, &row.unit),
-        ),
-    )];
-    let limit = limit_text(row);
-    if !limit.is_empty() {
-        rows.push(("Limit".to_owned(), limit));
-    }
-    if let Some(seed) = trial.seed() {
-        rows.push(("Seed".to_owned(), seed_text(seed)));
-    }
-    if let Some(point) = trial.point.and_then(|point| sheet.points.get(point))
-        && sheet.points.len() > 1
-    {
-        rows.push(("Point".to_owned(), point_name(point)));
-    }
-    if let Some(analysis) = model
-        .simulation
-        .active_run()
-        .and_then(|run| run.analyses.get(trial.analysis))
-    {
-        rows.push(("Analysis".to_owned(), analysis.label.clone()));
-    }
-    vec![FactSection {
-        title: format!("Trial {} \u{00b7} {}", trial_number(trial), row.name),
-        rows,
-    }]
-}
-
 /// The Monte Carlo campaigns the view's statistics came from, as the
-/// inspector states them when no trial is selected: samples completed of
-/// those requested, seed, sampling and `duration`. One section per analysis
-/// whose trials a specification counts, in the order they first appear, or
-/// every Monte Carlo analysis of the run while none is judged. Several are
-/// told apart by label, and by the point each ran at where labels repeat.
-pub(crate) fn campaign_facts(model: &Model, duration: Option<&str>) -> Vec<FactSection> {
+/// inspector states them: trials completed of those requested, seed,
+/// sampling and `duration`. One section per analysis whose trials a
+/// specification counts, in the order they first appear, or every Monte
+/// Carlo analysis of the run while none is judged; only the analyses `only`
+/// names, in ascending order, when it names some. Several are told apart by
+/// label, and by the point each ran at where labels repeat. The judged
+/// analyses are read from the sheet's `judged_by` campaigns.
+pub(crate) fn campaign_facts(
+    model: &Model,
+    judged_by: &[model::Campaign],
+    duration: Option<&str>,
+    only: Option<&[usize]>,
+) -> Vec<FactSection> {
     let Some(run) = model.simulation.active_run() else {
         return Vec::new();
     };
     let sheet = model.simulation.verification_sheet();
     // Each judged analysis with the sheet point its trials ran at.
+    let mut seen = std::collections::HashSet::new();
     let mut judged: Vec<(usize, Option<usize>)> = Vec::new();
-    let trials = sheet
-        .into_iter()
-        .flat_map(|sheet| &sheet.rows)
-        .filter_map(|row| row.statistics.as_ref())
-        .flat_map(|statistics| &statistics.trials);
-    for trial in trials {
-        if !judged
-            .iter()
-            .any(|(analysis, _)| *analysis == trial.analysis)
-        {
-            judged.push((trial.analysis, trial.point));
+    for campaign in judged_by {
+        for ((analysis, _), point) in campaign.trials.iter().zip(&campaign.at) {
+            if seen.insert(*analysis) {
+                judged.push((*analysis, *point));
+            }
         }
     }
     let analyses = if judged.is_empty() {
         (0..run.analyses.len()).map(|index| (index, None)).collect()
     } else {
         judged
-    };
+    }
+    .into_iter()
+    .filter(|(index, _)| only.is_none_or(|only| only.binary_search(index).is_ok()))
+    .collect::<Vec<_>>();
     let campaigns = analyses
         .into_iter()
         .filter_map(|(index, point)| {
@@ -505,15 +453,15 @@ pub(crate) fn campaign_facts(model: &Model, duration: Option<&str>) -> Vec<FactS
                 .map(point_name)
                 .filter(|_| repeated);
             let title = match (several, at) {
-                (false, _) => "Monte Carlo".to_owned(),
+                (false, _) => "Campaign".to_owned(),
                 (true, Some(at)) => format!("{label} \u{00b7} {at}"),
                 (true, None) => (*label).to_owned(),
             };
             let mut rows = vec![
                 (
-                    "Samples".to_owned(),
+                    "Trials".to_owned(),
                     format!(
-                        "{} / {}",
+                        "{} of {}",
                         provenance.runs_completed, provenance.runs_requested
                     ),
                 ),
@@ -554,7 +502,7 @@ fn run_mode_facts(
         rows.push(("Duration".to_owned(), duration.to_owned()));
     }
     Some(FactSection {
-        title: "Monte Carlo".to_owned(),
+        title: "Campaign".to_owned(),
         rows,
     })
 }
@@ -588,43 +536,169 @@ fn monte_carlo_in_run(model: &Model) -> Option<bool> {
     })
 }
 
+/// The sets of trials the Trials view shows one at a time: each campaign at
+/// each point its trials ran at, by the campaign's place among the run's,
+/// with the name its picker gives it.
+fn trial_sets(
+    model: &Model,
+    sheet: &Sheet,
+    campaigns: &[model::Campaign],
+) -> Vec<(usize, Option<usize>, String)> {
+    let run = model.simulation.active_run();
+    let several = campaigns.len() > 1;
+    campaigns
+        .iter()
+        .enumerate()
+        .flat_map(|(index, campaign)| {
+            campaign.points().into_iter().map(move |point| {
+                let at = point
+                    .and_then(|point| sheet.points.get(point))
+                    .map(point_name);
+                let label = match (several, at) {
+                    (true, Some(at)) => format!(
+                        "{} \u{00b7} {at}",
+                        model::campaign_name(run, campaign, index)
+                    ),
+                    (true, None) => model::campaign_name(run, campaign, index),
+                    (false, Some(at)) => at,
+                    (false, None) => String::new(),
+                };
+                (index, point, label)
+            })
+        })
+        .collect()
+}
+
+/// The set the Trials view shows: the reader's, else the first of the
+/// campaign they last chose, else the first.
+fn shown_set(sets: &[(usize, Option<usize>, String)], session: &VerificationSessionState) -> usize {
+    let campaign = session.monte_carlo_campaign.unwrap_or(0);
+    sets.iter()
+        .position(|(at, point, _)| *at == campaign && *point == session.monte_carlo_point)
+        .or_else(|| sets.iter().position(|(at, _, _)| *at == campaign))
+        .unwrap_or(0)
+}
+
+/// Which file the reader asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Export {
+    Yield,
+    Trials,
+}
+
 pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let recorded = monte_carlo_in_run(cx.model);
     let gate = monte_carlo_gate(cx.model);
     let sheet = cx.model.simulation.verification_sheet();
-    let point = sheet.and_then(|sheet| shown_point(sheet, &cx.state.verification));
-    let rows = sheet.map_or_else(Vec::new, |sheet| monte_carlo_rows(sheet, point));
-    let points = sheet.map_or_else(Vec::new, trial_points);
-    let choice = RunChoice {
-        role: super::toolbar::RunRole::Point,
-        candidates: if points.is_empty() {
-            Vec::new()
-        } else {
-            std::iter::once((0, "All points".to_owned()))
-                .chain(sheet.into_iter().flat_map(|sheet| {
-                    points
-                        .iter()
-                        .map(|point| (point + 1, point_name(&sheet.points[*point])))
-                }))
-                .collect()
+    let revision = cx.model.simulation.verification_revision();
+    let digest = sheet.map(|sheet| model::digest(ui.ctx(), sheet, revision));
+    let campaigns: &[model::Campaign] = digest.as_ref().map_or(&[], |digest| &digest.campaigns);
+    let view = cx.state.verification.monte_carlo_view;
+    let sets = sheet.map_or_else(Vec::new, |sheet| trial_sets(cx.model, sheet, campaigns));
+    let set = shown_set(&sets, &cx.state.verification);
+    let choice = match view {
+        MonteCarloView::Trials => RunChoice {
+            role: if campaigns.len() > 1 {
+                RunRole::Campaign
+            } else {
+                RunRole::Point
+            },
+            candidates: sets
+                .iter()
+                .enumerate()
+                .map(|(index, (_, _, label))| (index, label.clone()))
+                .collect(),
+            selected: Some(set),
         },
-        selected: Some(point.map_or(0, |point| point + 1)),
+        MonteCarloView::Yield => RunChoice::default(),
     };
     let summary = sheet
-        .filter(|_| !rows.is_empty())
-        .map(|sheet| monte_carlo_summary(sheet, &gate));
+        .zip(digest.as_deref())
+        .filter(|_| !campaigns.is_empty())
+        .map(|shown| monte_carlo_summary(shown, &gate));
+    // The Columns menu: every specification of the set the view shows, in
+    // the order the view sets them, ticked while shown.
+    let columns = match (sheet.zip(digest.as_deref()), sets.get(set)) {
+        (Some((sheet, digest)), Some((campaign, point, _))) => {
+            model::sheet_columns((sheet, digest), &campaigns[*campaign], *point, &gate, &[])
+                .into_iter()
+                .map(|row| {
+                    (
+                        sheet.rows[row].measurement.clone(),
+                        sheet.rows[row].name.clone(),
+                    )
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let session = &cx.state.verification;
+    let checks = columns
+        .iter()
+        .map(|(measurement, name)| {
+            MenuRow::check(name, !session.monte_carlo_hidden.contains(measurement)).stays_open()
+        })
+        .collect::<Vec<_>>();
+    let shown = !campaigns.is_empty();
+    let actions = match view {
+        MonteCarloView::Yield => vec![ToolbarAction::new("Export CSV").enabled(shown)],
+        MonteCarloView::Trials => vec![
+            ToolbarAction::new("Columns").menu(&checks).enabled(shown),
+            ToolbarAction::new("Failing only")
+                .toggled(session.monte_carlo_failing_only)
+                .enabled(shown),
+            ToolbarAction::new("Export CSV").enabled(shown),
+        ],
+    };
+    let names = VIEWS.map(|(_, name)| name);
     let output = PageToolbar {
         title: VerificationPage::MonteCarlo.label(),
         runs: &choice,
         summary,
-        actions: &[],
+        actions: &actions,
+        views: Some(ToolbarViews {
+            names: &names,
+            shown: VIEWS
+                .iter()
+                .position(|(shown, _)| *shown == view)
+                .unwrap_or(0),
+        }),
     }
     .show(ui);
-    if let Some(picked) = output.run {
-        let session = &mut cx.state.verification;
-        session.monte_carlo_point = picked.checked_sub(1);
+    let session = &mut cx.state.verification;
+    if let Some((picked, _)) = output.view.and_then(|index| VIEWS.get(index)) {
+        session.monte_carlo_view = *picked;
+    }
+    if let Some((campaign, point, _)) = output.run.and_then(|index| sets.get(index)) {
+        session.monte_carlo_campaign = Some(*campaign);
+        session.monte_carlo_point = *point;
         session.monte_carlo_trials_table.selection = None;
     }
+    if let Some((_, row)) = output.checked
+        && let Some((measurement, _)) = columns.get(row)
+    {
+        let hidden = &mut session.monte_carlo_hidden;
+        match hidden.iter().position(|shown| shown == measurement) {
+            Some(at) => {
+                hidden.remove(at);
+            }
+            None => hidden.push(measurement.clone()),
+        }
+    }
+    let export = match (view, output.action) {
+        (MonteCarloView::Yield, Some(0)) | (MonteCarloView::Trials, Some(2)) => {
+            Some(if view == MonteCarloView::Yield {
+                Export::Yield
+            } else {
+                Export::Trials
+            })
+        }
+        (MonteCarloView::Trials, Some(1)) => {
+            session.monte_carlo_failing_only = !session.monte_carlo_failing_only;
+            None
+        }
+        _ => None,
+    };
     action_problem_line(ui, cx.model, cx.state);
 
     let Some(recorded) = recorded else {
@@ -649,7 +723,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .model
         .simulation
         .verification_sheet()
-        .filter(|_| !rows.is_empty())
+        .filter(|_| !campaigns.is_empty())
     else {
         cx.state.verification.yield_limit_draft = None;
         if recorded
@@ -664,175 +738,102 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         return;
     };
 
-    let entry_allowed = verification_plan_id(cx.model).is_some()
-        && verification_evidence_domain(cx.model).answers_a_plan_limit();
-    let session = &mut cx.state.verification;
-    if selected_row(sheet, session).is_none() {
-        let first = first_shown(sheet, &rows, point, &gate);
-        session
-            .monte_carlo_table
-            .select(first, Some(RowKey::Number(rows[first] as u64)));
-    }
-    // The table takes the height of its rows, scrolling past its share of
-    // the body; the detail fills everything under it.
-    let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
-    let table_h = (ui.available_height() * TABLE_SHARE).max(lines.head + lines.row);
-    // At their least the columns fit the page beside both docks at 1440
-    // points; the name column takes whatever is left.
-    let columns = [
-        Column::name("Specification", 120.0),
-        Column::number("Limit", 112.0)
-            .tooltip("The plan's limit on this measurement. Click to enter one."),
-        Column::number("Yield", 76.0),
-        Column::number("Mean", 88.0),
-        Column::number("Std dev", 88.0),
-        Column::number("Min", 88.0),
-        Column::number("Max", 88.0),
-        Column::number("Cpk", 56.0),
-        Column::number("Fails", 56.0),
-    ];
-    let keys = rows
-        .iter()
-        .map(|row| RowKey::Number(*row as u64))
-        .collect::<Vec<_>>();
-    let nameable = |row: &Row| {
-        rspice_vocabulary::text_validation::validate_parameter_name(&row.measurement).is_ok()
+    let Some(digest) = digest.as_deref() else {
+        return;
     };
-    let mut draft = session.yield_limit_draft.take().filter(|draft| {
-        entry_allowed
-            && rows
-                .iter()
-                .any(|row| sheet.rows[*row].measurement == draft.output)
-    });
-    let editor = draft.as_mut().and_then(|draft| {
-        Some(CellEditor {
-            row: rows
-                .iter()
-                .position(|row| sheet.rows[*row].measurement == draft.output)?,
-            column: LIMIT_COLUMN,
-            text: &mut draft.text,
-            focus: std::mem::take(&mut draft.focus),
-        })
-    });
-    let response = DataTable::new("verify.monte_carlo", &columns, rows.len())
-        .state(&mut session.monte_carlo_table)
-        .keys(&keys)
-        .freeze(1)
-        .max_height(table_h)
-        .editing(editor)
-        .show(ui, |index| {
-            let row = &sheet.rows[rows[index]];
-            let Some(shown) = row
-                .statistics
-                .as_ref()
-                .and_then(|statistics| population(statistics, point))
-            else {
-                return Vec::new();
-            };
-            let unit = row.unit.as_str();
-            let measured = shown.distribution.count > 0;
-            let stat = |value: f64| {
-                if measured && value.is_finite() {
-                    Cell::number(format_value(value, unit)).sort_by(SortKey::Number(value))
-                } else {
-                    Cell::absent()
-                }
-            };
-            let limit = {
-                let text = limit_text(row);
-                let cell = if text.is_empty() {
-                    Cell::absent()
-                } else {
-                    Cell::number(text)
-                };
-                if !entry_allowed {
-                    cell
-                } else if nameable(row) {
-                    cell.editable()
-                } else {
-                    cell.hint("A limit bounds a measurement, and this one's name is not one.")
-                }
-            };
-            let fails = shown.failing().len();
-            vec![
-                Cell::text(&row.name),
-                limit,
-                yield_cell(shown.yield_count, &gate),
-                stat(shown.distribution.mean),
-                stat(shown.distribution.std_dev),
-                stat(shown.distribution.min),
-                stat(shown.distribution.max),
-                shown
-                    .distribution
-                    .cpk
-                    .filter(|cpk| measured && cpk.is_finite())
-                    .map_or_else(Cell::absent, |cpk| {
-                        Cell::number(format!("{cpk:.2}")).sort_by(SortKey::Number(cpk))
-                    }),
-                Cell::number(fails.to_string()).sort_by(SortKey::Number(fails as f64)),
-            ]
-        });
-    if response.selection_changed {
-        session.monte_carlo_trials_table.selection = None;
-    }
-    if let Some((index, _)) = response.edit {
-        let seed = limit_text(&sheet.rows[rows[index]]);
-        draft = Some(YieldLimitDraft {
-            output: sheet.rows[rows[index]].measurement.clone(),
-            text: seed.clone(),
-            seed,
-            focus: true,
-        });
-    }
-    let committed = match response.edited {
-        Some(EditOutcome::Cancel) => {
-            draft = None;
-            None
-        }
-        Some(EditOutcome::Commit) => draft
-            .take()
-            .filter(|open| open.text.trim() != open.seed.trim())
-            .and_then(|open| {
-                let row = sheet
-                    .rows
+    let mut csv = None;
+    let mut open = None;
+    let mut committed = None;
+    match view {
+        MonteCarloView::Yield => {
+            let asked =
+                yield_view::yield_view(ui, (cx.model, digest), &mut cx.state.verification, &gate);
+            let session = &mut cx.state.verification;
+            let chosen = asked.chosen.or_else(|| {
+                session
+                    .monte_carlo_chosen
+                    .is_none()
+                    .then_some(asked.selected)
+                    .flatten()
+            });
+            if let Some(at) = chosen {
+                session.monte_carlo_chosen = Some(MonteCarloChoice::Specification {
+                    measurement: sheet.rows[at.row].measurement.clone(),
+                    point: at.point,
+                });
+                // The Trials view opens on the trials the row stands for.
+                if let Some(campaign) = campaigns
                     .iter()
-                    .find(|row| row.measurement == open.output)?;
-                Some((open, row.comparison.clone(), row.unit.clone()))
-            }),
-        None => None,
-    };
-    let selected = selected_row(sheet, &cx.state.verification);
-    let detail = selected.and_then(|row| {
-        let statistics = sheet.rows[row].statistics.as_ref()?;
-        let shown = population(statistics, point)?;
-        let limits = bounds_of(&sheet.rows[row].comparison);
-        Some((
-            row,
-            histogram_model(&shown.samples(), &limits),
-            shown.failing(),
-            shown.trials.len(),
-        ))
-    });
-    cx.state.verification.yield_limit_draft = draft;
-    let opened = detail.and_then(|(row, histogram, failing, trials)| {
-        let sheet = cx.model.simulation.verification_sheet()?;
-        let row = &sheet.rows[row];
-        let statistics = row.statistics.as_ref()?;
-        let open = detail_pane(
-            ui,
-            Detail {
-                row,
-                statistics,
-                histogram: histogram.as_ref(),
-                failing: &failing,
-                trials,
-            },
-            &mut cx.state.verification.monte_carlo_trials_table,
-        )?;
-        let run = cx.model.simulation.active_run()?;
-        trial_evidence(run, &statistics.trials[open])
-    });
-    if let Some(evidence) = opened {
+                    .position(|campaign| campaign.rows.contains(&at.row))
+                {
+                    session.monte_carlo_campaign = Some(campaign);
+                }
+                if at.point.is_some() {
+                    session.monte_carlo_point = at.point;
+                }
+            }
+            committed = asked.committed;
+            if export == Some(Export::Yield) {
+                csv = Some((
+                    (
+                        "Export Monte Carlo yield",
+                        "monte-carlo-yield.csv",
+                        "yields",
+                    ),
+                    yield_view::yield_csv(cx.model, (sheet, digest), &gate),
+                ));
+            }
+        }
+        MonteCarloView::Trials => {
+            let Some((campaign, point, _)) = sets.get(set) else {
+                return;
+            };
+            let campaign = &campaigns[*campaign];
+            let shown = trials_view::TrialSheet::new(
+                (sheet, digest),
+                campaign,
+                *point,
+                &cx.state.verification,
+                &gate,
+            );
+            let asked =
+                trials_view::trials_view(ui, &shown, &mut cx.state.verification, (&gate, revision));
+            let session = &mut cx.state.verification;
+            if let Some(row) = asked.specification {
+                session.monte_carlo_chosen = Some(MonteCarloChoice::Specification {
+                    measurement: sheet.rows[row].measurement.clone(),
+                    point: *point,
+                });
+            }
+            if let Some((analysis, number)) =
+                asked.trial.and_then(|trial| campaign.trials.get(trial))
+            {
+                session.monte_carlo_chosen = Some(MonteCarloChoice::Trial {
+                    analysis: *analysis,
+                    number: *number,
+                });
+            }
+            open = asked.open.and_then(|trial| {
+                let run = cx.model.simulation.active_run()?;
+                let row = &sheet.rows[*campaign.rows.first()?];
+                trial_evidence(run, row.statistics.as_ref()?.trials.get(trial)?)
+            });
+            if export == Some(Export::Trials) {
+                csv = Some((
+                    (
+                        "Export Monte Carlo trials",
+                        "monte-carlo-trials.csv",
+                        "trials",
+                    ),
+                    trials_view::trials_csv(&shown),
+                ));
+            }
+        }
+    }
+    if let Some((dialog, csv)) = csv {
+        export_csv(cx, dialog, &csv);
+    }
+    if let Some(evidence) = open {
         open_in_results(cx, evidence);
     }
     if let Some((open, comparison, unit)) = committed {
@@ -856,274 +857,6 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             }
         }
     }
-}
-
-/// The row the view shows when the reader has selected none: the first whose
-/// yield at the shown point does not hold, else the first. By its place in
-/// `rows`, which is never empty here.
-fn first_shown(
-    sheet: &Sheet,
-    rows: &[usize],
-    point: Option<usize>,
-    gate: &MonteCarloSpecificationGate,
-) -> usize {
-    rows.iter()
-        .position(|row| {
-            sheet.rows[*row]
-                .statistics
-                .as_ref()
-                .and_then(|statistics| population(statistics, point)?.yield_count)
-                .is_some_and(|count| !yield_holds(&count, gate))
-        })
-        .unwrap_or(0)
-}
-
-/// The bounds a limit draws on the histogram, each with the side that fails.
-fn bounds_of(comparison: &SpecificationComparison) -> Vec<Bound> {
-    let floor = |value| Bound {
-        value,
-        side: Side::Floor,
-    };
-    let ceiling = |value| Bound {
-        value,
-        side: Side::Ceiling,
-    };
-    match *comparison {
-        SpecificationComparison::Tracked => Vec::new(),
-        SpecificationComparison::Minimum { limit } => vec![floor(limit)],
-        SpecificationComparison::Maximum { limit } => vec![ceiling(limit)],
-        SpecificationComparison::Range { minimum, maximum } => {
-            vec![floor(minimum), ceiling(maximum)]
-        }
-        SpecificationComparison::EqualWithin { target, tolerance } => {
-            vec![floor(target - tolerance), ceiling(target + tolerance)]
-        }
-    }
-}
-
-/// What the detail frame states of the selected row.
-struct Detail<'a> {
-    row: &'a Row,
-    statistics: &'a Statistics,
-    histogram: Option<&'a super::histogram::HistogramModel>,
-    /// The failing trials, by their place in the row's statistics.
-    failing: &'a [usize],
-    /// How many trials the row states at the shown point.
-    trials: usize,
-}
-
-/// Where the detail's parts sit in the frame under the table.
-struct DetailLayout {
-    /// The plot's head band, its title in it.
-    band: egui::Rect,
-    plot: egui::Rect,
-    /// The failing-trial list, its column heads at its top.
-    list: egui::Rect,
-}
-
-impl DetailLayout {
-    /// Two halves side by side: one head band across both, the plot's title
-    /// on the left and the list's column heads on the right, both halves
-    /// running to the frame's foot.
-    fn beside(frame: egui::Rect, band_h: f32) -> Self {
-        let split = frame.right() - TRIALS_W.min(frame.width() * 0.5);
-        let band = egui::Rect::from_min_size(frame.min, egui::vec2(frame.width(), band_h));
-        Self {
-            band,
-            plot: egui::Rect::from_min_max(
-                egui::pos2(frame.left(), band.bottom()),
-                egui::pos2(split - 1.0, frame.bottom()),
-            ),
-            list: egui::Rect::from_min_max(egui::pos2(split, frame.top()), frame.max),
-        }
-    }
-
-    /// The histogram over the list, each the frame's full width under its own
-    /// head band: a phone has no width for two halves. The list takes the
-    /// height of its rows, at the live line heights, up to half the frame; the
-    /// plot takes the rest.
-    fn stacked(frame: egui::Rect, failing: usize, lines: LineHeights) -> Self {
-        let rows = lines.head + lines.row * failing.max(1) as f32;
-        let list_h = rows.min((frame.height() * 0.5).floor());
-        let band = egui::Rect::from_min_size(frame.min, egui::vec2(frame.width(), lines.band));
-        let list =
-            egui::Rect::from_min_max(egui::pos2(frame.left(), frame.bottom() - list_h), frame.max);
-        Self {
-            band,
-            plot: egui::Rect::from_min_max(
-                egui::pos2(frame.left(), band.bottom()),
-                egui::pos2(frame.right(), list.top() - 1.0),
-            ),
-            list,
-        }
-    }
-}
-
-/// The selected row's detail, filling the page under the table: the
-/// histogram and the trials that failed it, beside each other or, on a
-/// phone, one over the other. Each states its head in a band at the table
-/// head's height, fill and type, and the detail runs to the frame's foot on
-/// the page's ground. Returns the failing trial the reader double-clicked,
-/// by its place in the row's statistics.
-fn detail_pane(ui: &mut Ui, detail: Detail<'_>, state: &mut TableState) -> Option<usize> {
-    let t = Tokens::get(ui.ctx());
-    let Detail {
-        row,
-        statistics,
-        histogram,
-        failing,
-        trials,
-    } = detail;
-    let stacked = phone_width(ui.ctx());
-    let width = ui.available_width();
-    let lines = LineHeights::grid(&t);
-    let least = if stacked {
-        2.0 * (lines.head + lines.row) + 2.0
-    } else {
-        lines.head + lines.row + 1.0
-    };
-    let height = ui.available_height().max(least);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let frame = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 1.0), rect.max);
-    // The plot's band is a table band's height, so beside the list it lines
-    // up with the list's column heads at every density.
-    let DetailLayout { band, plot, list } = if stacked {
-        DetailLayout::stacked(frame, failing.len(), lines)
-    } else {
-        DetailLayout::beside(frame, lines.band)
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        super::raster::probe(
-            ui,
-            "split",
-            egui::Rect::from_min_size(rect.min, egui::vec2(width, 1.0)),
-        );
-        super::raster::probe(ui, "detail.band", band);
-        super::raster::probe(ui, "detail.plot", plot);
-        super::raster::probe(ui, "detail.list", list);
-    }
-
-    let painter = ui.painter();
-    let rule = egui::Stroke::new(1.0, t.color.border);
-    painter.hline(rect.x_range(), rect.top() + 0.5, rule);
-    painter.rect_filled(band, 0.0, t.color.bg_panel_2);
-    painter.hline(band.x_range(), band.bottom() - 0.5, rule);
-    if stacked {
-        painter.hline(list.x_range(), list.top() - 0.5, rule);
-    } else {
-        painter.vline(list.left() - 0.5, frame.y_range(), rule);
-    }
-    let title = plot_title(ui, row, trials, failing.len());
-    ui.painter()
-        .with_clip_rect(band.with_max_x(plot.right()))
-        .galley(
-            egui::pos2(
-                band.left() + TABLE_EDGE_INSET,
-                band.center().y - title.size().y * 0.5,
-            ),
-            title,
-            t.color.text_dim,
-        );
-
-    let mut plot_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(plot)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    plot_ui.set_clip_rect(plot);
-    match histogram {
-        Some(model) => paint_histogram(&mut plot_ui, &row.name, &row.unit, model),
-        None => quiet_line(
-            &mut plot_ui,
-            &format!("This run kept no values of {}.", row.name),
-        ),
-    }
-
-    let mut list_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(list)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    list_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    // The value the trial failed with stands beside its number.
-    let columns = [
-        Column::number("Trial", TRIAL_W),
-        Column::number("Value", VALUE_W),
-    ];
-    let keys = failing
-        .iter()
-        .map(|position| RowKey::Number(*position as u64))
-        .collect::<Vec<_>>();
-    let response = DataTable::new("verify.monte_carlo.trials", &columns, failing.len())
-        .state(state)
-        .keys(&keys)
-        .max_height(list.height())
-        .show(&mut list_ui, |index| {
-            let trial = &statistics.trials[failing[index]];
-            vec![
-                Cell::number(trial_number(trial)).sort_by(
-                    trial
-                        .index()
-                        .map_or(SortKey::Missing, |index| SortKey::Number(index as f64)),
-                ),
-                trial.value.map_or_else(Cell::absent, |value| {
-                    Cell::number(format_value(value, &row.unit))
-                        .judged(Verdict::Fail)
-                        .sort_by(SortKey::Number(value))
-                }),
-            ]
-        });
-    if failing.is_empty() {
-        quiet_line(&mut list_ui, &format!("No trial fails {}.", row.name));
-    }
-    response
-        .double_clicked
-        .and_then(|cell| failing.get(cell.row).copied())
-}
-
-/// The plot's title in the head band: the output, how many trials it states
-/// and how many of them fail, that count in the failing ink when any do.
-fn plot_title(ui: &Ui, row: &Row, trials: usize, failing: usize) -> std::sync::Arc<egui::Galley> {
-    let t = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_0, FontWeight::Medium);
-    let mut job = egui::text::LayoutJob::default();
-    let mut add = |text: &str, color: egui::Color32| {
-        job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
-    };
-    add(&row.name, t.color.text);
-    add(
-        &format!(
-            " \u{00b7} {trials} {} \u{00b7} ",
-            if trials == 1 { "trial" } else { "trials" }
-        ),
-        t.color.text_dim,
-    );
-    add(
-        &format!("{failing} fail"),
-        if failing > 0 {
-            t.color.err
-        } else {
-            t.color.text_dim
-        },
-    );
-    ui.painter().layout_job(job)
-}
-
-/// One line of faint words at the top of a detail region, read out as a
-/// label.
-fn quiet_line(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    let width = ui.available_width().max(1.0);
-    let (rect, line) = ui.allocate_exact_size(egui::vec2(width, TABLE_ROW_H), egui::Sense::hover());
-    line.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
-    ui.painter().text(
-        egui::pos2(rect.left() + TABLE_EDGE_INSET, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_dim,
-    );
 }
 
 #[cfg(test)]

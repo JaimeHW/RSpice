@@ -427,6 +427,7 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         runs: &runs,
         summary,
         actions: &actions,
+        views: None,
     }
     .show(ui);
     if let Some(index) = output.run

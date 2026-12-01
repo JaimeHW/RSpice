@@ -3,7 +3,8 @@
 //! The row holds four things and no others: the page's title; which run the
 //! page reads, as a selector, only when there is more than one run it could
 //! read; one plain summary line in neutral text, with a problem's mark in front
-//! only when something fails; and the page's actions, on the right. There is no
+//! only when something fails; and on the right, the page's views as one
+//! segmented group, then its actions. There is no
 //! subtitle explaining the page and no tile of big numbers: a page that has
 //! nothing to show says what produces data, on one line, with the action that
 //! produces it.
@@ -19,7 +20,10 @@ use egui::{Rect, Sense, Ui, pos2, vec2};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Button, Problem, paint_problem_mark, select};
+use crate::ui::widgets::{
+    Button, MenuRow, Problem, SegmentedWidth, menu_button, paint_problem_mark, segmented,
+    segmented_natural_width, select,
+};
 use crate::workbench::design_system::elide_text;
 
 use crate::ui::widgets::table::TABLE_EDGE_INSET;
@@ -55,11 +59,27 @@ use crate::ui::widgets::{PROBLEM_MARK_ADVANCE as MARK_ADVANCE, PROBLEM_MARK_SIDE
 /// Height of a page's empty-state line.
 pub(super) const EMPTY_LINE_H: f32 = 40.0;
 
+/// How a run of the summary's words is inked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SummaryInk {
+    /// The words around the figures, in the summary's own dim text.
+    Words,
+    /// A figure the reader reads, in the primary text.
+    Figure,
+    /// What fails, in the failing tone.
+    Failing,
+}
+
 /// The toolbar's one summary line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     pub(super) text: String,
     pub(super) problem: Option<Problem>,
+    /// The words in runs, each in its ink; empty for words all in one.
+    pub(super) runs: Vec<(String, SummaryInk)>,
+    /// Shorter forms of the same line, from the longest, for a row too
+    /// narrow to hold it whole: the first that fits stands in its place.
+    pub(super) shorter: Vec<Summary>,
 }
 
 impl Summary {
@@ -67,23 +87,43 @@ impl Summary {
         Self {
             text: text.into(),
             problem: None,
+            runs: Vec::new(),
+            shorter: Vec::new(),
         }
     }
 
     /// A summary that reports something failing, behind the failure mark.
     pub fn failing(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
             problem: Some(Problem::Failure),
+            ..Self::plain(text)
         }
     }
 
     /// A summary the reader must look at before relying on the page.
     pub(super) fn warning(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
             problem: Some(Problem::Warning),
+            ..Self::plain(text)
         }
+    }
+
+    /// A summary set in runs, each in its own ink, behind `problem`'s mark.
+    pub(super) fn in_runs(runs: Vec<(String, SummaryInk)>, problem: Option<Problem>) -> Self {
+        Self {
+            text: runs.iter().map(|(words, _)| words.as_str()).collect(),
+            problem,
+            runs,
+            shorter: Vec::new(),
+        }
+    }
+
+    /// The same summary with `shorter` forms to stand in for it where the
+    /// row is too narrow, from the longest.
+    #[must_use]
+    pub(super) fn or_shorter(mut self, shorter: Vec<Self>) -> Self {
+        self.shorter = shorter;
+        self
     }
 
     /// Room the problem's mark takes before the words.
@@ -106,6 +146,8 @@ pub(super) struct ToolbarAction<'a> {
     toggled: bool,
     disabled_reason: Option<&'a str>,
     problem: Option<Problem>,
+    /// The rows of the menu the action opens, when it opens one.
+    checks: Option<&'a [MenuRow<'a>]>,
 }
 
 impl<'a> ToolbarAction<'a> {
@@ -117,7 +159,16 @@ impl<'a> ToolbarAction<'a> {
             toggled: false,
             disabled_reason: None,
             problem: None,
+            checks: None,
         }
+    }
+
+    /// An action that opens a menu of `rows` rather than acting: on the
+    /// row, a menu button whose menu drops below it; folded behind More, a
+    /// submenu of that menu.
+    pub(super) fn menu(mut self, rows: &'a [MenuRow<'a>]) -> Self {
+        self.checks = Some(rows);
+        self
     }
 
     pub(super) fn enabled(mut self, enabled: bool) -> Self {
@@ -154,6 +205,11 @@ impl<'a> ToolbarAction<'a> {
         let button = Button::new(self.label)
             .enabled(self.enabled)
             .problem(self.problem);
+        let button = if self.checks.is_some() {
+            button.menu()
+        } else {
+            button
+        };
         if self.toggle {
             button.selected(self.toggled)
         } else {
@@ -174,6 +230,9 @@ pub(super) enum RunRole {
     /// The point the page states, offered only when there is a choice to
     /// make.
     Point,
+    /// The set of trials the page states, a campaign at a point, offered
+    /// only when there is a choice to make.
+    Campaign,
 }
 
 impl RunRole {
@@ -183,6 +242,7 @@ impl RunRole {
             Self::Read => ("Run", "No run selected"),
             Self::Reference => ("Reference", "No reference"),
             Self::Point => ("Point", "No point selected"),
+            Self::Campaign => ("Campaign", "No campaign selected"),
         }
     }
 }
@@ -204,7 +264,7 @@ impl RunChoice {
     /// whenever there is a run to choose.
     pub(super) fn offers_choice(&self) -> bool {
         match self.role {
-            RunRole::Read | RunRole::Point => self.candidates.len() > 1,
+            RunRole::Read | RunRole::Point | RunRole::Campaign => self.candidates.len() > 1,
             RunRole::Reference => !self.candidates.is_empty(),
         }
     }
@@ -217,6 +277,19 @@ pub(super) struct ToolbarOutput {
     pub(super) action: Option<usize>,
     /// Retained-run index the reader picked.
     pub(super) run: Option<usize>,
+    /// The view the reader chose.
+    pub(super) view: Option<usize>,
+    /// The row the reader pressed in an action's menu: the action's index,
+    /// then the row's.
+    pub(super) checked: Option<(usize, usize)>,
+}
+
+/// The views a page shows its data in, as one segmented group before its
+/// actions: their names, and the one shown.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ToolbarViews<'a> {
+    pub(super) names: &'a [&'a str],
+    pub(super) shown: usize,
 }
 
 /// One page's toolbar.
@@ -225,6 +298,7 @@ pub(super) struct PageToolbar<'a> {
     pub(super) runs: &'a RunChoice,
     pub(super) summary: Option<Summary>,
     pub(super) actions: &'a [ToolbarAction<'a>],
+    pub(super) views: Option<ToolbarViews<'a>>,
 }
 
 /// What each part of the row would take at its own width.
@@ -239,6 +313,8 @@ struct Wants<'w> {
     actions: &'w [f32],
     /// The More button.
     more: f32,
+    /// The views' segmented group, which never folds.
+    views: f32,
 }
 
 /// How the row is shared out.
@@ -272,10 +348,11 @@ fn plan(wants: &Wants<'_>) -> Plan {
         } else {
             (shown + 1, wants.more)
         };
-        if items == 0 {
+        let views = usize::from(wants.views > 0.0);
+        if items + views == 0 {
             0.0
         } else {
-            GROUP_GAP + standing + more + ACTION_GAP * (items - 1) as f32
+            GROUP_GAP + wants.views + standing + more + ACTION_GAP * (items + views - 1) as f32
         }
     };
     let summary = wants
@@ -317,6 +394,9 @@ impl PageToolbar<'_> {
             .map(|action| action.button().measured_width(ui))
             .collect::<Vec<_>>();
         let summary_font = theme::sans(tokens::FS_1, FontWeight::Regular);
+        let views_w = self
+            .views
+            .map_or(0.0, |views| segmented_natural_width(ui, views.names));
         let plan = plan(&Wants {
             row: width,
             title: title_w,
@@ -327,6 +407,7 @@ impl PageToolbar<'_> {
                 .map(|summary| summary.mark_room() + text_width(ui, &summary.text, &summary_font)),
             actions: &action_widths,
             more: more_button().measured_width(ui),
+            views: views_w,
         });
         let wrapped = self.summary.is_some() && !plan.summary_inline;
         let height = TOOLBAR_H + if wrapped { SUMMARY_LINE_H } else { 0.0 };
@@ -424,9 +505,9 @@ impl PageToolbar<'_> {
             let more = more_button();
             let place = button_rect(x, more.measured_width(ui));
             x = place.left() - ACTION_GAP;
-            if let Some(index) = self.overflow(ui, place, more, plan.shown) {
-                output.action = Some(index);
-            }
+            let (taken, checked) = self.overflow(ui, place, more, plan.shown);
+            output.action = output.action.or(taken);
+            output.checked = output.checked.or(checked);
         }
         for (index, (action, action_width)) in self
             .actions
@@ -448,10 +529,36 @@ impl PageToolbar<'_> {
                 Some(reason) => response.on_disabled_hover_text(reason),
                 None => response,
             };
-            if response.clicked() {
-                output.action = Some(index);
+            match action.checks {
+                Some(rows) => {
+                    if let Some(row) = check_menu(ui, &response, rows) {
+                        output.checked = Some((index, row));
+                    }
+                }
+                None if response.clicked() => output.action = Some(index),
+                None => {}
             }
             x -= action_width + ACTION_GAP;
+        }
+        if let Some(views) = self.views {
+            let place = button_rect(x, views_w);
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(place)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            let mut shown = views.shown;
+            if segmented(
+                &mut child,
+                "verify.toolbar.views",
+                views.names,
+                &mut shown,
+                SegmentedWidth::Natural,
+            ) {
+                output.view = Some(shown);
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            super::raster::probe(ui, "toolbar.views", place);
         }
 
         if let Some(summary) = &self.summary {
@@ -466,14 +573,30 @@ impl PageToolbar<'_> {
                     row.bottom()..=rect.bottom(),
                 )
             };
+            // The longest form of the summary that fits the line whole.
+            let fits = |summary: &&Summary| {
+                summary.mark_room() + text_width(ui, &summary.text, &summary_font) <= line.width()
+            };
+            let summary = std::iter::once(summary)
+                .chain(&summary.shorter)
+                .find(fits)
+                .or(summary.shorter.last())
+                .unwrap_or(summary);
             paint_summary(ui, line, summary);
         }
         output
     }
 
     /// The More button at `place` and the menu it opens, listing the actions
-    /// from `first` on in order. Returns the index of the action taken.
-    fn overflow(&self, ui: &mut Ui, place: Rect, more: Button<'_>, first: usize) -> Option<usize> {
+    /// from `first` on in order. Returns the index of the action taken, and
+    /// the row pressed in a folded action's menu.
+    fn overflow(
+        &self,
+        ui: &mut Ui,
+        place: Rect,
+        more: Button<'_>,
+        first: usize,
+    ) -> (Option<usize>, Option<(usize, usize)>) {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(place)
@@ -489,11 +612,22 @@ impl PageToolbar<'_> {
             OVERFLOW_ROW_H
         };
         let mut taken = None;
+        let mut checked = None;
         crate::ui::widgets::menu_popup(&response)
             .width(OVERFLOW_MENU_W)
             .show(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (index, action) in self.actions.iter().enumerate().skip(first) {
+                    if let Some(rows) = action.checks {
+                        let _ = menu_button(ui, action.label, |ui| {
+                            for (row, mark) in rows.iter().enumerate() {
+                                if mark.show(ui).clicked() {
+                                    checked = Some((index, row));
+                                }
+                            }
+                        });
+                        continue;
+                    }
                     let row = overflow_row(ui, action, height);
                     #[cfg(any(test, feature = "test-support"))]
                     super::raster::probe(ui, &format!("toolbar.overflow.{index}"), row.rect);
@@ -503,8 +637,34 @@ impl PageToolbar<'_> {
                     }
                 }
             });
-        taken
+        (taken, checked)
     }
+}
+
+/// The menu of check rows an action's button opens below it, as wide as its
+/// widest row. It closes on a click outside it, and on a row that does not
+/// stay open. Returns the row pressed.
+fn check_menu(ui: &Ui, button: &egui::Response, rows: &[MenuRow<'_>]) -> Option<usize> {
+    let width = rows
+        .iter()
+        .map(|row| row.width(ui))
+        .fold(button.rect.width(), f32::max);
+    let mut pressed = None;
+    crate::ui::widgets::menu_popup(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(width)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for (index, row) in rows.iter().enumerate() {
+                let shown = row.show(ui);
+                #[cfg(any(test, feature = "test-support"))]
+                super::raster::probe(ui, &format!("toolbar.check.{index}"), shown.rect);
+                if shown.clicked() {
+                    pressed = Some(index);
+                }
+            }
+        });
+    pressed
 }
 
 /// A menu of `actions` at `position`, drawn as the More menu is: a table
@@ -629,8 +789,21 @@ fn paint_summary(ui: &mut Ui, line: Rect, summary: &Summary) {
     let mark_room = summary.mark_room();
     let room = (line.width() - mark_room).max(0.0);
     let elided = text_width(ui, &summary.text, &font) > room;
-    let words = elide_text(ui, &summary.text, &font, room);
-    let galley = ui.painter().layout_no_wrap(words, font, t.color.text_dim);
+    let galley = if elided || summary.runs.is_empty() {
+        let words = elide_text(ui, &summary.text, &font, room);
+        ui.painter().layout_no_wrap(words, font, t.color.text_dim)
+    } else {
+        let mut job = egui::text::LayoutJob::default();
+        for (words, ink) in &summary.runs {
+            let color = match ink {
+                SummaryInk::Words => t.color.text_dim,
+                SummaryInk::Figure => t.color.text,
+                SummaryInk::Failing => t.color.err,
+            };
+            job.append(words, 0.0, egui::TextFormat::simple(font.clone(), color));
+        }
+        ui.painter().layout_job(job)
+    };
     let text_rect = Rect::from_min_size(
         pos2(
             line.left() + mark_room,

@@ -70,6 +70,7 @@ fn bar(ctx: &egui::Context, width: f32, events: Vec<Event>) -> (ToolbarOutput, P
             runs: &runs,
             summary: Some(Summary::failing(SUMMARY)),
             actions: &actions,
+            views: None,
         }
         .show(&mut child);
     });

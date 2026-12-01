@@ -204,6 +204,7 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         runs: &RunChoice::default(),
         summary: view.summary.clone(),
         actions: &actions,
+        views: None,
     }
     .show(ui);
     let toolbar_bottom = ui.cursor().top().max(toolbar_top);
@@ -1419,7 +1420,7 @@ fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> She
 /// producing analysis first, then each named analysis's rows under its name,
 /// in the order the plan first names it. With fewer than two analyses named,
 /// plan order and no heads.
-fn grouped_order(model: &Model, sheet: &Sheet) -> (Vec<usize>, Vec<Group>) {
+pub(crate) fn grouped_order(model: &Model, sheet: &Sheet) -> (Vec<usize>, Vec<Group>) {
     let mut producers = Vec::new();
     for row in &sheet.rows {
         if let Some(id) = row.producing_analysis
