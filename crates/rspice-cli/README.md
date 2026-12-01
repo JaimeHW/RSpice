@@ -1022,7 +1022,7 @@ Automation can branch on the number alone:
 | 0 | — | Success: simulation ran and every check passed |
 | 1 | `compilation`, `conversion` | A failure with no engine category: Verilog-A compile failure, result-format conversion failure |
 | 2 | `usage` | Usage error (invalid arguments, or warnings under `check --strict`) |
-| 3 | `verification` | A `.MEAS` failed or did not evaluate, or `compare` found mismatches |
+| 3 | `verification` | A `.MEAS` failed or did not evaluate, an efficiency report's energy checksum failed, or `compare` found mismatches |
 | 65 | `netlist` | Invalid authored input: netlist parse failure, singular topology from `check` |
 | 66 | `input_not_found` | Input file not found |
 | 69 | `capability` | The deck is well formed and this build does not execute it: an unsupported analysis/device combination, model family, or netlist construct |

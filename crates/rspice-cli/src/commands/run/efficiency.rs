@@ -2,24 +2,42 @@
 //! the input, output and drive power, the change in stored energy, the efficiency, each device's
 //! RMS and peak current and average dissipation, largest loss first, and the energy checksum.
 
+use std::sync::{Mutex, OnceLock};
+
 use rspice_core::engine::{EfficiencyPick, EfficiencyReport, EfficiencyWindow};
 
 use super::RunContext;
 use crate::cli::CliError;
 
+/// The reports whose checksum failed in this invocation, each as its error line says it.
+fn failures() -> &'static Mutex<Vec<String>> {
+    static FAILURES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    FAILURES.get_or_init(Default::default)
+}
+
+/// The failed checksums of every run this invocation printed a report for. Each fails the
+/// invocation as a failed check does.
+pub(super) fn checksum_failures() -> Vec<String> {
+    failures()
+        .lock()
+        .map(|failures| failures.clone())
+        .unwrap_or_default()
+}
+
 /// Print `report`. A checksum the Newton tolerance does not explain, or a device family the
-/// ledger could not read, is reported on stderr as an error, naming the residual.
+/// ledger could not read, is reported on stderr as an error, naming the residual, and fails the
+/// invocation.
 pub(super) fn report_efficiency(
     ctx: &RunContext<'_>,
     report: &EfficiencyReport,
 ) -> Result<(), CliError> {
     use crate::console::{line, si_seconds};
     if !report.checksum_holds() {
-        crate::observability::diagnostic(
-            "energy_checksum",
-            None,
-            format_args!("Error: {}", checksum_failure(report)),
-        );
+        let failure = checksum_failure(report);
+        crate::observability::diagnostic("energy_checksum", None, format_args!("Error: {failure}"));
+        if let Ok(mut failures) = failures().lock() {
+            failures.push(failure);
+        }
     }
     if ctx.quiet {
         return Ok(());

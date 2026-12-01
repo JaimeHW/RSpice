@@ -2040,6 +2040,32 @@ fn an_hdl_error_or_fatal_exits_three() {
 }
 
 #[test]
+fn a_failed_energy_checksum_exits_three_and_keeps_its_error_line() {
+    let dir = test_dir("efficiency-checksum");
+    let deck = dir.join("gain.cir");
+    std::fs::write(
+        &deck,
+        "* a code model whose terminal currents the ledger cannot read\n\
+         vin in 0 sin(0 1 1k)\n\
+         rin in 0 1k\n\
+         a1 in out amp\n\
+         .model amp gain(gain=2)\n\
+         rload out 0 1k\n\
+         .options effinput=vin effload=rload\n\
+         .tran 0 2m 0 10u\n\
+         .end\n",
+    )
+    .unwrap();
+    let output = run_rspice(&["run", deck.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("Error: the devices' energies") && stderr.contains("xspice"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn every_reachable_category_has_a_distinct_status_and_never_exits_one() {
     // A cross-check over the codes this suite proves reachable: they must all
     // differ, and none may be the general-error 1 automation cannot act on.

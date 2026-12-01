@@ -504,10 +504,13 @@ fn execute_with_destinations(
         .filter(|entry| crate::checks::fails(&entry.report))
         .map(|entry| entry.report.name.as_str())
         .collect::<Vec<_>>();
+    // So does an efficiency report whose energy checksum the Newton tolerance does not explain.
+    let checksum_failures = efficiency::checksum_failures();
     let passed = first_error.is_none()
         && abort_reason.is_none()
         && hdl_failures == 0
         && failed_assertions.is_empty()
+        && checksum_failures.is_empty()
         && (failed_measurements.is_empty() || args.allow_failed_meas);
     // The designs' transcript is published beside the result.
     if let (Some(output), Some(text)) = (
@@ -576,6 +579,15 @@ fn execute_with_destinations(
                 "{} assertion(s) failed: {}",
                 failed_assertions.len(),
                 failed_assertions.join(", ")
+            ),
+        });
+    }
+
+    if !checksum_failures.is_empty() {
+        return Err(CliError::VerificationFailed {
+            message: format!(
+                "{} efficiency report(s) failed their energy checksum",
+                checksum_failures.len()
             ),
         });
     }
