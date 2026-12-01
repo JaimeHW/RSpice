@@ -843,3 +843,23 @@ fn a_tapped_row_names_its_run_on_the_status_line() {
     );
     assert_eq!(prompt(&replay.app), named);
 }
+
+/// A run renamed while the tab is open names its tasks by the new name: the
+/// rows are built again, not kept with the name they were built with.
+#[test]
+fn a_run_renamed_while_the_tab_is_open_names_its_tasks_anew() {
+    let mut replay = runs_tab(app_after_run(four_corners()));
+    replay.app.state.model.simulation.retained.runs[0].rename("bias check");
+    let named = replay.app.state.model.simulation.retained.runs[0]
+        .name()
+        .to_owned();
+    let row = replay
+        .frames(Vec::new())
+        .into_iter()
+        .find(|control| control.role == egui::accesskit::Role::Row && control.label.contains("-40"))
+        .expect("a row for the cold corner");
+
+    replay.click(&row.label, egui::accesskit::Role::Row);
+
+    assert_eq!(prompt(&replay.app), named);
+}

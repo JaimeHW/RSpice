@@ -654,6 +654,7 @@ fn rows_key(model: &Model) -> u64 {
     for run in simulation.retained.runs.iter() {
         run.run_id.hash(&mut hasher);
         run.id.hash(&mut hasher);
+        run.name().hash(&mut hasher);
         (run.lifecycle as u8).hash(&mut hasher);
         run.analyses.len().hash(&mut hasher);
         run.reruns.len().hash(&mut hasher);
