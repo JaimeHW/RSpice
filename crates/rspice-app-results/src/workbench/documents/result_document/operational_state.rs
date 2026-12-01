@@ -212,9 +212,19 @@ pub(crate) fn analysis_currentness(
         .iter()
         .any(|instance| instance.id() == authored)
     {
-        // Outputs are read after a run, so the plan's currentness leaves
-        // changes to them out.
-        if plan.is_current_for(provenance.source_revision()) {
+        // A run that kept its setup is current while the test computes as
+        // that setup does, on the design it ran, however the test got back
+        // there. One stored before runs kept their setup is judged by the
+        // test's edits since. Either way, outputs are read after a run, so
+        // changes to them are left out.
+        let current = state
+            .model
+            .simulation
+            .retained
+            .kept_setups
+            .is_current(run.run_id)
+            .unwrap_or_else(|| plan.is_current_for(provenance.source_revision()));
+        if current {
             ResultCurrentness::Current
         } else {
             ResultCurrentness::Stale
@@ -684,6 +694,97 @@ mod tests {
             analysis_currentness(revised.results_reads(), &stale_run, &stale, false),
             ResultCurrentness::Corrupted
         );
+    }
+
+    /// A run that kept its setup is out of date while the test computes
+    /// otherwise, and current again once its setup is restored or the edit
+    /// is taken back. A run that kept none is judged by the edits since.
+    #[test]
+    fn a_kept_setup_is_out_of_date_until_the_test_computes_as_it_again() {
+        use rspice_app_state::workbench::app_state::design_history::SetupParts;
+        use rspice_simulation_contract::run_setup::TestSetup;
+
+        fn judged(state: &mut ResultsTestHost, at: usize) -> ResultCurrentness {
+            state.model.refresh_kept_setups();
+            let run = &state.model.simulation.retained.runs[at];
+            analysis_currentness(state.results_reads(), run, &run.analyses[0], true)
+        }
+        fn set_reltol(state: &mut ResultsTestHost, reltol: f64) {
+            let model = &mut state.model;
+            let before = model.setup_snapshot(SetupParts::OPTIONS);
+            let mut options = model.sim_setup.options.clone();
+            options.reltol = reltol;
+            model.sim_setup.commit_options(&options);
+            model
+                .sim_setup
+                .commit_active_plan_configuration_change("relative tolerance")
+                .expect("the plan takes the options");
+            model.record_setup_change("Options", before);
+        }
+
+        let mut state = ResultsTestHost::default();
+        let plan = state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("default plan");
+        let analysis = AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_provenance(
+            AnalysisResultProvenance::new(
+                plan.instances()[0].id(),
+                plan.revision(),
+                ContentDigest::from_bytes([0x42; 32]),
+                Vec::new(),
+            )
+            .expect("valid provenance"),
+        );
+        let test = plan.id();
+        let design = state
+            .model
+            .plan_inspect_design_projection()
+            .ok()
+            .and_then(|projection| projection.design_digest());
+        let mut kept = completed_run_with(analysis.clone());
+        kept.setup = Some(
+            TestSetup::of(
+                &state.model.sim_setup,
+                &state.model.workspace.content.simulation_plan_payloads,
+                test,
+            )
+            .and_then(|setup| setup.kept(design, Vec::new()))
+            .expect("the test is kept"),
+        );
+        let run = kept.run_id;
+        state.model.simulation.retained.runs = vec![kept, completed_run_with(analysis)].into();
+        assert_eq!(judged(&mut state, 0), ResultCurrentness::Current);
+
+        let reltol = state.model.sim_setup.options.reltol;
+        set_reltol(&mut state, reltol * 10.0);
+        assert_eq!(judged(&mut state, 0), ResultCurrentness::Stale);
+        assert_eq!(judged(&mut state, 1), ResultCurrentness::Stale);
+
+        state
+            .model
+            .restore_run_setup(run)
+            .expect("the setup is restored");
+        assert_eq!(
+            judged(&mut state, 0),
+            ResultCurrentness::Current,
+            "the test computes as the run did again"
+        );
+        assert_eq!(
+            judged(&mut state, 1),
+            ResultCurrentness::Stale,
+            "a run that kept no setup counts the edits since"
+        );
+
+        set_reltol(&mut state, reltol * 10.0);
+        assert_eq!(judged(&mut state, 0), ResultCurrentness::Stale);
+        state
+            .model
+            .undo_simulation_setup()
+            .expect("a step to undo")
+            .expect("the edit is undone");
+        assert_eq!(judged(&mut state, 0), ResultCurrentness::Current);
     }
 
     /// A running run's card says when its plot starts and how far the run got; once the plot

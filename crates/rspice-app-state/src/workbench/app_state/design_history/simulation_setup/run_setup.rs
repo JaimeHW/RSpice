@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::product::RunId;
+use crate::state::KeptSetups;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::run_setup::TestSetup;
 
@@ -110,6 +111,67 @@ impl Model {
         restore(self, test, &snapshot, &detail)?;
         self.record_setup_change(&format!("{name} setup"), before);
         Ok(detail)
+    }
+
+    /// Judge again, where the open test, the design or the kept runs have
+    /// changed, whether each kept run of the open test computes what a run
+    /// of it would now: its setup computes alike, on the design it ran.
+    /// Asked once a frame; a frame that changes none of them judges nothing.
+    pub fn refresh_kept_setups(&mut self) {
+        let kept = self
+            .simulation
+            .retained
+            .runs
+            .iter()
+            .filter_map(|run| run.setup.clone().map(|setup| (run.run_id, setup)))
+            .collect::<Vec<_>>();
+        let now = self
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .map(|plan| plan.id())
+            .filter(|_| !kept.is_empty())
+            .and_then(|open| {
+                TestSetup::of(
+                    &self.sim_setup,
+                    &self.workspace.content.simulation_plan_payloads,
+                    open,
+                )
+                .ok()
+            });
+        let Some(now) = now else {
+            self.simulation.retained.kept_setups = KeptSetups::default();
+            return;
+        };
+        let setup = serde_json::to_vec(&now).map_or(0, |written| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            written.hash(&mut hasher);
+            hasher.finish()
+        });
+        let design = self
+            .plan_inspect_design_projection()
+            .ok()
+            .and_then(|projection| projection.design_digest());
+        let against = (setup, design, kept.iter().map(|(run, _)| *run).collect());
+        if self.simulation.retained.kept_setups.made_against(&against) {
+            return;
+        }
+        let current = kept
+            .iter()
+            .filter(|(_, kept)| kept.test == now.test())
+            .filter_map(|(run, kept)| {
+                let ran = TestSetup::read(kept).ok()?;
+                // A design either side could not digest is not a change.
+                let same_design = kept.design.zip(design).is_none_or(|(ran, now)| ran == now);
+                Some((
+                    *run,
+                    same_design
+                        && rspice_simulation_contract::setup_compare::compute_alike(&ran, &now),
+                ))
+            })
+            .collect();
+        self.simulation.retained.kept_setups = KeptSetups::judged(against, current);
     }
 
     /// The run `run`'s name and setup, where its test can take the setup

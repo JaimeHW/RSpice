@@ -159,6 +159,10 @@ pub struct RetainedSimulationState {
     /// What the selected run gives the outputs its test gained after it ran.
     pub late_outputs: super::LateOutputs,
 
+    /// Whether each kept run of the open test still computes what a run of
+    /// it would now.
+    pub kept_setups: super::KeptSetups,
+
     /// Simulation run history (newest first, limited to
     /// [`Self::retained_dataset_limit`])
     pub runs: crate::state::RunHistory,

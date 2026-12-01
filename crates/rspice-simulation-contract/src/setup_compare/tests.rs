@@ -259,3 +259,16 @@ fn a_shared_variable_the_test_reads_is_compared_as_one_of_its_variables() {
     assert_eq!(differences[0].first.as_deref(), Some("1.8"));
     assert_eq!(differences[0].second.as_deref(), Some("3.3"));
 }
+
+/// A run computes as its test now would while only what is read from a run
+/// after it has changed: its outputs, and the checks on them.
+#[test]
+fn an_output_changed_since_leaves_a_run_computing_alike() {
+    let ran = setup();
+    let mut now = ran.clone();
+    now.payload.saved_outputs.clear();
+    assert!(differ(&ran, &now));
+    assert!(compute_alike(&ran, &now));
+    let now = with_field(&now, "reltol", serde_json::json!(5e-4));
+    assert!(!compute_alike(&ran, &now));
+}

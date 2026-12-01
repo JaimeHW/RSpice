@@ -186,7 +186,7 @@ pub use simulation::{
     DEFAULT_DISPLAY_WAVEFORM_CACHE_SAMPLES, DcOpResult, DigitalBusEvidence,
     DigitalBusSourceEvidence, DigitalEventPointEvidence, DigitalEventTraceEvidence, EvidenceDomain,
     ExecutedDeck, ExecutedDeckArchive, ExecutedDeckPoint, ExecutionTarget, FamilyMemberId,
-    FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, KeptCrossProbe,
+    FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, KeptCrossProbe, KeptSetups,
     MonteCarloVariableMetadata, OccurrenceProbeSpelling, OperatingPointAnnotationEvidence,
     OperatingPointValue, PlannedTask, PreparedRunReceipt, PreparedSpecification,
     PstbStabilityClassificationEvidence, QueuedRun, RealEventPointEvidence, RealEventTraceEvidence,

@@ -113,9 +113,25 @@ pub fn setting_rows(
 /// Whether `first` and `second` set anything differently.
 #[must_use]
 pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
+    !differences(first, second).is_empty()
+}
+
+/// Whether a run of `ran` computes what a run of `now` would: every page but
+/// Outputs set alike. Outputs, and the checks and limits on them, are read
+/// from a run after it, so a change to them leaves the run as it was.
+#[must_use]
+pub fn compute_alike(ran: &TestSetup, now: &TestSetup) -> bool {
+    differences(ran, now)
+        .iter()
+        .all(|row| GROUPS[row.group] == "Outputs")
+}
+
+/// The settings `first` and `second` set differently, with no values and
+/// no analysis line to read.
+fn differences(first: &TestSetup, second: &TestSetup) -> Vec<SettingRow> {
     let silent = |_: &str| None;
     let line = |_: &AnalysisInstance, _: f64| String::new();
-    !setting_rows(
+    setting_rows(
         &SetupSide {
             setup: first,
             value: &silent,
@@ -127,7 +143,6 @@ pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
         &line,
         false,
     )
-    .is_empty()
 }
 
 /// One thing a page lists: its name, what its row says, and its other

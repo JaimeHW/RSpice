@@ -96,6 +96,9 @@ impl ResultKey {
                     // Derived: read from the shown run and the test's
                     // outputs, both persisted.
                     late_outputs: _,
+                    // Derived: judged each frame from the runs' kept setups,
+                    // the test and the design, all persisted.
+                    kept_setups: _,
                     // Runtime: the model restates it from the saved
                     // documents before anything that may prune.
                     held_by_documents: _,

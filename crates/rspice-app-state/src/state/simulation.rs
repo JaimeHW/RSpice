@@ -23,6 +23,8 @@ mod result_digest;
 pub use rspice_results::noise::{
     NoiseContributorRow, NoiseSummary, PeriodicNoiseConversionEvidence,
 };
+mod kept_setups;
+pub use kept_setups::KeptSetups;
 mod late_outputs;
 pub use late_outputs::LateOutputs;
 mod run;

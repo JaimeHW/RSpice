@@ -643,6 +643,9 @@ impl RSpiceApp {
         model
             .simulation
             .refresh_verification(&model.sim_setup, &model.workspace.content);
+        // And each kept run against the test and the design as they stand,
+        // before anything reads whether it is out of date.
+        model.refresh_kept_setups();
         #[cfg(target_arch = "wasm32")]
         {
             let messages = self.state.workbench.messages();
