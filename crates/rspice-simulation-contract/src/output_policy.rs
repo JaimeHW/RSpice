@@ -52,13 +52,12 @@ pub enum SavedCurrents {
 impl SavedCurrents {
     pub const ALL: [Self; 3] = [Self::Selected, Self::Sources, Self::AllTerminals];
 
-    /// The choice as the Save menu names it under "Save all", where it
-    /// applies, saying of what it keeps that it is currents.
+    /// The choice as the Save panel's Currents row names it.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Selected => "Source and two-terminal currents",
-            Self::Sources => "Source currents only",
-            Self::AllTerminals => "Every terminal current",
+            Self::Selected => "Sources and two-terminal",
+            Self::Sources => "Sources only",
+            Self::AllTerminals => "Every terminal",
         }
     }
 }
@@ -84,6 +83,47 @@ impl SavedPrecision {
             Self::Single => "Single precision",
         }
     }
+
+    /// The bytes one kept value takes.
+    pub const fn value_bytes(self) -> u64 {
+        match self {
+            Self::Double => 8,
+            Self::Single => 4,
+        }
+    }
+}
+
+/// Which of the points a transient solves its waveforms keep. Other
+/// analyses keep every point they compute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptPoints {
+    /// Every point the solve accepts.
+    #[default]
+    EverySolved,
+    /// The points a straight line through those kept cannot stand in for
+    /// within the plan's tolerances, as the command line's `--compress`
+    /// keeps them.
+    WithinTolerance,
+    /// One point at each multiple of the plan's interval, as a strobe
+    /// interval reports them.
+    FixedInterval,
+}
+
+impl KeptPoints {
+    pub const ALL: [Self; 3] = [
+        Self::EverySolved,
+        Self::WithinTolerance,
+        Self::FixedInterval,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EverySolved => "Every solved point",
+            Self::WithinTolerance => "Within a tolerance",
+            Self::FixedInterval => "At a fixed interval",
+        }
+    }
 }
 
 /// Plan-owned result delivery policy. These controls are part of the
@@ -91,7 +131,7 @@ impl SavedPrecision {
 /// plan switches the policy, and a prepared snapshot authenticates it. How
 /// many runs are kept, and the disk one may take, are the project's: see
 /// [`RunRetention`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationSavePolicy {
     /// How the plan chooses the quantities retained in each result dataset.
@@ -122,6 +162,39 @@ pub struct SimulationSavePolicy {
     /// The precision the engine keeps waveforms in.
     #[serde(default)]
     pub precision: SavedPrecision,
+    /// Whether the engine keeps every change on an event-driven net under
+    /// "Save all" and inside a block kept at every level. Off, it keeps the
+    /// event nets the plan's outputs read and no others.
+    #[serde(default = "keeps_digital_events")]
+    pub digital_events: bool,
+    /// Which of the points a transient solves its waveforms keep.
+    #[serde(default)]
+    pub kept_points: KeptPoints,
+    /// Under [`KeptPoints::WithinTolerance`], the error a dropped point may
+    /// have, as a fraction of its value...
+    #[serde(default = "default_relative_tolerance")]
+    pub relative_tolerance: f64,
+    /// ...or within this much, in each signal's own unit.
+    #[serde(default = "default_absolute_tolerance")]
+    pub absolute_tolerance: f64,
+    /// Under [`KeptPoints::FixedInterval`], the interval in seconds. `None`
+    /// until the reader enters one; a run is refused without it.
+    #[serde(default)]
+    pub interval: Option<f64>,
+}
+
+const fn keeps_digital_events() -> bool {
+    true
+}
+
+/// A tenth of a percent, as the command line's `--compress` defaults to.
+const fn default_relative_tolerance() -> f64 {
+    1e-3
+}
+
+/// A microunit, as the command line's `--compress` defaults to.
+const fn default_absolute_tolerance() -> f64 {
+    1e-6
 }
 
 impl Default for SimulationSavePolicy {
@@ -135,6 +208,11 @@ impl Default for SimulationSavePolicy {
             power: false,
             device_quantities: false,
             precision: SavedPrecision::Double,
+            digital_events: keeps_digital_events(),
+            kept_points: KeptPoints::EverySolved,
+            relative_tolerance: default_relative_tolerance(),
+            absolute_tolerance: default_absolute_tolerance(),
+            interval: None,
         }
     }
 }
@@ -143,10 +221,46 @@ impl SimulationSavePolicy {
     /// Whether a narrowing choice changes what "Save all" keeps: a depth, a
     /// choice of currents, power or device quantities.
     pub fn narrows(self) -> bool {
-        self.levels.is_some()
-            || self.currents != SavedCurrents::Selected
-            || self.power
-            || self.device_quantities
+        self.levels.is_some() || self.narrows_signals()
+    }
+
+    /// Whether a choice of currents, power or device quantities changes what
+    /// "Save all" keeps at the levels it keeps.
+    pub fn narrows_signals(self) -> bool {
+        self.currents != SavedCurrents::Selected || self.power || self.device_quantities
+    }
+
+    /// Whether a choice beside the selection mode differs from its default:
+    /// what "Save all" keeps, digital events, or what is kept of the
+    /// waveforms.
+    pub fn is_custom(self) -> bool {
+        let default = Self::default();
+        self.narrows()
+            || self.digital_events != default.digital_events
+            || self.precision != default.precision
+            || self.kept_points != default.kept_points
+            || self.live_streaming_enabled != default.live_streaming_enabled
+            || self.retain_failure_diagnostics != default.retain_failure_diagnostics
+    }
+
+    /// Why the points kept cannot be honoured as they are set, in the Save
+    /// panel's words; `None` when they can.
+    pub fn points_kept_problem(self) -> Option<&'static str> {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        match self.kept_points {
+            KeptPoints::EverySolved => None,
+            KeptPoints::WithinTolerance
+                if !positive(self.relative_tolerance) || !positive(self.absolute_tolerance) =>
+            {
+                Some("Each tolerance must be greater than zero.")
+            }
+            KeptPoints::WithinTolerance => None,
+            KeptPoints::FixedInterval => match self.interval {
+                Some(interval) if positive(interval) => None,
+                Some(_) => Some("The interval must be greater than zero."),
+                None => Some("Points kept at a fixed interval need the interval."),
+            },
+        }
     }
 }
 

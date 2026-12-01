@@ -167,6 +167,30 @@ where
             }
         }
 
+        // The plan's points kept shape every transient's waveforms: within
+        // a tolerance they are thinned once it has solved; at a fixed
+        // interval it reports there, unless it states its own schedule.
+        let kept = &inputs.sim_setup.save_policy;
+        let mut report_every = None;
+        if matches!(spec, AnalysisSpec::Transient { .. }) {
+            use rspice_simulation_contract::output_policy::KeptPoints;
+            if let Some(problem) = kept.points_kept_problem() {
+                errors.push(format!("{}: {problem}", instance.display_name()));
+                continue;
+            }
+            match kept.kept_points {
+                KeptPoints::EverySolved => {}
+                KeptPoints::WithinTolerance => {
+                    spec_options.compression =
+                        Some(crate::execution_options::WaveformCompression {
+                            relative: kept.relative_tolerance,
+                            absolute: kept.absolute_tolerance,
+                        });
+                }
+                KeptPoints::FixedInterval => report_every = kept.interval,
+            }
+        }
+
         // The analysis's own numerics travel with the task rather than
         // being resolved here: snapshot preparation owns the seam where a
         // task's deck is written, and it is the only place that can splice
@@ -188,6 +212,14 @@ where
             ))
         } else {
             instance.numeric_override().cloned()
+        };
+        let numeric_override = match report_every {
+            Some(interval) => Some(
+                numeric_override
+                    .unwrap_or_default()
+                    .reporting_every(interval),
+            ),
+            None => numeric_override,
         };
 
         let task = if executes_via_spec(&spec) {

@@ -24,6 +24,7 @@ fn root_occurrence(nets: Vec<DesignNet>) -> Vec<OccurrenceNets> {
     vec![OccurrenceNets {
         occurrence: InstancePath::root(),
         scope: String::new(),
+        cell: "top".to_owned(),
         nets: std::sync::Arc::new(nets),
         devices: std::sync::Arc::default(),
     }]
@@ -35,6 +36,7 @@ fn instance_occurrence(path: &str, nets: Vec<DesignNet>) -> OccurrenceNets {
     OccurrenceNets {
         scope: occurrence.to_engine_name().unwrap_or_default(),
         occurrence,
+        cell: "block".to_owned(),
         nets: std::sync::Arc::new(nets),
         devices: std::sync::Arc::default(),
     }

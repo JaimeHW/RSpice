@@ -19,6 +19,14 @@
 //! quantities add every value a device reports (`@*[*]`). A `**` names every
 //! level. "Selected only" keeps the plan's outputs and nothing else, so the
 //! choices add nothing to it.
+//!
+//! The plan's block rules reshape the levels: a block kept at every level is
+//! `x1.**`, and a skipped block leaves the blocks beside it each kept by its
+//! own pattern ([`super::kept_blocks`]). Under "Selected only" the choices
+//! apply to the blocks kept at every level.
+//!
+//! Event-driven nets are kept whole unless the plan turns digital events
+//! off; then the deck's `.ESAVE` names the ones the outputs read, or none.
 
 use rspice_results::calculator::ast::CalculatorExpr;
 use rspice_results::saved_output::SavedOutputKind;
@@ -32,24 +40,32 @@ use rspice_vocabulary::hierarchy_path::ProbeTarget;
 /// The deck's save list for a plan, or `None` when the engine keeps
 /// everything it computes.
 ///
-/// `outputs` are the plan's effective outputs as the deck spells them, and
-/// `analyses` every analysis the run solves. A reader whose signals cannot be
-/// read off it (an expression that does not parse, a braced FFT expression)
-/// keeps everything: a narrower list could drop what it reads.
+/// `blocks` are the level patterns the plan's block rules keep
+/// ([`super::kept_blocks::kept_level_patterns`]), `None` when no rule
+/// reaches a block. `outputs` are the plan's effective outputs as the deck
+/// spells them, and `analyses` every analysis the run solves. A reader whose
+/// signals cannot be read off it (an expression that does not parse, a
+/// braced FFT expression) keeps everything: a narrower list could drop what
+/// it reads.
 #[must_use]
 pub fn engine_save_list<'a>(
     policy: &SimulationSavePolicy,
+    blocks: Option<&[String]>,
     outputs: &[SavedOutput],
     analyses: impl IntoIterator<Item = &'a AnalysisSpec>,
 ) -> Option<EngineSaveList> {
     let selected = policy.output_selection_mode == OutputSelectionMode::ExplicitOnly;
-    if !selected && !policy.narrows() {
+    let levels = match blocks {
+        Some(patterns) => patterns.to_vec(),
+        None if selected => Vec::new(),
+        None => level_patterns(policy.levels),
+    };
+    let everything = levels.len() == 1 && levels[0] == "**";
+    if !selected && everything && !policy.narrows_signals() {
         return None;
     }
     let mut list = EngineSaveList::default();
-    if !selected {
-        list.add_choices(policy);
-    }
+    list.add_choices(policy, &levels);
     for output in outputs {
         list.add_output(output, outputs, &mut Vec::new()).ok()?;
     }
@@ -70,19 +86,63 @@ fn level_patterns(levels: Option<u32>) -> Vec<String> {
     }
 }
 
-/// The name patterns of the voltage and current sources at the levels a plan
-/// keeps.
-fn source_patterns(levels: Option<u32>) -> Vec<String> {
-    let inside: Vec<String> = match levels {
-        None => vec![String::new(), "**.".to_owned()],
-        Some(below) => (0..=below)
-            .map(|depth| "*.".repeat(depth as usize))
-            .collect(),
+/// The name patterns of the voltage and current sources a level pattern
+/// keeps the nets of: `v*` and `i*` beside the nets, and under `**` at
+/// every level below too.
+fn source_patterns(level: &str) -> Vec<String> {
+    let (inside, below) = match level.strip_suffix("**") {
+        Some(prefix) => (prefix, Some(format!("{prefix}**."))),
+        None => (level.strip_suffix('*').unwrap_or(level), None),
     };
-    inside
-        .iter()
+    std::iter::once(inside.to_owned())
+        .chain(below)
         .flat_map(|path| [format!("{path}v*"), format!("{path}i*")])
         .collect()
+}
+
+/// The deck's event save statement for a plan: `None` while it keeps every
+/// event-driven net; with digital events off, `.ESAVE` naming the event nets
+/// the outputs read, or `.ESAVE none`.
+#[must_use]
+pub fn engine_event_saves(
+    policy: &SimulationSavePolicy,
+    outputs: &[SavedOutput],
+) -> Option<String> {
+    if policy.digital_events {
+        return None;
+    }
+    let mut nets: Vec<String> = Vec::new();
+    for output in outputs {
+        let Ok(expression) = rspice_results::calculator::parser::try_parse(
+            &output.source_expression,
+            rspice_results::spice_value::parse_spice_value_checked,
+        ) else {
+            // An output whose nets cannot be read off it might read any of
+            // them.
+            return None;
+        };
+        let mut signals = Vec::new();
+        waveform_signals(&expression, &mut signals);
+        for signal in signals {
+            let signal = signal.trim();
+            let Some(net) = signal
+                .get(..2)
+                .filter(|head| head.eq_ignore_ascii_case("D("))
+                .and_then(|_| signal[2..].strip_suffix(')'))
+                .map(|net| engine_name(net.trim()))
+            else {
+                continue;
+            };
+            if !nets.iter().any(|known| known.eq_ignore_ascii_case(&net)) {
+                nets.push(net);
+            }
+        }
+    }
+    Some(if nets.is_empty() {
+        ".ESAVE none".to_owned()
+    } else {
+        format!(".ESAVE {}", nets.join(" "))
+    })
 }
 
 /// The deck's save options for a plan: `.OPTIONS SAVEPRECISION=SINGLE` when it
@@ -181,20 +241,20 @@ impl EngineSaveList {
         }
     }
 
-    /// What "Save all" keeps as the plan's choices narrow it: every node
-    /// voltage and the chosen currents at the chosen levels, and each device's
-    /// power and quantities when chosen.
-    fn add_choices(&mut self, policy: &SimulationSavePolicy) {
-        let levels = level_patterns(policy.levels);
-        if policy.levels.is_none() && policy.currents != SavedCurrents::Sources {
+    /// What the plan's choices keep at `levels`, the level patterns of the
+    /// nets it keeps: every node voltage and the chosen currents there, and
+    /// each device's power and quantities when chosen.
+    fn add_choices(&mut self, policy: &SimulationSavePolicy, levels: &[String]) {
+        let everything = levels.len() == 1 && levels[0] == "**";
+        if everything && policy.currents != SavedCurrents::Sources {
             // Every signal at every level, as the engine keeps with no list.
             self.push("ALL".to_owned());
         } else {
-            for level in &levels {
+            for level in levels {
                 self.push(format!("V({level})"));
             }
             if policy.currents == SavedCurrents::Selected {
-                for level in &levels {
+                for level in levels {
                     self.push(format!("I({level})"));
                 }
             }
@@ -202,13 +262,13 @@ impl EngineSaveList {
         match policy.currents {
             SavedCurrents::Selected => {}
             SavedCurrents::Sources => {
-                for source in source_patterns(policy.levels) {
+                for source in levels.iter().flat_map(|level| source_patterns(level)) {
                     self.push(format!("I({source})"));
                 }
             }
             SavedCurrents::AllTerminals => {
-                for level in &levels {
-                    if policy.levels.is_some() {
+                for level in levels {
+                    if !everything {
                         self.push(format!("I({level})"));
                     }
                     self.push(format!("@{level}[i*]"));
@@ -216,12 +276,12 @@ impl EngineSaveList {
             }
         }
         if policy.power {
-            for level in &levels {
+            for level in levels {
                 self.push(format!("P({level})"));
             }
         }
         if policy.device_quantities {
-            for level in &levels {
+            for level in levels {
                 self.push(format!("@{level}[*]"));
             }
         }

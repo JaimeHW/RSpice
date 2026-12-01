@@ -35,6 +35,8 @@ pub struct OccurrenceNets {
     /// The engine's name for the occurrence, `x1.x2`, empty at the root: the
     /// key [`occurrence_at`] finds it by.
     scope: String,
+    /// The cell its master is a view of: what a cell rule names.
+    cell: String,
     nets: Arc<Vec<DesignNet>>,
     /// The parts its master draws that carry one current each, as the
     /// drawing names them and as the deck writes them.
@@ -78,10 +80,45 @@ fn current_carrying_devices(
 }
 
 impl OccurrenceNets {
+    /// The occurrence at `occurrence`, of a view of `cell`, owning `nets` and
+    /// the current-carrying `devices`.
+    #[must_use]
+    pub fn new(
+        occurrence: InstancePath,
+        cell: impl Into<String>,
+        nets: Arc<Vec<DesignNet>>,
+        devices: Arc<Vec<OccurrenceDevice>>,
+    ) -> Self {
+        let scope = if occurrence.is_root() {
+            String::new()
+        } else {
+            occurrence.to_engine_name().unwrap_or_default()
+        };
+        Self {
+            occurrence,
+            scope,
+            cell: cell.into(),
+            nets,
+            devices,
+        }
+    }
+
     /// The occurrence, as drawn: the root, or `/X1/X2`.
     #[must_use]
     pub const fn occurrence(&self) -> &InstancePath {
         &self.occurrence
+    }
+
+    /// The engine's name for it, `x1.x2`; empty at the root.
+    #[must_use]
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    /// The cell its master is a view of.
+    #[must_use]
+    pub fn cell(&self) -> &str {
+        &self.cell
     }
 
     /// The nets its master owns, as the master names them.
@@ -118,6 +155,7 @@ pub fn projection_occurrence_nets(
     let mut occurrences = vec![OccurrenceNets {
         occurrence: InstancePath::root(),
         scope: String::new(),
+        cell: projection.root().cell.clone(),
         nets: root_nets,
         devices: current_carrying_devices(projection, &projection.root().key()),
     }];
@@ -149,6 +187,7 @@ pub fn projection_occurrence_nets(
             Some(OccurrenceNets {
                 occurrence: binding.instance_path().clone(),
                 scope,
+                cell: binding.resolved_reference().cell.clone(),
                 nets: Arc::clone(nets),
                 devices: Arc::clone(devices),
             })
@@ -189,8 +228,16 @@ pub fn occurrence_at(occurrences: &[OccurrenceNets], scope: &InstancePath) -> Op
 /// ordered as [`projection_occurrence_nets`] orders them: one run of them,
 /// found by halving.
 pub fn occurrences_inside(occurrences: &[OccurrenceNets], index: usize) -> &[OccurrenceNets] {
+    &occurrences[occurrences_inside_range(occurrences, index)]
+}
+
+/// Where in `occurrences` the ones directly inside the one at `index` are.
+pub fn occurrences_inside_range(
+    occurrences: &[OccurrenceNets],
+    index: usize,
+) -> std::ops::Range<usize> {
     let (Some(parent), Some(below)) = (occurrences.get(index), occurrences.get(1..)) else {
-        return &[];
+        return 0..0;
     };
     let depth = parent.occurrence.depth() + 1;
     let prefix = if parent.occurrence.is_root() {
@@ -202,7 +249,7 @@ pub fn occurrences_inside(occurrences: &[OccurrenceNets], index: usize) -> &[Occ
     let length = below[start..].partition_point(|entry| {
         entry.occurrence.depth() == depth && entry.scope.starts_with(&prefix)
     });
-    &below[start..start + length]
+    start + 1..start + 1 + length
 }
 
 fn prepared_output_expression_key(expression: &str) -> String {

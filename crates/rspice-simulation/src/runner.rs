@@ -1321,6 +1321,12 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
         .with_soa_checks(match &request {
             SimulationRequest::Spec { options, .. } => options.soa_checks.as_deref(),
             SimulationRequest::Config(_) => None,
+        })
+        // A transient whose plan keeps its points within a tolerance thins
+        // its waveforms once it has solved.
+        .with_compression(match &request {
+            SimulationRequest::Spec { options, .. } => options.compression,
+            SimulationRequest::Config(_) => None,
         });
 
     // The run reads its deck until the engine names the stage it has reached: flattening,

@@ -558,6 +558,38 @@ fn an_analysis_current_floor_outranks_a_plan_that_states_both_spellings() {
     );
 }
 
+/// The plan's fixed interval reports as a strobe interval stated on the
+/// analysis would, and an analysis that states its own output schedule
+/// keeps it.
+#[test]
+fn a_reporting_interval_is_a_strobe_unless_the_analysis_states_its_own_schedule() {
+    let kind = AnalysisKind::Transient;
+    let stated = |option, authored: &str| {
+        let mut record = AnalysisNumericOverride::default();
+        record
+            .set_for_instance(kind, SolverOwnership::NONE, option, authored)
+            .expect("a transient reports on a schedule");
+        record
+    };
+    let strobe = stated(NumericOverrideOption::StrobeInterval, "1e-8");
+    let every = AnalysisNumericOverride::default().reporting_every(1e-8);
+    assert_eq!(every, strobe);
+    assert_eq!(every.to_spice_options(), strobe.to_spice_options());
+    assert_eq!(reach_of(&every), reach_of(&strobe));
+    let own = stated(NumericOverrideOption::StrobeInterval, "5e-9");
+    assert_eq!(
+        own.clone().reporting_every(1e-8),
+        own,
+        "its own strobe wins"
+    );
+    let times = stated(NumericOverrideOption::OutputTimePoints, "1u 2u");
+    assert_eq!(
+        times.clone().reporting_every(1e-8),
+        times,
+        "its own report times win"
+    );
+}
+
 #[test]
 fn an_empty_record_adds_nothing_to_a_deck() {
     let record = AnalysisNumericOverride::default();

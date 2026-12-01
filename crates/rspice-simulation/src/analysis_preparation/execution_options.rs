@@ -90,6 +90,7 @@ pub fn analysis_spec_execution_options(
             member: None,
             resume_at: None,
             soa_checks: None,
+            compression: None,
         }),
     }
 }

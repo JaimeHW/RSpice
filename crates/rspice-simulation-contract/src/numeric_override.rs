@@ -109,6 +109,17 @@ impl AnalysisNumericOverride {
         *self == Self::default()
     }
 
+    /// This record reporting at every multiple of `interval`, as a strobe
+    /// interval stated here would, unless it states an output schedule of
+    /// its own, which wins.
+    #[must_use]
+    pub fn reporting_every(mut self, interval: f64) -> Self {
+        if self.strobe_interval.is_none() && self.output_time_points.is_none() {
+            self.strobe_interval = Some(interval);
+        }
+        self
+    }
+
     /// The typed value this record states for one option, if it states one.
     ///
     /// One match, and every other reader — the emitter, the digest, the

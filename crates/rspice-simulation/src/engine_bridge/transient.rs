@@ -128,6 +128,21 @@ impl EngineBridge {
             None => None,
         };
         let netlist = observed.as_ref().unwrap_or(prepared_netlist.as_ref());
+        // Thinned as the command line's `--compress` thins a run: a point at
+        // least every static step ceiling.
+        let compression = self.compression.map(|compression| {
+            compression.config(
+                [
+                    Some(max_step),
+                    Some(self.engine.config().max_timestep),
+                    self.engine.config().transient_timeint_max_timestep,
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|step| step.is_finite() && *step > 0.0)
+                .fold(f64::INFINITY, f64::min),
+            )
+        });
         // Collect what the deck's HDL designs print for the result.
         let (engine, hdl_output) = self.capturing_hdl_output(&self.engine_for_netlist(netlist))?;
         // A design's `$finish`, `$stop` or `$fatal` ends the run at its
@@ -224,7 +239,7 @@ impl EngineBridge {
                                 netlist,
                                 run,
                                 config.start_time,
-                                soa,
+                                (soa, compression.as_ref()),
                                 abort,
                                 &|error| self.translate_error(error),
                             )?;
@@ -283,6 +298,13 @@ impl EngineBridge {
         crate::engine_services::log_transient_findings(&tran_result, config.stop_time);
         let mut tran_result = tran_result;
         let wave_files = std::mem::take(&mut tran_result.wave_files);
+        if let Some(compression) = &compression {
+            tran_result = engine
+                .compress_transient_result_with_abort(netlist, &tran_result, compression, abort)
+                .map_err(|error| self.translate_error(error))?
+                .try_into_transient()
+                .map_err(SimulationError::SolverError)?;
+        }
         let mut converted =
             convert_transient_result(netlist, tran_result, config.start_time, abort)?;
         finish_transient(
@@ -687,7 +709,10 @@ fn convert_stored_transient(
     netlist: &rspice_core::Netlist,
     mut stored: stored::StoredTransient,
     start_time: f64,
-    soa: Option<soa_checks::SoaCheck<'_>>,
+    (soa, compression): (
+        Option<soa_checks::SoaCheck<'_>>,
+        Option<&rspice_core::engine::CompressionConfig>,
+    ),
     abort: &dyn AbortSignal,
     translate: &dyn Fn(rspice_core::SimulationError) -> SimulationError,
 ) -> Result<
@@ -830,7 +855,27 @@ fn convert_stored_transient(
     };
     let events = collect_event_history(&stored.shell, start_time, Some(&stored), abort)?;
     let spectra = super::recorded_fft::recorded_spectra(netlist, &stored.shell.fft_results, abort)?;
-    let (time, waveforms) = stored.waveforms(&window, &netlist.saves, abort)?;
+    let (time, waveforms) = match compression {
+        // The points kept are chosen from the whole accepted trajectory,
+        // read back for it, as the command line chooses them; what was
+        // measured and judged above read every point.
+        Some(compression) => {
+            stored.drop_rows(device_traces);
+            stored.read_rows(abort)?;
+            let thinned = engine
+                .compress_transient_result_with_abort(netlist, &stored.shell, compression, abort)
+                .map_err(translate)?
+                .try_into_transient()
+                .map_err(SimulationError::SolverError)?;
+            match convert_transient_result(netlist, thinned, start_time, abort)? {
+                SimulationResult::Transient {
+                    time, waveforms, ..
+                } => (time, waveforms),
+                _ => unreachable!("a transient converts to a transient result"),
+            }
+        }
+        None => stored.waveforms(&window, &netlist.saves, abort)?,
+    };
     let result = SimulationResult::Transient {
         time,
         waveforms,

@@ -26,12 +26,13 @@ fn narrowed(selected: bool, choose: impl FnOnce(&mut SimulationSavePolicy)) -> O
         OutputSelectionMode::SaveAll
     });
     choose(&mut policy);
-    engine_save_list(&policy, &[output("swing", "V(out)")], &[]).map(|list| list.card())
+    engine_save_list(&policy, None, &[output("swing", "V(out)")], &[]).map(|list| list.card())
 }
 
 fn selected(outputs: &[SavedOutput], analyses: &[AnalysisSpec]) -> Option<EngineSaveList> {
     engine_save_list(
         &policy(OutputSelectionMode::ExplicitOnly),
+        None,
         outputs,
         analyses,
     )
@@ -41,7 +42,7 @@ fn selected(outputs: &[SavedOutput], analyses: &[AnalysisSpec]) -> Option<Engine
 fn a_plan_saving_everything_writes_no_save_statement() {
     let outputs = [output("gain", "db(V(out)/V(in))")];
     assert_eq!(
-        engine_save_list(&policy(OutputSelectionMode::SaveAll), &outputs, &[]),
+        engine_save_list(&policy(OutputSelectionMode::SaveAll), None, &outputs, &[]),
         None
     );
 }
@@ -311,6 +312,17 @@ R5 deep n 1k
 /// all" (or "Selected only" when `selected`) narrowed by `choose`, with one
 /// output reading `V(b)`; lower case and sorted.
 fn kept(selected: bool, choose: impl FnOnce(&mut SimulationSavePolicy)) -> Vec<String> {
+    kept_in(selected, None, "V(b)", choose)
+}
+
+/// As [`kept`], with `blocks` the level patterns the plan's block rules keep
+/// and the one output reading `reads`.
+fn kept_in(
+    selected: bool,
+    blocks: Option<&[String]>,
+    reads: &str,
+    choose: impl FnOnce(&mut SimulationSavePolicy),
+) -> Vec<String> {
     use rspice_simulation_contract::config::{AnalysisConfig, TransientAnalysisConfig};
 
     let mut policy = policy(if selected {
@@ -319,7 +331,7 @@ fn kept(selected: bool, choose: impl FnOnce(&mut SimulationSavePolicy)) -> Vec<S
         OutputSelectionMode::SaveAll
     });
     choose(&mut policy);
-    let deck = match engine_save_list(&policy, &[output("b", "V(b)")], &[]) {
+    let deck = match engine_save_list(&policy, blocks, &[output("read", reads)], &[]) {
         Some(list) => {
             crate::netlist_preparation::splice_before_terminal_end_card(NESTED, &list.card())
         }
@@ -427,7 +439,7 @@ fn single_precision_is_a_deck_option_and_double_writes_none() {
         Some(".OPTIONS SAVEPRECISION=SINGLE")
     );
     assert_eq!(
-        engine_save_list(&policy, &[], &[]),
+        engine_save_list(&policy, None, &[], &[]),
         None,
         "it narrows nothing"
     );
@@ -858,4 +870,132 @@ fn saving_a_power_keeps_only_its_devices_leads() {
         power_heap * 4 < all_heap,
         "a power holds {power_heap} bytes of heap, every signal {all_heap}"
     );
+}
+
+#[test]
+fn the_blocks_patterns_take_the_place_of_the_depth() {
+    let blocks = ["*".to_owned(), "x1.*".to_owned(), "x2.**".to_owned()];
+    let mut save_all = policy(OutputSelectionMode::SaveAll);
+    save_all.levels = Some(0);
+    assert_eq!(
+        engine_save_list(
+            &save_all,
+            Some(&blocks[..]),
+            &[output("swing", "V(out)")],
+            &[]
+        )
+        .map(|list| list.card())
+        .as_deref(),
+        Some(".SAVE V(*) V(x1.*) V(x2.**) I(*) I(x1.*) I(x2.**) V(out)"),
+        "the patterns decide, not the depth"
+    );
+    let mut selected = policy(OutputSelectionMode::ExplicitOnly);
+    selected.currents = SavedCurrents::Sources;
+    assert_eq!(
+        engine_save_list(
+            &selected,
+            Some(&blocks[2..]),
+            &[output("swing", "V(out)")],
+            &[]
+        )
+        .map(|list| list.card())
+        .as_deref(),
+        Some(".SAVE V(x2.**) I(x2.v*) I(x2.i*) I(x2.**.v*) I(x2.**.i*) V(out)"),
+        "selected only keeps its outputs and the blocks kept at every level"
+    );
+    assert_eq!(
+        engine_save_list(&selected, Some(&[][..]), &[output("swing", "V(out)")], &[])
+            .map(|list| list.card())
+            .as_deref(),
+        Some(".SAVE V(out)")
+    );
+}
+
+#[test]
+fn a_block_left_out_of_the_patterns_stores_none_of_its_signals_but_what_an_output_reads() {
+    // X1 kept by its own nets, X1.X2 skipped.
+    let blocks = ["*".to_owned(), "x1.*".to_owned()];
+    let names = kept_in(false, Some(&blocks[..]), "V(b)", |_| {});
+    for name in ["a", "x1.mid", "i(r1)", "i(x1.r2)"] {
+        assert!(holds(&names, name), "{name} in {names:?}");
+    }
+    for name in ["x1.x2.deep", "i(x1.x2.r3)"] {
+        assert!(!holds(&names, name), "{name} in {names:?}");
+    }
+    let read = kept_in(false, Some(&blocks[..]), "V(x1.x2.deep)", |_| {});
+    assert!(
+        holds(&read, "x1.x2.deep") && !holds(&read, "i(x1.x2.r3)"),
+        "an output inside a skipped block keeps what it reads: {read:?}"
+    );
+    let whole = kept_in(true, Some(&["x1.**".to_owned()][..]), "V(b)", |_| {});
+    for name in ["x1.mid", "x1.x2.deep", "i(x1.x2.r3)", "b"] {
+        assert!(holds(&whole, name), "{name} in {whole:?}");
+    }
+    assert!(
+        !holds(&whole, "a") && !holds(&whole, "i(r1)"),
+        "selected only keeps nothing at the top but its outputs: {whole:?}"
+    );
+}
+
+/// Two comparators on a pulse train, each driving a digital net of its own.
+const EVENTS: &str = "Event saves
+V1 in 0 PULSE(0 1 0 1u 1u 5u 10u)
+R1 in 0 1k
+a1 [in] [dig1] adc
+a2 [in] [dig2] adc
+.model adc adc_bridge(in_low=0.4 in_high=0.6)
+.end
+";
+
+/// The digital nets the event deck's transient keeps with digital events
+/// `on` or off, for one output reading `reads`; lower case and sorted.
+fn events_kept(on: bool, reads: &str) -> Vec<String> {
+    use rspice_simulation_contract::config::{AnalysisConfig, TransientAnalysisConfig};
+
+    let mut policy = policy(OutputSelectionMode::SaveAll);
+    policy.digital_events = on;
+    let deck = match engine_event_saves(&policy, &[output("read", reads)]) {
+        Some(card) => crate::netlist_preparation::splice_before_terminal_end_card(EVENTS, &card),
+        None => EVENTS.to_owned(),
+    };
+    let config = AnalysisConfig::Transient(TransientAnalysisConfig {
+        stop_time: 30e-6,
+        step_time: 1e-7,
+        ..TransientAnalysisConfig::default()
+    });
+    let events = match crate::engine_bridge::EngineBridge::new().run(&config, &deck) {
+        Ok(crate::results::SimulationResult::Transient { events, .. }) => events,
+        Ok(_) => panic!("a transient result"),
+        Err(error) => panic!("{error} running {deck}"),
+    };
+    let mut names = events
+        .digital
+        .iter()
+        .map(|trace| trace.node_name.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+fn digital_events_off_keeps_only_the_event_nets_the_outputs_read() {
+    let on = policy(OutputSelectionMode::SaveAll);
+    assert_eq!(
+        engine_event_saves(&on, &[output("q", "D(dig1)")]),
+        None,
+        "on writes no event saves"
+    );
+    let mut off = on.clone();
+    off.digital_events = false;
+    assert_eq!(
+        engine_event_saves(&off, &[output("q", "D(dig1)"), output("v", "V(in)")]).as_deref(),
+        Some(".ESAVE dig1")
+    );
+    assert_eq!(
+        engine_event_saves(&off, &[output("v", "V(in)")]).as_deref(),
+        Some(".ESAVE none")
+    );
+    assert_eq!(events_kept(true, "V(in)"), ["dig1", "dig2"]);
+    assert_eq!(events_kept(false, "D(dig1)"), ["dig1"]);
+    assert_eq!(events_kept(false, "V(in)"), Vec::<String>::new());
 }

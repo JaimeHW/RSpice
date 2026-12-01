@@ -335,6 +335,52 @@ fn deterministic_sample_count(
     if contract.kind == SavedOutputKind::DeviceOperatingPointQuantity {
         return Ok(1);
     }
+    fixed_point_count(spec)
+        .and_then(|count| u64::try_from(count).ok())
+        .ok_or_else(|| {
+            format!(
+                "'{}' uses {}, whose prepared point count is data-dependent or not bounded by its analysis specification",
+                contract.name,
+                spec.run_type().display_name()
+            )
+        })
+}
+
+/// About how many points `spec` keeps: what its sweep fixes, or for a
+/// transient, its span over `interval` when it reports at one, else over the
+/// largest step the solver may take, as a drawn design's deck resolves it
+/// (its stop time over 1024 unless it states a maximum step). A transient
+/// that steps finer at its edges keeps more. `None` where only the run can
+/// say.
+#[must_use]
+pub fn analysis_point_count(spec: &AnalysisSpec, interval: Option<f64>) -> Option<u64> {
+    if let AnalysisSpec::Transient {
+        stop_time,
+        step_time,
+        start_time,
+        max_timestep,
+        ..
+    } = spec
+    {
+        let step = match interval.filter(|interval| *interval > 0.0) {
+            Some(interval) => interval,
+            None => rspice_core::execution::resolve_dialect_transient_maximum_step(
+                rspice_core::SpiceDialect::BestAvailable,
+                *step_time,
+                *stop_time,
+                Some(*start_time),
+                *max_timestep,
+            )
+            .ok()?,
+        };
+        let span = stop_time - start_time.max(0.0);
+        return (step > 0.0 && span > 0.0).then(|| (span / step).ceil() as u64 + 1);
+    }
+    fixed_point_count(spec).and_then(|count| u64::try_from(count).ok())
+}
+
+/// The points `spec`'s own request fixes before it solves.
+fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
     let count = match spec {
         AnalysisSpec::DcOp { .. } => Some(1_usize),
         AnalysisSpec::DcSweep {
@@ -439,14 +485,6 @@ fn deterministic_sample_count(
         _ => None,
     };
     count
-        .and_then(|count| u64::try_from(count).ok())
-        .ok_or_else(|| {
-            format!(
-                "'{}' uses {}, whose prepared point count is data-dependent or not bounded by its analysis specification",
-                contract.name,
-                spec.run_type().display_name()
-            )
-        })
 }
 
 /// Count the native effective axis independently of output compatibility. The

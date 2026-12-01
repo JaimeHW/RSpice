@@ -23,6 +23,35 @@ pub struct SpecExecutionOptions {
     /// The plan's SOA limits, checked on this transient's own solve over its
     /// own window. `None` checks nothing.
     pub soa_checks: Option<Box<rspice_simulation_contract::soa_draft::SoaConfig>>,
+    /// The tolerances this transient's waveforms are thinned to once it has
+    /// solved, as the command line's `--compress` thins them. `None` keeps
+    /// every point it solves.
+    pub compression: Option<WaveformCompression>,
+}
+
+/// How far a point a transient's waveforms drop may lie from the line
+/// through the points kept around it: within `relative` of its value, a
+/// fraction, or within `absolute`, in its signal's own unit.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaveformCompression {
+    pub relative: f64,
+    pub absolute: f64,
+}
+
+impl WaveformCompression {
+    /// The engine's compression at these tolerances, keeping a point at
+    /// least every `maximum_interval` seconds, as the command line keeps one
+    /// at least every static step ceiling.
+    #[must_use]
+    pub fn config(self, maximum_interval: f64) -> rspice_core::engine::CompressionConfig {
+        rspice_core::engine::CompressionConfig {
+            enabled: true,
+            abs_tol: self.absolute,
+            rel_tol: self.relative,
+            maximum_retained_interval: maximum_interval,
+        }
+    }
 }
 
 /// One member of a statistical study or a parameter sweep, solved as an

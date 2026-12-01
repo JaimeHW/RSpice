@@ -781,6 +781,12 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         writer.domain("transient-soa-checks/v1");
         analysis_spec::encode_soa_checks(writer, checks);
     }
+    if let Some(compression) = &options.compression {
+        // What a transient's waveforms keep is part of what it publishes.
+        writer.domain("transient-compression/v1");
+        writer.f64(compression.relative);
+        writer.f64(compression.absolute);
+    }
     writer.domain("spec-execution-options");
     writer.option(options.temp.as_ref(), |writer, config| {
         encode_f64_slice(writer, &config.temperatures_c);

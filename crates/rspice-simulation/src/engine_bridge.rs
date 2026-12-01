@@ -45,6 +45,9 @@ pub struct EngineBridge {
     /// The plan's SOA limits a transient run through this bridge judges on
     /// its own solve.
     soa_checks: Option<std::sync::Arc<crate::engine_services::SoaRunConfig>>,
+    /// The tolerances a transient run through this bridge thins its
+    /// waveforms to once it has solved.
+    compression: Option<crate::execution_options::WaveformCompression>,
     /// The member of the deck's `.STEP` sweep or `.MC` study this bridge
     /// solves, by index; 0 outside one. A `.WAVE` file every member names
     /// keeps the last member's.
@@ -171,12 +174,23 @@ impl EngineBridge {
         self
     }
 
+    /// A bridge whose transients thin their waveforms to `compression` once
+    /// they have solved.
+    pub(crate) const fn with_compression(
+        mut self,
+        compression: Option<crate::execution_options::WaveformCompression>,
+    ) -> Self {
+        self.compression = compression;
+        self
+    }
+
     /// Create a new engine bridge with default configuration
     pub fn new() -> Self {
         Self {
             engine: rspice_core::Engine::default(),
             measurement_references: Default::default(),
             soa_checks: None,
+            compression: None,
             member: 0,
         }
     }
@@ -193,6 +207,7 @@ impl EngineBridge {
             engine: rspice_core::Engine::try_new(config)?,
             measurement_references: Default::default(),
             soa_checks: None,
+            compression: None,
             member: 0,
         })
     }
@@ -497,7 +512,7 @@ impl EngineBridge {
         }
         Self::run_materialized_checking(
             &self.engine,
-            self.soa_checks.clone(),
+            (self.soa_checks.clone(), self.compression),
             input.config,
             &netlist,
             abort_flag,
@@ -514,14 +529,17 @@ impl EngineBridge {
         netlist: &rspice_core::Netlist,
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
-        Self::run_materialized_checking(engine, None, config, netlist, abort)
+        Self::run_materialized_checking(engine, (None, None), config, netlist, abort)
     }
 
     /// [`Self::run_materialized_with_abort`], judging `soa_checks` on a
-    /// transient's solve.
+    /// transient's solve and thinning its waveforms to `compression`.
     fn run_materialized_checking(
         engine: &rspice_core::Engine,
-        soa_checks: Option<std::sync::Arc<crate::engine_services::SoaRunConfig>>,
+        (soa_checks, compression): (
+            Option<std::sync::Arc<crate::engine_services::SoaRunConfig>>,
+            Option<crate::execution_options::WaveformCompression>,
+        ),
         config: &AnalysisConfig,
         netlist: &rspice_core::Netlist,
         abort: &dyn AbortSignal,
@@ -537,6 +555,7 @@ impl EngineBridge {
             engine: engine.resolved_for_netlist(netlist),
             measurement_references: Default::default(),
             soa_checks,
+            compression,
             member: 0,
         }
         .dispatch_analysis(config, netlist, abort)

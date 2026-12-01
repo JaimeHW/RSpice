@@ -398,6 +398,82 @@ fn a_stored_transient_holds_the_samples_the_in_memory_route_returns_without_read
     assert!(!path.exists(), "the last waveform took its segment with it");
 }
 
+/// Points kept within a tolerance are the points the command line's
+/// `--compress` keeps of the same run: chosen from its whole trajectory, at
+/// least one every static step ceiling.
+#[test]
+fn a_transient_kept_within_a_tolerance_keeps_what_the_command_lines_compress_keeps() {
+    let tolerance = crate::execution_options::WaveformCompression {
+        relative: 1e-3,
+        absolute: 1e-6,
+    };
+    let config = config(300e-6, 0.0, None);
+    let analysis = AnalysisConfig::Transient(config.clone());
+    let every = EngineBridge::new().run(&analysis, DECK).unwrap();
+    let thinned = EngineBridge::new()
+        .with_compression(Some(tolerance))
+        .run(&analysis, DECK)
+        .unwrap();
+
+    // The command line's route: the same solve, thinned under the same
+    // ceiling.
+    let bridge = EngineBridge::new();
+    let input = SimulationInput {
+        config: &analysis,
+        netlist_str: DECK,
+        source_path: None,
+        supply_corner: None,
+        environment: None,
+    };
+    let materialized = bridge.materialize_input(&input, &NoAbort).unwrap();
+    let netlist = netlist_for_transient_config(&materialized, &config, &NoAbort).unwrap();
+    let max_step = config
+        .resolved_maximum_step(netlist.parse_dialect())
+        .unwrap();
+    let engine = bridge.engine_for_netlist(&netlist);
+    let run = engine
+        .run_tran_with_abort(&netlist, config.stop_time, max_step, &NoAbort)
+        .unwrap();
+    let ceiling = [
+        Some(max_step),
+        Some(engine.config().max_timestep),
+        engine.config().transient_timeint_max_timestep,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|step| step.is_finite() && *step > 0.0)
+    .fold(f64::INFINITY, f64::min);
+    let expected = engine
+        .compress_transient_result_with_abort(&netlist, &run, &tolerance.config(ceiling), &NoAbort)
+        .unwrap()
+        .try_into_transient()
+        .unwrap();
+
+    let (
+        SimulationResult::Transient { time: every, .. },
+        SimulationResult::Transient {
+            time, waveforms, ..
+        },
+    ) = (every, thinned)
+    else {
+        panic!("both routes return a transient");
+    };
+    let time = time.read_whole().unwrap();
+    assert!(
+        time.len() < every.len(),
+        "{} points kept of {}",
+        time.len(),
+        every.len()
+    );
+    assert_eq!(bits(&time), bits(&expected.time));
+    let out = waveforms
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("out") || name.eq_ignore_ascii_case("V(out)"))
+        .map(|(_, waveform)| waveform.y_values.read_whole().unwrap())
+        .expect("V(out) is kept");
+    assert_eq!(out.len(), time.len());
+}
+
 /// A comparator's digital output on a pulse train: its history goes to the store.
 const MIXED: &str = "stored events
 V1 in 0 PULSE(0 1 0 1u 1u 5u 10u)

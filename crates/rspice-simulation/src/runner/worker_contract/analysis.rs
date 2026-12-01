@@ -63,6 +63,8 @@ pub(crate) struct WorkerSpecExecutionOptions {
     pub resume_at: Option<f64>,
     #[serde(default)]
     pub soa_checks: Option<Box<WorkerSoaChecks>>,
+    #[serde(default)]
+    pub compression: Option<crate::execution_options::WaveformCompression>,
 }
 
 /// The plan's SOA limits a transient checks on its own solve.
@@ -174,6 +176,7 @@ impl From<&SpecExecutionOptions> for WorkerSpecExecutionOptions {
                 .soa_checks
                 .as_deref()
                 .map(|checks| Box::new(WorkerSoaChecks::from(checks))),
+            compression: value.compression,
         }
     }
 }
@@ -194,6 +197,7 @@ impl From<WorkerSpecExecutionOptions> for SpecExecutionOptions {
             member: value.member,
             resume_at: value.resume_at,
             soa_checks: value.soa_checks.map(|checks| Box::new((*checks).into())),
+            compression: value.compression,
         }
     }
 }

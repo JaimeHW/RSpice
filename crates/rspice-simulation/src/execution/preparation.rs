@@ -532,13 +532,25 @@ where
     // What the plan keeps is what the engine keeps: an analysis that honours
     // the deck's save list never stores the rest, and the others are cut to
     // the plan's outputs after they solve.
+    let kept_blocks = crate::output_contract::kept_blocks::kept_level_patterns(
+        &inputs.analysis.sim_setup.save_policy,
+        &plan_payload.save_blocks,
+        &occurrences,
+    );
     if let Some(saves) = crate::output_contract::engine_saves::engine_save_list(
         &inputs.analysis.sim_setup.save_policy,
+        kept_blocks.as_deref(),
         &effective_saved_outputs,
         tasks.iter().map(|task| &task.queued_analysis().spec),
     ) {
         netlist =
             crate::netlist_preparation::splice_before_terminal_end_card(&netlist, &saves.card());
+    }
+    if let Some(events) = crate::output_contract::engine_saves::engine_event_saves(
+        &inputs.analysis.sim_setup.save_policy,
+        &effective_saved_outputs,
+    ) {
+        netlist = crate::netlist_preparation::splice_before_terminal_end_card(&netlist, &events);
     }
     if let Some(options) = crate::output_contract::engine_saves::engine_save_options(
         &inputs.analysis.sim_setup.save_policy,
