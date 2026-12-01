@@ -731,7 +731,7 @@ pub(super) fn locate_on_schematic_menu(
     state: &mut ResultsParts<'_>,
     signal: &str,
 ) {
-    crate::ui::widgets::context_menu_popup(&response)
+    crate::ui::widgets::context_menu_popup(response)
         .show(|ui| show_on_schematic_item(ui, state, signal));
 }
 
