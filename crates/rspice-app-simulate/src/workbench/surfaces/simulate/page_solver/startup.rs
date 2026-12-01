@@ -22,8 +22,8 @@
 //! options, written into the deck as `.IC` and `.NODESET` cards, so each edit
 //! is one step of Undo. Over each grid, a filter narrows the rows to the
 //! nets holding what it is given, the header counts them, From run… fills
-//! the grid from an operating point a kept run solved, under a caption that
-//! names it, and Remove all empties it; each is one step of Undo.
+//! the grid from an operating point a kept run solved, with a caption beside
+//! it naming the run, and Remove all empties it; each is one step of Undo.
 
 use egui::Ui;
 use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net, startup_value};
@@ -228,7 +228,7 @@ fn place_in(shown: &[usize], index: usize) -> Option<Place> {
 }
 
 /// The band over a grid: its filter, then From run… and Remove all at the
-/// trailing edge, and under them, while the grid holds the rows From run…
+/// trailing edge, and between them, while the grid holds the rows From run…
 /// set, the caption naming where they came from.
 fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
     let unavailable = from_run_unavailable(cx.model);
@@ -261,18 +261,23 @@ fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
                     let from = Button::new("From run\u{2026}")
                         .unavailable(unavailable)
                         .show(ui);
-                    if from.clicked() && unavailable.is_none() {
+                    // An open picker follows its button as the page reflows.
+                    if (from.clicked() && unavailable.is_none()) || grid.picker.is_some() {
                         grid.picker = Some(from.rect.left_bottom());
+                    }
+                    // Between the filter and the buttons, in the band's one
+                    // row, so the grid's head stays level with its neighbour's.
+                    if let Some((caption, _)) =
+                        grid.filled.as_ref().filter(|(_, filled)| *filled == rows)
+                    {
+                        let t = Tokens::get(ui.ctx());
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(caption).color(t.color.text_dim))
+                                .truncate(),
+                        );
                     }
                 });
             });
-            if let Some((caption, _)) = grid.filled.as_ref().filter(|(_, filled)| *filled == rows) {
-                ui.add_space(tokens::FORM_ROW_GAP);
-                let t = Tokens::get(ui.ctx());
-                ui.add(egui::Label::new(
-                    egui::RichText::new(caption).color(t.color.text_dim),
-                ));
-            }
         });
     if remove {
         let places = (0..rows.len()).map(Place::Row).collect::<Vec<_>>();

@@ -1012,8 +1012,8 @@ fn kept_operating_point(app: &RSpiceApp) -> Vec<(String, f64)> {
 
 /// From run… over the node sets lists the test's kept runs; choosing one
 /// fills the grid with the operating point it solved, as rows the design
-/// names, each value the point's to the last digit, under a caption naming
-/// the run. The fill is one step of Undo, and Remove all is another.
+/// names, each value the point's to six significant figures, with a caption
+/// naming the run. The fill is one step of Undo, and Remove all is another.
 #[test]
 fn from_run_fills_the_node_sets_with_a_kept_runs_operating_point() {
     let mut app = rc();
@@ -1051,7 +1051,12 @@ fn from_run_fills_the_node_sets_with_a_kept_runs_operating_point() {
         .find(|(name, _)| name.eq_ignore_ascii_case("V(out)"))
         .expect("the point holds V(out)")
         .1;
-    assert_eq!(out.value.parse::<f64>(), Ok(solved_out), "{out:?}");
+    let filled = out.value.parse::<f64>().expect("a number");
+    assert!(
+        (filled - solved_out).abs() <= 5e-6 * solved_out.abs(),
+        "{out:?} against {solved_out}"
+    );
+    assert!(out.value.len() <= 12, "no rounding noise: {out:?}");
     // The capacitor is open at DC: out sits at the 1 V drive.
     assert!((solved_out - 1.0).abs() < 1e-9, "{solved_out}");
     page.pass(Vec::new());

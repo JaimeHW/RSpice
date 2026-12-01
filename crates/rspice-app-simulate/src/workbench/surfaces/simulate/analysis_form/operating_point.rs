@@ -169,11 +169,19 @@ fn op_node_voltages_row(ui: &mut Ui, op_context: OpContextAvailability) {
     };
     field_cell(ui, OP_NODE_VOLTAGES, None, |ui| {
         ui.horizontal(|ui| {
+            // The count, a form gap, then the button at the row's height.
+            ui.spacing_mut().item_spacing.x = crate::ui::tokens::FORM_ROW_GAP;
             ui.label(count);
             let from = crate::ui::widgets::Button::new("From run\u{2026}")
+                .min_height(rspice_ui_kit::widgets::control_height(ui))
                 .unavailable(op_context.from_run)
                 .show(ui);
-            if from.clicked() && op_context.from_run.is_none() {
+            // An open picker follows its button as the form reflows.
+            let open = ui.data(|data| {
+                data.get_temp::<egui::Pos2>(super::op_from_run_id())
+                    .is_some()
+            });
+            if (from.clicked() && op_context.from_run.is_none()) || open {
                 let anchor = from.rect.left_bottom();
                 ui.data_mut(|data| data.insert_temp(super::op_from_run_id(), anchor));
             }
@@ -222,6 +230,7 @@ pub(in crate::workbench::surfaces::simulate) fn bias_files(
             mono_input(ui, OP_BIAS_LOAD, &mut setup.bias_load, width);
             let chosen = choose
                 .min_width(CHOOSE_WIDTH)
+                .min_height(rspice_ui_kit::widgets::control_height(ui))
                 .unavailable(CHOOSE_UNAVAILABLE)
                 .show(ui);
             if chosen.clicked()

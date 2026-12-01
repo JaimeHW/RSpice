@@ -14,7 +14,8 @@ use crate::workbench::app_state::design_names::DesignNames;
 
 use super::{Nets, row_net};
 
-/// One operating point a run solved: its node voltages by name.
+/// One operating point a run solved: its node voltages by name, and what
+/// sets it apart from the run's other points (blank when nothing does).
 pub(super) struct Point {
     label: String,
     volts: Vec<(String, f64)>,
@@ -58,7 +59,7 @@ pub(super) fn sources(model: &Model) -> Vec<Source> {
     kept_runs(model)
         .into_iter()
         .map(|run| {
-            let points = run
+            let solved = run
                 .analyses
                 .iter()
                 .filter_map(|analysis| {
@@ -69,10 +70,23 @@ pub(super) fn sources(model: &Model) -> Vec<Source> {
                         .filter(|value| value.value.is_finite())
                         .map(|value| (node_of(&value.name).to_owned(), value.value))
                         .collect::<Vec<_>>();
-                    (!volts.is_empty()).then(|| Point {
-                        label: analysis.label.clone(),
-                        volts,
-                    })
+                    (!volts.is_empty()).then_some((analysis, volts))
+                })
+                .collect::<Vec<_>>();
+            // Each point named by what differs between them, as a family's
+            // legend names its members: `ff, temp=125 °C`.
+            let axes = rspice_results::sweep_table::point_axes(
+                &solved
+                    .iter()
+                    .map(|(analysis, _)| &analysis.data)
+                    .collect::<Vec<_>>(),
+            );
+            let points = solved
+                .into_iter()
+                .enumerate()
+                .map(|(row, (_, volts))| Point {
+                    label: rspice_results::sweep_table::point_name(&axes, row),
+                    volts,
                 })
                 .collect::<Vec<_>>();
             let name = run.name().to_owned();
@@ -96,14 +110,19 @@ fn node_of(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// A value as the shortest decimal that reads back as it: what the deck's
-/// card carries, so the run starts exactly where the point stood.
-fn exact(value: f64) -> String {
-    let magnitude = value.abs();
-    if value == 0.0 || (1e-4..1e15).contains(&magnitude) {
-        format!("{value}")
+/// A value to six significant figures, as the shortest decimal that holds
+/// them, trailing zeros trimmed: `1.65`, not `1.6499999999999999`. Ample for
+/// where a solve starts, and short enough that a grid's Value column shows it
+/// whole.
+fn solved(value: f64) -> String {
+    let rounded = format!("{value:.5e}").parse::<f64>().unwrap_or(value);
+    let magnitude = rounded.abs();
+    if rounded == 0.0 {
+        "0".to_owned()
+    } else if (1e-4..1e15).contains(&magnitude) {
+        format!("{rounded}")
     } else {
-        format!("{value:e}")
+        format!("{rounded:e}")
     }
 }
 
@@ -124,7 +143,7 @@ fn rows(point: &Point, nets: Nets<'_>, names: &DesignNames) -> Vec<NodeVoltage> 
         }
         rows.push(NodeVoltage {
             net,
-            value: exact(*volts),
+            value: solved(*volts),
         });
     }
     rows
@@ -176,6 +195,9 @@ pub(super) fn picker(
         egui::LayerId::new(egui::Order::Foreground, id),
     )
     .kind(egui::PopupKind::Menu)
+    // A menu, not a stack of buttons: full-width rows in the menu style.
+    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+    .style(egui::containers::menu::menu_style)
     .open_bool(open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
@@ -193,7 +215,11 @@ pub(super) fn picker(
                 Ok(points) => {
                     rspice_ui_kit::widgets::menu_button(ui, source.run.as_str(), |ui| {
                         for (index, point) in points.iter().enumerate() {
-                            let label = format!("Point {}  {}", index + 1, point.label);
+                            let label = if point.label.is_empty() {
+                                format!("Point {}", index + 1)
+                            } else {
+                                format!("Point {}: {}", index + 1, point.label)
+                            };
                             if ui.button(label).clicked() {
                                 chosen = Some((at, index));
                             }
@@ -207,4 +233,21 @@ pub(super) fn picker(
         *open = false;
     }
     chosen.and_then(|(at, index)| fill(&sources[at], index, nets, names))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::solved;
+
+    #[test]
+    fn a_filled_value_holds_six_significant_figures_and_no_trailing_zeros() {
+        assert_eq!(solved(1.649_999_999_999_999_8), "1.65");
+        assert_eq!(solved(0.824_999_999_999_999_9), "0.825");
+        assert_eq!(solved(5.631_744_984_742_159), "5.63174");
+        assert_eq!(solved(-2.036_631_188_279_809), "-2.03663");
+        assert_eq!(solved(12.0), "12");
+        assert_eq!(solved(0.0), "0");
+        assert_eq!(solved(-0.0), "0");
+        assert_eq!(solved(1.234_567_8e-7), "1.23457e-7");
+    }
 }
