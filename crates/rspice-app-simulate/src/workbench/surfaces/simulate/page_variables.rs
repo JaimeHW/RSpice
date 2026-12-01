@@ -2272,6 +2272,8 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
+        // Each item on one line: the menu is as wide as its widest item.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         if stored.is_some() {
             if ui.button(format!("Sweep {name}\u{2026}")).clicked() {
                 chosen = Some(Choice::Sweep);
