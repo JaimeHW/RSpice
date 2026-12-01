@@ -355,6 +355,11 @@ pub struct ProjectSimulationRun {
     /// digest: it says what ran, and the results are what it made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<rspice_results::run_facts::RunFacts>,
+    /// The setup it ran. Outside the dataset digest, and outside the
+    /// history's fingerprint: it is written as the run starts and never
+    /// changes after, so who the run is says which setup it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<rspice_results::run_setup::RunSetup>,
     /// Each time some of its tasks ran again in it. Outside the dataset
     /// digest: the results it holds are the result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -497,6 +502,7 @@ impl ProjectSimulationRun {
         run.note = self.note;
         run.results_storage_stop = self.results_storage_stop;
         run.facts = self.facts;
+        run.setup = self.setup;
         run.reruns = self.reruns;
         run.task_times = self.task_times;
         run.set_retention(self.retention);
@@ -844,6 +850,7 @@ impl ProjectSimulationRun {
             note: run.note.clone(),
             results_storage_stop: run.results_storage_stop.clone(),
             facts: run.facts.clone(),
+            setup: run.setup.clone(),
             reruns: run.reruns.clone(),
             task_times: run.task_times.clone(),
         }
@@ -1508,7 +1515,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 55;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 56;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {

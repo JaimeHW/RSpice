@@ -264,6 +264,12 @@ pub struct SimulationRun<A = AnalysisResult> {
     /// temperatures, design variables, options and simulator. `None` for a
     /// run that recorded none. Not result content: no digest reads it.
     pub facts: Option<crate::run_facts::RunFacts>,
+    /// The setup it ran: its test written out whole, the values its
+    /// variables took and the design it ran. Written as it starts and kept
+    /// when some of its tasks run again in it. `None` for a run no test made:
+    /// a deck's, or an imported dataset. Not result content: no digest reads
+    /// it.
+    pub setup: Option<crate::run_setup::RunSetup>,
     /// Each time some of its tasks ran again in it, oldest first: which
     /// tasks, and when. Not result content: no digest reads it.
     pub reruns: Vec<RunRerun>,
@@ -384,6 +390,7 @@ impl<A> SimulationRun<A> {
             note,
             results_storage_stop,
             facts,
+            setup,
             reruns,
             task_times,
         } = self;
@@ -407,6 +414,7 @@ impl<A> SimulationRun<A> {
             note,
             results_storage_stop,
             facts,
+            setup,
             reruns,
             task_times,
         }
@@ -442,6 +450,7 @@ impl<A> SimulationRun<A> {
             note: String::new(),
             results_storage_stop: None,
             facts: None,
+            setup: None,
             reruns: Vec::new(),
             task_times: Vec::new(),
         }
@@ -488,6 +497,7 @@ impl<A> SimulationRun<A> {
             note: String::new(),
             results_storage_stop: None,
             facts: None,
+            setup: None,
             reruns: Vec::new(),
             task_times: Vec::new(),
         }

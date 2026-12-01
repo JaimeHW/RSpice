@@ -233,6 +233,53 @@ fn a_runs_log_survives_the_project_file_and_an_empty_one_is_not_written() {
     assert_eq!(read.into_run().expect("restores").log, run.log);
 }
 
+/// The setup a run ran survives the project file whole, the values its
+/// variables took bit for bit, and a run no test made writes no field.
+#[test]
+fn a_runs_setup_survives_the_project_file_and_a_run_without_one_writes_none() {
+    use rspice_results::run_setup::{RunSetup, RunVariable};
+
+    let mut run = SimulationRun::<AnalysisResult>::new(
+        5,
+        1_760_613_845.0,
+        rspice_results::run::ExecutionTarget::LocalDesktop,
+    );
+    run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
+        .expect("a fresh run takes provenance");
+    let persist = |run: &SimulationRun| {
+        ProjectSimulationRun::from_run::<_, RetainedWaveform>(run, |_| {
+            unreachable!("the run retained no analyses")
+        })
+    };
+    let written = serde_json::to_value(persist(&run)).expect("serializes");
+    assert!(written.get("setup").is_none(), "{written}");
+
+    run.setup = Some(RunSetup {
+        test: SimulationPlanId::new(),
+        design: Some(ContentDigest::from_bytes([0x5a; 32])),
+        variables: vec![RunVariable {
+            name: "rload".to_owned(),
+            value: 0.1 + 0.2,
+        }],
+        setup: std::sync::Arc::new(serde_json::json!({
+            "name": "ota_tran",
+            "options": { "reltol": "1e-4" },
+        })),
+    });
+    let text = serde_json::to_string(&persist(&run)).expect("serializes");
+    let read: ProjectSimulationRun = serde_json::from_str(&text).expect("deserializes");
+    let restored = read.into_run().expect("restores");
+    assert_eq!(restored.setup, run.setup);
+    assert_eq!(
+        restored
+            .setup
+            .as_ref()
+            .and_then(|setup| setup.variable("rload"))
+            .map(f64::to_bits),
+        Some((0.1_f64 + 0.2).to_bits())
+    );
+}
+
 /// A field is written as `Some` so RON can read it back; a saved project's
 /// JSON must not change with it. A present field is still a bare value there,
 /// and an explicit null still null.

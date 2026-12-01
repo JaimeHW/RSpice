@@ -79,6 +79,7 @@ pub mod run_facts;
 pub mod run_history;
 #[cfg(feature = "engine-evidence")]
 pub mod run_receipt;
+pub mod run_setup;
 pub mod safety;
 pub mod sampling;
 pub mod saved_output;
