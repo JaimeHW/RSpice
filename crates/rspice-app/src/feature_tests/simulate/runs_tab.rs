@@ -786,3 +786,35 @@ fn the_run_history_window_has_no_route_and_no_command() {
         "no command opens the window or exports a run manifest"
     );
 }
+
+/// The Runs tab drawn in a whole frame of the application.
+fn runs_tab(mut app: RSpiceApp) -> crate::feature_tests::replay::Replay {
+    app.state.workbench.console_visible = true;
+    app.state.workbench.console_page = ConsolePage::Runs;
+    let mut replay = crate::feature_tests::replay::Replay::of(app);
+    replay.frames(Vec::new());
+    replay
+}
+
+fn prompt(app: &RSpiceApp) -> String {
+    app.state
+        .prompt_text()
+        .unwrap_or_default()
+        .trim_end_matches('\u{a0}')
+        .to_owned()
+}
+
+/// A greyed command of the bar pressed says why in the status bar, as its
+/// hover does, and does nothing else.
+#[test]
+fn a_greyed_bar_command_pressed_says_why() {
+    let mut replay = runs_tab(app_after_run(four_corners()));
+
+    replay.click("Open log", egui::accesskit::Role::Button);
+
+    assert_eq!(prompt(&replay.app), "Select a task first.");
+    assert!(
+        replay.app.state.workbench.dock_shows(ConsolePage::Runs),
+        "no log is opened"
+    );
+}

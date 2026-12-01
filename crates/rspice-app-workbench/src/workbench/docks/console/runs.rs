@@ -18,7 +18,9 @@ use crate::state::{QueuedRun, SimulationRun, SimulationRunLifecycle, SimulationR
 use crate::ui::widgets::table::{
     Align as ColumnAlign, Cell, Column, DataTable, RowKey, SortKey, TextRun, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, PageBar, PageBarFilter, Problem, page_bar_kind};
+use crate::ui::widgets::{
+    Button, PageBar, PageBarFilter, Problem, page_bar_kind, pressed_while_disabled,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::RevealExecutedDeck;
@@ -1236,6 +1238,7 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     let refusals = RunsCommand::BAR.map(|command| command.refusal(model, lead, &rows));
     let mut query = app.workbench().runs_view.filter.clone();
     let mut state_choice = None;
+    let mut refused = None;
     let pressed = PageBar::new().show(&mut page, |ui| {
         PageBarFilter::new("workbench.console.runs", "Filter tasks").show(ui, &mut query);
         let choices = RunTaskFilter::ALL.map(|filter| filter.label().to_owned());
@@ -1256,7 +1259,11 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
                 .enabled(refusal.is_none())
                 .show(ui);
             match refusal {
+                // A greyed command pressed says why in the status bar.
                 Some(reason) => {
+                    if pressed_while_disabled(ui, &response) {
+                        refused = Some(reason.clone());
+                    }
                     response.on_disabled_hover_text(reason.as_str());
                 }
                 None => {
@@ -1276,6 +1283,9 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
         }
         pressed
     });
+    if let Some(reason) = refused {
+        app.workbench_mut().prompt(reason);
+    }
     let view = &mut app.workbench_mut().runs_view;
     view.filter = query;
     if let Some(choice) = state_choice.and_then(|index| RunTaskFilter::ALL.get(index)) {
@@ -1365,21 +1375,24 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     let menu_row = row_menu(&page, app, response.context_menu, &rows, |at| {
         shown.get(at).map(|&index| &rows[index])
     });
-    if let Some((row, command)) = menu_row {
-        act(app, command, &row, &rows, Some(&page));
+    match menu_row {
+        Some((row, Ok(command))) => act(app, command, &row, &rows, Some(&page)),
+        Some((_, Err(reason))) => app.workbench_mut().prompt(reason),
+        None => {}
     }
     ui.advance_cursor_after_rect(area);
 }
 
 /// The row menu: the bar's commands and Copy message, on the row the reader
-/// right-clicked, `rows` every task's. Returns the row and the command taken.
+/// right-clicked, `rows` every task's. Returns the row and the command taken,
+/// or why the greyed entry pressed cannot act on it.
 fn row_menu<'a>(
     ui: &Ui,
     app: &impl WorkbenchHost,
     request: Option<crate::ui::widgets::table::ContextRequest>,
     rows: &[TaskRow],
     row_at: impl Fn(usize) -> Option<&'a TaskRow>,
-) -> Option<(TaskRow, RunsCommand)> {
+) -> Option<(TaskRow, Result<RunsCommand, String>)> {
     let id = egui::Id::new("workbench.console.runs.menu");
     let at = id.with("at");
     if let Some(request) = request
@@ -1395,6 +1408,7 @@ fn row_menu<'a>(
         return None;
     }
     let mut taken = None;
+    let mut refused = None;
     egui::Popup::new(
         id,
         ui.ctx().clone(),
@@ -1422,6 +1436,10 @@ fn row_menu<'a>(
             let response = ui.add_enabled(refusal.is_none(), egui::Button::new(command.label()));
             match refusal {
                 Some(reason) => {
+                    if pressed_while_disabled(ui, &response) {
+                        refused = Some(reason.clone());
+                        ui.close();
+                    }
                     response.on_disabled_hover_text(reason);
                 }
                 None => {
@@ -1441,5 +1459,9 @@ fn row_menu<'a>(
             }
         }
     });
-    taken.map(|command| (row, command))
+    match (taken, refused) {
+        (Some(command), _) => Some((row, Ok(command))),
+        (None, Some(reason)) => Some((row, Err(reason))),
+        (None, None) => None,
+    }
 }
