@@ -5317,6 +5317,69 @@ pub struct PartTolerance {
     pub distribution: PartToleranceDistribution,
 }
 
+/// LTspice's `.TRAN ... STEADY`: the run ends once the circuit repeats
+/// itself from one clock cycle to the next, after a few more whole cycles.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SteadyStateOptions {
+    /// `.TRAN ... STEADY` asks for it.
+    pub requested: bool,
+    /// `.TRAN ... NODISCARD`: the points before steady state stay in the
+    /// result; without it they are dropped, as LTspice drops them.
+    pub keep_startup: bool,
+    /// `.OPTIONS SSTOL`: the fraction of each element's swing over a cycle
+    /// that its net charge or flux, and the state's remaining drift, must
+    /// fall under.
+    pub tolerance: Option<Value>,
+    /// `.OPTIONS STSTDELAY`: no cycle ending before this time is tested.
+    pub delay: Option<Value>,
+    /// `.OPTIONS STSTCLOCKS`: the whole cycles run after steady state is
+    /// detected; the run ends on the last one's closing edge.
+    pub cycles: Option<usize>,
+    /// `.OPTIONS STSTNODE`, RSpice's own: the switching node whose rising
+    /// crossings clock a circuit that oscillates on its own.
+    pub node: Option<String>,
+}
+
+impl SteadyStateOptions {
+    /// LTspice's `sstol` default.
+    pub const DEFAULT_TOLERANCE: Value = 1e-3;
+    /// LTspice's `ststclocks` default.
+    pub const DEFAULT_CYCLES: usize = 10;
+
+    /// The tolerance in force.
+    pub fn tolerance(&self) -> Value {
+        self.tolerance.unwrap_or(Self::DEFAULT_TOLERANCE)
+    }
+
+    /// The time before which no cycle is tested.
+    pub fn delay(&self) -> Value {
+        self.delay.unwrap_or(0.0)
+    }
+
+    /// The whole cycles run after detection.
+    pub fn cycles(&self) -> usize {
+        self.cycles.unwrap_or(Self::DEFAULT_CYCLES)
+    }
+
+    /// Overlay the settings `other` states.
+    pub fn merge(&mut self, other: &Self) {
+        self.requested |= other.requested;
+        self.keep_startup |= other.keep_startup;
+        if other.tolerance.is_some() {
+            self.tolerance = other.tolerance;
+        }
+        if other.delay.is_some() {
+            self.delay = other.delay;
+        }
+        if other.cycles.is_some() {
+            self.cycles = other.cycles;
+        }
+        if other.node.is_some() {
+            self.node.clone_from(&other.node);
+        }
+    }
+}
+
 /// Simulation options from .OPTIONS command
 ///
 /// Controls numerical parameters for simulation accuracy and convergence.
@@ -5626,6 +5689,9 @@ pub struct SimulationOptions {
     /// transient's operating point to its value. A source with a waveform
     /// follows it from the start, as without.
     pub transient_startup_ramp: Option<Value>,
+    /// LTspice's `.TRAN ... STEADY` and `NODISCARD`, and the options that
+    /// tune them.
+    pub steady_state: SteadyStateOptions,
     /// Ngspice XSPICE digital delay policy:
     /// 0 = default transport, 1 = default inertial,
     /// 2 = force transport, 3 = force inertial.
@@ -5958,6 +6024,7 @@ impl SimulationOptions {
         if other.transient_startup_ramp.is_some() {
             self.transient_startup_ramp = other.transient_startup_ramp;
         }
+        self.steady_state.merge(&other.steady_state);
         if other.digital_delay_type.is_some() {
             self.digital_delay_type = other.digital_delay_type;
         }

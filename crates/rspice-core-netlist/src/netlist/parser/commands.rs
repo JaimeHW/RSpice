@@ -6720,17 +6720,44 @@ fn expect_positive_integer_value(
     }
 }
 
-/// Consume LTspice's `STARTUP` keyword on a `.TRAN` card.
-fn consume_startup_keyword(stream: &mut TokenStream) -> bool {
-    skip_commas(stream);
-    if let TokenKind::Ident(word) = &stream.peek().kind
-        && word.eq_ignore_ascii_case("STARTUP")
+/// LTspice's bare words after a `.TRAN` card's fields: `STARTUP`, `STEADY`
+/// and `NODISCARD`, in any order, in every dialect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct TransientCardWords {
+    /// `STARTUP`: DC sources rise from zero.
+    pub(super) startup: bool,
+    /// `STEADY`: the run ends once the circuit repeats cycle after cycle.
+    pub(super) steady: bool,
+    /// `NODISCARD`: a steady run keeps the points before steady state.
+    pub(super) nodiscard: bool,
+}
+
+/// Whether the next token is one of LTspice's bare `.TRAN` words, not a
+/// `KEY=VALUE` pair that happens to share its name.
+pub(super) fn transient_card_word_follows(stream: &TokenStream) -> bool {
+    matches!(&stream.peek().kind, TokenKind::Ident(word)
+        if ["STARTUP", "STEADY", "NODISCARD"]
+            .iter()
+            .any(|known| word.eq_ignore_ascii_case(known)))
         && !matches!(stream.peek_n(1).kind, TokenKind::Equals)
-    {
-        stream.advance();
-        return true;
+}
+
+/// Consume one of LTspice's bare `.TRAN` words into `words`.
+fn consume_transient_card_word(stream: &mut TokenStream, words: &mut TransientCardWords) -> bool {
+    skip_commas(stream);
+    if !transient_card_word_follows(stream) {
+        return false;
     }
-    false
+    if let TokenKind::Ident(word) = &stream.peek().kind {
+        let flag = match word.to_ascii_uppercase().as_str() {
+            "STARTUP" => &mut words.startup,
+            "STEADY" => &mut words.steady,
+            _ => &mut words.nodiscard,
+        };
+        *flag = true;
+    }
+    stream.advance();
+    true
 }
 
 /// Consume a trailing operating-point bypass keyword on a `.TRAN` card.
@@ -6756,8 +6783,9 @@ fn try_positional_transient_value(
     params: &ParamContext,
 ) -> Option<Value> {
     skip_commas(stream);
-    if matches!(stream.peek().kind, TokenKind::Ident(_))
-        && matches!(stream.peek_n(1).kind, TokenKind::Equals)
+    if (matches!(stream.peek().kind, TokenKind::Ident(_))
+        && matches!(stream.peek_n(1).kind, TokenKind::Equals))
+        || transient_card_word_follows(stream)
     {
         return None;
     }
@@ -6804,7 +6832,7 @@ fn bind_transient_noise_keyword<T>(
 }
 
 /// Parse the `.TRAN` card's transient-noise keyword family, in any order and
-/// interleaved with `UIC`/`NOOP` and LTspice's `STARTUP`.
+/// interleaved with `UIC`/`NOOP` and LTspice's bare words.
 ///
 /// `NOISEFMAX=` is what turns transient device noise on; the other three
 /// modify a run that has it and are refused on their own, because a deck that
@@ -6814,7 +6842,7 @@ fn parse_transient_noise_keywords(
     line_num: usize,
     params: &ParamContext,
     uic: &mut bool,
-    startup: &mut bool,
+    words: &mut TransientCardWords,
 ) -> Result<Option<TransientNoiseConfig>, ParseError> {
     let mut fmax = None;
     let mut fmin = None;
@@ -6825,8 +6853,7 @@ fn parse_transient_noise_keywords(
             *uic = true;
             continue;
         }
-        if consume_startup_keyword(stream) {
-            *startup = true;
+        if consume_transient_card_word(stream, words) {
             continue;
         }
         let Some(keyword) = take_transient_noise_keyword(stream) else {
@@ -7035,6 +7062,80 @@ mod tests {
             panic!("expected a syntax error, got {error:?}");
         };
         assert!(message.contains("NOISESEED"), "{message}");
+    }
+
+    // LTspice 26.1.1's help (steady.htm, nodiscard.htm): `steady` and
+    // `nodiscard` follow the card's fields as bare words, in any order.
+    #[test]
+    fn steady_and_nodiscard_follow_the_tran_fields_in_any_order_in_every_dialect() {
+        for dialect in [
+            crate::config::SpiceDialect::BestAvailable,
+            crate::config::SpiceDialect::Ngspice,
+            crate::config::SpiceDialect::Xyce,
+        ] {
+            for card in [
+                ".tran 1u 1m steady nodiscard",
+                ".tran 1u 1m nodiscard uic steady",
+                ".tran 1u 1m 0 1n steady startup nodiscard",
+                ".TRAN 1u 1m NODISCARD STEADY",
+            ] {
+                let netlist = parse_in(
+                    &format!("steady card\nV1 in 0 1\nR1 in 0 1k\n{card}\n.end\n"),
+                    dialect,
+                )
+                .unwrap_or_else(|error| panic!("{card} parses in {dialect:?}: {error}"));
+                let steady = &netlist.options.steady_state;
+                assert!(
+                    steady.requested && steady.keep_startup,
+                    "{card}: {steady:?}"
+                );
+                assert!(matches!(
+                    netlist.analyses.as_slice(),
+                    [AnalysisCommand::Tran { stop, .. }] if stop.to_bits() == 1e-3f64.to_bits()
+                ));
+            }
+        }
+        // LTspice's one-field card takes the words too.
+        let lone = transient_deck(".tran 1m steady").expect("a lone stop time parses");
+        assert!(lone.options.steady_state.requested);
+        assert!(!lone.options.steady_state.keep_startup);
+        // `steady` alone discards the start-up, as LTspice does.
+        let plain = transient_deck(".tran 1u 1m").expect("a plain card parses");
+        assert_eq!(
+            plain.options.steady_state,
+            crate::netlist::SteadyStateOptions::default()
+        );
+    }
+
+    #[test]
+    fn the_steady_state_options_are_read_and_checked() {
+        let netlist = Netlist::parse(
+            "steady options\nV1 sw 0 1\nR1 sw 0 1k\n\
+             .options sstol=1e-4 ststdelay=2m ststclocks=4 ststnode=sw\n\
+             .tran 1u 10m steady\n.end\n",
+        )
+        .expect("the steady-state options parse");
+        let steady = &netlist.options.steady_state;
+        assert_eq!(steady.tolerance(), 1e-4);
+        assert_eq!(steady.delay(), 2e-3);
+        assert_eq!(steady.cycles(), 4);
+        assert_eq!(steady.node.as_deref(), Some("sw"));
+        let defaults = crate::netlist::SteadyStateOptions::default();
+        assert_eq!(defaults.tolerance(), 1e-3);
+        assert_eq!(defaults.delay(), 0.0);
+        assert_eq!(defaults.cycles(), 10);
+        for (options, named) in [
+            ("sstol=0", "SSTOL"),
+            ("sstol=1.5", "SSTOL"),
+            ("ststdelay=-1m", "STSTDELAY"),
+            ("ststclocks=2.5", "STSTCLOCKS"),
+        ] {
+            let error = Netlist::parse(&format!(
+                "bad steady option\nV1 a 0 1\nR1 a 0 1k\n.options {options}\n.tran 1u 1m steady\n.end\n"
+            ))
+            .expect_err("an inadmissible value is refused");
+            assert!(error.to_string().contains(named), "{options}: {error}");
+        }
     }
 
     #[test]

@@ -43,8 +43,8 @@ pub(super) struct ParsedAnalysisCard {
     monte_carlo_source_card: Option<monte_carlo_identity::SourceCard>,
     output_request: Option<OutputRequest>,
     transient_noise: Option<TransientNoiseConfig>,
-    /// Whether a `.TRAN` card carries LTspice's `STARTUP`.
-    transient_startup: bool,
+    /// LTspice's bare words on a `.TRAN` card.
+    transient_words: TransientCardWords,
     /// The points of a `.AC` or `.NOISE` card's `LIST`.
     frequency_list: Option<Vec<Value>>,
     /// The card's `ACTIMES=`/`CHECKPOINT=` state, with its line.
@@ -423,7 +423,7 @@ impl ParsedAnalysisCard {
         let mut monte_carlo_source_card = None;
         let mut output_request = None;
         let mut transient_noise = None;
-        let mut transient_startup = false;
+        let mut transient_words = TransientCardWords::default();
         let mut frequency_list = None;
         let mut collected_diagnostics = Vec::new();
         let diagnostics = &mut collected_diagnostics;
@@ -579,6 +579,7 @@ impl ParsedAnalysisCard {
                     TokenKind::Ident(word) => {
                         word.eq_ignore_ascii_case("UIC")
                             || matches!(stream.peek_n(1).kind, TokenKind::Equals)
+                            || transient_card_word_follows(stream)
                     }
                     _ => false,
                 };
@@ -619,7 +620,7 @@ impl ParsedAnalysisCard {
                     line_num,
                     params,
                     &mut uic,
-                    &mut transient_startup,
+                    &mut transient_words,
                 )?;
 
                 analysis = Some(AnalysisCommand::Tran {
@@ -746,7 +747,7 @@ impl ParsedAnalysisCard {
             monte_carlo_source_card,
             output_request,
             transient_noise,
-            transient_startup,
+            transient_words,
             frequency_list,
             small_signal_state,
             diagnostics: collected_diagnostics,
@@ -831,9 +832,11 @@ impl ParsedAnalysisCard {
         if let Some(noise) = self.transient_noise {
             sink.options.transient_noise = Some(noise);
         }
-        if self.transient_startup {
+        if self.transient_words.startup {
             sink.options.transient_startup_ramp = Some(LTSPICE_STARTUP_RAMP);
         }
+        sink.options.steady_state.requested |= self.transient_words.steady;
+        sink.options.steady_state.keep_startup |= self.transient_words.nodiscard;
         sink.diagnostics.extend(self.diagnostics);
         small_signal_state
     }

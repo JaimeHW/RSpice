@@ -2528,6 +2528,7 @@ impl XyceTestRunner {
             transient_new_bp_stepping,
             ramptime,
             transient_startup_ramp,
+            steady_state,
             digital_delay_type,
             xspice_event_trace_save,
             part_tolerances,
@@ -2643,6 +2644,7 @@ impl XyceTestRunner {
             && trtol.is_none()
             && ramptime.is_none()
             && transient_startup_ramp.is_none()
+            && *steady_state == rspice_core::netlist::SteadyStateOptions::default()
             && digital_delay_type.is_none()
             && xspice_event_trace_save.is_none()
             && itl1.is_none()

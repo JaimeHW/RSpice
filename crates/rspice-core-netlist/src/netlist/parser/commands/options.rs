@@ -980,6 +980,50 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     options.ramptime =
                         Some(parse_non_negative_real_option("RAMPTIME", value, line_num)?);
                 }
+                OptionId::SteadyStateTolerance => {
+                    let value = expect_value(stream, line_num, params)?;
+                    if !(value.is_finite() && value > 0.0 && value < 1.0) {
+                        return Err(ParseError::Syntax {
+                            line: line_num,
+                            message: format!(
+                                "SSTOL must lie between 0 and 1, found {value}: it is a fraction \
+                                 of each element's swing over a cycle"
+                            ),
+                        });
+                    }
+                    options.steady_state.tolerance = Some(value);
+                }
+                OptionId::SteadyStateDelay => {
+                    let value = expect_value(stream, line_num, params)?;
+                    options.steady_state.delay = Some(parse_non_negative_real_option(
+                        "STSTDELAY",
+                        value,
+                        line_num,
+                    )?);
+                }
+                OptionId::SteadyStateClocks => {
+                    let value = expect_value(stream, line_num, params)?;
+                    options.steady_state.cycles =
+                        Some(parse_usize_option("STSTCLOCKS", value, line_num)?);
+                }
+                OptionId::SteadyStateNode => {
+                    let token = stream.peek().clone();
+                    let node = match &token.kind {
+                        TokenKind::Ident(_) | TokenKind::Number(_) => token.lexeme.clone(),
+                        TokenKind::StringLit(text) => text.trim().to_owned(),
+                        _ => String::new(),
+                    };
+                    if node.is_empty() {
+                        return Err(ParseError::Syntax {
+                            line: line_num,
+                            message: "STSTNODE names the switching node whose crossings clock \
+                                      the circuit, as STSTNODE=sw"
+                                .to_owned(),
+                        });
+                    }
+                    stream.advance();
+                    options.steady_state.node = Some(node);
+                }
                 OptionId::MaxEvtIter => {
                     let value = expect_value(stream, line_num, params)?;
                     let passes = parse_usize_option("MAXEVTITER", value, line_num)?;
