@@ -11,11 +11,8 @@ use crate::feature_tests::engineer::Engineer;
 /// `20·log10(1/2)`.
 const HALF_IN_DB: f64 = -6.020_599_913_279_624;
 
-/// A 1 V source with a 1 V AC magnitude driving `in`, and three resistors in
-/// series to ground, `in` to `mid` to `out`, 1 kΩ, 1 kΩ and 2 kΩ, so `out`
-/// is half of `in`; a 10 µs transient over them.
-fn divider(e: &mut Engineer) {
-    e.top_sheet();
+/// `vin`, 1 V with a 1 V AC magnitude, driving `in` on the top sheet.
+fn steady_source(e: &mut Engineer) {
     let pins = e.place(
         "voltage source",
         "Voltage Source",
@@ -27,6 +24,37 @@ fn divider(e: &mut Engineer) {
         ],
     );
     e.connect(&pins, &["in", "0"]);
+}
+
+/// `vin`, a 1 V sine at 300 kHz, driving `in` on the top sheet: three
+/// periods over a 10 µs transient, so each node's value changes at every
+/// point as a working design's do.
+fn sine_source(e: &mut Engineer) {
+    let pins = e.place(
+        "sine",
+        "Sinusoidal Voltage Source",
+        (100, 100),
+        &[
+            ("Instance", "vin"),
+            ("DC offset (VO), V", "0"),
+            ("Amplitude (VA), V", "1"),
+            ("Frequency (FREQ), Hz", "300k"),
+        ],
+    );
+    e.connect(&pins, &["in", "0"]);
+}
+
+/// A 1 V source with a 1 V AC magnitude driving `in`, and three resistors in
+/// series to ground, `in` to `mid` to `out`, 1 kΩ, 1 kΩ and 2 kΩ, so `out`
+/// is half of `in`; a 10 µs transient over them.
+fn divider(e: &mut Engineer) {
+    divider_from(e, steady_source);
+}
+
+/// The divider, `source` driving it.
+fn divider_from(e: &mut Engineer, source: fn(&mut Engineer)) {
+    e.top_sheet();
+    source(e);
     for (instance, at, value, nets) in [
         ("r1", (250, 100), "1k", ["in", "mid"]),
         ("r2", (400, 100), "1k", ["mid", "out"]),
@@ -243,19 +271,18 @@ fn a_narrowing_choice_reaches_the_deck_and_changes_what_is_stored() {
 /// A 1 V source driving `in`, and a two-rung ladder drawn as its own cell,
 /// placed as `x1` from `in` to ground; a 2 µs transient over them.
 fn ladder_block(e: &mut Engineer) {
+    ladder_block_from(e, steady_source);
+}
+
+/// The ladder drawn as a block, `source` driving it.
+fn ladder_block_from(e: &mut Engineer, source: fn(&mut Engineer)) {
     e.schematic_cell("ladder");
     super::saved_outputs::ladder(e, 2);
     e.pins("a", "Input", &[(100, 400)]);
     e.pins("b", "Output", &[(250, 400)]);
     e.symbol_from_schematic("ladder");
     e.top_sheet();
-    let pins = e.place(
-        "voltage source",
-        "Voltage Source",
-        (100, 100),
-        &[("Instance", "vin"), ("DC voltage, V", "1")],
-    );
-    e.connect(&pins, &["in", "0"]);
+    source(e);
     let pins = e.place("ladder", "ladder", (500, 100), &[("Instance", "x1")]);
     for (port, at) in &pins {
         if port.eq_ignore_ascii_case("a") {
@@ -269,8 +296,8 @@ fn ladder_block(e: &mut Engineer) {
 
 /// Right-clicking a drawn block's instance offers its two save rows, each
 /// the plan's rule for that block: a press sets the rule as one step of the
-/// setup's history, the row is then ticked, and one Undo takes it back. A
-/// resistor's menu has neither row.
+/// setup's history, and one Undo takes it back. A source's menu has neither
+/// row.
 #[test]
 fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
     use egui::accesskit::Role;
@@ -279,6 +306,7 @@ fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
     let mut engineer = Engineer::new_project("block menu");
     let e = &mut engineer;
     ladder_block(e);
+    e.top_sheet();
     let rules = |e: &Engineer| -> Vec<SaveBlockRule> {
         let model = &e.replay.app.state.model;
         let plan = model.sim_setup.stable_analysis_plan().expect("a plan").id();
@@ -289,8 +317,9 @@ fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
             .map(|payload| payload.save_blocks.clone())
             .unwrap_or_default()
     };
-    let origin = |e: &Engineer, name: &str| {
-        e.replay
+    let centre = |e: &Engineer, name: &str| {
+        let part = e
+            .replay
             .app
             .state
             .model
@@ -299,8 +328,13 @@ fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
             .components
             .iter()
             .find(|component| component.name.eq_ignore_ascii_case(name))
-            .map(|component| component.pos)
-            .expect("the part is on the sheet")
+            .cloned()
+            .expect("the part is on the sheet");
+        let pins = e.pins_of(&part);
+        let [(_, first), (_, second), ..] = pins.as_slice() else {
+            panic!("{name} has two pins: {pins:?}");
+        };
+        rspice_app_state::state::Point::new((first.x + second.x) / 2, (first.y + second.y) / 2)
     };
     let menu = |e: &mut Engineer, at| {
         e.tap(at);
@@ -322,7 +356,7 @@ fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
             .map(|control| control.role)
     };
 
-    let x1 = origin(e, "x1");
+    let x1 = centre(e, "x1");
     let shown = menu(e, x1);
     assert!(
         row(&shown, "Save every level inside").is_some()
@@ -346,7 +380,7 @@ fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
     );
     assert!(rules(e).is_empty(), "one step of Undo takes the rule back");
 
-    let vin = origin(e, "vin");
+    let vin = centre(e, "vin");
     let shown = menu(e, vin);
     assert_eq!(
         row(&shown, "Save every level inside"),
@@ -390,13 +424,14 @@ fn estimated_and_kept(e: &mut Engineer) -> (u64, u64) {
 
 /// What the Save panel says a run keeps against what a run keeps: within a
 /// factor of two, on a flat divider and on a ladder drawn as a block, each
-/// saving everything and saving its top level only.
+/// driven by a sine and each saving everything and saving its top level
+/// only.
 #[test]
 fn the_save_panels_size_is_within_a_factor_of_two_of_what_a_run_keeps() {
     let mut flat = Engineer::new_project("flat");
-    divider(&mut flat);
+    divider_from(&mut flat, sine_source);
     let mut nested = Engineer::new_project("nested");
-    ladder_block(&mut nested);
+    ladder_block_from(&mut nested, sine_source);
     let mut missed = Vec::new();
     for (design, e) in [
         ("the divider", &mut flat),
