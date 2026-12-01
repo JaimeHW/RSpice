@@ -972,13 +972,13 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let unfound = match selected {
         None => Some("Select a variable first.".to_owned()),
         Some(name)
-            if !cx
+            if cx
                 .state
                 .variables
                 .view
                 .uses
                 .as_deref()
-                .is_some_and(|uses| !uses.places(name).is_empty()) =>
+                .is_none_or(|uses| uses.places(name).is_empty()) =>
         {
             Some(format!("No part of the design reads {name}."))
         }

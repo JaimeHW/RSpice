@@ -326,7 +326,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .enabled(reading.is_none())
         .show(ui)
         .on_hover_text("Add model files to this test; the run reads them in list order.")
-        .on_disabled_hover_text(reading.clone().unwrap_or_default())
+        .on_disabled_hover_text(reading.unwrap_or_default())
         .clicked();
     let from_project = add_from_project(ui, cx);
     let up = Button::new("Move up")
