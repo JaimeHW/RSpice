@@ -873,3 +873,39 @@ fn a_run_renamed_while_the_tab_is_open_names_its_tasks_anew() {
         "the status line names the run, the task and its state: {said}"
     );
 }
+
+/// Setup of this run, on a task's row, opens the view on the task's run,
+/// listing only what the test now sets differently; a run that kept no
+/// setup is refused in words, and nothing opens.
+#[test]
+fn setup_of_this_run_opens_on_the_tasks_run() {
+    use rspice_app_simulate::workbench::state::{RunSetupDraft, SimulationWorkflowDialog};
+
+    let mut app = app_after_run(four_corners());
+    let row = select(&mut app, 2);
+    assert_eq!(
+        RunsCommand::RunSetup.refusal(&app.state.model, Some(&row), &rows(&app)),
+        None
+    );
+    runs::act_on_selected(&mut app, RunsCommand::RunSetup);
+    app.after_contribution();
+    assert!(
+        matches!(
+            app.state.simulate.simulation_workflow,
+            Some(SimulationWorkflowDialog::RunSetup(RunSetupDraft { run, all: false }))
+                if run == row.task.run
+        ),
+        "{:?}",
+        app.state.simulate.simulation_workflow
+    );
+
+    app.state.simulate.simulation_workflow = None;
+    app.state.model.simulation.retained.runs[0].setup = None;
+    let refusal = RunsCommand::RunSetup
+        .refusal(&app.state.model, Some(&row), &rows(&app))
+        .expect("a run with no setup is refused");
+    assert!(refusal.ends_with("so it has no setup."), "{refusal}");
+    runs::act_on_selected(&mut app, RunsCommand::RunSetup);
+    app.after_contribution();
+    assert!(app.state.simulate.simulation_workflow.is_none());
+}

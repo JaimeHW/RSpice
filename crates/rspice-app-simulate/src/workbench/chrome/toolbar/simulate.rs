@@ -52,6 +52,9 @@ pub(in crate::workbench) struct RunControls<'a> {
     /// than the plan: on the Netlist workspace the deck tab Run runs, and
     /// elsewhere the project's deck while the deck is its simulation.
     pub(in crate::workbench) deck: Option<String>,
+    /// The newest kept run of the open test, by its name, whose setup
+    /// Setup of this run reads.
+    pub(in crate::workbench) last_run: Option<(crate::product::RunId, String)>,
 }
 
 /// One run command as the control or its menu offers it: what it is called,
@@ -87,6 +90,8 @@ impl RunEntry {
 pub(in crate::workbench) enum RunPress {
     Command(CommandKey),
     Refused(String),
+    /// Open Setup of this run on this run.
+    RunSetup(crate::product::RunId),
 }
 
 /// Draw Run and its menu from `controls`, and Stop beside it while there is
@@ -250,6 +255,8 @@ pub(in crate::workbench) fn run_controls(
                         if controls.deck.is_none() {
                             ui.separator();
                             pressed = run_menu_item(ui, &controls.options).or(pressed.take());
+                            pressed =
+                                run_setup_item(ui, controls.last_run.as_ref()).or(pressed.take());
                         }
                     })
                 })
@@ -329,6 +336,33 @@ pub(in crate::workbench) fn run_controls(
                     .unwrap_or_else(|| "the run is already stopping".to_owned()),
             ));
         }
+    }
+    pressed
+}
+
+/// The run menu's Setup of the last run, naming the open test's newest
+/// kept run, `last`. Returns the run to open when the reader pressed it, or,
+/// pressed while greyed, why it will not open.
+fn run_setup_item(
+    ui: &mut egui::Ui,
+    last: Option<&(crate::product::RunId, String)>,
+) -> Option<RunPress> {
+    const NONE_KEPT: &str = "No run of this test is kept.";
+    let label = last.map_or_else(
+        || "Setup of the last run\u{2026}".to_owned(),
+        |(_, name)| format!("Setup of {name}\u{2026}"),
+    );
+    let response = ui.add_enabled(last.is_some(), egui::Button::new(label).frame(false));
+    let response = response.on_disabled_hover_text(NONE_KEPT);
+    let pressed = if response.clicked() {
+        last.map(|(run, _)| RunPress::RunSetup(*run))
+    } else if pressed_while_disabled(ui, &response) {
+        Some(RunPress::Refused(NONE_KEPT.to_owned()))
+    } else {
+        None
+    };
+    if pressed.is_some() {
+        ui.close();
     }
     pressed
 }

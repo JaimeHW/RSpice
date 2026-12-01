@@ -377,6 +377,11 @@ fn render_run_details(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
     if routes.open_plan {
         cx.execute(ResultsCommand::OpenProducingPlan.key());
     }
+    if let Some(run) = routes.open_setup {
+        cx.wb
+            .outbox()
+            .push(rspice_app_workbench::workbench::framework::requests::OpenRunSetup { run });
+    }
 }
 
 /// The form that creates a result document.

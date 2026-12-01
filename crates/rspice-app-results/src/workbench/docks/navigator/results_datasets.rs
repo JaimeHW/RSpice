@@ -171,6 +171,7 @@ fn run_row(
     let checking = retained.and_then(crate::state::SimulationRun::checking_results);
     let pinned = retained.is_some_and(|retained| retained.retention().is_pinned());
     let run_id = retained.map(|retained| retained.id);
+    let stable_id = retained.map(|retained| retained.run_id);
     let checking_meta;
     let run_meta = if let Some((done, total)) = checking {
         checking_meta = match done.saturating_mul(100).checked_div(total) {
@@ -253,6 +254,7 @@ fn run_row(
     let mut details = false;
     let mut log = false;
     let mut locate = false;
+    let mut setup = false;
     responses.selection.context_menu(|ui| {
         super::results_runs::run_menu(ui, state, run.dataset_id);
         ui.separator();
@@ -264,11 +266,30 @@ fn run_row(
             details = true;
             ui.close();
         }
+        if let Some(stable_id) = stable_id {
+            let refusal = state.model.run_setup(stable_id).err();
+            let entry = ui.add_enabled(
+                refusal.is_none(),
+                egui::Button::new("Setup of this run\u{2026}"),
+            );
+            if let Some(refusal) = refusal {
+                entry.on_disabled_hover_text(refusal);
+            } else if entry.clicked() {
+                setup = true;
+                ui.close();
+            }
+        }
         if ui.button("Open run log").clicked() {
             log = true;
             ui.close();
         }
     });
+    if setup && let Some(run) = stable_id {
+        state
+            .workbench
+            .outbox
+            .push(rspice_app_workbench::workbench::framework::requests::OpenRunSetup { run });
+    }
     if locate {
         locate_results(state);
     }

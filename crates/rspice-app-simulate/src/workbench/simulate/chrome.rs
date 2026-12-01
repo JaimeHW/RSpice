@@ -40,6 +40,9 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
         Some(RunPress::Command(key)) => cx.execute(key),
         // A greyed run control pressed says why in the status bar.
         Some(RunPress::Refused(reason)) => cx.wb.prompt(sentence(&reason)),
+        Some(RunPress::RunSetup(run)) => {
+            crate::workbench::surfaces::simulate::run_setup_view::open(cx, run);
+        }
         None => {}
     }
     if let Some(deck) = deck {
@@ -189,7 +192,20 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         check,
         options: entry(SimulateCommand::Page(SimulationPage::Solver).key()),
         deck,
+        last_run: last_run(cx.model),
     }
+}
+
+/// The open test's newest kept run that kept its setup, by its name.
+fn last_run(model: &Model) -> Option<(crate::product::RunId, String)> {
+    let open = model.sim_setup.stable_analysis_plan().ok()?.id();
+    model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| run.setup.as_ref().is_some_and(|setup| setup.test == open))
+        .map(|run| (run.run_id, run.name().to_owned()))
 }
 
 /// An engine error's lead, before the detail its later clauses give: the

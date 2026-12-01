@@ -261,6 +261,19 @@ impl Request for OpenTestAt {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Open Setup of this run on the run `run`: the setup it ran beside its
+/// test as it is now. Raised by a run's menu in Results' data browser and
+/// on the Runs tab, and by Run details, and taken straight after the call
+/// that raised it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenRunSetup {
+    pub run: crate::product::RunId,
+}
+
+impl Request for OpenRunSetup {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Add `expression` to the open test's outputs, named by the expression, as
 /// one step of Undo, or select the output that already reads it. Raised by
 /// Results' Add measurement, the calculator and a trace's menu, and taken

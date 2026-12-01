@@ -23,7 +23,7 @@ use crate::ui::widgets::{
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::command_registry::ids;
-use crate::workbench::framework::requests::RevealExecutedDeck;
+use crate::workbench::framework::requests::{OpenRunSetup, RevealExecutedDeck};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::state::{ConsoleChannel, ConsolePage, RunTask, RunTaskFilter};
 
@@ -855,6 +855,8 @@ pub enum RunsCommand {
     RunAgain,
     /// Run every task of the run that failed or stopped again.
     RerunFailed,
+    /// Open the setup the task's run ran beside its test as it is now.
+    RunSetup,
     CopyMessage,
 }
 
@@ -866,10 +868,11 @@ impl RunsCommand {
         Self::RunAgain,
         Self::RerunFailed,
     ];
-    const MENU: [Self; 6] = [
+    const MENU: [Self; 7] = [
         Self::OpenNetlist,
         Self::OpenLog,
         Self::OpenInResults,
+        Self::RunSetup,
         Self::RunAgain,
         Self::RerunFailed,
         Self::CopyMessage,
@@ -883,6 +886,7 @@ impl RunsCommand {
             Self::OpenInResults => "Open in Results",
             Self::RunAgain => "Run this point again",
             Self::RerunFailed => "Rerun failed",
+            Self::RunSetup => "Setup of this run\u{2026}",
             Self::CopyMessage => "Copy message",
         }
     }
@@ -910,6 +914,7 @@ impl RunsCommand {
                     .is_empty()
                     .then(|| format!("No task of Run {} failed or stopped.", row.run))
             }),
+            Self::RunSetup => model.run_setup(row.task.run).err(),
             Self::CopyMessage => None,
         }
     }
@@ -1075,6 +1080,10 @@ fn act(
         RunsCommand::OpenNetlist => open_netlist(app, row),
         RunsCommand::OpenLog => open_log(app, row),
         RunsCommand::OpenInResults => open_in_results(app, row),
+        RunsCommand::RunSetup => app
+            .workbench_mut()
+            .outbox
+            .push(OpenRunSetup { run: row.task.run }),
         RunsCommand::RunAgain | RunsCommand::RerunFailed => {
             ask_to_run_again(app, command, row, rows);
         }

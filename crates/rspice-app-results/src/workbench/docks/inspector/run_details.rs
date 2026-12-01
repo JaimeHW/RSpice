@@ -129,6 +129,8 @@ pub fn open(
 pub struct RunDetailsRoutes {
     /// Open the producing plan's Analyses page.
     pub(crate) open_plan: bool,
+    /// Open Setup of this run on this run.
+    pub(crate) open_setup: Option<crate::product::RunId>,
     /// Open the deck the engine executed for this run.
     pub(crate) open_deck: Option<u64>,
     /// Show this analysis on Results: the run, and the analysis's place in
@@ -306,6 +308,7 @@ pub fn show(
     let mut variables_shown = dialog.variables_shown;
     let mut options_shown = dialog.options_shown;
     let mut open_plan = false;
+    let mut open_setup = None;
     let mut open_deck = None;
     let mut inventory_route = None;
 
@@ -371,6 +374,7 @@ pub fn show(
                 section_header(ui, "Inputs", None);
                 match facts(ui, &inputs.lines, label_width) {
                     Some(line) if Some(line) == inputs.plan => open_plan = true,
+                    Some(line) if Some(line) == inputs.setup => open_setup = Some(run.run_id),
                     Some(line) if Some(line) == inputs.deck => open_deck = Some(run_id),
                     _ => {}
                 }
@@ -418,7 +422,12 @@ pub fn show(
         None => (None, None),
     };
     let close = matches!(choice, DialogChoice::Primary | DialogChoice::Cancelled);
-    if close || open_plan || open_deck.is_some() || show_analysis.is_some() || show_signal.is_some()
+    if close
+        || open_plan
+        || open_setup.is_some()
+        || open_deck.is_some()
+        || show_analysis.is_some()
+        || show_signal.is_some()
     {
         *run_details = None;
     } else if let Some(dialog) = run_details.as_mut() {
@@ -428,6 +437,7 @@ pub fn show(
     }
     RunDetailsRoutes {
         open_plan,
+        open_setup,
         open_deck,
         show_analysis,
         show_signal,
@@ -663,6 +673,8 @@ struct Inputs {
     lines: Vec<Line>,
     /// The line that opens the producing plan.
     plan: Option<usize>,
+    /// The line that opens Setup of this run.
+    setup: Option<usize>,
     /// The line that opens the executed deck.
     deck: Option<usize>,
 }
@@ -679,6 +691,7 @@ fn inputs(
 ) -> Inputs {
     let mut lines = Vec::new();
     let mut plan = None;
+    let mut setup = None;
     match &manifest.authority {
         Some(authority) => {
             match run
@@ -700,6 +713,24 @@ fn inputs(
                         Some(Some(reason)) => Line::new("Test", name).whole(sentence(reason)),
                         None => Line::new("Test", name),
                     });
+                    // How the test stands against the setup the run kept,
+                    // which the line opens beside it.
+                    if let Some(edited) =
+                        crate::workbench::state::plan_provenance::edited_since(model, run.run_id)
+                    {
+                        setup = Some(lines.len());
+                        lines.push(
+                            Line::new(
+                                "Setup",
+                                if edited {
+                                    "Edited since this run"
+                                } else {
+                                    "As the test is now"
+                                },
+                            )
+                            .linked("Opens the setup this run ran beside the test as it is now"),
+                        );
+                    }
                 }
                 None => lines.push(Line::new("Source", sentence(&authority.source_domain))),
             }
@@ -745,7 +776,12 @@ fn inputs(
     }
     let file = run.facts.as_ref().map_or("", |facts| facts.deck.as_str());
     let deck = executed_deck::lines(&mut lines, executed, file);
-    Inputs { lines, plan, deck }
+    Inputs {
+        lines,
+        plan,
+        setup,
+        deck,
+    }
 }
 
 /// The name of the plan `id` that produced `run`: the name it had when the
