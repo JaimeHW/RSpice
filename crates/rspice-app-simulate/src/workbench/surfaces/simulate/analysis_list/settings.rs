@@ -485,11 +485,7 @@ mod tests {
     use crate::simulation::plan::AnalysisKind;
 
     fn text(runs: &[TextRun]) -> String {
-        runs.iter()
-            .map(|run| match run {
-                TextRun::Value(text) | TextRun::Muted(text) => text.as_str(),
-            })
-            .collect()
+        runs.iter().map(TextRun::text).collect()
     }
 
     #[test]

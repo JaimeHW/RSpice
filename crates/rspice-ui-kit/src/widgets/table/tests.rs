@@ -1201,6 +1201,7 @@ fn a_readings_unit_is_muted_with_its_prefix() {
             .map(|run| match run {
                 TextRun::Value(text) => format!("[{text}]"),
                 TextRun::Muted(text) => format!("({text})"),
+                TextRun::Struck(text) => format!("-{text}-"),
             })
             .collect::<String>()
     };

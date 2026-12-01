@@ -440,13 +440,17 @@ enum Ink {
 }
 
 /// One run of a cell's words, for [`Cell::runs`]: a value the reader reads,
-/// or the unit, range mark or separator around values, which stands back.
+/// the unit, range mark or separator around values, which stands back, or a
+/// value another takes the place of, struck through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextRun {
     /// A value, in the primary text.
     Value(String),
     /// A unit, a range mark or a separator, in the muted text.
     Muted(String),
+    /// A value set aside for the one beside it, in the muted text and
+    /// struck through: a shared value a test sets its own value in place of.
+    Struck(String),
 }
 
 impl TextRun {
@@ -454,7 +458,7 @@ impl TextRun {
     #[must_use]
     pub fn text(&self) -> &str {
         match self {
-            Self::Value(text) | Self::Muted(text) => text,
+            Self::Value(text) | Self::Muted(text) | Self::Struck(text) => text,
         }
     }
 }
@@ -2718,11 +2722,15 @@ fn paint_runs(
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('\u{2026}');
     for run in runs {
-        let (words, ink) = match run {
-            TextRun::Value(words) => (words, color),
-            TextRun::Muted(words) => (words, muted),
+        let format = match run {
+            TextRun::Value(_) => egui::TextFormat::simple(font.clone(), color),
+            TextRun::Muted(_) => egui::TextFormat::simple(font.clone(), muted),
+            TextRun::Struck(_) => egui::TextFormat {
+                strikethrough: egui::Stroke::new(1.0, muted),
+                ..egui::TextFormat::simple(font.clone(), muted)
+            },
         };
-        job.append(words, 0.0, egui::TextFormat::simple(font.clone(), ink));
+        job.append(run.text(), 0.0, format);
     }
     let galley = ui.painter().layout_job(job);
     let elided = galley.elided;
