@@ -3912,6 +3912,27 @@ impl<'a> Parser<'a> {
                 }))
             }
             TokenKind::Identifier | TokenKind::EscapedIdentifier | TokenKind::SystemIdentifier => {
+                // `drivers.size()` on a dynamic-array argument is the array
+                // query `$size(drivers)` (IEEE 1800-2017 sections 7.5.2 and
+                // 20.7), which is how a nettype's resolution function asks
+                // how many drivers the net has. Caught before the name is
+                // read, because `drivers.size` otherwise reads as a
+                // hierarchical reference to a `size` of a scope `drivers`.
+                if let Some(array) = self.dynamic_array_size_follows() {
+                    for _ in 0..4 {
+                        self.advance();
+                    }
+                    self.expect(TokenKind::RParen)?;
+                    let span = start.extend(self.previous_span());
+                    return Ok(Expression::SystemFunction(SystemFunction {
+                        name: "$size".into(),
+                        args: vec![Expression::Identifier(Identifier {
+                            name: array,
+                            span: start,
+                        })],
+                        span,
+                    }));
+                }
                 let name = self.parse_reference_name("identifier")?;
                 // IEEE 1364-2005 A.8.2: attributes may stand between a
                 // function's name and its arguments; they carry no meaning
@@ -3959,24 +3980,6 @@ impl<'a> Parser<'a> {
 
                     // Regular function call
                     let args = self.parse_arg_list()?;
-                    // `drivers.size()` of a dynamic-array argument is the
-                    // array query `$size(drivers)` (IEEE 1800-2017 sections
-                    // 7.5.2 and 20.7), which is how a nettype's resolution
-                    // function asks how many drivers the net has.
-                    if args.is_empty()
-                        && let Some(array) = name.strip_suffix(".size")
-                        && self.dynamic_arrays.iter().any(|known| known == array)
-                    {
-                        let span = start.extend(self.previous_span());
-                        return Ok(Expression::SystemFunction(SystemFunction {
-                            name: "$size".into(),
-                            args: vec![Expression::Identifier(Identifier {
-                                name: array.into(),
-                                span: start,
-                            })],
-                            span,
-                        }));
-                    }
                     return Ok(Expression::Call(CallExpr {
                         resolved_builtin: false,
                         name,
@@ -4548,6 +4551,23 @@ impl<'a> Parser<'a> {
         Ok(Some((ascending, width)))
     }
 
+    /// `a.size()` where `a` is a dynamic-array argument in scope: the
+    /// array's own size method (IEEE 1800-2017 section 7.5.2), and not a
+    /// call into a scope named `a`, which is what a dotted name otherwise
+    /// reads as.
+    fn dynamic_array_size_follows(&self) -> Option<SmolStr> {
+        let name = self.current().text.as_deref()?;
+        if !self.dynamic_arrays.iter().any(|known| known == name) {
+            return None;
+        }
+        let token = |offset: usize| self.tokens.get(self.pos + offset);
+        let kind = |offset: usize| token(offset).map(|token| token.kind);
+        (kind(1) == Some(TokenKind::Dot)
+            && token(2).and_then(|token| token.text.as_deref()) == Some("size")
+            && kind(3) == Some(TokenKind::LParen)
+            && kind(4) == Some(TokenKind::RParen))
+        .then(|| SmolStr::from(name))
+    }
     fn peek_is(&self, kind: TokenKind) -> bool {
         self.tokens
             .get(self.pos + 1)

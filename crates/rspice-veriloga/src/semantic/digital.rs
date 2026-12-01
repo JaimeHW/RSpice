@@ -795,6 +795,11 @@ pub struct AnalyzedProcessLocal {
     pub kind: ProcessLocalKind,
     /// Packed range of a `reg`, `None` for a scalar or a non-vector type.
     pub range: Option<VectorBounds>,
+    /// A `real drivers[]` argument of a nettype resolution function: the
+    /// dynamic array of the net's driver values (IEEE 1800-2017 section
+    /// 6.6.7). It is indexed for one driver's real value, so an index of it
+    /// is an array read and never a select of bits the element has none of.
+    pub dynamic_array: bool,
     pub width: u32,
     pub span: Span,
 }
@@ -971,6 +976,22 @@ impl SemanticAnalyzer {
                 self.resolve_digital_accesses(value);
             }
         }
+        // A function that a nettype of this module names as its resolution
+        // function is lowered on its own, against the driver array of the net
+        // being resolved (IEEE 1800-2017 section 6.6.7), so it is not also one
+        // of the module's routines. Nothing in the design can call it — its
+        // argument is the kernel's array of the net's driver values, which no
+        // call site has to hand it — and lowering it a second time as an
+        // ordinary function would only refuse its body for reading that array.
+        let routines: Vec<_> = routines
+            .into_iter()
+            .filter(|analyzed| {
+                !module
+                    .resolution_functions
+                    .iter()
+                    .any(|resolver| resolver.function.name == analyzed.routine.name)
+            })
+            .collect();
         analyzed.digital = AnalyzedDigital {
             analog_events: Vec::new(),
             driver_updates: Vec::new(),
@@ -2839,6 +2860,7 @@ impl SemanticAnalyzer {
                 self.push_process_local(
                     &mut scope,
                     AnalyzedProcessLocal {
+                        dynamic_array: false,
                         unpacked,
                         dimensions,
                         name: item.name.clone(),
@@ -2864,6 +2886,7 @@ impl SemanticAnalyzer {
                 self.push_process_local(
                     &mut scope,
                     AnalyzedProcessLocal {
+                        dynamic_array: false,
                         unpacked,
                         dimensions,
                         name: item.name.clone(),
@@ -3341,7 +3364,10 @@ impl SemanticAnalyzer {
             return None;
         }
         let unpacked = match self.resolve_digital_name(name, index) {
-            Resolution::ProcessLocal(local) => local.unpacked.is_some(),
+            // A resolution function's driver array has no declared bounds and
+            // no bits: `drivers[i]` reads one driver's real value, which is
+            // an array read like any other unpacked one.
+            Resolution::ProcessLocal(local) => local.unpacked.is_some() || local.dynamic_array,
             Resolution::Digital(position) => signals[position].unpacked.is_some(),
             Resolution::Analog(SymbolKind::Variable | SymbolKind::Parameter) => {
                 self.arrays.contains_key(name)

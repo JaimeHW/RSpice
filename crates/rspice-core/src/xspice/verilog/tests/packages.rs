@@ -206,3 +206,357 @@ endmodule
     );
     assert_eq!(stdout(&report), "n=1.250000 m=2.500000 o=2.750000\n");
 }
+
+/// Section 6.6.7: a `nettype real` that names a resolution function resolves
+/// a net of it by calling that function over the values of the net's
+/// drivers. Two drivers, summed by the author's own function.
+#[test]
+fn a_real_nettype_resolves_its_drivers_through_its_own_function() {
+    let report = bench(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  function real res_sum(input real drivers[]);
+    begin
+      res_sum = 0.0;
+      foreach (drivers[i]) res_sum = res_sum + drivers[i];
+    end
+  endfunction
+  nettype real rnet with res_sum;
+endpackage
+module top;
+  pk::rnet n;
+  real a, b;
+  assign n = a;
+  assign n = b;
+  initial begin
+    a = 1.5;
+    b = 0.25;
+    #1 $display("n=%f", n);
+  end
+endmodule
+`end_keywords
+"#,
+        &[],
+    );
+    assert_eq!(stdout(&report), "n=1.750000\n");
+}
+
+/// A net's resolution reaches its function through the nettype's own scope:
+/// the module declares a net of a package's nettype without importing the
+/// function, which section 6.6.7 binds where the nettype is declared.
+#[test]
+fn a_package_nettypes_resolution_function_needs_no_import_at_the_net() {
+    let report = bench(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  function real res_max(input real drivers[]);
+    integer i;
+    begin
+      res_max = drivers[0];
+      for (i = 1; i < drivers.size(); i = i + 1)
+        if (drivers[i] > res_max) res_max = drivers[i];
+    end
+  endfunction
+  nettype real rnet with res_max;
+endpackage
+module top;
+  import pk::rnet;
+  rnet n;
+  real a, b, c;
+  assign n = a;
+  assign n = b;
+  assign n = c;
+  initial begin
+    a = -2.0;
+    b = 3.5;
+    c = 1.0;
+    #1 $display("n=%f", n);
+  end
+endmodule
+`end_keywords
+"#,
+        &[],
+    );
+    assert_eq!(stdout(&report), "n=3.500000\n");
+}
+
+/// The driver array is the design's order, not the schedule's: the function
+/// weights driver `i` by `i + 1`, so a net whose drivers are declared `a`
+/// then `b` resolves differently from one declared `b` then `a`, and neither
+/// answer depends on which process ran last.
+#[test]
+fn a_resolution_functions_driver_array_follows_the_declaration_order() {
+    let source = |first: &str, second: &str| {
+        format!(
+            r#"`begin_keywords "1800-2017"
+package pk;
+  function real res_rank(input real drivers[]);
+    begin
+      res_rank = 0.0;
+      foreach (drivers[i]) res_rank = res_rank + (i + 1) * drivers[i];
+    end
+  endfunction
+  nettype real rnet with res_rank;
+endpackage
+module top;
+  pk::rnet n;
+  real a, b;
+  assign n = {first};
+  assign n = {second};
+  initial begin
+    a = 1.0;
+    b = 10.0;
+    #1 $display("n=%f", n);
+  end
+endmodule
+`end_keywords
+"#
+        )
+    };
+    assert_eq!(both_orders(&source("a", "b")), "n=21.000000\n");
+    assert_eq!(both_orders(&source("b", "a")), "n=12.000000\n");
+}
+
+/// `drivers.size()` is the dynamic array's length (sections 7.5.2 and 20.7),
+/// which is how an averaging resolution divides by the number of drivers the
+/// net has.
+#[test]
+fn a_resolution_function_reads_its_driver_arrays_size() {
+    let report = bench(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  function real res_avg(input real drivers[]);
+    real total;
+    integer i;
+    begin
+      total = 0.0;
+      for (i = 0; i < drivers.size(); i = i + 1) total = total + drivers[i];
+      res_avg = total / drivers.size();
+    end
+  endfunction
+  nettype real rnet with res_avg;
+endpackage
+module top;
+  pk::rnet n;
+  real a, b, c;
+  assign n = a;
+  assign n = b;
+  assign n = c;
+  initial begin
+    a = 1.0;
+    b = 2.0;
+    c = 6.0;
+    #1 $display("n=%f", n);
+  end
+endmodule
+`end_keywords
+"#,
+        &[],
+    );
+    assert_eq!(stdout(&report), "n=3.000000\n");
+}
+
+/// Section 6.7.3: a net of a user-defined nettype has its resolution
+/// function "activated at time zero at least once", and "this activation
+/// occurs even for such nets with no drivers" — its note saying the value
+/// "would be determined by the resolution function executed with an empty
+/// array of driver values". So the function below answers 100.0 for the
+/// undriven net, which is how a real-number-modelling library gives an
+/// undriven node a defined level.
+#[test]
+fn an_undriven_nettype_net_is_resolved_from_an_empty_driver_array() {
+    let report = bench(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  function real res_offset(input real drivers[]);
+    begin
+      res_offset = 100.0;
+      foreach (drivers[i]) res_offset = res_offset + drivers[i];
+    end
+  endfunction
+  nettype real rnet with res_offset;
+endpackage
+module top;
+  pk::rnet quiet;
+  pk::rnet driven;
+  real a;
+  assign driven = a;
+  initial begin
+    a = 0.5;
+    #1 $display("quiet=%f driven=%f", quiet, driven);
+  end
+endmodule
+`end_keywords
+"#,
+        &[],
+    );
+    assert_eq!(stdout(&report), "quiet=100.000000 driven=100.500000\n");
+}
+
+/// An alias of a nettype resolves the way the nettype it names does, so a
+/// net of the alias is resolved by the function the named nettype carries
+/// (section 6.6.7).
+#[test]
+fn a_nettype_alias_resolves_through_the_nettype_it_names() {
+    let report = bench(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  function real res_sum(input real drivers[]);
+    begin
+      res_sum = 0.0;
+      foreach (drivers[i]) res_sum = res_sum + drivers[i];
+    end
+  endfunction
+  nettype real rnet with res_sum;
+endpackage
+module top;
+  import pk::*;
+  nettype rnet rnet_alias;
+  rnet_alias n;
+  real a, b;
+  assign n = a;
+  assign n = b;
+  initial begin
+    a = 2.0;
+    b = 3.0;
+    #1 $display("n=%f", n);
+  end
+endmodule
+`end_keywords
+"#,
+        &[],
+    );
+    assert_eq!(stdout(&report), "n=5.000000\n");
+}
+
+/// The refusals of section 6.6.7's `with` clause. Each names the function
+/// and the signature a resolution function has, so the author is told what
+/// to write rather than only that something is wrong.
+#[test]
+fn a_resolution_function_that_is_not_one_is_refused_by_name() {
+    const SIGNATURE: &str = "function real f(input real drivers[]);";
+    let cases: [(&str, &str); 7] = [
+        ("nettype real rnet with nope;", "is not declared in"),
+        (
+            "task res(input real drivers[]); endtask\n  nettype real rnet with res;",
+            "is a task, not a function",
+        ),
+        (
+            "function integer res(input real drivers[]); res = 0; endfunction\n  \
+             nettype real rnet with res;",
+            "does not return a real",
+        ),
+        (
+            "function real res(input real drivers[], input real extra); res = 0.0; endfunction\n  \
+             nettype real rnet with res;",
+            "takes 2 arguments, not one",
+        ),
+        (
+            "function real res(output real drivers[]); res = 0.0; endfunction\n  \
+             nettype real rnet with res;",
+            "an `output`, not an `input`",
+        ),
+        (
+            "function real res(input real drivers); res = 0.0; endfunction\n  \
+             nettype real rnet with res;",
+            "a single value, not the dynamic array `drivers[]`",
+        ),
+        (
+            "function real res(input integer drivers[]); res = 0.0; endfunction\n  \
+             nettype real rnet with res;",
+            "an array of something other than `real`",
+        ),
+    ];
+    for (declarations, expected) in cases {
+        let detail = refused(&format!(
+            "module top;\n  {declarations}\n  rnet n;\n  real a;\n  assign n = a;\nendmodule\n"
+        ));
+        for wanted in [expected, SIGNATURE, "6.6.7"] {
+            assert!(
+                detail.contains(wanted),
+                "{declarations}\nwanted {wanted}, got {detail}"
+            );
+        }
+    }
+}
+
+/// An alias of a nettype resolves the way the nettype it names does, so it
+/// takes no `with` clause of its own (section 6.6.7).
+#[test]
+fn a_nettype_alias_may_not_name_a_resolution_function() {
+    let detail = refused(
+        "module top;\n  function real res(input real drivers[]); res = 0.0; endfunction\n  \
+         nettype real rnet with res;\n  nettype rnet other with res;\n  other n;\nendmodule\n",
+    );
+    assert!(
+        detail.contains("an alias of another nettype takes no resolution function of its own"),
+        "{detail}"
+    );
+}
+
+/// The driver array is the kernel's, so the body may index it, iterate it or
+/// ask its size, and nothing else: it is not a value to assign on or pass.
+#[test]
+fn a_resolution_functions_driver_array_is_not_a_value() {
+    let detail = refused(
+        "module top;\n  function real res(input real drivers[]); res = drivers; endfunction\n  \
+         nettype real rnet with res;\n  rnet n;\n  real a;\n  assign n = a;\nendmodule\n",
+    );
+    for wanted in ["`drivers`", "drivers[i]", "drivers.size()"] {
+        assert!(detail.contains(wanted), "{wanted}: {detail}");
+    }
+}
+
+/// A resolution function runs on the values of a net's drivers and nothing
+/// else, so a body that reaches for the design's own storage is refused with
+/// what it reached for, rather than resolving the net some other way.
+#[test]
+fn a_resolution_function_that_reaches_the_design_is_refused() {
+    let detail = refused(
+        "module top;\n  reg [7:0] k;\n  \
+         function real res(input real drivers[]); res = k; endfunction\n  \
+         nettype real rnet with res;\n  rnet n;\n  real a;\n  assign n = a;\nendmodule\n",
+    );
+    for wanted in [
+        "`k` is not one of this function's own names",
+        "resolution function `res`",
+        "the values of the net's drivers and nothing else",
+    ] {
+        assert!(detail.contains(wanted), "{wanted}: {detail}");
+    }
+}
+
+/// A `$display` left in a resolution function for debugging does not stop
+/// the net from resolving. Section 6.6.7 asks a resolution function to be
+/// automatic and free of side effects, and says nothing about printing, so a
+/// library carrying a debug line elaborates and runs like any other. Its
+/// output does not appear: a net is resolved below the level that performs
+/// output, which the lowering notes where it drops the task.
+#[test]
+fn a_resolution_functions_debug_line_costs_only_its_output() {
+    let report = bench(
+        r#"`begin_keywords "1800-2017"
+module top;
+  function real res(input real drivers[]);
+    begin
+      $display("resolving");
+      res = drivers[0] + drivers[1];
+    end
+  endfunction
+  nettype real rnet with res;
+  rnet n;
+  real a, b;
+  assign n = a;
+  assign n = b;
+  initial begin
+    a = 1.25;
+    b = 2.5;
+    #1 $display("n=%f", n);
+  end
+endmodule
+`end_keywords
+"#,
+        &[],
+    );
+    assert_eq!(stdout(&report), "n=3.750000\n");
+}

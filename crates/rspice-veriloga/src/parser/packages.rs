@@ -216,8 +216,9 @@ impl Parser<'_> {
                 return Err(ParseError::new(
                     ParseErrorKind::SvRefused(format!(
                         "`nettype ... {name} with ...`: an alias of another nettype takes no \
-                         resolution function of its own; it resolves the way the nettype it \
-                         names does (IEEE 1800-2017 section 6.6.7)"
+                         resolution function of its own, which is why syntax 6-1 writes `with` \
+                         only on the form that names a data type; an alias resolves the way the \
+                         nettype it names does (IEEE 1800-2017 section 6.6.7)"
                     )),
                     with,
                 ));

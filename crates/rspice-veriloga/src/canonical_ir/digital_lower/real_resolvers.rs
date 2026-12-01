@@ -5,7 +5,7 @@
 //! resolving a net, hands it the values of that net's drivers, and takes the
 //! value it returns as the net's. That makes it a *pure* function of its
 //! driver values, and it is lowered the way a constant function call is
-//! (section 10.4.5): against no signals, no arrays and no parameters, with
+//! (section 13.4.3): against no signals, no arrays and no parameters, with
 //! every variable in a frame slot so each call starts from fresh ones. A body
 //! that reads a net, writes anything, or suspends is refused here rather than
 //! left to answer differently on different calls.
@@ -161,13 +161,26 @@ fn lower_one(
     // and nothing else: no scope to print from, no storage of the design's,
     // no analog operand. Each is named rather than quietly dropped, so a
     // library written for a tool that allows it hears what is missing.
+    //
+    // Its own blocks are not in that list: a `begin ... end` body declares a
+    // scope, and those travel with the resolver for its routines to name.
+    //
+    // Nor is a system task, which never reaches here: a resolution function
+    // is lowered the way a constant function is, and that lowering drops a
+    // task statement where it stands. So a `$display` left in a resolution
+    // function for debugging costs nothing but its own output, which is the
+    // right trade — a real-number-modelling library that elaborates
+    // everywhere else should not fail over a debug line. The output does not
+    // appear because a net is resolved below the level that performs output:
+    // the kernel calls the function while a driver is being written, with no
+    // process scope of the design around it to print from and no sink to
+    // print to. A system *function* does reach here, and is refused: its
+    // value cannot be answered at all, and section 6.6.7 asks a resolution
+    // function to "have no side effects" in any case.
     let missing = if !calls.sites.is_empty() {
-        Some("a system task or function")
-    } else if !calls.scopes.is_empty()
-        || !calls.pending_scopes.is_empty()
-        || !calls.pending_disables.is_empty()
-    {
-        Some("a named block")
+        Some("a system function")
+    } else if !calls.pending_disables.is_empty() {
+        Some("a `disable` of a block outside its own")
     } else if !calls.observers.is_empty() {
         Some("a value-change observer")
     } else if !calls.overrides.is_empty() {
@@ -217,6 +230,7 @@ fn lower_one(
         name: resolver.name.clone(),
         function,
         result: outputs[0],
+        scopes: calls.scopes,
         routines: vec![routine],
         span: resolver.span.into(),
     })

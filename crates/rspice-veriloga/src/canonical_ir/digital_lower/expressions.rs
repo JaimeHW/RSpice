@@ -1013,16 +1013,11 @@ pub(super) fn lower_prepared(
             Expression::SystemFunction(function) if lowerer.driver_array_count(function) => {
                 values.push(lowerer.builder.push(
                     block,
-                    CfgValueType::Integer,
-                    CfgValueKind::DigitalResolverDriverCount,
-                ));
-            }
-            Expression::Call(call)
-                if call.args.is_empty() && lowerer.is_driver_array_size(&call.name) =>
-            {
-                values.push(lowerer.builder.push(
-                    block,
-                    CfgValueType::Integer,
+                    // A count is an `int` (sections 7.5.2 and 20.7), which this
+                    // IR carries the way it carries every integral value:
+                    // a 32-bit signed four-state word, as `$driver_count`
+                    // is carried.
+                    CfgValueType::FourState { width: 32 },
                     CfgValueKind::DigitalResolverDriverCount,
                 ));
             }

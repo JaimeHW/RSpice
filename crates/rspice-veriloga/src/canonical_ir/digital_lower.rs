@@ -2963,17 +2963,9 @@ impl ProcessLowerer<'_> {
         self.driver_array.as_deref() == Some(name)
     }
 
-    /// Whether `name` is `drivers.size`, the dynamic array's own size
-    /// method written on the driver array (IEEE 1800-2017 section 7.5.2).
-    /// The parser rewrites the call into `$size(drivers)`, so this answers
-    /// only for a name that reached here another way.
-    fn is_driver_array_size(&self, name: &str) -> bool {
-        name.strip_suffix(".size")
-            .is_some_and(|array| self.is_driver_array(array))
-    }
-
-    /// `$size(drivers)` or `$dimensions(drivers)` on the driver array: the
-    /// number of drivers the net being resolved has.
+    /// `$size(drivers)` on the driver array: the number of drivers the net
+    /// being resolved has. The parser turns a written `drivers.size()` into
+    /// this form, so both spellings arrive here as one.
     fn driver_array_count(&self, function: &crate::ast::SystemFunction) -> bool {
         function.name == "$size"
             && match function.args.as_slice() {
@@ -6745,6 +6737,23 @@ impl ProcessLowerer<'_> {
             }
             None if self.analog_variables.contains_key(name) => {
                 self.analog_variable(block, name, span)
+            }
+            None if self.driver_array.is_some() => {
+                // Lowering a nettype's resolution function, whose scope holds
+                // its own variables, its parameters and the net's driver
+                // array and nothing else. So an unresolved name is a reach
+                // for the design, and saying what a process may do with the
+                // name would only send its author the wrong way.
+                self.error(
+                    format!(
+                        "`{name}` is not one of this function's own names; a resolution \
+                         function is entered with the values of the net's drivers and \
+                         nothing else, so its body may use those, its own variables and \
+                         its parameters (IEEE 1800-2017 section 6.6.7)"
+                    ),
+                    span,
+                );
+                self.unknown(1)
             }
             None => {
                 self.error(

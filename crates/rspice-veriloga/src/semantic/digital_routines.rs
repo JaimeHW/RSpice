@@ -171,7 +171,8 @@ impl SemanticAnalyzer {
             scope.push(local);
         }
         for argument in &routine.arguments {
-            let local = self.routine_value_local(&argument.name, &argument.ty, argument.span);
+            let mut local = self.routine_value_local(&argument.name, &argument.ty, argument.span);
+            local.dynamic_array = argument.dynamic_array;
             self.push_routine_local(&mut scope, local);
         }
         let block = DigitalBlock {
@@ -235,6 +236,7 @@ impl SemanticAnalyzer {
             name: name.clone(),
             kind,
             range,
+            dynamic_array: false,
             width,
             span,
         }

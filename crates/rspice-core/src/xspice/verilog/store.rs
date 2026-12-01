@@ -823,6 +823,12 @@ impl DigitalSignalStore {
                 count: contributions.len() - start,
             });
         }
+        // Before the store is built, because the plan moves into it.
+        let real_resolvers: Arc<[RealResolverRuntime]> = plan
+            .real_resolvers
+            .iter()
+            .map(RealResolverRuntime::new)
+            .collect();
 
         let strengths = Arc::new(StrengthTables::new(&plan, &spans, &contributions));
         let passed = vec![StrengthBit::HIGH_Z; strengths.switches.len()];
@@ -876,11 +882,7 @@ impl DigitalSignalStore {
             expression_waits: BTreeMap::new(),
             expression_inputs: vec![BTreeSet::new(); count],
             expression_scratch: DigitalEvalScratch::new(),
-            real_resolvers: plan
-                .real_resolvers
-                .iter()
-                .map(RealResolverRuntime::new)
-                .collect(),
+            real_resolvers,
             resolver_failure: OnceLock::new(),
             expression_error: None,
             expression_captures: Vec::new(),
@@ -892,6 +894,7 @@ impl DigitalSignalStore {
                 .expect("validated HDL wire-bit aliases");
         }
         store.initialize_delays();
+        store.activate_nettype_resolutions();
         store
     }
 
@@ -1333,6 +1336,41 @@ impl DigitalSignalStore {
         );
     }
 
+    /// Give every net of a real nettype the value its own resolution
+    /// function answers, before the run starts.
+    ///
+    /// IEEE 1800-2017 section 6.7.3: the function "shall be activated at
+    /// time zero at least once", and "this activation occurs even for such
+    /// nets with no drivers or no value changes on drivers at time zero",
+    /// its note naming that case — "the value would be determined by the
+    /// resolution function executed with an empty array of driver values".
+    /// The same clause says the net's initial value "shall be set before any
+    /// initial or always procedures are started", which is why the answer is
+    /// written as the value the net starts out holding rather than published
+    /// as a transition: no process has run, so there is no reader to tell
+    /// that the net ever held the data type's default.
+    ///
+    /// A net with drivers is activated too. Its drivers have produced
+    /// nothing yet, so the function sees an array of the right length full
+    /// of the `real` default, which is the state the clause describes as
+    /// "no value changes on drivers at time zero".
+    ///
+    /// Each member of a net resolves the whole net, so writing only its own
+    /// slot still leaves every member of an aliased net holding the one
+    /// value: the loop reaches each of them in turn.
+    fn activate_nettype_resolutions(&mut self) {
+        for index in 0..self.kinds.len() {
+            let DigitalSignalKind::Real(resolution) = self.kinds[index] else {
+                continue;
+            };
+            if !resolution.is_user_function() {
+                continue;
+            }
+            let value = self.resolve_real(DigitalSignalId::from(index));
+            self.reals[index] = value;
+        }
+    }
+
     /// Fold every contribution of one net into its resolved value.
     ///
     /// Starts from all-`z` and folds in declaration order. `z` is
@@ -1653,23 +1691,30 @@ impl DigitalSignalStore {
             )
             .peekable();
 
-        // Section 3.7: "If no driver is connected to a wreal net, its value
-        // shall be zero (0.0)." Answered from the clause rather than by folding
-        // an empty sequence, so that the three resolutions with no identity do
-        // not each need an answer for a case the standard already gives one.
-        //
-        // A net of a real nettype answers the same, and its resolution
-        // function is not called: the function is what combines drivers, and
-        // a net with none has nothing for it to combine, so the net holds
-        // what its data type holds unwritten, which for `real` is 0.0.
-        if contributions.peek().is_none() {
-            return 0.0;
-        }
-
         let resolution = match self.kinds[index] {
             DigitalSignalKind::Real(resolution) => resolution,
             DigitalSignalKind::FourState => return 0.0,
         };
+
+        // Verilog-AMS LRM 2.4 section 3.7: "If no driver is connected to a
+        // wreal net, its value shall be zero (0.0)." Answered from the clause
+        // rather than by folding an empty sequence, so that the three
+        // resolutions with no identity do not each need an answer for a case
+        // the standard already gives one.
+        //
+        // A nettype net is the exception, and it is not this clause's: IEEE
+        // 1800-2017 section 6.7.3 says the resolution function "shall be
+        // activated at time zero at least once", and that "this activation
+        // occurs even for such nets with no drivers", its note naming the
+        // case — "the value would be determined by the resolution function
+        // executed with an empty array of driver values". A net whose
+        // function answers a level for no drivers is the ordinary way a
+        // real-number-modelling library gives an undriven node a defined
+        // one, so the call is made and its answer taken.
+        if contributions.peek().is_none() && !resolution.is_user_function() {
+            return 0.0;
+        }
+
         match resolution {
             DigitalRealResolution::Single => contributions.next().unwrap_or(0.0),
             DigitalRealResolution::Sum => contributions.sum(),
@@ -1703,7 +1748,6 @@ impl DigitalSignalStore {
             }
         }
     }
-
 
     /// Call a real nettype's resolution function over the values of one net's
     /// drivers (IEEE 1800-2017 section 6.6.7).

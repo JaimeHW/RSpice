@@ -18,6 +18,11 @@ impl DigitalSignalStore {
     pub(crate) fn same_step_state(&self, saved: &Self) -> bool {
         let Self {
             plan: _,
+            // Derived from the plan, not state of the step.
+            real_resolvers: _,
+            // A recorded failure ends the run, so no step follows it to be
+            // compared with another.
+            resolver_failure: _,
             connected,
             external_reals,
             connected_reals: _,

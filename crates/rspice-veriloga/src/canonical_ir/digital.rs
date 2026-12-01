@@ -426,6 +426,13 @@ impl DigitalRealResolution {
     pub const fn folds_drivers(self) -> bool {
         !matches!(self, Self::Single)
     }
+
+    /// Whether a net of this resolution resolves through a function the
+    /// nettype's author wrote (IEEE 1800-2017 section 6.6.7) rather than
+    /// through one of the Verilog-AMS rules the kernel holds itself.
+    pub const fn is_user_function(self) -> bool {
+        matches!(self, Self::Function(_))
+    }
 }
 
 /// Which value of each `min : typ : max` expression elaboration keeps (IEEE
@@ -2513,6 +2520,11 @@ pub struct DigitalRealResolver {
     pub function: CfgFunction,
     /// The value of `function` that holds the resolved value.
     pub result: super::ids::ValueId,
+    /// The scopes its own body declares: the blocks of its statements, which
+    /// its routines name. Held here rather than in the plan's table because
+    /// nothing of the design may name them, and the resolver's own plan is
+    /// what its routines are run against.
+    pub scopes: Vec<DigitalScope>,
     /// The function itself, first, and everything its body calls.
     pub routines: Vec<DigitalRoutine>,
     pub span: SourceSpanRef,

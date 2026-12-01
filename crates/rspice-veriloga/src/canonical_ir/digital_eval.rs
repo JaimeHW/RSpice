@@ -2090,6 +2090,7 @@ impl RealResolverRuntime {
         Self {
             name: resolver.name.clone(),
             plan: CanonicalDigitalPlan {
+                scopes: resolver.scopes.clone(),
                 routines: resolver.routines.clone(),
                 ..Default::default()
             },
@@ -3448,9 +3449,10 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             // environment at the moment they run.
             CfgValueKind::DigitalResolverDriverCount => {
                 let count = self.environment.resolution_drivers().len();
-                Ok(DigitalScalar::Integer(
-                    i32::try_from(count).unwrap_or(i32::MAX),
-                ))
+                Ok(DigitalScalar::FourState(FourStateValue::from_u64(
+                    32,
+                    u32::try_from(count).unwrap_or(i32::MAX as u32).into(),
+                )))
             }
             CfgValueKind::DigitalResolverDriver { index } => {
                 let offset = match self.scalar(*index)? {
