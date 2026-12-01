@@ -2303,6 +2303,330 @@ fn the_netlist_workspace_writes_no_word_of_the_machinery() {
     );
 }
 
+/// Simulate says what the engineer works with, never how RSpice keeps its
+/// records.
+///
+/// The Simulate workspace's rule: no receipt, revision, identity, instance,
+/// lifecycle, preflight, dispatch, authority, manifest, digest, budget,
+/// tombstone, lineage, provenance, fail-closed, transaction, committed or
+/// schema anywhere a user reads (a label, a hover, a dialog, the Console, a
+/// status line, an error). Identities and revisions stay in the files and
+/// the code.
+///
+/// The scan reads the shipped code of the crates Simulate is drawn and run
+/// from, and of the files whose sentences reach it from below: the test's
+/// refusals and findings, a run's preparation errors, the Console and the
+/// run notices.
+///
+/// - A string literal is words a user may read when it reads as words
+///   ([`reads_as_words`]) or holds a space once its `{…}` placeholders are
+///   taken out: `"Instance"` and `"{} · revision {}"` are words, while a key
+///   such as `"plan_revision"` and a placeholder such as `"{identity}"` are
+///   not.
+/// - A word is compared whole, `_` included, so an identifier such as
+///   `source_revision` named inside a sentence is not the word.
+/// - A literal is not shown when it is an argument, at any depth, of one of
+///   [`NOT_SHOWN_CALLS`] (a panic, an assertion, an `expect`, a log macro, a
+///   debug dump, a widget id), or sits in an attribute other than
+///   `#[error(...)]`, whose text is the error's `Display`.
+/// - Test code is not read: a `#[cfg(test)]` item, and every file reached
+///   only through a test-only `mod` declaration.
+#[test]
+fn the_simulate_workspace_writes_no_record_keeping_word() {
+    const ROOTS: &[&str] = &[
+        "rspice-app-simulate/src",
+        "rspice-app-runs/src",
+        "rspice-simulation-contract/src",
+        "rspice-app-state/src/workbench/app_state/model/plan_outcome.rs",
+        "rspice-app-state/src/workbench/app_state/diagnostic_store.rs",
+        "rspice-app-state/src/workbench/app_state/diagnostic_store",
+        "rspice-app-workbench/src/workbench/docks/console.rs",
+        "rspice-app-workbench/src/workbench/docks/console",
+        "rspice-simulation/src/execution.rs",
+        "rspice-simulation/src/execution",
+    ];
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let mut files = Vec::new();
+    for root in ROOTS {
+        let path = crates.join(root);
+        if path.is_dir() {
+            files.extend(rust_sources(&path));
+        } else {
+            assert!(
+                path.is_file(),
+                "{root} is gone; the scan would pass on nothing"
+            );
+            files.push(path);
+        }
+    }
+    let test_only = test_only_module_paths(&files);
+    let mut read = 0usize;
+    let mut offenders = Vec::new();
+    for file in &files {
+        if test_only
+            .iter()
+            .any(|module| file == &module.with_extension("rs") || file.starts_with(module))
+        {
+            continue;
+        }
+        let source = fs::read_to_string(file)
+            .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+        let code = without_test_items(&source);
+        let (literals, blanked) = literal_spans(&code);
+        for literal in literals {
+            read += 1;
+            let words = without_placeholders(&literal.text);
+            let prose = reads_as_words(&words) || words.trim().contains(char::is_whitespace);
+            if !prose || shown_nowhere(&blanked, literal.start) {
+                continue;
+            }
+            let found = record_keeping_words(&words);
+            if !found.is_empty() {
+                let shown = file
+                    .strip_prefix(crates)
+                    .unwrap_or(file)
+                    .display()
+                    .to_string()
+                    .replace('\\', "/");
+                offenders.push(format!(
+                    "{shown}:{}: {} in {:?}",
+                    literal.line,
+                    found.join(", "),
+                    literal.text
+                ));
+            }
+        }
+    }
+    assert!(
+        read > 5_000,
+        "the scan read {read} string literals; Simulate's crates hold far more"
+    );
+    assert!(
+        offenders.is_empty(),
+        "these words a user reads say how RSpice keeps its records; say what the user works \
+         with, or what to change:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+/// The calls whose string arguments no user reads: a panic or an assertion
+/// (a fault in RSpice, not a sentence for its user), an `expect`, a log
+/// macro (the developer log, which the Console does not show), a debug dump
+/// and a widget id. A path is matched by its last segment, and `Id::new` by
+/// its last two.
+const NOT_SHOWN_CALLS: [&str; 20] = [
+    "expect",
+    "expect_err",
+    "panic!",
+    "unreachable!",
+    "todo!",
+    "unimplemented!",
+    "assert!",
+    "assert_eq!",
+    "assert_ne!",
+    "debug_assert!",
+    "debug_assert_eq!",
+    "debug_assert_ne!",
+    "trace!",
+    "debug!",
+    "info!",
+    "warn!",
+    "error!",
+    "debug_struct",
+    "include_str!",
+    "Id::new",
+];
+
+/// The record-keeping words of [`the_simulate_workspace_writes_no_record_keeping_word`]
+/// in `words`, each as written there, lowercased.
+fn record_keeping_words(words: &str) -> Vec<String> {
+    const FORMS: [&str; 45] = [
+        "receipt",
+        "receipts",
+        "revision",
+        "revisions",
+        "identity",
+        "identities",
+        "instance",
+        "instances",
+        "lifecycle",
+        "lifecycles",
+        "preflight",
+        "preflights",
+        "dispatch",
+        "dispatches",
+        "dispatched",
+        "dispatching",
+        "authority",
+        "authorities",
+        "authorize",
+        "authorizes",
+        "authorized",
+        "authorization",
+        "authorise",
+        "authorised",
+        "authorisation",
+        "manifest",
+        "manifests",
+        "digest",
+        "digests",
+        "budget",
+        "budgets",
+        "tombstone",
+        "tombstones",
+        "tombstoned",
+        "lineage",
+        "provenance",
+        "transaction",
+        "transactions",
+        "transactional",
+        "committed",
+        "schema",
+        "schemas",
+        "fail-closed",
+        "fails-closed",
+        "failed-closed",
+    ];
+    let lower = words.to_lowercase();
+    let tokens = lower
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
+    let mut found = tokens
+        .iter()
+        .filter(|token| FORMS.contains(token))
+        .map(|token| (*token).to_owned())
+        .collect::<Vec<_>>();
+    // "Fail closed", "fails closed" and "fail-closed" are one phrase.
+    found.extend(
+        tokens
+            .windows(2)
+            .filter(|pair| matches!(pair[0], "fail" | "fails" | "failed") && pair[1] == "closed")
+            .map(|pair| format!("{}-{}", pair[0], pair[1])),
+    );
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// `text` with every `{…}` placeholder of a format string taken out, each
+/// left as a space: a placeholder names a value, not a word a reader sees.
+fn without_placeholders(text: &str) -> String {
+    let mut words = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' if depth > 0 => {
+                depth -= 1;
+                words.push(' ');
+            }
+            _ if depth == 0 => words.push(ch),
+            _ => {}
+        }
+    }
+    words
+}
+
+/// Whether the literal starting at `start` in `blanked` (code with comments
+/// and literal bodies blanked) is never shown: an argument, at any depth, of
+/// one of [`NOT_SHOWN_CALLS`], or text inside an attribute other than
+/// `#[error(...)]`. The walk goes outwards from the literal through every
+/// enclosing call, and stops at the block or statement it sits in.
+fn shown_nowhere(blanked: &[char], start: usize) -> bool {
+    let mut depth = 0usize;
+    let mut index = start;
+    while index > 0 {
+        index -= 1;
+        match blanked[index] {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth > 0 => depth -= 1,
+            '(' => {
+                let mut end = index;
+                while end > 0 && blanked[end - 1].is_whitespace() {
+                    end -= 1;
+                }
+                let mut begin = end;
+                while begin > 0
+                    && (blanked[begin - 1].is_alphanumeric()
+                        || matches!(blanked[begin - 1], '_' | '!' | ':'))
+                {
+                    begin -= 1;
+                }
+                let callee = blanked[begin..end].iter().collect::<String>();
+                let last = callee.rsplit("::").next().unwrap_or_default();
+                if NOT_SHOWN_CALLS.contains(&last) || callee.ends_with("Id::new") {
+                    return true;
+                }
+            }
+            '[' => {
+                if index > 0 && blanked[index - 1] == '#' {
+                    let attribute = blanked[index + 1..].iter().take(6).collect::<String>();
+                    return attribute != "error(";
+                }
+            }
+            '{' => return false,
+            ';' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The modules `files` declare test-only (`#[cfg(test)] mod tests;`, or a
+/// `cfg` that requires `test`), each as the path of its directory without
+/// an extension: the file is that path with `.rs`, and its own submodules
+/// sit under it.
+fn test_only_module_paths(files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut modules = Vec::new();
+    for file in files {
+        let source = fs::read_to_string(file)
+            .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+        let lines = source.lines().map(str::trim).collect::<Vec<_>>();
+        let base = match file.file_name().and_then(|name| name.to_str()) {
+            Some("lib.rs" | "main.rs") => file.parent().map(Path::to_path_buf),
+            _ => Some(file.with_extension("")),
+        };
+        let Some(base) = base else {
+            continue;
+        };
+        for (index, line) in lines.iter().enumerate() {
+            let test_only = line.starts_with("#[cfg(test)]")
+                || line.starts_with("#[cfg(all(test,")
+                || line.starts_with("#[cfg(any(test,");
+            if !test_only {
+                continue;
+            }
+            // The item follows the attribute on its line, or on the next
+            // line that is not another attribute.
+            let after = line.find(")]").map_or("", |at| line[at + 2..].trim());
+            let item = if after.is_empty() {
+                lines[index + 1..]
+                    .iter()
+                    .find(|line| !line.starts_with("#["))
+                    .copied()
+                    .unwrap_or_default()
+            } else {
+                after
+            };
+            let item = item
+                .strip_prefix("pub(crate) ")
+                .or_else(|| item.strip_prefix("pub(super) "))
+                .or_else(|| item.strip_prefix("pub "))
+                .unwrap_or(item);
+            if let Some(name) = item
+                .strip_prefix("mod ")
+                .and_then(|rest| rest.strip_suffix(';'))
+            {
+                modules.push(base.join(name.trim()));
+            }
+        }
+    }
+    modules
+}
+
 /// Whether a string literal's text reads as words a reader sees: it starts
 /// with a capital and a small letter, or holds two words of letters.
 fn reads_as_words(text: &str) -> bool {
@@ -2320,7 +2644,37 @@ fn reads_as_words(text: &str) -> bool {
 /// on; comments, character literals and lifetimes are passed over, and a
 /// raw string is read to its closing quote and hashes.
 fn string_literals(code: &str) -> Vec<(usize, String)> {
+    literal_spans(code)
+        .0
+        .into_iter()
+        .map(|literal| (literal.line, literal.text))
+        .collect()
+}
+
+/// One string literal of a source file.
+struct Literal {
+    /// The index, in characters, of its opening quote (or of the `r` of a
+    /// raw string).
+    start: usize,
+    /// The one-based line it starts on.
+    line: usize,
+    text: String,
+}
+
+/// The string literals of `code`, and `code` as characters with every
+/// comment, character literal and string literal blanked to spaces, line
+/// breaks kept: the code a reader of calls and brackets sees, which a brace
+/// or a quote inside a literal cannot unbalance.
+fn literal_spans(code: &str) -> (Vec<Literal>, Vec<char>) {
     let chars = code.chars().collect::<Vec<_>>();
+    let mut blanked = chars.clone();
+    let mut blank = |from: usize, to: usize| {
+        for ch in blanked.iter_mut().take(to).skip(from) {
+            if *ch != '\n' {
+                *ch = ' ';
+            }
+        }
+    };
     let at = |index: usize| chars.get(index).copied();
     let mut literals = Vec::new();
     let mut line = 1;
@@ -2332,11 +2686,14 @@ fn string_literals(code: &str) -> Vec<(usize, String)> {
                 index += 1;
             }
             '/' if at(index + 1) == Some('/') => {
+                let from = index;
                 while at(index).is_some_and(|ch| ch != '\n') {
                     index += 1;
                 }
+                blank(from, index);
             }
             '/' if at(index + 1) == Some('*') => {
+                let from = index;
                 index += 2;
                 while at(index).is_some() && !(at(index) == Some('*') && at(index + 1) == Some('/'))
                 {
@@ -2346,16 +2703,22 @@ fn string_literals(code: &str) -> Vec<(usize, String)> {
                     index += 1;
                 }
                 index += 2;
+                blank(from, index);
             }
             '\'' if at(index + 1) == Some('\\') => {
                 // An escaped character: past the escape, then to the quote.
+                let from = index;
                 index += 3;
                 while at(index).is_some_and(|ch| ch != '\'') {
                     index += 1;
                 }
                 index += 1;
+                blank(from, index);
             }
-            '\'' if at(index + 2) == Some('\'') => index += 3,
+            '\'' if at(index + 2) == Some('\'') => {
+                blank(index, index + 3);
+                index += 3;
+            }
             'r' if index == 0
                 || !at(index - 1)
                     .is_some_and(|before| before.is_alphanumeric() || before == '_') =>
@@ -2382,10 +2745,16 @@ fn string_literals(code: &str) -> Vec<(usize, String)> {
                     text.push(ch);
                     end += 1;
                 }
-                literals.push((start, text));
+                literals.push(Literal {
+                    start: index,
+                    line: start,
+                    text,
+                });
+                blank(open, end + 1 + hashes);
                 index = end + 1 + hashes;
             }
             '"' => {
+                let from = index;
                 let start = line;
                 let mut text = String::new();
                 index += 1;
@@ -2408,13 +2777,18 @@ fn string_literals(code: &str) -> Vec<(usize, String)> {
                     text.push(ch);
                     index += 1;
                 }
-                literals.push((start, text));
+                literals.push(Literal {
+                    start: from,
+                    line: start,
+                    text,
+                });
                 index += 1;
+                blank(from, index);
             }
             _ => index += 1,
         }
     }
-    literals
+    (literals, blanked)
 }
 
 /// Every module says what it is.
