@@ -438,7 +438,7 @@ mod tests {
     fn the_file_has_ltspice_layout_and_reads_back_exactly() {
         let nodes = vec![
             ("in".to_owned(), 10.0),
-            ("a".to_owned(), 3.166_200_778_459_188_1),
+            ("a".to_owned(), 3.166_200_778_459_188),
             ("tiny".to_owned(), 1.25e-13),
         ];
         let text = save(None, false).file_text(
@@ -487,7 +487,8 @@ mod tests {
         let times = [
             0.0,
             0.2e-3,
-            0.49999999999999e-3,
+            // A breakpoint a rounding error short of 0.5 ms.
+            0.5e-3 * (1.0 - 2e-14),
             0.7e-3,
             1.4e-3,
             2.1e-3,
@@ -518,7 +519,7 @@ mod tests {
             step: 1,
         }));
         card.sweep = [Some(2.5), None, Some(1.0)];
-        assert!(card.selects_sweep_point(7, &[2.5000000000000004, 3.0, 1.0]));
+        assert!(card.selects_sweep_point(7, &[2.5 + 2.0 * f64::EPSILON, 3.0, 1.0]));
         assert!(!card.selects_sweep_point(7, &[2.5, 3.0, 0.5]));
         assert!(!card.selects_sweep_point(0, &[2.5]));
     }
