@@ -8,13 +8,17 @@
 //! library the project does not hold or a run it does not keep is left out
 //! and said, so a file from another project or another build still brings
 //! what it can.
+//!
+//! The file carries the shared variables the test reads beside its own. On
+//! import, one the project shares with the same value is read from the
+//! project; any other becomes the new test's own, so it runs as it did.
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::product::{ObjectRevision, SimulationPlanId};
 use crate::simulation::plan::SimulationPlan;
-use crate::state::SimulationPlanPayload;
+use crate::state::{DesignVariable, SimulationPlanPayload};
 use crate::workbench::app_state::{Model, SimulationPlanImportDocument, SimulationPlanName};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
@@ -33,13 +37,16 @@ const EXTENSION: &str = "rspice-test";
 const JSON_EXTENSION: &str = "json";
 const FILTER_LABEL: &str = "RSpice test setup";
 
-/// The whole file: what it is, then the test and what its pages hold.
+/// The whole file: what it is, then the test, what its pages hold and the
+/// shared variables it reads.
 #[derive(serde::Serialize)]
 struct TestSetupFile<'a> {
     format: &'a str,
     version: u16,
     test: SimulationPlanImportDocument,
     pages: SimulationPlanPayload,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    shared_variables: Vec<DesignVariable>,
 }
 
 /// The test `id`'s setup as a file's text.
@@ -54,11 +61,25 @@ pub(crate) fn export_test_setup(model: &Model, id: SimulationPlanId) -> Result<S
         .plan_data(id)
         .cloned()
         .unwrap_or_default();
+    // The shared variables the test reads: those it does not set itself.
+    let shared_variables = model
+        .sim_setup
+        .shared_variables
+        .iter()
+        .filter(|shared| {
+            !pages
+                .design_variables
+                .iter()
+                .any(|own| own.name.eq_ignore_ascii_case(&shared.name))
+        })
+        .cloned()
+        .collect();
     serde_json::to_string_pretty(&TestSetupFile {
         format: FORMAT,
         version: VERSION,
         test,
         pages,
+        shared_variables,
     })
     .map_err(|error| format!("The setup could not be written: {error}."))
 }
@@ -68,6 +89,8 @@ pub(crate) fn export_test_setup(model: &Model, id: SimulationPlanId) -> Result<S
 pub(crate) struct ReadSetup {
     pub(crate) test: SimulationPlanImportDocument,
     pub(crate) pages: SimulationPlanPayload,
+    /// The shared variables the test read where it was written.
+    pub(crate) shared: Vec<DesignVariable>,
     pub(crate) unread: Vec<String>,
 }
 
@@ -153,9 +176,11 @@ pub(crate) fn read_test_setup(text: &str) -> Result<ReadSetup, String> {
             &mut unread,
         ),
     };
+    let shared = items(&value, "shared_variables", "shared variables", &mut unread);
     Ok(ReadSetup {
         test,
         pages,
+        shared,
         unread,
     })
 }
@@ -217,8 +242,10 @@ pub(crate) fn import_test_setup(
     let ReadSetup {
         mut test,
         mut pages,
+        shared,
         mut unread,
     } = read_test_setup(text)?;
+    keep_shared_values(&cx.model.sim_setup.shared_variables, &mut pages, shared)?;
     // A model library this project does not hold is left out, to bind on
     // the Models page.
     let manager = &cx.model.model_library_manager;
@@ -272,6 +299,40 @@ pub(crate) fn import_test_setup(
     cx.model.import_test(test, &pages)?;
     super::tests_list::opened(cx);
     Ok(unread)
+}
+
+/// The shared variables a file's test read, kept as it read them: one this
+/// project shares with the same value it reads from the project, any other
+/// becomes the test's own, unless the test sets the name itself already.
+fn keep_shared_values(
+    project: &[DesignVariable],
+    pages: &mut SimulationPlanPayload,
+    read: Vec<DesignVariable>,
+) -> Result<(), String> {
+    for variable in read {
+        let same = project.iter().any(|held| {
+            held.name.eq_ignore_ascii_case(&variable.name) && held.expression == variable.expression
+        });
+        let set = pages
+            .design_variables
+            .iter()
+            .any(|own| own.name.eq_ignore_ascii_case(&variable.name));
+        if same || set {
+            continue;
+        }
+        pages.design_variables.push(
+            DesignVariable::new(
+                variable.name,
+                variable.expression,
+                variable.quantity,
+                variable.description,
+                variable.allowed_range,
+                variable.tunable,
+            )
+            .map_err(|reason| format!("The file's shared variables could not be read: {reason}"))?,
+        );
+    }
+    Ok(())
 }
 
 /// Say what an import left out: on the status bar, and each on the

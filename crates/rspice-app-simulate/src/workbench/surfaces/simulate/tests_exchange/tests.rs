@@ -76,6 +76,62 @@ fn an_exported_setup_imports_whole_whatever_its_size() {
     assert_eq!(harness.model.sim_setup.plan_count(), 1, "one Undo step");
 }
 
+/// The file carries the shared variables the test reads. Imported where the
+/// project shares the same value, the test reads the project's; where the
+/// project shares another value or none, the test keeps the file's as its
+/// own, so it runs as it was written.
+#[test]
+fn a_setup_keeps_the_shared_values_its_test_read() {
+    let shared = |name: &str, value: &str| {
+        DesignVariable::new(
+            name,
+            value,
+            DesignVariableQuantity::Voltage,
+            "",
+            None,
+            false,
+        )
+        .unwrap()
+    };
+    let mut harness = harness();
+    let first = open(&harness.model);
+    harness
+        .model
+        .edit_shared_variables("adding the shared variables", |list| {
+            list.push(shared("VDD", "1.8"));
+            list.push(shared("VCM", "0.9"));
+            Ok(())
+        })
+        .unwrap();
+    let text = export_test_setup(&harness.model, first).unwrap();
+    assert!(text.contains("\"shared_variables\""), "{text}");
+
+    harness
+        .model
+        .edit_shared_variables("editing the shared variable VCM", |list| {
+            list[1].expression = "0.6".to_owned();
+            Ok(())
+        })
+        .unwrap();
+    import_test_setup(&mut harness.cx(), "ota_ac", &text).unwrap();
+    let imported = open(&harness.model);
+    let own = harness
+        .model
+        .workspace
+        .content
+        .plan_data(imported)
+        .unwrap()
+        .design_variables
+        .iter()
+        .map(|variable| (variable.name.as_str(), variable.expression.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(own, [("VCM", "0.9")], "VDD is read from the project");
+    assert_eq!(
+        harness.model.sim_setup.shared_variables[1].expression,
+        "0.6"
+    );
+}
+
 /// What a file holds that cannot be read, and a model library this project
 /// does not hold, are left out and said; the rest comes in.
 #[test]
