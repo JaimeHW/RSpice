@@ -14,6 +14,7 @@ use super::*;
 
 pub(super) mod analysis;
 mod assertion;
+mod bias;
 mod options;
 pub(super) use options::parse_options_command;
 
@@ -45,6 +46,7 @@ pub(super) fn parse_command(
         measurements,
         assertions,
         vector_files,
+        bias_files,
         saves,
         output_requests,
         startup_directives,
@@ -339,6 +341,27 @@ pub(super) fn parse_command(
                 .into());
             };
             vector_files.push(assertion::parse_vec_command(stream, line_num, origin)?);
+        }
+        ".SAVEBIAS" | ".LOADBIAS" => {
+            let Some(bias_files) = bias_files else {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        "{cmd} names a file for the whole deck; it cannot be written inside a \
+                         .SUBCKT body"
+                    ),
+                }
+                .into());
+            };
+            if cmd == ".SAVEBIAS" {
+                bias_files.saves.push(bias::parse_savebias_command(
+                    stream, line_num, params, origin,
+                )?);
+            } else {
+                bias_files
+                    .loads
+                    .push(bias::parse_loadbias_command(stream, line_num, origin)?);
+            }
         }
         ".SAVE" | ".PROBE" => {
             let directive = if cmd == ".SAVE" {

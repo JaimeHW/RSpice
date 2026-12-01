@@ -790,6 +790,43 @@ pub(crate) fn parse_device_initial_condition_record(
     parse_device_initial_condition_entries(&mut stream, line_num, params, origin)
 }
 
+/// One `.NODESET` or `.IC` card of a `.LOADBIAS` file, `body` being what
+/// follows its head, read as the same card in a deck is read.
+pub(crate) fn parse_bias_file_card(
+    body: &str,
+    line_num: usize,
+    params: &ParamContext,
+    kind: StartupDirectiveKind,
+    origin: &NetlistSourceLocation,
+) -> Result<StartupDirectiveRecord, ParseError> {
+    let tokens = tokenize(body).map_err(|error| lex_to_parse_error(error, line_num))?;
+    let mut stream = TokenStream::new(tokens);
+    stream.skip_newlines();
+    let entries = parse_voltage_hint_command(&mut stream, line_num, params, kind, false)?;
+    stream.skip_newlines();
+    if !stream.is_eof() {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!(
+                "'{}' is not a V(node)=value assignment",
+                stream.peek().lexeme
+            ),
+        });
+    }
+    let disposition = if entries.is_empty() {
+        StartupDirectiveDisposition::Ignored(StartupDiagnosticCode::EmptyDirective)
+    } else {
+        StartupDirectiveDisposition::Applied
+    };
+    Ok(StartupDirectiveRecord {
+        kind,
+        origin: origin.clone(),
+        scope: StartupDirectiveScope::TopLevel,
+        entries,
+        disposition,
+    })
+}
+
 pub(crate) fn strip_device_initial_condition_record_comment(
     record: &str,
     allow_non_semicolon_comments: bool,

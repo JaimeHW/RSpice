@@ -14,9 +14,11 @@ use crate::config::ExpressionDialect;
 
 mod add_resistors;
 mod assertion;
+pub mod bias_file;
 pub use assertion::{
     AssertAnalysis, AssertCheck, AssertLevel, AssertSample, AssertStatement, AssertTarget,
 };
+pub use bias_file::{BiasFileCards, BiasFileError, BiasFileSourceProvider, BiasLoad, BiasSave};
 mod ast;
 pub(crate) mod connect_rules;
 pub use connect_rules::{DeckConnectRules, DeckConnectStatement};
@@ -788,6 +790,9 @@ pub enum ParseError {
     DeviceInitialCondition(Box<DeviceInitialConditionError>),
 
     #[error(transparent)]
+    BiasFile(Box<BiasFileError>),
+
+    #[error(transparent)]
     AnalysisCard(Box<AnalysisCardError>),
 
     #[error("Missing required parameter: {0}")]
@@ -829,6 +834,7 @@ impl ParseError {
             Self::MissingDeviceModel(error) => Some(NetlistSourceLocation::in_memory(error.line)),
             Self::AnalysisCard(error) => Some(error.source_location()),
             Self::UndefinedMutualInductorReference(error) => Some(error.origin.clone()),
+            Self::BiasFile(error) => Some(error.origin().clone()),
             Self::ResourceLimit(_)
             | Self::UnknownDevice(_)
             | Self::InvalidNode(_)
@@ -1316,6 +1322,9 @@ pub struct Netlist {
     pub device_initial_conditions: Option<DeviceInitialConditionDirective>,
     /// Operating-point node voltage hints from .NODESET statements
     pub node_sets: Vec<NodeSet>,
+    /// `.SAVEBIAS` and `.LOADBIAS` cards. A load's cards are already among
+    /// `node_sets` and `initial_conditions` once its file is read.
+    pub bias_files: BiasFileCards,
     /// Card-level startup diagnostic provenance. This sidecar is read-only
     /// metadata and is intentionally excluded from checkpoint identity.
     pub(crate) startup_directives: Vec<StartupDirectiveRecord>,
@@ -2309,6 +2318,7 @@ impl Netlist {
         netlist.retain_included_source_paths(&include_processor, abort)?;
         netlist
             .resolve_device_initial_condition_source_with_abort(&initcond_source_provider, abort)?;
+        netlist.resolve_bias_loads_with_abort(&initcond_source_provider, abort)?;
         ensure_parse_not_aborted(abort)?;
         netlist.source_text = Some(input.to_string());
         netlist.replay_context = Some(replay_context);
@@ -2714,6 +2724,7 @@ impl Netlist {
                 .with_resource_limits(initcond_resource_limits);
         netlist
             .resolve_device_initial_condition_source_with_abort(&initcond_source_provider, abort)?;
+        netlist.resolve_bias_loads_with_abort(&initcond_source_provider, abort)?;
         ensure_parse_not_aborted(abort)?;
         netlist.source_text = Some(input.to_string());
         netlist.replay_context = Some(NetlistReplayContext::SearchPaths {
@@ -4170,6 +4181,7 @@ impl Default for Netlist {
             initial_conditions: Vec::new(),
             device_initial_conditions: None,
             node_sets: Vec::new(),
+            bias_files: BiasFileCards::default(),
             startup_directives: Vec::new(),
             global_nodes: HashSet::new(),
             measurements: Vec::new(),

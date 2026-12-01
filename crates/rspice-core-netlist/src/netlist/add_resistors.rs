@@ -757,6 +757,7 @@ fn clone_netlist_with_abort(
     let device_initial_conditions = source.device_initial_conditions.clone();
     check_abort(abort)?;
     let node_sets = clone_slice(&source.node_sets, abort)?;
+    let bias_files = source.bias_files.clone();
     let startup_directives = clone_slice(&source.startup_directives, abort)?;
     let global_nodes = clone_string_set(&source.global_nodes, abort)?;
     let measurements = clone_slice(&source.measurements, abort)?;
@@ -795,6 +796,7 @@ fn clone_netlist_with_abort(
         initial_conditions,
         device_initial_conditions,
         node_sets,
+        bias_files,
         startup_directives,
         global_nodes,
         measurements,

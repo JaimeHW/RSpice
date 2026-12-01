@@ -746,6 +746,7 @@ impl<'a> Flattener<'a> {
             netlist.device_initial_conditions.as_ref(),
             &mut flat_elements,
         )?;
+        netlist.ensure_bias_loads_resolved()?;
         Ok(flat_elements)
     }
 

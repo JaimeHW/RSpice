@@ -44,7 +44,11 @@ fn text_value(stream: &mut TokenStream, line: usize, keyword: &str) -> Result<St
 
 /// A word value (`LEVEL=ERROR`, `PARAM=vds`, `DEV=x1.mp`), as written: the
 /// source-contiguous tokens up to the next blank, comma or `=`.
-fn word_value(stream: &mut TokenStream, line: usize, keyword: &str) -> Result<String, ParseError> {
+pub(super) fn word_value(
+    stream: &mut TokenStream,
+    line: usize,
+    keyword: &str,
+) -> Result<String, ParseError> {
     match &stream.peek().kind {
         TokenKind::Ident(_) | TokenKind::Number(_) => {
             let first = stream.peek().clone();

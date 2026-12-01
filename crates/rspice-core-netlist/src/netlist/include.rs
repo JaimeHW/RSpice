@@ -1554,6 +1554,46 @@ impl IncludeProcessor {
         }
     }
 
+    /// Resolve a file a deck names from the deck's own folder, as LTspice
+    /// opens a `.LOADBIAS` file: no library search path and no execution
+    /// directory. In sealed mode the deck owns an authenticated edge to it.
+    pub(crate) fn resolve_deck_relative_path_with_abort(
+        &self,
+        deck: &Path,
+        filename: &str,
+        abort: &dyn AbortSignal,
+    ) -> Result<PathBuf, ParseWithAbortError> {
+        ensure_parse_not_aborted(abort)?;
+        let clean_name = filename.trim_matches('"').trim_matches('\'');
+        if let Some(sources) = &self.sealed_sources {
+            return sources
+                .resolve_edge(deck, clean_name)
+                .map_err(ParseWithAbortError::from);
+        }
+        let path = source_path_literal_to_host_path(clean_name);
+        let folder = deck.parent().unwrap_or_else(|| Path::new("."));
+        let candidate = if path.is_absolute() {
+            path
+        } else if let Some(relative) = windows_drive_relative_suffix(clean_name) {
+            folder.join(spice_relative_path(relative))
+        } else {
+            folder.join(path)
+        };
+        if candidate.is_file() {
+            Ok(candidate)
+        } else {
+            Err(ParseError::Syntax {
+                line: 0,
+                message: format!(
+                    "{} is not in the deck's folder {}",
+                    clean_name,
+                    folder.display()
+                ),
+            }
+            .into())
+        }
+    }
+
     pub(crate) fn read_source_with_abort(
         &self,
         path: &Path,

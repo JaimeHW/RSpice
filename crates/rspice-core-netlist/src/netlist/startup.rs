@@ -94,7 +94,7 @@ fn validate_candidate(
                 &flattened.elements,
                 abort,
             )?;
-            let module_instances = compiled_module_instances(&flattened.elements);
+            let module_instances = BuildOwners::of(&flattened.elements);
             filter_unknown_entries(netlist, &namespace, &module_instances, abort)?;
             supersede_redefined_targets(netlist, &mut flattened.scoped_startup_directives, abort)?;
             validate_constraint_consistency(
@@ -418,26 +418,53 @@ fn merge_qualified_expansions(
 
 /// Instances hierarchy expansion leaves for the builder: an X card whose
 /// master is a compiled (Verilog-A) module rather than a deck subcircuit.
-fn compiled_module_instances(elements: &[super::Element]) -> HashSet<String> {
-    elements
-        .iter()
-        .filter(|element| matches!(element.kind, super::ElementKind::Subcircuit { .. }))
-        .map(|element| canonical_symbol(&element.name))
-        .collect()
+/// The instances whose nodes only the built circuit knows: a compiled
+/// module's internal nodes (`x1.x`), and a device's internal nodes, which
+/// RSpice names `<device>.__<role>` (`Q1.__bint`) and a `.SAVEBIAS internal`
+/// file writes.
+struct BuildOwners {
+    modules: HashSet<String>,
+    devices: HashSet<String>,
+}
+
+impl BuildOwners {
+    fn of(elements: &[super::Element]) -> Self {
+        let mut owners = Self {
+            modules: HashSet::new(),
+            devices: HashSet::new(),
+        };
+        for element in elements {
+            let name = canonical_symbol(&element.name);
+            if matches!(element.kind, super::ElementKind::Subcircuit { .. }) {
+                owners.modules.insert(name);
+            } else {
+                owners.devices.insert(name);
+            }
+        }
+        owners
+    }
+
+    /// Whether `node` (canonical) is one of these instances' nodes.
+    fn own(&self, node: &str) -> bool {
+        node.rsplit_once('.').is_some_and(|(owner, role)| {
+            self.modules.contains(owner) || role.starts_with("__") && self.devices.contains(owner)
+        })
+    }
 }
 
 /// The "ignored undefined node(s)" warnings parse time could not give: a
-/// startup node kept as the internal node of a compiled-module instance (see
-/// [`startup_node_may_exist`]) that the built circuit, which has compiled the
-/// module, does not have (`resolves` is false), one warning per directive.
+/// startup node kept as an internal node of a compiled-module instance or a
+/// device (see [`startup_node_may_exist`]) that the built circuit, which has
+/// compiled the module and built the device, does not have (`resolves` is
+/// false), one warning per directive.
 #[doc(hidden)]
 pub fn unresolved_module_startup_warnings(
     netlist: &Netlist,
     elements: &[super::Element],
     resolves: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    let module_instances = compiled_module_instances(elements);
-    if module_instances.is_empty() {
+    let module_instances = BuildOwners::of(elements);
+    if module_instances.modules.is_empty() && module_instances.devices.is_empty() {
         return Vec::new();
     }
     let mut warnings = Vec::new();
@@ -455,12 +482,7 @@ pub fn unresolved_module_startup_warnings(
                     .iter()
                     .chain(entry.qualified_references.iter().flatten())
             })
-            .filter(|node| {
-                canonical_symbol(node)
-                    .rsplit_once('.')
-                    .is_some_and(|(instance, _)| module_instances.contains(instance))
-                    && !resolves(node)
-            })
+            .filter(|node| module_instances.own(&canonical_symbol(node)) && !resolves(node))
             .map(|node| canonical_symbol(node))
             .collect::<Vec<_>>();
         if undefined.is_empty() {
@@ -484,19 +506,16 @@ pub fn unresolved_module_startup_warnings(
 fn startup_node_may_exist(
     node: &str,
     namespace: &HashSet<String>,
-    module_instances: &HashSet<String>,
+    module_instances: &BuildOwners,
 ) -> bool {
     let canonical = canonical_symbol(node);
-    namespace.contains(&canonical)
-        || canonical
-            .rsplit_once('.')
-            .is_some_and(|(instance, _)| module_instances.contains(instance))
+    namespace.contains(&canonical) || module_instances.own(&canonical)
 }
 
 fn filter_unknown_entries(
     netlist: &mut Netlist,
     namespace: &HashSet<String>,
-    module_instances: &HashSet<String>,
+    module_instances: &BuildOwners,
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     for (record_index, record) in netlist.startup_directives.iter_mut().enumerate() {
