@@ -565,8 +565,7 @@ fn save_shown_on_the_bar_writes_the_shown_lines_to_the_picked_file() {
     app.state.workbench.console_page = ConsolePage::Console;
     let mut replay = crate::feature_tests::replay::Replay::of(app);
     replay.frames(Vec::new());
-    let file =
-        std::env::temp_dir().join(format!("rspice-console-save-{}.log", std::process::id()));
+    let file = std::env::temp_dir().join(format!("rspice-console-save-{}.log", std::process::id()));
 
     script_next_choice(ScriptedChoice::Chose(file.clone()));
     replay.click("Save shown\u{2026}", egui::accesskit::Role::Button);

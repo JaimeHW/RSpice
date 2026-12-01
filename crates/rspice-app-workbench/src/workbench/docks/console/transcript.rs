@@ -769,13 +769,9 @@ fn keyboard(
         && let Some(line) = source.line(selection.cursor)
     {
         let left = match line.anchor {
-            Some(anchor) => log_anchor::follow(
-                state,
-                view,
-                anchor,
-                &mut intent.follow,
-                &mut intent.refused,
-            ),
+            Some(anchor) => {
+                log_anchor::follow(state, view, anchor, &mut intent.follow, &mut intent.refused)
+            }
             None => source_link(state, view.channel, &line)
                 .map(|(route, _)| intent.open = Some(route))
                 .is_some(),
