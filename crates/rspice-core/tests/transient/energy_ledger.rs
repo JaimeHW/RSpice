@@ -534,6 +534,36 @@ fn a_core_s_windings_carry_its_power() {
 }
 
 #[test]
+fn a_transmission_line_delivers_what_its_ports_take_in() {
+    for (title, line) in [
+        ("lossless", "t1 a 0 b 0 z0=50 td=1n"),
+        (
+            "lossy",
+            "o1 a 0 b 0 lline\n.model lline ltra r=1 l=250n g=0 c=100p len=1",
+        ),
+    ] {
+        let deck = format!(
+            "* a {title} line between two resistors\n\
+             vs s 0 pulse(0 1 0 1n 1n 9n 20n)\nrs s a 25\n{line}\nrl b 0 100\n\
+             .options effinput=vs effload=rl\n.end\n"
+        );
+        let result = run(&deck, 200e-9, 0.1e-9);
+        let report = report(&result);
+        assert!(
+            report.uncovered.is_empty(),
+            "{title}: {:?}",
+            report.uncovered
+        );
+        assert!(
+            report.checksum_holds(),
+            "{title}: checksum {} J against {} J",
+            report.checksum,
+            report.checksum_tolerance
+        );
+    }
+}
+
+#[test]
 fn a_report_naming_a_device_the_circuit_lacks_is_refused_before_it_solves() {
     let deck = "\
 * no such load

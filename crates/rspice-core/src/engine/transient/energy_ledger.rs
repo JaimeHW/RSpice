@@ -65,6 +65,7 @@ const COVERED_FAMILIES: &[&str] = &[
     "vdmos",
     "jfet",
     "memristor",
+    "tline",
     "vswitch",
     "iswitch",
     "switch",
@@ -102,6 +103,9 @@ enum Tap {
     Bjt { index: usize },
     /// The JFET at `index`: the currents into its drain, gate and source.
     Jfet { index: usize },
+    /// The transmission line at `index`: each port's voltage and the current into its first
+    /// node, which leaves by its second.
+    Tline { index: usize },
     /// The compact model `index` names among the meter's stamped devices: the currents into
     /// each of its `rows`.
     Stamped { index: usize, rows: usize },
@@ -114,6 +118,7 @@ impl Tap {
     fn terminals(&self) -> usize {
         match self {
             Self::Derived { .. } | Self::Branch { .. } | Self::Junction { .. } => 1,
+            Self::Tline { .. } => 2,
             Self::Mosfet { .. } => 4,
             Self::Bjt { .. } => 5,
             Self::Jfet { .. } => 3,
@@ -471,6 +476,10 @@ impl EnergyMeter {
             let device = self.device(&jfet.name, LedgerKind::Device, false);
             self.part(device, Tap::Jfet { index }, true);
         }
+        for (index, line) in circuit.tlines.iter().enumerate() {
+            let device = self.device(&line.name, LedgerKind::Device, false);
+            self.part(device, Tap::Tline { index }, true);
+        }
         for family in StampedFamily::ALL {
             for index in 0..circuit.stamped_count(family) {
                 let (name, rows, excluded) = circuit.stamped_device(family, index);
@@ -677,6 +686,33 @@ impl EnergyMeter {
                     let nodes = [jfet.drain, jfet.gate, jfet.source];
                     fill(slots, &voltage, &nodes, &currents[..3]);
                     currents[0]
+                }
+                Tap::Tline { index } => {
+                    let line = &circuit.tlines[index];
+                    let v1 = voltage(line.node1_pos) - voltage(line.node1_neg);
+                    let v2 = voltage(line.node2_pos) - voltage(line.node2_neg);
+                    // A line solved with port branches carries its port currents as unknowns;
+                    // any other carries the currents its Norton companion gives at the point.
+                    let branches = line
+                        .txl_branch_ordinals()
+                        .or_else(|| line.ltra_branch_ordinals())
+                        .or_else(|| line.zero_length_branch_ordinals())
+                        .or_else(|| line.rg_branch_ordinals());
+                    let (i1, i2) = match branches {
+                        Some((first, second)) => {
+                            let current = |ordinal| {
+                                solution
+                                    .get(circuit.get_branch_matrix_index(ordinal) - 1)
+                                    .copied()
+                                    .unwrap_or(0.0)
+                            };
+                            (current(first), current(second))
+                        }
+                        None => line.transient_port_response(time).port_currents(v1, v2),
+                    };
+                    slots[0] = (v1, i1);
+                    slots[1] = (v2, i2);
+                    i1
                 }
                 Tap::Stamped { index, .. } => {
                     let Stamped {
