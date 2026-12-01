@@ -159,7 +159,7 @@ fn a_transient_its_plans_storage_budget_stopped_says_the_budget() {
         .run_by_sequence(run_sequence)
         .expect("the run is kept");
     assert!(run.analyses[0].success && run.analyses[0].has_data());
-    let message = "Stopped at t = 2.31ms: results reached the run's 1.00 MiB storage budget; \
+    let message = "Stopped at t = 2.31ms: results reached the run's 1.00 MiB storage limit; \
                    1000.00 KiB written";
     let logged: Vec<_> = run
         .log
@@ -171,7 +171,7 @@ fn a_transient_its_plans_storage_budget_stopped_says_the_budget() {
     assert_eq!(logged, [format!("Transient: {message}")]);
     assert_eq!(
         state.model.simulation.execution.status,
-        "Stopped: storage budget reached"
+        "Stopped: storage limit reached"
     );
     let records = state.model.diagnostics.published_run_records(run_sequence);
     let codes: Vec<_> = records

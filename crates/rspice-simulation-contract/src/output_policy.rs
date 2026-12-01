@@ -159,7 +159,7 @@ impl SimulationSavePolicy {
             return Err("Plan retention must be from 1 through 10,000 datasets.".to_owned());
         }
         if self.maximum_storage_bytes == 0 {
-            return Err("Plan saved-output storage budget must be greater than zero.".to_owned());
+            return Err("The results storage limit must be greater than zero.".to_owned());
         }
         Ok(())
     }

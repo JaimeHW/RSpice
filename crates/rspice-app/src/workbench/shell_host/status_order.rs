@@ -507,7 +507,7 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
                 .results_storage_stop()
                 .is_some_and(|stop| stop.budget.is_some())
             {
-                "storage budget reached"
+                "storage limit reached"
             } else {
                 "results storage full"
             };

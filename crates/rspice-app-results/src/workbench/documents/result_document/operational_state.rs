@@ -377,7 +377,7 @@ fn storage_stop_state_words(stop: &crate::state::ResultsStorageStop) -> String {
         })
         .unwrap_or_default();
     let cause = if stop.budget.is_some() {
-        "storage budget reached"
+        "storage limit reached"
     } else {
         "results storage full"
     };
@@ -830,7 +830,7 @@ mod tests {
         run.stop_on_results_storage(stop.clone());
         assert_eq!(
             run_state_words(run),
-            "Stopped at 1µs: storage budget reached"
+            "Stopped at 1µs: storage limit reached"
         );
         stop.budget = None;
         stop.rows = 0;

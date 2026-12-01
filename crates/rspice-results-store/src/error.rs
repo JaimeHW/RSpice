@@ -120,7 +120,7 @@ impl fmt::Display for StoreError {
             Self::DiskFull => f.write_str("the results store is out of disk space"),
             Self::StorageBudget { budget, written } => write!(
                 f,
-                "the run's results reached their {budget}-byte storage budget ({written} bytes \
+                "the run's results reached their {budget}-byte storage limit ({written} bytes \
                  written)"
             ),
             Self::MemoryFull => f.write_str("the in-memory results store could not grow"),

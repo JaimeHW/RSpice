@@ -199,7 +199,7 @@ impl fmt::Display for SinkStop {
             }
             Self::StorageBudget { budget, written } => write!(
                 formatter,
-                "the results reached their {budget}-byte storage budget ({written} bytes written)"
+                "the results reached their {budget}-byte storage limit ({written} bytes written)"
             ),
             Self::MemoryFull { bytes: Some(bytes) } => {
                 write!(formatter, "results memory is full ({bytes} bytes)")
@@ -463,7 +463,7 @@ mod tests {
                 written: 1000
             }
             .to_string(),
-            "the results reached their 1024-byte storage budget (1000 bytes written)"
+            "the results reached their 1024-byte storage limit (1000 bytes written)"
         );
         assert_eq!(
             SinkStop::MemoryFull { bytes: None }.to_string(),

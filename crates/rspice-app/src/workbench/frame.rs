@@ -803,7 +803,7 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
                 .results_storage_stop()
                 .is_some_and(|stop| stop.budget.is_some())
             {
-                format!("Run {sequence} stopped: storage budget reached")
+                format!("Run {sequence} stopped: storage limit reached")
             } else if run
                 .results_storage_stop()
                 .is_some_and(rspice_app_state::state::ResultsStorageStop::kept_nothing)

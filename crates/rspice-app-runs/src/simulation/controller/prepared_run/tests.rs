@@ -615,7 +615,7 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
     let error =
         SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
             .expect_err("one-byte plan budget must refuse retained output");
-    assert!(error.message().contains("storage budget"), "{error}");
+    assert!(error.message().contains("storage limit"), "{error}");
 }
 
 #[test]

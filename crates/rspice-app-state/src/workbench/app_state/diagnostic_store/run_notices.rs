@@ -776,7 +776,7 @@ fn truncation_exceeded(evidence: &TransientConvergenceEvidence) -> Option<RunNot
         })
 }
 
-/// `BSIM4 pbs = 50m is below 100m; every instance of the card uses 100m`.
+/// `BSIM4 pbs = 50m is below 100m; every device of the card uses 100m`.
 ///
 /// A replacement with no bound is a value the model resets for another's
 /// sake (A1, when A2 is out of range) or because it is not positive, so it
@@ -793,7 +793,7 @@ pub fn replacement_message(replacement: &ParameterReplacement) -> String {
     let parameter = &replacement.parameter;
     match replacement.scope {
         ParameterScope::Model => format!(
-            "{} {parameter} = {requested} {crossing}; every instance of the card uses {applied}",
+            "{} {parameter} = {requested} {crossing}; every device of the card uses {applied}",
             replacement.family
         ),
         ParameterScope::Instance => format!(
@@ -865,8 +865,8 @@ fn aid_name(aid: ContinuationAid) -> &'static str {
 /// `Stopped at t = 2.31ms: the volume holding /tmp/rspice-results/… filled;
 /// 2310004 points kept (1.10 GiB), 84.0 MiB free`; `Not kept: …; 0 points kept` when the store
 /// kept none of the run; or, when the plan's
-/// storage budget stopped it, `Stopped at t = 2.31ms: results reached the
-/// plan's 1.00 GiB storage budget; 1.00 GiB written, Run Set point TT · 27 °C`.
+/// storage limit stopped it, `Stopped at t = 2.31ms: results reached the
+/// run's 1.00 GiB storage limit; 1.00 GiB written, Run Set point TT · 27 °C`.
 pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
     use rspice_simulation_contract::run_set::format_bytes;
     let at = stop
@@ -880,7 +880,7 @@ pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
             .map(|point| format!(", Run Set point {point}"))
             .unwrap_or_default();
         return format!(
-            "Stopped{at}: results reached the run's {} storage budget; {} written{point}",
+            "Stopped{at}: results reached the run's {} storage limit; {} written{point}",
             format_bytes(budget.budget),
             format_bytes(budget.written)
         );

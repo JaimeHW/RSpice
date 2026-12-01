@@ -140,7 +140,7 @@ impl std::fmt::Display for BudgetRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "the write would take the run's results past their {}-byte storage budget ({} bytes \
+            "the write would take the run's results past their {}-byte storage limit ({} bytes \
              written)",
             self.budget, self.written
         )

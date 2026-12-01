@@ -2300,7 +2300,7 @@ impl SimulationController {
 
         execution.status = match storage_stop {
             _ if put_back => "Aborted".to_string(),
-            Some(true) => "Stopped: storage budget reached".to_string(),
+            Some(true) => "Stopped: storage limit reached".to_string(),
             Some(false) => "Stopped: results storage full".to_string(),
             None if run_success => "Complete".to_string(),
             None => "Completed with errors".to_string(),

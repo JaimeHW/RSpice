@@ -96,8 +96,8 @@ impl fmt::Display for ResultStorageFailure {
             }
             Self::Budget { budget, written } => write!(
                 formatter,
-                "Results storage budget reached: the run's results reached its {} storage \
-                 budget before the run kept a row; {} written",
+                "The results reached their {} storage limit before the run kept a row ({} \
+                 written); save fewer outputs or shorten the run",
                 format_bytes(*budget),
                 format_bytes(*written)
             ),

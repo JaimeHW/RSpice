@@ -393,7 +393,7 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
 
     assert_eq!(
         app.state.model.simulation.execution.status,
-        "Stopped: storage budget reached"
+        "Stopped: storage limit reached"
     );
     let run = app
         .state
@@ -422,7 +422,7 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
     let message = storage_stop_message(stop);
     assert!(
         message.starts_with("Stopped at t = ")
-            && message.contains(": results reached the run's 1.00 MiB storage budget; ")
+            && message.contains(": results reached the run's 1.00 MiB storage limit; ")
             && message.ends_with(&format!(" written, Run Set point {point}")),
         "{message}"
     );
@@ -432,7 +432,7 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         .iter()
         .filter(|line| {
             line.message
-                .ends_with("not run: the run reached its storage budget")
+                .ends_with("not run: the run reached its storage limit")
         })
         .count();
     assert_eq!(unstarted, 1, "{:#?}", run.log.lines());
