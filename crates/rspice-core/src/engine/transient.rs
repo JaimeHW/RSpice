@@ -1767,6 +1767,9 @@ impl TransientCapturePlan {
             signals: vec![SaveSignal::Voltage("*".to_string())],
             ..SaveSet::default()
         });
+        // A `.SAVEBIAS` card writes every node's voltage at the point it
+        // picks, which the run reads back from its rows once it has finished.
+        let retains_bias_voltages = !netlist.bias_files.saves.is_empty();
         let voltages = node_names
             .iter()
             .enumerate()
@@ -1782,6 +1785,7 @@ impl TransientCapturePlan {
                 let externally_visible = external_wildcard_nodes
                     .is_some_and(|nodes| nodes.contains(&Self::canonical_symbol(name)));
                 retain_all
+                    || retains_bias_voltages
                     || retains_power_voltage(name)
                     || (project_xyce_complete_print_wildcard && externally_visible)
                     || complete_save_wildcard.as_ref().is_some_and(|saves| {

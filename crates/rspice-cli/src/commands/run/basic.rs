@@ -111,6 +111,7 @@ pub(super) fn finish_dc_op_result(
             .iter()
             .map(|signal| (signal.display_name.as_str(), signal.values.as_slice())),
     )?;
+    super::bias_files::record_operating_point(ctx, result);
 
     if !ctx.quiet {
         let voltage_signals = operating_point_signals
@@ -539,6 +540,7 @@ pub(super) fn finish_dc_sweep_result(
             }),
         )?;
     }
+    super::bias_files::record_dc_sweep(ctx, result);
 
     if !ctx.quiet {
         crate::console::line(format_args!("DC Sweep: {} points computed", results.len()))?;
@@ -1049,6 +1051,10 @@ fn finish_stored_transient(
     store: TransientStore,
     compression: Option<&rspice_core::engine::CompressionConfig>,
 ) -> Result<TransientOutcome, CliError> {
+    if let Err(error) = super::bias_files::record_transient(ctx, &mut stored) {
+        let _ = stored.rows.publish(None, false);
+        return Err(error);
+    }
     let stopped = stored.rows.stopped();
     let tstop = if stopped {
         stored.rows.last_time()?.unwrap_or(tstart)

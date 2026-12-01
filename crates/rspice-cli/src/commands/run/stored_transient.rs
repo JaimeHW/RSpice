@@ -1881,6 +1881,55 @@ impl StoredRows {
             .map_err(|error| store_error(&dir, error))
     }
 
+    /// The time of row `row`.
+    fn time_at(&self, row: u64) -> Result<f64, CliError> {
+        self.reader
+            .read_x(row, 1)
+            .map_err(|error| store_error(&self.store.dir, error))?
+            .first()
+            .copied()
+            .ok_or_else(|| CliError::InternalError {
+                message: format!("the transient store has no row {row}"),
+            })
+    }
+
+    /// The first row accepted at or after `time`, bisecting the rows' increasing times, so
+    /// a run of any length is read a few chunks deep; `None` when every row is before it.
+    pub(super) fn first_row_from(&self, time: f64) -> Result<Option<(u64, f64)>, CliError> {
+        let rows = self.rows();
+        let (mut low, mut high) = (0, rows);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.time_at(middle)? < time {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if low == rows {
+            return Ok(None);
+        }
+        Ok(Some((low, self.time_at(low)?)))
+    }
+
+    /// Each node voltage the store kept at `row`: its index in the result's nodes and its
+    /// value.
+    pub(super) fn voltages_at(&self, row: u64) -> Result<Vec<(usize, f64)>, CliError> {
+        let mut voltages = Vec::new();
+        for (slot, target) in self.targets.iter().enumerate() {
+            if let SlotTarget::Voltage(node) = *target {
+                let value = self
+                    .reader
+                    .read_slot(slot, row, 1)
+                    .map_err(|error| store_error(&self.store.dir, error))?;
+                if let Some(&value) = value.first() {
+                    voltages.push((node, value));
+                }
+            }
+        }
+        Ok(voltages)
+    }
+
     /// Where an output reads `shell`'s event histories: the shell's traces once they are held,
     /// and until then the store, through a reader of its own so that the rows' reader stays free.
     pub(super) fn events<'r>(&self, shell: &'r TransientResult) -> Result<RunEvents<'r>, CliError> {

@@ -44,6 +44,7 @@ impl PreparedDeck {
                     suggestion: Some("run each expanded deck separately".into()),
                 });
             }
+            super::bias_files::check_destinations(netlist, args)?;
             preflight_deck(netlist, args, config, label)
         };
         match self {

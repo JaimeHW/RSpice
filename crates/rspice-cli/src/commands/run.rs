@@ -21,6 +21,7 @@
 mod advanced;
 mod axis;
 mod basic;
+mod bias_files;
 mod context;
 mod control;
 mod corners;
@@ -352,6 +353,8 @@ fn execute_with_destinations(
     let start_time = Instant::now();
     // The Xyce dialect's tables staged from a run's store go with a run that fails.
     let _recording = xyce_files::Recording;
+    // So are the operating points a deck's `.SAVEBIAS` cards picked.
+    let _bias_files = bias_files::Recording;
     let mut reports = Vec::with_capacity(plan.len());
     let report_budget = ReportValueBudget::new(resource_limits.max_result_values);
     let mut outputs: Vec<PathBuf> = Vec::new();
@@ -472,6 +475,7 @@ fn execute_with_destinations(
         // In the Xyce dialect without `-o`, the files Xyce writes beside the
         // deck, inside the same destination policy as every other artifact.
         outputs.extend(xyce_files::publish(&args, config, quiet)?);
+        outputs.extend(bias_files::publish(&args, quiet)?);
     }
     // A result that collided with a reserved report must never be overwritten
     // by that report while unwinding the failed invocation.

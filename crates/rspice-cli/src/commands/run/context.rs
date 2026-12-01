@@ -1260,6 +1260,7 @@ impl<'a> RunContext<'a> {
             AnalysisCommand::Envelope(card) => periodic::run_envelope_card(self, card)?,
             AnalysisCommand::DcMatch(card) => advanced::run_dc_match_from_command(self, card)?,
         }
+        super::bias_files::record_after(self, analysis)?;
 
         Ok(())
     }
